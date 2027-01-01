@@ -45,26 +45,26 @@ struct WriteMembers {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<MembersSchema> out) {
         switch (command.value()) {
         case 0:
-            hglrt::keyed_publish(out, MembersDelta{});
+            hglrt::publish(out, MembersDelta{});
             break;
         case 1:
-            hglrt::keyed_publish(out, Members{1});
+            hglrt::publish(out, Members{1});
             break;
         case 2:
-            hglrt::keyed_publish(out, Members{1, 2});
+            hglrt::publish(out, Members{1, 2});
             break;
         case 3:
-            hglrt::keyed_publish(out, MembersDelta{{}, {9}});
+            hglrt::publish(out, MembersDelta{{}, {9}});
             break;
         case 4:
             hglrt::fn_invalidate(out);
             break;
         case 5:
-            hglrt::keyed_publish(out, MembersDelta{{2, 3}, {}});
-            hglrt::keyed_publish(out, MembersDelta{{}, {1, 2}});
+            hglrt::publish(out, MembersDelta{{2, 3}, {}});
+            hglrt::publish(out, MembersDelta{{}, {1, 2}});
             break;
         case 6:
-            hglrt::keyed_publish(out, Members{});
+            hglrt::publish(out, Members{});
             break;
         default:
             break;
@@ -127,6 +127,89 @@ TEST_CASE("two deltas of a set in one evaluation are one change (TIME-2, END-5)"
           });
 }
 
+// ---- The work of a read (#5348) --------------------------------------------
+
+struct WideNumber {
+    using schema = hgraph::TS<i64>;
+    static constexpr auto name = "test::write_wide_numbers";
+    static i64 whole(i64 key) { return key; }
+    static i64 change() { return 7; }
+};
+
+std::size_t wide_reads = 0;
+
+struct ReadWide {
+    static constexpr auto name = "test::read_wide";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"book", Wide<WideNumber>> book) {
+        ++wide_reads;
+        const WideStep did{step.value()};
+        const i64 held = wide - static_cast<i64>(did.removed);
+
+        const auto delta = work_of([&] {
+            const auto change = hglrt::fn_delta_value(book);
+            CHECK(change.updated.size() == did.changed);
+            CHECK(change.removed.size() == did.removed);
+        });
+        // One walk takes the changes and one the removals. The slot of a removed
+        // key can still be marked as changed.
+        CHECK(delta.slots >= did.changed + did.removed);
+        CHECK(delta.slots <= did.changed + 2 * did.removed);
+        CHECK(delta.probes == 0);
+        CHECK(delta.copies == 0);
+
+        // hgraph has no count of the entries that hold a value: each slot is
+        // looked at, and no entry is copied.
+        const auto length =
+            work_of([&] { CHECK(hglrt::len_input(hglrt::readable_input(book)) == held); });
+        CHECK(length.slots >= static_cast<std::size_t>(held));
+        CHECK(length.probes == 0);
+        CHECK(length.copies == 0);
+
+        const auto lookup = work_of([&] {
+            CHECK(hglrt::has_input(hglrt::readable_input(book), 5));
+            CHECK_FALSE(hglrt::in_input(wide, hglrt::readable_input(book)));
+        });
+        // Each question is one lookup, and none walks the slots.
+        CHECK(lookup.probes == 2);
+        CHECK(lookup.slots == 0);
+        CHECK(lookup.copies == 0);
+
+        // The counts see a read of the whole.
+        const auto whole = work_of([&] { (void)hglrt::checked_whole(book); });
+        CHECK(whole.copies == static_cast<std::size_t>(held));
+    }
+};
+
+TEST_CASE("a read of a dictionary's change looks at the changed slots, and a question copies no entry "
+          "(END-3, COLL-1, COLL-2)") {
+    wide_reads = 0;
+    run_wide<ReadWide, WideNumber>();
+    CHECK(wide_reads == 4);
+}
+
+struct AskMembers {
+    static constexpr auto name = "test::ask_members";
+
+    static void eval(hgraph::In<"members", MembersSchema> members) {
+        const auto work = work_of([&] {
+            const auto asked = hglrt::readable_input(members);
+            CHECK(hglrt::len_input(asked) == 2);
+            CHECK(hglrt::has_input(asked, 2));
+            CHECK_FALSE(hglrt::in_input(3, asked));
+        });
+        CHECK(work.probes == 2);
+        CHECK(work.slots == 0);
+        CHECK(work.copies == 0);
+    }
+};
+
+TEST_CASE("a question about a set input copies no member (COLL-1, COLL-3, COLL-6)") {
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<AskMembers>(wiring, hgraph::wire<WriteMembers>(wiring, replayed(wiring, Dense<i64>{2})));
+    });
+}
+
 // ---- A dictionary ----------------------------------------------------------
 
 std::vector<Seen<Book, BookDelta>> book_seen;
@@ -142,34 +225,34 @@ struct WriteBook {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<BookSchema> out) {
         switch (command.value()) {
         case 0:
-            hglrt::keyed_publish(out, BookDelta{});
+            hglrt::publish(out, BookDelta{});
             break;
         case 1:
-            hglrt::keyed_publish(out, BookDelta{{{"A", 7}}, {}});
+            hglrt::publish(out, BookDelta{{{"A", 7}}, {}});
             break;
         case 2:
-            hglrt::keyed_publish(out, BookDelta{{{"A", 9}}, {}});
+            hglrt::publish(out, BookDelta{{{"A", 9}}, {}});
             break;
         case 3:
-            hglrt::keyed_publish(out, BookDelta{{}, {"B"}});
+            hglrt::publish(out, BookDelta{{}, {"B"}});
             break;
         case 4:
             hglrt::fn_invalidate(out);
             break;
         case 5:
-            hglrt::keyed_publish(out, Book{});
+            hglrt::publish(out, Book{});
             break;
         case 6:
-            hglrt::keyed_publish(out, Book{{"A", 7}});
+            hglrt::publish(out, Book{{"A", 7}});
             break;
         case 7:
-            hglrt::keyed_publish(out, Book{{"bid", 10}, {"ask", 12}});
+            hglrt::publish(out, Book{{"bid", 10}, {"ask", 12}});
             break;
         case 8:
-            hglrt::keyed_publish(out, Book{{"bid", 11}});
+            hglrt::publish(out, Book{{"bid", 11}});
             break;
         case 9:
-            hglrt::keyed_publish(out, BookDelta{{}, {"A"}});
+            hglrt::publish(out, BookDelta{{}, {"A"}});
             break;
         default:
             break;
@@ -290,6 +373,101 @@ TEST_CASE("a reference split distinguishes invalidation from an empty publicatio
         {true, false}, {false, true}, {true, true}, {true, false}, {false, true}, {true, false}});
 }
 
+// ---- The dictionary that a split set reads as ---------------------------------
+
+/// What a reader of the dictionary of the form `Schema` saw.
+template <class Schema>
+using SeenSplit = Seen<typename hglrt::keyed_form<Schema>::type,
+                       hglrt::delta_t<typename hglrt::keyed_form<Schema>::type>>;
+
+template <class Schema>
+struct ReadSplit {
+    static constexpr auto name = "test::read_split";
+    static inline std::vector<SeenSplit<Schema>> seen;
+
+    static void eval(hgraph::In<"members", Schema, hgraph::InputValidity::Unchecked> members, hgraph::DateTime now) {
+        seen.push_back(seen_of(now, members));
+    }
+};
+
+/// What a reader saw of the set that `Writer` publishes by `commands`, split
+/// into the dictionary of the form `Schema`.
+template <class Schema, class Writer>
+std::vector<SeenSplit<Schema>> watch_split(const Dense<i64>& commands) {
+    ReadSplit<Schema>::seen.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto members = hgraph::wire<Writer>(wiring, replayed(wiring, commands));
+        const auto split = hglrt::map_members<Schema>(wiring, members.erased());
+        // Its keys and entries are a node's own, which a map can split as they are.
+        CHECK(hglrt::key_sets_detail::owned_dictionary(split));
+        hgraph::wire<ReadSplit<Schema>>(wiring, hgraph::Port<Schema>{wiring, split});
+    });
+    return ReadSplit<Schema>::seen;
+}
+
+using OwnMembers = hglrt::dict<i64, i64>;
+using OwnMembersDelta = hglrt::dict_delta<i64, i64>;
+using OwnMembersSchema = hgraph::TSD<i64, hgraph::TS<i64>>;
+
+TEST_CASE("a split set reads as the dictionary of its members, each ticking as it enters (MAP-2, MAP-5, TIME-9)") {
+    CHECK(watch_split<OwnMembersSchema, WriteMembers>(Dense<i64>{1, 2, 5, 4, 6, 1}) ==
+          std::vector<Seen<OwnMembers, OwnMembersDelta>>{
+              {start, true, true, OwnMembers{{1, 1}}, OwnMembersDelta{{{1, 1}}, {}}},
+              {start + 1us, true, true, OwnMembers{{1, 1}, {2, 2}}, OwnMembersDelta{{{2, 2}}, {}}},
+              {start + 2us, true, true, OwnMembers{{3, 3}}, OwnMembersDelta{{{3, 3}}, {1, 2}}},
+              {start + 3us, false, false, std::nullopt, std::nullopt},
+              {start + 4us, true, true, OwnMembers{}, OwnMembersDelta{}},
+              {start + 5us, true, true, OwnMembers{{1, 1}}, OwnMembersDelta{{{1, 1}}, {}}},
+          });
+}
+
+// ---- A set of sets, split ---------------------------------------------------
+
+using Groups = hglrt::set<Members>;
+using OwnGroups = hglrt::dict<Members, Members>;
+using OwnGroupsDelta = hglrt::dict_delta<Members, Members>;
+using OwnGroupsSchema = hgraph::TSD<Members, hgraph::TSS<i64>>;
+
+/// `fn write_groups(command: i64) -> set<set<i64>>`, each whole: 1 `[[1, 2]]`,
+/// 2 `[[1, 2], [3]]`, 3 `[[3]]`.
+struct WriteGroups {
+    static constexpr auto name = "test::write_groups";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::Out<hgraph::TSS<Members>> out) {
+        Groups groups;
+        if (command.value() < 3) {
+            groups.insert(Members{2, 1});
+        }
+        if (command.value() > 1) {
+            groups.insert(Members{3});
+        }
+        hglrt::publish(out, groups);
+    }
+};
+
+TEST_CASE("a split set of sets has each of its sets as the entry of its own key (MAP-2, TYPE-1)") {
+    const Members pair{1, 2};
+    const Members three{3};
+    OwnGroups first;
+    first.emplace(pair, pair);
+    OwnGroups both = first;
+    both.emplace(three, three);
+    OwnGroups last;
+    last.emplace(three, three);
+    OwnGroupsDelta enters;
+    enters.updated.emplace(pair, MembersDelta{{1, 2}, {}});
+    OwnGroupsDelta joins;
+    joins.updated.emplace(three, MembersDelta{{3}, {}});
+    OwnGroupsDelta leaves;
+    leaves.removed.insert(pair);
+    CHECK(watch_split<OwnGroupsSchema, WriteGroups>(Dense<i64>{1, 2, 3}) ==
+          std::vector<Seen<OwnGroups, OwnGroupsDelta>>{
+              {start, true, true, first, enters},
+              {start + 1us, true, true, both, joins},
+              {start + 2us, true, true, last, leaves},
+          });
+}
+
 // ---- A dictionary whose values are nullable ---------------------------------
 
 using OptionalBook = hglrt::dict<str, std::optional<i64>>;
@@ -309,19 +487,19 @@ struct WriteOptionalBook {
                      hgraph::Out<OptionalBookSchema> out) {
         switch (command.value()) {
         case 1:
-            hglrt::keyed_publish(out, OptionalBook{{"A", 1}});
+            hglrt::publish(out, OptionalBook{{"A", 1}});
             break;
         case 2:
-            hglrt::keyed_publish(out, OptionalBook{{"A", std::nullopt}});
+            hglrt::publish(out, OptionalBook{{"A", std::nullopt}});
             break;
         case 3:
-            hglrt::keyed_publish(out, OptionalBook{{"A", 1}, {"B", std::nullopt}});
+            hglrt::publish(out, OptionalBook{{"A", 1}, {"B", std::nullopt}});
             break;
         case 4:
-            hglrt::keyed_publish(out, OptionalBookDelta{{}, {"A"}});
+            hglrt::publish(out, OptionalBookDelta{{}, {"A"}});
             break;
         case 5:
-            hglrt::keyed_publish(out, OptionalBookDelta{{{"A", NullableDelta{std::nullopt}}}, {}});
+            hglrt::publish(out, OptionalBookDelta{{{"A", NullableDelta{std::nullopt}}}, {}});
             break;
         default:
             break;
@@ -399,12 +577,12 @@ EntrySeen entry_seen(const hgraph::In<"book", BookSchema, hgraph::InputValidity:
     } else {
         CHECK(delta.error().code == "value.unset_read");
     }
-    if (const auto value = hglrt::keyed_entry_result(book, key); value.has_value()) {
+    if (const auto value = hglrt::checked_whole<hglrt::read_as::result>(hglrt::keyed_child(book, key)); value.has_value()) {
         seen.value = *value;
-        CHECK(hglrt::keyed_entry_value(book, key) == *value);
+        CHECK(hglrt::checked_whole(hglrt::keyed_child(book, key)) == *value);
     } else {
         try {
-            (void)hglrt::keyed_entry_value(book, key);
+            (void)hglrt::checked_whole(hglrt::keyed_child(book, key));
         } catch (const hglrt::Failure& failure) {
             seen.failed = failure.error().code;
         }
@@ -447,7 +625,7 @@ struct ReadEarly {
     static void eval(hgraph::In<"probe", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
                      hgraph::In<"members", MembersSchema, hgraph::InputValidity::Unchecked> members) {
         try {
-            (void)hglrt::keyed_value(members);
+            (void)hglrt::checked_whole(members);
             early_codes.emplace_back(std::nullopt);
         } catch (const hglrt::Failure& failure) {
             early_codes.push_back(failure.error().code);
@@ -512,11 +690,22 @@ TEST_CASE("a set, a dictionary and their deltas have their HGL names and text") 
     CHECK(hglrt::type_name<Members>() == "set<i64>");
     CHECK(hglrt::type_name<hglrt::list<std::tuple<datetime, BookDelta>>>() ==
           "list<tuple<datetime, delta<dict<str, i64>>>>");
-    CHECK(hglrt::testing::text_of(Members{2, 1}) == "[1, 2]");
-    CHECK(hglrt::testing::text_of(Book{{"b", 2}, {"a", 1}}) == "[\"a\": 1, \"b\": 2]");
-    CHECK(hglrt::testing::text_of(MembersDelta{{3}, {1}}) == "delta<set<i64>>(added: [3], removed: [1])");
+    CHECK(hglrt::testing::text_of(Members{2, 1}) == "{1, 2}");
+    // EXPR-9, FMT-5: one member keeps its comma, and an empty one says which it is.
+    CHECK(hglrt::testing::text_of(Members{3}) == "{3,}");
+    CHECK(hglrt::testing::text_of(Members{}) == "{,}");
+    CHECK(hglrt::testing::text_of(Book{}) == "{:}");
+    CHECK(hglrt::testing::text_of(hglrt::dict<str, Members>{{"a", Members{}}, {"b", Members{1}}}) ==
+          "{\"a\": {,}, \"b\": {1,}}");
+    CHECK(hglrt::testing::text_of(Book{{"b", 2}, {"a", 1}}) == "{\"a\": 1, \"b\": 2}");
+    CHECK(hglrt::testing::text_of(MembersDelta{{3}, {1}}) == "delta<set<i64>>(added: {3,}, removed: {1,})");
     CHECK(hglrt::testing::text_of(BookDelta{{{"a", 1}}, {"b"}}) ==
-          "delta<dict<str, i64>>(updated: [\"a\": 1], removed: [\"b\"])");
+          "delta<dict<str, i64>>(updated: {\"a\": 1}, removed: {\"b\",})");
+    // FMT-5: a property that is empty is left out.
+    CHECK(hglrt::testing::text_of(MembersDelta{{1, 2}, {}}) == "delta<set<i64>>(added: {1, 2})");
+    CHECK(hglrt::testing::text_of(MembersDelta{{}, {1}}) == "delta<set<i64>>(removed: {1,})");
+    CHECK(hglrt::testing::text_of(MembersDelta{}) == "delta<set<i64>>()");
+    CHECK(hglrt::testing::text_of(BookDelta{}) == "delta<dict<str, i64>>()");
 }
 
 } // namespace

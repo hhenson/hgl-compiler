@@ -80,8 +80,8 @@ test tuples {
 # TYPE-16: an atomic position's delta is the whole payload, or a null.
 fn source(step: i64) -> list<atomic<list<i64>?>> {
     when {
-        if step == 0 { return delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]], size_modified: 1) }
-        return delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>()])
+        if step == 0 { return delta<list<atomic<list<i64>?>>>(updated: {0: [1, 2]}, size_modified: 1) }
+        return delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>()})
     }
 }
 fn render(values: list<atomic<list<i64>?>>) -> str {

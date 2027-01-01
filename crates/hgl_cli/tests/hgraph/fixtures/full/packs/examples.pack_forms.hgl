@@ -128,7 +128,8 @@ const fn rebind_homogeneous(values: ...i64) -> i64 {
     return combine(...given, c: 0)
 }
 
-const fn rebind_reflected<...A>(values: ...A) -> i64 {
+const fn rebind_reflected<...A>(values: ...A) -> i64
+    requires each T in types(A) { T == i64 } {
     let given = values
     let again = given
     return combine(...again, c: 0) + again[0]

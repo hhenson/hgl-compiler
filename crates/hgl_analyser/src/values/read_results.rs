@@ -1,10 +1,11 @@
 //! Results of a typing read, including the changes a speculative read can undo.
 
 use std::cell::{Cell, Ref, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location, Severity};
 
 use super::{Selecting, candidates::InstanceResultRead};
 use crate::TestCandidateScope;
@@ -14,6 +15,22 @@ use crate::instance_set::Decision;
 use crate::program::{DirectAnonymous, WarningRead};
 use crate::selections::{Basis, Call, Case, Identity, Origin, Read, Selected};
 use crate::types::Type;
+
+/// True when `diagnostics` already carries an error inside `at` (ERR-9).
+pub(super) fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
+    diagnostics.as_slice().iter().any(|report| {
+        report.severity == Severity::Error
+            && report.primary.file == at.file
+            && at.span.start <= report.primary.span.start
+            && report.primary.span.end <= at.span.end
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// GEN-7: lookups and copies of nested selection records across a whole analysis.
+    pub(super) static TRIAL_RECORDS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
 
 #[derive(Clone)]
 pub(super) enum Event {
@@ -105,8 +122,9 @@ impl Reports {
 }
 
 /// Non-generic body written types whose deferred `type(...)` arguments
-/// resolved during body typing, by owner and term.
-pub(super) type ResolvedWritten = Vec<(TermKey, Type)>;
+/// resolved during body typing, by owner and term, and whether that is what one
+/// loop pass gives them, which no other reader of the source has (CTRL-16).
+pub(super) type ResolvedWritten = Vec<(TermKey, Type, bool)>;
 
 /// Source facts from one concrete reading (GEN-7), before lowering.
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +152,12 @@ pub(super) struct Results<'a> {
     pub(super) diagnostics: &'a mut Diagnostics,
     /// Where deferred candidate selections are collected (GEN-7).
     selecting: &'a RefCell<Vec<Selecting>>,
+    /// First pending selection at each source site, built on the first
+    /// membership trial. Edits to the records leave their positions fixed.
+    selection_positions: Option<HashMap<Location, usize>>,
+    /// Existing records visited when building the index or replaying a call.
+    #[cfg(test)]
+    pub(super) trial_visits: usize,
     /// Position of a declaration whose body can be reused by an instance.
     declared_body: Option<usize>,
     /// The committed reads of a concrete body (CTRL-16, ERR-10).
@@ -248,6 +272,9 @@ impl<'a> Results<'a> {
         Self {
             diagnostics,
             selecting,
+            selection_positions: None,
+            #[cfg(test)]
+            trial_visits: 0,
             declared_body: None,
             instance_facts: None,
             generic_field_loop: None,
@@ -562,7 +589,13 @@ impl<'a> Results<'a> {
     fn undo(&mut self, change: Change) {
         match change {
             Change::Selection => {
-                self.selecting.borrow_mut().pop();
+                let mut records = self.selecting.borrow_mut();
+                let removed = records.pop().expect("a recorded selection");
+                if let Some(positions) = &mut self.selection_positions
+                    && positions.get(&removed.at) == Some(&records.len())
+                {
+                    positions.remove(&removed.at);
+                }
             }
             Change::SelectionRead(edit) => {
                 self.selecting.borrow_mut()[edit.index].result_read = edit.previous;
@@ -603,6 +636,35 @@ impl<'a> Results<'a> {
         Ref::map(self.selecting.borrow(), Vec::as_slice)
     }
 
+    /// GEN-7: take only the nested call a trial will replay. The driver
+    /// can supply earlier records, including more than one at a site.
+    pub(super) fn trial_selection(&mut self, at: Location) -> Option<Selecting> {
+        let records = self.selecting.borrow();
+        let positions = self.selection_positions.get_or_insert_with(|| {
+            let mut positions = HashMap::new();
+            for (index, call) in records.iter().enumerate() {
+                #[cfg(test)]
+                {
+                    self.trial_visits += 1;
+                }
+                positions.entry(call.at).or_insert(index);
+            }
+            positions
+        });
+        let index = positions.get(&at);
+        #[cfg(test)]
+        {
+            let (lookups, copies) = TRIAL_RECORDS.get();
+            TRIAL_RECORDS.set((lookups + 1, copies + usize::from(index.is_some())));
+        }
+        let index = *index?;
+        #[cfg(test)]
+        {
+            self.trial_visits += 1;
+        }
+        Some(records[index].clone())
+    }
+
     /// Records a result place, saving the previous one for rollback (ERR-12, ERR-15).
     pub(super) fn record_result_read(&mut self, index: usize, read: InstanceResultRead) {
         let previous = self.selecting.borrow_mut()[index].result_read.replace(read);
@@ -631,7 +693,11 @@ impl<'a> Results<'a> {
     /// Defers the selection of a call to its concrete graph instance (GEN-7).
     pub(super) fn record_selection(&mut self, call: Selecting) {
         self.recorded.push(call.operator);
-        self.selecting.borrow_mut().push(call);
+        let mut records = self.selecting.borrow_mut();
+        if let Some(positions) = &mut self.selection_positions {
+            positions.entry(call.at).or_insert(records.len());
+        }
+        records.push(call);
         self.changes.get_mut().push(Change::Selection);
     }
 
@@ -696,8 +762,9 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// Records a type written in a branch that this instance selects, for the
-    /// instance walk to follow the structs it applies (GEN-3, GEN-7j).
+    /// Records a type written in a branch that this instance selects, or as one
+    /// of its loop passes has it, for the instance walk to follow the structs it
+    /// applies (GEN-3, GEN-7j, CTRL-16).
     pub(super) fn record_branch_type(&mut self, at: Location, ty: &Type) {
         if let Some(target) = self.instance_facts {
             target.borrow_mut().push(InstanceFact::Type(at, ty.clone()));
@@ -725,10 +792,11 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// Records a written type for the driver to resolve in the module table (TYPE-18).
-    pub(super) fn record_written(&mut self, at: crate::body::TermKey, ty: &Type) {
+    /// Records a written type for the driver to resolve in the module table
+    /// (TYPE-18), or, `in_pass`, to keep beside it (CTRL-16).
+    pub(super) fn record_written(&mut self, at: crate::body::TermKey, ty: &Type, in_pass: bool) {
         if let Some(target) = self.resolved_written {
-            target.borrow_mut().push((at, ty.clone()));
+            target.borrow_mut().push((at, ty.clone(), in_pass));
             self.changes.get_mut().push(Change::WrittenType);
         }
     }
@@ -1012,6 +1080,7 @@ mod tests {
         results.record_written(
             crate::body::TermKey::new(crate::body::OwnerId(0), crate::body::TermId(0)),
             &Type::Unknown,
+            false,
         );
         let local = hir::Local {
             name: "n".into(),
@@ -1019,6 +1088,7 @@ mod tests {
             kind: crate::program::LocalKind::Let,
             ty: Type::TypeValue,
             category: hir::ValueCategory::Value,
+            holds: None,
         };
         results.record_direct_body(later, &[], &[local]);
         results.record_dropped(later);

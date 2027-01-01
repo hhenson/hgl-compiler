@@ -184,4 +184,104 @@ test a_window_sample_has_no_arrival_delta {
     assert eval window_capture([5, _, 6, 7], [0, _, 1, 2]) ==
         [_, _, (true, true, true), (true, true, false)]
 }
-# eval-run: compiler, 5 tests: held value inputs, whole deltas and timestamps at capture restart (#3925)
+
+# CTRL-2, ERR-8 (#3962): a first attempt that starts as its branch is selected
+# samples a held set as the call without a capture does.
+fn sampled(items: set<i64>, selected: bool) -> bool {
+    when modified(selected) && valid([]) {
+        if modified(items) {
+            let expected: set<i64> = {1, 2}
+            return last_modified(items) == last_modified(selected) && delta_value(items).added == expected
+        }
+        return false
+    }
+}
+
+fn sampled_in_capture(items: set<i64>, selected: bool) -> bool {
+    let seen = capture(sampled, items, selected)
+    return seen.value
+}
+
+fn selected_capture(items: set<i64>, selected: bool) -> bool =>
+    if selected { sampled_in_capture(items, selected) } else { false }
+
+fn selected_plain(items: set<i64>, selected: bool) -> bool =>
+    if selected { sampled(items, selected) } else { false }
+
+# A held price is sampled, and a set that a node in the same arm makes is
+# that node's publication, with a capture and without one.
+fn single(x: i64) -> set<i64> {
+    when { return {x,} }
+}
+
+fn mixed(held: i64, made: set<i64>) -> bool {
+    when modified(made) && valid(held, made) {
+        if delta_value(made).added != made { return false }
+        return modified(held)
+    }
+}
+
+fn mixed_plain(selected: bool, held: i64, x: i64) -> bool =>
+    if selected { mixed(held, single(x)) } else { false }
+
+fn mixed_capture(selected: bool, held: i64, x: i64) -> bool {
+    return if selected {
+        let seen = capture(mixed, held, single(x))
+        seen.value
+    } else { false }
+}
+
+# TYPE-11: only an arrival has a delta, so a window made in the arm shows that
+# it published, while one held from before is sampled.
+fn arrived(window: rolling_window<i64, 3, 1>, held: i64) -> bool {
+    when modified(window) && valid(window, held) {
+        let arrival: result<i64, error> = delta_value(window)
+        return is_ok(arrival)
+    }
+}
+
+fn arrived_plain(selected: bool, held: i64, x: i64) -> bool =>
+    if selected { arrived(keep(x), held) } else { false }
+
+fn arrived_capture(selected: bool, held: i64, x: i64) -> bool {
+    return if selected {
+        let seen = capture(arrived, keep(x), held)
+        seen.value
+    } else { false }
+}
+
+test a_first_attempt_gets_the_arrival_of_a_window_made_beside_it {
+    assert eval arrived_plain([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, true]
+    assert eval arrived_capture([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, true]
+}
+
+test a_first_attempt_samples_each_input_by_its_source {
+    assert eval mixed_plain([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, false]
+    assert eval mixed_capture([false, _, true, _], [5], [3, _, _, 4]) == [false, _, true, false]
+}
+
+# The same through a capture in the captured graph, and of a held price.
+fn selected_nested(items: set<i64>, selected: bool) -> bool {
+    return if selected {
+        let seen = capture(sampled_in_capture, items, selected)
+        seen.value
+    } else { false }
+}
+
+fn selected_price(held: i64, step: i64) -> i64 {
+    return if step > 0 {
+        let seen = capture(observe_inner, held, step)
+        seen.value
+    } else { -1 }
+}
+
+test a_first_attempt_samples_a_nested_capture_and_a_price {
+    assert eval selected_nested([{1, 2}], [false, _, true]) == [false, _, true]
+    assert eval selected_price([5], [0, _, 7, 8]) == [-1, _, 17, 8]
+}
+
+test a_first_attempt_samples_the_whole_held_set {
+    assert eval selected_plain([{1, 2}], [false, _, true]) == [false, _, true]
+    assert eval selected_capture([{1, 2}], [false, _, true]) == [false, _, true]
+}
+# eval-run: compiler, 9 tests: held value inputs, whole deltas and timestamps as a capture starts or restarts (#3925, #3962)

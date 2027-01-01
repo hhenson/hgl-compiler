@@ -2,8 +2,10 @@
 //! instances by number, what each body that calls one calls, and the plan
 //! of each run. Part of [`super`], whose form it follows.
 //!
-//! A program with no service prints nothing here.
+//! A program with no service prints nothing here. A body whose calls name no
+//! instance that is known is printed with what is not known of them.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use hgl_analyser::Program;
@@ -20,23 +22,23 @@ use crate::services::{
 /// Adds the services of `lowered` to `out`.
 pub(super) fn services(out: &mut String, lowered: &Lowered) {
     let services = &lowered.services;
-    if services.is_empty() {
+    let unknown = unknown(services);
+    let said = |(body, sites): &(BodyId, &Sites)| unknown.contains(body) || !says_nothing(sites);
+    if services.is_empty() && !services.bodies().any(|body| said(&body)) {
         return;
     }
     let names = Names {
         program: lowered.program,
         instances: &lowered.instances,
         services,
+        unknown: &unknown,
     };
     let _ = writeln!(out, "=== services {}", services.instances().len());
     for number in 0..services.instances().len() {
         let kind = services.instances()[number].kind.as_str();
         let _ = writeln!(out, "#{number} {kind} {}", names.instance(number));
     }
-    for (body, sites) in services.bodies() {
-        if says_nothing(sites) {
-            continue;
-        }
+    for (body, sites) in services.bodies().filter(said) {
         let _ = writeln!(out, "--- body {}", names.body(body));
         names.sites(out, sites);
     }
@@ -51,7 +53,35 @@ pub(super) fn services(out: &mut String, lowered: &Lowered) {
     }
 }
 
-/// True for a body that has nothing to do with a service.
+/// The bodies in which a call that names no known instance stands at any
+/// depth: one of [`Sites::unread`] or [`Sites::unmade`]. What each run
+/// chooses for a mesh or a dispatch is not among what is unknown here.
+fn unknown(services: &Services) -> BTreeSet<BodyId> {
+    let mut waiting: Vec<BodyId> = services
+        .bodies()
+        .filter(|(_, sites)| !sites.unread.is_empty() || !sites.unmade.is_empty())
+        .map(|(body, _)| body)
+        .collect();
+    let mut unknown = BTreeSet::new();
+    // Nearly every program has none, and then who calls whom says nothing.
+    if waiting.is_empty() {
+        return unknown;
+    }
+    let mut callers: BTreeMap<BodyId, Vec<BodyId>> = BTreeMap::new();
+    for (body, sites) in services.bodies() {
+        for call in &sites.calls {
+            callers.entry(call.body).or_default().push(body);
+        }
+    }
+    while let Some(body) = waiting.pop() {
+        if unknown.insert(body) {
+            waiting.extend(callers.get(&body).into_iter().flatten());
+        }
+    }
+    unknown
+}
+
+/// True for a body that has nothing known to do with a service.
 fn says_nothing(sites: &Sites) -> bool {
     sites.reaches.is_empty()
         && sites.channels.is_empty()
@@ -64,6 +94,8 @@ struct Names<'a> {
     program: &'a Program,
     instances: &'a Instances,
     services: &'a Services,
+    /// The bodies that reach a call of no known instance.
+    unknown: &'a BTreeSet<BodyId>,
 }
 
 impl Names<'_> {
@@ -106,7 +138,9 @@ impl Names<'_> {
         }
         for call in &sites.calls {
             let reached = self.services.sites(call.body);
-            if reached.is_some_and(|sites| !sites.reaches.is_empty()) {
+            if self.unknown.contains(&call.body)
+                || reached.is_some_and(|sites| !sites.reaches.is_empty())
+            {
                 let _ = writeln!(
                     out,
                     "  composes {}{} {}",
@@ -134,6 +168,7 @@ impl Names<'_> {
             };
             let counted = match channel.composed {
                 Composed::Once => "",
+                Composed::MemberOnly => " member input only",
                 Composed::CountedAtConstruction => " counted at construction",
             };
             let _ = writeln!(
@@ -212,6 +247,9 @@ impl Names<'_> {
             })
             .collect();
         let _ = writeln!(out, "  order {}", order.join(" "));
+        if plan.check_wiring {
+            let _ = writeln!(out, "  check cycles at wiring");
+        }
         for (instance, serving) in &plan.serving {
             let called = if serving.called { "" } else { ", not called" };
             let _ = writeln!(out, "  #{instance} by graph {}{called}", serving.graph);
@@ -251,6 +289,7 @@ impl Names<'_> {
                 let displaced = if served.displaced { " displaced" } else { "" };
                 let crosses = |name: &str, delivery: Option<Delivery>| match delivery {
                     Some(Delivery::FedBack) => format!(" {name} fed back"),
+                    Some(Delivery::Wiring) => format!(" {name} at wiring"),
                     Some(Delivery::Direct) => format!(" {name} direct"),
                     None => String::new(),
                 };

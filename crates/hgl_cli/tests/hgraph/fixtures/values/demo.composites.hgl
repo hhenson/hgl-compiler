@@ -26,8 +26,8 @@ struct Tag {
 
 struct Book {
     owner: str
-    tags: set<str> = []
-    prices: dict<str, i64> = []
+    tags: set<str> = {,}
+    prices: dict<str, i64> = {:}
     side: Side? = null
     points: list<Point> = []
 }
@@ -101,8 +101,8 @@ struct std {
 # among them.
 struct Stocked {
     items: list<i64>? = []
-    tags: set<str>? = []
-    book: dict<str, i64>? = []
+    tags: set<str>? = {,}
+    book: dict<str, i64>? = {:}
     kept: atomic<list<i64>>? = []
 }
 
@@ -184,7 +184,7 @@ const fn read_before() -> Point {
 # EXPR-3: "A key the dictionary has not is added"; a compound assignment
 # reads the place first.
 const fn counted(words: list<str>) -> dict<str, i64> {
-    var counts: dict<str, i64> = []
+    var counts: dict<str, i64> = {:}
     for word in words {
         if get(counts, word) == null {
             counts[word] = 1
@@ -228,7 +228,7 @@ const fn holds(members: set<str>, wanted: str) -> bool {
 }
 
 # A set a call gives, looped over: it is held whole for the loop.
-const fn tags() -> set<str> => ["a", "b"]
+const fn tags() -> set<str> => {"a", "b"}
 
 const fn tag_count() -> i64 {
     var count = 0
@@ -264,15 +264,15 @@ const fn moved_in(book: dict<str, Point>) -> dict<str, Point> {
 # TYPE-16: deltas as values, and their properties.
 const fn arrived(change: delta<set<str>>) -> set<str> => change.added
 
-const fn joined(name: str) -> delta<set<str>> => delta<set<str>>(added: [name])
+const fn joined(name: str) -> delta<set<str>> => delta<set<str>>(added: {name,})
 
 const fn cleared() -> delta<f64?> => delta<f64?>()
 
 const fn seven() -> delta<i64?> => delta<i64?>(value: 7)
 
-const fn booked() -> delta<dict<str, i64>> => delta<dict<str, i64>>(updated: ["a": 1], removed: ["b"])
+const fn booked() -> delta<dict<str, i64>> => delta<dict<str, i64>>(updated: {"a": 1}, removed: {"b",})
 
-const fn listed() -> delta<list<i64>> => delta<list<i64>>(updated: [0: 4], removed: [1])
+const fn listed() -> delta<list<i64>> => delta<list<i64>>(updated: {0: 4}, removed: {1,})
 
 const fn nudged() -> delta<Point> => delta<Point>(x: 1.0)
 
@@ -280,10 +280,10 @@ const fn nudged() -> delta<Point> => delta<Point>(x: 1.0)
 # running statements.
 const fn listed_in_order() -> delta<list<i64>> {
     var at = 0
-    return delta<list<i64>>(removed: [at], updated: [{
+    return delta<list<i64>>(removed: {at,}, updated: {{
         at = 2
         at
-    }: 9])
+    }: 9})
 }
 
 const fn pair_change() -> delta<tuple<f64, i64>> => (1.0, null)
@@ -371,45 +371,45 @@ test arguments_are_evaluated_in_the_order_written {
 }
 
 test sets_have_no_order {
-    let made: set<i64> = [3, 1, 2]
-    assert made == [1, 2, 3]
-    assert made != [1, 2]
-    let empty: set<str> = []
-    assert empty == []
+    let made: set<i64> = {3, 1, 2}
+    assert made == {1, 2, 3}
+    assert made != {1, 2}
+    let empty: set<str> = {,}
+    assert empty == {,}
     var one = 1
-    assert size([1, 2, one]) == 2
+    assert size({1, 2, one}) == 2
     var zero = 0
-    let tags: set<Tag> = [Tag(name: "a"), Tag(name: "a", rank: zero)]
-    assert tags == [Tag(name: "a")]
-    assert holds(["a", "b"], "b") && !holds(["a"], "b")
+    let tags: set<Tag> = {Tag(name: "a"), Tag(name: "a", rank: zero)}
+    assert tags == {Tag(name: "a"),}
+    assert holds({"a", "b"}, "b") && !holds({"a",}, "b")
     assert tag_count() == 2
 }
 
 test dictionaries_read_add_and_loop {
-    let book: dict<str, i64> = ["a": 1, "b": 2]
+    let book: dict<str, i64> = {"a": 1, "b": 2}
     assert book["a"] == 1
-    assert book == ["b": 2, "a": 1]
+    assert book == {"b": 2, "a": 1}
     assert get(book, "c") == null
     let found: i64? = get(book, "b")
     assert found == 2
     # ERR-6: a strict read distinguishes a held null from an absent key.
-    let maybes: dict<str, i64?> = ["a": null, "b": 2]
+    let maybes: dict<str, i64?> = {"a": null, "b": 2}
     assert maybes["a"] == null && maybes["b"] == 2
     assert raises("value.missing_key") { let absent = maybes["c"] }
     assert total(book) == 3
-    assert counted(["x", "y", "x"]) == ["x": 2, "y": 1]
-    assert bumped(book, "b") == ["a": 1, "b": 3]
-    assert doubled_all(["a": 1]) == ["a": 2, "extra": 0]
-    let shelf = Book(owner: "o", prices: ["a": 5])
+    assert counted(["x", "y", "x"]) == {"x": 2, "y": 1}
+    assert bumped(book, "b") == {"a": 1, "b": 3}
+    assert doubled_all({"a": 1}) == {"a": 2, "extra": 0}
+    let shelf = Book(owner: "o", prices: {"a": 5})
     assert price_of(shelf, "a") == 5
     assert first_price([shelf]) == 5
-    assert moved_in(["a": Point(x: 1.0)]) == ["a": Point(x: 9.0)]
-    let odd: dict<str, f64> = ["n": 0.0 / 0.0]
+    assert moved_in({"a": Point(x: 1.0)}) == {"a": Point(x: 9.0)}
+    let odd: dict<str, f64> = {"n": 0.0 / 0.0}
     assert odd != odd
 }
 
 test a_missing_key_fails {
-    let book: dict<str, i64> = ["a": 1]
+    let book: dict<str, i64> = {"a": 1}
     assert raises("value.missing_key") {
         let none = book["b"]
     }
@@ -423,25 +423,25 @@ const fn failing() -> i64 => [1][5]
 # EXPR-3: the key is added where the value is assigned; a value that
 # fails adds none.
 test a_failing_value_adds_no_key {
-    var book: dict<str, i64> = ["a": 1]
+    var book: dict<str, i64> = {"a": 1}
     assert raises("value.index_out_of_range") {
         book["b"] = failing()
     }
-    assert book == ["a": 1]
-    var rows: list<dict<str, i64>> = [["a": 1]]
+    assert book == {"a": 1}
+    var rows: list<dict<str, i64>> = [{"a": 1}]
     assert raises("value.index_out_of_range") {
         rows[0]["b"] = {
             let none = 0
             failing()
         }
     }
-    assert rows == [["a": 1]]
+    assert rows == [{"a": 1}]
 }
 
 # GEN-20a, FN-15: a dictionary's place is looked up after its key and
 # the value.
 test a_dictionarys_place_comes_after_its_key {
-    var rows: list<dict<str, i64>> = [["a": 1]]
+    var rows: list<dict<str, i64>> = [{"a": 1}]
     var seen = 0
     assert raises("value.index_out_of_range") {
         rows[5][{
@@ -450,23 +450,23 @@ test a_dictionarys_place_comes_after_its_key {
         }] = 1
     }
     assert seen == 1
-    let names: dict<str, str> = ["a": "b"]
+    let names: dict<str, str> = {"a": "b"}
     assert raises("value.missing_key") {
         rows[5][names["missing"]] = 1
     }
     rows[0][names["a"]] = 2
-    assert rows == [["a": 1, "b": 2]]
-    var shelves: dict<str, list<i64>> = []
+    assert rows == [{"a": 1, "b": 2}]
+    var shelves: dict<str, list<i64>> = {:}
     shelves["q"][0] = {
         shelves["q"] = [1, 2]
         5
     }
-    assert shelves == ["q": [5, 2]]
+    assert shelves == {"q": [5, 2]}
 }
 
 # EXPR-18: a compound assignment reads an entry after its right operand.
 test an_entry_is_read_after_the_right_operand {
-    var book: dict<str, i64> = ["a": 1]
+    var book: dict<str, i64> = {"a": 1}
     let zero = 0
     assert raises("numeric.division_by_zero") {
         book["b"] += 10 // zero
@@ -478,20 +478,20 @@ test an_entry_is_read_after_the_right_operand {
         book["b"] = 3
         4
     }
-    assert book == ["a": 1, "b": 7]
+    assert book == {"a": 1, "b": 7}
 }
 
 test deltas_are_values {
-    assert arrived(joined("a")) == ["a"]
-    assert joined("a").removed == []
+    assert arrived(joined("a")) == {"a",}
+    assert joined("a").removed == {,}
     assert cleared().value == null
     assert seven().value == 7
-    assert booked().updated == ["a": 1]
-    assert booked().removed == ["b"]
-    assert listed().updated == [0: 4]
-    assert listed().removed == [1]
+    assert booked().updated == {"a": 1}
+    assert booked().removed == {"b",}
+    assert listed().updated == {0: 4}
+    assert listed().removed == {1,}
     assert listed().size_modified == null
-    assert listed_in_order().removed == [0] && listed_in_order().updated == [2: 9]
+    assert listed_in_order().removed == {0,} && listed_in_order().updated == {2: 9}
     assert nudged().x == 1.0
     assert nudged().y == null
     assert pair_change() == (1.0, null)
@@ -523,8 +523,8 @@ test bits_are_held_as_they_were_read {
         on
     })
     assert !made.first && made.on == [true, true]
-    let members: set<bool> = [true, false, on[0]]
-    assert members == [false, true]
+    let members: set<bool> = {true, false, on[0]}
+    assert members == {false, true}
 }
 
 test a_var_place_is_taken_where_the_call_is_made {
@@ -542,7 +542,7 @@ test a_var_place_is_taken_where_the_call_is_made {
 }
 
 test a_nullable_delta_is_no_nullable {
-    let book: dict<str, delta<i64?>> = ["a": delta<i64?>()]
+    let book: dict<str, delta<i64?>> = {"a": delta<i64?>()}
     assert get(book, "a") != null
     assert look(book, "a") == delta<i64?>()
     assert look(book, "missing") == null

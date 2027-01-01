@@ -1,6 +1,8 @@
 //! Core's executable cases through the Rust driver. The builder runs this
 //! with the other tests that need Cargo, in hgl-rust-cargo.
 
+use hgl_diagnostics::Diagnostic;
+use hgl_driver::launch::select_tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -15,9 +17,16 @@ const LIST: &str = include_str!("../../../../runtime/rust/ci/passing_cases.toml"
 
 /// TST-14, SDOC-9: supply core's source just once, alongside its own pack,
 /// so the documentation examples run there. TST-17 leaves integration out.
-fn run_pack(pack: &str, keep: &Path) -> Vec<(String, CaseOutcome)> {
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core");
+///
+/// The pack has a workspace of its own, so that the packs can run at once.
+fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
+    // Not `scratch`: the caller runs `alone`.
+    let directory = tempfile::tempdir().unwrap();
+    let keep = directory.path();
+    shared_runtime::write_to(keep);
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core");
     let mut args = arguments(&core.join("tests").join(pack), keep);
+    args.jobs = Some(jobs);
     if pack == CORE {
         args.roots.push(SourcePath::given(core.join("hgl")));
     }
@@ -47,37 +56,167 @@ fn run_pack(pack: &str, keep: &Path) -> Vec<(String, CaseOutcome)> {
     } else {
         run_cases(&chosen, Err("no runnable tests"), false)
     };
+    let blocked: BTreeMap<_, _> = output
+        .tests
+        .iter()
+        .filter_map(|test| Some((test.identity(), test.blocked.as_ref()?)))
+        .collect();
     chosen
         .into_iter()
         .zip(outcomes)
-        .map(|(case, (outcome, _))| (case.identity.clone(), outcome))
-        .collect()
-}
-
-/// Drop the source location and group backtick-quoted names and types.
-fn reason(message: &str) -> String {
-    let message = message
-        .split_once(": ")
-        .filter(|(place, _)| place.contains(".hgl:"))
-        .map_or(message, |(_, text)| text);
-    message
-        .split('`')
-        .enumerate()
-        .map(|(i, part)| match (i % 2, part) {
-            (0, _) => part,
-            (_, "eval") => "`eval`",
-            _ => "…",
+        .map(|(case, (mut outcome, _))| {
+            // Only the counter consumes these outcomes. Keep failure details intact.
+            if let CaseOutcome::NotRun(detail)
+            | CaseOutcome::Unsupported {
+                details: detail, ..
+            } = &mut outcome
+            {
+                *detail = grouped_reason(detail, blocked.get(&case.identity).copied());
+            }
+            (case.identity.clone(), outcome)
         })
         .collect()
 }
 
+/// Group the original diagnostic message or the runner's own reason.
+fn grouped_reason(detail: &str, diagnostic: Option<&Diagnostic>) -> String {
+    let Some(diagnostic) = diagnostic else {
+        return reason(detail);
+    };
+    let mut grouped = reason(&diagnostic.message);
+    for note in &diagnostic.notes {
+        write!(grouped, " ({})", reason(note)).unwrap();
+    }
+    grouped
+}
+
+/// Group backtick-quoted names and types, keeping constructs named in refusals.
+fn reason(message: &str) -> String {
+    let mut parts = message.split('`');
+    let mut plain = parts.next().unwrap();
+    let mut grouped = String::from(plain);
+    while let Some(quoted) = parts.next() {
+        let Some(after) = parts.next() else {
+            // An unmatched backtick is part of the original message.
+            grouped.push('`');
+            grouped.push_str(quoted);
+            break;
+        };
+        if fixed_construct(plain, quoted, after) {
+            grouped.push('`');
+            grouped.push_str(quoted);
+            grouped.push('`');
+        } else {
+            grouped.push('…');
+        }
+        grouped.push_str(after);
+        plain = after;
+    }
+    grouped
+}
+
+/// Recognise construct spellings in the wording that introduces them.
+fn fixed_construct(before: &str, quoted: &str, after: &str) -> bool {
+    if before.ends_with("a nonliteral ") && after.starts_with(" bound") {
+        return matches!(quoted, "start" | "end" | "length");
+    }
+    match quoted {
+        "map" | "reduce" => {
+            before.ends_with("a ") || before.ends_with("core's ") || before == " or "
+        }
+        "capture" | "case" | "for" | "ref" | "return" | "start" | "stop" | "switch" | "while" => {
+            before.ends_with("a ") || before.ends_with("the ")
+        }
+        "any" | "expect" | "if" => before.ends_with("an "),
+        "cache" | "state" => before.ends_with("the "),
+        "eval" => before.ends_with("an ") || before.ends_with("an unrecognized "),
+        "format" => before.ends_with(" in "),
+        "Call.text" => before.ends_with(" with "),
+        "Typed" => before.ends_with("a "),
+        "keys" => before.ends_with(" with "),
+        ".left" => before.ends_with(" join "),
+        "let" | "var" => before.ends_with(" a "),
+        "list<T>" => before.ends_with("unsized "),
+        "null" => before.ends_with("a ") || before.ends_with("supplied as "),
+        _ => false,
+    }
+}
+
 #[test]
-fn reasons_group_names_and_types_across_files() {
+fn refusal_buckets_use_the_original_diagnostic_message() {
+    use hgl_diagnostics::{Code, Location};
+    use hgl_source::Span;
+
+    let mut sources = SourceMap::new();
+    let short = sources.add("a.hgl", "module a\n").unwrap();
+    let long = sources.add("a.hgl:1:1: b.hgl", "module b\n").unwrap();
+    let diagnostic = |file, message| {
+        Diagnostic::error(
+            Category::Build,
+            Code::Local("test.unsupported"),
+            Location::new(file, Span::new(0, 1)),
+            message,
+        )
+        .with_note("tracked by an issue")
+    };
+    let short = diagnostic(short, "b.hgl:1:1: unsupported");
+    let long = diagnostic(long, "unsupported");
+    let formatted = CaseOutcome::blocked(&short, &sources);
+    assert_eq!(formatted, CaseOutcome::blocked(&long, &sources));
+    let detail = formatted.reason().unwrap();
     assert_eq!(
-        reason("a.hgl:1:2: the node `one` of type `list<i64>`"),
-        reason("b.hgl:3:4: the node `two` of type `list<f64>`")
+        grouped_reason(detail, Some(&short)),
+        "b.hgl:1:1: unsupported (tracked by an issue)"
     );
+    assert_eq!(
+        grouped_reason(detail, Some(&long)),
+        "unsupported (tracked by an issue)"
+    );
+
+    let runner = "could not open a.hgl:1:2: unsupported";
+    assert_eq!(grouped_reason(runner, None), runner);
+}
+
+#[test]
+fn reasons_group_names_and_types() {
+    assert_eq!(
+        reason("the node `one` of type `list<i64>`"),
+        reason("the node `two` of type `list<f64>`")
+    );
+    assert_eq!(reason("the lifted call of `map`"), "the lifted call of …");
     assert_ne!(reason("the node `one`"), reason("the type `one`"));
+    for detail in [
+        "the hgl-rust target does not write a `map` yet",
+        "the hgl-rust target does not write a `reduce` yet",
+        "the hgl-rust target does not write an unrecognized `eval` argument form yet",
+        "the hgl-rust target does not write a nonliteral `start` bound yet",
+        "the hgl-rust target does not write a nonliteral `end` bound yet",
+        "the hgl-rust target does not write a nonliteral `length` bound yet",
+    ] {
+        assert_eq!(reason(detail), detail);
+    }
+    assert_eq!(
+        reason(
+            "the hgl-rust target does not write a `map` over a connection of `dict<str, i64>` yet"
+        ),
+        "the hgl-rust target does not write a `map` over a connection of … yet"
+    );
+}
+
+/// Read the expected passes and reject duplicate case identities.
+fn passing_cases() -> BTreeSet<String> {
+    let list: toml::Table = LIST.parse().unwrap();
+    let mut expected = BTreeSet::new();
+    for case in list["passing"].as_array().unwrap() {
+        let name = case.as_str().unwrap();
+        assert!(expected.insert(name.to_owned()), "duplicate entry: {name}");
+    }
+    expected
+}
+
+#[test]
+fn the_passing_cases_list_has_unique_names() {
+    assert!(!passing_cases().is_empty(), "passing_cases.toml is empty");
 }
 
 /// TST-15: a failed case always fails the check. For cases not run, only
@@ -87,27 +226,53 @@ fn reasons_group_names_and_types_across_files() {
 fn core_cases_that_pass() {
     // The CLI gives the parser and analyser more stack than a test thread has.
     let limits = Limits::default();
-    let worker = std::thread::Builder::new()
-        .stack_size(limits.stack_size().max(hgl_analyser::stack_size(limits)))
-        .spawn(check_packs)
-        .unwrap();
-    // Keep the original failure and the names it reported.
-    if let Err(failure) = worker.join() {
-        std::panic::resume_unwind(failure);
+    let stack = limits.stack_size().max(hgl_analyser::stack_size(limits));
+    // Without an explicit budget, libtest may have just one thread.
+    let _alone = alone();
+    let budget = test_threads().map_or(1, NonZeroUsize::get);
+    let mut ran = Vec::new();
+    for packs in PACKS.chunks(budget) {
+        // The scope waits for every worker even if a later spawn fails.
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for (index, &pack) in packs.iter().enumerate() {
+                // Each pack builds before it launches tests. Give the first
+                // packs one extra job each for the remainder of the division.
+                let extra = usize::from(index < budget % packs.len());
+                let jobs = NonZeroUsize::new(budget / packs.len() + extra).unwrap();
+                let worker = std::thread::Builder::new()
+                    .stack_size(stack)
+                    .spawn_scoped(scope, move || run_pack(pack, jobs))
+                    .unwrap();
+                workers.push((pack, worker));
+            }
+            ran.extend(
+                workers
+                    .into_iter()
+                    .map(|(pack, worker)| (pack, worker.join())),
+            );
+        });
     }
+    // Keep the original failure and the names it reported.
+    let cases = ran.into_iter().map(|(pack, ran)| {
+        let cases = ran.unwrap_or_else(|failure| std::panic::resume_unwind(failure));
+        (pack, cases)
+    });
+    check_packs(cases.collect());
 }
 
-fn check_packs() {
-    let directory = scratch();
+/// Holds the outcomes of each pack to the list of the cases that pass.
+fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
     let mut passed = BTreeSet::new();
     let mut problems = Vec::new();
     let mut reasons = BTreeMap::<String, usize>::new();
+    // Why each case was not run, for the report of one that is lost.
+    let mut skips = BTreeMap::<String, String>::new();
     let mut table = format!(
         "{:32} {:>6} {:>6} {:>7} {:>5}\n",
         "hgl-rust", "passed", "failed", "not run", "total"
     );
-    for pack in PACKS {
-        let cases = run_pack(pack, directory.path());
+    for (pack, cases) in packs {
         let total = cases.len();
         let (mut passes, mut failed, mut skipped) = (0, 0, 0);
         for (name, outcome) in cases {
@@ -127,7 +292,8 @@ fn check_packs() {
                     details: detail, ..
                 } => {
                     skipped += 1;
-                    *reasons.entry(reason(&detail)).or_default() += 1;
+                    *reasons.entry(detail.clone()).or_default() += 1;
+                    skips.insert(name, detail);
                 }
             }
         }
@@ -149,14 +315,12 @@ fn check_packs() {
         fs::write(path, &table).unwrap();
     }
 
-    let list: toml::Table = LIST.parse().unwrap();
-    let mut expected = BTreeSet::new();
-    for case in list["passing"].as_array().unwrap() {
-        let name = case.as_str().unwrap();
-        assert!(expected.insert(name.to_owned()), "duplicate entry: {name}");
-    }
+    let expected = passing_cases();
     for name in expected.difference(&passed) {
-        problems.push(format!("no longer passes: {name}"));
+        let why = skips
+            .get(name)
+            .map_or("no such case, or it failed", String::as_str);
+        problems.push(format!("no longer passes: {name}: {why}"));
     }
     for name in passed.difference(&expected) {
         problems.push(format!("new pass, add to passing_cases.toml: {name}"));

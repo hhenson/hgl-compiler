@@ -6,7 +6,7 @@
 //! In a body these are GEN-7's I11 and I10. A signature and a struct's
 //! declaration are held to the rules themselves, by the types an instance
 //! gives them. Part of the typing pass ([`super`]); the instance walk
-//! (`values/requirements/instances`) asks for the reports and moves each
+//! (`values/instance_walk`) asks for the reports and moves each
 //! to the call, or the written application, that makes the instance
 //! (GEN-7p).
 //!
@@ -20,9 +20,10 @@
 use crate::substitution::Specialization;
 use crate::values::tables::BranchTables;
 use crate::values::written::OperandUses;
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::body::Slot;
+use crate::declared::packs_of;
 use crate::hir::TypePackArgument;
 use crate::key_types::applied_packs;
 use crate::pack_types::PackTypes;
@@ -30,8 +31,8 @@ use crate::program::{Program, Role};
 use crate::signals::is_signal;
 use crate::type_parts::too_large;
 use crate::types::{
-    Argument, ConstantValue, Detail, FunctionType, GenericKind, GenericParameter, NamedKind,
-    Parameter, Signature, Type,
+    Argument, ConstantValue, Detail, FunctionType, GenericKind, NamedKind, Parameter, Signature,
+    Type,
 };
 use crate::{codes, error};
 
@@ -88,6 +89,7 @@ pub(crate) fn instance_types(
     program: &Program,
     callee: (usize, usize),
     (given, packs_given): (&[Argument], &[TypePackArgument]),
+    composes: impl Fn(Location) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) {
@@ -114,7 +116,10 @@ pub(crate) fn instance_types(
         _ => return,
     };
     let signals = SignalInputs::new(program, signature, given, packs_given);
-    let written = written_types(program, callee, signature).into_iter();
+    // CTRL-16, GEN-10c: only count spreads in arms and passes this instance composes.
+    let written = written_types(program, callee, signature)
+        .into_iter()
+        .filter(|written| composes(written.at));
     types_stand(program, written, &signals, project, diagnostics);
 }
 
@@ -148,15 +153,11 @@ fn types_stand<'t>(
         // matters. A signal result is already barred by TYPE-12 below.
         if let Some(target) = written.dependent_ref()
             && let Some(bound) = project(target)
-            && (matches!(bound.omission_removed(), Type::RollingWindow { .. })
-                || (written.place == Place::RefInput && is_signal(&bound)))
+            && invalid_ref_target(&bound, written.place == Place::RefInput)
         {
-            diagnostics.emit(error(
-                Category::FunctionKind,
-                codes::REF_POSITION,
+            diagnostics.emit(ref_position_error(
                 written.at,
-                format!("this instance gives `{target}` the type `{bound}`, which cannot be marked `ref`"),
-                "FN-16",
+                format!("this instance gives `{target}` the type `{bound}`"),
             ));
             return;
         }
@@ -192,6 +193,22 @@ fn types_stand<'t>(
             }
         }
     }
+}
+
+/// FN-16: only the whole type under a ref mark matters.
+pub(super) fn invalid_ref_target(ty: &Type, input: bool) -> bool {
+    matches!(ty.omission_removed(), Type::RollingWindow { .. }) || input && is_signal(ty)
+}
+
+/// FN-16: a resolved ref mark rejects at the site selected by the reader.
+pub(super) fn ref_position_error(at: Location, target: String) -> Diagnostic {
+    error(
+        Category::FunctionKind,
+        codes::REF_POSITION,
+        at,
+        format!("{target}, which cannot be marked `ref`"),
+        "FN-16",
+    )
 }
 
 /// Where a written type stands for TYPE-12 and FN-16.
@@ -380,7 +397,12 @@ impl<'g> SignalInputs<'g> {
                             // GEN-17: a key a value parameter gives is known
                             // here. One a loop binds is not: the body's
                             // reading judges each pass.
-                            let key = self.program.specialize_constant(&key.value, &self.map);
+                            let key = self.program.specialize_constant(
+                                None,
+                                &crate::constant::Constants::unscoped(),
+                                &key.value,
+                                &self.map,
+                            );
                             matches!(key, ConstantValue::Str(_) | ConstantValue::Int(_))
                                 && pack.member(&key).is_some_and(is_signal)
                         })
@@ -600,15 +622,6 @@ fn type_packs(signature: &Signature) -> Vec<Location> {
     packs_of(&signature.generics)
 }
 
-/// Where each type pack among `generics` is declared.
-fn packs_of(generics: &[GenericParameter]) -> Vec<Location> {
-    generics
-        .iter()
-        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|generic| generic.at)
-        .collect()
-}
-
 /// Whether a struct application in `ty`, at any depth, has an expansion of
 /// a type pack among its own arguments. `...Ts` is held as the pack's
 /// parameter itself ([`Type::Expansion`]).
@@ -726,6 +739,7 @@ fn a_signal_in_a_named_pack_requires_a_temporal_function_type() {
             &program,
             (0, declaration),
             (&[], &[pack]),
+            |_| true,
             |_| None,
             &mut diagnostics,
         );

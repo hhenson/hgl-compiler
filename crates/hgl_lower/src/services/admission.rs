@@ -33,12 +33,13 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
-use super::bodies::{Bodies, BodyId, Id, Path, Received, Sites, Table, key};
-use super::unmade::{Unmade, Use as Used, WhyUnmade};
+use super::bodies::{Bodies, BodyId, ChannelCall, Composed, Id, Path, Received, Sites, Table, key};
+use super::unmade::{Searched, Unmade, Use as Used, WhyUnmade};
 use super::{
     AdaptorGraph, Binding, Run, Send, Served, ServicePlan, Serving, bind_of, options, short,
 };
 use crate::codes;
+use crate::work::{Work, note};
 
 /// A use of a generic binding: its module and its place there, and its
 /// adaptor with the generic arguments. Their text is no identity: two
@@ -71,15 +72,36 @@ pub(super) fn failure(
     Diagnostic::error(Category::Phase, Code::Local(code), at, message).with_rule(rule)
 }
 
-/// Puts `reports` in `diagnostics`, each once however many runs fail alike.
-pub(super) fn tell(reports: Vec<Diagnostic>, diagnostics: &mut Diagnostics) {
-    for report in reports {
-        let told = diagnostics.as_slice().iter().any(|told| {
-            (told.code, told.primary, &told.message)
-                == (report.code, report.primary, &report.message)
-        });
-        if !told {
-            diagnostics.emit(report);
+/// A sink that has each report once, however many runs fail alike.
+pub(super) struct Told<'d> {
+    diagnostics: &'d mut Diagnostics,
+    /// The messages in it, by the code and the place of each.
+    known: HashMap<(Code, Location), HashSet<String>>,
+}
+
+impl<'d> Told<'d> {
+    /// `diagnostics`, with what it has already.
+    pub(super) fn of(diagnostics: &'d mut Diagnostics) -> Self {
+        let mut known: HashMap<_, HashSet<String>> = HashMap::new();
+        for told in diagnostics.as_slice() {
+            let messages = known.entry((told.code.clone(), told.primary)).or_default();
+            messages.insert(told.message.clone());
+        }
+        Told { diagnostics, known }
+    }
+
+    /// Puts each of `reports` that is not in the sink there, in order.
+    pub(super) fn tell(&mut self, reports: Vec<Diagnostic>) {
+        for report in reports {
+            note(Work::ReportLookup);
+            let known = self
+                .known
+                .entry((report.code.clone(), report.primary))
+                .or_default();
+            if !known.contains(&report.message) {
+                known.insert(report.message.clone());
+                self.diagnostics.emit(report);
+            }
         }
     }
 }
@@ -135,6 +157,7 @@ impl Admission {
                 sends: Vec::new(),
                 entry: Sites::default(),
                 order: Vec::new(),
+                check_wiring: false,
                 composition: Vec::new(),
                 hosts: Vec::new(),
             },
@@ -176,18 +199,18 @@ impl Admission {
     }
 
     /// The plan, once every round is over: `None` where there is nothing to
-    /// plan. What a run fails on is put in `diagnostics`, once however many
+    /// plan. What a run fails on is put in `told`, once however many
     /// runs fail alike, and the first of it is the error given here. That
     /// has no report only where the analyser rejected the program. (It is
     /// boxed as a `Diagnostic` is large beside a plan that is not there.)
     pub(super) fn end(
         self,
-        diagnostics: &mut Diagnostics,
+        told: &mut Told<'_>,
     ) -> Result<Option<ServicePlan>, Option<Box<Diagnostic>>> {
         // One that still waits had a request that the pass rejected.
         let failed = self.failed || !self.finished || !self.failures.is_empty();
         let report = self.failures.first().cloned().or(self.rejected);
-        tell(self.failures, diagnostics);
+        told.tell(self.failures);
         if failed {
             return Err(report.map(Box::new));
         }
@@ -368,7 +391,7 @@ impl Step<'_, '_, '_> {
         };
         let bodies = self.shared.bodies;
         let unmade = bodies.unmade(callee, Used::Call(arguments), binding.at)?;
-        let calls = bodies.may_call_a_service(unmade.declaration);
+        let calls = bodies.may_call_a_service(&mut Searched::default(), unmade.declaration);
         calls.then(|| self.unmade(unmade))
     }
 
@@ -492,6 +515,7 @@ impl Step<'_, '_, '_> {
             path,
             applied,
             serves,
+            burst_checks: Vec::new(),
         });
     }
 
@@ -701,7 +725,7 @@ impl Step<'_, '_, '_> {
             self.fail(self.unmade(unmade));
         }
         for (instance, at) in reached {
-            self.called(instance, at, graph);
+            self.require_instance(instance, at, graph);
         }
     }
 
@@ -715,6 +739,8 @@ impl Step<'_, '_, '_> {
         };
         let mut found = Reached::default();
         let mut seen = BTreeSet::new();
+        let mut named = BTreeSet::new();
+        let mut searched = Searched::default();
         // Each body with the last call outside core on the way to it.
         let mut waiting = VecDeque::from([(root, None)]);
         while let Some((sites, outside)) = waiting.pop_front() {
@@ -723,8 +749,8 @@ impl Step<'_, '_, '_> {
                 _ => at,
             };
             for client in &sites.clients {
-                let mut known = found.instances.iter();
-                if !known.any(|(known, _)| *known == client.instance) {
+                note(Work::ReachedLookup);
+                if named.insert(client.instance) {
                     found.instances.push((client.instance, place(client.at)));
                 }
             }
@@ -754,7 +780,7 @@ impl Step<'_, '_, '_> {
             let dispatches = sites
                 .dispatched
                 .iter()
-                .map(|(at, id, chosen)| (*at, *id, chosen));
+                .map(|(at, id, chosen, _)| (*at, *id, chosen));
             let bodies = self.shared.bodies;
             for (at, id, chosen) in asks.chain(dispatches) {
                 let mut missing = |declaration| {
@@ -765,7 +791,7 @@ impl Step<'_, '_, '_> {
                     });
                 };
                 let Some(targets) = crate::meshes::choices(program, view, chosen) else {
-                    if bodies.may_call_a_service(id) {
+                    if bodies.may_call_a_service(&mut searched, id) {
                         missing(id);
                     }
                     continue;
@@ -773,7 +799,7 @@ impl Step<'_, '_, '_> {
                 for (declaration, body) in targets {
                     if let Some(body) = body {
                         follow(body, at);
-                    } else if bodies.implementation_calls_service(declaration) {
+                    } else if bodies.implementation_calls_service(&mut searched, declaration) {
                         missing(declaration);
                     }
                 }
@@ -790,8 +816,13 @@ impl Step<'_, '_, '_> {
     fn may_be_another(&mut self, instance: usize, at: Location) -> bool {
         let all = &self.shared.table.all;
         let this = &all[instance];
+        // SVC-3b: without arguments the instance key already settles identity.
+        if this.generics.is_empty() && this.type_packs.is_empty() {
+            return false;
+        }
         let mut serving = self.state.plan.serving.iter();
         let Some((&other, served)) = serving.find(|&(&other, _)| {
+            note(Work::InstanceComparison);
             let other = (other != instance).then(|| &all[other]);
             other.is_some_and(|other| {
                 (other.interface, &other.path) == (this.interface, &this.path)
@@ -822,10 +853,10 @@ impl Step<'_, '_, '_> {
         true
     }
 
-    /// Joins `instance`, called at `at`, to what serves it (SVC-11 item
+    /// Joins a call to what serves it (SVC-11 item
     /// 7), a generic binding instantiated for it where none is written for
     /// its arguments (SVC-3b items 5 and 6).
-    fn called(&mut self, instance: usize, at: Location, graph: Option<usize>) {
+    fn require_instance(&mut self, instance: usize, at: Location, graph: Option<usize>) {
         if self.state.unread_bind || self.may_be_another(instance, at) {
             return;
         }
@@ -951,6 +982,10 @@ impl Step<'_, '_, '_> {
     fn channels(&mut self, sites: &Sites, graph: usize) {
         let program = self.shared.bodies.program;
         for (call, channel) in sites.channels.iter().enumerate() {
+            // SVC-13: a port slot for a skipped call needs no bound instance.
+            if channel.composed == Composed::MemberOnly {
+                continue;
+            }
             let path = channel
                 .path
                 .clone()
@@ -961,7 +996,7 @@ impl Step<'_, '_, '_> {
                 .table
                 .number(program, channel.channel, arguments, path);
             let Some(instance) = number else { continue };
-            self.called(instance, channel.at, Some(graph));
+            self.require_instance(instance, channel.at, Some(graph));
             let first = *self
                 .state
                 .callers
@@ -999,66 +1034,124 @@ impl Step<'_, '_, '_> {
     /// channel writes (SVC-16 item 4). "A binding that writes no
     /// `max_pending` ... gives this item nothing to compare."
     fn compare_bursts(&mut self) {
+        let bodies = self.shared.sites;
         for index in 0..self.state.plan.sends.len() {
             let send = self.state.plan.sends[index];
-            let graph = &self.state.plan.graphs[send.graph];
-            let Some(channel) = graph
+            let Some(sites) = self.state.plan.graphs[send.graph]
                 .body
-                .and_then(|body| self.shared.sites.get(&body))
-                .map(|sites| &sites.channels[send.call])
+                .and_then(|body| bodies.get(&body))
             else {
                 continue;
             };
-            let Received::Burst(Some(max_burst)) = &channel.received else {
-                continue;
-            };
-            let options = self.options(send.graph);
-            let taken = self.shared.bodies.program.range_bound(max_burst, &options);
-            let binding = self.state.plan.bindings[graph.binding];
-            if let Some(taken) = taken.filter(|taken| *taken <= 0) {
-                // SVC-16 item 2: analysis judges one that reads no option.
-                self.fail(
-                    failure(
-                        hgl_analyser::codes::local::CHANNEL_RECEIVING,
-                        max_burst.at,
-                        format!("`max_burst` is more than zero, and this is {taken}"),
-                        "SVC-16",
-                    )
-                    .with_related(binding.at, "the `bind` that gives its options"),
-                );
-                continue;
-            }
-            let Some(serving) = self.state.plan.serving.get(&send.instance) else {
-                continue;
-            };
-            let server = self.state.plan.graphs[serving.graph].binding;
-            let Some(max_pending) = self
-                .written(server)
-                .and_then(|bind| bind.max_pending.as_ref())
+            self.state.plan.sends[index].compared_at_start = self.check_burst(
+                send.graph,
+                Some(send.instance),
+                &sites.channels[send.call].received,
+            );
+        }
+        // SVC-16 items 2 to 4: a written limit still has to be positive
+        // in an empty loop. Compare with a server only if one is bound.
+        for graph in 0..self.state.plan.graphs.len() {
+            let Some(sites) = self.state.plan.graphs[graph]
+                .body
+                .and_then(|body| bodies.get(&body))
             else {
                 continue;
             };
-            let pending = self.shared.bodies.program.range_bound(max_pending, &[]);
-            let (Some(taken), Some(pending)) = (taken, pending) else {
-                self.state.plan.sends[index].compared_at_start = true;
-                continue;
-            };
-            if taken > pending {
-                let report = failure(
-                    codes::local::BURST_ABOVE_PENDING,
-                    max_burst.at,
-                    format!(
-                        "`max_burst` is {taken}, above the `max_pending` of {pending} that {} is \
-                         bound with",
-                        self.describe(send.instance)
-                    ),
-                    "SVC-16",
-                )
-                .with_related(max_pending.at, "`max_pending` is written here")
-                .with_related(binding.at, "the `bind` of the adaptor that calls it");
-                self.fail(report);
+            for channel in &sites.skipped_bursts {
+                let bound = self.burst_instance(graph, channel);
+                self.check_burst(graph, bound, &channel.received);
+                self.state.plan.graphs[graph].burst_checks.push(bound);
             }
         }
+    }
+
+    /// SVC-16 items 2 and 4: positivity needs no instance. Only a
+    /// matching binding with a written queue limit needs an unread path.
+    fn burst_instance(&mut self, graph: usize, channel: &ChannelCall) -> Option<usize> {
+        let program = self.shared.bodies.program;
+        let arguments = (&channel.generics[..], &channel.type_packs[..]);
+        let find = |path| {
+            self.shared
+                .table
+                .find(program, channel.channel, arguments, path)
+        };
+        if let Some(at) = channel.unread_path {
+            let needs_path = self.state.plan.serving.iter().any(|(&id, serving)| {
+                let instance = &self.shared.table.all[id];
+                let binding = self.state.plan.graphs[serving.graph].binding;
+                instance.interface == channel.channel
+                    && self
+                        .written(binding)
+                        .is_some_and(|bind| bind.max_pending.is_some())
+                    && find(instance.path.clone()) == Some(id)
+            });
+            if needs_path {
+                self.unread(at);
+            }
+            return None;
+        }
+        let path = channel
+            .path
+            .clone()
+            .or_else(|| self.state.plan.graphs[graph].path.clone());
+        find(path).filter(|id| self.state.plan.serving.contains_key(id))
+    }
+
+    /// True if the comparison must wait for the options at startup.
+    fn check_burst(&mut self, graph: usize, instance: Option<usize>, received: &Received) -> bool {
+        let Received::Burst(Some(max_burst)) = received else {
+            return false;
+        };
+        let options = self.options(graph);
+        let taken = self.shared.bodies.program.range_bound(max_burst, &options);
+        let binding = self.state.plan.bindings[self.state.plan.graphs[graph].binding];
+        if let Some(taken) = taken.filter(|taken| *taken <= 0) {
+            // SVC-16 item 2: analysis judges one that reads no option.
+            self.fail(
+                failure(
+                    hgl_analyser::codes::local::CHANNEL_RECEIVING,
+                    max_burst.at,
+                    format!("`max_burst` is more than zero, and this is {taken}"),
+                    "SVC-16",
+                )
+                .with_related(binding.at, "the `bind` that gives its options"),
+            );
+            return false;
+        }
+        let Some(instance) = instance else {
+            return false;
+        };
+        let Some(serving) = self.state.plan.serving.get(&instance) else {
+            return false;
+        };
+        let server = self.state.plan.graphs[serving.graph].binding;
+        let Some(max_pending) = self
+            .written(server)
+            .and_then(|bind| bind.max_pending.as_ref())
+        else {
+            return false;
+        };
+        let pending = self.shared.bodies.program.range_bound(max_pending, &[]);
+        let (Some(taken), Some(pending)) = (taken, pending) else {
+            return true;
+        };
+        if taken > pending {
+            let report = failure(
+                codes::local::BURST_ABOVE_PENDING,
+                max_burst.at,
+                format!(
+                    "`max_burst` is {taken}, above the `max_pending` of {pending} that {} is \
+                         bound with",
+                    self.describe(instance)
+                ),
+                "SVC-16",
+            )
+            .with_related(max_pending.at, "`max_pending` is written here")
+            .with_related(binding.at, "the `bind` of the adaptor that calls it");
+            self.fail(report);
+        }
+        false
     }
 
     /// The options of the graph at `graph` whose values are known, each

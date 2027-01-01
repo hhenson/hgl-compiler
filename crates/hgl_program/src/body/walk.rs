@@ -15,9 +15,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::origin::{OriginId, TokenSite, WrittenForm};
+use hgl_lexer::literal::{MAX_INTEGER_MAGNITUDE, decode_integer};
+
+use super::operators::UnaryOperator;
+use super::origin::{OriginId, TokenRole, TokenSite, WrittenForm};
 use super::owner::{OwnerBody, Slot};
-use super::terms::{Head, Literal, NameKey, Operand, Role, Term, TermId, Use};
+use super::terms::{
+    CoreName, Head, Literal, NameKey, Operand, Primitive, Role, Term, TermId, TypeConstructor, Use,
+};
 
 /// A term reached from the roots of a walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,21 +95,22 @@ pub struct Written {
 /// in the order they were written. A synthetic origin (a missing child,
 /// a recovered wrapper) is left out: it is no written node.
 pub fn written(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec<Written> {
-    written_short_of(body, roots, |_| false)
+    written_short_of(body, roots, |_, _| false)
 }
 
-/// [`written`], short of every term below a root made at a written form
-/// `stop` names, and of what it alone reaches ([`reached_short_of`]).
+/// [`written`], short of every term below a root that `stop` is true of, by
+/// itself or by the written form it was made at, and of what it alone reaches
+/// ([`reached_short_of`]).
 /// A named function the parser recovered inside another owner's body
 /// (TST-1) stays in that owner; a walk of the owner's own body stops at
 /// it.
 pub fn written_short_of(
     body: &OwnerBody,
     roots: impl IntoIterator<Item = Use>,
-    stop: impl Fn(WrittenForm) -> bool,
+    stop: impl Fn(TermId, WrittenForm) -> bool,
 ) -> Vec<Written> {
     let mut seen = HashSet::new();
-    let stop = |term| stop(body.origin(body.term_site(term)).form);
+    let stop = |term| stop(term, body.origin(body.term_site(term)).form);
     let mut out: Vec<Written> = reached_short_of(body, roots, stop)
         .into_iter()
         .filter_map(|reached| {
@@ -245,6 +251,85 @@ pub fn tokens(body: &OwnerBody, used: Use) -> impl Iterator<Item = &TokenSite> {
         .map(|(_, token)| token)
 }
 
+/// The symbol of the operation `used`, `-` or `+` (EXPR-10).
+pub fn operator_token(body: &OwnerBody, used: Use) -> Option<&TokenSite> {
+    body.origin(own(body, used).at)
+        .tokens
+        .iter()
+        .find(|(role, _)| *role == TokenRole::Operator)
+        .map(|(_, token)| token)
+}
+
+/// Whether the unary or binary operation `used` is given configuration,
+/// `-{twice: true} x`: an option may change what it computes.
+/// An empty `{}` is configuration too: its written
+/// node stands among the operation's own, before its last operand.
+pub fn configured(body: &OwnerBody, used: Use) -> bool {
+    let Term::Apply { inputs, .. } = body.term(used.term) else {
+        return false;
+    };
+    if inputs
+        .iter()
+        .any(|input| matches!(input.role, Role::Configuration(_)))
+    {
+        return true;
+    }
+    // The configuration stands after the operator and before the
+    // operand it comes before.
+    let Some(operator) = operator_token(body, used) else {
+        return false;
+    };
+    let Some(after) = inputs.last() else {
+        return false;
+    };
+    let before = body.origin(after.at).span.start;
+    written_within(body, used, operator.span.end, before)
+        .any(|origin| origin.form == WrittenForm::OperatorConfig)
+}
+
+/// The value of an integer literal, an `i64` (TYPE-1). `None` for another
+/// literal, and for one that the lexer has reported.
+pub fn integer(atom: &Literal) -> Option<i64> {
+    match atom {
+        Literal::Integer(text) => decode_integer(text)
+            .ok()
+            .and_then(|value| i64::try_from(value).ok()),
+        _ => None,
+    }
+}
+
+/// True when `used`, written in `body`, is the integer literal 2^63.
+/// LEX-7: "Minus is an operator, not part of a numeric literal", and the
+/// least `i64` is written as a minus before 2^63, the one magnitude
+/// that is an integer only there.
+pub fn is_least_magnitude(body: &OwnerBody, used: Use) -> bool {
+    let used = own(body, used);
+    // A literal the lexer rejected has been reported there.
+    body.origin(used.at).form == WrittenForm::Integer
+        && matches!(
+            body.term(used.term),
+            Term::Atom(Literal::Integer(text)) if decode_integer(text) == Ok(MAX_INTEGER_MAGNITUDE)
+        )
+}
+
+/// The operand of `used` where that is core's own minus, with no
+/// configuration.
+pub fn negated(body: &OwnerBody, used: Use) -> Option<Use> {
+    let used = ungrouped(body, used);
+    let term = body.term(used.term);
+    let minus = matches!(
+        term,
+        Term::Apply {
+            head: Head::Identity(CoreName::Unary(UnaryOperator::Negate)),
+            ..
+        }
+    );
+    (minus && !configured(body, used))
+        .then(|| term.operand(Operand::Sole))
+        .flatten()
+        .map(|input| input.value)
+}
+
 /// The references under one use (UNIT-10). Walk terms, since several
 /// references can share a written origin, as in a dependent pack.
 pub fn references(body: &OwnerBody, root: Use) -> impl Iterator<Item = Use> + '_ {
@@ -255,6 +340,47 @@ pub fn references(body: &OwnerBody, root: Use) -> impl Iterator<Item = Use> + '_
             at: body.term_site(term),
         })
     })
+}
+
+/// GEN-30: the type pack that an expansion of `pattern` is of: the first that
+/// the pattern names, in written order, where a type stands, and not inside an
+/// expansion of its own (condition 2). `pack_of` gives the pack that a lone
+/// name means, if it means one. `None` where the pattern names none.
+pub fn pattern_pack<T>(
+    body: &OwnerBody,
+    pattern: Use,
+    pack_of: impl Fn(Use) -> Option<T>,
+) -> Option<T> {
+    let mut waiting = vec![pattern];
+    let mut found: Option<(u32, T)> = None;
+    while let Some(used) = waiting.pop() {
+        let used = own(body, used);
+        match body.term(used.term) {
+            Term::Ref(NameKey::Lexical(path)) if !path.iter().any(TokenSite::is_qualifier) => {
+                if let Some(pack) = pack_of(used) {
+                    let start = body.origin(used.at).span.start;
+                    if found.as_ref().is_none_or(|(first, _)| start < *first) {
+                        found = Some((start, pack));
+                    }
+                }
+            }
+            // `Ps[arg]` is one type and `...{T for f}` an element of a
+            // pack: neither writes its pack where a type stands.
+            Term::Apply {
+                head:
+                    Head::Primitive(Primitive::Type(
+                        TypeConstructor::PackMember | TypeConstructor::Pack,
+                    )),
+                ..
+            } => {}
+            Term::Apply { inputs, .. } => {
+                let own = inputs.iter().filter(|input| !input.is_expansion());
+                waiting.extend(own.map(|input| input.value));
+            }
+            _ => {}
+        }
+    }
+    found.map(|(_, pack)| pack)
 }
 
 /// The identifier a reference uses: of `alias::name` the one after the
@@ -363,7 +489,7 @@ pub(super) fn callee(body: &OwnerBody, used: Use) -> Option<(Use, Use)> {
 /// included, in written order. The node's descendants are the written
 /// origins after its own in the owner's preorder, up to the first one
 /// outside its span.
-pub(crate) fn subtree_tokens(body: &OwnerBody, used: Use) -> Vec<&TokenSite> {
+pub fn subtree_tokens(body: &OwnerBody, used: Use) -> Vec<&TokenSite> {
     let at = own(body, used).at;
     let span = body.origin(at).span;
     let mut tokens: Vec<&TokenSite> = Vec::new();

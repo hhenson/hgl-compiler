@@ -15,10 +15,10 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use common::run;
-use hgl_parser::{Entry, SyntaxKind};
+use hgl_parser::{Entry, SyntaxKind, SyntaxNode, allows_last_comma};
 
 /// The chapter whose productions are the lexer's: tokens, not syntax.
 const LEXICAL_CHAPTER: &str = "source-text.md";
@@ -28,9 +28,8 @@ const SHARED_WITH_LEXER: [&str; 3] = ["literal", "NL", "EOF"];
 
 /// The pinned language chapters' directory.
 fn chapters() -> PathBuf {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_spec/spec/language")
+    // The workspace root is two levels above the crate.
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_spec/spec/language")
 }
 
 /// The productions in the fenced `ebnf` blocks of a Markdown document,
@@ -119,7 +118,7 @@ fn pinned_grammar() -> String {
 
 #[test]
 fn the_grammar_fixture_matches_the_pinned_chapters() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grammar.ebnf");
+    let fixture = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/fixtures/grammar.ebnf");
     let pinned = pinned_grammar();
     if std::env::var_os("HGL_UPDATE_GRAMMAR").is_some() {
         fs::write(&fixture, &pinned).expect("the fixture can be written");
@@ -302,7 +301,7 @@ integration_test live {
 fn body(
     a: tuple<i64, str>,
     b: list<f64, unbounded>,
-    c: set<str>,
+    c: set<Quote<f64> with key {type, .what.id}>,
     d: dict<str, f64>,
     e: rolling_window<f64, 5m, 3>,
     ref f: f64,
@@ -348,6 +347,9 @@ fn body(
     if quote is Priced<f64> { return 2 }
     if x == null { return 0 } else { return 1 }
 }
+
+# GEN-45: a comparison can explicitly refuse order.
+impl const fn compare_{ordered: false}(a: Flag, b: Flag) -> CmpResult => .unordered
 "#;
 
 /// An application's file: what a module's file has not (UNIT-14).
@@ -392,4 +394,65 @@ fn every_kind_of_node_is_reached() {
         missing.is_empty(),
         "no node of kind {missing:?} in the tour"
     );
+}
+
+/// The kind of each node under `root` in order, but for commas.
+fn shape(root: &SyntaxNode) -> Vec<SyntaxKind> {
+    root.descendants().map(|node| node.kind()).collect()
+}
+
+#[test]
+fn a_last_comma_is_allowed_where_the_table_says_so() {
+    // Each list of the tour is given a comma before its closing bracket. The
+    // grammar allows it where the text still parses to the same nodes. The
+    // comma of a set or a tuple of one item is part of the value, so the tour
+    // has longer ones.
+    let brackets = [
+        SyntaxKind::RParen,
+        SyntaxKind::RBracket,
+        SyntaxKind::RBrace,
+        SyntaxKind::Gt,
+    ];
+    let mut allowed = BTreeSet::new();
+    let mut refused = BTreeSet::new();
+    for source in [TOUR, APPLICATION] {
+        let tree = run(Entry::SourceFile, source).tree;
+        for node in tree.descendants() {
+            let tokens = node.children_with_tokens();
+            let closing = tokens.filter_map(|child| child.into_token());
+            let closing = closing.filter(|token| brackets.contains(&token.kind()));
+            let Some(closing) = closing.last() else {
+                continue;
+            };
+            let end = usize::from(closing.text_range().start());
+            let before = source[..end].trim_end();
+            if before.ends_with(',') {
+                allowed.insert(node.kind());
+            }
+            if before.ends_with([',', '(', '[', '{', '<']) {
+                continue;
+            }
+            let with = format!("{before},{}", &source[end..]);
+            let changed = run(Entry::SourceFile, &with);
+            // GEN-14: `a<b>(c,)` is no comparison, whatever list this is.
+            let undecided = |node: &SyntaxNode| node.kind() == SyntaxKind::UndecidedConstructor;
+            if node.ancestors().any(|node| undecided(&node)) {
+                continue;
+            }
+            if changed.findings.is_empty() && shape(&changed.tree) == shape(&tree) {
+                allowed.insert(node.kind());
+            } else {
+                // Or it is read otherwise there: `f<T,>` is no comparison
+                // (GEN-14).
+                refused.insert(node.kind());
+            }
+        }
+    }
+    let said: BTreeSet<SyntaxKind> = SyntaxKind::ALL
+        .iter()
+        .copied()
+        .filter(|kind| allows_last_comma(*kind))
+        .collect();
+    assert_eq!(allowed, said);
+    assert!(refused.contains(&SyntaxKind::ConstraintCall));
 }

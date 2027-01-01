@@ -40,14 +40,22 @@ pub(crate) fn too_large(ty: &Type) -> bool {
 fn value_parts(value: &ConstantValue) -> usize {
     1 + match value {
         ConstantValue::Str(text) => text.len(),
-        ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Boxed(_, operand, _)
+        | ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => value_parts(operand),
-        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             value_parts(left).saturating_add(value_parts(right))
         }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values
+        ConstantValue::Choice(parts) => {
+            parts.iter().map(value_parts).fold(0, usize::saturating_add)
+        }
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values
             .iter()
             .map(value_parts)
             .fold(0, usize::saturating_add),

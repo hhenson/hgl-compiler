@@ -10,7 +10,7 @@ use hgl_lower::types::{
 };
 
 use crate::emit::Emitter;
-use crate::emit::calls::{changes, may_fail};
+use crate::emit::calls::may_fail;
 use crate::emit::expressions::null_only;
 use crate::emit::names::{self, identifier};
 use crate::emit::reasons;
@@ -48,7 +48,7 @@ struct Given {
     text: String,
     /// True where it may fail or do anything ([`may_fail`]).
     fails: bool,
-    /// True where it runs statements of its own ([`changes`]).
+    /// True where it runs statements or calls with a var parameter (EXPR-2, FN-15).
     changes: bool,
     /// True where it reads what a local or a constant holds ([`refers`]).
     refers: bool,
@@ -92,6 +92,7 @@ impl Emitter<'_> {
         let Some(field_types) = program.field_types(&value.ty) else {
             return self.missing_reason(value.at, &reasons::STRUCT_CONSTRUCTION);
         };
+        self.note_constructed_leaf(&value.ty, true);
         let one_field = read.members.len() == 1;
         let mut given = Vec::new();
         for argument in arguments {
@@ -159,7 +160,11 @@ impl Emitter<'_> {
                         slot,
                         text: made,
                         fails: may_fail(&default),
-                        changes: changes(&default),
+                        changes: hgl_lower::calls::changes_in_scope(
+                            program,
+                            &default.body().locals,
+                            &default,
+                        ),
                         refers: false,
                         ty: slot_type,
                         recursive: recursive_payload(program, field_type).is_some(),
@@ -199,8 +204,8 @@ impl Emitter<'_> {
             slot,
             text,
             fails: self.may_fail_here(argument),
-            changes: changes(argument),
-            refers: self.refers(argument),
+            changes: self.changes(scope, argument),
+            refers: self.refers(scope, argument),
             ty,
             recursive: false,
         })
@@ -324,9 +329,8 @@ impl Emitter<'_> {
     /// an aggregate, or a function that gives one) of `slots` values,
     /// `open` and `close` around them, each given by one of `given`, which
     /// are in the order HGL evaluates them. Where more than one of them
-    /// may fail, or one runs statements, which may change what another
-    /// reads, each is first held in that order, as a value of its own where
-    /// one runs statements: C++ evaluates them in the order of the slots.
+    /// may fail or one may assign, hold each in written order (EXPR-2).
+    /// Copy the values if one may assign, since C++ uses slot order.
     #[allow(clippy::too_many_arguments)]
     fn made_in_order(
         &mut self,
@@ -655,6 +659,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         place: &Expr,
+        copied: bool,
     ) -> Option<(String, String)> {
         match &place.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
@@ -662,11 +667,11 @@ impl Emitter<'_> {
                 Some((String::new(), scope.local(*local)))
             }
             ExprKind::NullRead { value, raise, .. } => {
-                let (steps, written) = self.held_place(scope, value)?;
+                let (steps, written) = self.held_place(scope, value, copied)?;
                 Some((steps, self.nullable_place(*raise, &written, place.at)))
             }
             ExprKind::Field { base, member } => {
-                let (steps, written) = self.held_place(scope, base)?;
+                let (steps, written) = self.held_place(scope, base, copied)?;
                 Some((steps, self.field_place(&base.ty, written, *member)?))
             }
             ExprKind::Index { base, index } => match &base.ty {
@@ -674,34 +679,48 @@ impl Emitter<'_> {
                     let ExprKind::Literal(Value::Int(position)) = index.kind else {
                         return None;
                     };
-                    let (steps, written) = self.held_place(scope, base)?;
+                    let (steps, written) = self.held_place(scope, base, copied)?;
                     Some((steps, format!("::std::get<{position}>({written})")))
                 }
                 Type::List { .. } => {
                     if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), index) {
                         return None;
                     }
-                    let (mut steps, written) = self.held_place(scope, base)?;
+                    let (mut steps, written) = self.held_place(scope, base, copied)?;
+                    let site = self.index_location(index);
                     let at = self.expression(scope, index);
                     let held = names::temporary("index", self.temporary());
-                    steps.push_str(&format!("const ::hgraph::Int {held} = {at}; "));
+                    // FN-15: freeze a negative position at the first lookup,
+                    // after all arguments, before any parameter writes back.
+                    if copied && !matches!(index.kind, ExprKind::Literal(Value::Int(i)) if i >= 0) {
+                        steps.push_str(&format!(
+                            "::{}::PlaceIndex {held}{{{at}}}; ",
+                            runtime::NAMESPACE
+                        ));
+                    } else {
+                        steps.push_str(&format!("const ::hgraph::Int {held} = {at}; "));
+                    }
                     Some((
                         steps,
-                        format!("::{}::item({written}, {held})", runtime::NAMESPACE),
+                        format!("::{}::item({written}, {held}{site})", runtime::NAMESPACE),
                     ))
                 }
                 Type::Dict { key, .. } => {
                     if !self.check_any_conversion(key, index) {
                         return None;
                     }
-                    let (mut steps, written) = self.held_place(scope, base)?;
+                    let (mut steps, written) = self.held_place(scope, base, copied)?;
+                    let site = self.index_location(index);
                     let key = self.expression(scope, index);
                     let key_type = self.named_type(&index.ty)?;
                     let held = names::temporary("key", self.temporary());
                     steps.push_str(&format!("const {key_type} {held} = {key}; "));
                     Some((
                         steps,
-                        format!("::{}::entry_at({written}, {held})", runtime::NAMESPACE),
+                        format!(
+                            "::{}::entry_at({written}, {held}{site})",
+                            runtime::NAMESPACE
+                        ),
                     ))
                 }
                 _ => None,

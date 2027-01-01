@@ -142,22 +142,20 @@ fn a_lifted_calls_omitted_defaults_are_configuration() {
         .split("namespace n_::lifted_twice_hgl")
         .nth(1)
         .expect("the graph `lifted_twice`");
-    // The node takes `b`, `c` and `e` as configuration, and the call in it
-    // gives `d` its null: hgraph holds no `std::optional` as configuration,
-    // and a null is the same wherever it is evaluated.
+    // FN-3: hold the null default in the same slot as an explicit nullable.
     assert!(
-        twice.contains("::hgraph::Scalar<\"b\", ::hgraph::Int> b_hgl, [[maybe_unused]] ::hgraph::Scalar<\"c\", ::hgraph::Int> c_hgl, [[maybe_unused]] ::hgraph::Scalar<\"e\", ::hgraph::Int> e_hgl"),
+        twice.contains("::hgraph::Scalar<\"b\", ::hgraph::Int> b_hgl, [[maybe_unused]] ::hgraph::Scalar<\"c\", ::hgraph::Int> c_hgl, [[maybe_unused]] ::hgraph::Scalar<\"d\", ::std::optional<::hgraph::Int>> d_hgl, [[maybe_unused]] ::hgraph::Scalar<\"e\", ::std::optional<::hgraph::Int>> e_hgl"),
         "{twice}"
     );
     assert!(
-        twice.contains("::hgl::m_hgl::m_::summed_hgl(::hglrt::checked_value(a_hgl), b_hgl.value(), c_hgl.value(), ::std::nullopt, e_hgl.value())"),
+        twice.contains("::hgl::m_hgl::m_::summed_hgl(::hglrt::checked_whole(a_hgl), b_hgl.value(), c_hgl.value(), d_hgl.value(), e_hgl.value())"),
         "{twice}"
     );
     // Each default may fail: each is held, `b` before `c`, after the
     // argument written, before the node is wired.
     assert!(
         twice.contains(
-            "const auto argument_00_ = value_hgl;\n        const auto argument_01_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_03_ = static_cast<::hgraph::Int>(4);\n        return ::hgraph::wire<lifted_04_>(wiring_, argument_00_, argument_01_, argument_02_, argument_03_);"
+            "const auto argument_00_ = value_hgl;\n        const auto argument_01_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_02_ = static_cast<::hgraph::Int>(::hgl::m_hgl::m_::one_hgl());\n        const auto argument_03_ = static_cast<::std::optional<::hgraph::Int>>(::std::nullopt);\n        const auto argument_04_ = static_cast<::std::optional<::hgraph::Int>>(4);\n        return ::hglrt::shared_node<lifted_05_>(wiring_, argument_00_, argument_01_, argument_02_, argument_03_, argument_04_);"
         ),
         "{twice}"
     );
@@ -257,15 +255,15 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
         "{unit}"
     );
     assert!(
-        unit.contains("::hgl::m_hgl::m_::pick_hgl(::hglrt::checked_value(x_hgl), y_hgl.value())"),
+        unit.contains("::hgl::m_hgl::m_::pick_hgl(::hglrt::checked_whole(x_hgl), y_hgl.value())"),
         "{unit}"
     );
     assert!(
-        unit.contains("::hgl::m_hgl::m_::chosen_hgl(::hglrt::checked_value(x_hgl), y_hgl.value())"),
+        unit.contains("::hgl::m_hgl::m_::chosen_hgl(::hglrt::checked_whole(x_hgl), y_hgl.value())"),
         "{unit}"
     );
     assert!(
-        unit.contains("::hgl::m_hgl::m_::blocky_hgl(::hglrt::checked_value(a_hgl), b_hgl.value())"),
+        unit.contains("::hgl::m_hgl::m_::blocky_hgl(::hglrt::checked_whole(a_hgl), b_hgl.value())"),
         "{unit}"
     );
     // The default is evaluated where the graph is built: a result read as
@@ -273,13 +271,13 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
     // each given as the node's configuration.
     assert!(
         unit.contains(
-            "::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hglrt::result_or_null(::hgl::m_hgl::m_::attempt_hgl())))"
+            "::hglrt::shared_node<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hglrt::result_or_null(::hgl::m_hgl::m_::attempt_hgl())))"
         ),
         "{unit}"
     );
     assert!(
         unit.contains(
-            "::hgraph::wire<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hgl::m_hgl::m_::maybe_seven_hgl()))"
+            "::hglrt::shared_node<lifted_00_>(wiring_, value_hgl, static_cast<::std::optional<::hgraph::Int>>(::hgl::m_hgl::m_::maybe_seven_hgl()))"
         ),
         "{unit}"
     );
@@ -304,14 +302,66 @@ fn a_lifted_calls_omitted_nullable_default_that_may_fail_is_configuration() {
     assert!(evaluate < held, "{tests}");
     assert!(
         held < tests
-            .find("::hgraph::wire<lifted_00_")
+            .find("::hglrt::shared_node<lifted_00_")
             .expect("the node wired"),
         "{tests}"
     );
     assert!(
-        tests.contains("::hgraph::wire<lifted_00_")
+        tests.contains("::hglrt::shared_node<lifted_00_")
             && tests
                 .contains("input_02_, static_cast<::std::optional<::hgraph::Int>>(argument_03_)"),
         "{tests}"
+    );
+}
+
+/// TST-1: a default a test's call leaves out is part of the function called,
+/// so it calls the test's candidate, also where a function of the module
+/// leaves it out. A module constant keeps the production candidate.
+#[test]
+fn a_default_in_a_test_calls_the_tests_candidate() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "\n",
+                "operator kind<T>(value: T) -> i64\n",
+                "impl const fn kind<T>(value: T) -> i64 => 0\n",
+                "const fn taken(k: i64 = kind(7)) -> i64 => k\n",
+                "const fn outer() -> i64 => taken()\n",
+                "const K: i64 = kind(7)\n",
+                "const fn constant(k: i64 = K) -> i64 => k\n",
+                "\n",
+                "test declares {\n",
+                "    impl const fn kind(value: i64) -> i64 => 1\n",
+                "    assert taken() == 1\n",
+                "    assert outer() == 1\n",
+                "    assert constant() == 0\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.blocked("declares"), None);
+    let unit = emitted.module_cpp("m");
+    // The functions as production calls them, and as the test does.
+    let candidate = "t_::helpers_00_::c_::i_::kind_i64_hgl_d6_::of_1test_1candidates_11_1_1hgl(7)";
+    let production = "c_::i_::kind_T_hgl_d1_::of_i64_hgl(7)";
+    let in_view = |name: &str| format!("i_::{name}_hgl::of_1test_1candidates_11_1_1hgl");
+    let call = |callee: &str, given: &str| {
+        format!("::hgl::m_hgl::m_::{callee}(::hgl::m_hgl::m_::{given})")
+    };
+    let taken = call(&in_view("taken"), candidate);
+    super::in_order(
+        &unit,
+        &[
+            &format!("return {};", call("taken_hgl", production)),
+            // The constant's initialiser.
+            &format!("return ::hgl::m_hgl::m_::{production};"),
+            // `outer` in the test's view, and then the test.
+            &format!("return {taken};"),
+            &format!("({taken}, 1, 0.0, 0.0)"),
+            &format!("({}, 0, 0.0, 0.0)", call(&in_view("constant"), "K_hgl()")),
+        ],
     );
 }

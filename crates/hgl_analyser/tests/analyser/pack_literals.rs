@@ -41,8 +41,8 @@ fn empty_and_integer_literals_take_their_admitted_parameter_types() {
         r#"fn empty_list(items: dict<str, i64>) -> dict<str, i64> => map(add_list, items, [])
 fn empty_dict(items: dict<str, i64>) -> dict<str, i64> => map(add_bonus, items, {:})
 fn scalar_widened(items: dict<str, f64>) -> dict<str, f64> => map(scaled, items, 2)
-fn whole_widened(items: dict<str, f64>) -> dict<str, f64> => map(rated, items, ["a": 2])
-fn split_widened(factor: f64) -> dict<str, f64> => map(scaled, ["a": 1, "b": 2], factor)
+fn whole_widened(items: dict<str, f64>) -> dict<str, f64> => map(rated, items, {"a": 2})
+fn split_widened(factor: f64) -> dict<str, f64> => map(scaled, {"a": 1, "b": 2}, factor)
 fn typed_empty_list(items: dict<str, i64>) -> dict<str, i64> {
     let catalog: list<i64> = []
     return map(add_list, items, catalog)
@@ -56,11 +56,11 @@ fn typed_scalar(items: dict<str, f64>) -> dict<str, f64> {
     return map(scaled, items, factor)
 }
 fn typed_whole(items: dict<str, f64>) -> dict<str, f64> {
-    let rates: dict<str, f64> = ["a": 2]
+    let rates: dict<str, f64> = {"a": 2}
     return map(rated, items, rates)
 }
 fn typed_split(factor: f64) -> dict<str, f64> {
-    let items: dict<str, f64> = ["a": 1, "b": 2]
+    let items: dict<str, f64> = {"a": 1, "b": 2}
     return map(scaled, items, factor)
 }
 "#,
@@ -106,7 +106,6 @@ fn sequence_pack_literals_preserve_any_splits_and_ambiguity() {
         r#"fn map_list() -> list<any> => map(id_any, [1, 2])
 fn map_fixed() -> list<any, 2> => map(id_any, [1, 2])
 fn map_dict() -> dict<str, any> => map(id_any, {"a": 1})
-fn map_pairs() -> dict<str, any> => map(id_any, ["a": 1])
 "#,
     );
     let checked = check(&[(
@@ -210,7 +209,7 @@ impl fn two<R, S, ...Ps, ...Qs, ...As>(
     g: fn(...{{Qs}}) -> S, f: fn(...{{Ps}}) -> R, args: ...{{As for f}},
 ) -> i64
     requires each k in arg_keys(As) {{ As[k] in {{list<i64>, set<i64>}} }} => 1
-fn call() -> i64 => two(id_list, {name}, [])
+fn call() -> i64 => two(id_list, {name}, {{,}})
 "#,
         );
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
@@ -224,15 +223,15 @@ fn an_inline_dictionary_is_given_whole_to_a_dictionary_parameter() {
     // as the typed binding does.
     accepts(
         r#"fn inline_catalog(items: dict<str, i64>) -> dict<str, i64> =>
-    map(add_bonus, items, ["bonus": 5])
+    map(add_bonus, items, {"bonus": 5})
 fn named_catalog(items: dict<str, i64>) -> dict<str, i64> =>
-    map(add_bonus, items, catalog: ["bonus": 5])
+    map(add_bonus, items, catalog: {"bonus": 5})
 fn typed_catalog(items: dict<str, i64>) -> dict<str, i64> {
-    let catalog: dict<str, i64> = ["bonus": 5]
+    let catalog: dict<str, i64> = {"bonus": 5}
     return map(add_bonus, items, catalog)
 }
 fn unplaced(items: dict<str, i64>) -> dict<str, i64> {
-    let out = map(add_bonus, items, ["bonus": 5])
+    let out = map(add_bonus, items, {"bonus": 5})
     return out
 }
 "#,
@@ -245,9 +244,9 @@ fn an_inline_dictionary_is_whole_in_the_forms_by_position() {
     // over lists of a fixed size take it whole as well.
     accepts(
         r#"fn growing(items: list<i64>) -> list<i64> =>
-    map(add_bonus, items, ["bonus": 5])
+    map(add_bonus, items, {"bonus": 5})
 fn fixed(items: list<i64, 2>) -> list<i64, 2> =>
-    map(add_bonus, items, ["bonus": 5])
+    map(add_bonus, items, {"bonus": 5})
 "#,
     );
 }
@@ -257,7 +256,7 @@ fn an_inline_dictionary_of_members_is_split() {
     // MAP-2: a `dict<K, P>` for a parameter of type `P` is split.
     accepts(
         r#"fn split(bonus: i64) -> dict<str, i64> =>
-    map(add_two, ["a": 1, "b": 2], bonus)
+    map(add_two, {"a": 1, "b": 2}, bonus)
 "#,
     );
 }
@@ -303,11 +302,15 @@ fn picking(name: &str, conditions: &[&str], call: &str) -> String {
     source
 }
 
+/// The codes `source` reports. The warning that brackets are read as a set
+/// or a dictionary (EXPR-9, #4062) is left out: these tests ask which
+/// candidate reads them, and #4064 ends both.
 fn codes(source: &str) -> Vec<String> {
     let checked = check(&[("m.hgl", source)]);
     checked
         .findings
         .iter()
+        .filter(|finding| finding.code != "local:warning/sequence.braces_expected")
         .map(|finding| finding.code.clone())
         .collect()
 }
@@ -320,7 +323,7 @@ fn widened_pack_readings_stay_out_of_exact_matching() {
     // order cannot make it lose to or tie with another candidate.
     for (types, literal) in [
         ("i64, f64", "2"),
-        ("dict<str, i64>, dict<str, f64>", "[\"a\": 2]"),
+        ("dict<str, i64>, dict<str, f64>", "{\"a\": 2}"),
         ("list<i64>, list<f64>", "[2]"),
     ] {
         let source = picking(
@@ -399,7 +402,7 @@ fn a_candidate_that_reads_pairs_otherwise_does_not_keep_them() {
             "dict<str, f64>",
         ),
         ("dict<str, i64>, dict<str, i64?>", "list<tuple<str, f64>>"),
-        // GEN-5g, condition 8: an `any` takes the brackets as a list.
+        // GEN-5g before hgl_spec#699, condition 8: an `any` takes the brackets as a list.
         ("any, list<tuple<str, i64>>", "dict<str, f64>"),
     ] {
         let source = condition_excludes(types, other);
@@ -569,7 +572,7 @@ fn a_candidate_a_type_condition_excludes_does_not_keep_pairs() {
     // to (GEN-15), and not where only the quantifier would tell it.
     let types = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
     let other = "each k in arg_keys(As) { As[k] in {dict<str, f64>} }";
-    let call = "fn call() -> i64 => pick(id, [\"x\": 1])\n";
+    let call = "fn call() -> i64 => pick(id, {\"x\": 1})\n";
     let some = "any k in arg_keys(As) { As[k] == list<f64> }";
     for condition in ["R != i64", &format!("!(R == i64 || {some})")] {
         let source = picking("pick", &[&format!("{types} && {condition}"), other], call);
@@ -659,6 +662,7 @@ fn only_a_candidate_known_to_count_keeps_pairs_from_widening() {
     }
     let checked = check(&[("m.hgl", &source)]);
     let refused: Vec<_> = (checked.findings.iter())
+        .filter(|finding| finding.code != "local:warning/sequence.braces_expected")
         .map(|finding| {
             assert_eq!(
                 finding.code, "operator/operator.no_candidate",
@@ -688,7 +692,7 @@ fn an_empty_literal_is_read_as_its_callback_takes_it_before_the_group() {
         && any k in arg_keys(As) { As[k] == list<f64> } => 1\n\
         impl fn pick<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
         requires each k in arg_keys(As) { As[k] in {list<i64>, dict<str, f64>} } => 2\n\
-        fn call() -> i64 => pick(id, [], [\"x\": 1])\n";
+        fn call() -> i64 => pick(id, [], {\"x\": 1})\n";
     assert_eq!(codes(source), Vec::<String>::new(), "{source}");
 }
 
@@ -735,7 +739,7 @@ operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
 impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
     requires each k in arg_keys(As)
     { As[k] in {dict<str, Ps[k]>, dict<str, As[left]>, dict<str, As[right]>} } => 1
-fn mutual_widened() -> i64 => duo(id_f, a: ["x": 3], b: ["y": 4])
+fn mutual_widened() -> i64 => duo(id_f, a: {"x": 3}, b: {"y": 4})
 "#;
     assert_eq!(codes(mutual), Vec::<String>::new(), "{mutual}");
 
@@ -755,8 +759,8 @@ impl fn known_empty<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -
     requires each k in arg_keys(As) { As[k] in {dict<str, f64>, f64} } => 2
 "#;
     for call in [
-        "fn call() -> i64 => known_empty(id_i, a: [\"x\": 1], b: 2)\n",
-        "fn call() -> i64 => known_empty(id_i, b: 2, a: [\"x\": 1])\n",
+        "fn call() -> i64 => known_empty(id_i, a: {\"x\": 1}, b: 2)\n",
+        "fn call() -> i64 => known_empty(id_i, b: 2, a: {\"x\": 1})\n",
     ] {
         let source = format!("{declarations}{call}");
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
@@ -808,7 +812,7 @@ fn conjoined_memberships_admit_only_their_common_types() {
             "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>, 1>} } \
            && each k in arg_keys(As) { As[k] in {dict<str, i64>} }",
         ],
-        "fn intersected() -> i64 => meet(id, [\"a\": 3])\n",
+        "fn intersected() -> i64 => meet(id, {\"a\": 3})\n",
     );
     assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
 }
@@ -822,8 +826,8 @@ fn a_literal_one_candidate_admits_as_two_types_is_ambiguous() {
     let typed = picking(
         "either",
         &[condition],
-        "fn plain() -> i64 {\n    let d: dict<str, i64> = [\"a\": 3]\n    return either(id, d)\n}\n\
-         fn nullable() -> i64 {\n    let d: dict<str, i64?> = [\"a\": 3]\n    return either(id, d)\n}\n",
+        "fn plain() -> i64 {\n    let d: dict<str, i64> = {\"a\": 3}\n    return either(id, d)\n}\n\
+         fn nullable() -> i64 {\n    let d: dict<str, i64?> = {\"a\": 3}\n    return either(id, d)\n}\n",
     );
     assert_eq!(codes(&typed), Vec::<String>::new(), "{typed}");
     let inline = picking(
@@ -864,7 +868,7 @@ fn a_literal_one_candidate_admits_as_two_types_is_ambiguous() {
         &[&format!(
             "{condition} && any k in arg_keys(As) {{ As[k] == dict<str, i64?> }}"
         )],
-        "fn inline() -> i64 => settled(id, [\"a\": 3])\n",
+        "fn inline() -> i64 => settled(id, {\"a\": 3})\n",
     );
     assert_eq!(codes(&settled), Vec::<String>::new(), "{settled}");
 }
@@ -877,8 +881,8 @@ fn a_membership_holds_of_a_key_another_pack_visits() {
     let source = picking(
         "pick",
         &[condition],
-        "fn inline() -> i64 => pick(id, [\"x\": 3])\n\
-         fn typed() -> i64 {\n    let d: dict<str, i64> = [\"x\": 3]\n    return pick(id, d)\n}\n",
+        "fn inline() -> i64 => pick(id, {\"x\": 3})\n\
+         fn typed() -> i64 {\n    let d: dict<str, i64> = {\"x\": 3}\n    return pick(id, d)\n}\n",
     );
     assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
 }
@@ -893,8 +897,8 @@ fn literals_are_read_together_whatever_their_order() {
          impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
          requires each k in arg_keys(As) { As[k] in {dict<str, Ps[k]>, dict<str, i64?>} }\n          \
          && each k in arg_keys(As) { As[k] == dict<str, i64?> } => 1\n\
-         fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n\
-         fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n";
+         fn forward() -> i64 => duo(id, a: {\"x\": 3}, b: {\"y\": 4})\n\
+         fn backward() -> i64 => duo(id, b: {\"y\": 4}, a: {\"x\": 3})\n";
     assert_eq!(codes(source), Vec::<String>::new(), "{source}");
 }
 
@@ -908,19 +912,19 @@ fn a_member_named_by_a_sibling_is_read_first() {
          operator duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n\
          impl fn duo<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64\n    \
          requires each k in arg_keys(As) { As[k] in {dict<str, Ps[k]>, dict<str, As[anchor]>} } => 1\n\
-         fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": [\"x\": 4]])\n\
-         fn backward() -> i64 => duo(id, b: [\"y\": [\"x\": 4]], a: [\"x\": 3])\n";
+         fn forward() -> i64 => duo(id, a: {\"x\": 3}, b: {\"y\": {\"x\": 4}})\n\
+         fn backward() -> i64 => duo(id, b: {\"y\": {\"x\": 4}}, a: {\"x\": 3})\n";
     assert_eq!(codes(source), Vec::<String>::new(), "{source}");
 }
 
-/// `count` literals `["x": 3]`, one for each `i64` parameter of the
+/// `count` times `literal`, once for each `i64` parameter of the
 /// callback, given to the sole candidate of `many` under `condition`.
-fn many_literals(count: usize, condition: &str) -> String {
+fn many_literals(count: usize, condition: &str, literal: &str) -> String {
     let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
     let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
     let arguments: Vec<_> = names
         .iter()
-        .map(|name| format!("{name}: [\"x\": 3]"))
+        .map(|name| format!("{name}: {literal}"))
         .collect();
     format!(
         "module m\nfn wide({}) -> i64 => p0\n\
@@ -939,7 +943,7 @@ fn many_literals_keep_an_ambiguous_verdict() {
     // nothing ranks them, however many there are.
     let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, list<tuple<str, i64>>} }";
     for count in [8, 9, 12] {
-        let source = many_literals(count, condition);
+        let source = many_literals(count, condition, r#"["x": 3]"#);
         assert_eq!(codes(&source), ["operator/operator.ambiguous"], "{source}");
     }
 }
@@ -951,7 +955,7 @@ fn many_literals_keep_a_unique_reading() {
     let condition = "each k in arg_keys(As) { As[k] in {dict<str, i64>, dict<str, i64?>} } \
                      && each k in arg_keys(As) { As[k] == dict<str, i64> }";
     for count in [8, 9, 12] {
-        let source = many_literals(count, condition);
+        let source = many_literals(count, condition, r#"{"x": 3}"#);
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
     }
 }
@@ -969,10 +973,10 @@ fn members_that_name_each_other_take_their_known_types() {
          requires each k in arg_keys(As) \
          { As[k] in {dict<str, Ps[k]>, dict<str, As[left]>, dict<str, As[right]>} } => 1\n";
     for call in [
-        "fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n",
-        "fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n",
-        "fn typed() -> i64 {\n    let a: dict<str, i64> = [\"x\": 3]\n    \
-         let b: dict<str, i64> = [\"y\": 4]\n    return duo(id, a: a, b: b)\n}\n",
+        "fn forward() -> i64 => duo(id, a: {\"x\": 3}, b: {\"y\": 4})\n",
+        "fn backward() -> i64 => duo(id, b: {\"y\": 4}, a: {\"x\": 3})\n",
+        "fn typed() -> i64 {\n    let a: dict<str, i64> = {\"x\": 3}\n    \
+         let b: dict<str, i64> = {\"y\": 4}\n    return duo(id, a: a, b: b)\n}\n",
     ] {
         let source = format!("{declarations}{call}");
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
@@ -1007,51 +1011,11 @@ fn a_later_known_conjunct_reads_members_that_name_each_other() {
          && each k in arg_keys(As) { As[k] in {As[right]} }\n          \
          && each k in arg_keys(As) { As[k] in {dict<str, i64>} } => 1\n";
     for call in [
-        "fn forward() -> i64 => duo(id, a: [\"x\": 3], b: [\"y\": 4])\n",
-        "fn backward() -> i64 => duo(id, b: [\"y\": 4], a: [\"x\": 3])\n",
+        "fn forward() -> i64 => duo(id, a: {\"x\": 3}, b: {\"y\": 4})\n",
+        "fn backward() -> i64 => duo(id, b: {\"y\": 4}, a: {\"x\": 3})\n",
     ] {
         let source = format!("{declarations}{call}");
         assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
-    }
-}
-
-#[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
-#[test]
-fn literals_waiting_on_siblings_are_read_once_each() {
-    // EXPR-9: `[3]` is no dictionary, so it does not wait on the
-    // dictionaries of its siblings. It is a list, but no list of the
-    // lists its siblings are read as, and each such type is tried once.
-    // Each is the list, however many, in either argument order.
-    let shapes: [fn(usize) -> String; 2] = [
-        |index| format!("dict<str, As[k{index}]>"),
-        |index| format!("list<As[k{index}]>"),
-    ];
-    for shape in shapes {
-        for count in [6, 9, 10] {
-            let names: Vec<_> = (0..count).map(|index| format!("p{index}")).collect();
-            let constants: String = names
-                .iter()
-                .enumerate()
-                .map(|(index, name)| format!("const k{index}: str = \"{name}\"\n"))
-                .collect();
-            let parameters: Vec<_> = names.iter().map(|name| format!("{name}: i64")).collect();
-            let alternatives: Vec<_> = (0..count).map(shape).collect();
-            let mut arguments: Vec<_> = names.iter().map(|name| format!("{name}: [3]")).collect();
-            for _ in 0..2 {
-                let source = format!(
-                    "module m\n{constants}fn wide({}) -> i64 => p0\n\
-                     operator chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n\
-                     impl fn chain<R, ...Ps, ...As>(f: fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64\n    \
-                     requires each k in arg_keys(As) {{ As[k] in {{list<i64>, {}}} }} => 1\n\
-                     fn call() -> i64 => chain(wide, {})\n",
-                    parameters.join(", "),
-                    alternatives.join(", "),
-                    arguments.join(", "),
-                );
-                assert_eq!(codes(&source), Vec::<String>::new(), "{source}");
-                arguments.reverse();
-            }
-        }
     }
 }
 
@@ -1066,7 +1030,7 @@ fn reflected_literals_keep_the_other_witness_constraints() {
         "    requires any T in types(Ps) { T == K } && !(K == str)\n",
         "          && each k in arg_keys(As) { As[k] in {Ps[k], dict<str, Ps[k]>} } => 1\n",
         "fn call(a: str, b: i64) -> i64 {\n",
-        "    let out = choose(receive, a, b, [\"bonus\": 5])\n",
+        "    let out = choose(receive, a, b, {\"bonus\": 5})\n",
         "    return out\n",
         "}\n",
     ));

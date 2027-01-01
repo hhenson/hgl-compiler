@@ -45,8 +45,8 @@ proved by the quoted rule against the quoted design sentence. "Suspected" marks 
 - Place: section 1 table row `dict` ("Per slot `born`, `died` ... one stamp for the whole"), "A count of net changes ...
   decides whether the collection ticks", section 3 "The host's epilogue marks the result's readers once".
 - Program: `let r = map(f, prices)` where `f` publishes nothing at first; readers `keys(r)` and `r`.
-  Cycle T adds key "a": `keys(r)` ticks with `added: ["a"]`; `r` does not tick and, with no valid entry, is invalid.
-  Later the child publishes then `invalidate(out)` while "b" stays valid: `r` ticks with `removed: ["a"]`, `keys(r)` does
+  Cycle T adds key "a": `keys(r)` ticks with `added: {"a",}`; `r` does not tick and, with no valid entry, is invalid.
+  Later the child publishes then `invalidate(out)` while "b" stays valid: `r` ticks with `removed: {"a",}`, `keys(r)` does
   not tick, "a" stays a key and the second `map` over `r` keeps its child.
 - Rule: MAP-10 ("The key enters `keys(result)` when the child starts ... even if the child never publishes. The entry is
   invalid until the child publishes ... the dictionary's delta names the first key in `removed`. The key still belongs to

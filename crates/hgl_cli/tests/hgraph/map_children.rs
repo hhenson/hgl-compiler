@@ -4,8 +4,9 @@ use crate::{argument, hgl_in, scratch, text, write};
 
 const ROUTES: &str = include_str!("fixtures/map_children/demo.map_child_routes.hgl");
 
-/// MAP-10, SET-1, CTRL-2, FN-9: a child's dictionary has a writer that passes
-/// its keys on, as do branches composed before the run or on selection.
+/// MAP-10, SET-1, CTRL-2, FN-3, FN-9: a child's dictionary has a writer that
+/// passes its keys on, as does each branch, also one that reads the store: all
+/// are wired before the run.
 #[test]
 fn a_dictionary_of_a_child_or_branch_has_its_own_writer() {
     let root = scratch("map-child-routes-emit");
@@ -37,19 +38,12 @@ fn a_dictionary_of_a_child_or_branch_has_its_own_writer() {
         nested.contains("::hglrt::keyed_map_child_result<true>("),
         "{nested}"
     );
-    let mixed = body("mixed");
-    assert_eq!(
-        mixed.matches("::hglrt::selected_dictionary(").count(),
-        2,
-        "{mixed}"
-    );
-    let deferred = body("maybe");
-    assert!(
-        deferred.contains("::hglrt::deferred_composer("),
-        "{deferred}"
-    );
-    assert!(
-        deferred.contains("::hglrt::selected_child_result("),
-        "{deferred}"
-    );
+    for graph in ["mixed", "maybe"] {
+        let branches = body(graph);
+        assert_eq!(
+            branches.matches("::hglrt::selected_dictionary(").count(),
+            2,
+            "{branches}"
+        );
+    }
 }

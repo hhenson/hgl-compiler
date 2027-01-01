@@ -108,10 +108,7 @@ impl Typer<'_> {
             type_packs: pack_types(type_packs),
             arguments,
         };
-        let mut recorded = self.env.program.rejected_instances.borrow_mut();
-        if !recorded.contains(&rejected) {
-            recorded.push(rejected);
-        }
+        self.env.program.reject_instance(rejected);
     }
 }
 

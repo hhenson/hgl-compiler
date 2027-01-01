@@ -4,31 +4,31 @@
 //! helpers and configured labels. `const_inputs`, the pattern reader and
 //! the typer ask it.
 
+mod evaluation;
+
+pub(crate) use evaluation::{Evaluated, INPUT_BUDGET, INPUT_DEPTH, Reader, ValueCalls};
+
 use crate::constant::ConstantLiterals;
 use easy_ext::ext;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
 use crate::body::OwnerId;
 use crate::hir::{
-    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt,
-    UnaryOperator, Value, ValueCategory,
+    Answer, Argument, BinaryOperator, Body, Callee, Expr, ExprKind, Form, LocalId, Stmt, Value,
+    ValueCategory,
 };
 use crate::program_tables::ConstInputFault;
 use crate::{
-    Argument as GenericArgument, Binding, ConstantValue, Detail, Program, Role, Scalar, Signature,
-    Type,
+    Argument as GenericArgument, Binding, ConstantValue, Detail, GenericKind, Program, Role,
+    Scalar, Signature, Type,
 };
 
 /// A declaration: its module and its place there.
 pub(crate) type Declaration = (usize, usize);
-
-/// Match the size bound used for a growing generic value argument (GEN-13).
-pub(crate) const INPUT_BUDGET: usize = 1 << 16;
-/// The most expressions one inside another that a read follows.
-pub(crate) const INPUT_DEPTH: usize = 64;
 
 /// Read a string for a source check when the expression's owner is known.
 pub(crate) fn known_store_key_in(
@@ -103,27 +103,185 @@ impl Program {
     }
 }
 
-/// One bounded read of a known value.
-pub(crate) struct Reader<'a> {
-    program: &'a Program,
-    /// Known values in a reached expression or a bounded helper body.
-    locals: Option<&'a [(LocalId, Rc<Expr>)]>,
-    /// The expressions this read may still visit.
-    pub(crate) steps_left: usize,
-    /// The bytes of text this read may still copy.
-    pub(crate) text_left: usize,
-    reading: Vec<(Declaration, Option<usize>)>,
-    /// Completed proofs share this read's budget, never another read's.
-    proven_helpers: HashSet<Declaration>,
-    /// Successful bounded helper reads, shared across lexical frames.
-    pub(crate) helper_reads: usize,
-    /// False where a call of a string helper stays unread.
-    pub(crate) read_string_helpers: bool,
-    /// Only switch labels may follow configured value implementations.
-    read_configured: bool,
-    /// Selected ordinary results in the HIR currently being walked (SVC-13).
-    /// This read may keep collections with unread entries for projection.
-    composed: Option<&'a HashMap<*const Expr, Expr>>,
+/// CTRL-6, TYPE-5: the label reader supplies a way to read unpublished defaults.
+type LabelDefault = fn(&Program, crate::types::FieldRef, &Type) -> Option<crate::hir::DefaultExpr>;
+
+/// CTRL-6: a switch label can reach a configured call through a declaration.
+#[derive(Clone, Copy)]
+struct LabelRead {
+    configured: bool,
+    read_default: LabelDefault,
+}
+
+/// GEN-2d: the enclosing pass supplies a call's omitted generic arguments
+/// on demand, including in a helper body reached during evaluation.
+pub(crate) type ResolveDefaults<'a> = dyn Fn(&Callee) -> Option<Vec<GenericArgument>> + 'a;
+
+/// FN-18: only a callback with configuration has different template
+/// and declaration slots.
+pub(crate) fn configured_callback<'p>(
+    program: &'p Program,
+    target: &Callee,
+) -> Option<&'p Signature> {
+    let (module, declaration) = target.declaration()?;
+    let Detail::Callable(signature) = program.modules[module].details.get(declaration)? else {
+        return None;
+    };
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.configuration)
+        .then_some(signature)
+}
+
+/// FN-17, FN-18: place the template's ordinary inputs in declaration
+/// slots, leaving configuration to its defaults or service options.
+pub(crate) fn place_callback_slots(
+    signature: &Signature,
+    callee: &mut Callee,
+    arguments: &mut Vec<Argument>,
+) {
+    let ordinary = signature
+        .parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| !parameter.configuration);
+    for argument in arguments.iter_mut() {
+        argument.parameter = argument
+            .parameter
+            .and_then(|index| ordinary.clone().nth(index).map(|(slot, _)| slot));
+    }
+    // SVC-3a items 2 and 3: each call of a service given
+    // with options is a call that writes them.
+    arguments.extend(callee.take_service_options(signature));
+}
+
+/// FN-18, FN-20, FN-19a: a constant condition borrows the written
+/// arguments unless the supplied callback needs them placed again.
+pub(crate) fn callback_arguments<'a>(
+    program: &Program,
+    target: &Callee,
+    arguments: &'a [Argument],
+) -> Cow<'a, [Argument]> {
+    let Some(signature) = configured_callback(program, target) else {
+        return Cow::Borrowed(arguments);
+    };
+    let mut placed = arguments.to_vec();
+    place_callback_slots(signature, &mut target.clone(), &mut placed);
+    Cow::Owned(placed)
+}
+
+/// FN-20, GEN-8: the compile-time constant a call gives a parameter, where
+/// `argument` is one: what [`written_constant`] admits. That a value can be
+/// worked out does not make it one: `if false { x } else { 0 }` reads `x`
+/// all the same. Nor is one what reads a `zoned_datetime` written with no
+/// offset (LEX-12); what names a zone is left to the run too.
+pub(crate) fn constant_argument(
+    program: &Program,
+    calls: &dyn ValueCalls,
+    argument: &Expr,
+    defaults: Option<&ResolveDefaults<'_>>,
+) -> Evaluated<Expr> {
+    match written_constant(program, argument) {
+        Evaluated::Value(()) => {}
+        Evaluated::None => return Evaluated::None,
+        Evaluated::Unsupported => return Evaluated::Unsupported,
+        Evaluated::ReaderLimit => return Evaluated::ReaderLimit,
+    }
+    let mut reader = Reader::new(program);
+    reader.defaults = defaults;
+    reader.evaluate(calls, argument, &[], Vec::new())
+}
+
+/// UNIT-13, GEN-8c: whether `value` is made of what a const expression is:
+/// "of literals, enum members, constructors, other constants, and calls of
+/// value functions and operators, and an `if`, on those". One is none that
+/// names a parameter, a local, a generic value parameter (GEN-7) or a
+/// connection, in a part that its evaluation skips among them.
+fn written_constant(program: &Program, value: &Expr) -> Evaluated<()> {
+    let mut constant = true;
+    let mut supported = true;
+    value.walk(&mut |part| {
+        constant &= part.category != ValueCategory::Connection;
+        match &part.kind {
+            ExprKind::Literal(_)
+            | ExprKind::EnumMember { .. }
+            | ExprKind::Constant { .. }
+            | ExprKind::Construct { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Sequence(_)
+            | ExprKind::Pairs(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Widen(_)
+            | ExprKind::NullableValue(_) => {}
+            // An arm of an `if`, or a value in braces. A block with a
+            // statement has locals or does something.
+            ExprKind::Block {
+                statements, value, ..
+            } => {
+                constant &= statements.is_empty() && value.is_some();
+            }
+            ExprKind::Call { callee, .. } => match callee.declaration() {
+                Some((module, at)) => {
+                    constant &=
+                        program.modules[module].declarations[at].kind.role() == Some(Role::Value);
+                }
+                // A function that a parameter holds is no constant (FN-17);
+                // any other callee here is not settled.
+                None => match callee {
+                    Callee::Parameter { .. } => constant = false,
+                    _ => supported = false,
+                },
+            },
+            ExprKind::StaticCallable(callee) => match callee.as_ref() {
+                Callee::Parameter { .. } => constant = false,
+                Callee::Function { .. } | Callee::Candidate { .. } => {}
+                // FN-14, FN-17: lexical captures and forwarded callables
+                // come from the caller. The lambda's own inputs do not.
+                Callee::Anonymous(function) => {
+                    constant &= function.captures.is_empty();
+                    crate::instance_set::walk_body_calls(&function.body, &mut |part| {
+                        constant &= !matches!(
+                            crate::instance_set::called_or_referenced(part),
+                            Some(Callee::Parameter { .. })
+                        );
+                    });
+                }
+                _ => supported = false,
+            },
+            ExprKind::Local(_)
+            | ExprKind::Narrowed(_)
+            | ExprKind::GenericValue { .. }
+            | ExprKind::PackEntry { .. }
+            | ExprKind::BoundChild(_)
+            | ExprKind::Endpoint { .. }
+            | ExprKind::PackedEndpoint { .. }
+            | ExprKind::EndpointOf(_)
+            | ExprKind::ChildEndpoint { .. }
+            | ExprKind::ChildEndpointOf(_)
+            | ExprKind::CheckedChild { .. }
+            | ExprKind::CheckedWindow(_)
+            | ExprKind::CheckedWhole(_)
+            | ExprKind::CheckedDelta(_)
+            | ExprKind::Receive { .. }
+            | ExprKind::ServiceMember { .. }
+            | ExprKind::Capture { .. }
+            | ExprKind::Captured { .. }
+            | ExprKind::Eval { .. }
+            | ExprKind::Publications(_)
+            | ExprKind::Trace(_) => constant = false,
+            _ => supported = false,
+        }
+    });
+    match (constant, supported) {
+        (false, _) => Evaluated::None,
+        (true, true) => Evaluated::Value(()),
+        (true, false) => Evaluated::Unsupported,
+    }
 }
 
 /// Normalize a known value in an immediate anonymous call's lexical scope.
@@ -166,17 +324,32 @@ pub(crate) fn configured_label(
     program: &Program,
     expression: &Expr,
     instance: &[(Location, GenericArgument)],
+    label_default: LabelDefault,
 ) -> Option<Expr> {
     let mut configured = false;
-    expression.walk(&mut |part| configured |= configured_call(part).is_some());
-    if !configured {
+    let mut indirect = false;
+    expression.walk(&mut |part| {
+        configured |= configured_call(part).is_some();
+        indirect |= matches!(
+            part.kind,
+            ExprKind::Constant { .. } | ExprKind::Construct { .. }
+        );
+    });
+    if !configured && !indirect {
         return None;
     }
     let mut reader = Reader::new(program);
     reader.read_string_helpers = false;
-    reader.read_configured = true;
+    reader.label = Some(LabelRead {
+        configured,
+        read_default: label_default,
+    });
     let generics: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
-    reader.read(expression, INPUT_DEPTH, &generics).ok()
+    let result = reader.read(expression, INPUT_DEPTH, &generics).ok()?;
+    reader
+        .label
+        .is_some_and(|label| label.configured)
+        .then_some(result)
 }
 
 fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
@@ -198,21 +371,6 @@ fn configured_call(expression: &Expr) -> Option<(Declaration, &[Argument])> {
 }
 
 impl<'a> Reader<'a> {
-    pub(crate) fn new(program: &'a Program) -> Self {
-        Self {
-            program,
-            locals: None,
-            steps_left: INPUT_BUDGET,
-            text_left: INPUT_BUDGET,
-            reading: Vec::new(),
-            proven_helpers: HashSet::new(),
-            helper_reads: 0,
-            read_string_helpers: true,
-            read_configured: false,
-            composed: None,
-        }
-    }
-
     /// Check the whole input that used a helper, not only the root
     /// visited by that helper (UNIT-13). Independent inputs retain
     /// their own helper-use test while sharing the existing budgets.
@@ -251,6 +409,40 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
+    /// The constant that `declaration` comes down to where each only names
+    /// the next (UNIT-13), and its expression. Such a name is a step of the
+    /// read, and no expression inside another, so a chain of any length that
+    /// the steps allow is read.
+    fn named_last(
+        &mut self,
+        mut declaration: Declaration,
+    ) -> Result<(Declaration, &'a Expr), ConstInputFault> {
+        let mut seen = HashSet::new();
+        loop {
+            // UNIT-13 reports a constant that comes back to itself.
+            if !seen.insert(declaration) {
+                return Err(ConstInputFault::Unread);
+            }
+            let (module, position) = declaration;
+            let program: &'a Program = self.program;
+            let value = &program.modules[module]
+                .constants
+                .get(position)
+                .and_then(Option::as_ref)
+                .ok_or(ConstInputFault::Unread)?
+                .value;
+            let ExprKind::Constant {
+                module,
+                declaration: next,
+            } = &value.kind
+            else {
+                return Ok((declaration, value));
+            };
+            self.step()?;
+            declaration = (*module, *next);
+        }
+    }
+
     fn read_declaration(
         &mut self,
         declaration: Declaration,
@@ -269,12 +461,18 @@ impl<'a> Reader<'a> {
         // UNIT-13). The immediate call's bindings do not belong to it.
         let locals = self.locals;
         self.locals = locals.map(|_| &[][..]);
+        let frame = self.frame.take();
+        self.frame = frame.as_ref().map(|_| Vec::new());
+        let functions = std::mem::take(&mut self.functions);
         let read = self.read(value, depth, generics);
+        self.functions = functions;
+        self.frame = frame;
         self.locals = locals;
         self.reading.pop();
         read
     }
 
+    /// Read one expression under the remaining depth and shared budget (UNIT-13).
     pub(crate) fn read(
         &mut self,
         expression: &Expr,
@@ -284,17 +482,65 @@ impl<'a> Reader<'a> {
         use ConstInputFault::{ReaderLimit, TextLimit, Unread};
 
         let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
-        self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+        self.step()?;
         // Node identity distinguishes equal-span expressions in this walk.
         // No pointer is dereferenced or retained after the read.
         let expression = self
             .composed
             .and_then(|results| results.get(&std::ptr::from_ref(expression)))
             .unwrap_or(expression);
-        if self.read_configured
+        if let Some(label) = &mut self.label
             && let Some((id, arguments)) = configured_call(expression)
         {
+            label.configured = true;
             return self.configured_result(id, arguments, next, generics);
+        }
+        if let Some(frame) = &self.frame {
+            match &expression.kind {
+                // LEX-12: the run's provider checks the zone a literal
+                // names, and finds the offset one leaves out.
+                ExprKind::Literal(Value::Temporal(literal)) if literal.zone.is_some() => {
+                    return Err(self.fails());
+                }
+                ExprKind::Call { .. } => return self.call_value(expression, next, generics),
+                // FN-17: a supplied function is fixed.
+                ExprKind::StaticCallable(callee) => {
+                    if let Callee::Parameter { parameter, .. } = callee.as_ref() {
+                        return self
+                            .supplied(*parameter)
+                            .map(|supplied| (*supplied.function).clone())
+                            .ok_or(Unread);
+                    }
+                    return Ok(expression.clone());
+                }
+                ExprKind::Local(local) | ExprKind::Narrowed(local) => {
+                    let (_, value) = frame.iter().find(|(id, _)| id == local).ok_or(Unread)?;
+                    // CTRL-11: only a nullable declaration starts with null.
+                    let Some(value) = value else {
+                        return match expression.ty {
+                            Type::Nullable(_) => {
+                                Ok(null_value(expression.ty.clone(), expression.at))
+                            }
+                            _ => Err(Unread),
+                        };
+                    };
+                    let value = Rc::clone(value);
+                    return self.read(&value, next, &[]);
+                }
+                ExprKind::Block {
+                    statements,
+                    value: Some(value),
+                    ..
+                } => {
+                    // A `return` here would leave the function from inside
+                    // an operand, which this reader does not follow.
+                    if self.run(statements, next, generics)?.is_some() {
+                        return Err(Unread);
+                    }
+                    return self.read(value, next, generics);
+                }
+                _ => {}
+            }
         }
         let kind = match &expression.kind {
             ExprKind::Literal(value) => {
@@ -335,18 +581,8 @@ impl<'a> Reader<'a> {
                 module,
                 declaration,
             } => {
-                let constant = self.program.modules[*module]
-                    .constants
-                    .get(*declaration)
-                    .and_then(Option::as_ref)
-                    .ok_or(Unread)?;
-                return self.read_declaration(
-                    (*module, *declaration),
-                    None,
-                    &constant.value,
-                    next,
-                    &[],
-                );
+                let (named, value) = self.named_last((*module, *declaration))?;
+                return self.read_declaration(named, None, value, next, &[]);
             }
             ExprKind::Call {
                 callee,
@@ -404,12 +640,19 @@ impl<'a> Reader<'a> {
                 return self.read_declaration((module, declaration), None, returned, next, &[]);
             }
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts)
-                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. }) =>
+                if matches!(expression.ty, Type::Tuple(_) | Type::List { .. })
+                    || (self.frame.is_some() && matches!(expression.ty, Type::Set(_))) =>
             {
                 let parts = parts
                     .iter()
-                    .map(|part| self.collection_part(part, next, generics))
-                    .collect::<Result<Vec<_>, _>>()?;
+                    .map(|part| {
+                        let mut value = self.collection_part(part, next, generics)?;
+                        if let Type::Set(member) = &expression.ty {
+                            self.prepare_key(member, &mut value)?;
+                        }
+                        Ok(value)
+                    })
+                    .collect::<Result<Vec<_>, ConstInputFault>>()?;
                 if matches!(expression.kind, ExprKind::Tuple(_)) {
                     ExprKind::Tuple(parts)
                 } else {
@@ -420,12 +663,15 @@ impl<'a> Reader<'a> {
                 let entries = entries
                     .iter()
                     .map(|(key, value)| {
-                        Ok((
-                            self.collection_part(key, next, generics)?,
-                            self.collection_part(value, next, generics)?,
-                        ))
+                        let mut key = self.collection_part(key, next, generics)?;
+                        if self.value_calls.is_some()
+                            && let Type::Dict { key: ty, .. } = &expression.ty
+                        {
+                            self.prepare_key(ty, &mut key)?;
+                        }
+                        Ok((key, self.collection_part(value, next, generics)?))
                     })
-                    .collect::<Result<_, _>>()?;
+                    .collect::<Result<_, ConstInputFault>>()?;
                 ExprKind::Pairs(entries)
             }
             ExprKind::Construct {
@@ -439,25 +685,48 @@ impl<'a> Reader<'a> {
                 else {
                     return Err(Unread);
                 };
+                // EXPR-2: what is written is evaluated in the order written,
+                // and then what is left out.
+                let mut written = Vec::with_capacity(arguments.len());
+                for argument in arguments {
+                    if let Some(position) = argument.parameter
+                        && !written.iter().any(|(given, _)| *given == position)
+                    {
+                        written.push((position, self.read(&argument.value, next, generics)?));
+                    }
+                }
                 let mut fields = Vec::with_capacity(structure.members.len());
                 for (position, member) in structure.members.iter().enumerate() {
-                    let value = if let Some(given) =
-                        arguments.iter().find(|arg| arg.parameter == Some(position))
+                    let value = if let Some(index) =
+                        written.iter().position(|(given, _)| *given == position)
                     {
-                        self.read(&given.value, next, generics)?
+                        written.swap_remove(index).1
                     } else {
                         let default = member.default.ok_or(Unread)?;
-                        let value = &self.program.modules[default.module]
-                            .defaults
-                            .get(default.declaration)
-                            .and_then(|fields| fields.get(default.field))
-                            .and_then(Option::as_ref)
-                            .ok_or(Unread)?
-                            .value;
+                        let owner = &self.program.modules[default.module];
+                        let early;
+                        let value = if let Some(fields) = owner.defaults.get(default.declaration) {
+                            fields
+                                .get(default.field)
+                                .and_then(Option::as_ref)
+                                .ok_or(Unread)?
+                        } else {
+                            // CTRL-6, TYPE-5: the module publishes defaults after
+                            // its bodies. Read a fixed field in its defining scope.
+                            let read_default = self.label.ok_or(Unread)?.read_default;
+                            if !matches!(owner.details.get(default.declaration),
+                                    Some(Detail::Struct(read)) if read.generics.is_empty())
+                            {
+                                return Err(Unread);
+                            }
+                            early =
+                                read_default(self.program, default, &member.ty).ok_or(Unread)?;
+                            &early
+                        };
                         self.read_declaration(
                             (default.module, default.declaration),
                             Some(default.field),
-                            value,
+                            &value.value,
                             next,
                             generics,
                         )?
@@ -509,25 +778,37 @@ impl<'a> Reader<'a> {
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
                         return Err(Unread);
                     };
-                    let character = crate::hir::character_at(&text, position).ok_or(Unread)?;
+                    let character =
+                        crate::hir::character_at(&text, position).ok_or_else(|| self.fails())?;
                     ExprKind::Literal(Value::Str(character))
                 } else {
-                    let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
-                        return Err(Unread);
-                    };
                     let (ExprKind::Tuple(entries) | ExprKind::Sequence(entries)) =
                         self.read(base, next, generics)?.kind
                     else {
                         return Err(Unread);
                     };
-                    let position =
-                        crate::hir::resolve_index(position, entries.len()).ok_or(Unread)?;
+                    let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
+                        return Err(Unread);
+                    };
+                    let position = crate::hir::resolve_index(position, entries.len())
+                        .ok_or_else(|| self.fails())?;
                     entries.into_iter().nth(position).ok_or(Unread)?.kind
                 }
             }
             ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
-            // TYPE-8: a boxed nullable has no numeric conversion.
-            ExprKind::Widen(_) if expression.ty == Type::Scalar(Scalar::Any) => return Err(Unread),
+            ExprKind::NullRead { value, .. } => {
+                return self.null_read(expression, value, next, generics);
+            }
+            // TYPE-8, GEN-8: an instance boxes its typed payload explicitly.
+            // Keep the box around even a null payload for FN-20 comparisons.
+            ExprKind::Widen(inner) if expression.ty == Type::Scalar(Scalar::Any) => {
+                if self.frame.is_none() {
+                    return Err(Unread);
+                }
+                let mut payload = self.read(inner, next, generics)?;
+                payload.ty = inner.ty.clone();
+                ExprKind::Widen(Box::new(payload))
+            }
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
                 _ => return Err(Unread),
@@ -535,6 +816,7 @@ impl<'a> Reader<'a> {
             ExprKind::Block {
                 statements,
                 value: Some(value),
+                ..
             } if statements.is_empty()
                 || self.locals.is_some_and(|known| {
                     statements.iter().all(|statement| {
@@ -572,6 +854,104 @@ impl<'a> Reader<'a> {
             category: ValueCategory::Value,
             widened: false,
         })
+    }
+
+    /// ERR-12: a `T?` read as its T, `expression`, is the value it holds. A
+    /// null fails the read, and so has no value here (ERR-9). Apart from
+    /// [`Self::read`], whose stack frame each nested read repeats.
+    fn null_read(
+        &mut self,
+        expression: &Expr,
+        value: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        let mut held = self.read(value, depth, generics)?;
+        if matches!(held.kind, ExprKind::Literal(Value::Null)) {
+            return Err(self.fails());
+        }
+        held.at = expression.at;
+        held.ty = expression.ty.clone();
+        Ok(held)
+    }
+
+    /// TYPE-1, TYPE-8: insertion can fail even when nothing reads the
+    /// collection. Make implicit boxes explicit so a key keeps the type of
+    /// every payload, including an empty collection inside another value.
+    fn prepare_key(&mut self, expected: &Type, value: &mut Expr) -> Result<(), ConstInputFault> {
+        use crate::constant::non_null;
+        use ConstInputFault::Unread;
+
+        let calls = self.value_calls.ok_or(Unread)?;
+        // TYPE-25: a projected collection can also be a struct field.
+        // Comparing all fields would distinguish equal keys.
+        if expected.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
+            return Err(Unread);
+        }
+        if expected.is_any_box() {
+            if matches!(expected, Type::Nullable(_))
+                && matches!(value.kind, ExprKind::Literal(Value::Null))
+            {
+                return Ok(());
+            }
+            if !matches!(value.kind, ExprKind::Widen(_)) {
+                let ty = if value.ty.is_any_box() {
+                    self.box_type(value, value)?.ok_or(Unread)?
+                } else if matches!(expected, Type::Nullable(_)) {
+                    non_null(&value.ty).clone()
+                } else {
+                    value.ty.clone()
+                };
+                // Move the payload into its box without copying the tree.
+                let slot = null_value(Type::Scalar(Scalar::Any), value.at);
+                let mut payload = std::mem::replace(value, slot);
+                payload.ty = ty;
+                value.kind = ExprKind::Widen(Box::new(payload));
+            }
+            let ExprKind::Widen(payload) = &mut value.kind else {
+                return Err(Unread);
+            };
+            let ty = payload.ty.clone();
+            if ty.is_any_box() || ty.identity().is_none() {
+                return Err(Unread);
+            }
+            if !calls.stable_key(&ty).ok_or(Unread)? {
+                return Err(self.fails());
+            }
+            return self.prepare_key(&ty, payload);
+        }
+        match (non_null(expected), &mut value.kind) {
+            (_, ExprKind::Literal(_) | ExprKind::EnumMember { .. }) => {}
+            (Type::Tuple(types), ExprKind::Tuple(parts)) if types.len() == parts.len() => {
+                for (ty, part) in types.iter().zip(parts) {
+                    self.prepare_key(ty, part)?;
+                }
+            }
+            (Type::List { element, .. } | Type::Set(element), ExprKind::Sequence(parts)) => {
+                for part in parts {
+                    self.prepare_key(element, part)?;
+                }
+            }
+            (Type::Dict { key, value: ty }, ExprKind::Pairs(entries)) => {
+                for (k, v) in entries {
+                    self.prepare_key(key, k)?;
+                    self.prepare_key(ty, v)?;
+                }
+            }
+            (_, ExprKind::Construct { arguments, .. }) => {
+                // TYPE-1: an abstract field can hold a concrete descendant.
+                if !calls.stable_key(&value.ty).ok_or(Unread)? {
+                    return Err(self.fails());
+                }
+                let fields = calls.key_fields(non_null(&value.ty)).ok_or(Unread)?;
+                for field in arguments {
+                    let ty = fields.get(field.parameter.ok_or(Unread)?).ok_or(Unread)?;
+                    self.prepare_key(ty, &mut field.value)?;
+                }
+            }
+            _ => return Err(Unread),
+        }
+        Ok(())
     }
 
     /// EXPR-7, SVC-13: after the channel walk counts the operands, retain a
@@ -736,7 +1116,7 @@ impl<'a> Reader<'a> {
         self.reading.push(((module, declaration), None));
         let read = (|| {
             for statement in statements {
-                self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+                self.step()?;
                 let Stmt::Declare {
                     local,
                     value: Some(value),
@@ -781,7 +1161,7 @@ impl<'a> Reader<'a> {
                 return Err(Unread);
             }
             let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
-            self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+            self.step()?;
             let dependencies = self.helper_edges(declaration)?;
             pending.push((declaration, depth, true));
             pending.extend(dependencies.into_iter().map(|dep| (dep, next, false)));
@@ -795,7 +1175,7 @@ impl<'a> Reader<'a> {
         &mut self,
         (module, declaration): Declaration,
     ) -> Result<Vec<Declaration>, ConstInputFault> {
-        use ConstInputFault::{ReaderLimit, Unread};
+        use ConstInputFault::Unread;
         let program = self.program;
         let owner = &program.modules[module];
         let declared = &owner.declarations[declaration];
@@ -851,11 +1231,10 @@ impl<'a> Reader<'a> {
         let mut dependencies = Vec::new();
         let mut fault = None;
         let mut visit = |value: &Expr| {
-            let Some(remaining) = self.steps_left.checked_sub(1) else {
-                fault = Some(ReaderLimit);
+            if let Err(limit) = self.step() {
+                fault = Some(limit);
                 return;
-            };
-            self.steps_left = remaining;
+            }
             if opaque_type(&value.ty) {
                 fault = Some(Unread);
             }
@@ -896,7 +1275,7 @@ impl<'a> Reader<'a> {
             if id != declared.typing_owner() {
                 continue;
             }
-            self.steps_left = self.steps_left.checked_sub(1).ok_or(ReaderLimit)?;
+            self.step()?;
             if let Binding::Declarations {
                 module,
                 declarations,
@@ -912,33 +1291,6 @@ impl<'a> Reader<'a> {
         dependencies.sort_unstable();
         dependencies.dedup();
         Ok(dependencies)
-    }
-
-    /// Borrow one lexical frame without resetting the shared reader budgets.
-    fn in_local_scope(
-        &mut self,
-        expression: &Expr,
-        depth: usize,
-        locals: &[(LocalId, Rc<Expr>)],
-    ) -> Result<Expr, ConstInputFault> {
-        let mut scope = Reader {
-            program: self.program,
-            locals: Some(locals),
-            steps_left: self.steps_left,
-            text_left: self.text_left,
-            reading: self.reading.clone(),
-            proven_helpers: self.proven_helpers.clone(),
-            helper_reads: self.helper_reads,
-            read_string_helpers: self.read_string_helpers,
-            read_configured: self.read_configured,
-            composed: None,
-        };
-        let read = scope.read(expression, depth, &[]);
-        self.steps_left = scope.steps_left;
-        self.text_left = scope.text_left;
-        self.proven_helpers = scope.proven_helpers;
-        self.helper_reads = scope.helper_reads;
-        read
     }
 
     fn scalar(
@@ -967,26 +1319,71 @@ impl<'a> Reader<'a> {
         let ExprKind::Pairs(entries) = self.read(base, depth, generics)?.kind else {
             return Err(Unread);
         };
-        let index = self.read(index, depth, generics)?;
-        if index.ty == Type::Scalar(Scalar::Any) {
+        let mut index = self.read(index, depth, generics)?;
+        // EXPR-7, TYPE-8: a lookup boxes the same parts as insertion.
+        // Other readers have no layout queries and compare like types only.
+        let prepared = self.value_calls.is_some();
+        if prepared {
+            let Type::Dict { key, .. } = &base.ty else {
+                return Err(Unread);
+            };
+            self.prepare_key(key, &mut index)?;
+        } else if index.ty == Type::Scalar(Scalar::Any) {
             return Err(Unread);
         }
         let mut wanted = String::new();
         key_value(&index, &mut wanted)?;
         let mut read = String::new();
+        let mut compared = true;
         for (key, value) in entries.into_iter().rev() {
             if matches!(key.kind, ExprKind::Unread) {
                 return Err(Unread);
             }
-            if key.ty == index.ty {
-                read.clear();
-                key_value(&key, &mut read)?;
-                if read == wanted {
-                    return Ok(value);
-                }
+            if !prepared && key.ty != index.ty {
+                compared = false;
+                continue;
+            }
+            read.clear();
+            key_value(&key, &mut read)?;
+            if read == wanted {
+                return Ok(value);
             }
         }
-        Err(Unread)
+        // EXPR-7: a key the dictionary does not hold fails.
+        Err(if compared { self.fails() } else { Unread })
+    }
+
+    /// Records that what is read has no value, and gives the fault that ends
+    /// the read.
+    fn fails(&mut self) -> ConstInputFault {
+        self.no_value = true;
+        ConstInputFault::Unread
+    }
+
+    /// TYPE-8, GEN-8: a generic value can retain the slot type `any`
+    /// after its literal is known. The literal then identifies the payload.
+    fn box_type(&self, operand: &Expr, read: &Expr) -> Result<Option<Type>, ConstInputFault> {
+        if let ExprKind::Widen(payload) = &read.kind {
+            return Ok(Some(payload.ty.clone()));
+        }
+        let optional = matches!(operand.ty, Type::Nullable(_));
+        if optional && matches!(read.kind, ExprKind::Literal(Value::Null)) {
+            return Ok(None);
+        }
+        let ty = if optional {
+            crate::constant::non_null(&read.ty)
+        } else {
+            &read.ty
+        };
+        if *ty == Type::Scalar(Scalar::Any) {
+            let ExprKind::Literal(value) = &read.kind else {
+                return Err(ConstInputFault::Unread);
+            };
+            return crate::constant::given_type(self.program, &value.clone().into())
+                .map(Some)
+                .ok_or(ConstInputFault::Unread);
+        }
+        Ok(Some(ty.clone()))
     }
 
     fn operation(
@@ -1004,19 +1401,41 @@ impl<'a> Reader<'a> {
             && matches!(value.kind.binary(), Some((BinaryOperator::Add, _, _)))
         {
             ConstantValue::Str(self.concatenation(value, depth, generics)?)
-        } else if let Some((operator, left, right)) = value.kind.binary() {
-            let left = self.scalar(left, depth, generics)?;
-            match (&left, operator) {
-                (ConstantValue::Bool(false), BinaryOperator::And)
-                | (ConstantValue::Bool(true), BinaryOperator::Or) => left,
-                _ => crate::constant::combined(
-                    operator,
-                    &left,
-                    &self.scalar(right, depth, generics)?,
-                ),
+        } else if self.frame.is_some()
+            && let Some((
+                operator @ (BinaryOperator::Equal | BinaryOperator::NotEqual),
+                left,
+                right,
+            )) = value.kind.binary()
+        {
+            // TYPE-8, TYPE-14, FN-20: an optional box can be absent.
+            // A required box preserves a nullable payload's type.
+            let a = self.read(left, depth, generics)?;
+            let b = self.read(right, depth, generics)?;
+            let boxed = left.ty.is_any_box() || right.ty.is_any_box();
+            let equal = if boxed && self.box_type(left, &a)? != self.box_type(right, &b)? {
+                ConstantValue::Bool(false)
+            } else {
+                equal_values(&a, &b).ok_or(Unread)?
+            };
+            match equal {
+                ConstantValue::Bool(equal) => {
+                    ConstantValue::Bool(equal == (operator == BinaryOperator::Equal))
+                }
+                _ => return Err(Unread),
             }
+        } else if let Some(binary) = value.kind.binary() {
+            self.scalar_chain(binary, depth, generics)?
         } else if let Some((operator, operand)) = value.kind.unary() {
-            crate::constant::negated_or_not(operator, &self.scalar(operand, depth, generics)?)
+            let operand = self.scalar(operand, depth, generics)?;
+            let value = crate::constant::negated_or_not(operator, &operand);
+            // NUM-2, OPS-10: the least of a type has no negation in it.
+            if matches!(value, ConstantValue::Unevaluated)
+                && matches!(operand, ConstantValue::Int(_) | ConstantValue::Duration(_))
+            {
+                return Err(self.fails());
+            }
+            value
         } else {
             return Err(Unread);
         };
@@ -1027,6 +1446,52 @@ impl<'a> Reader<'a> {
             category: ValueCategory::Value,
             widened: false,
         })
+    }
+
+    /// EXPR-1, UNIT-13: fold left-associated builtin operations in source
+    /// order. Each inner link spends a step without nesting another read.
+    fn scalar_chain(
+        &mut self,
+        (operator, mut left, right): (BinaryOperator, &Expr, &Expr),
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<ConstantValue, ConstInputFault> {
+        let mut links = Vec::new();
+        // Only value-call frames use this shortcut. Other reads can replace
+        // an inner expression with a composed result or a configured label.
+        while self.frame.is_some()
+            && let Some((op, first, second)) = left.kind.binary()
+            && builtin_operation(self.program, left)
+            // Leave string concatenation and boxed equality to operation.
+            && left.ty != Type::Scalar(Scalar::Str)
+            && !matches!(op, BinaryOperator::Equal | BinaryOperator::NotEqual)
+        {
+            self.step()?;
+            links.push((op, second));
+            left = first;
+        }
+        let mut result = self.scalar(left, depth, generics)?;
+        for (op, operand) in links.into_iter().rev().chain([(operator, right)]) {
+            // EXPR-6: skip the right operand only for this link.
+            if matches!(
+                (&result, op),
+                (ConstantValue::Bool(false), BinaryOperator::And)
+                    | (ConstantValue::Bool(true), BinaryOperator::Or)
+            ) {
+                continue;
+            }
+            let right = self.scalar(operand, depth, generics)?;
+            let value = crate::constant::combined(op, &result, &right);
+            if matches!(value, ConstantValue::Unevaluated) {
+                return Err(if crate::constant::fails(op, &result, &right) {
+                    self.fails()
+                } else {
+                    ConstInputFault::Unread
+                });
+            }
+            result = value;
+        }
+        Ok(result)
     }
 
     /// The components of one joined pattern share the same depth budget.
@@ -1043,10 +1508,7 @@ impl<'a> Reader<'a> {
                 && builtin_operation(self.program, piece)
                 && let Some((BinaryOperator::Add, left, right)) = piece.kind.binary()
             {
-                self.steps_left = self
-                    .steps_left
-                    .checked_sub(1)
-                    .ok_or(ConstInputFault::ReaderLimit)?;
+                self.step()?;
                 pending.extend([right, left]);
             } else {
                 let ConstantValue::Str(piece) = self.scalar(piece, depth, generics)? else {
@@ -1056,6 +1518,120 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(text)
+    }
+}
+
+/// `null` of the type `ty`.
+pub(crate) fn null_value(ty: Type, at: Location) -> Expr {
+    Expr::unsettled(ExprKind::Literal(Value::Null), ty, at)
+}
+
+/// Whether two read values are equal (OPS-2): enum members by the member
+/// (TYPE-7), `null` with `null` alone (TYPE-14), and scalars by core's rule.
+/// `None` where this reader does not say.
+fn equal_values(left: &Expr, right: &Expr) -> Option<ConstantValue> {
+    // TYPE-8: the caller has already compared the contained types.
+    let [left, right] = [left, right].map(|read| match &read.kind {
+        ExprKind::Widen(payload) => payload.as_ref(),
+        _ => read,
+    });
+    let null = |value: &Expr| matches!(value.kind, ExprKind::Literal(Value::Null));
+    let equal = match (&left.kind, &right.kind) {
+        _ if null(left) || null(right) => null(left) && null(right),
+        (
+            ExprKind::EnumMember {
+                module,
+                declaration,
+                member,
+            },
+            ExprKind::EnumMember {
+                module: other_module,
+                declaration: other_declaration,
+                member: other_member,
+            },
+        ) if (module, declaration) == (other_module, other_declaration) => member == other_member,
+        (ExprKind::Literal(left), ExprKind::Literal(right)) => {
+            return Some(crate::constant::combined(
+                BinaryOperator::Equal,
+                &left.clone().into(),
+                &right.clone().into(),
+            ));
+        }
+        _ => return None,
+    };
+    Some(ConstantValue::Bool(equal))
+}
+
+/// COLL-1, CORE-11: core's public candidates and private native length functions.
+fn is_core_length(program: &Program, callee: &Callee) -> bool {
+    let Some((module, declaration)) = callee.declaration() else {
+        return false;
+    };
+    if program.core() != Some(module) {
+        return false;
+    }
+    if let Callee::Candidate { operator, .. } = callee {
+        return operator.0 == module
+            && program.modules[module].declarations[operator.1].name == "len";
+    }
+    is_private_collection_length(program, module, declaration)
+}
+
+/// COLL-1, CORE-11, NATIVE-7: whether this Core declaration has the private
+/// collection length contract used by constant evaluation and lowering.
+pub fn is_private_collection_length(program: &Program, module: usize, declaration: usize) -> bool {
+    if program.core() != Some(module) {
+        return false;
+    }
+    let declared = &program.modules[module].declarations[declaration];
+    if declared.exported
+        || declared.test_only
+        || declared.kind != crate::DeclarationKind::NativeFunction(Role::Value)
+        || !matches!(
+            declared.name.as_str(),
+            "_list_len" | "_set_len" | "_dict_len"
+        )
+    {
+        return false;
+    }
+    let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
+        return false;
+    };
+    let [parameter] = signature.parameters.as_slice() else {
+        return false;
+    };
+    if parameter.var
+        || parameter.reference
+        || parameter.constant
+        || parameter.configuration
+        || parameter.pack.is_some()
+        || parameter.has_default
+        || signature.reference
+        || signature.result != Some(Type::Scalar(Scalar::I64))
+    {
+        return false;
+    }
+    // GEN-8: match the binders by position, regardless of their spelling.
+    let binds = |ty: &Type, generic: &crate::GenericParameter| {
+        generic.kind == GenericKind::Type
+            && matches!(ty, Type::Parameter { at, .. } if *at == generic.at)
+    };
+    match (
+        declared.name.as_str(),
+        &parameter.ty,
+        signature.generics.as_slice(),
+    ) {
+        (
+            "_list_len",
+            Type::List {
+                element,
+                size: None,
+            },
+            [item],
+        )
+        | ("_set_len", Type::Set(element), [item]) => binds(element, item),
+        ("_dict_len", Type::Dict { key, value }, [k, v]) => binds(key, k) && binds(value, v),
+        _ => false,
     }
 }
 
@@ -1106,16 +1682,15 @@ pub(crate) fn builtin_operation(program: &Program, value: &Expr) -> bool {
                 requirements,
                 comparison,
                 &[],
-                &mut Vec::new(),
             )
         }
         _ => false,
     }
 }
 
-/// True when `(module, declaration)` is Core's native value candidate,
-/// or an HGL implementation in Core whose body and resolved requirements
-/// implement Core's OPS-12 comparison semantics for `comparison`.
+/// OPS-12: the closed comparison identity determines its semantics.
+/// A scalar shortcut is safe only when the selected requirement chain
+/// also stays in Core. Other chains are evaluated through their answers.
 fn is_builtin_candidate(
     program: &Program,
     module: usize,
@@ -1123,77 +1698,40 @@ fn is_builtin_candidate(
     requirements: &[Answer],
     comparison: Option<BinaryOperator>,
     supplied_slots: &[usize],
-    visiting: &mut Vec<usize>,
 ) -> bool {
-    let Some(core) = program.core() else {
-        return false;
-    };
-    if module != core || visiting.contains(&declaration) {
+    if program.core() != Some(module) {
         return false;
     }
-    let owner = &program.modules[core];
-    let Some(declared) = owner.declarations.get(declaration) else {
+    let owner = &program.modules[module];
+    let Some(candidate) = owner.declarations.get(declaration) else {
         return false;
     };
-    match declared.kind {
-        crate::DeclarationKind::NativeCandidate(Role::Value, Some(operator)) => {
-            operator.module == core
-                && owner
-                    .declarations
-                    .get(operator.declaration)
-                    .is_some_and(|op| comparison.is_none_or(|wanted| op.name == wanted.identity()))
-                && comparison.is_none_or(|_| {
-                    exact_comparison_omitted_defaults(program, core, declaration, supplied_slots)
-                })
-                && requirements.iter().all(|answer| {
-                    matches!(
-                        answer,
-                        Answer::Candidate {
-                            module,
-                            declaration,
-                            requirements,
-                            ..
-                        } if is_builtin_candidate(program, *module, *declaration, requirements, None, &[], visiting)
-                    )
-                })
-        }
-        crate::DeclarationKind::Implementation(Role::Value, Some(operator)) => {
-            let Some(op) = comparison.filter(|op| {
-                matches!(
-                    op,
-                    BinaryOperator::Equal
-                        | BinaryOperator::NotEqual
-                        | BinaryOperator::Less
-                        | BinaryOperator::LessEqual
-                        | BinaryOperator::Greater
-                        | BinaryOperator::GreaterEqual
-                )
-            }) else {
-                return false;
-            };
-            if operator.module != core
-                || owner
-                    .declarations
-                    .get(operator.declaration)
-                    .is_none_or(|decl| decl.name != op.identity())
-                || !exact_comparison_omitted_defaults(program, core, declaration, supplied_slots)
-            {
-                return false;
-            }
-            visiting.push(declaration);
-            let recognized = is_builtin_comparison_body(
-                program,
-                core,
-                declaration,
-                requirements,
-                op,
-                visiting,
-            );
-            visiting.pop();
-            recognized
-        }
-        _ => false,
+    let (operator, native) = match candidate.kind {
+        crate::DeclarationKind::NativeCandidate(Role::Value, Some(operator)) => (operator, true),
+        crate::DeclarationKind::Implementation(Role::Value, Some(operator)) => (operator, false),
+        _ => return false,
+    };
+    if operator.module != module {
+        return false;
     }
+    let name = &owner.declarations[operator.declaration].name;
+    if comparison.is_some_and(|op| name != op.identity()) {
+        return false;
+    }
+    let closed = matches!(name.as_str(), "eq_" | "ne_" | "lt_" | "le_" | "gt_" | "ge_");
+    if !native && !closed
+        || closed
+            && !exact_comparison_omitted_defaults(program, module, declaration, supplied_slots)
+    {
+        return false;
+    }
+    requirements.iter().all(|answer| {
+        matches!(
+            answer,
+            Answer::Candidate { module, declaration, requirements, .. }
+                if is_builtin_candidate(program, *module, *declaration, requirements, None, &[])
+        )
+    })
 }
 
 /// Positional `(lhs, rhs)` slots of a binary comparison candidate; all
@@ -1269,231 +1807,170 @@ fn exact_comparison_default(
     }
 }
 
-/// Resolve a direct or required callee inside Core's HGL candidate body.
-fn resolve_inner_callee<'a>(
-    program: &'a Program,
-    core: usize,
-    callee: &'a Callee,
-    requirements: &'a [Answer],
-    expected_operator: &'static str,
-) -> Option<(usize, &'a [Answer])> {
-    let owner = &program.modules[core];
-    match callee {
-        Callee::Candidate {
-            operator,
-            module,
-            declaration,
-            requirements,
-            ..
-        } if *module == core
-            && operator.0 == core
-            && owner
-                .declarations
-                .get(operator.1)
-                .is_some_and(|decl| decl.name == expected_operator) =>
-        {
-            Some((*declaration, requirements.as_slice()))
-        }
-        Callee::Required {
-            operator,
-            requirement,
-            ..
-        } if operator.0 == core
-            && owner
-                .declarations
-                .get(operator.1)
-                .is_some_and(|decl| decl.name == expected_operator) =>
-        {
-            let Some(Answer::Candidate {
-                module,
-                declaration,
-                requirements,
-                ..
-            }) = requirements.get(*requirement)
-            else {
-                return None;
-            };
-            (*module == core).then_some((*declaration, requirements.as_slice()))
-        }
-        _ => None,
-    }
-}
-
-/// True when `body` of `(core, declaration)` matches Core's OPS-12 comparison
-/// semantics for `op` and all its resolved requirements stay in Core.
-fn is_builtin_comparison_body(
-    program: &Program,
-    core: usize,
-    declaration: usize,
-    requirements: &[Answer],
-    op: BinaryOperator,
-    visiting: &mut Vec<usize>,
-) -> bool {
-    let owner = &program.modules[core];
-    let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
-        return false;
-    };
-    let Some(body) = owner.bodies.get(declaration).and_then(Option::as_ref) else {
-        return false;
-    };
-    let Some((lhs, rhs)) = comparison_operand_slots(signature) else {
-        return false;
-    };
-    if requirements
-        .iter()
-        .any(|answer| !matches!(answer, Answer::Candidate { module, .. } if *module == core))
-    {
-        return false;
-    }
-
-    match (op, body.statements.as_slice()) {
-        (
-            BinaryOperator::Equal | BinaryOperator::Less | BinaryOperator::Greater,
-            [
-                Stmt::Return {
-                    value: Some(expr), ..
-                },
-            ],
-        ) => {
-            let expected = match op {
-                BinaryOperator::Equal => "equivalent",
-                BinaryOperator::Less => "less",
-                BinaryOperator::Greater => "greater",
-                _ => unreachable!(),
-            };
-            if cmp_outcome_member_check(program, core, expr, |target| {
-                is_cmp_outcome_of_compare(program, core, target, lhs, rhs, requirements, visiting)
-            }) == Some(expected)
-            {
-                return true;
-            }
-            op == BinaryOperator::Equal
-                && is_forwarded_comparison_call(
-                    program,
-                    core,
-                    declaration,
-                    signature,
-                    expr,
-                    (lhs, rhs),
-                    BinaryOperator::Equal,
-                    true,
-                    requirements,
-                    visiting,
-                )
-        }
-        (
-            BinaryOperator::LessEqual | BinaryOperator::GreaterEqual,
-            [
-                Stmt::Declare {
-                    local: outcome,
-                    value: Some(init),
-                },
-                Stmt::Return {
-                    value: Some(expr), ..
-                },
-            ],
-        ) => {
-            if !is_cmp_outcome_of_compare(program, core, init, lhs, rhs, requirements, visiting) {
-                return false;
-            }
-            let Some((BinaryOperator::Or, left, right)) = expr.kind.binary() else {
-                return false;
-            };
-            let is_outcome = |target: &Expr| matches!(target.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == *outcome);
-            let first = cmp_outcome_member_check(program, core, left, is_outcome);
-            let second = cmp_outcome_member_check(program, core, right, is_outcome);
-            let expected_order = if op == BinaryOperator::LessEqual {
-                "less"
-            } else {
-                "greater"
-            };
-            matches!(
-                (first, second),
-                (Some(a), Some("equivalent")) if a == expected_order
-            ) || matches!(
-                (first, second),
-                (Some("equivalent"), Some(b)) if b == expected_order
-            )
-        }
-        (
-            BinaryOperator::NotEqual,
-            [
-                Stmt::Return {
-                    value: Some(expr), ..
-                },
-            ],
-        ) => {
-            if let Some((UnaryOperator::Not, operand)) = expr.kind.unary()
-                && matches!(expr.kind, ExprKind::Unary { .. })
-                && is_forwarded_comparison_call(
-                    program,
-                    core,
-                    declaration,
-                    signature,
-                    operand,
-                    (lhs, rhs),
-                    BinaryOperator::Equal,
-                    true,
-                    requirements,
-                    visiting,
-                )
-            {
-                return true;
-            }
-            is_forwarded_comparison_call(
-                program,
-                core,
-                declaration,
-                signature,
-                expr,
-                (lhs, rhs),
-                BinaryOperator::NotEqual,
-                true,
-                requirements,
-                visiting,
-            )
-        }
-        _ => false,
-    }
-}
-
-/// Unwrap Core's unexported `cmp_outcome_number(arg)` call.
-fn cmp_outcome_number_arg<'a>(program: &Program, core: usize, expr: &'a Expr) -> Option<&'a Expr> {
-    let owner = &program.modules[core];
+/// OPS-12: turn the resolved compare_ answer into the call that supplies
+/// a closed Core comparison's outcome, independent of its implementation body.
+fn comparison_answer(program: &Program, expression: &Expr) -> Option<(BinaryOperator, Expr)> {
+    let core = program.core()?;
     let ExprKind::Call {
         callee:
-            Callee::Function {
+            Callee::Candidate {
+                operator,
                 module,
                 declaration,
+                requirements,
+                test_candidates,
                 ..
             },
-        form: Form::Named,
         arguments,
+        form: Form::Binary(op),
         ..
-    } = &expr.kind
+    } = &expression.kind
     else {
         return None;
     };
-    if *module != core {
-        return None;
-    }
-    let [arg] = arguments.as_slice() else {
+    let [left, right] = arguments.as_slice() else {
         return None;
     };
-    let declared = owner.declarations.get(*declaration)?;
-    (declared.kind == crate::DeclarationKind::NativeFunction(Role::Value)
-        && declared.name == "cmp_outcome_number")
-        .then_some(&arg.value)
+    let owner = &program.modules[core];
+    if *module != core
+        || operator.0 != core
+        || !matches!(
+            op,
+            BinaryOperator::Equal
+                | BinaryOperator::NotEqual
+                | BinaryOperator::Less
+                | BinaryOperator::LessEqual
+                | BinaryOperator::Greater
+                | BinaryOperator::GreaterEqual
+        )
+        || owner.declarations[operator.1].name != op.identity()
+        || !exact_comparison_omitted_defaults(program, core, *declaration, &[])
+    {
+        return None;
+    }
+    let core_answers = |operator: (usize, usize), name: &str| {
+        operator.0 == core && owner.declarations[operator.1].name == name
+    };
+    let answers = if *op == BinaryOperator::NotEqual {
+        let [
+            Answer::Candidate {
+                operator,
+                module,
+                requirements,
+                ..
+            },
+        ] = requirements.as_slice()
+        else {
+            return None;
+        };
+        if *module != core || !core_answers(*operator, "eq_") {
+            return None;
+        }
+        requirements
+    } else {
+        requirements
+    };
+    let [answer] = answers.as_slice() else {
+        return None;
+    };
+    let comparison = comparison_call(
+        program,
+        answer,
+        [left.value.clone(), right.value.clone()],
+        (*test_candidates, expression.at),
+    )?;
+    Some((*op, comparison))
 }
 
-/// Match `cmp_outcome_number(CmpResult.<member>)` and return `<member>`.
+/// Put the operands in the selected compare_ candidate's parameter slots.
+pub(crate) fn comparison_call(
+    program: &Program,
+    answer: &Answer,
+    [left, right]: [Expr; 2],
+    (test_candidates, at): (Option<crate::TestCandidateScope>, Location),
+) -> Option<Expr> {
+    let Answer::Candidate {
+        operator,
+        module,
+        declaration,
+        generics,
+        type_packs,
+        defaulted,
+        operator_defaulted,
+        requirements,
+    } = answer
+    else {
+        return None;
+    };
+    if program.core() != Some(operator.0)
+        || program.modules[operator.0].declarations[operator.1].name != "compare_"
+    {
+        return None;
+    }
+    let Detail::Callable(signature) = &program.modules[*module].details[*declaration] else {
+        return None;
+    };
+    let (lhs, rhs) = comparison_operand_slots(signature)?;
+    let ty = signature.result.clone()?;
+    Some(Expr {
+        kind: ExprKind::Call {
+            callee: Callee::Candidate {
+                operator: *operator,
+                module: *module,
+                declaration: *declaration,
+                generics: generics.clone(),
+                type_packs: type_packs.clone(),
+                defaulted: defaulted.clone(),
+                operator_defaulted: operator_defaulted.clone(),
+                requirements: requirements.clone(),
+                operator_generics: Vec::new(),
+                operator_type_packs: Vec::new(),
+                test_candidates,
+            },
+            arguments: vec![
+                Argument {
+                    parameter: Some(lhs),
+                    pack: None,
+                    value: left,
+                },
+                Argument {
+                    parameter: Some(rhs),
+                    pack: None,
+                    value: right,
+                },
+            ],
+            form: Form::Named,
+            text: None,
+            braced: Vec::new(),
+            lifted: false,
+        },
+        at,
+        ty,
+        category: ValueCategory::Value,
+        widened: false,
+    })
+}
+
+/// OPS-12: use a comparison outcome in a Boolean comparison.
+pub(crate) fn comparison_truth(operator: BinaryOperator, member: &str) -> Option<bool> {
+    Some(match operator {
+        BinaryOperator::Equal => member == "equivalent",
+        BinaryOperator::NotEqual => member != "equivalent",
+        BinaryOperator::Less => member == "less",
+        BinaryOperator::LessEqual => matches!(member, "less" | "equivalent"),
+        BinaryOperator::Greater => member == "greater",
+        BinaryOperator::GreaterEqual => matches!(member, "greater" | "equivalent"),
+        _ => return None,
+    })
+}
+
+/// The member produced by evaluating Core's comparison outcome.
 fn cmp_result_member_name<'a>(program: &'a Program, core: usize, expr: &Expr) -> Option<&'a str> {
-    let arg = cmp_outcome_number_arg(program, core, expr)?;
     let ExprKind::EnumMember {
         module,
         declaration,
         member,
-    } = &arg.kind
+    } = &expr.kind
     else {
         return None;
     };
@@ -1517,203 +1994,15 @@ fn cmp_result_member_name<'a>(program: &'a Program, core: usize, expr: &Expr) ->
         .map(|entry| entry.name.as_str())
 }
 
-/// Match `target == cmp_outcome_number(CmpResult.<member>)` (in either order)
-/// using Core's native `eq_` on `i64`.
-fn cmp_outcome_member_check<'a>(
-    program: &'a Program,
-    core: usize,
-    expr: &Expr,
-    mut is_target: impl FnMut(&Expr) -> bool,
-) -> Option<&'a str> {
-    let owner = &program.modules[core];
-    let ExprKind::Call {
-        callee:
-            Callee::Candidate {
-                module,
-                declaration,
-                requirements,
-                ..
-            },
-        form: Form::Binary(BinaryOperator::Equal),
-        arguments,
-        ..
-    } = &expr.kind
-    else {
-        return None;
-    };
-    let [left, right] = arguments.as_slice() else {
-        return None;
-    };
-    if *module != core
-        || !requirements.is_empty()
-        || !exact_comparison_omitted_defaults(program, core, *declaration, &[])
-        || !owner.declarations.get(*declaration).is_some_and(|decl| {
-            matches!(
-                decl.kind,
-                crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
-                    if op.module == core
-                        && owner
-                            .declarations
-                            .get(op.declaration)
-                            .is_some_and(|op_decl| op_decl.name == "eq_")
-            )
-        })
-    {
-        return None;
+/// Encode a normalized const input within the specialization key budget.
+pub(crate) fn input_key(value: &Expr) -> Result<String, ConstInputFault> {
+    let mut key = String::new();
+    key_value(value, &mut key)?;
+    // Strings spend their text budget during the read, before key framing.
+    if key.len() > INPUT_BUDGET && !matches!(value.kind, ExprKind::Literal(Value::Str(_))) {
+        return Err(ConstInputFault::ReaderLimit);
     }
-    if is_target(&left.value) {
-        cmp_result_member_name(program, core, &right.value)
-    } else if is_target(&right.value) {
-        cmp_result_member_name(program, core, &left.value)
-    } else {
-        None
-    }
-}
-
-/// Match `cmp_outcome_number(compare_(lhs, rhs))` calling Core's native `compare_`.
-fn is_cmp_outcome_of_compare(
-    program: &Program,
-    core: usize,
-    expr: &Expr,
-    lhs: usize,
-    rhs: usize,
-    requirements: &[Answer],
-    visiting: &mut Vec<usize>,
-) -> bool {
-    let Some(compare_expr) = cmp_outcome_number_arg(program, core, expr) else {
-        return false;
-    };
-    let ExprKind::Call {
-        callee, arguments, ..
-    } = &compare_expr.kind
-    else {
-        return false;
-    };
-    let Some((callee_decl, callee_reqs)) =
-        resolve_inner_callee(program, core, callee, requirements, "compare_")
-    else {
-        return false;
-    };
-    let owner = &program.modules[core];
-    if !owner.declarations.get(callee_decl).is_some_and(|decl| {
-        matches!(
-            decl.kind,
-            crate::DeclarationKind::NativeCandidate(Role::Value, Some(op))
-                if op.module == core
-                    && owner
-                        .declarations
-                        .get(op.declaration)
-                        .is_some_and(|op_decl| op_decl.name == "compare_")
-        )
-    }) || !callee_reqs.iter().all(|answer| {
-        matches!(
-            answer,
-            Answer::Candidate {
-                module,
-                declaration,
-                requirements,
-                ..
-            } if is_builtin_candidate(program, *module, *declaration, requirements, None, &[], visiting)
-        )
-    }) {
-        return false;
-    }
-    let Some(Detail::Callable(inner_sig)) = owner.details.get(callee_decl) else {
-        return false;
-    };
-    let Some((inner_lhs, inner_rhs)) = comparison_operand_slots(inner_sig) else {
-        return false;
-    };
-    let [first, second] = arguments.as_slice() else {
-        return false;
-    };
-    first.parameter == Some(inner_lhs)
-        && second.parameter == Some(inner_rhs)
-        && matches!(first.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == lhs)
-        && matches!(second.value.kind, ExprKind::Local(id) | ExprKind::Narrowed(id) if id == rhs)
-}
-
-/// Match a forwarding call `eq_(lhs, rhs, ...)` or `ne_(rhs, lhs, ...)`
-/// whose forwarded and omitted defaults stay exact and whose target stays builtin.
-#[allow(clippy::too_many_arguments)]
-fn is_forwarded_comparison_call(
-    program: &Program,
-    core: usize,
-    outer_declaration: usize,
-    outer_signature: &Signature,
-    expr: &Expr,
-    (lhs, rhs): (usize, usize),
-    inner_op: BinaryOperator,
-    allow_swap: bool,
-    requirements: &[Answer],
-    visiting: &mut Vec<usize>,
-) -> bool {
-    let ExprKind::Call {
-        callee, arguments, ..
-    } = &expr.kind
-    else {
-        return false;
-    };
-    let Some((callee_decl, callee_reqs)) =
-        resolve_inner_callee(program, core, callee, requirements, inner_op.identity())
-    else {
-        return false;
-    };
-    let owner = &program.modules[core];
-    let Some(Detail::Callable(inner_sig)) = owner.details.get(callee_decl) else {
-        return false;
-    };
-    let Some((inner_lhs, inner_rhs)) = comparison_operand_slots(inner_sig) else {
-        return false;
-    };
-    let mut given_lhs = None;
-    let mut given_rhs = None;
-    let mut supplied_slots = Vec::new();
-    for argument in arguments {
-        let Some(slot) = argument.parameter else {
-            return false;
-        };
-        let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = argument.value.kind else {
-            return false;
-        };
-        if slot == inner_lhs {
-            if given_lhs.replace(local).is_some() {
-                return false;
-            }
-        } else if slot == inner_rhs {
-            if given_rhs.replace(local).is_some() {
-                return false;
-            }
-        } else {
-            let Some(outer_param) = outer_signature.parameters.get(local) else {
-                return false;
-            };
-            let Some(inner_param) = inner_sig.parameters.get(slot) else {
-                return false;
-            };
-            if outer_param.name != inner_param.name
-                || !exact_comparison_default(program, core, outer_declaration, local)
-                || supplied_slots.contains(&slot)
-            {
-                return false;
-            }
-            supplied_slots.push(slot);
-        }
-    }
-    let valid_operands = matches!(
-        (given_lhs, given_rhs),
-        (Some(a), Some(b)) if (a == lhs && b == rhs) || (allow_swap && a == rhs && b == lhs)
-    );
-    valid_operands
-        && is_builtin_candidate(
-            program,
-            core,
-            callee_decl,
-            callee_reqs,
-            Some(inner_op),
-            &supplied_slots,
-            visiting,
-        )
+    Ok(key)
 }
 
 /// Write keys from normalized values. Brackets frame lists, tuples and named
@@ -1725,6 +2014,12 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
     use std::fmt::Write;
 
     let parts = match &value.kind {
+        // TYPE-8: identical contents under different box types are distinct.
+        ExprKind::Widen(payload) if value.ty.is_any_box() => {
+            let ty = payload.ty.identity().ok_or(Unread)?;
+            let _ = write!(output, "box:{}:{ty}:", ty.len());
+            return key_value(payload, output);
+        }
         ExprKind::Literal(Value::Str(text)) => {
             let _ = write!(output, "str:{}:", text.len());
             output.push_str(text);
@@ -1749,6 +2044,22 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
         ExprKind::Tuple(parts) => {
             output.push_str("tuple[");
             parts
+        }
+        // EXPR-9: a set used as a key has the same members regardless
+        // of the order or multiplicity of the entries that supplied it.
+        ExprKind::Sequence(parts) if matches!(value.ty, Type::Set(_)) => {
+            let mut members = BTreeSet::new();
+            for part in parts {
+                let mut member = String::new();
+                key_value(part, &mut member)?;
+                members.insert(member);
+            }
+            output.push_str("set[");
+            for member in members {
+                let _ = write!(output, "{}:{member}", member.len());
+            }
+            output.push(']');
+            return Ok(());
         }
         ExprKind::Sequence(parts) => {
             output.push_str("list[");
@@ -1777,7 +2088,16 @@ pub(crate) fn key_value(value: &Expr, output: &mut String) -> Result<(), ConstIn
             arguments,
             ..
         } => {
-            let _ = write!(output, "struct({module},{declaration})[");
+            // TYPE-1, GEN-2: descendants of one abstract key type can
+            // instantiate the same declaration with different arguments.
+            let ty = crate::constant::non_null(&value.ty);
+            if !matches!(ty, Type::Named { module: m, declaration: d, .. }
+                if m == module && d == declaration)
+            {
+                return Err(Unread);
+            }
+            let identity = ty.identity().ok_or(Unread)?;
+            let _ = write!(output, "struct:{}:{identity}[", identity.len());
             for argument in arguments {
                 key_value(&argument.value, output)?;
                 output.push(',');
@@ -1921,10 +2241,10 @@ const C: Settings = Settings(part: ("a", -0.0), count: 1)
             .add(
                 "m.hgl",
                 r#"module m
-const A: dict<i64, i64> = [1: 23, 12: 34]
-const B: dict<i64, i64> = [12: 3, 1: 234]
-const C: dict<i64, i64> = [1: 2, 3: 4]
-const D: dict<i64, i64> = [3: 4, 1: 2]
+const A: dict<i64, i64> = {1: 23, 12: 34}
+const B: dict<i64, i64> = {12: 3, 1: 234}
+const C: dict<i64, i64> = {1: 2, 3: 4}
+const D: dict<i64, i64> = {3: 4, 1: 2}
 "#,
             )
             .unwrap();
@@ -1951,6 +2271,19 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
             category: ValueCategory::Value,
             widened: false,
         };
+        // EXPR-9: a set that is itself a key compares by membership.
+        let set_key = |items: &[i64]| {
+            let set = Expr::unsettled(
+                ExprKind::Sequence(items.iter().map(|&item| integer(item)).collect()),
+                Type::Set(Box::new(Type::Scalar(Scalar::I64))),
+                at,
+            );
+            let mut text = String::new();
+            key_value(&set, &mut text).unwrap();
+            text
+        };
+        assert_eq!(set_key(&[2, 1, 2]), set_key(&[1, 2]));
+        assert_ne!(set_key(&[2, 1]), set_key(&[1]));
         let dictionary_type = Type::Dict {
             key: Box::new(Type::Scalar(Scalar::I64)),
             value: Box::new(Type::Scalar(Scalar::I64)),
@@ -2017,15 +2350,21 @@ const D: dict<i64, i64> = [3: 4, 1: 2]
                 "m.hgl",
                 r#"module m
 struct Box {
-    value: i64
+    value: i64 = 0
 }
-impl const fn compare_(lhs: Box, rhs: Box) -> CmpResult => .equivalent
+impl const fn compare_(lhs: Box, rhs: Box) -> CmpResult => .less
 const OK: bool = 1.0 == 1
+const fn list_condition() -> bool => [Box(value: 5)] < [Box(value: 2)]
+const fn tuple_condition() -> bool => (Box(value: 5),) < (Box(value: 2),)
+const fn nested_tuple_condition() -> bool => [(Box(value: 5),)] < [(Box(value: 2),)]
+struct EqualBox { value: i64 }
+impl const fn compare_(lhs: EqualBox, rhs: EqualBox) -> CmpResult => .equivalent
+const fn mixed_tuple_condition() -> bool => (EqualBox(value: 5), 1) < (EqualBox(value: 2), 2)
 "#,
             )
             .unwrap();
         files.push(file);
-        let program = analyse_files(&sources, &files, &mut diagnostics);
+        let mut program = analyse_files(&sources, &files, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
 
         let core = program.core().expect("core module");
@@ -2110,16 +2449,14 @@ const OK: bool = 1.0 == 1
             &[core_answer],
             Some(BinaryOperator::Equal),
             &[],
-            &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
             &program,
             core,
             eq_impl,
-            &[user_answer],
+            std::slice::from_ref(&user_answer),
             Some(BinaryOperator::Equal),
             &[],
-            &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
             &program,
@@ -2128,7 +2465,6 @@ const OK: bool = 1.0 == 1
             &[Answer::Stated(0)],
             Some(BinaryOperator::Equal),
             &[],
-            &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
             &program,
@@ -2137,7 +2473,6 @@ const OK: bool = 1.0 == 1
             &[Answer::Unread],
             Some(BinaryOperator::Equal),
             &[],
-            &mut Vec::new(),
         ));
         assert!(!is_builtin_candidate(
             &program,
@@ -2146,44 +2481,113 @@ const OK: bool = 1.0 == 1
             &[],
             None,
             &[],
-            &mut Vec::new(),
         ));
 
-        let foreign_call = Expr {
+        // The Core candidate can have a native body or a different HGL
+        // implementation. Folding follows its selected compare_ answer.
+        let lt_op = program.modules[core].scope["lt_"][0];
+        let lt_impl = program.modules[core]
+            .declarations
+            .iter()
+            .position(|decl| {
+                matches!(decl.kind, crate::DeclarationKind::Implementation(Role::Value, Some(op))
+                if op.module == core && op.declaration == lt_op)
+            })
+            .unwrap();
+        let Detail::Callable(signature) = &program.modules[user_module].details[user_compare]
+        else {
+            panic!("compare_ signature");
+        };
+        let box_decl = program.modules[user_module].scope["Box"][0];
+        let source_value = Expr {
+            kind: ExprKind::Construct {
+                module: user_module,
+                declaration: box_decl,
+                arguments: Vec::new(),
+                infer_types: false,
+                defaulted: Vec::new(),
+                pending: Default::default(),
+            },
+            at: program.modules[user_module].declarations[box_decl].at,
+            ty: signature.parameters[0].ty.clone(),
+            category: ValueCategory::Value,
+            widened: false,
+        };
+        let call = |operator, declaration, form, requirements| Expr {
             kind: ExprKind::Call {
-                callee: Callee::Function {
-                    module: user_module,
-                    declaration: program.modules[core].declarations.len() + 10,
+                callee: Callee::Candidate {
+                    operator: (core, operator),
+                    module: core,
+                    declaration,
+                    operator_defaulted: Box::default(),
+                    operator_generics: Vec::new(),
+                    operator_type_packs: Vec::new(),
                     generics: Vec::new(),
                     type_packs: Vec::new(),
                     defaulted: Vec::new(),
-                    requirements: Vec::new(),
-                    defer_pack_members: false,
-                    contextual: Vec::new(),
+                    requirements,
                     test_candidates: None,
-                    options: None,
                 },
-                arguments: vec![Argument {
-                    parameter: Some(0),
-                    pack: None,
-                    value: Expr {
-                        kind: ExprKind::Literal(Value::Int(0)),
-                        at: program.modules[user_module].declarations[0].at,
-                        ty: Type::Scalar(Scalar::I64),
-                        category: ValueCategory::Value,
-                        widened: false,
+                arguments: vec![
+                    Argument {
+                        parameter: Some(0),
+                        pack: None,
+                        value: source_value.clone(),
                     },
-                }],
-                form: Form::Named,
+                    Argument {
+                        parameter: Some(1),
+                        pack: None,
+                        value: source_value.clone(),
+                    },
+                ],
+                form,
                 text: None,
                 braced: Vec::new(),
                 lifted: false,
             },
-            at: program.modules[user_module].declarations[0].at,
-            ty: Type::Scalar(Scalar::I64),
+            at: source_value.at,
+            ty: Type::Scalar(Scalar::Bool),
             category: ValueCategory::Value,
             widened: false,
         };
-        assert!(cmp_outcome_number_arg(&program, core, &foreign_call).is_none());
+        let cmp = call(
+            lt_op,
+            lt_impl,
+            Form::Binary(BinaryOperator::Less),
+            vec![user_answer],
+        );
+        program.modules[core].bodies[lt_impl] = None;
+        let folded = Reader::new(&program)
+            .call_value(&cmp, INPUT_DEPTH, &[])
+            .unwrap();
+        assert!(matches!(folded.kind, ExprKind::Literal(Value::Bool(true))));
+
+        for name in [
+            "list_condition",
+            "tuple_condition",
+            "nested_tuple_condition",
+            "mixed_tuple_condition",
+        ] {
+            let function = program.modules[user_module].scope[name][0];
+            let body = program.modules[user_module].bodies[function]
+                .as_ref()
+                .unwrap();
+            let [
+                Stmt::Return {
+                    value: Some(condition),
+                    ..
+                },
+            ] = body.statements.as_slice()
+            else {
+                panic!("expected the source comparison in a return statement");
+            };
+            let mut reader = Reader::new(&program);
+            reader.frame = Some(Vec::new());
+            let folded = reader.read(condition, INPUT_DEPTH, &[]).unwrap();
+            assert!(
+                matches!(folded.kind, ExprKind::Literal(Value::Bool(true))),
+                "{name}"
+            );
+        }
     }
 }

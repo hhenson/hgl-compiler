@@ -1,5 +1,8 @@
-//! Candidate shape checks, selection diagnostics, and dictionary fallback
-//! when no candidate is selected (GEN-5, GEN-6, GEN-7).
+//! Candidate shape checks and selection diagnostics (GEN-5, GEN-6, GEN-7),
+//! and the optional fallback argument of Core's dictionary `get` (IDX-4,
+//! ERR-6). The fallback is checked before selection: a written `null` is
+//! taken out of the call, which is then the plain read. A selection that
+//! fails supplies no fallback.
 
 use super::*;
 use crate::values::call_terms::CallKeys;
@@ -104,43 +107,251 @@ impl<'a> Typer<'a> {
     pub(in crate::values) fn fixed_candidate_inputs_supplied(
         &self,
         (signature, written): (&Signature, &Signature),
-        (operator, public): (&Declaration, &Signature),
-        bound: &[Place],
+        (operator, public): (OperatorRef, &Signature),
+        (given, bound, wanted): (&[Given], &[Place], Option<&Wanted>),
         excluded: Option<&[&str]>,
     ) -> bool {
+        self.candidate_inputs_supplied(
+            (signature, written),
+            (operator, public),
+            (given, bound, wanted),
+            excluded,
+            &mut |_| false,
+        )
+    }
+
+    /// As [`Self::fixed_candidate_inputs_supplied`], but for each input,
+    /// by its position, that is left out and that `overlook` lets pass.
+    pub(super) fn candidate_inputs_supplied(
+        &self,
+        (signature, written): (&Signature, &Signature),
+        (operator, public): (OperatorRef, &Signature),
+        (given, bound, wanted): (&[Given], &[Place], Option<&Wanted>),
+        excluded: Option<&[&str]>,
+        overlook: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
         let mut declared = vec![None; signature.parameters.len()];
-        for (parameter, index) in public
+        for (slot, (parameter, index)) in public
             .parameters
             .iter()
             .zip(public.candidate_parameters(signature))
+            .enumerate()
         {
             if let Some(index) = index {
-                declared[index] = Some(parameter);
+                declared[index] = Some((slot, parameter));
             }
         }
-        signature
-            .parameters
-            .iter()
-            .enumerate()
-            .all(|(index, parameter)| {
-                parameter.pack.is_some()
+        let program = self.env.program;
+        let declaration = &program.modules[operator.module].declarations[operator.declaration];
+        let mut arguments = None;
+        let mut supplied = |index: usize, parameter: &crate::types::Parameter| {
+            if parameter.pack.is_some()
                 || bound.iter().any(|place| place.parameter() == Some(index))
-                || parameter.has_default
                 || excluded.is_some_and(|excluded| {
-                    let name = declared[index].map_or(&parameter.name, |public| &public.name);
+                    let name = declared[index].map_or(&parameter.name, |(_, public)| &public.name);
                     excluded.contains(&name.as_str())
                 })
-                || declared[index].is_some_and(|public| {
-                    public.has_default
-                        // GEN-6: the public default `null` does not
-                        // supply a narrowed, non-nullable candidate input.
-                        && (!matches!(public.ty, Type::Nullable(_))
-                            || default_at(self.env.program, operator, public)
-                                .is_none_or(|default| !written_null(&default)))
-                })
-                // Only a parameter written as nullable supplies implicit null.
-                || matches!(written.parameters[index].ty, Type::Nullable(_))
-            })
+            {
+                return true;
+            }
+            // FN-15: a place cannot be supplied by a default, even implicit null.
+            if parameter.var {
+                return false;
+            }
+            // GEN-6g.4: a written nullable has its own implicit null
+            // if it cannot inherit the operator's expression.
+            if parameter.has_default || matches!(written.parameters[index].ty, Type::Nullable(_)) {
+                return true;
+            }
+            let Some((slot, inherited)) = declared[index].filter(|(_, p)| p.has_default) else {
+                return false;
+            };
+            let Some(default) = default_at(program, declaration, inherited) else {
+                return true;
+            };
+            // GEN-6g: read the inherited expression in its own scope, in
+            // the candidate's input type. Calls and still-open inputs are
+            // checked when the selected default is specialized (UNIT-8).
+            if written_null(&default) {
+                // UNIT-8, ERR-9: a malformed public null is diagnosed
+                // at its declaration. Otherwise even any needs a ?.
+                return !matches!(inherited.ty, Type::Nullable(_))
+                    || matches!(written.parameters[index].ty, Type::Signal);
+            }
+            let expected = crate::values::constants::parameter_default_type(&parameter.ty, false);
+            if !whole(expected) || names_parameter(expected) {
+                return true;
+            }
+            let arguments = arguments.get_or_insert_with(|| {
+                let asked = wanted.map_or((None, None), |wanted| (wanted.place, wanted.said));
+                let found = self.public_inputs_at_call(public, signature, asked, given);
+                self.public_arguments(operator, public, &[], found).0
+            });
+            // TYPE-8: boxing preserves the public context of .member and aggregates.
+            let bindings: Vec<_> = public
+                .generics
+                .iter()
+                .map(|g| g.at)
+                .zip(arguments.iter())
+                .collect();
+            let context = substitute_within(&inherited.ty, &bindings);
+            let context = if matches!(expected, Type::Scalar(Scalar::Any))
+                && whole(&context)
+                && !names_parameter(&context)
+            {
+                crate::values::constants::parameter_default_type(&context, false)
+            } else {
+                expected
+            };
+            match self.instance_default_value(
+                crate::values::part_equalities::compare_constants,
+                default.view(),
+                context,
+                (&public.generics, arguments),
+            ) {
+                // TYPE-8, TYPE-14: `any` boxes a named null whole, with its
+                // own type. At a public `any?` it is an absent value.
+                Ok(ConstantValue::Null) => match expected {
+                    Type::Nullable(_) | Type::Signal => true,
+                    Type::Scalar(Scalar::Any) => {
+                        !matches!(context, Type::Nullable(inner) if **inner == *expected)
+                    }
+                    _ => false,
+                },
+                Err(Fault::Mismatch(_) | Fault::NoEnum | Fault::NoMember(_)) => false,
+                // GEN-6g: a call need not be constant for its result to be known.
+                Err(Fault::NotConstant) => self
+                    .default_call_result(&default)
+                    .or_else(|| {
+                        program.modules[operator.module]
+                            .defaults
+                            .get(operator.declaration)
+                            .and_then(|defaults| defaults.get(slot))
+                            .and_then(Option::as_ref)
+                            .map(|read| substitute_within(&read.value.ty, &bindings))
+                    })
+                    .is_none_or(|actual| {
+                        !whole(&actual)
+                            || names_parameter(&actual)
+                            || self.admits(expected, &actual)
+                            || self.window_delta_default(&parameter.ty, expected, &actual)
+                            || fixed_list_for_parameter(expected, &actual)
+                    }),
+                _ => true,
+            }
+        };
+        (signature.parameters.iter().enumerate())
+            .all(|(index, parameter)| supplied(index, parameter) || overlook(index))
+    }
+
+    /// GEN-5b, GEN-6: explain a rejection by a connection given to a changing
+    /// candidate, or supplement the no-candidate report with each
+    /// candidate that only a setting the call leaves out excludes, by that
+    /// setting's name. One that another step drops, or that the call would
+    /// reject once selected, is not named.
+    pub(in crate::values) fn with_missing_settings(
+        &self,
+        mut report: Diagnostic,
+        operator: OperatorRef,
+        candidates: &[Candidate<'a>],
+        (given, wanted): (&[Given], &Wanted),
+    ) -> Diagnostic {
+        if report.code.as_str() == codes::OPERATOR_UNORDERED {
+            return report;
+        }
+        // GEN-5b.3: check each excluded candidate in isolation solely
+        // to explain a refusal. They cannot tie or become a selection.
+        let connection = self.excludes_changing(candidates, given);
+        if let Some(at) = connection {
+            let mut fits = false;
+            self.judge_apart(
+                operator,
+                candidates
+                    .iter()
+                    .filter(|candidate| self.cannot_lift(candidate)),
+                (given, wanted),
+                AdmissionOptions::default(),
+                |_, ((selected, untold), _)| fits |= !untold && !selected.is_empty(),
+            );
+            if fits {
+                let callee =
+                    &self.env.program.modules[operator.module].declarations[operator.declaration];
+                return super::super::lifting::var_connection(&callee.name, at);
+            }
+        }
+        let at = report.primary;
+        let requiring = candidates
+            .iter()
+            .filter(|candidate| connection.is_none() || !self.cannot_lift(candidate))
+            .filter(|(_, _, signature)| {
+                (signature.parameters.iter())
+                    .any(|parameter| parameter.configuration && !parameter.has_default)
+            });
+        for candidate in requiring {
+            let lacking = RefCell::default();
+            let options = AdmissionOptions {
+                lacking: Some(&lacking),
+                ..AdmissionOptions::default()
+            };
+            let mut missing = None;
+            // Each has a reader and an allowance of its own: what one costs
+            // does not decide whether another is named.
+            self.judge_apart(
+                operator,
+                std::iter::once(candidate),
+                (given, wanted),
+                options,
+                |&(_, _, signature), ((selected, untold), _)| {
+                    // GEN-2d, ERR-15: a default that fails or a reading that
+                    // is ambiguous would still reject the call.
+                    if let [chosen] = selected.as_slice()
+                        && !untold
+                        && !chosen.lacking.is_empty()
+                        && self.selection_fault(chosen, at).is_none()
+                    {
+                        let names = (chosen.lacking.iter())
+                            .map(|&index| format!("`{}`", signature.parameters[index].name));
+                        missing = Some(names.collect::<Vec<_>>());
+                    }
+                },
+            );
+            let Some(names) = missing else {
+                continue;
+            };
+            let settings = if names.len() == 1 {
+                "its required setting"
+            } else {
+                "its required settings"
+            };
+            report = report.with_related(
+                self.env.program.modules[candidate.0].declarations[candidate.1].at,
+                format!(
+                    "this candidate fits but for {settings} {}, which the call does not give",
+                    names.join(", ")
+                ),
+            );
+        }
+        report
+    }
+
+    /// UNIT-8, GEN-6g: during the first pass the default body may not be
+    /// available yet. A named function already has its declared result.
+    fn default_call_result(&self, default: &SourceUse) -> Option<Type> {
+        let (module, [index]) = self.named_declarations(&default.ungrouped().callee()?)? else {
+            return None;
+        };
+        let unit = &self.env.program.modules[module];
+        let Detail::Callable(signature) = &unit.details[*index] else {
+            return None;
+        };
+        let result = super::super::requirements::determined_public_result(signature)?;
+        // GEN-6d: an operator may deliver only the plain payload.
+        if unit.declarations[*index].kind == DeclarationKind::Operator
+            && matches!(result, Type::Nullable(_) | Type::Result { .. })
+        {
+            return None;
+        }
+        Some(result)
     }
 
     /// The report of a call of an operator, named `name` and written at
@@ -181,6 +392,9 @@ impl<'a> Typer<'a> {
             takes.join(", ")
         };
         if selected.is_empty() {
+            if let Some(report) = self.unordered_comparison(name, at, given) {
+                return report;
+            }
             // GEN-5: "A call in a value function or a runtime body selects
             // among the value candidates"; one in composition or in value
             // code selects among all of them.
@@ -201,12 +415,12 @@ impl<'a> Typer<'a> {
                     match (wanted.place, &wanted.among) {
                         (Some(wanted), _) => format!(" and gives `{wanted}`"),
                         // What the operator's requirement admits.
-                        (None, Some(among)) => {
+                        (None, Some(among)) if !among.is_empty() => {
                             let among: Vec<String> =
                                 among.iter().map(|ty| format!("`{ty}`")).collect();
                             format!(" and gives {}", among.join(" or "))
                         }
-                        (None, None) => String::new(),
+                        (None, _) => String::new(),
                     },
                     // GEN-5c condition 6: what takes the value it passes.
                     (wanted.lifted.as_ref())

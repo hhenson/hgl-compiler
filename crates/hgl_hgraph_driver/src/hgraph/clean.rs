@@ -178,14 +178,17 @@ fn remove_files(paths: &[PathBuf]) -> io::Result<()> {
 
 /// A foreign manifest always wins over a stamp. Without a manifest,
 /// require a recognized stamp before treating a directory as ours.
-pub(super) fn owns_workspace(root: &Path, stamped: impl FnOnce() -> bool) -> io::Result<bool> {
+pub(super) fn owns_workspace(
+    root: &Path,
+    stamped: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<bool> {
     let manifest = root.join(MANIFEST);
-    Ok(match fs::symlink_metadata(&manifest) {
-        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => true,
-        Ok(_) => return Err(io::Error::other("build.ninja is not an HGL build manifest")),
+    match fs::symlink_metadata(&manifest) {
+        Ok(info) if info.is_file() && has_any_header(&manifest, &MANIFEST_HEADERS)? => Ok(true),
+        Ok(_) => Err(io::Error::other("build.ninja is not an HGL build manifest")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => stamped(),
-        Err(e) => return Err(e),
-    })
+        Err(e) => Err(e),
+    }
 }
 
 fn removals(
@@ -227,7 +230,7 @@ fn removals(
             _ => {}
         }
     }
-    let owned = owns_workspace(root, || previous.is_some())?;
+    let owned = owns_workspace(root, || Ok(previous.is_some()))?;
     // A failed first build may leave its directory empty. A foreign workspace
     // with colliding files must never be adopted by a clean.
     if !owned {
@@ -471,7 +474,14 @@ mod tests {
     fn cleans_only_matching_debug_copies_from_a_v2_workspace() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         check_debug_copies(
             &workspace,
             ".hgl-built.json",
@@ -516,7 +526,14 @@ mod tests {
         // and test-demo-stamped, while recording mod-other.o and a replaced launcher).
         let owned = tempfile::tempdir().unwrap();
         let root = owned.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         write_manifest(root);
         write_generated_cpp(root, "modules/mod-other.cpp");
         write_generated_cpp(root, "applications/app-audit-runit.cpp");
@@ -565,7 +582,14 @@ mod tests {
     fn cleans_recorded_previous_debug_copies_and_preserves_unstamped_legacy_copies() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         write_manifest(root);
         let release_stamp = serde_json::json!({
             "version": 2, "key": "release", "program": {"units": [], "applications": [], "tests": null},
@@ -625,7 +649,14 @@ mod tests {
         for (bytes, expected) in [(new_bytes, None), (old_bytes, Some(old_bytes))] {
             let temporary = tempfile::tempdir().unwrap();
             let root = temporary.path();
-            let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+            let workspace = Workspace::open(
+                Some(root),
+                &[],
+                root,
+                false,
+                hgl_driver::target::Optimisation::None,
+            )
+            .unwrap();
             write_manifest(root);
             fs::create_dir(root.join("debug-sources")).unwrap();
             let copy = root.join("debug-sources/core.hgl.source");
@@ -651,7 +682,14 @@ mod tests {
     fn invalidate_persists_earlier_verified_inventory_with_last_write_precedence() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         write_manifest(root);
         fs::create_dir_all(root.join("obj/modules")).unwrap();
         fs::create_dir_all(root.join("debug-sources")).unwrap();
@@ -725,7 +763,14 @@ mod tests {
     fn preserves_unrecorded_or_edited_optional_files_even_in_valid_hgl_format() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         write_manifest(root);
         write_generated_cpp(root, "modules/mod-demo.cpp");
         write_generated_cpp(root, "tests/test-demo-stamped.cpp");
@@ -798,7 +843,14 @@ mod tests {
         // Recorded optional files are cleaned only when their bytes match.
         let recorded = tempfile::tempdir().unwrap();
         let root = recorded.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         write_manifest(root);
         write_generated_cpp(root, "tests/test-demo-stamped.cpp");
         write_generated_cpp(root, "applications/app-demo-app.cpp");
@@ -854,7 +906,14 @@ mod tests {
 
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         write_manifest(root);
         fs::create_dir_all(root.join("obj/modules")).unwrap();
         let retired = "obj/modules/mod-retired.o";
@@ -905,7 +964,14 @@ mod tests {
 
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path();
-        let workspace = Workspace::open(Some(root), &[], root, false).unwrap();
+        let workspace = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         write_manifest(root);
         write_generated_cpp(root, "modules/mod-demo.cpp");
         fs::create_dir_all(root.join("obj/modules")).unwrap();
@@ -987,7 +1053,14 @@ mod tests {
             .unwrap();
         let foreign_db = workspace.path().join(COMPILE_COMMANDS);
         fs::write(&foreign_db, "keep").unwrap();
-        let open = Workspace::open(Some(workspace.path()), &[], workspace.path(), false).unwrap();
+        let open = Workspace::open(
+            Some(workspace.path()),
+            &[],
+            workspace.path(),
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let previous = PreviousBuild::read(&open);
         assert!(previous.is_none());
         assert!(clean(workspace.path(), previous.as_ref()).is_err());
@@ -1002,7 +1075,14 @@ mod tests {
         // optional file slots are never unlinked.
         let owned = tempfile::tempdir().unwrap();
         let root = owned.path();
-        let open = Workspace::open(Some(root), &[], root, false).unwrap();
+        let open = Workspace::open(
+            Some(root),
+            &[],
+            root,
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         write_manifest(root);
         write_generated_cpp(root, "tests/test-demo-stamped.cpp");
         fs::create_dir(root.join("results")).unwrap();

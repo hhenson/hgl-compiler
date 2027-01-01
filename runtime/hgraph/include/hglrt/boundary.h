@@ -11,6 +11,8 @@
 // (CTRL-2) are such children.
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/control.h>
 #include <hglrt/references.h>
 
@@ -18,11 +20,9 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <exception>
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -85,6 +85,8 @@ template <class S>
 struct WholeInput {
     static constexpr auto name = "hgl.whole_input";
 
+    static const Endpoint& structural_origin(const Endpoint& input) { return input; }
+
     static void eval(hgraph::In<"whole", hgraph::REF<S>, hgraph::InputValidity::Unchecked> whole,
                      hgraph::Out<hgraph::REF<S>> out) {
         follow_designation(whole, out);
@@ -102,7 +104,7 @@ hgraph::Port<S> whole_input(hgraph::Wiring& wiring, const hgraph::Port<S>& input
     if (!separate) {
         return input;
     }
-    return hgraph::wire<detail::WholeInput<S>>(wiring, input).template as<S>();
+    return ::hglrt::shared_node<detail::WholeInput<S>>(wiring, input).template as<S>();
 }
 
 namespace detail {
@@ -152,6 +154,7 @@ ShapedChild compile_shaped_child(hgraph::Wiring& wiring, const Args&... args) {
             }(),
             ...);
     }(std::index_sequence_for<Args...>{});
+    Calls scope(Calls::inputs(inputs));
     hgraph::CompiledSubGraph graph =
         hgraph::subgraph_wiring_detail::compile_subgraph_impl<typename detail::sourced<G>::type>(
             &wiring, shapes, std::tuple_cat(detail::scalar_part(args)...));
@@ -214,6 +217,8 @@ hgraph::CompiledSubGraph compile_split_branch(hgraph::Wiring& wiring,
     [[maybe_unused]] const auto values = std::tie(scalars...);
     hgraph::Wiring child = wiring.child_wiring();
     std::vector<const hgraph::TSValueTypeMetaData*> schemas;
+    // No spare room: ASan reports it as overflow once hgraph, not instrumented, appends there.
+    schemas.reserve(ports_before<parameters, std::tuple_size_v<parameters>>());
     const auto parameter = [&]<std::size_t I>() {
         using P = std::remove_cvref_t<std::tuple_element_t<I, parameters>>;
         constexpr std::size_t ports = ports_before<parameters, I>();
@@ -258,9 +263,8 @@ struct BranchInputs {
     /// What `switch_` is given.
     std::vector<hgraph::WiringPortRef> sources;
     /// The boundary input of a branch for each of `sources`, which names no
-    /// node: a branch composed as it is selected keeps a copy (FN-9). Empty
-    /// where each source is a single output, as hgraph takes a branch's
-    /// inputs to be.
+    /// node. Empty where each source is a single output, as hgraph takes a
+    /// branch's inputs to be.
     std::vector<hgraph::WiringPortRef> shapes;
 };
 
@@ -303,32 +307,13 @@ template <class G, class... Scalars>
     return detail::compile_split_branch<G>(wiring, shapes, scalars...);
 }
 
-/// [`compile_branch`] of a branch identified by `graph` that is composed as it
-/// is selected, on the live `wiring`, with the failure context of
-/// [`compile_deferred_subgraph`] (FN-9, RUN-4, CRUN-6).
+/// FN-3, CTRL-7: resolve the parent's sources before entering the child.
+/// Each leaf in the boundary shape uses its source's ordinal and path.
 template <class G, class... Scalars>
-[[nodiscard]] hgraph::CompiledSubGraph compile_deferred_branch(std::string_view graph, hgraph::Wiring& wiring,
-                                                               std::span<const hgraph::WiringPortRef> shapes,
-                                                               const Scalars&... scalars) {
-    try {
-        return compile_branch<G>(wiring, shapes, scalars...);
-    } catch (...) {
-        detail::rethrow_construction_failure(std::current_exception(), graph);
-    }
-}
-
-/// `boundary`, what a branch composed as it is selected declares before that,
-/// for `inputs`: hgraph looks for each leaf's path in the declared schema, and
-/// a `SIGNAL` has none (TYPE-12).
-[[nodiscard]] inline hgraph::SubGraphBoundary branch_boundary(hgraph::SubGraphBoundary boundary,
-                                                              const BranchInputs& inputs) {
-    for (std::size_t index = 0; index < inputs.shapes.size(); ++index) {
-        auto& declared = boundary.input_schemas.at(index);
-        if (declared->kind == hgraph::TSTypeKind::SIGNAL) {
-            declared = inputs.sources[index].schema;
-        }
-    }
-    return boundary;
+[[nodiscard]] hgraph::CompiledSubGraph compile_branch(hgraph::Wiring& wiring, const BranchInputs& inputs,
+                                                      const Scalars&... scalars) {
+    Calls scope(Calls::inputs(inputs.sources));
+    return compile_branch<G>(wiring, inputs.shapes, scalars...);
 }
 
 } // namespace hglrt

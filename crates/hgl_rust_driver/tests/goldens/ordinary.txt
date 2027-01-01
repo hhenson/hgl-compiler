@@ -1,0 +1,24 @@
+target hgraph
+test demo.ordinary_values::functions_take_and_give
+passed
+test demo.ordinary_values::values_are_equal_by_their_parts
+passed
+test demo.ordinary_values::a_part_has_its_own_equality
+passed
+test demo.ordinary_values::constants_are_computed
+passed
+test demo.ordinary_values::nullable_values
+passed
+test demo.ordinary_values::handlers_use_them
+eval 127
+cell 0 2.0
+cell 1 2.5
+ended
+eval 128
+cell 0 2.0
+ended
+eval 129
+cell 0 7
+cell 1 10
+ended
+passed

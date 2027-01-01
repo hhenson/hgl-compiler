@@ -9,6 +9,7 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
+use crate::apart::Table;
 use crate::body::{OwnerId, Site, TermKey, Use, walk};
 use crate::hir::{Answer, Body, DefaultExpr, Run};
 use crate::types::{
@@ -133,106 +134,12 @@ impl Drop for WitnessAllowance<'_> {
     }
 }
 
-/// A table of the program as it stood, put back where this is dropped.
-struct Saved<'a, T> {
-    table: &'a std::cell::RefCell<T>,
-    /// `Option`: `drop` moves the value out of a borrowed `self`.
-    value: Option<T>,
-}
-
-impl<'a, T: Clone> Saved<'a, T> {
-    fn of(table: &'a std::cell::RefCell<T>) -> Self {
-        let value = Some(table.borrow().clone());
-        Self { table, value }
-    }
-}
-
-impl<T> Drop for Saved<'_, T> {
-    fn drop(&mut self) {
-        if let Some(value) = self.value.take() {
-            self.table.replace(value);
-        }
-    }
-}
-
 impl Program {
-    /// Keeps what is read while the result lives apart from the program: a
-    /// reading writes these tables through a shared reference, and a reading
-    /// made only to be observed (CORE-11) leaves nothing in them that a
-    /// later one could answer to. It has its own witness allowance too.
-    #[must_use]
-    pub fn read_apart(&self) -> impl Sized + use<'_> {
-        // No `..`: a new table does not compile until it is named here.
-        let Program {
-            instance_set,
-            instance_call_fits,
-            rejected_instances,
-            deferred_uses,
-            requirement_uses,
-            query_sources,
-            cold_pool_reads,
-            equalities,
-            private_operator_uses,
-            reported_parts,
-            declared_tests,
-            judged_branches,
-            skipped_branches,
-            selected_store_routes,
-            selected_const_demands,
-            // The allowance below puts this back.
-            witness_paths: _,
-            // `Typer::take_back` does, a module's `warning_reads` among them.
-            unplanned_module_patterns: _,
-            modules: _,
-            // `StoreInputScope` does.
-            store_input_contexts: _,
-            // Made once and kept: the same whichever reading asks first.
-            layout_queries: _,
-            type_value_storage: _,
-            float_key_storage: _,
-            runtime_store_key_owners: _,
-            // Not written through a shared reference.
-            dispatch_tables: _,
-            has_dependent_type_queries: _,
-            deferred_type_fits: _,
-            callback_phase_bodies: _,
-            graph_sources: _,
-            deferred_list_sizes: _,
-            generic_field_loops: _,
-            inferred_key_exprs: _,
-            module_by_header: _,
-            sources: _,
-            const_demands: _,
-            runtime_store_keys: _,
-            changing_store_slots: _,
-            generic_store_bodies: _,
-            generic_payload_bodies: _,
-            instance_sites: _,
-            pack_branch_reports: _,
-            body_tree: _,
-        } = self;
-        (
-            WitnessAllowance::enter(self),
-            (
-                Saved::of(instance_set),
-                Saved::of(instance_call_fits),
-                Saved::of(rejected_instances),
-                Saved::of(deferred_uses),
-                Saved::of(requirement_uses),
-                Saved::of(query_sources),
-                Saved::of(cold_pool_reads),
-            ),
-            (
-                Saved::of(equalities),
-                Saved::of(private_operator_uses),
-                Saved::of(reported_parts),
-                Saved::of(declared_tests),
-                Saved::of(judged_branches),
-                Saved::of(skipped_branches),
-                Saved::of(selected_store_routes),
-                Saved::of(selected_const_demands),
-            ),
-        )
+    /// GEN-17: whether the operator being read is given the entry of `pack` at
+    /// `key` ([`Program::given_entries`]).
+    pub fn gives_entry(&self, pack: Location, key: &crate::types::ConstantValue) -> bool {
+        let given = self.given_entries.borrow();
+        (given.iter()).any(|(of, at)| *of == pack && at.same(key) == Some(true))
     }
 
     /// Reserve one GEN-10b path before constructing its trial.
@@ -246,7 +153,8 @@ impl Program {
 
 /// GEN-39c, GEN-40: the implementation selected for a concrete struct or a
 /// mesh's key. The public declaration itself denotes its default block.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "test_hooks"), derive(PartialEq))]
 pub struct DispatchTarget {
     /// Module and declaration of the implementation.
     pub declaration: (usize, usize),
@@ -259,6 +167,45 @@ pub struct DispatchTarget {
     pub requirements: Vec<crate::hir::Answer>,
 }
 
+/// GEN-39c,e, GEN-40: count full equality checks for one dispatch type.
+/// Each invocation names its own thread-local counter and all its fields.
+#[cfg(feature = "test_hooks")]
+#[macro_export]
+macro_rules! count_dispatch_comparisons {
+    ($ty:ident, $counter:ident, $($field:ident),+ $(,)?) => {
+        std::thread_local! {
+            static $counter: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+
+        impl $ty {
+            /// Take the number of full comparisons on this test thread.
+            pub fn take_comparisons() -> usize {
+                $counter.replace(0)
+            }
+        }
+
+        impl PartialEq for $ty {
+            fn eq(&self, other: &Self) -> bool {
+                $counter.set($counter.get() + 1);
+                // Destructuring without `..` makes a new field a compile error
+                // until the comparison includes it. Both tuples borrow the fields.
+                let Self { $($field),+ } = self;
+                ($($field,)+) == ($(&other.$field,)+)
+            }
+        }
+    };
+}
+
+#[cfg(feature = "test_hooks")]
+count_dispatch_comparisons!(
+    DispatchTarget,
+    TARGET_COMPARISONS,
+    declaration,
+    generics,
+    type_packs,
+    requirements,
+);
+
 /// GEN-39c/d, GEN-40: one choice table per program and application of a
 /// dispatch or a mesh. A struct takes its entry in `choices`, and anything
 /// else takes `default`.
@@ -270,6 +217,9 @@ pub struct DispatchTable {
     pub dispatch: DispatchTarget,
     /// Concrete descendants and their unique implementations.
     pub choices: Vec<(Type, DispatchTarget)>,
+    /// GEN-39c,e, GEN-40: implementation slots for choices in order,
+    /// followed by the default slot when present. Filled after GEN-16.
+    pub slots: Vec<usize>,
     /// The block for an unknown struct, if one is declared. Where a mesh's
     /// key chooses nothing by its type, `choices` is empty and this is the
     /// one implementation of every key: a candidate or the block (GEN-40).
@@ -286,23 +236,67 @@ pub struct DispatchTable {
 }
 
 impl DispatchTable {
-    /// Each implementation that the table can choose, once: those of
-    /// `choices` in their order, then `default`.
-    pub fn implementations(&self) -> Vec<&DispatchTarget> {
-        let mut found: Vec<&DispatchTarget> = Vec::new();
+    /// GEN-39c,e, GEN-40: number canonical instances once per table.
+    /// Bindings, type packs and requirement answers all contribute.
+    pub fn index_implementations(&mut self, program: &Program) {
+        let mut numbers = HashMap::new();
         let chosen = self.choices.iter().map(|(_, target)| target);
-        for target in chosen.chain(&self.default) {
-            if !found.contains(&target) {
+        self.slots = chosen
+            .chain(&self.default)
+            .map(|target| {
+                let key = program.instance_key(
+                    target.declaration,
+                    &target.generics,
+                    &target.requirements,
+                    crate::instance_set::InstanceInputs {
+                        type_packs: &target.type_packs,
+                        ..Default::default()
+                    },
+                );
+                let next = numbers.len();
+                *numbers.entry(key).or_insert(next)
+            })
+            .collect();
+    }
+
+    /// Each implementation once in first-use order, including the block.
+    pub fn implementations(&self) -> Vec<&DispatchTarget> {
+        let mut found = Vec::new();
+        let chosen = self.choices.iter().map(|(_, target)| target);
+        for (target, &slot) in chosen.chain(&self.default).zip(&self.slots) {
+            if slot == found.len() {
                 found.push(target);
             }
         }
         found
     }
+
+    /// GEN-39f: the block may already serve a known struct.
+    pub fn default_slot(&self) -> Option<usize> {
+        self.slots.get(self.choices.len()).copied()
+    }
 }
+
+/// The types that calls give type parameters of their callees: by the call,
+/// each parameter and its type (TYPE-25.7).
+pub type KeyArguments = HashMap<Location, Vec<(Location, Type)>>;
+
+/// What each reading of a call says of the type parameters of its callee, in
+/// the order read ([`Program::defer_keys`]).
+pub type KeyReadings = Vec<(Location, Vec<(Location, Type)>)>;
+
+type KeyOrders = HashMap<(String, String), Vec<usize>>;
 
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// How to undo what a reading made apart writes ([`Program::read_apart`]).
+    pub(crate) journal: crate::apart::Journal,
+    /// UNIT-13, UNIT-14: independent typed programs in application path order
+    /// when a module value selects differently. The outer program retains
+    /// the complete source inventory for tools. Each view owns its indices,
+    /// including the signatures and instances that depend on that value.
+    pub application_views: Vec<Program>,
     /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
     pub dispatch_tables: Vec<DispatchTable>,
     /// GEN-10b: allowance for the current call's witness searches.
@@ -317,7 +311,7 @@ pub struct Program {
     /// Sources of deferred expressions in each lexical graph (GEN-7).
     pub graph_sources: HashMap<OwnerId, crate::program_tables::ReadSources>,
     /// TYPE-18: sources of deferred constants and the queries they contain.
-    pub(crate) query_sources: std::cell::RefCell<HashMap<Location, Site>>,
+    pub(crate) query_sources: Table<HashMap<Location, Site>>,
     /// Graphs with local list extents whose category needs concrete inputs (TYPE-10).
     pub deferred_list_sizes: HashSet<(usize, usize)>,
     /// Ordinary loops whose ordered struct fields are known only in the instance (CTRL-12).
@@ -327,8 +321,16 @@ pub struct Program {
     /// Storage dependencies after declared struct fields resolve (TYPE-18).
     /// Later passes fill bodies, leaving this immutable summary reusable.
     pub type_value_storage: crate::program_tables::Summary<crate::program_tables::TypeStorage>,
+    /// TYPE-25.6: member indices resolved by the analyser for a concrete
+    /// struct application and selector. Shared across speculative reads.
+    pub(crate) key_orders: std::cell::RefCell<KeyOrders>,
+    /// How two constants are compared, and what was selected for it (OPS-12).
+    pub comparisons: crate::program_tables::ConstantComparisons,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
+    /// Fields rejected by the declaration recursion check (TYPE-6), keyed
+    /// by the struct that has the field and the field's declaration site.
+    pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
     /// Unannotated `{...}` / `{k: v}` expressions in generic bodies whose
     /// key/element depends on generic parameters or packs (TYPE-1).
     pub(crate) inferred_key_exprs: HashMap<(usize, usize), Vec<TermKey>>,
@@ -372,19 +374,21 @@ pub struct Program {
     /// The instances of generic declarations, each made once by its key
     /// (`Program::make_instance`). A `RefCell` lets a stage that holds
     /// the program by shared reference add one (interior mutability).
-    pub instance_set: std::cell::RefCell<crate::instance_set::InstanceSet>,
+    pub instance_set: Table<crate::instance_set::InstanceSet>,
     /// What each generic declaration leaves to its instances (GEN-7),
     /// recorded where it is admitted (`Program::obligations`).
-    pub deferred_uses: std::cell::RefCell<crate::program_tables::Deferred>,
+    pub deferred_uses: Table<crate::program_tables::Deferred>,
+    /// GEN-7b, GEN-17: the pack and the key of each entry that the operator
+    /// being read is given. An instance that reads the operator has them, so
+    /// what an `each` over the pack states holds of them in that reading.
+    pub given_entries: std::cell::RefCell<Vec<(Location, crate::types::ConstantValue)>>,
     /// What the reading of each body says of the requirements its
     /// declaration states (GEN-16i).
-    pub requirement_uses:
-        std::cell::RefCell<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
+    pub requirement_uses: Table<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
     /// The operands of `type(...)` that name a buffer pool, by where each
     /// is written, one for each reading that differs: `pools` asks TIME-13
     /// of them, and takes them.
-    pub(crate) cold_pool_reads:
-        std::cell::RefCell<HashMap<Location, Vec<crate::program_tables::Cold>>>,
+    pub(crate) cold_pool_reads: Table<HashMap<Location, Vec<crate::program_tables::Cold>>>,
     /// Frozen owner bodies, shared with post-analysis instance reads (GEN-2).
     pub body_tree: Arc<crate::body::BodyStore>,
     /// The calls and struct applications whose `requires` the typer found
@@ -392,40 +396,48 @@ pub struct Program {
     /// walks read this decision, made with every fact the call gave, and
     /// do not judge it again (ERR-9). A `RefCell` lets the typer, which
     /// holds the program by shared reference, record one.
-    pub rejected_instances: std::cell::RefCell<Vec<RejectedInstance>>,
+    pub rejected_instances: Table<Vec<RejectedInstance>>,
     /// EXPR-5, ERR-10: whether any caller supplied fitting arguments
     /// for each key, until the warning pass takes the table.
-    pub(crate) instance_call_fits: std::cell::RefCell<HashMap<crate::InstanceKey, bool>>,
+    pub(crate) instance_call_fits: Table<HashMap<crate::InstanceKey, bool>>,
     /// What `==` selects for each part a structural `==` compares (OPS-2),
     /// recorded by the typer as the structural candidate is answered
     /// ([`Program::equality`]). A `RefCell` lets the typer, which holds the
     /// program by shared reference, record one.
-    pub equalities: std::cell::RefCell<Vec<Equality>>,
+    pub equalities: Table<Vec<Equality>>,
     /// The declarations that call an operator which an application or a
     /// test has a candidate of, recorded as the call collects its
     /// candidates: what they select can differ between the views of the
     /// program (UNIT-14, TST-1, GEN-5).
-    pub private_operator_uses: std::cell::RefCell<HashSet<OwnerId>>,
+    pub private_operator_uses: Table<HashSet<OwnerId>>,
     /// The part types, by declaration and by the comparison site in its
     /// body, that a structural `==` compared where the declaration was
     /// read was reported to have no one `==` (OPS-2, GEN-5). An instance
     /// reading the declaration again does not report them a second time
     /// at that site (GEN-7), only a part its arguments make newly
     /// invalid, or the same type at another site.
-    pub reported_parts: std::cell::RefCell<ReportedParts>,
+    pub reported_parts: Table<ReportedParts>,
     /// How the types of each test `x is S` name a generic parameter where it
     /// is declared, for its instances, which read both types with their own
     /// arguments (EXPR-34, conditions 3 and 5).
-    pub(crate) declared_tests: std::cell::RefCell<HashMap<Location, Naming>>,
+    pub(crate) declared_tests: Table<HashMap<Location, Naming>>,
+    /// What each reading of a call that waits for a pack of the body says,
+    /// where it is declared, of the type parameters of its callee, by the
+    /// declaration it is written in (FN-19, TYPE-25.7).
+    pub(crate) deferred_keys: Table<HashMap<OwnerId, KeyReadings>>,
     /// The branches of an `if` on a test of a type that the declaration
     /// itself reads: its condition names no generic parameter and selects
     /// the branch, or it is no constant and selects none (CTRL-16, GEN-7a).
     /// The types written there are judged as the rest of the body's are.
-    pub judged_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
+    pub judged_branches: Table<HashSet<crate::body::Site>>,
     /// The branches that such an `if` does not select where the declaration
     /// itself reads it (CTRL-16). One in a pass may be selected in another
     /// pass, and is then among [`Program::judged_branches`] too.
-    pub skipped_branches: std::cell::RefCell<HashSet<crate::body::Site>>,
+    pub skipped_branches: Table<HashSet<crate::body::Site>>,
+    /// The functions and tests whose bodies are left unread, in the check of a
+    /// rejection case that cannot change what they say (TST-13). Each has no
+    /// typed body. Empty for every other program.
+    pub left_out: HashSet<OwnerId>,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is
@@ -449,14 +461,26 @@ pub enum PartEquality {
     /// By a candidate of core's whose own requirements core answers too:
     /// what the target writes for `==` of the type is OPS-2's.
     Plain,
-    /// By core's structural `==` again: part by part.
+    /// Part by part, including core's dictionary value equality (OPS-14).
     Structural,
     /// By a candidate a program declares, or by core's default `==` over
-    /// a `compare_` a program declares (OPS-12): this answer.
+    /// a `compare_` a program declares (OPS-12). A collection comparison
+    /// reaching an abstract struct also keeps its call for the held fields (OPS-14).
     Declared(Answer),
     /// By no one candidate: none takes the type, two tie (GEN-5), or no
     /// selection was recorded for it.
     Unselected,
+}
+
+/// OPS-14. Why a list or tuple comparison needs a call in typed code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionComparison {
+    /// Ordinary member comparisons suffice.
+    Plain,
+    /// Core compares a held struct or a structural value.
+    Core,
+    /// A requirement selects a program candidate, possibly through a tuple member.
+    Declared,
 }
 
 /// What `==` selects for two values of one type, with the test candidates
@@ -470,6 +494,9 @@ pub struct Equality {
     /// The candidate selected, as a requirement `eq_(T, T) -> bool` is
     /// answered (GEN-16); [`Answer::Unread`] where none is one.
     pub answer: Answer,
+    /// OPS-14. The collection comparison reaches a selected call through
+    /// its requirements, including those of individual tuple members.
+    pub collection_comparison: CollectionComparison,
     /// True where answering it met the weight bound on the types it
     /// substitutes: no candidate was told for it, because it was past what
     /// this compiler follows, not because none takes it (GEN-13d).
@@ -497,10 +524,28 @@ pub struct RejectedInstance {
 }
 
 impl Program {
+    /// TYPE-25.6: retain the field indices of a fully resolved selector.
+    pub fn record_key_order(&self, base: &Type, path: &str, order: Vec<usize>) {
+        if let Some(identity) = base.identity() {
+            self.key_orders
+                .borrow_mut()
+                .insert((identity, path.to_owned()), order);
+        }
+    }
+
+    /// The specialized order, when the analyser has resolved this path.
+    pub(crate) fn key_order(&self, identity: &str, path: &str) -> Option<Vec<usize>> {
+        self.key_orders
+            .borrow()
+            .get(&(identity.to_owned(), path.to_owned()))
+            .cloned()
+    }
+
     /// GEN-7, CTRL-16: record even the first fitting call. A later
     /// reading of a selected branch can discover a rejected caller of
     /// the same instance. Either order gives the same verdict.
     pub fn record_call_fit(&self, key: crate::InstanceKey, rejected: bool) {
+        self.note_entry(|program| &program.instance_call_fits, &key);
         *self.instance_call_fits.borrow_mut().entry(key).or_default() |= !rejected;
     }
 
@@ -550,6 +595,7 @@ impl Program {
             self.body_tree.files[body.key.file as usize].file,
             self.body_tree.origin(site).span,
         );
+        self.note_entry(|program| &program.query_sources, &at);
         let mut sources = self.query_sources.borrow_mut();
         let saved = sources.entry(at).or_insert(site);
         debug_assert_eq!(*saved, site);
@@ -567,6 +613,7 @@ impl Program {
     /// declared ([`Program::declared_tests`]): of two readings, the one that
     /// says less of the test.
     pub fn declare_test(&self, at: Location, naming: Naming) {
+        self.note_entry(|program| &program.declared_tests, &at);
         let mut tests = self.declared_tests.borrow_mut();
         let declared = tests.entry(at).or_insert(naming);
         *declared = naming.max(*declared);
@@ -577,6 +624,56 @@ impl Program {
         self.declared_tests.borrow().get(&at).copied()
     }
 
+    /// Records what one reading of the call at `at`, written in `owner`, says
+    /// of the type parameters of its callee ([`Program::deferred_keys`]). One
+    /// that says nothing counts too: see [`Program::keys_deferred_in`].
+    pub fn defer_keys(&self, owner: OwnerId, at: Location, keys: Vec<(Location, Type)>) {
+        self.note_length(|program| &program.deferred_keys, owner);
+        let mut deferred = self.deferred_keys.borrow_mut();
+        deferred.entry(owner).or_default().push((at, keys));
+    }
+
+    /// How many readings [`Program::defer_keys`] has recorded in `owner`.
+    pub fn deferred_key_mark(&self, owner: OwnerId) -> usize {
+        self.deferred_keys.borrow().get(&owner).map_or(0, Vec::len)
+    }
+
+    /// A copy of the readings recorded in `owner` after the first `mark`.
+    pub fn deferred_keys_since(&self, owner: OwnerId, mark: usize) -> KeyReadings {
+        let deferred = self.deferred_keys.borrow();
+        (deferred
+            .get(&owner)
+            .and_then(|readings| readings.get(mark..)))
+        .map_or_else(Vec::new, <[_]>::to_vec)
+    }
+
+    /// Discards the readings recorded in `owner` after the first `mark`: a
+    /// tentative read of a call says nothing of it.
+    pub fn restore_deferred_keys(&self, owner: OwnerId, mark: usize) {
+        if let Some(readings) = self.deferred_keys.borrow_mut().get_mut(&owner) {
+            readings.truncate(mark);
+        }
+    }
+
+    /// What all the readings of each call written in `owner` say alike. The
+    /// passes of a loop over fields read one call with several types.
+    pub fn keys_deferred_in(&self, owner: OwnerId) -> KeyArguments {
+        let mut agreed = KeyArguments::new();
+        for (at, keys) in self
+            .deferred_keys
+            .borrow()
+            .get(&owner)
+            .into_iter()
+            .flatten()
+        {
+            agreed
+                .entry(*at)
+                .and_modify(|known| known.retain(|one| keys.contains(one)))
+                .or_insert_with(|| keys.clone());
+        }
+        agreed
+    }
+
     /// Records `part` as reported ([`Program::reported_parts`]), once.
     pub fn record_reported_part(&self, part: ReportedPart) {
         self.reported_parts.borrow_mut().record(part);
@@ -585,7 +682,9 @@ impl Program {
     /// Records that `caller` calls an operator which an application or a
     /// test has a candidate of ([`Program::private_operator_uses`]).
     pub fn record_private_operator_use(&self, caller: &Declaration) {
-        self.private_operator_uses.borrow_mut().extend(caller.owner);
+        if let Some(owner) = caller.owner {
+            self.add_to(|program| &program.private_operator_uses, owner);
+        }
     }
 
     /// GEN-16i: discard the uses a tentative read added for this declaration.
@@ -891,6 +990,9 @@ pub struct Module {
     pub paired_default_names: HashMap<TermKey, PairedDefaultName>,
     /// GEN-8, CTRL-12: ordinary call arguments that must be read with the loop bindings.
     pub field_name_arguments: HashSet<TermKey>,
+    /// TYPE-5, UNIT-13: braces read as structs in folded arguments,
+    /// where a key names a field rather than reading a constant.
+    pub folded_structs: HashSet<Location>,
     /// Local bindings that hide a callable, keyed by binder site and mapped
     /// to each hidden binding's name, name span and callable declaration (UNIT-12).
     pub hidden_callables: HashMap<Site, Vec<(Box<str>, Span, Location)>>,
@@ -923,6 +1025,10 @@ pub struct Module {
     /// order and then source order. A type inside another is part of
     /// that one and not listed again.
     pub written: Vec<WrittenType>,
+    /// CTRL-16: each written type that names what a loop's pass gives, as each
+    /// pass that was read has it, by the owner that writes it.
+    /// [`Module::written`] keeps it open.
+    pub pass_types: HashMap<OwnerId, Vec<WrittenType>>,
     /// The owner and term of each annotation in publication order.
     pub annotation_keys: Vec<TermKey>,
     /// First publication of a written type, including cold queries (TYPE-18).
@@ -1143,11 +1249,42 @@ pub struct ModuleFile {
     /// The names its `use` lines bind. They bind in this file only
     /// (UNIT-2).
     pub imports: Vec<Import>,
+    /// UNIT-2: first binding and first alias, indexed into the written list.
+    pub(crate) import_indices: HashMap<String, (usize, Option<usize>)>,
     /// The module or application path from the file header (UNIT-14).
     pub(crate) path_at: Location,
     /// The position of the file's header in the body store
     /// (`crate::body::BodyStore::files`).
     pub header: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// UNIT-2: binding candidates read by the resolver through the file index.
+    pub(crate) static IMPORT_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl ModuleFile {
+    fn indexed_candidate(&self, index: usize) -> &Import {
+        #[cfg(test)]
+        IMPORT_CANDIDATES.set(IMPORT_CANDIDATES.get() + 1);
+        &self.imports[index]
+    }
+
+    /// UNIT-2: keep the first occurrence even when duplicates are diagnosed.
+    pub(crate) fn import(&self, name: &str) -> Option<&Import> {
+        self.import_indices
+            .get(name)
+            .map(|&(index, _)| self.indexed_candidate(index))
+    }
+
+    /// A qualified name searches only module aliases (UNIT-2).
+    pub(crate) fn alias(&self, name: &str) -> Option<&Import> {
+        self.import_indices
+            .get(name)?
+            .1
+            .map(|index| self.indexed_candidate(index))
+    }
 }
 
 /// One name bound by a `use` line.

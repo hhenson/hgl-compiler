@@ -45,7 +45,7 @@ const SOURCE: &str = "native/hgraph/demo/wires.cpp";
 
 /// Runs `hgl` in `project`: its status, and all it says.
 fn hgl(project: &Path, arguments: &[&str]) -> (Option<i32>, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(project)
         .env(super::common::PROGRESS, "off")
         .args(arguments)
@@ -152,6 +152,24 @@ fn a_module_with_one_native_type_builds_alone() {
     assert!(said.contains("3 passed, 7 failed, 0 not run"), "{said}");
     let member = "a provider's value has an enum value that is none of its members";
     assert_eq!(said.matches(member).count(), 6, "{said}");
+    // ERR-17.3: the failing conversion belongs to the property read.
+    let (_, sides, _) = ALONE.iter().find(|(name, _, _)| *name == "sides").unwrap();
+    let line = sides
+        .lines()
+        .position(|s| s.contains("pick(w.side,"))
+        .unwrap()
+        + 1;
+    let report = said
+        .split_once("demo.sides::alone\n")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap();
+    assert!(
+        report.contains(member) && report.ends_with(&format!("sides.hgl:{line}")),
+        "{said}"
+    );
     assert!(!said.contains("numeric.division_by_zero"), "{said}");
     assert_eq!(
         said.matches("value.index_out_of_range").count(),

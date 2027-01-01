@@ -207,6 +207,19 @@ pub struct Str(Text);
 
 registered! { [] Str { Self(text) } }
 
+impl std::ops::Deref for Str {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<String> for Str {
+    fn from(value: String) -> Self {
+        Self::from(value.as_str())
+    }
+}
+
 impl From<&str> for Str {
     fn from(text: &str) -> Self {
         if text.len() > INLINE {

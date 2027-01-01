@@ -74,10 +74,10 @@ fn reversed_keys(x: dict<str, f64>, y: dict<i64, f64>) -> dict<str, i64> {
 }
 
 test map_requires_a_shared_key_only_for_split_arguments {
-    assert eval mapped_keys(x: [["a": 1.0, "b": 2.0]], y: [[10: 3.0]]) ==
-        [["a": 7, "b": 7]]
-    assert eval reversed_keys(x: [["a": 1.0, "b": 2.0]], y: [[10: 3.0]]) ==
-        [["a": 7, "b": 7]]
+    assert eval mapped_keys(x: [{"a": 1.0, "b": 2.0}], y: [{10: 3.0}]) ==
+        [{"a": 7, "b": 7}]
+    assert eval reversed_keys(x: [{"a": 1.0, "b": 2.0}], y: [{10: 3.0}]) ==
+        [{"a": 7, "b": 7}]
 }
 
 operator typed<O, T>(value: T) -> O
@@ -395,7 +395,7 @@ test proven_results_with_identical_inputs {
 
 const fn ambiguous_description(other: const fn(i64, i64) -> i64, xs: list<i64, 2>) -> str
     requires commutative(other) {
-    # expect-error(type, "type.mismatch")
+    # expect-error(operator, "operator.ambiguous")
     return describe_result(other, describe<9>, xs)
 }
 # eval-run: compiler, 14 tests: baseline 2026-12-06

@@ -168,7 +168,7 @@ Each order goes under its instrument, as a fill does in
 
 ```hgl
 export fn by_instrument(order: atomic<Order>) -> dict<str, atomic<Order>> {
-    when { return delta<dict<str, atomic<Order>>>(updated: [order.instrument: order]) }
+    when { return delta<dict<str, atomic<Order>>>(updated: {order.instrument: order}) }
 }
 ```
 
@@ -302,7 +302,8 @@ book in `state`, and with each order it accepts, asks its scheduler for a
 wake `good_for` later. The wake is asked under a tag, so a later order's
 replaces it ([CAP-4][core-capabilities]). A wake alone runs the first
 handler, which expires a working order ([TIME-3][temporal],
-[TIME-9][temporal]). The second names the inputs it needs valid, so it
+[TIME-9][temporal]). The first publishes the expiry itself when
+`modified([])` says no input ticked. The second names the inputs it needs valid, so it
 runs before the instrument's first order: under the left join below,
 `order` is not valid until one arrives ([TIME-3][temporal],
 [MAP-8][core-mapping]). Each publishes a `Row`, a flat line of the view
@@ -329,7 +330,7 @@ export fn book(
             held = expired(held)
             told = news(shown, held)
             shown = held
-            if !modified() {
+            if modified([]) {
                 let row = row_of(quote_at(mid, spread), average, told, shown, held)
                 told = ""
                 return row
@@ -640,21 +641,11 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.trading_desk::a_seed_gives_the_same_numbers_every_time
+...
 passed   executable  examples.trading_desk::the_market_walks_each_instrument_from_its_open
-passed   executable  examples.trading_desk::the_traders_are_seeded_too
-passed   executable  examples.trading_desk::each_limit_refuses_with_its_code
-passed   executable  examples.trading_desk::a_book_works_an_order_until_it_fills_or_expires
-passed   executable  examples.trading_desk::an_order_the_market_does_not_reach_expires
-passed   executable  examples.trading_desk::an_order_fills_when_the_quote_reaches_its_limit
-passed   executable  examples.trading_desk::a_refusal_leaves_the_working_order_alone
-passed   executable  examples.trading_desk::an_expiry_and_an_order_in_one_cycle_are_both_told
-passed   executable  examples.trading_desk::the_blotter_says_what_happened
-passed   executable  examples.trading_desk::the_names_are_kept_in_order_and_each_once
-passed   executable  examples.trading_desk::the_instruments_are_checked_before_the_desk_is_built
-passed   executable  examples.trading_desk::the_desk_view_is_a_table
-rejection cases: 0 passed, 0 failed
-executable cases: 13 passed, 0 failed, 0 not run
+...
 ```
 
 `--integration` adds a second of the desk on the host clock
@@ -662,52 +653,20 @@ executable cases: 13 passed, 0 failed, 0 not run
 
 ```console
 $ hgl test . --target hgraph --integration
+...
 passed   executable  examples.trading_desk::a_seed_gives_the_same_numbers_every_time
+...
 passed   executable  examples.trading_desk::the_market_walks_each_instrument_from_its_open
-passed   executable  examples.trading_desk::the_traders_are_seeded_too
-passed   executable  examples.trading_desk::each_limit_refuses_with_its_code
-passed   executable  examples.trading_desk::a_book_works_an_order_until_it_fills_or_expires
-passed   executable  examples.trading_desk::an_order_the_market_does_not_reach_expires
-passed   executable  examples.trading_desk::an_order_fills_when_the_quote_reaches_its_limit
-passed   executable  examples.trading_desk::a_refusal_leaves_the_working_order_alone
-passed   executable  examples.trading_desk::an_expiry_and_an_order_in_one_cycle_are_both_told
-passed   executable  examples.trading_desk::the_blotter_says_what_happened
-passed   executable  examples.trading_desk::the_names_are_kept_in_order_and_each_once
-passed   executable  examples.trading_desk::the_instruments_are_checked_before_the_desk_is_built
-passed   executable  examples.trading_desk::the_desk_view_is_a_table
+...
 passed   executable  examples.trading_desk::the_desk_runs_on_the_host_clock
-rejection cases: 0 passed, 0 failed
-executable cases: 14 passed, 0 failed, 0 not run
+...
 ```
 
-Run the backtest. Its output is the blotter, one line for each second in
-which something happened to an order:
+Run the backtest. As it runs, `shown` writes the desk view, one table
+each second. When it ends, `hgl run` prints the blotter, one line for each
+second in which something happened to an order. The first four seconds:
 
 ```console
-$ hgl run . --application examples.trading_desk.backtest
-1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
-1970-01-01T00:00:02.000001Z  "MSFT #2 working"
-1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
-1970-01-01T00:00:04.000001Z  "MSFT refused #4 order.exposure"
-1970-01-01T00:00:05.000001Z  "AAPL #5 filled; MSFT #2 expired"
-1970-01-01T00:00:06.000001Z  "AAPL refused #6 order.lot"
-1970-01-01T00:00:07.000001Z  "AAPL refused #7 order.band"
-ran examples.trading_desk.backtest on hgraph: 7 publications
-```
-
-AAPL's first order sells 400 and fills at once. Its third would take the
-position past 500. MSFT's fourth, 400 shares at about $415, would be over
-$150,000 of exposure. MSFT's second order rests at its limit for three
-seconds and expires.
-
-Before the blotter, the terminal shows the desk view, one table each
-second. `hgl run` passes what the program writes to its own standard
-error, not its standard output (hgl-compiler#1896), so these tables are
-not part of the checked output above; the test
-`the_desk_view_is_a_table` checks the first of a smaller desk. The first
-four seconds:
-
-```console no-run
 $ hgl run . --application examples.trading_desk.backtest --config length=5s
 SIM 00:00:01
              bid       ask   average    pos    exposure        P&L  order        refused
@@ -744,6 +703,26 @@ total                                                       +4.00
 ran examples.trading_desk.backtest on hgraph: 4 publications
 ```
 
+The whole backtest, where `...` stands for the tables, here and below:
+
+```console
+$ hgl run . --application examples.trading_desk.backtest
+...
+1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
+1970-01-01T00:00:02.000001Z  "MSFT #2 working"
+1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
+1970-01-01T00:00:04.000001Z  "MSFT refused #4 order.exposure"
+1970-01-01T00:00:05.000001Z  "AAPL #5 filled; MSFT #2 expired"
+1970-01-01T00:00:06.000001Z  "AAPL refused #6 order.lot"
+1970-01-01T00:00:07.000001Z  "AAPL refused #7 order.band"
+ran examples.trading_desk.backtest on hgraph: 7 publications
+```
+
+AAPL's first order sells 400 and fills at once. Its third would take the
+position past 500. MSFT's fourth, 400 shares at about $415, would be over
+$150,000 of exposure. MSFT's second order rests at its limit for three
+seconds and expires.
+
 ### Try this
 
 Each knob is an `--arg` of `desk` ([RUN-2][execution]), and the run's
@@ -771,6 +750,7 @@ worked:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg position_limit=1000 --arg exposure_limit=300000
+...
 1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
 1970-01-01T00:00:02.000001Z  "MSFT #2 working"
 1970-01-01T00:00:03.000001Z  "AAPL #3 filled"
@@ -786,6 +766,7 @@ mid:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg band_bps=5
+...
 1970-01-01T00:00:01.000001Z  "AAPL refused #1 order.band"
 1970-01-01T00:00:02.000001Z  "MSFT refused #2 order.band"
 1970-01-01T00:00:03.000001Z  "AAPL #3 filled"
@@ -801,6 +782,7 @@ the cycle its fourth is worked. The blotter says both, the expiry first:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg good_for=2s --arg exposure_limit=300000
+...
 1970-01-01T00:00:01.000001Z  "AAPL #1 filled"
 1970-01-01T00:00:02.000001Z  "MSFT #2 working"
 1970-01-01T00:00:03.000001Z  "AAPL refused #3 order.position"
@@ -815,6 +797,7 @@ Another seed is another day:
 
 ```console
 $ hgl run . --application examples.trading_desk.backtest --arg seed=7
+...
 1970-01-01T00:00:01.000001Z  "TSLA #1 working"
 1970-01-01T00:00:02.000001Z  "MSFT #2 filled"
 1970-01-01T00:00:03.000001Z  "TSLA refused #3 order.lot"
@@ -872,13 +855,33 @@ where the mid at 1s is 18749, and 18738 live, where it is 18751.
 Any knob works live too: `--arg quote_every=100ms`, or
 `--config length=5m`.
 
+### Narrower lines
+
+To read the desk beside its blotter, lay the sources out for 100 columns.
+Code is broken to fit where it can be. A comment is never wrapped, so the
+one at the head of `desk.hgl` stays longer. `hgl format` names each file
+that it changes, and the program stays the same:
+
+```console
+$ hgl format --width 100 .
+./backtest.hgl
+./desk.hgl
+./live.hgl
+```
+
+`--check` writes nothing, and says whether that is done:
+
+```console
+$ hgl format --check --width 100 .
+0 files would change, 3 have the layout
+```
+
 ### Left out
 
 - The window's size as an argument: a window is sized where the program
   is compiled (hgl_spec#501). Change `average_over` in `desk.hgl`.
 - The limits as one constant `Limits` given to every child: they go one
   by one (hgl-compiler#449).
-- The tables in the checked output of `hgl run` (hgl-compiler#1896).
 - `len` of a list (hgl-compiler#1337): `count_of` counts with a loop.
 
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md

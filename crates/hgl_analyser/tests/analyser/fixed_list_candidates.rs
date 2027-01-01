@@ -6,6 +6,57 @@ use crate::common;
 
 use common::{body, call_generics, module, selected};
 
+/// GEN-2b.3: only the direct call and operator call with a changed size fail.
+fn assert_inferred_size_errors(source: &str) {
+    let checked = module(source);
+    let codes: Vec<_> = checked
+        .judging()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        ["type/type.mismatch", "operator/operator.no_candidate"],
+        "{}",
+        checked.report,
+    );
+}
+
+/// GEN-2b.3, TYPE-10: the first argument fixes the list size for a
+/// repeated T, including a call read without an expected result type.
+#[test]
+fn an_argument_that_decided_an_unsized_list_rejects_a_fixed_list_in_value_code() {
+    assert_inferred_size_errors(
+        "const fn same<T>(a: T, b: T) -> T => a
+operator choose<T>(a: T, b: T) -> T
+impl const fn choose<T>(a: T, b: T) -> T => a
+const fn direct(xs: list<i64>, ys: list<i64, 1>) -> i64 {
+    let z = same(xs, ys)
+    return z[0]
+}
+const fn selected(xs: list<i64>, ys: list<i64, 1>) -> i64 {
+    let z = choose(xs, ys)
+    return z[0]
+}
+const fn written(xs: list<i64>, ys: list<i64, 1>) -> list<i64> => same<list<i64>>(xs, ys)
+const fn expected(xs: list<i64>, ys: list<i64, 1>) -> list<i64> => same(xs, ys)",
+    );
+}
+
+/// GEN-2b.3: a bare T fixed by the first argument keeps the size of
+/// its nullable list. A declared unsized list still takes either extent.
+#[test]
+fn inferred_nullable_list_keeps_its_size() {
+    assert_inferred_size_errors(
+        "operator choose<T>(a: T, b: T) -> i64
+impl const fn choose<T>(a: T, b: T) -> i64 => 1
+const fn same<T>(a: T, b: T) -> i64 => 1
+const fn direct(a: list<i64>?, b: list<i64, 2>?) -> i64 => same(a, b)
+const fn probe(a: list<i64>?, b: list<i64, 2>?) -> i64 => choose(a, b)
+const fn declared(a: list<i64>?, b: list<i64>?) -> i64 => 1
+const fn allowed(a: list<i64>?, b: list<i64, 2>?) -> i64 => declared(a, b)",
+    );
+}
+
 /// TYPE-10: "an unsized parameter pattern can accept a fixed size". An
 /// operator's candidate over `list<T>`, written, spelled `unbounded`,
 /// generic, or over fixed elements, takes a fixed-size list: as an
@@ -169,7 +220,7 @@ fn a_sized_candidate_outranks_an_unsized_one_in_either_order() {
             ],
         ),
         (
-            "operator pick<T>(xs: list<T>) -> i64",
+            "operator pick<T>(xs: T) -> i64",
             "impl const fn pick<T, N>(xs: list<T, N>) -> i64 => N",
             "impl const fn pick<T>(xs: list<T>) -> i64 => -1",
             ["pick(list<T, N>)", "pick(list<T, N>)", "pick(list<T>)"],
@@ -956,4 +1007,69 @@ const fn used() -> i64 => forward([1, 2, 3])
     assert!(checked.summary().is_empty(), "{}", checked.report);
     assert_eq!(call_generics(&checked, "forward", "width").concat(), ["M"]);
     assert_eq!(call_generics(&checked, "used", "forward").concat(), ["3"]);
+}
+
+/// GEN-5d, GEN-5l, TYPE-10: null passes whole and costs no widening.
+#[test]
+fn nullable_fixed_list_keeps_its_null() {
+    for fallback in ["impl const fn pick(x: any) -> i64 => 2", ""] {
+        let checked = module(&format!(
+            "operator pick<T>(x: T) -> i64
+impl const fn pick(x: list<i64>?) -> i64 => 1
+{fallback}
+const fn probe(x: list<i64, 2>?) -> i64 => pick(x)
+const fn direct(x: list<i64>?) -> i64 => 1
+const fn pass(x: list<i64, 2>?) -> i64 => direct(x)
+const fn calls() -> i64 => probe(null) + pass(null)"
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        assert_eq!(selected(&checked, "probe"), ["pick(list<i64>?)"]);
+    }
+    let checked = module(
+        "const fn rows(x: list<list<i64>>?) -> i64 => 1
+const fn pass(x: list<list<i64, 2>, 3>?) -> i64 => rows(x)",
+    );
+    assert_eq!(
+        checked
+            .judging()
+            .map(|d| d.code.as_str())
+            .collect::<Vec<_>>(),
+        ["type/type.mismatch"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-5g, FN-3, TYPE-10: brackets supply the wired list extent and stay a list.
+#[test]
+fn temporal_atomic_collected() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator size<C>(items: C) -> str
+impl fn size<T>(items: atomic<list<T>>) -> str { when valid(items) { return "list" } }
+impl fn size<T>(items: atomic<set<T>>) -> str { when valid(items) { return "set" } }
+operator only_set<C>(items: C) -> str
+impl fn only_set<T>(items: atomic<set<T>>) -> str { when valid(items) { return "set" } }
+fn g1() -> str => size([8, 13])
+fn g2() -> str => only_set([8, 13]) #! operator/operator.no_candidate GEN-5
+operator width<C>(items: C) -> i64
+impl fn width<T, const N: i64>(items: atomic<list<T, N>>) -> i64 {
+    when valid(items) { return N }
+}
+fn count() -> i64 => width([8, 13])
+"#,
+    )]);
+}
+
+/// FN-3, EXPR-9, TYPE-10: a literal wired into a direct call gives
+/// the fixed list its length before the atomic connection is made.
+#[test]
+fn a_wired_list_decides_the_length_of_a_direct_call() {
+    let checked = module(
+        "fn size<const N: i64>(xs: atomic<list<i64, N>>) -> i64 => N
+fn width() -> i64 => size([1, 2])",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(call_generics(&checked, "width", "size"), [["2"]]);
 }

@@ -51,16 +51,32 @@ impl ValueUse {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExpressionFit {
     Value,
+    /// TIME-7: a dictionary written to a result publishes each entry.
+    Publication,
+    /// TIME-7: a direct index at a fixed-list publication may pass on an input.
+    FixedListPublication,
     InputPattern,
+    /// GEN-2b: a component fitted to a written operator input pattern.
+    OperatorInput(Location),
     /// TYPE-10: an unsized list parameter accepts a sized block tail.
     ListParameter,
     /// FN-12: keep the connection until the whole argument is lifted.
     LiftedParameter,
+    /// GEN-5c, GEN-2b: a public input before selection, with the site
+    /// to report if the call fixed its type in writing.
+    LiftedPattern(Option<Location>),
     /// ERR-12, TYPE-14: an intrinsic presence test needs no payload type.
     NullTest,
 }
 
 // ---- Anonymous bodies (FN-7, FN-14) ----
+
+impl ExpressionFit {
+    /// GEN-5c.6: ask a call for the value that lifting passes.
+    pub(super) fn lifts(self) -> bool {
+        matches!(self, Self::LiftedParameter | Self::LiftedPattern(_))
+    }
+}
 
 /// Ordinary fixed values known by an immediate call, by their lexical local.
 pub(super) type ImmediateBindings = Vec<(LocalId, Rc<Expr>)>;
@@ -78,6 +94,8 @@ pub(super) struct Anonymous {
 
 /// The values and calls learned while reading an anonymous body.
 pub(super) struct AnonymousFlow {
+    /// FN-7: a direct call kept only in the module has no instance selection replay.
+    pub(super) direct_only: bool,
     /// Known ordinary values of a direct call's inputs and immutable locals.
     pub(super) immediate_values: Option<ImmediateBindings>,
     /// Direct calls whose category can be revisited along a reached path.
@@ -617,17 +635,21 @@ pub(super) struct PackSlice {
     /// here, counted from 0. `None` until an instance says how many entries
     /// the pack has.
     pub(super) taken: Option<Vec<usize>>,
+    /// The fewest and the most entries it takes, of a pack of any length its
+    /// declaration admits (GEN-10). The fewest is 0 where that is not known.
+    pub(super) extent: (u64, Option<u64>),
 }
 
 /// The compile-time shape of a pack bound by `let` (FN-19).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum BoundPack {
     /// This binding awaits the instance or a condition's constant value.
-    Deferred,
+    /// Keep the comprehension for declaration-time requirement trials.
+    Deferred(Option<SourceUse>),
     /// This binding refers to the same entries as another pack.
     Alias(LocalId),
     /// Each entry is initialized once, in pass order, in its own local.
-    Entries(Vec<(PackKey, LocalId)>),
+    Entries(Vec<(PackKey, LocalId, Rc<Expr>)>),
     /// Entries of a parameter pack that a slice of it takes (FN-19d).
     Slice(PackSlice),
 }
@@ -643,7 +665,7 @@ pub(super) type PairResults<T> = HashMap<Site, Vec<(PairScope, Option<Type>, T)>
 pub(super) struct PairPhases {
     pub(super) scope: Location,
     pub(super) call: SourceUse,
-    pub(super) categories: HashMap<Site, Vec<(PairScope, ValueCategory, bool)>>,
+    pub(super) categories: PairResults<(ValueCategory, bool)>,
     pub(super) probe_types: PairResults<Type>,
     /// The value signature's inferred result when checking a callback-dependent
     /// pair. A discarded reading has no flow or bindings to replay.
@@ -690,6 +712,8 @@ pub(super) struct PairScope {
     pub(super) lifted_call: Option<Location>,
     pub(super) range_bindings: Vec<LocalId>,
     pub(super) generic_bindings: Vec<(Location, Argument)>,
+    /// CTRL-16: the names of the loop passes, each with its constant.
+    pub(super) pass_bindings: Vec<(Location, Argument)>,
     pub(super) instance: Option<InstanceArguments>,
     pub(super) evaluation: PairEvaluation,
     pub(super) returned: bool,
@@ -901,7 +925,7 @@ impl Readings<'_> {
 #[derive(PartialEq)]
 pub(super) enum Expected {
     /// A value of this type (`Typer::expression`).
-    Value(Type),
+    Value(Type, ExpressionFit),
     /// A call of an operator whose result is this closed type, however
     /// its place is typed, read for this use and this fit
     /// ([`Typer::closed_result`]).
@@ -972,6 +996,8 @@ pub(super) struct Context<'a> {
 pub(super) struct Footprint {
     /// GEN-16i: evidence of which requirements the body uses.
     pub(super) requirement_uses: usize,
+    /// TYPE-25.7: what deferred calls say of the keys they pass on.
+    pub(super) deferred_keys: usize,
     /// OPS-2: direct calls and type queries kept for a later part check.
     pub(super) deferred_bodies: usize,
     pub(super) type_queries: usize,

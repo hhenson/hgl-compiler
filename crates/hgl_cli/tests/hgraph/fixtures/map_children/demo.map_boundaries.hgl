@@ -4,11 +4,30 @@ module demo.map_boundaries
 fn echo(member: i64) -> i64 => member
 fn echoed(items: list<i64>) -> list<i64> => map(echo, items)
 
+# MAP-2, MAP-6, MAP-7, MAP-9: the shortest split changes. A position
+# entering the join reads the held values of both longer lists.
+fn score(key: i64, x: i64, scale: i64, y: i64, z: i64) -> i64 =>
+    key + x * scale + y + z
+fn scores(xs: list<i64>, ys: list<i64>, zs: list<i64>, scale: i64) -> list<i64> =>
+    map(score, xs, scale, ys, zs)
+
+test three_split_lists {
+    assert eval scores(
+        xs: [[1, 2, 3], _, [4]],
+        ys: [[10, 20], _, _],
+        zs: [[100], [200, 300, 400], _],
+        scale: [2, _, _],
+    ) == [
+        [112], [212, 325],
+        delta<list<i64>>(updated: {0: 218}, removed: {1,}, size_modified: 1),
+    ]
+}
+
 test positional_identity {
     assert eval echoed(items: [[], [1, 2], [3], [4, 5], _]) == [
         [],
         [1, 2],
-        delta<list<i64>>(updated: [0: 3], removed: [1], size_modified: 1),
+        delta<list<i64>>(updated: {0: 3}, removed: {1,}, size_modified: 1),
         [4, 5],
         _,
     ]
@@ -18,38 +37,48 @@ test positional_identity {
 test positional_removal_without_resize {
     assert eval echoed(items: [
         [4, 9],
-        delta<list<i64>>(removed: [1]),
-        delta<list<i64>>(updated: [1: 12]),
+        delta<list<i64>>(removed: {1,}),
+        delta<list<i64>>(updated: {1: 12}),
     ]) == [
         [4, 9],
-        delta<list<i64>>(removed: [1]),
-        delta<list<i64>>(updated: [1: 12]),
+        delta<list<i64>>(removed: {1,}),
+        delta<list<i64>>(updated: {1: 12}),
     ]
 }
 
 # MAP-7, MAP-10: one split dictionary alone determines its child lifetime.
 fn by_entry(items: dict<i64, i64>) -> dict<i64, i64> => map(echo, items)
 
+test an_entry_alone_forwards_its_value {
+    assert eval by_entry(items: [
+        {1: 5, 2: 6}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(updated: {2: 8}),
+    ]) == [
+        {1: 5, 2: 6},
+        delta<dict<i64, i64>>(removed: {2,}),
+        delta<dict<i64, i64>>(updated: {2: 8}),
+    ]
+}
+
 # MAP-7, MAP-8, MAP-10, SET-1: the key outlives the split entry. The entry has
 # no value meanwhile, and `keys` is silent (hgl_core#678).
-fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: [1, 2]}(echo, items)
+fn selected(items: dict<i64, i64>) -> dict<i64, i64> => map{keys: {1, 2}}(echo, items)
 fn published(items: dict<i64, i64>) -> set<i64> => keys(selected(items))
 
 test explicit_keys_keep_the_child_alive {
     assert eval selected(items: [
-        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
+        {1: 5, 2: 6}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(updated: {2: 8}),
     ]) == [
-        [1: 5, 2: 6],
-        delta<dict<i64, i64>>(removed: [2]),
-        delta<dict<i64, i64>>(updated: [2: 8]),
+        {1: 5, 2: 6},
+        delta<dict<i64, i64>>(removed: {2,}),
+        delta<dict<i64, i64>>(updated: {2: 8}),
     ]
 }
 
 test explicit_keys_keep_the_result_key {
     assert eval published(items: [
-        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
+        {1: 5, 2: 6}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(updated: {2: 8}),
     ]) == [
-        [1, 2], _, _,
+        {1, 2}, _, _,
     ]
 }
 
@@ -60,9 +89,9 @@ fn outer_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> =>
 
 test an_outer_child_keeps_its_key {
     assert eval outer_keys(a: [
-        [1: 5, 2: 6], delta<dict<i64, i64>>(removed: [2]), delta<dict<i64, i64>>(updated: [2: 8]),
-    ], b: [[2: 9]]) == [
-        [1, 2], _, _,
+        {1: 5, 2: 6}, delta<dict<i64, i64>>(removed: {2,}), delta<dict<i64, i64>>(updated: {2: 8}),
+    ], b: [{2: 9}]) == [
+        {1, 2}, _, _,
     ]
 }
 
@@ -74,9 +103,9 @@ fn left_keys(a: dict<i64, i64>, b: dict<i64, i64>) -> dict<i64, i64> =>
     map{join: .left}(label, y: b, x: a)
 
 test joins_follow_callback_order {
-    assert eval common(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[2: 2]]
-    assert eval either(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[1: 1, 2: 2, 3: 3]]
-    assert eval left_keys(a: [[1: 5, 2: 6]], b: [[2: 7, 3: 8]]) == [[1: 1, 2: 2]]
+    assert eval common(a: [{1: 5, 2: 6}], b: [{2: 7, 3: 8}]) == [{2: 2}]
+    assert eval either(a: [{1: 5, 2: 6}], b: [{2: 7, 3: 8}]) == [{1: 1, 2: 2, 3: 3}]
+    assert eval left_keys(a: [{1: 5, 2: 6}], b: [{2: 7, 3: 8}]) == [{1: 1, 2: 2}]
 }
 
 # ERR-7, SET-1: the nested graph returns the dictionary's key-set projection.
@@ -87,8 +116,46 @@ fn observed(items: dict<i64, i64>) -> set<i64> {
 }
 
 test captured_keys_ignore_value_updates {
-    assert eval observed(items: [[1: 5], [1: 6], [1: 6, 2: 8]]) == [
-        [1], _, delta<set<i64>>(added: [2]),
+    assert eval observed(items: [{1: 5}, {1: 6}, {1: 6, 2: 8}]) == [
+        {1,}, _, delta<set<i64>>(added: {2,}),
     ]
 }
-# eval-run: compiler, 7 tests: Hgraph direct and forwarded map child results and captured key-set boundary wiring #1798
+# MAP-2, SET-1: the second entry has a key before its child publishes.
+# Neither the row's value nor the list length changes when that key arrives.
+fn nonzero(x: i64) -> i64 { when { if x != 0 { return x } } }
+fn delayed_row(row: dict<str, i64>) -> dict<str, i64> => map(nonzero, row)
+fn names(row: dict<str, i64>, peer: i64) -> set<str> => keys(row)
+fn joined_names(rows: list<dict<str, i64>>, peers: list<i64>) -> set<str> =>
+    map(names, map(delayed_row, rows), peers)[0]
+
+test key_ticks_cross_the_positional_split {
+    assert eval joined_names(
+        rows: [
+            [{"a": 1}],
+            delta<list<dict<str, i64>>>(updated: {0: delta<dict<str, i64>>(updated: {"b": 0})}),
+            delta<list<dict<str, i64>>>(updated: {0: delta<dict<str, i64>>(updated: {"b": 2})}),
+        ],
+        peers: [[1], _, _],
+    ) == [{"a",}, {"a", "b"}, _]
+}
+
+# CTRL-2, MAP-7, MAP-8: switching the second split samples held entries.
+# The left split keeps the same child even when the new source is shorter.
+fn visits_with_peer(x: i64, y: i64) -> i64 {
+    state visits: i64 = 0
+    when valid(x) {
+        visits += 1
+        if valid(y) { return visits * 100 + y }
+        return visits * 100
+    }
+}
+fn switched_peer(flag: bool, xs: list<i64>, a: list<i64>, b: list<i64>) -> list<i64> =>
+    map{join: .left}(visits_with_peer, xs, if flag { a } else { b })
+
+test a_rebound_split_keeps_the_left_positions {
+    assert eval switched_peer(
+        flag: [true, false, true], xs: [[1, 2], [3, 4], [5, 6]], a: [[7, 8]], b: [[9]],
+    ) == [[107, 108], [209, 200], [307, 308]]
+}
+
+# eval-run: compiler, 11 tests: hgraph split-port and key-tick wiring for positional joins (#370), direct and forwarded child results and captured key sets (#1798)

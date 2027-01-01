@@ -6,16 +6,19 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A temporal value of a scalar `T` | hgraph's `TS<T>` |
-//! | A read of its payload in a hook (TIME-1) | `::hglrt::checked_value(view)` |
-//! | `return value`, `out = value` (TIME-7) | `view.set(value);`: a scalar publishes whole, and its delta is itself (TYPE-16) |
+//! | A read of its payload in a hook (TIME-1) | `::hglrt::checked_whole(view)` |
+//! | `return value`, `out = value` (TIME-7) | `::hglrt::publish(view, value);`: a scalar publishes whole, and its delta is itself (TYPE-16) |
 //! | `delta_value(view)` (END-3, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result` |
 //! | An ordinary value where a connection is expected (FN-3) | `::hglrt::constant<T>(wiring_, value)` |
 //! | A cell of a trace of it (TST-5) | the value |
 //!
-//! An enum, a nullable and every composite type are not this family's.
+//! Enums, nullables and atomic structs share the scalar evaluation wrapper.
+//! Their own families provide the schemas and payloads.
 
 use hgl_analyser::hir::{Expr, Publication};
-use hgl_analyser::{Scalar, Type};
+use hgl_analyser::{NamedKind, Scalar, Type};
+use hgl_lower::nodes::When;
+use hgl_lower::types::has_members;
 
 use super::Emitter;
 use super::forms::Family;
@@ -47,25 +50,33 @@ impl Family for Scalars {
         scalar(emitter, ty).map(|written| format!("::hgraph::TS<{written}>"))
     }
 
-    // TIME-1: "A payload read requires admission/readability". The
-    // analyser has proved each read admitted; it is checked again when it
-    // runs, and fails with `value.unset_read` where it is not.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        scalar(emitter, ty)?;
-        Some(format!("::{}::checked_value({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "Where T publishes whole, as a scalar does, `delta<T>` is T
-    // and the two are one."
-    fn publish(
+    // TIME-7, END-5: these forms all publish one whole value (TYPE-9).
+    fn evaluation(
         &self,
         emitter: &mut Emitter<'_>,
         ty: &Type,
-        view: &str,
-        value: &str,
+        _selected: &[When<'_>],
+        handlers: &str,
     ) -> Option<String> {
-        scalar(emitter, ty)?;
-        Some(format!("{view}.set({value});"))
+        match ty {
+            // TYPE-9: a `V?` with parts publishes each of them, as V does.
+            Type::Nullable(inner) if has_members(inner) => return None,
+            Type::Scalar(_)
+            | Type::Nullable(_)
+            | Type::Error
+            | Type::Result { .. }
+            | Type::Named {
+                kind: NamedKind::Enum | NamedKind::Native,
+                ..
+            } => {}
+            Type::Atomic(inner) if matches!(**inner, Type::Named { .. } | Type::Nullable(_)) => {}
+            _ if id(emitter.program, ty) => {}
+            _ => return None,
+        }
+        emitter
+            .temporal
+            .as_ref()?
+            .staged_handlers("Whole", "whole", handlers)
     }
 
     // END-3: "For a scalar it is the value published"; ERR-14 has the read

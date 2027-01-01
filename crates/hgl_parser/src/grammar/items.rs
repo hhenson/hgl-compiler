@@ -249,8 +249,12 @@ impl Parser<'_> {
             KwEnum => Item::Enum,
             KwOperator => Item::Operator,
             // LEX-10, GEN-39a: only before a declaration's name.
-            Ident if self.nth_word(n, "dispatch") && self.named_at(n + 1) => Item::Dispatch,
-            Ident if self.nth_word(n, "mesh") && self.named_at(n + 1) => Item::Mesh,
+            Ident if self.nth_word(n, "dispatch") && self.declaration_name_at(n + 1, !in_test) => {
+                Item::Dispatch
+            }
+            Ident if self.nth_word(n, "mesh") && self.declaration_name_at(n + 1, !in_test) => {
+                Item::Mesh
+            }
             KwInstantiate => Item::Instantiate,
             KwTest if self.nth(n + 1) == LBrace => Item::TestContext,
             KwTest => Item::Test,
@@ -309,7 +313,8 @@ impl Parser<'_> {
                 } else {
                     "a dispatch name"
                 });
-                self.callable_header();
+                // GEN-40: a mesh's key may name its parts, as a `subscribe`'s.
+                self.callable_header(item == Item::Mesh, true);
                 self.function_body(false);
                 self.finish();
             }
@@ -578,7 +583,7 @@ impl Parser<'_> {
         }
         self.expect(KwFn);
         self.expect_name("a function name");
-        self.callable_header();
+        self.callable_header(false, true);
         self.expect_clauses();
         self.function_body(true);
         self.finish();
@@ -701,7 +706,7 @@ impl Parser<'_> {
     /// The part of a declaration shared by functions, operators, native
     /// functions and interfaces: `[ generic_parameters ], [ configuration_parameters ],
     /// function_signature, [ requires_clause ]`.
-    pub(super) fn callable_header(&mut self) {
+    pub(super) fn callable_header(&mut self, subscription: bool, trailing: bool) {
         if self.at(Lt) && !self.nl() {
             self.generic_params();
         }
@@ -709,17 +714,15 @@ impl Parser<'_> {
         if self.at(LBrace) && !self.cut() {
             self.configuration_params();
         }
-        self.signature();
+        self.signature(subscription, trailing);
         // A `requires` clause may stand on its own line.
         if self.at(KwRequires) && !self.nl() {
             self.requires_clause();
         }
     }
 
-    /// `configuration_parameters = "{", parameter, { ",", parameter }, [ "," ], "}" ;`
-    ///
-    /// FN-18: a declaration's braced configuration parameters. The
-    /// cursor is on the `{`.
+    /// FN-18, GEN-45: read configuration parameters and order statements
+    /// from the declaration's opening `{`.
     pub(super) fn configuration_params(&mut self) {
         self.start(ConfigParamList);
         self.bump();
@@ -728,7 +731,23 @@ impl Parser<'_> {
                 parser.expected_rule("a configuration parameter", "FN-18");
             }
             parser.list(RBrace, "a configuration parameter", true, |parser| {
-                parser.parameter();
+                // GEN-45: declaration metadata, separate from options.
+                if parser.at_word("ordered")
+                    && parser.nth(1) == Colon
+                    && matches!(parser.nth(2), KwFalse | KwTrue | KwRequires)
+                {
+                    parser.start(OrderStatement);
+                    parser.bump();
+                    parser.bump();
+                    if parser.at(KwRequires) {
+                        parser.requires_clause();
+                    } else {
+                        parser.expect(KwFalse);
+                    }
+                    parser.finish();
+                } else {
+                    parser.parameter(false);
+                }
             });
         });
         self.finish();
@@ -738,7 +757,7 @@ impl Parser<'_> {
     /// function_signature = "(", [ parameters ], ")", [ "->", [ "ref" ], type ] ;
     /// parameters = parameter, { ",", parameter }, [ "," ] ;
     /// ```
-    fn signature(&mut self) {
+    fn signature(&mut self, subscription: bool, trailing: bool) {
         // The parameter list is required, so one line break before it is
         // ignored: the declaration is incomplete without it.
         if self.at(LParen) && !self.cut() {
@@ -748,7 +767,9 @@ impl Parser<'_> {
             self.start(ParamList);
             self.bump();
             self.nested(Context::PLAIN, |parser| {
-                parser.list(RParen, "a parameter", true, |parser| parser.parameter());
+                parser.list(RParen, "a parameter", trailing, |parser| {
+                    parser.parameter(subscription)
+                });
             });
             self.finish();
         } else {
@@ -811,7 +832,7 @@ impl Parser<'_> {
     /// optional default: "A `ref` parameter is neither `const` nor a
     /// pack", so no `const` and no `...` is read after the mark. Which
     /// functions may take it is for the analyser.
-    fn parameter(&mut self) {
+    fn parameter(&mut self, subscription: bool) {
         let var = self.at(KwVar);
         let reference = self.at(KwRef);
         let constant = self.at_word("const") && self.nth(1) == Ident;
@@ -849,6 +870,8 @@ impl Parser<'_> {
             }
             if !var && !reference && self.at(Ellipsis) {
                 self.pack();
+            } else if subscription {
+                self.subscription_type();
             } else {
                 self.type_();
             }
@@ -1113,7 +1136,7 @@ impl Parser<'_> {
         self.eat(KwExport);
         self.expect(KwOperator);
         self.expect_name("an operator name");
-        self.callable_header();
+        self.callable_header(false, true);
         self.no_expect_clauses("an operator's declaration");
         // LEX-10: `properties` is a name with a meaning only here. Like
         // `requires`, a properties clause may stand on its own line.
@@ -1133,9 +1156,8 @@ impl Parser<'_> {
         self.bump();
         if self.at(Lt) && !self.nl() {
             self.attached(Bracket::Generics);
-            self.angle_list("a type", false, false, |parser| {
+            self.angle_list("a type", false, false, None, None, |parser| {
                 parser.type_();
-                true
             });
         } else {
             self.expected("`<`");
@@ -1201,9 +1223,7 @@ impl Parser<'_> {
             if self.at(Lt) && !self.nl() {
                 self.attached(Bracket::Generics);
                 self.start(GenericArgs);
-                self.angle_list("a type or a value", true, false, |parser| {
-                    parser.materialization_argument()
-                });
+                self.argument_list(false, Self::materialization_argument);
                 self.finish();
             } else {
                 self.expected("`<`");
@@ -1306,7 +1326,7 @@ impl Parser<'_> {
         }
         self.expect(KwFn);
         self.expect_name("a function name");
-        self.callable_header();
+        self.callable_header(false, true);
         self.no_expect_clauses("a native declaration");
         // NATIVE-3: no body is a declaration; `{}` and `{ when; }` are
         // implementations. A brace on the next line still opens that
@@ -1419,7 +1439,8 @@ impl Parser<'_> {
             let errors = self.errors;
             self.test_declaration(item);
             if self.errors != errors {
-                self.skip_line(false);
+                // TST-13, ERR-9: keep the offending token in the declaration.
+                self.recover_item_tail(true);
             } else if !self.at_line_start() {
                 let expected = if item == Item::Function {
                     "a line break after a test helper"

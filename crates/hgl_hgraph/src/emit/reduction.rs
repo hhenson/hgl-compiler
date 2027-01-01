@@ -1,4 +1,4 @@
-//! Writes core's growing list folds (RED-2, RED-3, RED-5) in the hgraph target.
+//! Writes core's list and set folds (RED-2 through RED-5) in the hgraph target.
 //! The selected HGL callable becomes the graph of one guarded fold step.
 
 use hgl_analyser::Type;
@@ -12,7 +12,7 @@ use super::{names, reasons};
 use crate::runtime;
 
 impl Emitter<'_> {
-    /// Wire the list and seed once, and the selected binary function as a child graph.
+    /// Wire the collection and seed once, and the selected binary function as a child graph.
     pub(super) fn ordered_reduction(
         &mut self,
         scope: &mut Scope,
@@ -149,18 +149,23 @@ impl Emitter<'_> {
         } else {
             format!("::{runtime}::never<{accumulator_schema}>({WIRING})")
         };
-        let function = if reduction.gaps_as_null {
+        let function = if matches!(reduction.list.binding.ty.omission_removed(), Type::Set(_)) {
+            format!("set_reduce<{name}, {member_schema}>")
+        } else if reduction.gaps_as_null {
             let tree = reduction.tree;
             format!("nullable_list_reduce<{name}, {member_schema}, {tree}>")
+        } else if self.plain_abstract(&reduction.member) || self.plain_abstract(accumulator) {
+            // RED-2, TIME-9a.1: each step needs the common member schema.
+            format!("given_list_reduce<{name}, {accumulator_schema}, {member_schema}>")
         } else {
             format!("ordered_list_reduce<{name}>")
         };
         let reduced = holds.named(format!(
             "::{runtime}::{function}({WIRING}, {name}items_, {zero}{capture_argument})"
         ));
-        // FN-3: keep a reduction whose child holds a sink with one passive
+        // RED-9, FN-3: keep a reduction whose child holds a sink with one passive
         // no-output reader in the enclosing graph.
-        if reduction.child.holds_sink {
+        if self.holds_sink_for(&reduction.child) {
             format!("::{runtime}::keep({WIRING}, {reduced})")
         } else {
             reduced

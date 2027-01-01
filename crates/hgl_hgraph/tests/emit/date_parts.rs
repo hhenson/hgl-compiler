@@ -32,8 +32,8 @@ fn hook(x: date) -> i64 {
         "return ::hglrt::minute_of(x_hgl);",
         "return ::hglrt::second_of(x_hgl);",
         "return ::hglrt::microsecond_of((x_hgl).at_hgl);",
-        "::hglrt::month_of(::hglrt::checked_value(input_))",
-        "::hglrt::day_of(::hglrt::checked_value(x_hgl))",
+        "::hglrt::month_of(::hglrt::checked_whole(input_))",
+        "::hglrt::day_of(::hglrt::checked_whole(x_hgl))",
     ] {
         assert_eq!(unit.matches(line).count(), 1, "`{line}` in:\n{unit}");
     }
@@ -74,9 +74,9 @@ fn field(row: Row) -> i64 { when valid(row.at) { return row.at.month } }
         "(::hglrt::checked_whole(::hglrt::child<1>(event_hgl), ",
         ")).is_contiguous()",
         "::hglrt::minute_of(::hglrt::checked_whole(::hglrt::child<0>(::hglrt::child(rows_hgl, 0, ",
-        "::hglrt::second_of((::hglrt::keyed_entry_value(rows_hgl, ",
-        "::hglrt::year_of(::hglrt::checked_value(::hglrt::child<0>(row_hgl)))",
-        "::hglrt::month_of(::hglrt::checked_value(::hglrt::child<0>(row_hgl)))",
+        "::hglrt::second_of(::hglrt::checked_whole(::hglrt::child<0>(::hglrt::keyed_child(rows_hgl, ",
+        "::hglrt::year_of(::hglrt::checked_whole(::hglrt::child<0>(row_hgl)))",
+        "::hglrt::month_of(::hglrt::checked_whole(::hglrt::child<0>(row_hgl)))",
     ] {
         assert_eq!(unit.matches(line).count(), 1, "`{line}` in:\n{unit}");
     }

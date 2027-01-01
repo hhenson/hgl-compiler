@@ -13,7 +13,8 @@
 //!
 //! 1. An `Off<T>` comes from `Layout::place` alone. It is aligned for `T`, no
 //!    two values of a layout overlap, and later ones lie higher. A `Link<T>`
-//!    comes from an `Off` alone, and names a part of its value, or no place.
+//!    comes from an `Off` alone, and names a part of its value, or no place. A
+//!    `Spot<T>` comes from a `Link`, one field of a known type at a time.
 //! 2. An offset carries the number of its layout, and each use compares it with
 //!    the frame's, in every build.
 //! 3. A frame exists only once every value of its layout is made. The layout is
@@ -25,6 +26,7 @@
 //!
 //! Generated code sees [`Stored`] and the views of `views.rs`, and nothing else.
 
+use std::any::Any;
 use std::marker::PhantomData;
 use std::mem::{MaybeUninit, needs_drop};
 use std::ptr::NonNull;
@@ -38,7 +40,7 @@ mod slab;
 mod tests;
 
 pub use crate::views::{In, NEVER, Out, Stamped, Time, Write};
-pub(crate) use link::{Link, Node};
+pub(crate) use link::{Link, Node, Spot};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
@@ -64,6 +66,12 @@ const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of anoth
 ///
 /// The bounds exclude short-lived borrows and allow reads on other threads.
 pub unsafe trait Stored: 'static + Send + Sync {
+    /// TIME-9. Whether a part of this type is an optional child: one of a nullable type,
+    /// which `all_valid` of its parent does not ask, and which a read of the whole has as
+    /// null where it is not valid (TIME-1). Its `Default` is that null.
+    #[doc(hidden)]
+    const OPTIONAL: bool = false;
+
     /// TIME-7, TIME-9. Carry child history into a whole write and report validity.
     #[doc(hidden)]
     fn prepare_write(&mut self, _previous: Option<&Self>, _now: Time, _write: Write) -> bool
@@ -73,10 +81,28 @@ pub unsafe trait Stored: 'static + Send + Sync {
         true
     }
 
+    /// CTRL-13. Save the initial leaf stamps before replacing a composite
+    /// dictionary entry on a later walk. Other values have no such leaves.
+    #[doc(hidden)]
+    fn remember_parts(_previous: Option<&Self>, _edits: &mut crate::composite::Edits)
+    where
+        Self: Sized,
+    {
+    }
+
     /// Last key change here or in an entry, otherwise `NEVER`.
     #[doc(hidden)]
     fn keys_at(&self) -> Time {
         NEVER
+    }
+
+    /// TYPE-5. Show each part of the output `whole` that readers can have, in
+    /// order: its offset and its `Link`.
+    #[doc(hidden)]
+    fn parts(_whole: Link<Self>, _show: &mut dyn FnMut(u32, &dyn Any))
+    where
+        Self: Sized,
+    {
     }
 
     /// END-11. Retire any children on whole-output invalidation.
@@ -99,7 +125,7 @@ macro_rules! copied {
         impl<T> Copy for $name {}
     )*};
 }
-copied!(Off<T>, Link<T>);
+copied!(Off<T>, Link<T>, Spot<T>);
 
 /// Offset in one layout. The invariant marker `fn(T) -> T` prevents coercions.
 pub(crate) struct Off<T> {

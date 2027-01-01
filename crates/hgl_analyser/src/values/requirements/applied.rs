@@ -4,11 +4,9 @@
 
 use std::borrow::Cow;
 
-use hgl_diagnostics::Location;
-
+use crate::declared::{Settled, spread_pack, spread_source};
 use crate::hir::TypePackArgument;
 use crate::key_types::type_pack_argument;
-use crate::pack_types::type_pack_bounds;
 use crate::program::Program;
 use crate::types::{Argument, Detail, GenericKind, GenericParameter, NamedKind, StructType, Type};
 
@@ -51,95 +49,6 @@ pub(super) fn applied_packs(
     let held = pack.types.len() as u64;
     let counted = held >= minimum && maximum.is_none_or(|maximum| held <= maximum);
     (counted || pack.forwarded_from.is_some()).then(|| vec![pack])
-}
-
-/// The type pack that `ty`, one of a struct's arguments, spreads, held as the
-/// pack's own parameter or as an expansion (GEN-10d, GEN-30).
-fn spread_source(program: &Program, ty: &Type) -> Option<Location> {
-    match ty {
-        Type::Expansion { pack, .. } => Some(*pack),
-        Type::Parameter { at, .. } => type_pack_bounds(program, *at).map(|_| *at),
-        _ => None,
-    }
-}
-
-/// [`spread_source`] of a generic argument.
-fn spread_pack(program: &Program, argument: &Argument) -> Option<Location> {
-    match argument {
-        Argument::Type(ty) => spread_source(program, ty),
-        Argument::Constant(_) | Argument::NoResult => None,
-    }
-}
-
-/// What an application gives each parameter of a struct with a type pack, as
-/// far as it is told before the lengths of the packs spread in it are. The
-/// parameters before the struct's pack are counted from the front and those
-/// after it from the back, past a spread of an exact width: `T` is the `B` of
-/// `<A, B, ...Ps>` for `S<...Us, T>` where `Us` holds one type (GEN-10d).
-struct Settled<'g> {
-    /// The argument each parameter takes. `None` for a pack, and for one that a
-    /// spread fills or may fill.
-    fixed: Vec<Option<&'g Argument>>,
-    /// The arguments the struct's pack takes: those between what the parameters
-    /// on its two sides take. `None` where a spread may fill the pack and
-    /// another parameter, and for two packs, which divide the arguments
-    /// between them no one way.
-    packed: Option<&'g [Argument]>,
-}
-
-impl<'g> Settled<'g> {
-    fn of(program: &Program, read: &StructType, arguments: &'g [Argument]) -> Self {
-        let packed = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
-        let count = read.generics.len();
-        let first = read.generics.iter().position(packed).unwrap_or(count);
-        let last = read.generics.iter().rposition(packed).unwrap_or(count);
-        let front: Vec<usize> = (0..first).collect();
-        let back: Vec<usize> = (last + 1..count).rev().collect();
-        let mut fixed = vec![None; count];
-        let before = fill(program, &front, arguments.iter(), &mut fixed);
-        let after = fill(program, &back, arguments.iter().rev(), &mut fixed);
-        let packed = match (before, after) {
-            (Some(before), Some(after)) if first == last => {
-                arguments.get(before..arguments.len().saturating_sub(after))
-            }
-            _ => None,
-        };
-        Self { fixed, packed }
-    }
-}
-
-/// Gives the parameters `slots` of `fixed`, in their order, the `arguments` in
-/// theirs, as far as the widths of the packs spread among those are exact.
-/// How many arguments they take, a spread as one, where the last of them ends
-/// with the last of `slots`. `None` where it does not, or that is not told.
-fn fill<'g>(
-    program: &Program,
-    slots: &[usize],
-    arguments: impl Iterator<Item = &'g Argument>,
-    fixed: &mut [Option<&'g Argument>],
-) -> Option<usize> {
-    let mut at = 0usize;
-    let mut taken = 0usize;
-    for argument in arguments {
-        let Some(&slot) = slots.get(at) else {
-            break;
-        };
-        let width = match spread_pack(program, argument) {
-            None => {
-                fixed[slot] = Some(argument);
-                1
-            }
-            Some(pack) => match type_pack_bounds(program, pack) {
-                Some((least, Some(most))) if least == most => {
-                    usize::try_from(least).unwrap_or(usize::MAX)
-                }
-                _ => return None,
-            },
-        };
-        taken += 1;
-        at = at.saturating_add(width);
-    }
-    (at == slots.len()).then_some(taken)
 }
 
 /// GEN-10d: for each parameter of the struct `callee`, whether what
@@ -205,7 +114,7 @@ pub(super) fn arguments_by_slot<'g>(
 }
 
 /// Struct identity, flat arguments and inferred pack boundaries.
-type StructApplication = (
+pub(super) type StructApplication = (
     (usize, usize),
     Vec<Argument>,
     Option<crate::types::StructWidths>,
@@ -241,6 +150,7 @@ pub(super) fn struct_applications(ty: &Type, found: &mut Vec<StructApplication>)
         | Type::Delta(inner)
         | Type::Trace { cell: inner, .. }
         | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
         | Type::StripNull(inner)
         | Type::Expansion { pattern: inner, .. } => struct_applications(inner, found),
         Type::Dict { key, value } => {

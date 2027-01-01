@@ -864,7 +864,7 @@ fn a_delta_that_is_another_type_has_no_constructor() {
         "const fn b() -> i64 => delta<rolling_window<i64, 2>>(gone: 3)\n",
         "const fn c() -> i64 => delta<rolling_window<i64, 2>>()\n",
         "const fn d() -> delta<tuple<i64, i64>> => delta<tuple<i64, i64>>(first: 1, second: 2)\n",
-        "const fn e() -> delta<set<i64>> => delta<set<i64>>(added: [1])\n",
+        "const fn e() -> delta<set<i64>> => delta<set<i64>>(added: {1,})\n",
         "const fn f() -> delta<f64?> => delta<rolling_window<f64?, 3>>(value: 3.0)\n",
         "const fn g() -> delta<f64?> => delta<f64?>(value: 3.0)\n",
     ));
@@ -1274,4 +1274,69 @@ const fn failure(r: result<i64, error>) -> error {
 }
 "#,
     )]);
+}
+
+/// GEN-7d, FN-17: a specialized operator fits every admitted callback type.
+#[test]
+fn a_specialized_operator_fits_a_pinned_callback() {
+    let checked = module(
+        "struct Stamp<T> { x: T }\n\
+         operator stamp_op<U>(s: Stamp<U>) -> i64\n\
+         impl const fn stamp_op<U>(s: Stamp<U>) -> i64 => 1\n\
+         const fn apply_stamp<T>(s: Stamp<T>, f: const fn(Stamp<T>) -> i64) -> i64 => f(s)\n\
+         const fn via_op<T>(s: Stamp<T>) -> i64 requires T in {i64} => apply_stamp(s, stamp_op<i64>)\n",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// EXPR-7, GEN-19, ERR-15: a missing projection still reads its operand.
+#[test]
+fn missing_descriptor_and_result_members() {
+    for (source, code) in [
+        (
+            "const fn f(const t: Type) -> i64 => t.foo",
+            "name/member.unknown",
+        ),
+        (
+            "const fn f(r: result<i64, str>) -> i64 => r.foo",
+            "type/result.propagation_type",
+        ),
+    ] {
+        let checked = module(source);
+        assert!(
+            checked.findings.iter().any(|f| f.code == code),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-16, GEN-7j: constant projections in a field guard select
+/// only the branch taken with the instance's arguments.
+#[test]
+fn projected_field_guards_select_in_the_instance() {
+    let source = r#"enum Side { buy, sell }
+struct FieldQuote { bid: i64 }
+const fn qualified_enum<const Key: str, const Mode: Side>(q: FieldQuote) -> i64 {
+    for name in q {
+        if name == Key && Mode == Side.buy { return 7 } else { return "wrong" }
+    }
+    return 0
+}
+const fn indexed_key<const Keys: list<str, 1>>(q: FieldQuote) -> i64 {
+    for name in q {
+        if name == Keys[0] { return 7 } else { return "wrong" }
+    }
+    return 0
+}
+test projected_guards {
+    let q = FieldQuote(bid: 1)
+    assert qualified_enum<"bid", Side.buy>(q) == 7
+    assert indexed_key<["bid"]>(q) == 7
+}
+"#;
+    let checked = module(source);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let rejected = module(&source.replace("Side.buy>(q)", "Side.sell>(q)"));
+    assert!(rejected.rejected, "{}", rejected.report);
 }

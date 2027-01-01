@@ -8,15 +8,17 @@ use hgl_diagnostics::Location;
 use super::{Printer, Typed, at};
 use crate::Lowered;
 use crate::code::{
-    Block, Call, Change, Function, Instance, Raises, Source, StatementKind, Target, Value,
-    ValueKind,
+    Append, Block, Call, Change, Function, Instance, Otherwise, Over, Raises, Source,
+    StatementKind, Target, Value, ValueKind,
 };
-use crate::nodes::{Demand, Guard, Local, Node, Role, Selects, Work};
+use crate::nodes::{Demand, Guard, Local, Next, Node, Role, Selects, Stages, Work};
 
 /// Print each node, optionally restricted to one module. Only non-default
 /// flags and nonempty lists appear (TIME-3, TIME-4, FN-20).
 pub fn nodes(lowered: &Lowered, only: Option<usize>) -> String {
-    node_dump(lowered, only, true, true)
+    super::by_view(lowered, only, |view, module| {
+        node_dump(view, module, true, true)
+    })
 }
 
 /// The interface-only projection keeps the N1 goldens independent of
@@ -52,6 +54,10 @@ fn node_dump(lowered: &Lowered, only: Option<usize>, code: bool, values: bool) -
 /// Print each value function, optionally restricted to one module, after a
 /// count of the typed statements and values that remain in them (#3782).
 pub fn functions(lowered: &Lowered, only: Option<usize>) -> String {
+    super::by_view(lowered, only, function_dump)
+}
+
+fn function_dump(lowered: &Lowered, only: Option<usize>) -> String {
     let functions: Vec<_> = lowered
         .functions
         .iter()
@@ -218,7 +224,13 @@ impl Printer<'_> {
                 self.actions(out, &start.code, 4, values);
             }
         }
-        let Work::Handlers(handlers) = &node.work;
+        let handlers: &[crate::nodes::Handler] = match &node.work {
+            Work::Handlers(handlers) => handlers.as_slice(),
+            Work::Source(body) => {
+                self.stages(out, body, code, values);
+                &[]
+            }
+        };
         for handler in handlers {
             let _ = write!(out, "  when {}", at(handler.body.source.at));
             if handler.selects != Selects::Every {
@@ -263,6 +275,85 @@ impl Printer<'_> {
         }
     }
 
+    /// The body of a source, each stage by its number with what follows it.
+    fn stages(&self, out: &mut String, body: &Stages, code: bool, values: bool) {
+        let _ = writeln!(
+            out,
+            "  source stages {} held {:?}",
+            body.stages.len(),
+            body.held
+        );
+        if let Some(refusal) = body.refusal {
+            let _ = writeln!(out, "  refused {:?} {}", refusal.why, at(refusal.at));
+        }
+        if !code {
+            return;
+        }
+        for (number, stage) in body.stages.iter().enumerate() {
+            let _ = writeln!(out, "    stage {number}");
+            self.actions(out, &stage.code, 6, values);
+            out.push_str("      ");
+            match &stage.next {
+                Next::End => out.push_str("end\n"),
+                Next::Go(next) => {
+                    let _ = writeln!(out, "go {next}");
+                }
+                Next::Choose {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    let _ = write!(out, "choose {then} else {otherwise} ");
+                    self.site(out, cond, 8, values);
+                }
+                Next::Yield {
+                    moment,
+                    time,
+                    publication,
+                    change,
+                    at: site,
+                    then,
+                } => {
+                    let _ = write!(out, "yield {} then {then} {moment:?} ", at(*site));
+                    self.site(out, time, 8, values);
+                    let _ = write!(out, "        {publication:?} ");
+                    self.site(out, change, 8, values);
+                }
+                Next::Enter {
+                    nth,
+                    over,
+                    in_place,
+                    pass,
+                } => {
+                    let _ = write!(out, "enter loop {nth} then {pass}");
+                    if let Some(local) = in_place {
+                        let _ = write!(out, " in place #{local}");
+                    }
+                    match over {
+                        Over::Range { from, to } => {
+                            out.push_str(" from ");
+                            self.site(out, from, 8, values);
+                            out.push_str("        to ");
+                            self.site(out, to, 8, values);
+                        }
+                        Over::Values { value, .. } => {
+                            out.push_str(" over ");
+                            self.site(out, value, 8, values);
+                        }
+                    }
+                }
+                Next::Pass {
+                    nth,
+                    binds,
+                    body,
+                    after,
+                } => {
+                    let _ = writeln!(out, "pass loop {nth} {binds:?} then {body} after {after}");
+                }
+            }
+        }
+    }
+
     fn actions(&self, out: &mut String, code: &Block, indent: usize, values: bool) {
         let pad = " ".repeat(indent);
         for statement in &code.statements {
@@ -273,6 +364,90 @@ impl Printer<'_> {
                         typed.statements.update(|count| count + 1);
                     }
                     out.push_str("typed\n");
+                }
+                StatementKind::Var { local, value } => {
+                    let _ = write!(out, "var #{local}");
+                    if let Some(value) = value {
+                        out.push(' ');
+                        self.site(out, value, indent + 2, values);
+                    } else {
+                        out.push('\n');
+                    }
+                }
+                StatementKind::Set { local, value } => {
+                    let _ = write!(out, "set #{local} ");
+                    self.site(out, value, indent + 2, values);
+                }
+                StatementKind::SetPart { local, value, .. } => {
+                    let _ = write!(out, "set part of #{local} ");
+                    self.site(out, value, indent + 2, values);
+                }
+                StatementKind::Do { effect, value } => {
+                    let _ = write!(out, "do {effect:?} ");
+                    self.site(out, value, indent + 2, values);
+                }
+                StatementKind::Append { local, kind, parts } => {
+                    let operation = match kind {
+                        Append::Text => "text",
+                        Append::Bytes(_) => "bytes",
+                    };
+                    let _ = writeln!(out, "append #{local} {operation}");
+                    for part in parts {
+                        let _ = write!(out, "{pad}  ");
+                        self.site(out, part, indent + 4, values);
+                    }
+                    // EXPR-18, ERR-17. The receiver is checked after the right operand.
+                    if let Append::Bytes(Some(site)) = kind {
+                        let _ = writeln!(out, "{pad}  check non-null {}", at(*site));
+                    }
+                }
+                StatementKind::While { cond, body, .. } => {
+                    out.push_str("while ");
+                    self.site(out, cond, indent + 2, values);
+                    self.actions(out, body, indent + 2, values);
+                }
+                StatementKind::For { binds, over, body } => {
+                    out.push_str("for");
+                    for (id, bind) in binds {
+                        let _ = write!(out, " #{id} {bind:?}");
+                    }
+                    match over {
+                        Over::Range { from, to } => {
+                            out.push_str(" from ");
+                            self.site(out, from, indent + 2, values);
+                            let _ = write!(out, "{pad}to ");
+                            self.site(out, to, indent + 2, values);
+                        }
+                        Over::Values { value, temporary } => {
+                            out.push_str(if *temporary { " temporary " } else { " over " });
+                            self.site(out, value, indent + 2, values);
+                        }
+                    }
+                    self.actions(out, body, indent + 2, values);
+                }
+                StatementKind::Switch {
+                    reserve,
+                    on,
+                    cases,
+                    otherwise,
+                } => {
+                    out.push_str("switch ");
+                    self.site(out, on, indent + 2, values);
+                    self.actions(out, reserve, indent + 2, values);
+                    for (label, arm) in cases {
+                        let _ = write!(out, "{pad}case ");
+                        self.site(out, label, indent + 2, values);
+                        self.actions(out, arm, indent + 2, values);
+                    }
+                    out.push_str(&pad);
+                    match otherwise {
+                        Otherwise::Default(arm) => {
+                            out.push_str("default\n");
+                            self.actions(out, arm, indent + 2, values);
+                        }
+                        Otherwise::Covered => out.push_str("covered\n"),
+                        Otherwise::Unmatched => out.push_str("unmatched\n"),
+                    }
                 }
                 StatementKind::Leave => out.push_str("leave\n"),
                 StatementKind::Give(None) => out.push_str("give\n"),
@@ -370,6 +545,22 @@ impl Printer<'_> {
         };
         use ValueKind as K;
         match &value.kind {
+            K::Element(of) => {
+                let order = if of.index_first { " index first" } else { "" };
+                let _ = writeln!(out, "element{order} {:?}", of.hold);
+                child(out, &of.list);
+                child(out, &of.index);
+            }
+            K::Format(Ok(plan)) => {
+                let _ = writeln!(out, "format {:?}", plan.pattern);
+                for argument in &plan.arguments {
+                    child(out, &argument.value);
+                }
+            }
+            K::Format(Err(failure)) => {
+                let exits = if failure.exits { " exits" } else { "" };
+                let _ = writeln!(out, "format {:?}{exits}", failure.reason);
+            }
             K::Typed(_) => {
                 if let Some(typed) = self.typed {
                     typed.values.update(|count| count + 1);

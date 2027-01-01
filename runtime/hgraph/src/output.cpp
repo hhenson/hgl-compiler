@@ -1,3 +1,4 @@
+#include <hglrt/continuation.h>
 #include <hglrt/output.h>
 
 #include <cstdio>
@@ -27,11 +28,13 @@ std::FILE* output_file(Stream stream) {
 } // namespace
 
 void fn_write(const str& text, Stream stream, bool flush) {
-    std::FILE* output = output_file(stream);
-    std::fwrite(text.data(), 1, text.size(), output);
-    if (flush) {
-        std::fflush(output);
-    }
+    detail::wired_call(WiredCall::write, {}, [&] {
+        std::FILE* output = output_file(stream);
+        std::fwrite(text.data(), 1, text.size(), output);
+        if (flush) {
+            std::fflush(output);
+        }
+    });
 }
 
 } // namespace hglrt

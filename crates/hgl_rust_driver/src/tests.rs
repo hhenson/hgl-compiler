@@ -12,13 +12,14 @@
 //! does.
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::Barrier;
+use std::sync::{Barrier, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hgl_diagnostics::Location;
 use hgl_driver::launch::run_cases;
 use hgl_driver::record::TestRecord;
-use hgl_driver::target::LimitArgs;
+use hgl_driver::target::{LimitArgs, Optimisation};
 use hgl_parser::Limits;
 use hgl_rust::{Crate, File, Test};
 use hgl_source::Span;
@@ -27,13 +28,14 @@ use super::*;
 
 mod generated;
 mod packs;
+mod shared_runtime;
 
 const COMMON: &str = "crates/bench_common/src/lib.rs";
 const SCALAR: &str = "crates/bench_scalar/src/lib.rs";
 const MAIN: &str = "program/src/main.rs";
 
 fn golden() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/scalar")
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/scalar")
 }
 
 /// The files and crates of the hand-made program, with no test.
@@ -181,13 +183,14 @@ fn build_and_run(
     recording: bool,
 ) -> Result<(usize, Vec<(CaseOutcome, TestRecord)>), String> {
     let workspace = Workspace::open(args.keep.as_deref(), &args.roots)?;
-    let built = workspace.build(output, args.jobs)?;
+    let built = workspace.build(output, args.jobs, args.optimisation)?;
+    let jobs = args.jobs.map(|jobs| jobs.to_string());
     let host = Host {
         directory: &workspace.directory,
         executable: &|_| built.executable.clone(),
         enforces_time_limits: false,
         libraries: None,
-        jobs: None,
+        jobs: jobs.as_deref(),
         written: &|_| {},
     };
     Ok((built.compiled, run_cases(chosen, Ok(&host), recording)))
@@ -199,6 +202,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
     TestArgs {
         roots: vec![SourcePath::given(root.to_path_buf())],
         debug_build: None,
+        optimisation: Optimisation::None,
         keep: Some(keep.to_path_buf()),
         record: None,
         results_json: None,
@@ -215,22 +219,12 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
 
 /// What a standalone `cargo build` in the workspace says on standard error.
 fn built_by_hand(directory: &Path) -> String {
-    cargo_by_hand(directory, "build")
+    said_by(by_hand(directory, "build"))
 }
 
-/// What Cargo says on standard error when run offline in an emitted workspace.
-fn cargo_by_hand(directory: &Path, command: &str) -> String {
-    let output = std::process::Command::new("cargo")
-        .args([command, "--offline", "--quiet"])
-        .args(cargo::OWN_BUILD_DIRECTORY)
-        .env_remove("CARGO_TARGET_DIR")
-        // The gate builds the test harness with debug = 0. Use the emitted
-        // profile here so Cargo doesn't ask rustc to strip its debug info.
-        .env_remove("CARGO_PROFILE_DEV_DEBUG")
-        .env_remove("RUSTFLAGS")
-        .current_dir(directory)
-        .output()
-        .unwrap();
+/// What `cargo` says on standard error. It has to succeed.
+fn said_by(mut cargo: std::process::Command) -> String {
+    let output = cargo.output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(
         output.status.success(),
@@ -240,9 +234,66 @@ fn cargo_by_hand(directory: &Path, command: &str) -> String {
     said
 }
 
+/// Cargo's `command` in an emitted workspace, offline and with the emitted profile.
+fn by_hand(directory: &Path, command: &str) -> std::process::Command {
+    let mut cargo = std::process::Command::new("cargo");
+    cargo
+        .args([command, "--offline", "--quiet"])
+        .args(cargo::OWN_BUILD_DIRECTORY)
+        .env_remove("CARGO_TARGET_DIR")
+        // The gate builds the test harness with debug = 0. Use the emitted
+        // profile here so Cargo doesn't ask rustc to strip its debug info.
+        .env_remove("CARGO_PROFILE_DEV_DEBUG")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .current_dir(directory);
+    cargo
+}
+
+/// How many test threads there are, where the environment says it. The builder
+/// has as many as the step has jobs, and gives each test's Cargo one job.
+fn test_threads() -> Option<NonZeroUsize> {
+    std::env::var("RUST_TEST_THREADS").ok()?.parse().ok()
+}
+
+/// Gives `cargo` the jobs of all the test threads: for a test that runs [`alone`].
+fn with_all_jobs(mut cargo: std::process::Command) -> std::process::Command {
+    if let Some(threads) = test_threads() {
+        cargo.env("CARGO_BUILD_JOBS", threads.to_string());
+    }
+    cargo
+}
+
+/// Read by each test that has a [`scratch`] directory, written by one [`alone`].
+static RUNNING: RwLock<()> = RwLock::new(());
+
+/// Waits until no test has a [`scratch`] directory, and lets none have one while
+/// the value lives. The caller may then use the jobs of all the test threads.
+fn alone() -> RwLockWriteGuard<'static, ()> {
+    // A test that failed poisons the lock, which guards no data.
+    RUNNING.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A directory for a test's workspace, removed when the value is dropped.
-fn scratch() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
+pub(crate) struct Scratch {
+    directory: tempfile::TempDir,
+    _running: RwLockReadGuard<'static, ()>,
+}
+
+impl Scratch {
+    /// The directory, which is there until the value is dropped.
+    pub(crate) fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+/// A new directory. A test has one at a time: a second could wait for a test that
+/// is to run [`alone`], which waits for the first.
+pub(crate) fn scratch() -> Scratch {
+    Scratch {
+        _running: RUNNING.read().unwrap_or_else(PoisonError::into_inner),
+        directory: tempfile::tempdir().unwrap(),
+    }
 }
 
 /// Every text of an outcome.
@@ -250,6 +301,79 @@ fn said(outcome: &CaseOutcome) -> &str {
     match outcome {
         CaseOutcome::Passed => "passed",
         other => other.reason().unwrap(),
+    }
+}
+
+/// A module named after a Windows device needs a safe results file stem.
+#[test]
+fn a_device_name_is_safe_in_a_results_file() {
+    let directory = scratch();
+    let checked = Checked::from_source(directory.path(), "module con\ntest smoke { }\n");
+    let case = test_case(&checked.report.cases[0], &checked.output, &checked.sources);
+    let Action::Run(test) = case.action else {
+        panic!("expected a runnable test");
+    };
+    assert_eq!(test.module, "con");
+    assert_eq!(test.stem, "test-con");
+}
+
+/// The level changes generated crates and keeps carried crates at level three.
+#[test]
+fn optimisation_applies_to_generated_rust_packages() {
+    let output = written_by_hand();
+    for (level, expected) in [
+        (Optimisation::None, 0),
+        (Optimisation::Normal, 2),
+        (Optimisation::Full, 3),
+    ] {
+        let manifests = crate::manifests::of(&output, &Default::default(), level);
+        let root = manifests
+            .iter()
+            .find(|file| file.path == "Cargo.toml")
+            .unwrap();
+        let manifest: toml::Table = root.text.parse().unwrap();
+        let profile = &manifest["profile"]["dev"];
+        let packages = &profile["package"];
+        for generated in &output.crates {
+            let override_level = packages
+                .get(generated.name.as_str())
+                .and_then(|package| package.get("opt-level"));
+            assert_eq!(
+                override_level.unwrap_or(&profile["opt-level"]).as_integer(),
+                Some(expected)
+            );
+        }
+        for runtime in hgl_rust::runtime::CRATES {
+            assert_eq!(packages[runtime.name]["opt-level"].as_integer(), Some(3));
+        }
+    }
+}
+
+/// Real Cargo builds at each level produce the same test outcomes.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn generated_rust_runs_at_each_optimisation_level() {
+    let directory = scratch();
+    shared_runtime::write_to(directory.path());
+    let mut checked = Checked::new(directory.path());
+    let (_, expected) = checked.run(&checked.output).unwrap();
+    assert!(
+        expected
+            .iter()
+            .all(|(outcome, _)| matches!(outcome, CaseOutcome::Passed))
+    );
+    for level in [Optimisation::Normal, Optimisation::Full] {
+        checked.arguments.optimisation = level;
+        let (_, ran) = checked.run(&checked.output).unwrap();
+        // The test endings include each outcome.
+        assert_eq!(
+            ran.iter().map(|(_, ending)| ending).collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|(_, ending)| ending)
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(checked.run(&checked.output).unwrap().0, 0);
     }
 }
 
@@ -531,6 +655,7 @@ fn the_record_is_hgraphs_and_a_second_run_compiles_nothing() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_changed_source_with_the_same_time_rebuilds_the_executable() {
     let directory = scratch();
+    shared_runtime::write_to(directory.path());
     let checked = Checked::new(directory.path());
     let path = directory.path().join(SCALAR);
     let (_, passed) = checked.run(&checked.output).unwrap();
@@ -578,9 +703,12 @@ fn a_changed_source_with_the_same_time_rebuilds_the_executable() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     let directory = scratch();
+    shared_runtime::write_to(directory.path());
     let checked = Checked::new(directory.path());
     let divides = checked.divides_by_zero();
-    let (_, ran) = checked.run(&divides).unwrap();
+    let (compiled, ran) = checked.run(&divides).unwrap();
+    // The three generated crates: Cargo takes the copied runtime for its own.
+    assert_eq!(compiled, 3);
     for (index, (outcome, ending)) in ran.iter().enumerate() {
         assert!(matches!(outcome, CaseOutcome::Failed(_)));
         assert_eq!(
@@ -594,9 +722,10 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     }
     assert!(checked.place(0).ends_with("scalar.hgl:24:17"));
 
+    // FN-3, RUN-4. Stop after the complete statement so its graph guard has dropped.
     let stops = |at: &str| checked.with(SCALAR, at, &format!("{at} std::process::exit(7);"));
     let (_, ran) = checked
-        .run(&stops("let temp0 = crate::chain(wiring, 1000, 10);"))
+        .run(&stops("let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(24)) else { return; }; crate::chain(wiring, 1000, 10) };"))
         .unwrap();
     assert!(
         ran.iter()
@@ -607,7 +736,7 @@ fn a_failure_has_its_place_and_a_stop_is_one_tests_own() {
     assert_eq!((&*ran[0].1, &*ran[1].1), ("stopped", "not run"));
 
     let (_, ran) = checked
-        .run(&stops("let temp0 = crate::chain_out(wiring, 1000, 10);"))
+        .run(&stops("let temp0 = { let Some(_graph) = wiring.enter_graph(crate::at(25)) else { return; }; crate::chain_out(wiring, 1000, 10) };"))
         .unwrap();
     assert_eq!((&*ran[0].1, &*ran[1].1), ("passed", "stopped"));
 }
@@ -641,7 +770,8 @@ fn two_runs_at_once_in_a_workspace_both_pass() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
-    let directory = scratch();
+    let _alone = alone();
+    let directory = tempfile::tempdir().unwrap();
     let checked = Checked::new(directory.path());
     Workspace::open(Some(directory.path()), &[])
         .unwrap()
@@ -650,7 +780,9 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
     // Build the program from a fresh workspace before running its tests.
     assert_eq!(built_by_hand(directory.path()), "");
     assert!(directory.path().join("target/debug").is_dir());
-    assert_eq!(cargo_by_hand(directory.path(), "test"), "");
+    // This compiles and runs the engine's own tests too.
+    let tests = with_all_jobs(by_hand(directory.path(), "test"));
+    assert_eq!(said_by(tests), "");
 
     let broken = checked.with(SCALAR, "const FILE: &str", "const FILE: i64");
     let reason = checked.run(&broken).unwrap_err();
@@ -662,4 +794,56 @@ fn the_emitted_workspace_builds_and_a_fault_in_it_is_ours() {
     ] {
         assert!(reason.contains(part), "{part}\n{reason}");
     }
+}
+
+/// TST-14, TST-17: a kept Cargo workspace serves changing selections.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn selected_rejections_are_checked_with_a_cold_or_kept_workspace() {
+    let directory = scratch();
+    let source = directory.path().join("m.hgl");
+    fs::write(
+        &source,
+        r#"module m
+test unit { assert true }
+integration_test live {
+    # expect-error(type, "type.mismatch")
+    assert true
+}
+"#,
+    )
+    .unwrap();
+    let cold = arguments(&source, &directory.path().join("cold"));
+    let mut kept = arguments(&source, &directory.path().join("kept"));
+    let result = directory.path().join("result.json");
+    kept.results_json = Some(result.clone());
+    let selection = Selection {
+        tests: vec!["unit".into(), "live".into()],
+        ..Selection::default()
+    };
+    assert_eq!(
+        test(&cold, &selection, None, None).unwrap(),
+        ExitCode::from(hgl_driver::EXIT_REJECTED)
+    );
+    assert_eq!(
+        test(&kept, &Selection::default(), None, None).unwrap(),
+        ExitCode::SUCCESS
+    );
+    let said = fs::read_to_string(&result).unwrap();
+    assert!(
+        said.contains(r#""name":"unit""#) && !said.contains(r#""name":"live""#),
+        "{said}"
+    );
+    fs::remove_file(&result).unwrap();
+    assert_eq!(
+        test(&kept, &selection, None, None).unwrap(),
+        ExitCode::from(hgl_driver::EXIT_REJECTED)
+    );
+    let said = fs::read_to_string(result).unwrap();
+    assert!(
+        said.contains(r#""name":"unit""#)
+            && said.contains(r#""name":"live""#)
+            && said.contains("not reported"),
+        "{said}"
+    );
 }

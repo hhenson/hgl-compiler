@@ -3,17 +3,18 @@
 //! golden `service_calls`.
 
 use hgl_analyser::hir::{
-    Callee, Expr, ExprKind, ReceivingForm, ServiceMember, Stmt, walk_statements,
+    Callee, Expr, ExprKind, ReceivingForm, ServiceMember, Stmt, ValueCategory, walk_statements,
 };
 use hgl_analyser::{Detail, Program, Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
 use super::service_plans::LIMITS;
-use super::{PASSES, body, declaration, program};
+use super::{PASSES, body, declaration, on_sized_stack, program};
 use crate::selection::Step;
 use crate::services::{AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, Sites};
 use crate::statement::Statement;
 use crate::wire::Wired;
+use crate::work::{Work, counted};
 
 /// The adaptor `name` of module `m` as a graph.
 fn graph(program: &Program, name: &str) -> Option<AdaptorBody> {
@@ -138,6 +139,36 @@ adaptor desk serves scaled {
             _ => None,
         });
     assert_eq!(captures, [bound.expect("a binding of the keys")]);
+}
+
+/// SVC-9, FN-6: a `let` of a lifted call whose function reads `keys` is a
+/// connection, which an output takes as it is (#2760).
+#[test]
+fn an_output_takes_a_let_of_a_call_whose_function_reads_a_member() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+subscribe scaled(key: i64) -> i64
+feed limit() -> i64
+const fn count(keys: set<i64>) -> i64 {
+    var n = 0
+    for key in keys { n += 1 }
+    return n
+}
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn tenfold(keys: set<i64>) -> dict<i64, i64> { when { return {:} } }
+adaptor desk serves limit, scaled {
+    let n = apply(fn(x: i64) => x + count(scaled.keys), 3)
+    limit = n
+    scaled = tenfold(scaled.keys)
+}
+"#,
+    )]);
+    // In a debug build lowering checks its own values, and panics where an
+    // ordinary value stands for a connection.
+    let desk = graph(&program, "desk").expect("a graph");
+    let n = desk.body.locals.iter().find(|local| local.name == "n");
+    assert_eq!(n.expect("the local").category, ValueCategory::Connection);
 }
 
 /// The call of the channel `wire` in `statement`: the place of each
@@ -316,6 +347,28 @@ run m::read()
     let [(call, _)] = wiring(&lowered, "linked");
     assert_eq!(call.types.value, types.value);
     assert_eq!(call.types.result, types.result);
+}
+
+/// SVC-13, SVC-33: only the live call supplies both member parameters.
+#[test]
+fn skipped_calls_supply_no_member_inputs() {
+    for skipped in [
+        "while false { let unused = wire(1) }",
+        "for i in 0..<0 { let unused = wire(i) }",
+        "let unused = [for i in 0..<0: wire(i)]",
+    ] {
+        let adaptor = calling(&format!(
+            "{skipped}\n    let status = wire.status\n    let reason = wire.error\n    heard = wire(5)"
+        ));
+        assert_eq!(adaptor.calls.len(), 1, "{skipped}");
+        assert_eq!(
+            adaptor.calls[0].members,
+            [ServiceMember::Status, ServiceMember::Error]
+        );
+        walk_statements(&adaptor.body.statements, &mut |value| {
+            assert!(!matches!(value.kind, ExprKind::ServiceMember { .. }));
+        });
+    }
 }
 
 /// SVC-12, SVC-17, SVC-33: the graph of an adaptor that calls a channel is
@@ -603,4 +656,83 @@ adaptor silent serves audit { }
         assert!(matches!(served.types.value, Some(Type::Atomic(_))));
         assert!(served.types.result.is_none());
     }
+}
+
+/// SVC-12, SVC-13: the names and the wakes of an adaptor's channels are put
+/// before its own locals at once, and given to the calls in one pass. With no
+/// member read, no call is compared with another.
+#[test]
+fn many_channels_of_an_adaptor_are_named_in_one_pass() {
+    let source = |channels: usize| {
+        let mut text = "module m\nfeed held() -> i64\n".to_string();
+        let mut body = String::new();
+        for index in 0..channels {
+            text += &format!("channel c{index}() -> i64\n");
+            body += &format!("    let x{index} = c{index}()\n");
+        }
+        let sum: Vec<String> = (0..channels).map(|index| format!("x{index}")).collect();
+        format!(
+            "{text}adaptor all serves held {{\n{body}    held = {}\n}}\n",
+            sum.join(" + ")
+        )
+    };
+    // The sum nests a call for each channel, so its analysis needs the sized
+    // stack. The work is counted on that thread too.
+    let units = |work: Work| {
+        on_sized_stack(|| {
+            [32, 64].map(|channels| {
+                let program = program(&[("m.hgl", &source(channels))]);
+                counted(work, || graph(&program, "all").expect("a graph")).1
+            })
+        })
+    };
+    assert_eq!(units(Work::Alternative), [0, 0]);
+    // The body is made for the graphs of the program and again here. It has a
+    // local for each channel, and a call of each beside the sum's.
+    for (work, each) in [(Work::MovedLocal, 2), (Work::NamedCall, 4)] {
+        let [once, twice] = units(work);
+        assert!(
+            (32..=32 * each).contains(&once) && twice <= 64 * each,
+            "{work:?}: {once} and then {twice}"
+        );
+    }
+
+    let program = program(&[("m.hgl", &source(3))]);
+    let all = graph(&program, "all").expect("a graph");
+    let names: Vec<&str> = all.body.locals.iter().map(|local| &*local.name).collect();
+    let expected = [
+        "held_instance",
+        "c0_called",
+        "c0_wake",
+        "c1_called",
+        "c1_wake",
+        "c2_called",
+        "c2_wake",
+        "x0",
+        "x1",
+        "x2",
+    ];
+    assert_eq!(names[..expected.len()], expected);
+    assert!(all.chosen.is_empty());
+    assert!(all.calls.iter().all(|call| call.members.is_empty()));
+    // Each call has its own name and then its wake.
+    let mut given = Vec::new();
+    walk_statements(&all.body.statements, &mut |value: &Expr| {
+        if let ExprKind::Call {
+            callee: Callee::Function { .. },
+            arguments,
+            ..
+        } = &value.kind
+            && value.kind.binary().is_none()
+        {
+            given.push(
+                arguments
+                    .iter()
+                    .map(|argument| argument.value.kind.clone())
+                    .collect::<Vec<_>>(),
+            );
+        }
+    });
+    let locals = [1, 3, 5].map(|name| vec![ExprKind::Local(name), ExprKind::Local(name + 1)]);
+    assert_eq!(given, locals);
 }

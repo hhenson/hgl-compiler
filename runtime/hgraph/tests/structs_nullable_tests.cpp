@@ -3,6 +3,8 @@
 // the compiler writes them, in simulation.
 #include "structs_quote.h"
 
+#include <hglrt/made.h>
+
 #include <chrono>
 #include <cstddef>
 #include <exception>
@@ -16,7 +18,7 @@
 namespace hglrt_structs_test {
 
 /// `struct Tagged { bid: i64, tag: i64?, label: str? }`: a struct with
-/// optional scalar fields, carried whole in `TS<Optional<Tagged>>` (#1234).
+/// optional scalar fields, a nullable of which is one here (#1234).
 struct Tagged {
     i64 bid{};
     std::optional<i64> tag{};
@@ -40,7 +42,7 @@ struct Tagged {
 
 /// `struct NestedTagged { id: i64, inner: Tagged, note: str? }`: a struct with
 /// both a nested struct (which itself has optional fields) and an optional
-/// field, carried whole in `TS<Optional<NestedTagged>>` (#1234).
+/// field (#1234).
 struct NestedTagged {
     i64 id{};
     Tagged inner{};
@@ -126,6 +128,75 @@ using namespace std::chrono_literals;
 
 using hglrt_test::replayed;
 
+// Count calls at the output boundary independently of downstream wakes.
+template <class S>
+struct CountedOutput {
+    using schema = S;
+    mutable int writes{};
+    mutable int clears{};
+    mutable bool present{};
+
+    bool valid() const { return present; }
+    void set(const auto&) const {
+        ++writes;
+        present = true;
+    }
+    int evaluation_time() const { return 0; }
+    const CountedOutput& begin_mutation(int) const { return *this; }
+    void invalidate() const {
+        ++clears;
+        present = false;
+    }
+};
+
+template <class S, class V>
+void count_whole_writes(const V& first, const V& last) {
+    CountedOutput<S> output;
+    using Evaluation = hglrt::WholeEvaluation<CountedOutput<S>>;
+    auto cancel = [&](auto& out) {
+        hglrt::publish(out, first);
+        CHECK(hglrt::fn_valid(out));
+        hglrt::fn_invalidate(out);
+        CHECK_FALSE(hglrt::fn_valid(out));
+        CHECK(hglrt_test::code_raised([&] { hglrt::publish(out, last); }) ==
+              hglrt::codes::write_after_invalidate);
+    };
+    Evaluation{output}.run(cancel);
+    CHECK(output.writes == 0);
+    CHECK(output.clears == 0);
+    Evaluation{output}.run([&](auto& out) {
+        hglrt::publish(out, first);
+        hglrt::publish(out, first);
+        hglrt::publish(out, last);
+        CHECK(output.writes == 0);
+    });
+    CHECK(output.writes == 1);
+    // ERR-8: even an equal final value publishes once before propagation.
+    struct Failed {};
+    auto fail = [&](auto& out) {
+        hglrt::publish(out, first);
+        hglrt::publish(out, last);
+        throw Failed{};
+    };
+    CHECK_THROWS_AS(Evaluation{output}.run(fail), Failed);
+    CHECK(output.writes == 2);
+    auto withdraw = [&](auto& out) {
+        cancel(out);
+        throw Failed{};
+    };
+    CHECK_THROWS_AS(Evaluation{output}.run(withdraw), Failed);
+    CHECK(output.clears == 1);
+    Evaluation{output}.run(cancel);
+    CHECK(output.clears == 1);
+    CHECK(output.writes == 2);
+}
+
+TEST_CASE("one whole write or withdrawal per evaluation on either exit (TIME-7, END-4, END-5, ERR-8)") {
+    count_whole_writes<hgraph::TS<i64>>(i64{6}, i64{7});
+    count_whole_writes<hgraph::TS<hgraph::Optional<i64>>>(std::optional<i64>{7}, std::optional<i64>{});
+    count_whole_writes<hgraph::TS<t::Quote>>(t::Quote{1, 2}, t::Quote{3, 4});
+}
+
 std::vector<std::optional<i64>> nullables_seen;
 
 /// `fn maybe(command: i64) -> i64? { when { if command == 0 { return null }
@@ -135,8 +206,8 @@ struct Maybe {
 
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
                      hgraph::Out<hgraph::TS<hgraph::Optional<i64>>> out) {
-        const i64 at = hglrt::checked_value(command);
-        hglrt::publish_nullable(out, at == 0 ? std::optional<i64>{} : std::optional<i64>{at});
+        const i64 at = hglrt::checked_whole(command);
+        hglrt::publish(out, at == 0 ? std::optional<i64>{} : std::optional<i64>{at});
     }
 };
 
@@ -144,7 +215,7 @@ struct WatchMaybe {
     static constexpr auto name = "test::watch_maybe";
 
     static void eval(hgraph::In<"maybe", hgraph::TS<hgraph::Optional<i64>>> maybe) {
-        nullables_seen.push_back(hglrt::nullable_value(maybe));
+        nullables_seen.push_back(hglrt::checked_whole(maybe));
         if (nullables_seen.back().has_value()) {
             CHECK(hglrt::nullable_payload(maybe) == *nullables_seen.back());
         }
@@ -161,81 +232,34 @@ TEST_CASE("a nullable's published null is a value, read as an optional that hold
     CHECK(hglrt::type_name<t::d_::Quote>() == "delta<test.structs::Quote>");
 }
 
-TEST_CASE("a nullable tuple's delta updates the positions it holds, and a made tuple's position is a copy "
-          "(TYPE-14, TYPE-16, #1777)") {
+TEST_CASE("a held tuple's position is the position itself, and a made one's a copy (#1777)") {
     using Inner = std::tuple<i64, bool>;
     using Pair = std::tuple<i64, Inner>;
-    Pair held{1, Inner{2, true}};
-    // A position the delta leaves null stays as it was, a nested tuple's
-    // among them.
-    hglrt::detail::apply_whole_delta(
-        held, hglrt::delta_t<Pair>{{std::nullopt, hglrt::delta_t<Inner>{{std::nullopt, false}}}});
-    CHECK(held == Pair{1, Inner{2, false}});
-    hglrt::detail::apply_whole_delta(held, hglrt::delta_t<Pair>{{7, std::nullopt}});
-    CHECK(held == Pair{7, Inner{2, false}});
-
-    // A nullable position's delta that sets no part of it leaves a null null,
-    // also beside a position that is set (TIME-7).
-    using Optional = std::tuple<std::optional<Inner>, i64>;
-    using InnerDelta = hglrt::delta_t<std::optional<Inner>>;
-    Optional none{std::nullopt, 1};
-    hglrt::detail::apply_whole_delta(
-        none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{std::nullopt, std::nullopt}}}, 5}});
-    CHECK(none == Optional{std::nullopt, 5});
-    const hglrt::delta_t<Optional> partial{{InnerDelta{hglrt::delta_t<Inner>{{3, std::nullopt}}}, std::nullopt}};
-    CHECK(hglrt_test::code_raised([&] { hglrt::detail::apply_whole_delta(none, partial); }) == "(no code)");
-    CHECK(none == Optional{std::nullopt, 5});
-    hglrt::detail::apply_whole_delta(
-        none, hglrt::delta_t<Optional>{{InnerDelta{hglrt::delta_t<Inner>{{3, true}}}, std::nullopt}});
-    CHECK(none == Optional{Inner{3, true}, 5});
-
-    // A held tuple's position is the position itself; a made one's, a copy
-    // that a reference can hold past the tuple.
+    Pair held{7, Inner{2, false}};
     static_assert(std::is_same_v<decltype(hglrt::tuple_position<0>(held)), i64&>);
     static_assert(std::is_same_v<decltype(hglrt::tuple_position<1>(std::as_const(held))), const Inner&>);
     static_assert(std::is_same_v<decltype(hglrt::tuple_position<1>(Pair{})), Inner>);
     CHECK(&hglrt::tuple_position<0>(held) == &std::get<0>(held));
     const Inner& kept = hglrt::tuple_position<1>(Pair{3, Inner{4, true}});
     CHECK(kept == Inner{4, true});
-
-    // TYPE-16: a nullable tuple's delta is published only where it gives
-    // every position, the whole value, or none, no tick (#1777 review).
-    using hglrt::detail::delta_extent;
-    using hglrt::detail::extent_of;
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{1, hglrt::delta_t<Inner>{{2, false}}}}) == delta_extent::whole);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{std::nullopt, std::nullopt}}) == delta_extent::none);
-    const hglrt::delta_t<Inner> unchanged{{std::nullopt, std::nullopt}};
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{std::nullopt, unchanged}}) == delta_extent::none);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{5, std::nullopt}}) == delta_extent::part);
-    CHECK(extent_of<Pair>(hglrt::delta_t<Pair>{{1, hglrt::delta_t<Inner>{{std::nullopt, false}}}}) ==
-          delta_extent::part);
-    // A nullable position set to null is a whole change of it.
-    using Maybe = std::tuple<std::optional<i64>, i64>;
-    CHECK(extent_of<Maybe>(hglrt::delta_t<Maybe>{{hglrt::delta_t<std::optional<i64>>{}, 3}}) ==
-          delta_extent::whole);
 }
 
-using NullableTaggedTS = hgraph::TS<hgraph::Optional<t::Tagged>>;
-using NullableNestedTS = hgraph::TS<hgraph::Optional<t::NestedTagged>>;
-using NullableEnvelopeTS = hgraph::TS<hgraph::Optional<t::Envelope>>;
+using NullableTaggedTS = hglrt::null_or<hgraph::NativeTSB<t::Tagged>>;
+using NullableNestedTS = hglrt::null_or<hgraph::NativeTSB<t::NestedTagged>>;
+using NullableEnvelopeTS =
+    hglrt::null_or<hgraph::NominalTSB<t::Envelope, hgraph::Field<"quote", hgraph::TS<t::Quote>>,
+                                      hgraph::Field<"size", hgraph::TS<i64>>>>;
 
 using TaggedBook = hgraph::TSD<i64, NullableTaggedTS>;
 using TaggedChange = hglrt::delta_t<std::optional<t::Tagged>>;
 static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<TaggedBook>::value);
-// TIME-7, TYPE-16: the same ordered writes are needed inside another dictionary.
+// TIME-7, TYPE-16: an evaluation holds the parts of each entry, at any depth, and
+// needs hgraph to apply each write in order only where a part is a growing list.
 using NestedTaggedBook = hgraph::TSD<i64, TaggedBook>;
-static_assert(hglrt::keyed_detail::needs_ordered_writes<NestedTaggedBook>::value);
+using GrowingBook = hgraph::TSD<i64, hglrt::null_or<hgraph::TSL<hgraph::TS<i64>>>>;
+static_assert(!hglrt::keyed_detail::needs_ordered_writes<NestedTaggedBook>::value);
+static_assert(hglrt::keyed_detail::needs_ordered_writes<GrowingBook>::value);
 static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<NestedTaggedBook>::value);
-
-TEST_CASE("a keyed nullable tuple encodes its positions in schema order (TYPE-14, TYPE-16)") {
-    using Pair = std::tuple<i64, bool>;
-    using Entry = hglrt::keyed_form<hgraph::TS<hgraph::Optional<Pair>>>;
-    const hglrt::delta_t<Pair> positions{{7, true}};
-    const auto encoded = Entry::change(hglrt::delta_t<std::optional<Pair>>{positions});
-    const auto optional = encoded.view().as_optional();
-    REQUIRE(optional.has_value());
-    CHECK(optional.value().checked_as<Pair>() == Pair{7, true});
-}
 
 struct WriteTaggedBook {
     static constexpr auto name = "test::write_tagged_book";
@@ -243,10 +267,10 @@ struct WriteTaggedBook {
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
         using Book = hglrt::keyed_form<TaggedBook>;
         if (step.value() == 1) {
-            hglrt::keyed_publish(out, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
+            hglrt::publish(out, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
         } else {
             const TaggedChange change = step.value() == 2 ? TaggedChange{t::d_::Tagged{.bid = 20}} : TaggedChange{};
-            hglrt::keyed_publish(out, Book::delta_type{{{1, change}}, {}});
+            hglrt::publish(out, Book::delta_type{{{1, change}}, {}});
         }
     }
 };
@@ -256,20 +280,7 @@ struct ReadTaggedBook {
     static inline std::vector<std::optional<t::Tagged>> seen;
 
     static void eval(hgraph::In<"book", TaggedBook> book) {
-        using Entry = hglrt::keyed_form<NullableTaggedTS>;
-        const auto held = hglrt::keyed_entry_value(book, 1);
-        seen.push_back(held);
-        // TYPE-14, TYPE-15, TYPE-16: the payload has optional fields with
-        // hgraph's layout. Both conversions must round-trip the whole value.
-        const auto whole = Entry::whole(held);
-        const auto change = Entry::change(hglrt::keyed_entry_delta(book, 1));
-        for (const auto* encoded : {&whole, &change}) {
-            const auto optional = encoded->view().as_optional();
-            REQUIRE(optional.has_value() == held.has_value());
-            if (held) {
-                CHECK(optional.value().checked_as<t::Tagged>() == *held);
-            }
-        }
+        seen.push_back(hglrt::checked_whole(hglrt::keyed_child(book, 1)));
     }
 };
 
@@ -280,13 +291,13 @@ struct WriteTaggedEvaluation {
         using Book = hglrt::keyed_form<TaggedBook>;
         hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& evaluation) {
             if (step.value() == 1) {
-                hglrt::keyed_publish(evaluation, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
+                hglrt::publish(evaluation, Book::type{{1, t::Tagged{10, 42, hglrt::str{"hi"}}}});
             } else {
                 const TaggedChange tag{t::d_::Tagged{.tag = hglrt::nullable_delta<i64, i64>{7}}};
-                hglrt::keyed_publish(evaluation, Book::delta_type{{{1, tag}}, {}});
+                hglrt::publish(evaluation, Book::delta_type{{{1, tag}}, {}});
             }
             const TaggedChange bid{t::d_::Tagged{.bid = step.value() * 20}};
-            hglrt::keyed_publish(evaluation, Book::delta_type{{{1, bid}}, {}});
+            hglrt::publish(evaluation, Book::delta_type{{{1, bid}}, {}});
         });
     }
 };
@@ -301,6 +312,35 @@ TEST_CASE("keyed evaluation keeps earlier nullable struct writes in the same cyc
         t::Tagged{20, 42, hglrt::str{"hi"}}, t::Tagged{40, 7, hglrt::str{"hi"}}});
 }
 
+struct ClearTaggedEvaluation {
+    static constexpr auto name = "test::clear_tagged_evaluation";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
+        using Book = hglrt::keyed_form<TaggedBook>;
+        const t::Tagged held{10, 42, hglrt::str{"hi"}};
+        if (step.value() == 1) {
+            hglrt::publish(out, Book::type{{1, held}});
+            return;
+        }
+        hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& evaluation) {
+            CHECK(hglrt::checked_whole(hglrt::keyed_child(evaluation, 1)) == held);
+            hglrt::fn_invalidate(evaluation);
+            hglrt::fn_invalidate(evaluation);
+            CHECK_FALSE(hglrt::fn_valid(evaluation));
+            CHECK_FALSE(hglrt::fn_all_valid(evaluation));
+            CHECK_FALSE(hglrt::fn_valid(hglrt::keyed_child(evaluation, 1)));
+            CHECK(hglrt::fn_valid(out));
+        });
+        CHECK_FALSE(hglrt::fn_valid(out));
+    }
+};
+
+TEST_CASE("a dictionary of nullable structs is invalidated once its handlers have ended (END-4, END-5)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<ClearTaggedEvaluation>(wiring, replayed(wiring, Dense<i64>{1, 2}));
+    });
+}
+
 TEST_CASE("a keyed nullable struct preserves omitted fields and publishes null (TYPE-14, TYPE-15, TYPE-16)") {
     ReadTaggedBook::seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
@@ -311,72 +351,39 @@ TEST_CASE("a keyed nullable struct preserves omitted fields and publishes null (
         t::Tagged{10, 42, hglrt::str{"hi"}}, t::Tagged{20, 42, hglrt::str{"hi"}}, std::nullopt});
 }
 
-struct InitializeNullableTagged {
-    static constexpr auto name = "test::initialize_nullable_tagged";
-
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableTaggedTS> out) {
-        if (step.value() == 1) {
-            hglrt::publish_nullable(out, std::optional<t::Tagged>{});
-            return;
-        }
-        if (step.value() != 3) {
-            CHECK(hglrt_test::code_raised([&] {
-                hglrt::publish_nullable(out, t::d_::Tagged{.bid = 7});
-            }) == "(no code)");
-            const bool published_null = step.value() == 2;
-            REQUIRE(out.valid() == published_null);
-            if (published_null) {
-                CHECK_FALSE(hglrt::nullable_value(out).has_value());
-            }
-            return;
-        }
-        hglrt::publish_nullable(out, t::d_::Tagged{
-                                        .bid = 7,
-                                        .tag = hglrt::nullable_delta<i64, i64>{},
-                                        .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{}});
-        CHECK(hglrt::nullable_value(out) == t::Tagged{7, std::nullopt, std::nullopt});
-    }
-};
-
-TEST_CASE("an absent nullable struct requires a complete initialization delta (TYPE-16, TIME-7)") {
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<InitializeNullableTagged>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3}));
-    });
-}
-
 /// Publishes whole values, partial optional-field deltas (including null resets)
-/// and published nulls to `TS<Optional<Tagged>>` (TYPE-14, TYPE-15, TYPE-16).
+/// and published nulls to a `Tagged?` (TYPE-14, TYPE-15, TYPE-16).
 struct DriveNullableTagged {
     static constexpr auto name = "test::drive_nullable_tagged";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableTaggedTS> out) {
-        switch (hglrt::checked_value(step)) {
+        switch (hglrt::checked_whole(step)) {
         case 1:
-            hglrt::publish_nullable(out, t::Tagged{10, 42, hglrt::str{"hi"}});
+            hglrt::publish(out, t::Tagged{10, 42, hglrt::str{"hi"}});
             break;
         case 2:
             // Reset `tag` to null while keeping `bid` and `label`.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::Tagged{.bid = std::nullopt, .tag = hglrt::nullable_delta<i64, i64>{}, .label = std::nullopt});
             break;
         case 3:
             // Set `label` to a new value while keeping `bid` and null `tag`.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::Tagged{.bid = std::nullopt,
                                    .tag = std::nullopt,
                                    .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"bye"}}});
             break;
         case 4:
             // Publish null for the nullable struct itself.
-            hglrt::publish_nullable(out, hglrt::delta_t<std::optional<t::Tagged>>{});
+            hglrt::publish(out, hglrt::delta_t<std::optional<t::Tagged>>{});
             break;
         case 5:
             // Whole struct with null optional fields.
-            hglrt::publish_nullable(out, t::Tagged{20, std::nullopt, std::nullopt});
+            hglrt::publish(out, t::Tagged{20, std::nullopt, std::nullopt});
             break;
         default:
             // Set `tag` from null to a present value.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::Tagged{.bid = std::nullopt, .tag = hglrt::nullable_delta<i64, i64>{7}, .label = std::nullopt});
             break;
         }
@@ -389,7 +396,7 @@ struct WatchNullableTagged {
     static constexpr auto name = "test::watch_nullable_tagged";
 
     static void eval(hgraph::In<"value", NullableTaggedTS> value) {
-        const auto held = hglrt::nullable_value(value);
+        const auto held = hglrt::checked_whole(value);
         if (held.has_value()) {
             CHECK(hglrt::nullable_payload(value) == *held);
         }
@@ -417,27 +424,17 @@ TEST_CASE("a nullable struct with optional fields publishes whole, null and part
             .tag = hglrt::nullable_delta<i64, i64>{42},
             .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"hi"}},
         }},
-        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
-            .bid = 10,
-            .tag = hglrt::nullable_delta<i64, i64>{},
-            .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"hi"}},
-        }},
-        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
-            .bid = 10,
-            .tag = hglrt::nullable_delta<i64, i64>{},
-            .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"bye"}},
-        }},
+        // TYPE-16: only the fields that the delta names.
+        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{.tag = hglrt::nullable_delta<i64, i64>{}}},
+        hglrt::delta_t<std::optional<t::Tagged>>{
+            t::d_::Tagged{.label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"bye"}}}},
         hglrt::delta_t<std::optional<t::Tagged>>{},
         hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
             .bid = 20,
             .tag = hglrt::nullable_delta<i64, i64>{},
             .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{},
         }},
-        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{
-            .bid = 20,
-            .tag = hglrt::nullable_delta<i64, i64>{7},
-            .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{},
-        }},
+        hglrt::delta_t<std::optional<t::Tagged>>{t::d_::Tagged{.tag = hglrt::nullable_delta<i64, i64>{7}}},
     };
     REQUIRE(nullable_tagged_seen.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); ++i) {
@@ -447,28 +444,26 @@ TEST_CASE("a nullable struct with optional fields publishes whole, null and part
     // Directly assert the null-reset tick's delta shape: outer `tag` property
     // is engaged and carries an empty `nullable_delta` (explicit published null).
     REQUIRE(nullable_tagged_seen[1].second.value.has_value());
-    CHECK(nullable_tagged_seen[1].second.value->bid == 10);
+    CHECK_FALSE(nullable_tagged_seen[1].second.value->bid.has_value());
     REQUIRE(nullable_tagged_seen[1].second.value->tag.has_value());
     CHECK_FALSE(nullable_tagged_seen[1].second.value->tag->value.has_value());
-    REQUIRE(nullable_tagged_seen[1].second.value->label.has_value());
-    CHECK(nullable_tagged_seen[1].second.value->label->value == hglrt::str{"hi"});
     CHECK_FALSE(nullable_tagged_seen[3].second.value.has_value());
 }
 
-/// Publishes whole values, nested partial deltas and nulls to `TS<Optional<NestedTagged>>`.
+/// Publishes whole values, nested partial deltas and nulls to a `NestedTagged?`.
 struct DriveNullableNested {
     static constexpr auto name = "test::drive_nullable_nested";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableNestedTS> out) {
-        switch (hglrt::checked_value(step)) {
+        switch (hglrt::checked_whole(step)) {
         case 1:
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::NestedTagged{1, t::Tagged{10, 42, hglrt::str{"a"}}, hglrt::str{"outer"}});
             break;
         case 2:
             // Nested partial delta: update `inner.bid` and reset `inner.tag` to null,
             // preserving `id`, `inner.label` and `note`.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::NestedTagged{
                          .id = std::nullopt,
                          .inner = t::d_::Tagged{.bid = 11, .tag = hglrt::nullable_delta<i64, i64>{}, .label = std::nullopt},
@@ -476,7 +471,7 @@ struct DriveNullableNested {
             break;
         case 3:
             // Reset outer optional `note` to null and update `inner.label`.
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::d_::NestedTagged{
                          .id = std::nullopt,
                          .inner = t::d_::Tagged{.bid = std::nullopt,
@@ -485,10 +480,10 @@ struct DriveNullableNested {
                          .note = hglrt::nullable_delta<hglrt::str, hglrt::str>{}});
             break;
         case 4:
-            hglrt::publish_nullable(out, std::optional<t::NestedTagged>{std::nullopt});
+            hglrt::publish(out, std::optional<t::NestedTagged>{std::nullopt});
             break;
         default:
-            hglrt::publish_nullable(
+            hglrt::publish(
                 out, t::NestedTagged{2, t::Tagged{20, std::nullopt, std::nullopt}, std::nullopt});
             break;
         }
@@ -502,27 +497,27 @@ struct WatchNullableNested {
     static constexpr auto name = "test::watch_nullable_nested";
 
     static void eval(hgraph::In<"value", NullableNestedTS> value) {
-        nullable_nested_seen.emplace_back(hglrt::nullable_value(value), hglrt::fn_delta_value(value));
+        nullable_nested_seen.emplace_back(hglrt::checked_whole(value), hglrt::fn_delta_value(value));
     }
 };
 
-/// Publishes whole values, atomic-field deltas and nulls to `TS<Optional<Envelope>>`.
+/// Publishes whole values, atomic-field deltas and nulls to an `Envelope?`.
 struct DriveNullableEnvelope {
     static constexpr auto name = "test::drive_nullable_envelope";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableEnvelopeTS> out) {
-        switch (hglrt::checked_value(step)) {
+        switch (hglrt::checked_whole(step)) {
         case 1:
-            hglrt::publish_nullable(out, t::Envelope{t::Quote{1, 2}, 5});
+            hglrt::publish(out, t::Envelope{t::Quote{1, 2}, 5});
             break;
         case 2:
-            hglrt::publish_nullable(out, t::d_::Envelope{.quote = t::Quote{9, 10}, .size = std::nullopt});
+            hglrt::publish(out, t::d_::Envelope{.quote = t::Quote{9, 10}, .size = std::nullopt});
             break;
         case 3:
-            hglrt::publish_nullable(out, std::optional<t::Envelope>{std::nullopt});
+            hglrt::publish(out, std::optional<t::Envelope>{std::nullopt});
             break;
         default:
-            hglrt::publish_nullable(out, t::Envelope{t::Quote{3, 4}, 6});
+            hglrt::publish(out, t::Envelope{t::Quote{3, 4}, 6});
             break;
         }
     }
@@ -535,7 +530,7 @@ struct WatchNullableEnvelope {
     static constexpr auto name = "test::watch_nullable_envelope";
 
     static void eval(hgraph::In<"value", NullableEnvelopeTS> value) {
-        nullable_envelope_seen.emplace_back(hglrt::nullable_value(value), hglrt::fn_delta_value(value));
+        nullable_envelope_seen.emplace_back(hglrt::checked_whole(value), hglrt::fn_delta_value(value));
     }
 };
 
@@ -560,15 +555,13 @@ TEST_CASE("a nullable struct with nested or atomic struct fields publishes whole
     // update with inner `tag` reset to null while outer fields stay intact).
     const auto& nested_delta = nullable_nested_seen[1].second;
     REQUIRE(nested_delta.value.has_value());
-    CHECK(nested_delta.value->id == 1);
+    CHECK_FALSE(nested_delta.value->id.has_value());
     REQUIRE(nested_delta.value->inner.has_value());
     CHECK(nested_delta.value->inner->bid == 11);
     REQUIRE(nested_delta.value->inner->tag.has_value());
     CHECK_FALSE(nested_delta.value->inner->tag->value.has_value());
-    REQUIRE(nested_delta.value->inner->label.has_value());
-    CHECK(nested_delta.value->inner->label->value == hglrt::str{"a"});
-    REQUIRE(nested_delta.value->note.has_value());
-    CHECK(nested_delta.value->note->value == hglrt::str{"outer"});
+    CHECK_FALSE(nested_delta.value->inner->label.has_value());
+    CHECK_FALSE(nested_delta.value->note.has_value());
     CHECK_FALSE(nullable_nested_seen[3].second.value.has_value());
 
     nullable_envelope_seen.clear();
@@ -590,42 +583,210 @@ TEST_CASE("a nullable struct with nested or atomic struct fields publishes whole
     const auto& envelope_delta = nullable_envelope_seen[1].second;
     REQUIRE(envelope_delta.value.has_value());
     CHECK(envelope_delta.value->quote == t::Quote{9, 10});
-    CHECK(envelope_delta.value->size == 5);
+    CHECK_FALSE(envelope_delta.value->size.has_value());
     CHECK_FALSE(nullable_envelope_seen[2].second.value.has_value());
 }
 
-TEST_CASE("a removal from a nullable that has a value fails, and one from what is not there does nothing (TYPE-16i)") {
-    using Inner = std::tuple<i64, std::optional<i64>>;
-    using Held = std::tuple<hglrt::f64, std::optional<i64>, std::optional<Inner>>;
-    using Change = hglrt::delta_t<Held>;
-    using InnerChange = hglrt::delta_t<std::optional<Inner>>;
-    const Held start{1.0, 2, Inner{3, 4}};
-    Held held = start;
-    const auto code = [&](const Change& change, bool present = true) {
-        return hglrt_test::code_raised([&] { hglrt::detail::apply_whole_delta(held, change, present); });
+using MaybeQuoteTS = hglrt::null_or<hgraph::NativeTSB<t::Quote>>;
+using MaybeQuoteD = hglrt::endpoint_read<MaybeQuoteTS>::delta_type;
+
+/// Publishes to a `Quote?` what each of `writes` is, one a cycle.
+struct WriteMaybeQuote {
+    static constexpr auto name = "test::write_maybe_quote";
+    static inline std::vector<std::vector<MaybeQuoteD>> writes;
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<MaybeQuoteTS> out) {
+        for (const MaybeQuoteD& change : writes.at(static_cast<std::size_t>(hglrt::checked_whole(at)))) {
+            hglrt::publish(out, change);
+        }
+    }
+};
+
+/// The cycle of a run that `now` is, the first 0.
+i64 cycle_of(hgraph::DateTime now) { return hglrt::duration{now.time_since_epoch()}.count() - 1; }
+
+/// What the reader of a `Quote?` sees each time it wakes: `valid`, `all_valid`,
+/// whether it can be read whole, and its delta, or none.
+struct WatchMaybeQuote {
+    static constexpr auto name = "test::watch_maybe_quote";
+    struct Seen {
+        i64 at;
+        bool valid;
+        bool all_valid;
+        bool whole;
+        bool admitted;
+        std::optional<MaybeQuoteD> change;
+        friend bool operator==(const Seen&, const Seen&) = default;
     };
-    const auto removing = [](i64 position) {
-        Change change;
-        change.removed = {position};
-        return change;
-    };
-    // TYPE-9: which part has no value is not kept, so the loss of an optional one
-    // cannot be told from a null, whether or not it holds one.
-    CHECK(code(removing(0)) == "(no code)");
-    CHECK(code(removing(1)) == "(no code)");
-    std::get<1>(held).reset();
-    CHECK(code(removing(1)) == "(no code)");
-    CHECK(code(removing(3)) == "value.index_out_of_range");
-    // One of a nullable part's own, which has a value, and then none (TYPE-16h.6).
-    Change nested;
-    hglrt::delta_t<Inner> inner;
-    inner.removed = {1};
-    std::get<2>(nested.updated) = InnerChange{inner};
-    CHECK(code(nested) == "(no code)");
-    std::get<2>(held).reset();
-    CHECK(code(nested) == std::nullopt);
-    CHECK_FALSE(std::get<2>(held).has_value());
-    CHECK(code(removing(0), false) == std::nullopt);
+    static inline std::vector<Seen> seen;
+
+    static void eval(hgraph::In<"quote", MaybeQuoteTS, hgraph::InputValidity::Unchecked> quote, hgraph::DateTime now) {
+        seen.push_back({cycle_of(now), hglrt::fn_valid(quote),
+                        hglrt::fn_all_valid(quote), hglrt::whole_if_held(quote).has_value(), hglrt::fn_admitted(quote),
+                        hglrt::has_delta(quote) ? std::optional{hglrt::fn_delta_value(quote)} : std::nullopt});
+    }
+};
+
+/// A reader of the `bid` of a `Quote?`, given that child's own connection.
+struct WatchBid {
+    static constexpr auto name = "test::watch_bid";
+    static inline std::vector<std::tuple<i64, std::optional<i64>, bool>> seen;
+
+    static void eval(hgraph::In<"bid", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> bid, hgraph::DateTime now) {
+        seen.emplace_back(cycle_of(now), hglrt::whole_if_held(bid),
+                          hglrt::fn_modified(bid));
+    }
+};
+
+void run_maybe_quote(std::vector<std::vector<MaybeQuoteD>> writes) {
+    WriteMaybeQuote::writes = std::move(writes);
+    WatchMaybeQuote::seen.clear();
+    WatchBid::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        Dense<i64> steps;
+        for (std::size_t step = 0; step < WriteMaybeQuote::writes.size(); ++step) {
+            steps.emplace_back(static_cast<i64>(step));
+        }
+        const auto quote = hgraph::wire<WriteMaybeQuote>(wiring, replayed(wiring, steps));
+        hgraph::wire<WatchMaybeQuote>(wiring, quote);
+        const auto bid = hglrt::field_port<0>(hglrt::held_port(quote));
+        // TIME-9: the child is the producer's own output, with no node between.
+        CHECK(bid.node() == quote.node());
+        hgraph::wire<WatchBid>(wiring, bid);
+    });
+}
+
+TEST_CASE("a nullable struct keeps its children: a delta sets only what it names, and a null clears them (TYPE-9, TIME-9)") {
+    using Q = t::d_::Quote;
+    const MaybeQuoteD null{};
+    run_maybe_quote({{Q{.bid = 1}}, {Q{.ask = 3}}, {null}, {null}, {Q{.ask = 4}}, {Q{.bid = 2}}, {Q{.bid = 2}}});
+    using Seen = WatchMaybeQuote::Seen;
+    CHECK(WatchMaybeQuote::seen == std::vector<Seen>{
+                                       {0, true, false, false, false, Q{.bid = 1}},
+                                       {1, true, true, true, true, Q{.ask = 3}},
+                                       {2, true, true, true, true, null},
+                                       {3, true, true, true, true, null},
+                                       {4, true, false, false, false, Q{.ask = 4}},
+                                       {5, true, true, true, true, Q{.bid = 2}},
+                                       {6, true, true, true, true, Q{.bid = 2}},
+                                   });
+    // The first null wakes the reader of `bid` once, with no tick of it, and the
+    // second not at all. An `ask` alone never does, and an equal write does.
+    CHECK(WatchBid::seen == std::vector<std::tuple<i64, std::optional<i64>, bool>>{
+                                {0, 1, true}, {2, std::nullopt, false}, {5, 2, true}, {6, 2, true}});
+}
+
+/// Gives a plain `Quote` its bid in the first cycle and its ask in the second.
+struct WriteQuoteInParts {
+    static constexpr auto name = "test::write_quote_in_parts";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<hgraph::NativeTSB<t::Quote>> out) {
+        using Q = t::d_::Quote;
+        hglrt::publish(out, hglrt::checked_whole(at) == 0 ? Q{.bid = 5} : Q{.ask = 7});
+    }
+};
+
+TEST_CASE("a struct taken as its nullable keeps each field's validity and delta (TYPE-14, TYPE-9, TIME-9)") {
+    using Q = t::d_::Quote;
+    WatchMaybeQuote::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto quote = hgraph::wire<WriteQuoteInParts>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+        const auto wide = hglrt::as_nullable<hgraph::NativeTSB<t::Quote>>(wiring, quote);
+        // The fields are the producer's own outputs.
+        CHECK(hglrt::held_port(wide).node() == quote.node());
+        hgraph::wire<WatchMaybeQuote>(wiring, wide);
+    });
+    using Seen = WatchMaybeQuote::Seen;
+    CHECK(WatchMaybeQuote::seen == std::vector<Seen>{
+                                       {0, true, false, false, false, Q{.bid = 5}},
+                                       {1, true, true, true, true, Q{.ask = 7}},
+                                   });
+}
+
+TEST_CASE("a nullable struct's delta that sets nothing publishes nothing, and keeps a null (TIME-7)") {
+    using Q = t::d_::Quote;
+    const MaybeQuoteD null{};
+    run_maybe_quote({{Q{}}, {null}, {Q{}}, {Q{.removed_ = {hglrt::str{"bid"}}}}, {Q{.bid = 1}}});
+    REQUIRE(WatchMaybeQuote::seen.size() == 2);
+    CHECK(WatchMaybeQuote::seen[0].at == 1);
+    CHECK(WatchMaybeQuote::seen[1].at == 4);
+}
+
+TEST_CASE("a nullable struct loses the fields a delta removes, and its value with the last (TYPE-16i, END-7)") {
+    using Q = t::d_::Quote;
+    const MaybeQuoteD whole{Q{.bid = 1, .ask = 2}};
+    const MaybeQuoteD loses_ask{Q{.removed_ = {hglrt::str{"ask"}}}};
+    const MaybeQuoteD loses_bid{Q{.removed_ = {hglrt::str{"bid"}}}};
+    run_maybe_quote({{whole}, {loses_ask}, {loses_bid}});
+    REQUIRE(WatchMaybeQuote::seen.size() == 3);
+    CHECK(WatchMaybeQuote::seen[1] == WatchMaybeQuote::Seen{1, true, false, false, false, loses_ask});
+    CHECK_FALSE(WatchMaybeQuote::seen[2].valid);
+    CHECK_FALSE(WatchMaybeQuote::seen[2].change.has_value());
+}
+
+TEST_CASE("the last write of a cycle says whether a nullable struct is null (TIME-7)") {
+    using Q = t::d_::Quote;
+    const MaybeQuoteD null{};
+    const MaybeQuoteD whole{Q{.bid = 1, .ask = 2}};
+    run_maybe_quote({{whole}, {null, Q{.bid = 5}}, {Q{.ask = 6}, null}});
+    using Seen = WatchMaybeQuote::Seen;
+    CHECK(WatchMaybeQuote::seen ==
+          std::vector<Seen>{{0, true, true, true, true, whole},
+                            {1, true, false, false, false, Q{.bid = 5, .removed_ = {hglrt::str{"ask"}}}},
+                            {2, true, true, true, true, null}});
+}
+
+/// `invalidate(out.ask)` and its neighbours on a `Quote?`: 0 publishes it whole, 1
+/// withdraws its ask, 2 publishes a null, 3 withdraws the ask of the null, and 4
+/// withdraws it and then tries each write that would give it a value.
+struct ClearMaybeField {
+    static constexpr auto name = "test::clear_maybe_field";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<MaybeQuoteTS> out) {
+        using Q = t::d_::Quote;
+        switch (hglrt::checked_whole(at)) {
+        case 0:
+            hglrt::publish(out, t::Quote{9, 9});
+            break;
+        case 1:
+        case 3:
+            hglrt::invalidate_part(out, {1});
+            break;
+        case 2:
+            hglrt::publish(out, MaybeQuoteD{});
+            break;
+        default: {
+            hglrt::publish(out, t::Quote{7, 7});
+            hglrt::Invalidation gone;
+            gone.part(out, {1});
+            const auto code = [&](const auto& value) {
+                return hglrt_test::code_raised([&] { hglrt::publish(out, gone.admit(out, value)); });
+            };
+            CHECK(code(std::optional<t::Quote>{t::Quote{1, 2}}) == "value.write_after_invalidate");
+            CHECK(code(MaybeQuoteD{Q{.ask = 2}}) == "value.write_after_invalidate");
+            CHECK(code(Q{.ask = 2}) == "value.write_after_invalidate");
+            CHECK(code(Q{.bid = 8}) == std::nullopt);
+            // A null gives the field no value.
+            CHECK(code(std::optional<t::Quote>{}) == std::nullopt);
+        }
+        }
+    }
+};
+
+TEST_CASE("a field of a nullable struct is withdrawn alone (END-11, #3908)") {
+    using Q = t::d_::Quote;
+    WatchMaybeQuote::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WatchMaybeQuote>(
+            wiring, hgraph::wire<ClearMaybeField>(wiring, replayed(wiring, Dense<i64>{0, 1, 2, 3, 4})));
+    });
+    using Seen = WatchMaybeQuote::Seen;
+    CHECK(WatchMaybeQuote::seen == std::vector<Seen>{
+                                       {0, true, true, true, true, Q{.bid = 9, .ask = 9}},
+                                       {1, true, false, false, false, Q{.removed_ = {hglrt::str{"ask"}}}},
+                                       {2, true, true, true, true, MaybeQuoteD{}},
+                                       {4, true, true, true, true, MaybeQuoteD{}},
+                                   });
 }
 
 /// To a `NestedTagged?` that holds none: 0 removes a part that its inner struct
@@ -635,8 +796,8 @@ struct RemoveFromNull {
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NullableNestedTS> out) {
         t::d_::NestedTagged change;
-        change.inner = t::d_::Tagged{.removed_ = {hglrt::str{hglrt::checked_value(step) == 0 ? "bid" : "missing"}}};
-        hglrt::publish_nullable(out, change);
+        change.inner = t::d_::Tagged{.removed_ = {hglrt::str{hglrt::checked_whole(step) == 0 ? "bid" : "missing"}}};
+        hglrt::publish(out, change);
     }
 };
 

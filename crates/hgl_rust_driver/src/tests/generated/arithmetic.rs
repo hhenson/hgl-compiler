@@ -7,7 +7,7 @@
 use super::*;
 
 fn goldens() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens/arithmetic")
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/arithmetic")
 }
 
 fn read(path: &str) -> String {
@@ -48,10 +48,15 @@ fn the_record_of_the_arithmetic_is_hgraphs() {
     let expected = read("hgraph.txt").replacen("target hgraph\n", "target hgl-rust\n", 1);
     assert_eq!(record, expected);
     let directory = directory.path().join("w");
-    assert_eq!(built_by_hand(&directory), "");
 
     let workspace = Workspace::open(Some(&directory), &[]).unwrap();
-    let built = workspace.build(&transpiled_program(), None).unwrap();
+    let built = workspace
+        .build(
+            &transpiled_program(),
+            None,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
     let results = directory.join("said.txt");
     let ended = std::process::Command::new(built.executable)
         .arg(&results)
@@ -98,6 +103,7 @@ fn f(x: i64) -> i64 {
 test zero { eval f(x: [0]) }
 ";
     let directory = scratch();
+    shared_runtime::write_to(&directory.path().join("w"));
     let checked = Checked::from_source(directory.path(), source);
     let (_, ran) = checked.run(&checked.output).unwrap();
     assert_eq!(ran.len(), 1);
@@ -129,8 +135,11 @@ fn a_generated_chain_is_built_within_the_gate() {
     .map(String::from)
     .into();
     let directory = scratch();
+    shared_runtime::write_to(directory.path());
     let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
-    let built = workspace.build(&output, None).unwrap();
+    let built = workspace
+        .build(&output, None, hgl_driver::target::Optimisation::None)
+        .unwrap();
     let ran = std::process::Command::new(built.executable)
         .output()
         .unwrap();

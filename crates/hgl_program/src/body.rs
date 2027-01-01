@@ -49,7 +49,9 @@ mod selected;
 pub use selected::{select, select_after};
 mod sites;
 pub mod terms;
+// In the folder of unit tests, which a build that tests another crate does not read (#4992).
 #[cfg(test)]
+#[path = "body/tests/inputs.rs"]
 pub(crate) mod test_inputs;
 #[cfg(test)]
 mod tests;

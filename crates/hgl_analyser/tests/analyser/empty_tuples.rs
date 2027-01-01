@@ -201,7 +201,7 @@ fn empty_tuples_in_collections_fields_and_nullables() {
          test t {\n\
          let xs: list<tuple<>> = [(), ()]\n\
          let nested: tuple<tuple<>> = ((),)\n\
-         let by_key: dict<tuple<>, str> = [(): \"u\"]\n\
+         let by_key: dict<tuple<>, str> = {(): \"u\"}\n\
          let holder = Holder(payload: ())\n\
          let present: tuple<>? = ()\n\
          let absent: tuple<>? = null\n\

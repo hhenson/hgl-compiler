@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-window_sources.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::window_sources_hgl::m_
@@ -68,7 +69,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl value_) { ::hglrt::window_push(out_, value_); });
+            [&out_](::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -100,7 +101,7 @@ namespace w_
 // quotes() -> rolling_window<Quote, 3> (source), module demo.window_sources, line 11
 ::hgraph::Port<::hgraph::TSW<::hgl::demo_hgl::window_sources_hgl::m_::Quote_hgl, 3, 3>> quotes_hgl(::hgraph::Wiring& wiring_)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::window_sources_hgl::m_::n_::quotes_hgl::impl_>(wiring_);
+    return ::hglrt::shared_node<::hgl::demo_hgl::window_sources_hgl::m_::n_::quotes_hgl::impl_>(wiring_);
 }
 }  // namespace w_
 

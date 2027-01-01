@@ -16,7 +16,7 @@
 //   | Scheduler   | `hgraph::NodeScheduler` and the hook (`Hook`)   |
 //   | Alarm       | `hgraph::NodeScheduler` and the hook (`Hook`)   |
 //   | GlobalState | `hgraph::GlobalStateView`, of a node's hook or  |
-//   |             | of a graph's `Wiring::global_state()` (FN-9)    |
+//   |             | of a graph's wiring, by `run_store` (FN-9)      |
 //   | RunConfig   | its fields, where an application or an          |
 //   |             | integration test injects it (RUN-6)             |
 //
@@ -28,6 +28,7 @@
 // types of its parameters (`schedule_Alarm_duration`).
 #pragma once
 
+#include <hglrt/continuation.h>
 #include <hglrt/failure.h>
 #include <hglrt/values.h>
 
@@ -46,6 +47,11 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+
+// Its header is hgraph's full front end, which no public header takes.
+namespace hgraph {
+class Wiring;
+}
 
 namespace hglrt {
 
@@ -224,8 +230,8 @@ class Scheduler {
     /// The borrowed node in the wake log provides the SDK's pending events.
     void cancel_untagged() const;
 
-    /// Record a stale dated request unless it is to be handled by the wall clock.
-    [[nodiscard]] bool record_drop(datetime at, bool on_wall_clock) const;
+    /// TIME-8 drops stale dated requests on either clock.
+    void record_drop(datetime at) const;
 
   private:
     hgraph::NodeScheduler view_;
@@ -233,13 +239,9 @@ class Scheduler {
     DroppedWakeLog drop_log_;
 };
 
-// The wall-clock option, `on_wall_clock: true`, is hgraph's own, as CAP-4
-// has it: in a run in real time the request "is measured from ... the later
-// of the evaluation time and `clock.now`", and "A wake of the option that is
-// already due where it is asked for ... is not dropped: it comes in the next
-// cycle, at the later of that time and the evaluation time plus the engine's
-// smallest step, and in `start` at that time"; "In simulation the option
-// changes nothing".
+// TIME-8 checks the requested datetime against evaluation time first.
+// CAP-4 then lets hgraph handle a surviving request already due on the
+// wall clock. In simulation the option changes nothing.
 
 /// `schedule(capability: Scheduler, at: duration, tag: str? = null,
 /// on_wall_clock: bool = false)` (CAP-4): asks for a wake `at` after the
@@ -259,10 +261,10 @@ void schedule_Scheduler_duration_str__bool(const Scheduler& capability, duration
                                            std::source_location where = std::source_location::current());
 
 /// `schedule(capability: Scheduler, at: datetime, tag: str? = null,
-/// on_wall_clock: bool = false)` (CAP-4): asks for a wake at `at`. In graph
-/// time, an earlier wake or one at the current time outside `start` is
+/// on_wall_clock: bool = false)` (CAP-4): asks for a wake at `at`. On either
+/// clock, an earlier wake or one at the current time outside `start` is
 /// dropped and logged (TIME-8). An equal time in `start` requests the node's
-/// first evaluation. Real-time wall-clock requests are handled by hgraph.
+/// first evaluation. hgraph handles the remaining wall-clock requests.
 void schedule_Scheduler_datetime_str__bool(const Scheduler& capability, datetime at,
                                            const std::optional<str>& tag = std::nullopt,
                                            bool on_wall_clock = false);
@@ -374,6 +376,27 @@ class GlobalState {
   private:
     hgraph::GlobalStateView view_;
 };
+
+/// The run's store, for the graph that `wiring` wires (FN-9). hgraph gives the
+/// wiring of a child graph a store of its own and refuses a child that writes
+/// there, so a child's is that of the root graph around it.
+[[nodiscard]] GlobalState run_store(hgraph::Wiring& wiring);
+
+namespace detail {
+/// Has the store of `root`, the wiring of a run's root graph, be what
+/// [`run_store`] gives on this thread while it lives: the children are wired
+/// inside it, before the run (FN-3).
+class RootWiring {
+  public:
+    explicit RootWiring(hgraph::Wiring& root) noexcept;
+    ~RootWiring();
+    RootWiring(const RootWiring&) = delete;
+    RootWiring& operator=(const RootWiring&) = delete;
+
+  private:
+    hgraph::Wiring* before_;
+};
+} // namespace detail
 
 /// Forward declaration of the list-field value schema (`structs.h`) so the
 /// store traits below can recognize bundled structs with list fields.
@@ -599,22 +622,24 @@ bool has_GlobalState_str(const GlobalState& store, std::string_view key);
 /// copy of the value or an error (CAP-6). A held null is a success.
 template <class V>
 result<V> get_store_result(const GlobalState& store, std::string_view key) {
-    if (!store.view().contains(key)) {
-        return std::unexpected(detail::store_missing(key));
-    }
-    if constexpr (detail::store_as_native<V>) {
-        const hgraph::ValueView held = store.view().get(key);
-        if (!detail::holds_native<V>(held)) {
-            return std::unexpected(detail::store_type(key));
+    return detail::wired_call(WiredCall::get, key, [&]() -> result<V> {
+        if (!store.view().contains(key)) {
+            return std::unexpected(detail::store_missing(key));
         }
-        return result<V>{std::in_place, held.template checked_as<V>()};
-    } else {
-        const detail::Stored<V>* held = store.view().get(key).template try_as<detail::Stored<V>>();
-        if (held == nullptr) {
-            return std::unexpected(detail::store_type(key));
+        if constexpr (detail::store_as_native<V>) {
+            const hgraph::ValueView held = store.view().get(key);
+            if (!detail::holds_native<V>(held)) {
+                return std::unexpected(detail::store_type(key));
+            }
+            return result<V>{std::in_place, held.template checked_as<V>()};
+        } else {
+            const detail::Stored<V>* held = store.view().get(key).template try_as<detail::Stored<V>>();
+            if (held == nullptr) {
+                return std::unexpected(detail::store_type(key));
+            }
+            return result<V>{std::in_place, held->value};
         }
-        return result<V>{std::in_place, held->value};
-    }
+    });
 }
 
 /// The value of a store result where the runtime's own caller requires
@@ -630,18 +655,20 @@ V get_GlobalState_str(const GlobalState& store, std::string_view key,
 template <class V>
 void put_GlobalState_str_V(const GlobalState& store, std::string_view key, const V& value,
                            std::source_location where = std::source_location::current()) {
-    if constexpr (detail::store_as_native<V>) {
-        if (store.view().contains(key) && !detail::holds_native<V>(store.view().get(key))) {
-            raise(detail::store_type(key), where);
+    detail::wired_call(WiredCall::put, key, [&] {
+        if constexpr (detail::store_as_native<V>) {
+            if (store.view().contains(key) && !detail::holds_native<V>(store.view().get(key))) {
+                raise(detail::store_type(key), where);
+            }
+            store.view().set(key, hgraph::Value{value});
+        } else {
+            if (store.view().contains(key) && store.view().get(key).template try_as<detail::Stored<V>>() == nullptr) {
+                raise(detail::store_type(key), where);
+            }
+            detail::store_registered<V>();
+            store.view().set(key, hgraph::Value{detail::Stored<V>{value}});
         }
-        store.view().set(key, hgraph::Value{value});
-    } else {
-        if (store.view().contains(key) && store.view().get(key).template try_as<detail::Stored<V>>() == nullptr) {
-            raise(detail::store_type(key), where);
-        }
-        detail::store_registered<V>();
-        store.view().set(key, hgraph::Value{detail::Stored<V>{value}});
-    }
+    });
 }
 
 // ---- The run's configuration (CAP-7) -----------------------------------------

@@ -179,7 +179,8 @@ fn functions_named_for_an_activation_form_report_the_declared_name() {
     assert!(checked.report.contains("the activation form `scheduled()`"));
 }
 
-/// UNIT-10's reservation on other declaration kinds remains proposed.
+/// UNIT-15 is proposed. UNIT-12 rejects a lexical binding, leaving its
+/// use unresolved (UNIT-10), and allows a member of that name.
 #[test]
 fn other_module_declarations_and_member_names_keep_their_names() {
     let checked = check(&[
@@ -216,6 +217,7 @@ fn other_module_declarations_and_member_names_keep_their_names() {
         checked.summary(),
         [
             "binding.hgl:3:15 name/name.duplicate UNIT-12",
+            "binding.hgl:3:41 name/name.unknown UNIT-10",
             "binding.hgl:5:9 name/name.duplicate UNIT-12",
         ],
         "{}",

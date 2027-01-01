@@ -76,7 +76,7 @@ pub(super) fn tell_application(
 /// them named (`paths`), as a value function's is: a line is no
 /// destination of the graph and no read of a hook. The other reports
 /// are given back.
-pub(super) fn tell_line_reports(
+pub(in crate::values) fn tell_line_reports(
     unit: &crate::program::Module,
     declaration: usize,
     reports: Diagnostics,

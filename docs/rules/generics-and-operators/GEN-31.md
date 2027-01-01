@@ -1,0 +1,8 @@
+## GEN-31
+
+analyser: partial
+
+- A positive equality can also supply an ordered pack. For example, `tuple<...Ts> == tuple<i64, str>` binds `Ts` to `i64, str`, subject to its declared bounds. A candidate checks these bounds on public projections and retains captures that depend on a default.
+- A tuple or a struct application that writes an expansion is matched with an argument as any other type is, binding an unresolved pack to the types the fixed arguments leave, from the front and the back, each matched with the pattern where there is one: `tuple<bool, ...Ts>` given `(true, 1, "a")` binds `i64, str`, and `tuple<...list<Ts>>` given two lists their element types. A struct's value arguments before and after its expansions are matched one for one. An argument that is itself an expansion, `tuple<...list<Us>>`, binds the pack to the caller's (`...Us`) and counts as many as it may hold. A construction takes the pack its field binds: `Columns(cells: ([1], ["a"]))` is `Columns<i64, str>`. A fixed tuple outranks a pattern's expansion that admits it (GEN-5). Two unresolved packs in one list bind neither (`generic.unresolved`) until another argument binds one. A tuple that cannot fit the parameter shape reports `type.mismatch` at the argument (#2288, GEN-2b).
+- An expected result alone can bind a pattern. Matching `list<tuple<...list<Ts>>>` against `list<tuple<list<i64>, list<str>>>` gives `Ts` the ordered types `i64, str` (test in `pack_expansion`, #4880).
+- Left: a pattern that names another unresolved generic beside its pack binds that generic from the first element only. Matching a construction's field value takes the same path and has no test of its own.

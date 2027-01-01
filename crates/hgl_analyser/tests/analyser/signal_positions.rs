@@ -96,10 +96,10 @@ fn a_literal_with_a_connection_keeps_its_checks() {
     assert_eq!(
         findings(concat!(
             "fn a(bid: i64) -> set<i64> => {bid, 1, 1}\n",
-            "fn b(name: str, bid: f64) -> dict<str, f64> => [name: bid, \"a\": 1.0, \"a\": 2.0]\n",
+            "fn b(name: str, bid: f64) -> dict<str, f64> => {name: bid, \"a\": 1.0, \"a\": 2.0}\n",
             "fn c(bid: i64) -> set<str> => {bid}\n",
-            "fn d(key: i64, bid: f64) -> dict<str, f64> => [key: bid]\n",
-            "impl const fn make_set_(members: ...i64) -> set<i64> => [7]\n",
+            "fn d(key: i64, bid: f64) -> dict<str, f64> => {key: bid}\n",
+            "impl const fn make_set_(members: ...i64) -> set<i64> => {7,}\n",
         )),
         [
             "1:40 type/set.duplicate_member EXPR-9",

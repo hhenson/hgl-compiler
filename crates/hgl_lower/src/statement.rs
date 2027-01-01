@@ -23,6 +23,7 @@ use crate::graphs::{always_evaluates_right, plain, returning, value_statements};
 use crate::reasons::{self, Reason};
 use crate::selection::{self, Selected, Site, Step, bind_expression, bind_statement};
 use crate::wire::{self, Operand, Temp, Unwritten, Wired};
+use crate::work::{Work, note_all, note_statement};
 
 /// One statement of a graph as it is written. Its temps are its own.
 #[derive(Debug, Clone)]
@@ -183,27 +184,40 @@ pub(crate) fn lower(
 
 /// Lowers `statements`, a run in the graph `site` is in, each with what the
 /// ones before it bind. Gives them, and what is bound at their end.
-pub(crate) fn run(
-    site: &Site,
+pub(crate) fn run<'s>(
+    site: &Site<'s>,
     statements: &[Stmt],
     in_value: bool,
-) -> (Vec<Statement>, Vec<LocalId>) {
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
     run_with_case_reads(site, statements, None, in_value)
 }
 
 /// Lowers the statements before a result, including uses in that result
 /// when checking for escapes from temporal switches (UNIT-12).
-pub(crate) fn run_with_tail(
-    site: &Site,
+pub(crate) fn run_with_tail<'s>(
+    site: &Site<'s>,
     statements: &[Stmt],
     tail: Option<&Expr>,
     in_value: bool,
-) -> (Vec<Statement>, Vec<LocalId>) {
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
     let Some(tail) = tail else {
         return run(site, statements, in_value);
     };
     let reads = selection::case_binding_reads(&[], Some(tail));
     run_with_case_reads(site, statements, Some(&|local| reads(0, local)), in_value)
+}
+
+/// [`run_with_tail`] of the statements of `segments`, one list after another:
+/// those of blocks that stand each in the value of the one before. None is
+/// copied, and none returns from the graph (EXPR-17).
+pub(crate) fn run_segments<'s>(
+    site: &Site<'s>,
+    segments: &[&[Stmt]],
+    tail: Option<&Expr>,
+    in_value: bool,
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
+    let reads = selection::case_binding_reads(&[], tail);
+    run_lists(site, segments, Some(&|local| reads(0, local)), in_value)
 }
 
 /// Keeps a case-binding refusal and its labels before a synthetic result
@@ -221,35 +235,57 @@ pub(crate) fn result_after_case_refusal(body: &mut [Statement]) -> bool {
 
 /// Lowers a run with later uses in an enclosing ordinary case or a result
 /// available for case-binding checks (UNIT-12, EXPR-17).
-pub(crate) fn run_with_case_reads(
-    site: &Site,
+pub(crate) fn run_with_case_reads<'s>(
+    site: &Site<'s>,
     statements: &[Stmt],
     outer_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
-) -> (Vec<Statement>, Vec<LocalId>) {
-    let mut bound = site.bound.to_vec();
-    let mut lowered = Vec::with_capacity(statements.len());
-    let reads = selection::case_binding_reads(statements, None);
-    for (index, statement) in statements.iter().enumerate() {
-        let here = Site {
-            bound: &bound,
-            ..*site
-        };
-        let first = index + 1;
-        let next = lower(
-            &here,
-            statement,
-            &statements[first..],
-            &|local| reads(first, local),
-            outer_reads,
-            in_value,
-        );
-        let ends = next.ends;
-        lowered.push(next);
-        if ends {
-            break;
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
+    run_lists(site, &[statements], outer_reads, in_value)
+}
+
+/// The one run of the lists of `segments`, one after another. They share what
+/// is bound so far and the index of later uses.
+fn run_lists<'s>(
+    site: &Site<'s>,
+    segments: &[&[Stmt]],
+    outer_reads: Option<&dyn Fn(LocalId) -> bool>,
+    in_value: bool,
+) -> (Vec<Statement>, Cow<'s, [LocalId]>) {
+    // Copied at the first statement that something can follow.
+    let mut bound = Cow::Borrowed(site.bound);
+    let mut lowered = Vec::new();
+    let reads = selection::case_binding_reads_in(segments);
+    let mut position = 0;
+    for statements in segments {
+        for (index, statement) in statements.iter().enumerate() {
+            note_statement(statement);
+            position += 1;
+            let next_position = position;
+            let here = Site {
+                bound: &bound,
+                ..*site
+            };
+            let next = lower(
+                &here,
+                statement,
+                &statements[index + 1..],
+                &|local| reads(next_position, local),
+                outer_reads,
+                in_value,
+            );
+            let ends = next.ends;
+            lowered.push(next);
+            if ends {
+                return (lowered, bound);
+            }
+            if !matches!(statement, Stmt::Return { .. }) {
+                if let Cow::Borrowed(before) = &bound {
+                    note_all(Work::CopiedBound, before.len());
+                }
+                bind_statement(bound.to_mut(), statement);
+            }
         }
-        bind_statement(site.program, &mut bound, statement);
     }
     (lowered, bound)
 }
@@ -468,10 +504,10 @@ fn unwired(
         | Stmt::Bind(_)
         | Stmt::Output { .. }
         | Stmt::ChannelStatus { .. }
-        | Stmt::Unread { .. } => refused(
-            statement_at(statement, site.locals),
-            &reasons::WIRE_STATEMENT,
-        ),
+        | Stmt::Unread { .. } => Step::Refused {
+            error: Unwritten::ruled_out(statement_at(statement, site.locals), "FN-3"),
+            first: Vec::new(),
+        },
     }
 }
 

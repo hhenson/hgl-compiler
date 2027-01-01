@@ -90,11 +90,16 @@ restored in one evaluation of the source: neither list runs; the member is woken
   each level (outer `touched`, then inner).
 
 ## 3. `switch` and temporal `if`
-**As built for scalar results (#3797).** The switch copies its result and drops the old frame after stops.
+**As built (#3797, #4737).** The switch copies its result and drops the old frame after stops: a scalar whole,
+a composite part by part, a set or a dictionary whole at a flip and by its changes after. At a flip a part or a
+key that the new result lacks is removed, which is the delta of CTRL-13.
+The plan groups branch readers by leaf (#4547). The host records changed offsets on later walks but leaves
+the `cx.parts` mask unset, so `notify` wakes every group. Each `PartLeaf` checks its leaf's stamp or the
+later walk's publication report before waking downstream readers (TIME-3).
 One region fits the largest arm. Each start runs the initializers in that region.
 Only nested hosts save their own reusable buffers by arm. See [the counts](DECISIONS.md#bounded-storage-3797).
 
-**Design including results with readers of the old frame.**
+**Design for results that are read in the branch's frame.**
 - **A flip at T, in order:** stop the old branch (hooks in reverse, `gen` raised); image of the new one into the other region,
   `init`s, hooks; its first evaluation; in H's epilogue the resolver's slot takes the new result or, if the branch gave none,
   loses its value. hgraph withdraws the old value (switch_node.cpp:360-376 (helper); OPEN G12 is with the architect).
@@ -142,9 +147,9 @@ Tree shape, bytes and time a change: `scale.md` 3.5 and engine-core 5. Added her
 - **Running total:** stays with OPEN ("later, on a measurement"): core has no `inverse` law (RED-7); over `f64` a subtraction is no regrouping.
 
 ## 5. `mesh` and recursion
-**`mesh` will come (the owner, 25 December; OPEN.md C12). It is not in version 1 and has no rule text yet.** This part says how
-the design leaves room for it. The architect has agreed it (25 December). The study, with a trial by hand, is `mesh.md`; nothing of it
-is in the engine.
+**`mesh` was left out of version 1 (the owner, 25 December; OPEN.md C12). It has rules now (MESH-1 to MESH-10), and the
+engine has it wired by hand (README.md, decision 21).** This part was written before that. It says how
+the design leaves room for it. The architect has agreed it (25 December). The study, with a trial by hand, is `mesh.md`.
 
 What it needs beyond `map`: a member reads another member's result in the same cycle, so members have ranks among themselves,
 and these change while the program runs. In hgraph (mesh_node.cpp (read)) a member that asks for a key that is absent makes

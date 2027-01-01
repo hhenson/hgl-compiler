@@ -1,11 +1,11 @@
 === fixture service_calls/m.hgl
 === instances 8
---- core instance 0 `join` @s3:175969..175973 line 4548
+--- core instance 0 `join` @s4:188979..188983 line 4823
   suffix:
     "arguments_1_0__list_str_"
   key:
     InstanceKey {
-      declaration: (0, 177),
+      declaration: `impl const core::join{separator: str = ...}(pieces: ...list<str>) -> str [pieces{1}]`,
       generics: [],
       packs: [],
       functions: [],
@@ -21,7 +21,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:175974..175983,
+          at: @s4:188984..188993,
           configuration: true,
           constant: false,
           var: false,
@@ -33,7 +33,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:175996..176002,
+          at: @s4:189006..189012,
           configuration: false,
           constant: false,
           var: false,
@@ -49,19 +49,19 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `on_or_after` @s0:9230..9241 line 274
+--- core instance 1 `on_or_after` @s0:9267..9278 line 275
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 184),
+      declaration: `const core::on_or_after<C>(day: date, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -72,7 +72,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:9245..9248,
+          at: @s0:9282..9285,
           configuration: false,
           constant: false,
           var: false,
@@ -84,12 +84,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:9256..9264,
+          at: @s0:9293..9301,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -100,19 +100,19 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 2 `on_or_before` @s0:9497..9509 line 284
+--- core instance 2 `on_or_before` @s0:9534..9546 line 285
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 185),
+      declaration: `const core::on_or_before<C>(day: date, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -123,7 +123,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:9513..9516,
+          at: @s0:9550..9553,
           configuration: false,
           constant: false,
           var: false,
@@ -135,12 +135,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:9524..9532,
+          at: @s0:9561..9569,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -151,19 +151,19 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 3 `business_days_on` @s0:11623..11639 line 339
+--- core instance 3 `business_days_on` @s0:11656..11672 line 340
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 192),
+      declaration: `const core::business_days_on<C>(day: date, count: i64, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -174,70 +174,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:11643..11646,
-          configuration: false,
-          constant: false,
-          var: false,
-          reference: false,
-          ty: Scalar(Date),
-          pack: None,
-          pack_bounds: (0, None),
-          has_default: false,
-        },
-        Parameter {
-          name: "count",
-          at: @s0:11654..11659,
-          configuration: false,
-          constant: false,
-          var: false,
-          reference: false,
-          ty: Scalar(I64),
-          pack: None,
-          pack_bounds: (0, None),
-          has_default: false,
-        },
-        Parameter {
-          name: "calendar",
-          at: @s0:11666..11674,
-          configuration: false,
-          constant: false,
-          var: false,
-          reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
-          pack: None,
-          pack_bounds: (0, None),
-          has_default: false,
-        },
-      ],
-      result: Some(Scalar(Date)),
-      reference: false,
-    }
-  materialized/pack_use:
-    (false, None)
---- core instance 4 `business_days_back` @s0:12063..12081 line 352
-  suffix:
-    "core__Weekdays"
-  key:
-    InstanceKey {
-      declaration: (0, 193),
-      generics: [Type(Whole("core::Weekdays"))],
-      packs: [],
-      functions: [],
-      pack_entries: None,
-      constants: [],
-      answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
-      ],
-      scope: None,
-      whole: true,
-    }
-  signature:
-    Signature {
-      generics: [],
-      parameters: [
-        Parameter {
-          name: "day",
-          at: @s0:12085..12088,
+          at: @s0:11676..11679,
           configuration: false,
           constant: false,
           var: false,
@@ -249,7 +186,7 @@
         },
         Parameter {
           name: "count",
-          at: @s0:12096..12101,
+          at: @s0:11687..11692,
           configuration: false,
           constant: false,
           var: false,
@@ -261,12 +198,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:12108..12116,
+          at: @s0:11699..11707,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -277,12 +214,75 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 5 `moved_on` @s0:12416..12424 line 364
+--- core instance 4 `business_days_back` @s0:12096..12114 line 353
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 194),
+      declaration: `const core::business_days_back<C>(day: date, count: i64, calendar: C) -> date "requires business_day(C, date) -> bool"`,
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:12118..12121,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @s0:12129..12134,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:12141..12149,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 5 `moved_on` @s0:12449..12457 line 365
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: `const core::moved_on<C>(day: date, by: tenor, calendar: C) -> date`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -298,7 +298,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:12428..12431,
+          at: @s0:12461..12464,
           configuration: false,
           constant: false,
           var: false,
@@ -310,7 +310,7 @@
         },
         Parameter {
           name: "by",
-          at: @s0:12439..12441,
+          at: @s0:12472..12474,
           configuration: false,
           constant: false,
           var: false,
@@ -322,12 +322,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:12450..12458,
+          at: @s0:12483..12491,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -338,12 +338,12 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 6 `moved_back` @s0:12738..12748 line 374
+--- core instance 6 `moved_back` @s0:12771..12781 line 375
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 195),
+      declaration: `const core::moved_back<C>(day: date, by: tenor, calendar: C) -> date`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -359,7 +359,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:12752..12755,
+          at: @s0:12785..12788,
           configuration: false,
           constant: false,
           var: false,
@@ -371,7 +371,7 @@
         },
         Parameter {
           name: "by",
-          at: @s0:12763..12765,
+          at: @s0:12796..12798,
           configuration: false,
           constant: false,
           var: false,
@@ -383,12 +383,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:12774..12782,
+          at: @s0:12807..12815,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -457,8 +457,7 @@
       result: Some(
         Named {
           name: "response",
-          module: 0,
-          declaration: 578,
+          declaration: `core::response`,
           arguments: [Type(Scalar(I64)), Type(Scalar(I64))],
           kind: Struct,
         },
@@ -542,12 +541,11 @@
       %0: i64 = lifted core.add_ [0] (p0@0 key#0, p1@1 value [1]) admits [i64, config] body [2] result i64 @0:451..458
           [0] callee:
             Candidate {
-              operator: (0, 24),
+              operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
               operator_defaulted: [],
               operator_generics: [],
               operator_type_packs: [],
-              module: 0,
-              declaration: 462,
+              declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
               generics: [],
               type_packs: [],
               defaulted: [],
@@ -574,12 +572,11 @@
                     Expr {
                       kind: Call {
                         callee: Candidate {
-                          operator: (0, 24),
+                          operator: `core::add_<L, R, O>(lhs: L, rhs: R) -> O`,
                           operator_defaulted: [],
                           operator_generics: [],
                           operator_type_packs: [],
-                          module: 0,
-                          declaration: 462,
+                          declaration: `impl const core::add_(lhs: i64, rhs: i64) -> i64`,
                           generics: [],
                           type_packs: [],
                           defaulted: [],
@@ -616,7 +613,7 @@
                         lifted: false,
                       },
                       ty: Scalar(I64),
-                      at: @0:451..458,
+                      at: @0:455..456,
                       category: Value,
                       widened: false,
                     },

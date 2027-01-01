@@ -13,14 +13,18 @@
 //! Renew them with
 //!
 //! ```text
-//! HGL_UPDATE_GOLDENS=1 cargo test -p hgl_lower golden
+//! HGL_UPDATE_GOLDENS=1 cargo test --locked -p hgl_lower -- golden_of_each_fixture golden_of_test_statements the_plan_of_
 //! ```
 //!
 //! and read the diff: each changed line is a change to what lowering
-//! gives a target.
+//! gives a target. Core declaration references in debug payloads use names
+//! and callable heads so a new core declaration does not renumber them.
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::fmt::Write;
 
+use hgl_analyser::written::{WrittenSlice, WrittenUnclassified};
+use hgl_analyser::{Detail, Module, Program, Role};
 use hgl_diagnostics::Diagnostics;
 
 use crate::instances::CallableLimits;
@@ -131,7 +135,7 @@ const FIXTURES: [(&str, &str, &str); 18] = [
 /// The printed form of each fixture is its golden's.
 #[test]
 fn golden_of_each_fixture() {
-    let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/tests/goldens");
+    let directory = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src/tests/goldens");
     let update = std::env::var_os("HGL_UPDATE_GOLDENS").is_some();
     let mut differ = Vec::new();
     for (path, text, golden) in FIXTURES {
@@ -144,12 +148,25 @@ fn golden_of_each_fixture() {
         }
         let kept = std::fs::read_to_string(&file).unwrap_or_default();
         if kept != printed {
-            differ.push(file.display().to_string());
+            let expected: Vec<_> = kept.split('\n').collect();
+            let actual: Vec<_> = printed.split('\n').collect();
+            let first = expected
+                .iter()
+                .zip(&actual)
+                .position(|(left, right)| left != right)
+                .unwrap_or(expected.len().min(actual.len()));
+            differ.push(format!(
+                "{golden}.lowered:{}\n  expected: {:?}\n    actual: {:?}",
+                first + 1,
+                expected.get(first),
+                actual.get(first),
+            ));
         }
     }
     assert!(
         differ.is_empty(),
-        "differ from their goldens (HGL_UPDATE_GOLDENS=1 writes them again): {differ:?}"
+        "first difference in each changed golden:\n{}",
+        differ.join("\n")
     );
 }
 
@@ -159,6 +176,75 @@ fn golden_of_each_fixture() {
 fn the_printed_form_is_stable() {
     let (path, text, _) = FIXTURES[5];
     assert_eq!(printed(path, text), printed(path, text));
+}
+
+/// All payload layouts name a core type while fixture IDs and strings stay intact.
+#[test]
+fn golden_names_only_core_declaration_references() {
+    let program = program(&[("m.hgl", "module m\nstruct Fixture {}\n")]);
+    let core = program.core().unwrap();
+    let fixture = program.module_index("m").unwrap();
+    let weekdays = super::declaration(&program.modules[core], "Weekdays");
+    let literal = format!(r#""escaped \" declaration: ({core}, {weekdays})""#);
+    let printed = format!(
+        "  module: {core},\n  declaration: {weekdays},\n  declared: (\n    {core},\n    {weekdays},\n  ),\n  operator: ({core}, {weekdays}),\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
+    );
+    let expected = format!(
+        "  declaration: `core::Weekdays`,\n  declared: `core::Weekdays`,\n  operator: `core::Weekdays`,\n  declaration: ({fixture}, 0),\n  value: {literal},\n"
+    );
+    assert_eq!(name_core_declarations(&program, &printed), expected);
+}
+
+/// GEN-3, GEN-5, GEN-10: equal displayed signatures can select different candidates.
+#[test]
+fn golden_distinguishes_core_candidates_with_equal_signatures() {
+    let program = program(&[("m.hgl", "module m\n")]);
+    let module = program.core().unwrap();
+    let core = &program.modules[module];
+    let candidates = |name| {
+        core.declarations
+            .iter()
+            .zip(&core.details)
+            .enumerate()
+            .filter_map(move |(index, (declaration, detail))| match detail {
+                Detail::Callable(signature)
+                    if declaration.name == name && !declaration.kind.binds_name() =>
+                {
+                    Some((index, signature))
+                }
+                _ => None,
+            })
+    };
+    let label =
+        |index| name_core_declarations(&program, &format!("declaration: ({module}, {index})"));
+
+    let (bounded, signature) = candidates("format")
+        .find(|(_, signature)| {
+            signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == "args" && parameter.pack_bounds == (0, Some(0)))
+        })
+        .expect("the zero-argument format candidate");
+    let (unbounded, _) = candidates("format")
+        .find(|(index, other)| *index != bounded && other.to_string() == signature.to_string())
+        .expect("a format candidate with the same displayed signature");
+    let bounded = label(bounded);
+    assert!(bounded.contains("[args{0}] [kwargs{0}]"), "{bounded}");
+    assert_ne!(bounded, label(unbounded));
+
+    let labels: Vec<_> = candidates("delta_text_member")
+        .filter(|(_, signature)| signature.to_string() == "<T>(value: T) -> str")
+        .map(|(index, _)| label(index))
+        .collect();
+    let distinct: BTreeSet<_> = labels.iter().collect();
+    assert_eq!(distinct.len(), labels.len(), "{labels:?}");
+    assert!(labels.iter().any(|label| label.contains("requires T in ")));
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("requires !(T in "))
+    );
 }
 
 /// The golden text of one fixture.
@@ -183,5 +269,230 @@ fn printed(path: &str, text: &str) -> String {
     if path.starts_with("functions/") {
         out.push_str(&print::functions(&lowered, module));
     }
+    name_core_declarations(&program, &out)
+}
+
+/// Names core references in the printer's debug payloads for snapshot comparison.
+pub(super) fn name_core_declarations(program: &Program, printed: &str) -> String {
+    let Some(module) = program.core() else {
+        return printed.to_string();
+    };
+    let core = &program.modules[module];
+    let mut out = String::with_capacity(printed.len());
+    let mut rest = printed;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut field_start = true;
+    while let Some(ch) = rest.chars().next() {
+        if !quoted
+            && field_start
+            && let Some((field, index, after)) = core_reference(rest, module)
+        {
+            let name = core_declaration_name(program, core, index);
+            write!(out, "{field}: `{name}`").expect("writing to a String");
+            rest = after;
+            field_start = false;
+            continue;
+        }
+        // Debug strings escape embedded quotes and line breaks.
+        match ch {
+            '\n' => {
+                quoted = false;
+                escaped = false;
+            }
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+        field_start = ch.is_whitespace();
+    }
     out
+}
+
+/// Reads both debug layouts: a declaration ID tuple, or adjacent module and
+/// declaration fields. Payload layout can put the fields on separate lines.
+fn core_reference(text: &str, core: usize) -> Option<(&'static str, usize, &str)> {
+    if let Some(text) = text.strip_prefix("module: ") {
+        let (module, text) = text.split_once(',')?;
+        if module.parse::<usize>().ok()? != core {
+            return None;
+        }
+        let text = text.trim_start().strip_prefix("declaration: ")?;
+        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (index, after) = text.split_at(digits);
+        if after.starts_with([',', ' ']) {
+            return Some(("declaration", index.parse().ok()?, after));
+        }
+        return None;
+    }
+    for (prefix, field) in [
+        ("declaration: (", "declaration"),
+        ("declared: (", "declared"),
+        ("operator: (", "operator"),
+    ] {
+        if let Some(text) = text.strip_prefix(prefix) {
+            let (tuple, after) = text.split_once(')')?;
+            let (module, index) = tuple.trim().trim_end_matches(',').split_once(',')?;
+            if module.trim().parse::<usize>().ok()? != core {
+                return None;
+            }
+            return Some((field, index.trim().parse().ok()?, after));
+        }
+    }
+    None
+}
+
+/// A core name with the declared head of each callable, including open types.
+fn core_declaration_name(program: &Program, core: &Module, index: usize) -> String {
+    let declaration = &core.declarations[index];
+    let mut name = String::new();
+    if !declaration.kind.binds_name() {
+        name.push_str("impl ");
+    }
+    if declaration.kind.role() == Some(Role::Value) {
+        name.push_str("const ");
+    }
+    write!(name, "{}::{}", core.path, declaration.name).expect("writing to a String");
+    if let Detail::Callable(signature) = &core.details[index] {
+        write!(name, "{signature}").expect("writing to a String");
+        for parameter in &signature.parameters {
+            if parameter.unwritten() || parameter.pack.is_none() {
+                continue;
+            }
+            // GEN-10: Parameter's display omits the value pack's bounds.
+            let (minimum, maximum) = parameter.pack_bounds;
+            let bounds = match maximum {
+                None if minimum == 0 => continue,
+                None => format!("{minimum}:*"),
+                Some(maximum) if minimum == maximum => minimum.to_string(),
+                Some(maximum) => format!("{minimum}:{maximum}"),
+            };
+            write!(name, " [{}{{{bounds}}}]", parameter.name).expect("writing to a String");
+        }
+        // GEN-3, GEN-5: candidates with the same signature can differ in
+        // their requirements.
+        if let Some(span) = declaration.written_unclassified(program).requires
+            && let Some(clause) = declaration.written_slice(program, span)
+        {
+            // Debug escapes keep a multiline clause on the label's line.
+            write!(name, " {clause:?}").expect("writing to a String");
+        }
+    }
+    name
+}
+
+/// GEN-2, CTRL-6, CTRL-12, FN-7. The concrete body keeps the original
+/// collection alive when a pass replaces it. Both labels cover the bool.
+#[test]
+fn an_instance_iterates_a_snapshot_and_covers_both_labels() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn observe(x: i64) {}
+const fn visit<T>(items: list<T>, flag: bool) {
+    var current = items
+    for item in current {
+        current = items
+        switch flag {
+            case true: observe(1)
+            case false: return
+        }
+    }
+}
+const fn visit_numbers(items: list<i64>) { visit(items, true) }
+"#,
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let text = print::functions(&lowered, program.module_index("m"));
+    for expected in [
+        "typed statements 0",
+        "function of `i64` `visit`",
+        " Copy over ",
+        "do Void ",
+        "covered\n",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in {text}");
+    }
+}
+
+/// EXPR-18, TYPE-1. An uninitialized local may first be assigned by the
+/// right operand. An append with a write on the right keeps it whole.
+#[test]
+fn compound_calls_read_the_destination_after_the_right_operand() {
+    use crate::code::{Append, Effect, Hold, StatementKind as S, ValueKind as V};
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn initialized() -> i64 {
+    var count: i64
+    count += {
+        count = 10
+        2
+    }
+    return count
+}
+const fn appended() -> str {
+    var text = "old"
+    text += {
+        text = "new"
+        "!"
+    }
+    return text
+}
+"#,
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    let body = |name: &str| {
+        let index = super::declaration(&program.modules[module], name);
+        &lowered
+            .functions
+            .get((module, index), None)
+            .unwrap()
+            .body
+            .statements
+    };
+    let count = body("initialized");
+    assert!(matches!(
+        count[0].kind,
+        S::Var {
+            local: 0,
+            value: None
+        }
+    ));
+    let S::Do {
+        effect: Effect::Store(0),
+        value,
+    } = &count[1].kind
+    else {
+        panic!("expected a compound assignment")
+    };
+    let V::Call(call) = &value.kind else {
+        panic!("expected the operator call")
+    };
+    assert_eq!(call.hold(false), Hold::AsValue);
+    assert!(call.arguments[0].last);
+    assert!(!call.arguments[1].last);
+    let S::Append {
+        local: 0,
+        kind: Append::Text,
+        parts,
+    } = &body("appended")[1].kind
+    else {
+        panic!("expected an in-place append")
+    };
+    assert_eq!(parts.len(), 1);
+    for right in [&call.arguments[1].value, &parts[0]] {
+        let V::Do(block, Some(_), _) = &right.kind else {
+            panic!("expected a block")
+        };
+        assert!(matches!(block.statements[0].kind, S::Set { local: 0, .. }));
+    }
 }

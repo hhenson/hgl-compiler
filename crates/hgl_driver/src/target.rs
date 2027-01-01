@@ -47,6 +47,28 @@ pub struct PrepareArgs {
     pub cache: Option<PathBuf>,
 }
 
+/// The optimisation applied to a generated program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Optimisation {
+    /// Compile without optimisation.
+    None,
+    /// Balance compilation time and runtime performance.
+    Normal,
+    /// Use the target's highest standard optimisation level.
+    Full,
+}
+
+impl Optimisation {
+    /// The CLI spelling, also used to identify cached builds.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Normal => "normal",
+            Self::Full => "full",
+        }
+    }
+}
+
 /// The inputs of a build, including a rebuild that first cleans its workspace.
 pub struct BuildArgs {
     /// Source roots of the program, each with its tree (LIB-12).
@@ -75,6 +97,8 @@ pub struct BuildArgs {
     pub jobs: Option<NonZeroUsize>,
     /// Build C++ module units without a precompiled header.
     pub no_pch: bool,
+    /// Optimisation of the generated program.
+    pub optimisation: Optimisation,
 }
 
 /// How a target describes build results.
@@ -107,6 +131,8 @@ pub struct RunArgs {
     pub jobs: Option<NonZeroUsize>,
     /// Build C++ module units without a precompiled header.
     pub no_pch: bool,
+    /// Optimisation of the generated program.
+    pub optimisation: Optimisation,
 }
 
 /// The build inputs for a run of the selected test cases.
@@ -129,6 +155,8 @@ pub struct TestArgs {
     pub jobs: Option<NonZeroUsize>,
     /// Build C++ module units without a precompiled header.
     pub no_pch: bool,
+    /// Optimisation of the generated program.
+    pub optimisation: Optimisation,
 }
 
 /// The target operations used by the CLI. Each driver reports its command's

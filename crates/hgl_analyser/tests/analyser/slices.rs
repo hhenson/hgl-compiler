@@ -275,7 +275,22 @@ fn covered<...Ts>(s: str, items: ...Ts) -> str =>
     capture(slice, s, 0, 0, ...{for k in arg_keys(Ts): STEP_VALUE}).value
 fn instance(s: str) -> str => covered(s, 1)
 "#;
-    for step in ["k", "STEPS[k]"] {
+    let bound = template.replace(
+        "=>\n    capture(slice, s, 0, 0, ...{for k in arg_keys(Ts): STEP_VALUE}).value",
+        "{
+    let steps = {for k in arg_keys(Ts): STEP_VALUE}
+    return capture(slice, s, 0, 0, ...steps).value
+}",
+    );
+    let direct = bound
+        .replace("capture(slice, ", "slice(")
+        .replace(").value", ")");
+    for (template, step) in [
+        (template, "k"),
+        (template, "STEPS[k]"),
+        (bound.as_str(), "STEPS[k]"),
+        (direct.as_str(), "0"),
+    ] {
         let source = template.replace("STEP_VALUE", step);
         let mut files = vec![("m.hgl", source.as_str())];
         files.extend(hgl_analyser::CORE_FILES);
@@ -408,7 +423,7 @@ impl const fn slice{closed: ClosedEnds = .begin}(sequence: list<Track, 2>, begin
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: tuple<i64>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: result<list<i64>, error>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
 impl fn slice{closed: ClosedEnds = .begin}(sequence: rolling_window<f64, 3>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
-impl const fn slice{closed: ClosedEnds = .begin}(sequence: dict<str, i64>, begin: i64? = null) -> i64 => 1
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: dict<str, i64>, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
 impl const fn slice<T>{closed: ClosedEnds = .begin}(sequence: T, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
 const fn of_core(text: str, xs: list<i64>, row: tuple<i64, str>) -> tuple<str, list<i64>, tuple<str>> => (text[1:], xs[1:], row[1:])
 const fn of_program(entries: dict<str, i64>, track: Track) -> i64 => entries[1:] + track[1:]
@@ -490,8 +505,8 @@ fn designated(ref xs: list<i64>) -> i64 {
 }
 
 /// UNIT-13: a slice in a constant and in a default. One of a tuple calls
-/// nothing. An end that a call computes is a constant whose value this
-/// compiler does not work out, so it decides no tuple.
+/// nothing. An end that a call computes is its value, and one whose call this
+/// compiler does not follow, a loop's, decides no tuple.
 #[test]
 fn a_slice_stands_in_a_constant_and_a_default() {
     sliced(
@@ -504,11 +519,18 @@ const TWO: list<i64, 2> = THREE[1:]
 const ENDS: tuple<i64, i64> = (1, 2)
 const fn one() -> i64 => 1
 const ONE: i64 = one()
+const fn counted() -> i64 {
+    var n = 0
+    while n < 1 { n += 1 }
+    return n
+}
+const COUNTED: i64 = counted()
 struct Options { row: tuple<str> = ROW[1:2] }
 const fn given(row: tuple<i64> = ROW[2:], name: str = NAME[1:]) -> str => name
 const fn defaults() -> str => given() + Options().row[0]
 const fn by_part() -> tuple<str> => ROW[ENDS[0]:ENDS[1]]
-const fn by_call() -> tuple<str, i64> => ROW[ONE:] #! type/tuple.index EXPR-35
+const fn by_call() -> tuple<str, i64> => ROW[ONE:]
+const fn by_loop() -> tuple<str, i64> => ROW[COUNTED:] #! type/tuple.index EXPR-35
 const fn failing() -> tuple<str, i64> => ROW[THREE[7]:] #! type/constant.failure ERR-9; type/list.index EXPR-7
 "#,
     );
@@ -1100,17 +1122,17 @@ const fn plain_branch(xs: list<i64, 3>, c: bool) -> i64 {
 }
 const fn names_always(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
-    return names(["a": ({
+    return names({"a": ({
         y = 7
         xs
-    })[:2]], y)
+    })[:2]}, y)
 }
 const fn names_branch(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
-    return names(["a": ({
+    return names({"a": ({
         if c { y = 7 }
         xs
-    })[:2]], y) #! name/binding.unassigned EXPR-3
+    })[:2]}, y) #! name/binding.unassigned EXPR-3
 }
 const fn loops_branch(xs: list<i64, 3>, c: bool) -> i64 {
     var y: i64
@@ -1139,11 +1161,11 @@ operator by_name(v: dict<str, list<i64, 2>>) -> i64
 impl const fn by_name(v: dict<str, list<i64, 2>>) -> i64 => 1
 operator by_any<T>(v: dict<str, list<T, 2>>) -> i64
 impl const fn by_any<T>(v: dict<str, list<T, 2>>) -> i64 => 1
-const fn any_named(xs: list<i64, 3>) -> i64 => by_any<i64>(["a": xs[:2]])
+const fn any_named(xs: list<i64, 3>) -> i64 => by_any<i64>({"a": xs[:2]})
 const fn row(xs: list<i64, 3>) -> i64 => pick((xs[:2], 0))
 const fn listed(xs: list<i64, 3>) -> i64 => each_of([xs[:2], xs[1:]])
 const fn nested(xs: list<i64, 3>) -> i64 => deep(((xs[1:], 1), 0))
-const fn keyed(xs: list<i64, 3>) -> i64 => by_name(["a": xs[1:]])
+const fn keyed(xs: list<i64, 3>) -> i64 => by_name({"a": xs[1:]})
 const fn chosen(xs: list<i64, 3>, c: bool) -> i64 => pick(if c { (xs[:2], 0) } else { ({ xs[1:] }, 1) })
 const fn beside(xs: list<i64, 3>, ys: list<i64, 2>, c: bool) -> i64 => pick((if c { ys } else { xs[:2] }, 0))
 const fn listed_beside(xs: list<i64, 3>, ys: list<i64, 2>) -> i64 => each_of([ys, xs[:2]])
@@ -1265,13 +1287,13 @@ const fn keyed<K, T>(v: dict<K, list<T, 2>>, one: T) -> T => one
 const fn sets<T>(v: set<list<T, 2>>) -> i64 => 1
 const fn nested<T>(v: list<dict<str, list<T, 2>>>) -> i64 => 1
 struct Rows<T> { rows: dict<str, list<T, 2>> }
-const fn in_a_dict(xs: list<i64, 3>) -> i64 => named(["a": xs[:2]])
-const fn in_an_explicit_dict(xs: list<i64, 3>) -> i64 => named<i64>(["a": xs[:2]])
-const fn in_two_entries(xs: list<i64, 3>) -> i64 => keyed(["a": xs[:2], "b": xs[1:]], 3)
-const fn in_a_set(xs: list<i64, 3>) -> i64 => sets([xs[:2]])
-const fn in_a_nested_dict(xs: list<i64, 3>) -> i64 => nested([["a": xs[:2]]])
-const fn in_a_field(xs: list<i64, 3>) -> Rows<i64> => Rows(rows: ["a": xs[:2]])
-const fn in_a_chosen_dict(xs: list<i64, 3>, c: bool) -> i64 => named(if c { ["a": xs[:2]] } else { ["b": xs[1:]] })
+const fn in_a_dict(xs: list<i64, 3>) -> i64 => named({"a": xs[:2]})
+const fn in_an_explicit_dict(xs: list<i64, 3>) -> i64 => named<i64>({"a": xs[:2]})
+const fn in_two_entries(xs: list<i64, 3>) -> i64 => keyed({"a": xs[:2], "b": xs[1:]}, 3)
+const fn in_a_set(xs: list<i64, 3>) -> i64 => sets({xs[:2],})
+const fn in_a_nested_dict(xs: list<i64, 3>) -> i64 => nested([{"a": xs[:2]}])
+const fn in_a_field(xs: list<i64, 3>) -> Rows<i64> => Rows(rows: {"a": xs[:2]})
+const fn in_a_chosen_dict(xs: list<i64, 3>, c: bool) -> i64 => named(if c { {"a": xs[:2]} } else { {"b": xs[1:]} })
 const fn assigned(xs: list<i64, 3>) -> i64 {
     var y: i64
     return beside(({
@@ -1309,8 +1331,8 @@ const fn unsized(xs: list<i64, 3>) -> i64 => all(xs[:2]) + len(whole(xs[1:]))
 const fn fewer(xs: list<i64, 3>) -> i64 => d(xs[2:]) #! type/type.mismatch TYPE-10
 const fn fewer_explicit(xs: list<i64, 3>) -> i64 => d<i64>(xs[2:]) #! type/type.mismatch TYPE-10
 const fn another(xs: list<i64, 3>) -> i64 => d<str>(xs[:2]) #! type/type.mismatch EXPR-5
-const fn fewer_named(xs: list<i64, 3>) -> i64 => named(["a": xs[2:]]) #! type/type.mismatch TYPE-10
-const fn fewer_named_explicit(xs: list<i64, 3>) -> i64 => named<i64>(["a": xs[2:]]) #! type/type.mismatch TYPE-10
+const fn fewer_named(xs: list<i64, 3>) -> i64 => named({"a": xs[2:]}) #! type/type.mismatch TYPE-10
+const fn fewer_named_explicit(xs: list<i64, 3>) -> i64 => named<i64>({"a": xs[2:]}) #! type/type.mismatch TYPE-10
 const fn uncounted(xs: list<i64, 3>) -> i64 => count(xs[:2]) #! type/type.mismatch TYPE-10
 const fn unassigned(xs: list<i64, 3>) -> i64 {
     var y: i64
@@ -1369,9 +1391,9 @@ const fn wrong_text(text: str) -> i64 => slice<str, i64>(text, 2) #! operator/op
 const fn literal() -> list<f64> => slice<list<f64>, list<f64>>([1, 2], 1)
 const fn wrong_result(row: tuple<i64, str>) -> tuple<i64> => slice<tuple<i64, str>, tuple<i64>>(row, 1) #! type/type.mismatch EXPR-5
 const fn wrong_sequence(row: tuple<i64, str>) -> tuple<str> => slice<tuple<str, str>, tuple<str>>(row, 1) #! type/type.mismatch EXPR-5
-const fn text_of_row(row: tuple<i64, str>) -> tuple<str> => slice<str, tuple<str>>(row, 1) #! type/type.mismatch EXPR-5
-const fn text_of_list(xs: list<i64, 3>) -> list<i64, 2> => slice<str, list<i64, 2>>(xs, 1) #! type/type.mismatch EXPR-5
-const fn list_of_row(row: tuple<i64, i64>) -> tuple<i64> => slice<list<i64>, tuple<i64>>(row, 1) #! type/type.mismatch EXPR-5
+const fn text_of_row(row: tuple<i64, str>) -> tuple<str> => slice<str, tuple<str>>(row, 1) #! operator/operator.no_candidate GEN-5
+const fn text_of_list(xs: list<i64, 3>) -> list<i64, 2> => slice<str, list<i64, 2>>(xs, 1) #! operator/operator.no_candidate GEN-5
+const fn list_of_row(row: tuple<i64, i64>) -> tuple<i64> => slice<list<i64>, tuple<i64>>(row, 1) #! operator/operator.no_candidate GEN-5
 const fn sized_of_unsized(xs: list<i64, 3>) -> list<i64, 2> => slice<list<i64>, list<i64, 2>>(xs, 1) #! operator/operator.no_candidate GEN-5
 "#,
     );
@@ -1575,6 +1597,36 @@ fn fallible_named(xs: atomic<result<list<i64>, error>>) -> list<i64> => slice(xs
     }
 }
 
+/// GEN-21h, EXPR-35: core's `slice` takes no tuple, and an atomic that can
+/// publish a null has no children, so a graph is told to read one in a node.
+#[test]
+fn a_nullable_tuple_in_an_atomic_is_sliced_in_a_node() {
+    let checked = sliced(
+        r#"module m
+fn brackets(xs: atomic<tuple<i64, str>?>) -> tuple<str> => xs[1:] #! type/type.mismatch GEN-21
+fn named(xs: atomic<tuple<i64, str>?>) -> tuple<str> => slice(xs, 1) #! type/type.mismatch GEN-21
+fn empty(xs: atomic<tuple<i64, str>?>) -> tuple<> => xs[2:] #! type/type.mismatch GEN-21
+fn generic<T>(xs: T) -> tuple<str> => xs[1:]
+fn instance(xs: atomic<tuple<i64, str>?>) -> tuple<str> => generic(xs) #! type/type.mismatch GEN-21
+fn plain(xs: atomic<tuple<i64, str>>) -> tuple<str> => xs[1:]
+fn node(xs: atomic<tuple<i64, str>?>) -> tuple<str> {
+    when valid(xs) { return xs[1:] }
+}
+fn proved(xs: atomic<tuple<i64, str>?>) -> str {
+    when {
+        if xs == null { return "none" }
+        return xs[1:][0]
+    }
+}
+"#,
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "this is a connection of `atomic<tuple<i64, str>?>`, and a slice is taken of a \
+         `tuple<i64, str>`: read it in a node, which says what a null or a failure does"
+    );
+}
+
 /// GEN-8, GEN-19e, GEN-19f: the S written for a slice is held to what is
 /// sliced once its result and its nullable are read, as the type written for
 /// an index is. One written with them takes the value whole first.
@@ -1772,6 +1824,46 @@ fn grouped_slice_callees_take_the_candidates_size() {
 operator take(xs: list<i64, 2>) -> i64
 impl const fn take(xs: list<i64, 2>) -> i64 => xs[0]
 const fn head_of(xs: list<i64, 3>) -> i64 => take(((slice))(xs, 0, 2))
+"#,
+    );
+}
+
+/// EXPR-35, GEN-5, ERR-9 (#4631): an end or a step that is rejected itself
+/// says nothing of the candidates of `slice`, of a row of any kind, of a type
+/// of the program and of a connection.
+#[test]
+fn a_part_that_names_nothing_is_reported_alone() {
+    sliced(
+        r#"module m
+struct Track { points: list<f64> }
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track => sequence
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64, end: i64? = null, step: i64 = 1) -> Track => sequence
+const fn begin(xs: list<i64>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn end(xs: list<i64>) -> list<i64> => xs[1:nothing] #! name/name.unknown UNIT-10
+const fn step(xs: list<i64>) -> list<i64> => xs[1:2:nothing] #! name/name.unknown UNIT-10
+const fn text(text: str) -> str => text[nothing:] #! name/name.unknown UNIT-10
+const fn data(data: bytes) -> bytes => data[nothing:] #! name/name.unknown UNIT-10
+const fn sized(xs: list<i64, 3>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn track(t: Track) -> Track => t[nothing:] #! name/name.unknown UNIT-10
+const fn early(xs: list<i64>) -> list<i64> {
+    let taken = xs[later:] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[later:]
+}
+const fn early_end(xs: list<i64>) -> list<i64> {
+    let taken = xs[0:later] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[:later]
+}
+const fn early_step(xs: list<i64>) -> list<i64> {
+    let taken = xs[0:2:later] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[::later]
+}
+fn wired(xs: list<i64>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+fn composed(xs: list<i64, 3>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn known(xs: list<i64>, n: i64, m: i64?) -> list<list<i64>> => [xs[n:], xs[m:], xs[n:m:n]]
+const fn known_track(t: Track, n: i64) -> Track => t[n:]
 "#,
     );
 }

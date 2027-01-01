@@ -14,7 +14,7 @@ it explains:
 | --- | --- |
 | `examples/NAME/README.md` | `examples/NAME/` |
 | `docs/releases/VERSION.md` | `docs/releases/VERSION/` |
-| [`docs/cheat-sheet.md`](cheat-sheet.md) | `docs/cheat-sheet/` |
+| [`docs/cheat-sheet.md`](cheat-sheet.md), and the page of each topic, `docs/cheat-sheet/TOPIC.md` | `docs/cheat-sheet/` |
 
 The examples are found by listing `examples/`, and the release notes by
 listing `docs/releases/`. Another kind of document is
@@ -30,11 +30,27 @@ expected output.
 ## What a document shows
 
 1. **Commands and output.** A `console` fence holds `$ hgl ARGS` lines,
-   each followed by the standard output it prints, exactly. A `? N` line
+   each followed by the standard output it prints. A `? N` line
    straight after the command says it exits with status N; with none, it
    exits with 0. The arguments are split as a POSIX shell splits them.
    Each command runs with the built `hgl`, in a copy of the source
    directory: the checkout is not written.
+
+   In an example's README, a line containing only `...` stands for zero
+   or more whole lines of output. The lines shown still match in order,
+   and the exit status is checked separately. For an example's `hgl test`
+   run, show a few cases, including a passing executable case. Put `...`
+   before, between and after the shown cases so added cases and totals
+   can fall in those gaps.
+
+   An example's README leaves out the line number of a rejection case, which
+   `hgl test` prints: it shows `FILE NAME` for `FILE:LINE NAME`, as in
+   `passed   rejection   ./generic_stats.hgl const fn mixed_currencies`. So
+   moving a declaration changes no README. Release notes show the output
+   exactly, line numbers included.
+
+   This transcript shows the exit status and summary when no target is
+   given.
 
    ````markdown
    ```console
@@ -48,6 +64,10 @@ expected output.
    executable cases: 4 not run: no target was given to run a test on
    ```
    ````
+
+   What a program writes to standard output is part of what `hgl run`
+   prints, before the run's publications. What it writes to standard error
+   is not compared.
 
    A `console no-run` fence is shown only, for a run whose output is not
    fixed, such as one in real time; the text says so.
@@ -79,11 +99,13 @@ expected output.
 6. **The index**, `examples/README.md`, links every `examples/NAME/` once,
    under a `##` heading that is its feature area, and each of its links
    resolves.
-7. **The cheat sheet.** The code in the first cell of each table row is in
-   a source, line breaks aside. What the release refuses or the target
+7. **The cheat sheet.** `docs/cheat-sheet.md` is the index, and links each
+   topic's page. The pages share the sources, and are one entry in
+   `checked_documents`. On each page, the code in the first cell of each
+   table row is in a source, line breaks aside. What the release refuses or the target
    declines is in the sources named `not_yet_*.hgl`, and a row says "not
-   yet" where its code is only there. The page shows no command: the tests
-   of its sources run on `hgraph`, where each passes but those of the
+   yet" where its code is only there. The pages show no command: the tests
+   of their sources run on `hgraph`, where each passes but those of the
    `not_yet_*.hgl` sources, which must not run. So a change that closes a
    gap fails here until it corrects the row.
 
@@ -95,8 +117,9 @@ where it runs no test, as with no target it runs none. A rejection case
 
 - `cargo test --workspace` checks items 2 to 7 for every checked document
   in `crates/hgl_cli/tests/documents.rs` without a C++ SDK.
-  It also checks that each rejection case item 1 lists as `FILE:LINE NAME`
-  is one the runner finds in the sources, at that line and by that name.
+  It also checks that each rejection case item 1 lists is one the runner
+  finds in the sources: by file and name in an example's README, and at its
+  line too in release notes.
   `every_checked_document_has_an_ignored_test`, in the `hgraph` test
   program but not ignored, checks that each document has a test there that
   the program lists as ignored.
@@ -131,4 +154,5 @@ and the author says so in Ready. Where the example has no point without
 the feature, the author sends `blocked`.
 
 A change that adds a capability adds an example or extends one, where a
-practical one exists, and links it from the release notes.
+practical one exists, and links it from the release notes. A new example is
+better than a longer one.

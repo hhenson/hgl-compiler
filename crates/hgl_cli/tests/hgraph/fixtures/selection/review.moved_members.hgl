@@ -1,0 +1,299 @@
+module review.moved_members
+
+# eval-run: compiler, 17 tests: the members that hgraph's links say a set's reader held before it moved #3021 #4911
+# CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c: a move to another set adds what the
+# reader did not hold and removes what it holds no more. Two sets with the same
+# members give a tick that names no change.
+
+# Whether nothing was added, and whether nothing was removed.
+fn quiet_sides(names: set<i64>) -> tuple<bool, bool> {
+    when modified(names) {
+        let none: set<i64> = {,}
+        let change = delta_value(names)
+        return (change.added == none, change.removed == none)
+    }
+}
+
+# The third cycle of `b` makes the two replays two inputs.
+fn by_if(side: bool, a: set<i64>, b: set<i64>) -> tuple<bool, bool> => quiet_sides(if side { a } else { b })
+
+test an_if_between_equal_sets {
+    assert eval by_if(side: [true, false], a: [{1, 2}], b: [{1, 2}, _, {3,}]) ==
+        [(false, true), (true, true), (false, false)]
+}
+
+fn routed(venue: i64, a: set<i64>, b: set<i64>) -> set<i64> {
+    switch venue {
+        case 1: return a
+        default: return b
+    }
+}
+fn by_switch(venue: i64, a: set<i64>, b: set<i64>) -> tuple<bool, bool> => quiet_sides(routed(venue, a, b))
+
+test a_switch_between_equal_sets {
+    assert eval by_switch(venue: [1, 2], a: [{1, 2}], b: [{1, 2}, _, {3,}]) ==
+        [(false, true), (true, true), (false, false)]
+}
+
+fn pick(side: bool, ref a: set<i64>, ref b: set<i64>) -> ref set<i64> {
+    when modified(side) {
+        if side { return a }
+        return b
+    }
+}
+fn by_reference(side: bool, a: set<i64>, b: set<i64>) -> tuple<bool, bool> => quiet_sides(pick(side, a, b))
+fn by_key(key: str, rows: dict<str, set<i64>>) -> tuple<bool, bool> => quiet_sides(rows[key])
+
+test a_reference_and_a_key_between_equal_sets {
+    assert eval by_reference(side: [true, false], a: [{1, 2}], b: [{1, 2}, _, {3,}]) ==
+        [(false, true), (true, true), (false, false)]
+    assert eval by_key(key: ["a", "b"], rows: [{"a": {1, 2}, "b": {1, 2}}]) == [(false, true), (true, true)]
+}
+
+# The controls: other members are a change, on one side or on both.
+test other_members_are_a_change {
+    assert eval by_if(side: [true, false], a: [{1, 2}], b: [{2, 3}]) == [(false, true), (false, false)]
+    assert eval by_if(side: [true, false], a: [{1, 2}], b: [{1, 2, 3}]) == [(false, true), (false, true)]
+    assert eval by_if(side: [true, false], a: [{1, 2}], b: [{1,}]) == [(false, true), (true, false)]
+}
+
+# CTRL-13.2: the set left behind loses its members in the cycle of the move. The
+# reader held them until then.
+fn withdrawn(step: i64) -> set<i64> {
+    inject out
+    when {
+        if step == 0 { return {1, 2} }
+        invalidate(out)
+    }
+}
+fn from_a_withdrawn_set(side: bool, step: i64, b: set<i64>) -> tuple<bool, bool> => by_if(side, withdrawn(step), b)
+
+test a_set_cleared_as_the_reader_leaves_was_held {
+    assert eval from_a_withdrawn_set(side: [true, false], step: [0, 1], b: [{1, 2}]) == [(false, true), (true, true)]
+    assert eval from_a_withdrawn_set(side: [true, false], step: [0, 1], b: [{2, 3}]) == [(false, true), (false, false)]
+}
+
+# CTRL-13.1, TYPE-16c: an entry that is a set with the members held has no update.
+fn no_row_changed(rows: dict<str, set<i64>>) -> bool {
+    when modified(rows) {
+        for name, row in delta_value(rows).updated { return false }
+        return true
+    }
+}
+fn by_rows(side: bool, a: dict<str, set<i64>>, b: dict<str, set<i64>>) -> bool =>
+    no_row_changed(if side { a } else { b })
+
+test an_equal_row_has_no_update {
+    assert eval by_rows(side: [true, false], a: [{"r": {1, 2}}], b: [{"r": {1, 2}}, _, {"r": {3,}}]) ==
+        [false, true, false]
+    assert eval by_rows(side: [true, false], a: [{"r": {1, 2}}], b: [{"r": {1, 3}}]) == [false, false]
+}
+
+# TYPE-16c: two sets with no member are values too. One that the reader did not
+# hold before is an update, though its delta names no member.
+test an_empty_row_is_an_update_only_as_it_comes {
+    assert eval by_rows(side: [true, false], a: [{"r": {,}}], b: [{"r": {,}}, _, {"r": {3,}}]) ==
+        [false, true, false]
+    assert eval by_rows(side: [true, false], a: [{"q": {1,}}], b: [{"q": {1,}, "r": {,}}]) == [false, false]
+}
+
+# CTRL-13.1, TYPE-16c: the same of a row that holds the set, at any depth.
+struct Team {
+    names: set<i64>
+}
+fn no_team_changed(teams: dict<str, Team>) -> bool {
+    when modified(teams) {
+        for name, team in delta_value(teams).updated { return false }
+        return true
+    }
+}
+fn by_teams(side: bool, a: dict<str, Team>, b: dict<str, Team>) -> bool =>
+    no_team_changed(if side { a } else { b })
+fn no_group_changed(groups: dict<str, dict<str, set<i64>>>) -> bool {
+    when modified(groups) {
+        for name, group in delta_value(groups).updated { return false }
+        return true
+    }
+}
+fn by_groups(side: bool, a: dict<str, dict<str, set<i64>>>, b: dict<str, dict<str, set<i64>>>) -> bool =>
+    no_group_changed(if side { a } else { b })
+
+test a_row_that_holds_an_equal_set_has_no_update {
+    assert eval by_teams(side: [true, false], a: [{"r": Team(names: {1, 2})}],
+        b: [{"r": Team(names: {1, 2})}, _, {"r": Team(names: {3,})}]) == [false, true, false]
+    assert eval by_teams(side: [true, false], a: [{"r": Team(names: {1, 2})}],
+        b: [{"r": Team(names: {1, 3})}]) == [false, false]
+    assert eval by_groups(side: [true, false], a: [{"r": {"k": {1, 2}}}],
+        b: [{"r": {"k": {1, 2}}}, _, {"r": {"k": {3,}}}]) == [false, true, false]
+}
+
+test a_row_that_comes_with_nothing_in_it_is_an_update {
+    assert eval by_groups(side: [true, false], a: [{"r": {"k": {1, 2}}}],
+        b: [{"r": {"k": {1, 2}}, "s": {:}}]) == [false, false]
+}
+
+# CTRL-13.1, TIME-10: the same of a position of a fixed list. The set in it still ticks.
+fn no_place_changed(places: list<set<i64>, 1>) -> bool {
+    when modified(places) {
+        for index, place in delta_value(places).updated { return false }
+        return true
+    }
+}
+fn by_places(side: bool, a: list<set<i64>, 1>, b: list<set<i64>, 1>) -> bool =>
+    no_place_changed(if side { a } else { b })
+fn pick_places(side: bool, ref a: list<set<i64>, 1>, ref b: list<set<i64>, 1>) -> ref list<set<i64>, 1> {
+    when modified(side) {
+        if side { return a }
+        return b
+    }
+}
+fn by_place_reference(side: bool, a: list<set<i64>, 1>, b: list<set<i64>, 1>) -> bool =>
+    no_place_changed(pick_places(side, a, b))
+fn in_place(side: bool, a: list<set<i64>, 1>, b: list<set<i64>, 1>) -> tuple<bool, bool> {
+    let places = if side { a } else { b }
+    return quiet_sides(places[0])
+}
+
+test an_equal_place_has_no_update {
+    assert eval by_places(side: [true, false], a: [[{1, 2}]], b: [[{1, 2}], _, [{3,}]]) == [false, true, false]
+    assert eval by_places(side: [true, false], a: [[{1, 2}]], b: [[{1, 3}]]) == [false, false]
+    assert eval by_place_reference(side: [true, false], a: [[{1, 2}]], b: [[{1, 2}], _, [{3,}]]) ==
+        [false, true, false]
+    assert eval in_place(side: [true, false], a: [[{1, 2}]], b: [[{1, 2}], _, [{3,}]]) ==
+        [(false, true), (true, true), (false, false)]
+}
+
+# CTRL-13.1, TYPE-16c: a fixed list in a fixed list. A first selection gives each
+# position. A scalar is an update also where it is equal, and an equal set is none.
+fn no_row_of_sets_changed(rows: list<list<set<i64>, 1>, 1>) -> bool {
+    when modified(rows) {
+        for index, row in delta_value(rows).updated { return false }
+        return true
+    }
+}
+fn by_rows_of_sets(side: bool, a: list<list<set<i64>, 1>, 1>, b: list<list<set<i64>, 1>, 1>) -> bool =>
+    no_row_of_sets_changed(if side { a } else { b })
+fn number_told(rows: list<list<i64, 1>, 1>) -> i64 {
+    when modified(rows) {
+        for index, row in delta_value(rows).updated {
+            for place, number in row.updated { return number }
+        }
+        return 0
+    }
+}
+fn by_rows_of_numbers(side: bool, a: list<list<i64, 1>, 1>, b: list<list<i64, 1>, 1>) -> i64 =>
+    number_told(if side { a } else { b })
+
+test a_list_in_a_list_follows_what_it_holds {
+    assert eval by_rows_of_sets(side: [true, false], a: [[[{1, 2}]]], b: [[[{1, 2}]], _, [[{3,}]]]) ==
+        [false, true, false]
+    assert eval by_rows_of_sets(side: [true, false], a: [[[{1, 2}]]], b: [[[{1, 3}]]]) == [false, false]
+    assert eval by_rows_of_numbers(side: [true, false], a: [[[9]]], b: [[[9]], _, [[7]]]) == [9, 9, 7]
+}
+
+# CTRL-13.3: replays that are alike are one set, which both branches give. The
+# reader holds its members already. A first selection, and one after a loss of
+# the condition, add them all (CTRL-13.6).
+fn members(first: bool, a: set<str>, b: set<str>) -> set<str> => if first { a } else { b }
+fn same_ids(side: bool, ids: set<i64>) -> tuple<bool, bool> => quiet_sides(if side { ids } else { ids })
+fn condition(step: i64) -> bool {
+    inject out
+    when {
+        if step == 2 { invalidate(out) } else { return step == 0 }
+    }
+}
+fn same_ids_by_step(step: i64, ids: set<i64>) -> tuple<bool, bool> => same_ids(condition(step), ids)
+
+test a_set_sampled_again_adds_nothing {
+    assert eval members([true, false], [{"a",}, _], [{"a",}, _]) == [{"a",}, delta<set<str>>()]
+    assert eval members([true, false], [{"a", "b"}, _], [{"b", "c"}, _]) ==
+        [{"a", "b"}, delta<set<str>>(added: {"c",}, removed: {"a",})]
+    assert eval same_ids(side: [true, false, true], ids: [{1, 2}]) == [(false, true), (true, true), (true, true)]
+    assert eval same_ids_by_step(step: [0, 1, 2, 0], ids: [{1, 2}]) ==
+        [(false, true), (true, true), _, (false, true)]
+}
+
+# The set's own changes of the cycle are those of the sample.
+test a_set_sampled_again_as_it_changes_gives_the_change {
+    assert eval same_ids(side: [true, false], ids: [{1, 2}, delta<set<i64>>(added: {3,})]) ==
+        [(false, true), (false, true)]
+    assert eval same_ids(side: [true, false], ids: [{1, 2}, delta<set<i64>>(removed: {1,})]) ==
+        [(false, true), (true, false)]
+    assert eval same_ids(side: [true, false], ids: [_, {1, 2}]) == [_, (false, true)]
+}
+
+# CTRL-13.1, CTRL-13.2: a dictionary. An equal scalar is an update, an equal set
+# is none, and a key that leaves in the cycle is removed.
+fn same_rows(side: bool, rows: dict<str, set<i64>>) -> bool => no_row_changed(if side { rows } else { rows })
+
+# Whether no key was removed, and whether "y" alone was.
+fn book_sides(book: dict<str, i64>) -> tuple<bool, bool> {
+    when modified(book) {
+        let none: set<str> = {,}
+        let last: set<str> = {"y",}
+        let change = delta_value(book)
+        return (change.removed == none, change.removed == last)
+    }
+}
+fn same_book(side: bool, book: dict<str, i64>) -> tuple<bool, bool> => book_sides(if side { book } else { book })
+
+test a_dictionary_sampled_again_follows_its_entries {
+    assert eval same_rows(side: [true, false], rows: [{"r": {1, 2}}]) == [false, true]
+    assert eval same_rows(side: [true, false], rows: [{"r": {1, 2}}, {"r": {1, 3}}]) == [false, false]
+    # The source gives the held set again, or a new entry that is empty, in the cycle.
+    assert eval same_rows(side: [true, false], rows: [{"r": {1, 2}}, {"r": {1, 2}}]) == [false, true]
+    assert eval same_rows(side: [true, false], rows: [{"r": {,}}, {"r": {,}}]) == [false, true]
+    assert eval same_rows(side: [true, false], rows: [{"r": {1, 2}}, {"r": {1, 2}, "s": {,}}]) == [false, false]
+    assert eval same_book(side: [true, false], book: [{"x": 1, "y": 2}]) == [(true, false), (true, false)]
+    assert eval same_book(side: [true, false],
+        book: [{"x": 1, "y": 2}, delta<dict<str, i64>>(removed: {"y",})]) == [(true, false), (false, true)]
+}
+
+# CTRL-13.2, CTRL-13.4: a growing list. Its size is news only where it changed.
+# Whether no position was removed, whether 1 alone was, and whether there is no size.
+fn list_sides(sizes: list<i64>) -> tuple<bool, bool, bool> {
+    when modified(sizes) {
+        let none: set<i64> = {,}
+        let last: set<i64> = {1,}
+        let change = delta_value(sizes)
+        return (change.removed == none, change.removed == last, change.size_modified == null)
+    }
+}
+fn same_sizes(side: bool, sizes: list<i64>) -> tuple<bool, bool, bool> =>
+    list_sides(if side { sizes } else { sizes })
+
+test a_growing_list_sampled_again_gives_a_size_that_changed {
+    assert eval same_sizes(side: [true, false], sizes: [[1, 2]]) ==
+        [(true, false, false), (true, false, true)]
+    assert eval same_sizes(side: [true, false],
+        sizes: [[1, 2], delta<list<i64>>(removed: {1,}, size_modified: 1)]) ==
+        [(true, false, false), (false, true, false)]
+}
+
+# CTRL-13.1: a position that was there with no value, and gets an empty set in the
+# cycle, is an update. The one beside it is given again as it was, and is none.
+fn position_told(rows: list<set<i64>>) -> i64 {
+    when modified(rows) {
+        for index, row in delta_value(rows).updated { return index }
+        return 9
+    }
+}
+fn same_positions(side: bool, rows: list<set<i64>>) -> i64 => position_told(if side { rows } else { rows })
+
+test a_position_with_its_first_value_is_an_update {
+    assert eval same_positions(side: [true, false, true], rows: [
+        delta<list<set<i64>>>(updated: {0: delta<set<i64>>(added: {1,})}, size_modified: 2),
+        [{1,}, {,}],
+        _,
+    ]) == [0, 1, 9]
+}
+
+# CTRL-13.1: the entries of a map's result follow outputs of their own.
+fn given_row(row: set<i64>) -> set<i64> => row
+fn same_mapped(side: bool, rows: dict<str, set<i64>>) -> bool => same_rows(side, map(given_row, rows))
+
+test a_mapped_dictionary_sampled_again_follows_its_entries {
+    assert eval same_mapped(side: [true, false], rows: [{"r": {1, 2}}]) == [false, true]
+    assert eval same_mapped(side: [true, false], rows: [{"r": {1, 2}}, {"r": {1, 3}}]) == [false, false]
+    assert eval same_mapped(side: [true, false], rows: [{"r": {1, 2}}, {"r": {1, 2}, "s": {,}}]) == [false, false]
+}

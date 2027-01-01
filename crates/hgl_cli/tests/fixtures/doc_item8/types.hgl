@@ -14,7 +14,7 @@ export const inferred_result: i64 = (fn(n) => n)(n)
 export const nested_result: i64 = (fn(n: i64) => (fn(value: i64) => n + value)(1))(n)
 export const block_result: i64 = (fn(n: i64) { n })(n)
 export const fn with_default(value: i64 = (fn(n: i64) => n)(n)) -> i64 => value
-export const entries: dict<str, i64> = ["a": 1, "b": 2]
+export const entries: dict<str, i64> = {"a": 1, "b": 2}
 export const summed: i64 = {
     var acc = 0
     for key, value in entries { acc = acc + value }

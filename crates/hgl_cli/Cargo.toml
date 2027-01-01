@@ -25,6 +25,7 @@ hgl_parser.workspace = true
 hgl_analyser.workspace = true
 hgl_lower.workspace = true
 hgl_doc.workspace = true
+hgl_format.workspace = true
 hgl_runner.workspace = true
 hgl_driver.workspace = true
 hgl_targets.workspace = true
@@ -34,6 +35,8 @@ clap.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+hgl_fetch = { workspace = true, features = ["test_hooks"] }
+hgl_test_paths.workspace = true
 blake3.workspace = true
 hgl_hgraph.workspace = true
 pulldown-cmark.workspace = true

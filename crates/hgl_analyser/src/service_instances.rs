@@ -20,14 +20,15 @@ use crate::channel_sites::ChannelSiteChecks;
 use crate::const_inputs::ConstInputs;
 use crate::declared::MemberTypes;
 use crate::values::InstanceRequests;
+use crate::values::instance_walk::check_bind_instances;
 use easy_ext::ext;
 use hgl_diagnostics::{Diagnostics, Location, Severity};
 
-use crate::declared::placed;
+use crate::declared::{lone_parameter, placed};
 use crate::hir::{Bind, Callee, Expr, ExprKind, Stmt, TypePackArgument};
 use crate::instance_set::{InstanceInputs, InstanceState, bounded_instance_key};
 use crate::program::{DeclarationKind, InterfaceKind, Program};
-use crate::services::{kind_of, lone_parameter, sent, signature_of};
+use crate::services::{kind_of, sent, signature_of};
 use crate::types::{Argument, Type};
 use crate::values::{ServedArguments, applied_bind, interface_signature, types_may_meet};
 
@@ -141,7 +142,7 @@ impl Program {
                 for (_, argument) in &mut served.arguments {
                     *argument = placed(argument, &map);
                 }
-                let given = ServedArguments::of(&served, signature_of(self, interface)?)?;
+                let given = ServedArguments::of(self, &served, signature_of(self, interface)?)?;
                 Some(ServedInstance {
                     interface,
                     generics: given.generics,
@@ -219,7 +220,7 @@ impl Program {
     /// Checks `GEN-7` body obligations for a batch of applied adaptor calls
     /// (SVC-35, GEN-7).
     pub fn check_adaptor_instances(&self, calls: &[&Expr], diagnostics: &mut Diagnostics) {
-        crate::values::check_bind_instances(self, calls, diagnostics);
+        check_bind_instances(self, calls, diagnostics);
     }
 
     /// Checks the body of an adaptor instantiation that `bind` makes
@@ -233,7 +234,7 @@ impl Program {
     ) {
         let before = diagnostics.len();
         if check_gen7 {
-            crate::values::check_bind_instances(self, &[&bind.call], diagnostics);
+            check_bind_instances(self, &[&bind.call], diagnostics);
         }
         if diagnostics.len() != before {
             return;

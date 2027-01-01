@@ -1,7 +1,5 @@
-// The reads that are checked when they run, which the generated code calls
-// where the compiler cannot prove the read sound: a payload that may not be
-// there (TIME-1, ERR-14) and a position that may be outside a list (EXPR-3,
-// EXPR-7).
+// Failure reporting for checked reads (TIME-1, ERR-14) and list indexing
+// (EXPR-3, EXPR-7). The temporal payload read is in endpoints.h.
 #pragma once
 
 #include <hglrt/failure.h>
@@ -19,9 +17,6 @@
 
 namespace hglrt {
 
-template <class Schema>
-struct endpoint_read;
-
 /// Fails a read that needs a value which is not there, with the code
 /// `value.unset_read` (TIME-1, ERR-14; the catalogue: "Executed operation
 /// requires an unset ordinary payload, a collection's child that is not
@@ -29,24 +24,6 @@ struct endpoint_read;
 /// valid"). `message` says what was read.
 [[noreturn]] void unset_read(std::string message = "a part that has not published is read",
                              std::source_location where = std::source_location::current());
-
-/// The value of the endpoint `input`, a typed hgraph input view, read where
-/// the read is checked when it runs (ERR-14): "a child that is not valid
-/// fails the read with `value.unset_read`".
-template <class Input>
-auto checked_value(const Input& input, std::source_location where = std::source_location::current())
-    -> std::remove_cvref_t<decltype(input.value())> {
-    if (!input.valid()) {
-        unset_read("the child read is not valid", where);
-    }
-    // TYPE-3: a polymorphic TS exposes its concrete leaf. The typed SDK
-    // read expects an exact schema, so let that form read the leaf itself.
-    if constexpr (requires { endpoint_read<typename Input::schema>::atomic_value(input); }) {
-        return endpoint_read<typename Input::schema>::atomic_value(input);
-    } else {
-        return input.value();
-    }
-}
 
 namespace detail {
 /// The error of an unset read in a place that takes a result (ERR-14).
@@ -129,6 +106,20 @@ const T& item(const std::array<T, N>& values, i64 index,
 template <class T, std::size_t N>
 T& item(std::array<T, N>& values, i64 index, std::source_location where = std::source_location::current()) {
     return values[detail::list_position(index, N, where)];
+}
+
+/// FN-15: the signed argument becomes an absolute position on first use.
+/// Recheck that position on writeback because the list may have shrunk.
+struct PlaceIndex {
+    i64 index;
+};
+
+template <class List>
+decltype(auto) item(List& values, PlaceIndex& held,
+                    std::source_location where = std::source_location::current()) {
+    const auto position = detail::list_position(held.index, values.size(), where);
+    held.index = static_cast<i64>(position);
+    return values[position];
 }
 
 /// `values[index]` of a fixed list that ends with the read's statement: the

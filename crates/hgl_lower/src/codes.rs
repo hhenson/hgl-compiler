@@ -1,5 +1,5 @@
 //! The diagnostic codes this stage reports of its own: those of a run's
-//! admission (RUN-2, SVC-11). The specification's catalogue has no row for
+//! admission (RUN-2, SVC-11), and a fault of its own. The specification's catalogue has no row for
 //! one yet (hgl_spec#479), so each is local. Beside them are the catalogued
 //! codes that a target fails a dispatch call with, as its plan says (GEN-42).
 
@@ -44,10 +44,6 @@ pub mod local {
     /// node: not written yet, and no failure of admission.
     pub const CHILD_CYCLE: &str = "services.child_cycle";
 
-    /// A run whose feedbacks, or whose cycle, only the building of its
-    /// graph decides: not written yet, and no failure of admission.
-    pub const WIRED_TIMING: &str = "services.wired_timing";
-
     /// A `path` that is a constant the compiler does not work out, of a
     /// `bind` or of a call the run reaches (SVC-3 item 2, UNIT-13).
     pub const PATH_UNREAD: &str = "admission.path_unread";
@@ -62,6 +58,10 @@ pub mod local {
     /// known.
     pub const GRAPH_UNMADE: &str = "admission.graph_unmade";
 
+    /// What a check before lowering was to reject: a fault of this compiler
+    /// ([`RULED_OUT`](crate::reasons::RULED_OUT)).
+    pub const COMPILER_FAULT: &str = "compiler.fault";
+
     /// Every local code of this stage.
     pub const ALL: [&str; 12] = [
         NOT_BOUND,
@@ -72,9 +72,9 @@ pub mod local {
         CALL_CYCLE,
         CONNECTION_CYCLE,
         CHILD_CYCLE,
-        WIRED_TIMING,
         PATH_UNREAD,
         ARGUMENTS_UNREAD,
         GRAPH_UNMADE,
+        COMPILER_FAULT,
     ];
 }

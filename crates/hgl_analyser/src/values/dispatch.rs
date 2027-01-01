@@ -4,20 +4,22 @@
 
 mod rounds;
 
-use super::fit::{is_or_inherits, known_same, parents_above};
+use super::InstanceRequests;
+use super::fit::{is_or_inherits, known_same};
+use super::forwarding_walk::ForwardingInstance;
 use super::instantiations::dispatch_arguments;
 use super::requirements::{abstract_struct, past_the_limit};
 use super::selection::{Specific, selector_specificity};
 use super::tables::{BareReaders, BranchTables};
-use super::{ForwardingInstance, InstanceRequests};
 use crate::const_inputs::{ConstInputReads, FIXED_STORE};
-use crate::declared::MemberTypes;
+use crate::declared::{MemberTypes, parents_above};
 use crate::hir::{
     Answer, Argument as CallArgument, Body, Callee, Expr, ExprKind, Stmt, TypePackArgument,
 };
 use crate::instance_set::{InstanceKey, Request, called_or_referenced, walk_nested_calls};
+use crate::layout_queries::struct_applications;
 use crate::pack_types::PackTypes;
-use crate::program_tables::Demand;
+use crate::program_tables::{Demand, ReadInputs};
 use crate::services::signature_of;
 use crate::{
     Argument, Binding, DeclarationKind, Detail, DispatchTable, DispatchTarget, Module, NamedKind,
@@ -26,14 +28,19 @@ use crate::{
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use petgraph::graph::NodeIndex;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 type Id = (usize, usize);
 type View = (usize, Option<usize>);
 
+/// The parts of a mesh's key do not change which struct chooses (GEN-40).
 fn selector(signature: &Signature) -> Option<(usize, &Type)> {
     let (slot, parameter) = signature.positional_parameters().next()?;
     match &parameter.ty {
-        Type::Atomic(inner) => Some((slot, inner)),
+        Type::Atomic(inner) => match inner.as_ref() {
+            Type::Keyed(value, _) => Some((slot, value)),
+            value => Some((slot, value)),
+        },
         _ => None,
     }
 }
@@ -148,7 +155,8 @@ fn candidate_callee(callee: &Callee, target: &DispatchTarget) -> Callee {
 }
 
 /// GEN-39e: one implementation that a call of a dispatch can take.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "test_hooks"), derive(PartialEq))]
 pub struct DispatchArm {
     /// The candidate with its bindings, or the dispatch itself for its block.
     pub callee: Callee,
@@ -156,6 +164,9 @@ pub struct DispatchArm {
     /// of the dispatch, since options can be declared in another order.
     pub parameters: Vec<Option<usize>>,
 }
+
+#[cfg(feature = "test_hooks")]
+hgl_program::count_dispatch_comparisons!(DispatchArm, ARM_COMPARISONS, callee, parameters);
 
 impl DispatchArm {
     fn of(program: &Program, callee: &Callee, target: &DispatchTarget) -> Option<Self> {
@@ -256,6 +267,9 @@ fn tables_of<'a>(
     })
 }
 
+/// A selector type, the implementation slot it takes and that slot's target.
+type NumberedChoice<'a> = (&'a Type, usize, &'a DispatchTarget);
+
 /// GEN-39c.7, GEN-39e: the part of `table` that a call can take whose selector
 /// is known to be the struct `given`: the entries of the structs that are or
 /// inherit from it, and the block unless it is a concrete one. All of it where
@@ -265,14 +279,27 @@ fn within<'a>(
     table: &'a DispatchTable,
     given: Option<&'a Type>,
 ) -> (
-    impl Iterator<Item = &'a (Type, DispatchTarget)>,
-    Option<&'a DispatchTarget>,
+    impl Iterator<Item = NumberedChoice<'a>>,
+    Option<(usize, &'a DispatchTarget)>,
 ) {
-    let choices = table.choices.iter().filter(move |(ty, _)| {
-        given.is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
-    });
+    let choices =
+        table
+            .choices
+            .iter()
+            .zip(&table.slots)
+            .filter_map(move |((ty, target), &slot)| {
+                given
+                    .is_none_or(|known| is_or_inherits(program, ty, known) == Some(true))
+                    .then_some((ty, slot, target))
+            });
     let open = given.is_none_or(|known| abstract_struct(program, known) != Some(false));
-    (choices, table.default.as_ref().filter(|_| open))
+    (
+        choices,
+        table
+            .default_slot()
+            .zip(table.default.as_ref())
+            .filter(|_| open),
+    )
 }
 
 /// GEN-39c.7, GEN-39e: what the call of `callee` with `arguments` can choose.
@@ -290,18 +317,22 @@ pub fn dispatch_choices(
     let chooses = given.is_none_or(|ty| abstract_struct(program, ty) != Some(false));
     for (_, table) in tables_of(program, callee) {
         let mut arms: Vec<DispatchArm> = Vec::new();
-        let mut number = |target: &DispatchTarget| {
+        // GEN-39e.7: first use among the choices this call can actually take.
+        let mut numbers = vec![None; table.slots.len()];
+        let mut number = |(slot, target): (usize, &DispatchTarget)| {
+            if let Some(known) = numbers[slot] {
+                return Some(known);
+            }
             let arm = DispatchArm::of(program, callee, target)?;
-            let known = arms.iter().position(|known| *known == arm);
-            Some(known.unwrap_or_else(|| {
-                arms.push(arm);
-                arms.len() - 1
-            }))
+            let next = arms.len();
+            arms.push(arm);
+            numbers[slot] = Some(next);
+            Some(next)
         };
         let mut structs = Vec::new();
         let (choices, block) = within(program, table, given);
-        for (ty, target) in choices {
-            if let Some(arm) = number(target) {
+        for (ty, slot, target) in choices {
+            if let Some(arm) = number((slot, target)) {
                 structs.push((ty.clone(), arm));
             }
         }
@@ -347,7 +378,8 @@ pub fn dispatch_caller(
     };
     debug_assert_eq!(instance.declaration, id);
     let mut caller = instance.clone();
-    // A dispatch can also pass a slot its chosen implementation never reads.
+    // TIME-12: coverage also gives a function a slot that only fixes a store
+    // key, which lowering leaves to the graph's ordinary values.
     let demands = program.const_demands.get(&id);
     caller.constants.retain_mut(|entry| {
         let read = match demands.and_then(|slots| slots.get(&entry.slot)) {
@@ -499,6 +531,9 @@ struct Cover<'a> {
     scope: Option<TestCandidateScope>,
     structs: Vec<Type>,
     seen_types: HashSet<String>,
+    pending_instances: Vec<ForwardingInstance>,
+    seen_instances: HashMap<Id, HashSet<InstanceKey>>,
+    omitted: super::omitted_defaults::Defaults<'a>,
     type_limit: Option<Id>,
     candidates: Vec<(Id, Id)>,
     tables: Vec<Judged>,
@@ -512,6 +547,33 @@ struct Cover<'a> {
 /// taken as the struct that is given beside its slot.
 type Bind<'b, 'a> =
     &'b mut dyn FnMut((Id, &'a Signature), Option<(usize, &Type)>) -> Option<DispatchTarget>;
+
+impl ForwardingInstance {
+    // GEN-13d, TST-1: both walks must bound the same scoped instance
+    // before constructing its full key. Each reports at its own entry.
+    fn coverage_key(
+        &mut self,
+        program: &Program,
+        scope: Option<TestCandidateScope>,
+    ) -> Option<InstanceKey> {
+        self.test_candidates = scope;
+        if self.constants.outgrown {
+            return None;
+        }
+        crate::instance_set::bounded_instance_key(
+            self.declaration,
+            &self.generics,
+            &self.type_packs,
+            &self.requirements,
+        )?;
+        Some(program.instance_key(
+            self.declaration,
+            &self.generics,
+            &self.requirements,
+            self.inputs(),
+        ))
+    }
+}
 
 impl<'a> Cover<'a> {
     /// GEN-39c, GEN-40: read the candidates of `call` that this program sees,
@@ -535,6 +597,7 @@ impl<'a> Cover<'a> {
         let mut silent = Diagnostics::new();
         let mut typer = readers.reader(declared, &mut silent);
         std::rc::Rc::make_mut(&mut typer.env).test_candidates = self.scope;
+        typer.constants.see(self.scope);
         read(&candidates, &mut |(id, signature), selector| {
             let candidate = &program.modules[id.0].declarations[id.1];
             let implementation = ((candidate, signature), (declared, public));
@@ -549,7 +612,7 @@ impl<'a> Cover<'a> {
         let (module, index) = dispatch.declaration;
         let owner = &program.modules[module];
         let declared = &owner.declarations[index];
-        let written = signature_of(program, dispatch.declaration)?.as_written();
+        let written = signature_of(program, dispatch.declaration)?.for_candidates();
         let public = &*written;
         let (slot, root) = match chooser(program, declared.kind, public) {
             None if declared.kind == DeclarationKind::Mesh => {
@@ -655,6 +718,7 @@ impl<'a> Cover<'a> {
                 dispatch,
                 choices,
                 default,
+                slots: Vec::new(),
                 rounds: Vec::new(),
                 given: Vec::new(),
                 entries: Vec::new(),
@@ -692,6 +756,7 @@ impl<'a> Cover<'a> {
                 dispatch: mesh,
                 choices: Vec::new(),
                 default,
+                slots: Vec::new(),
                 rounds: Vec::new(),
                 given: Vec::new(),
                 entries: Vec::new(),
@@ -704,24 +769,25 @@ impl<'a> Cover<'a> {
 /// GEN-39c.7 can require several visits to each of them.
 #[derive(Default)]
 struct Visits {
-    instances: HashMap<InstanceKey, HashMap<(Option<String>, bool), NodeIndex>>,
+    instances: HashMap<InstanceKey, HashMap<Reach, NodeIndex>>,
 }
+
+/// What tells two visits to one specialization apart: the selector's struct,
+/// whether it is the body, and the implementations that read options of the
+/// call. The dispatch need not read those, so its own key can leave them out.
+type Reach = (Option<String>, bool, Vec<InstanceKey>);
 
 impl Visits {
     fn enter(
         &mut self,
         key: InstanceKey,
-        selector: Option<String>,
-        body: bool,
+        reach: Reach,
         next: NodeIndex,
     ) -> Option<(NodeIndex, bool)> {
-        let node = *self
-            .instances
-            .entry(key)
-            .or_default()
-            .entry((selector, body))
-            .or_insert(next);
-        (self.instances.len() <= crate::INSTANCES).then_some((node, node == next))
+        let reached = self.instances.entry(key).or_default();
+        let fresh = !reached.contains_key(&reach);
+        let node = *reached.entry(reach).or_insert(next);
+        (self.instances.len() <= crate::INSTANCES).then_some((node, fresh))
     }
 }
 
@@ -734,6 +800,35 @@ struct Call {
     body: bool,
     caller: Option<NodeIndex>,
     site: Option<rounds::Site>,
+    /// The expression of a call of a dispatch or a mesh, from which each
+    /// implementation reads its own const inputs. `Rc` shares it between the
+    /// copies of this call.
+    call: Option<Rc<Asked>>,
+}
+
+/// A call of a dispatch or a mesh, or its name given as a function.
+struct Asked {
+    callee: Callee,
+    arguments: Vec<CallArgument>,
+    /// Whether it is a call. A name gives no arguments (FN-17).
+    called: bool,
+}
+
+impl Asked {
+    fn of(expr: &Expr) -> Option<Self> {
+        let (callee, arguments, called) = match &expr.kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => (callee.clone(), arguments.clone(), true),
+            ExprKind::StaticCallable(callee) => ((**callee).clone(), Vec::new(), false),
+            _ => return None,
+        };
+        Some(Self {
+            callee,
+            arguments,
+            called,
+        })
+    }
 }
 
 impl Call {
@@ -753,6 +848,7 @@ impl Call {
             body: true,
             caller: None,
             site: None,
+            call: None,
         }
     }
 
@@ -781,6 +877,11 @@ impl Call {
             body,
             caller: None,
             site: None,
+            call: if body {
+                None
+            } else {
+                Asked::of(expr).map(Rc::new)
+            },
         })
     }
 
@@ -797,10 +898,12 @@ impl Call {
         next.body = true;
         next.site = None;
         next.selector = None;
+        next.call = None;
+        next.instance.constants = self.const_inputs(program, target);
         let instance = &mut next.instance;
         if instance.declaration != target.declaration {
-            // GEN-39b.6, FN-18: options can be reordered. Remap every
-            // input that specializes the implementation's body.
+            // GEN-39b.6, FN-18: options can be reordered. Remap the
+            // functions and entries that specialize the implementation's body.
             if let Some(public) = signature_of(program, instance.declaration)
                 && let Some(candidate) = signature_of(program, target.declaration)
             {
@@ -815,17 +918,29 @@ impl Call {
                     .pack_inputs
                     .retain_mut(|entry| remap(&mut entry.parameter));
                 instance.functions.retain_mut(|(slot, _)| remap(slot));
-                instance
-                    .constants
-                    .values
-                    .retain_mut(|input| remap(&mut input.slot));
             }
             instance.declaration = target.declaration;
             instance.generics.clone_from(&target.generics);
             instance.type_packs.clone_from(&target.type_packs);
-            instance.requirements.clear();
+            instance.requirements.clone_from(&target.requirements);
         }
         next
+    }
+
+    /// FN-1, FMT-3: the const inputs that the checks of `target` read, from
+    /// this call or the dispatch's defaults. The dispatch itself can have no
+    /// body, or not read them. TIME-12: the inputs that fix a store key are
+    /// among them, since the check of the body reads them.
+    fn const_inputs(&self, program: &Program, target: &DispatchTarget) -> ReadInputs {
+        let (Some(asked), Some(public)) = (
+            self.call.as_ref(),
+            signature_of(program, self.instance.declaration),
+        ) else {
+            return ReadInputs::default();
+        };
+        let call = (&asked.callee, public);
+        let (callee, arguments) = implementation_call(program, call, &asked.arguments, target);
+        program.read_const_inputs(&callee, asked.called.then_some(&arguments[..]), true)
     }
 }
 
@@ -856,6 +971,9 @@ impl<'a> Cover<'a> {
             scope,
             structs: Vec::new(),
             seen_types: HashSet::new(),
+            pending_instances: Vec::new(),
+            seen_instances: HashMap::new(),
+            omitted: super::omitted_defaults::Defaults::for_coverage(scope),
             type_limit: None,
             candidates: Vec::new(),
             tables: Vec::new(),
@@ -912,6 +1030,36 @@ impl<'a> Cover<'a> {
                 if let Some(Some(body)) = module.bodies.get(i) {
                     cover.applications(body);
                 }
+                if let Some(Some(constant)) = module.constants.get(i) {
+                    cover.initializer_types(constant);
+                }
+                // GEN-39d.1: defaults and FN-20 conditions live outside the body.
+                if let Some(defaults) = module.defaults.get(i) {
+                    for default in defaults.iter().flatten() {
+                        cover.initializer_types(default);
+                    }
+                }
+                if let Some(lines) = module.expectations.get(i) {
+                    cover.expectation_types(lines);
+                }
+            }
+            // GEN-8a, GEN-39d.1: a request awaiting a callback has written
+            // types even though it cannot yet materialize a standalone body.
+            for check in &module.instantiation_checks {
+                cover.written_types(check.owner);
+                cover.argument_types(&check.arguments, &[]);
+            }
+            for request in &module.instantiation_requests {
+                cover.argument_types(&request.generics, &request.type_packs);
+                cover.pending_instances.push(
+                    Call::body(DispatchTarget {
+                        declaration: request.target,
+                        generics: request.generics.clone(),
+                        type_packs: request.type_packs.clone(),
+                        requirements: request.requirements.clone(),
+                    })
+                    .instance,
+                );
             }
             if view.0 == m
                 && let Some(test) = view.1
@@ -930,58 +1078,131 @@ impl<'a> Cover<'a> {
         }
     }
 
-    fn applications(&mut self, body: &Body) {
-        for local in &body.locals {
+    fn local_types(&mut self, locals: &[crate::hir::Local]) {
+        for local in locals {
             self.record(&local.ty);
         }
+    }
+
+    fn applications(&mut self, body: &Body) {
+        self.local_types(&body.locals);
         walk_nested_calls(&body.statements, &mut |expr| self.expression(expr));
+    }
+
+    fn initializer_types(&mut self, initializer: &crate::hir::DefaultExpr) {
+        self.local_types(&initializer.locals);
+        self.expression_tree(&initializer.value);
+    }
+
+    fn expectation_types(&mut self, lines: &crate::hir::Expectations) {
+        self.local_types(&lines.locals);
+        for line in &lines.lines {
+            self.expression_tree(&line.condition);
+        }
+    }
+
+    // FN-14: an expression walk alone stops at an anonymous function.
+    fn expression_tree(&mut self, root: &Expr) {
+        root.walk(&mut |expr| {
+            crate::instance_set::visit_anonymous_bodies(expr, &mut |part| self.expression(part));
+        });
     }
 
     fn expression(&mut self, expr: &Expr) {
         self.record(&expr.ty);
+        // UNIT-8: two calls of the same instance may omit different slots.
+        // Collect omissions before deduplicating the body by its key.
+        if self.type_limit.is_none() {
+            self.type_limit = self.omitted.collect(self.program, expr);
+        }
         if let Some(callee) = called_or_referenced(expr) {
-            for argument in callee.generics() {
-                if let Argument::Type(ty) = argument {
-                    self.record(ty);
-                }
+            if (!callee.generics().is_empty() || !callee.type_packs().is_empty())
+                && let Some(instance) = ForwardingInstance::resolved(self.program, expr)
+                && !self.program.modules[instance.declaration.0].declarations
+                    [instance.declaration.1]
+                    .kind
+                    .chooses_per_program()
+            {
+                self.pending_instances.push(instance);
             }
-            for pack in callee.type_packs() {
-                for ty in pack.types_with_prefix() {
-                    self.record(ty);
-                }
+            self.argument_types(callee.generics(), callee.type_packs());
+        }
+    }
+
+    fn argument_types(&mut self, generics: &[Argument], packs: &[TypePackArgument]) {
+        for argument in generics {
+            if let Argument::Type(ty) = argument {
+                self.record(ty);
             }
+        }
+        for pack in packs {
+            for ty in pack.types_with_prefix() {
+                self.record(ty);
+            }
+        }
+    }
+
+    // GEN-39d.1, TST-1: follow type uses separately from dispatch calls.
+    // Two named tests can share an instance cache and candidate scope.
+    // Start only from the expressions and requests visible in this view.
+    fn specialized_types(&mut self) {
+        while self.type_limit.is_none() {
+            if let Some(default) = self.omitted.next_initializer() {
+                self.initializer_types(&default);
+                continue;
+            }
+            let Some(mut call) = self.pending_instances.pop() else {
+                break;
+            };
+            let id = call.declaration;
+            let Some(key) = call.coverage_key(self.program, self.scope) else {
+                self.type_limit = Some(id);
+                return;
+            };
+            let keys = self.seen_instances.entry(id).or_default();
+            if !key.is_whole() || !keys.insert(key) {
+                continue;
+            }
+            // GEN-13d: stop a recursive call that changes its arguments.
+            if keys.len() > crate::INSTANCES {
+                self.type_limit = Some(id);
+                return;
+            }
+            if let Some(made) =
+                self.program
+                    .make_instance(id, &call.generics, &call.requirements, call.inputs())
+            {
+                self.instance_types(&self.program.instance(made));
+            }
+        }
+    }
+
+    fn instance_types(&mut self, instance: &crate::instance_set::Instance) {
+        for parameter in &instance.signature().parameters {
+            self.record(&parameter.ty);
+        }
+        if let Some(result) = &instance.signature().result {
+            self.record(result);
+        }
+        for (_, ty) in &instance.checked.branch_types {
+            self.record(ty);
+        }
+        self.applications(instance.body());
+        if let Some(lines) = instance.expectations() {
+            self.expectation_types(lines);
         }
     }
 
     // GEN-39d.1: a closed application can introduce further applications
     // through its fields and parents, even without a constructor call.
     fn record(&mut self, ty: &Type) {
-        let collect = |ty: &Type| {
-            let found = std::cell::RefCell::new(Vec::new());
-            ty.any_part(
-                &|part| {
-                    if matches!(
-                        part,
-                        Type::Named {
-                            kind: NamedKind::Struct,
-                            ..
-                        }
-                    ) {
-                        found.borrow_mut().push(part.clone());
-                    }
-                    false
-                },
-                &|_| false,
-            );
-            found.into_inner()
-        };
         if self.type_limit.is_some() {
             return;
         }
         // GEN-13d: even shallow fields can change a value argument on
         // every step. Bound the distinct applications from this one use.
         let mut expanded = HashMap::new();
-        let mut pending = collect(ty);
+        let mut pending = struct_applications(ty);
         while let Some(ty) = pending.pop() {
             let Type::Named {
                 module,
@@ -1028,7 +1249,7 @@ impl<'a> Cover<'a> {
                         .flatten(),
                 )
             {
-                pending.extend(collect(&field));
+                pending.extend(struct_applications(&field));
             }
             if !read.parents.is_empty() && abstract_struct(self.program, &ty) == Some(false) {
                 self.structs.push(ty);
@@ -1051,12 +1272,23 @@ impl<'a> Cover<'a> {
         let index = match self.by_instance.get(&key) {
             Some(&index) => index,
             None => {
-                let judged = self.judge(DispatchTarget {
+                let mut judged = self.judge(DispatchTarget {
                     declaration: call.instance.declaration,
                     generics: call.instance.generics.clone(),
                     type_packs: call.instance.type_packs.clone(),
                     requirements: Vec::new(),
                 })?;
+                // GEN-39e: this walk and the later passes ask for the same
+                // instances. A mesh whose key chooses nothing has its one
+                // candidate as `default`.
+                let table = &mut judged.table;
+                let choices = table.choices.iter_mut().map(|(_, target)| target);
+                for target in choices.chain(&mut table.default) {
+                    let given = (&target.generics[..], &target.type_packs[..]);
+                    target.requirements =
+                        candidate_answers(self.program, target.declaration, given, self.scope);
+                }
+                table.index_implementations(self.program);
                 let index = self.tables.len();
                 self.tables.push(judged);
                 self.by_instance.insert(key, index);
@@ -1066,7 +1298,7 @@ impl<'a> Cover<'a> {
         let table = &self.tables[index].table;
         let given = call.selector.as_ref();
         let (choices, block) = within(self.program, table, given);
-        for target in choices.map(|(_, target)| target).chain(block) {
+        for (_, target) in choices.map(|(_, slot, target)| (slot, target)).chain(block) {
             pending.push(call.implementation(self.program, target));
         }
         Some(index)
@@ -1138,13 +1370,7 @@ impl<'a> Cover<'a> {
                 return Ok(());
             };
             instance = program.instance(made);
-            for parameter in &instance.signature().parameters {
-                self.record(&parameter.ty);
-            }
-            if let Some(result) = &instance.signature().result {
-                self.record(result);
-            }
-            self.applications(instance.body());
+            self.instance_types(&instance);
             let sites = instance.checked.parameter_sites.as_slice();
             let request = Request {
                 declaration: id,
@@ -1155,8 +1381,21 @@ impl<'a> Cover<'a> {
             let caller = dispatch_caller(program, id, Some(instance.key()), Some(&request));
             (instance.body(), caller, sites)
         };
-        rounds::calls(program, &caller, inputs.functions, sites, body, pending);
+        rounds::calls(program, &caller, &inputs, sites, body, pending);
         Ok(())
+    }
+
+    /// GEN-39g.6, TIME-12: the graph that lowering writes for the body of
+    /// `call`, whose checked instance is `key`. Two instances that differ in
+    /// a store proof alone are checked apart, and are one graph on a round.
+    fn written_graph(&self, call: &Call, key: &InstanceKey) -> InstanceKey {
+        let request = Request {
+            declaration: call.instance.declaration,
+            generics: &call.instance.generics,
+            requirements: &call.instance.requirements,
+            inputs: call.instance.inputs(),
+        };
+        dispatch_caller(self.program, key.declaration, Some(key), Some(&request))
     }
 
     fn walk(
@@ -1168,6 +1407,7 @@ impl<'a> Cover<'a> {
         let mut pending = roots.to_vec();
         let mut visits = HashMap::<Id, Visits>::new();
         let mut graph = rounds::Graph::default();
+        let mut nodes = HashMap::<InstanceKey, NodeIndex>::new();
         let mut reached = BTreeSet::new();
         loop {
             if let Some(id) = self.type_limit {
@@ -1175,36 +1415,52 @@ impl<'a> Cover<'a> {
                 return None;
             }
             let Some(mut call) = pending.pop() else { break };
-            call.instance.test_candidates = self.scope;
             let id = call.instance.declaration;
-            if call.instance.constants.outgrown
-                || crate::instance_set::bounded_instance_key(
-                    id,
-                    &call.instance.generics,
-                    &call.instance.type_packs,
-                    &call.instance.requirements,
-                )
-                .is_none()
-            {
+            let Some(key) = call.instance.coverage_key(self.program, self.scope) else {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
-            }
-            let key = self.program.instance_key(
-                id,
-                &call.instance.generics,
-                &call.instance.requirements,
-                call.instance.inputs(),
-            );
+            };
             let selector = call
                 .selector
                 .as_ref()
                 .and_then(|ty| crate::canonical::canonical(self.program, ty));
+            let mut bodies = Vec::new();
+            let table = if call.body {
+                None
+            } else {
+                self.choose(&call, &mut bodies)
+            };
+            // GEN-13: an option that outgrew its budget has no value to tell
+            // this call from one whose option is not known.
+            if let Some(past) = bodies.iter().find(|next| next.instance.constants.outgrown) {
+                past_the_limit(&[at], past.instance.declaration, self.program, diagnostics);
+                return None;
+            }
+            // GEN-39g: two calls that give an option differently can choose
+            // different instances, though the dispatch does not read it.
+            let read = bodies
+                .iter()
+                .map(|next| &next.instance)
+                .filter(|made| !made.constants.values.is_empty())
+                .map(|made| {
+                    let (generics, answers) = (&made.generics, &made.requirements);
+                    self.program
+                        .instance_key(made.declaration, generics, answers, made.inputs())
+                })
+                .collect();
+            let next = if call.body {
+                let written = self.written_graph(&call, &key);
+                *nodes.entry(written).or_insert(graph.next())
+            } else {
+                graph.next()
+            };
             let visit = visits.entry(id).or_default();
-            let Some((node, fresh)) = visit.enter(key, selector, call.body, graph.next()) else {
+            let reach = (selector, call.body, read);
+            let Some((node, fresh)) = visit.enter(key, reach, next) else {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
             };
-            graph.connect(&mut call, node, fresh);
+            graph.connect(&mut call, node);
             if !fresh {
                 continue;
             }
@@ -1214,7 +1470,8 @@ impl<'a> Cover<'a> {
                     past_the_limit(&[site], adaptor, self.program, diagnostics);
                     return None;
                 }
-            } else if let Some(index) = self.choose(&call, &mut pending) {
+            } else if let Some(index) = table {
+                pending.extend(bodies);
                 reached.insert(index);
                 graph.table(node, index);
             }
@@ -1250,6 +1507,7 @@ fn candidate_answers(
     let mut silent = Diagnostics::new();
     let mut typer = readers.reader(declared, &mut silent);
     std::rc::Rc::make_mut(&mut typer.env).test_candidates = scope;
+    typer.constants.see(scope);
     typer.pack_answers(id, generics, type_packs)
 }
 
@@ -1284,13 +1542,20 @@ pub(crate) fn implementations(
     let mut found = Vec::new();
     for (place, table) in tables_of(program, callee) {
         let (choices, block) = within(program, table, known.as_ref());
-        let taken: Vec<_> = choices.map(|(_, target)| target).chain(block).collect();
+        let mut taken = vec![false; table.slots.len()];
+        for slot in choices
+            .map(|(_, slot, _)| slot)
+            .chain(block.map(|(slot, _)| slot))
+        {
+            taken[slot] = true;
+        }
         let calls = table
             .implementations()
             .into_iter()
-            .map(|target| {
+            .enumerate()
+            .map(|(slot, target)| {
                 let call = || implementation_call(program, (&called, public), &given, target);
-                taken.contains(&target).then(call)
+                taken[slot].then(call)
             })
             .collect();
         found.push((place, calls));
@@ -1351,6 +1616,7 @@ fn check_view(
     program: &Program,
     view: View,
     body: Option<&Body>,
+    reported: &mut HashSet<Location>,
     diagnostics: &mut Diagnostics,
 ) -> Vec<DispatchTable> {
     let module = &program.modules[view.0];
@@ -1379,10 +1645,8 @@ fn check_view(
             cover.applications(store);
         }
         if let Some(run) = &module.run_body {
-            for local in &run.locals {
-                cover.record(&local.ty);
-            }
-            run.call.walk(&mut |expr| cover.expression(expr));
+            cover.local_types(&run.locals);
+            cover.expression_tree(&run.call);
         }
     }
     for (binding, typed) in module.binds.iter().zip(&module.bind_bodies) {
@@ -1405,6 +1669,7 @@ fn check_view(
     if let Some(body) = body {
         cover.applications(body);
     }
+    cover.specialized_types();
     // A specialized body can introduce another application of a generic
     // struct. Only publish choices once every root has seen all of them.
     loop {
@@ -1426,6 +1691,12 @@ fn check_view(
             };
             bound[at].extend(tables);
         }
+        // Selected implementations can themselves omit generic defaults.
+        cover.specialized_types();
+        if cover.type_limit.is_some() {
+            // The next walk reports the bound at the program entry.
+            continue;
+        }
         if cover.structs.len() == before {
             for (at, tables) in roots
                 .iter()
@@ -1438,6 +1709,10 @@ fn check_view(
                 }
             }
             for site in std::mem::take(&mut cover.recursive) {
+                // ERR-9: several program views can reach the same bad call.
+                if !reported.insert(site) {
+                    continue;
+                }
                 diagnostics.emit(error(
                     Category::Operator,
                     codes::DISPATCH_RECURSIVE,
@@ -1447,19 +1722,7 @@ fn check_view(
                 ));
             }
             let judged = std::mem::take(&mut cover.tables);
-            let mut tables: Vec<_> = judged.into_iter().map(|item| item.table).collect();
-            // GEN-39e: the later passes ask for the instances walked here.
-            // A mesh whose key chooses nothing has its one candidate as `default`.
-            let targets = tables.iter_mut().flat_map(|table| {
-                let choices = table.choices.iter_mut().map(|(_, target)| target);
-                choices.chain(&mut table.default)
-            });
-            for target in targets {
-                let given = (&target.generics[..], &target.type_packs[..]);
-                target.requirements =
-                    candidate_answers(program, target.declaration, given, cover.scope);
-            }
-            return tables;
+            return judged.into_iter().map(|item| item.table).collect();
         }
         cover.recursive.clear();
         cover.tables.clear();
@@ -1478,9 +1741,16 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Dis
         return Vec::new();
     }
     let mut tables = Vec::new();
+    let mut reported = HashSet::new();
     for (m, module) in program.modules.iter().enumerate() {
         if module.run_body.is_some() {
-            tables.extend(check_view(program, (m, None), None, diagnostics));
+            tables.extend(check_view(
+                program,
+                (m, None),
+                None,
+                &mut reported,
+                diagnostics,
+            ));
         }
         for (test, body) in module.test_bodies.iter().enumerate() {
             if let Some(body) = body {
@@ -1488,6 +1758,7 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) -> Vec<Dis
                     program,
                     (m, Some(test)),
                     Some(body),
+                    &mut reported,
                     diagnostics,
                 ));
             }
@@ -1515,7 +1786,7 @@ fn selectors_do_not_consume_the_instance_budget() {
     let mut visits = Visits::default();
     let mut enter = |key, selector, body, n| {
         visits
-            .enter(key, selector, body, NodeIndex::new(n))
+            .enter(key, (selector, body, Vec::new()), NodeIndex::new(n))
             .map(|(_, fresh)| fresh)
     };
     let limit = crate::INSTANCES;

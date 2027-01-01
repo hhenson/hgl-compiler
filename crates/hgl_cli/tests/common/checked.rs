@@ -10,7 +10,8 @@
 //!   standard output it prints, after a `? N` line where its exit status
 //!   is N and not 0. It is run in a copy of the source directory
 //!   ([`run_commands`]), and the place of each rejection case it lists is
-//!   compared with the source ([`shown_places`]);
+//!   compared with the source ([`shown_places`]). An example leaves out the
+//!   line number of a rejection case ([`Document::as_shown`]);
 //! * an `hgl` fence is consecutive lines of one of the sources
 //!   ([`shown_code`]);
 //! * a fence marked `no-run` is shown only;
@@ -21,8 +22,8 @@
 //!   ([`example_sections`]);
 //! * `examples/README.md` links each example once, under a feature-area
 //!   heading ([`index`]);
-//! * the code each table row of the cheat sheet begins with is in its
-//!   sources, and a row says "not yet" where it is only in what the
+//! * the code each table row of the cheat sheet's pages begins with is in
+//!   its sources, and a row says "not yet" where it is only in what the
 //!   release refuses ([`table_code`]).
 //!
 //! Every check gives the problems it found, each as `path:line: what`;
@@ -100,6 +101,22 @@ pub fn checked_documents() -> Vec<Checked> {
 /// The cheat sheet, with the sources its tables take their code from.
 pub fn cheat_sheet() -> Checked {
     Checked::new("docs/cheat-sheet.md", "docs/cheat-sheet")
+}
+
+/// The pages of the cheat sheet: its index, and the page of each topic.
+/// [`checked_documents`] has the index alone, so that the sources, which
+/// all pages share, run once.
+pub fn cheat_sheet_pages() -> Vec<Checked> {
+    pages(&cheat_sheet())
+}
+
+/// The document of `checked` and each `.md` in the directory of its
+/// sources, in name order, each paired with those sources.
+pub fn pages(checked: &Checked) -> Vec<Checked> {
+    let topics = markdown_in(&checked.sources)
+        .into_iter()
+        .map(|page| Checked::new(page, &checked.sources));
+    std::iter::once(checked.clone()).chain(topics).collect()
 }
 
 /// Each release note, `docs/releases/VERSION.md`, with its programs in
@@ -278,6 +295,54 @@ impl Document {
         };
         document.parse(&text);
         document
+    }
+
+    /// Whether it is an example's README, which stands among its sources
+    /// ([`Checked::example`]). Release notes stand beside theirs.
+    fn is_example(&self) -> bool {
+        self.directory == self.sources
+    }
+
+    /// Compares shown output with output normalized by [`Self::as_shown`].
+    /// Example READMEs can omit whole lines with `...`.
+    pub fn matches_output(&self, shown: &str, printed: &str) -> bool {
+        if self.is_example() {
+            output_matches(shown, printed)
+        } else {
+            shown == printed
+        }
+    }
+
+    /// What `hgl` printed, `output`, as this document is to show it: exactly,
+    /// but for an example with no line number in a rejection case, so that
+    /// moving a declaration leaves its README as it is.
+    pub fn as_shown(&self, output: &str) -> String {
+        output
+            .split_inclusive('\n')
+            .map(|line| {
+                for status in ["passed   ", "FAILED   "] {
+                    let kind = format!("{status}rejection   ");
+                    if let Some(case) = line.strip_prefix(&kind) {
+                        return kind + &self.shown_case(case);
+                    }
+                }
+                line.to_owned()
+            })
+            .collect()
+    }
+
+    /// The identity `case` of a rejection case (TST-15) as this document is
+    /// to show it: `FILE NAME` for `FILE:LINE NAME` in an example.
+    fn shown_case(&self, case: &str) -> String {
+        if self.is_example()
+            && let Some((file, rest)) = case.split_once(".hgl:")
+        {
+            let name = rest.trim_start_matches(|digit: char| digit.is_ascii_digit());
+            if name.len() < rest.len() && name.starts_with(' ') {
+                return format!("{file}.hgl{name}");
+            }
+        }
+        case.to_owned()
     }
 
     /// Destinations in source order, including the rule index's chapters.
@@ -476,12 +541,16 @@ pub fn shown_code(document: &Document) -> Vec<String> {
 }
 
 /// Item 1, places: each rejection case that a `console` fence lists as
-/// `FILE:LINE NAME` is one the runner finds in the document's sources.
+/// `FILE:LINE NAME`, or in an example as `FILE NAME`, is one the runner
+/// finds in the document's sources.
 pub fn shown_places(document: &Document) -> Vec<String> {
     let roots = [SourcePath::given(document.sources.clone())];
     let parsed = parse_program_as_written(&roots, Default::default(), false).expect("sources");
-    let found =
-        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    let found: Vec<String> =
+        hgl_runner::rejection_identities(&parsed.sources, &parsed.files, &parsed.diagnostics)
+            .iter()
+            .map(|case| document.shown_case(case))
+            .collect();
     let mut problems = Vec::new();
     for fence in document.checked_fences(Language::Console) {
         for (offset, line) in fence.text.lines().enumerate() {
@@ -509,7 +578,7 @@ pub struct Command {
     pub arguments: Vec<String>,
     /// The exit status: 0, or the N of a `? N` line.
     pub status: i32,
-    /// Its standard output, exactly.
+    /// Its standard output, as [`Document::as_shown`] gives it.
     pub output: String,
     /// The line of the document its `$` is on.
     pub line: usize,
@@ -531,21 +600,27 @@ impl Command {
         };
         let runs = match self.arguments.first().map(String::as_str) {
             Some("run") => true,
-            Some("test") => has("--target") && self.executable_cases_passed() > 0,
+            Some("test") => has("--target") && self.shows_passed_executable_case(),
             _ => false,
         };
         runs && self.status == 0 && !has("--help") && !has("-h") && !has("--debug-build")
     }
 
-    /// How many executable cases the output it shows says passed: the N
-    /// of `hgl test`'s line `executable cases: N passed, ...`, or 0.
-    fn executable_cases_passed(&self) -> u64 {
+    /// A passing case line or a positive passed count shows a case ran.
+    fn shows_passed_executable_case(&self) -> bool {
+        if self
+            .output
+            .lines()
+            .any(|line| line.starts_with("passed   executable  "))
+        {
+            return true;
+        }
         self.output
             .lines()
             .filter_map(|line| line.strip_prefix("executable cases: "))
             .filter_map(|counts| counts.split_once(" passed"))
             .filter_map(|(passed, _)| passed.parse::<u64>().ok())
-            .sum()
+            .any(|passed| passed > 0)
     }
 }
 
@@ -618,11 +693,43 @@ fn exit_status_text(status: ExitStatus) -> String {
     }
 }
 
+/// Matches shown output line for line, with each standalone `...`
+/// standing for zero or more whole lines.
+fn output_matches(shown: &str, printed: &str) -> bool {
+    if !shown.lines().any(|line| line == "...") {
+        return shown == printed;
+    }
+
+    let shown: Vec<_> = shown.lines().collect();
+    let printed: Vec<_> = printed.lines().collect();
+    let mut blocks = shown.split(|line| *line == "...");
+    let first = blocks.next().expect("a block before the first ellipsis");
+    let last = blocks.next_back().expect("a block after the last ellipsis");
+    let Some(mut remaining) = printed
+        .strip_prefix(first)
+        .and_then(|lines| lines.strip_suffix(last))
+    else {
+        return false;
+    };
+    // Take the earliest match for each block, leaving as many lines as
+    // possible for the blocks still to come.
+    for block in blocks.filter(|block| !block.is_empty()) {
+        let Some(start) = remaining
+            .windows(block.len())
+            .position(|lines| lines == block)
+        else {
+            return false;
+        };
+        remaining = &remaining[start + block.len()..];
+    }
+    true
+}
+
 /// Item 1: runs each command of the document's `console` fences with
 /// the built `hgl`, in a copy of its sources made in `scratch`, which
 /// should be empty: the sources themselves are not written. A command
 /// that exits with another status or prints other output than the
-/// document shows is a problem.
+/// document shows ([`Document::as_shown`]) is a problem.
 pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
     let commands = match commands(document) {
         Ok(commands) => commands,
@@ -631,14 +738,13 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
     copy_directory(&document.sources, scratch);
     let mut problems = Vec::new();
     for command in commands {
-        // Cargo builds the binary before the test and puts its path in
-        // this environment variable at compile time.
-        let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+        let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .args(&command.arguments)
             .current_dir(scratch)
             .output()
             .expect("the hgl binary runs");
         let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+        let output = document.as_shown(&output);
         if ran.status.code() != Some(command.status) {
             problems.push(document.at(
                 command.line,
@@ -651,7 +757,7 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
                 ),
             ));
         }
-        if output != command.output {
+        if !document.matches_output(&command.output, &output) {
             problems.push(document.at(
                 command.line,
                 format!(
@@ -840,7 +946,7 @@ pub fn index(index: &Path, examples: &[PathBuf]) -> Vec<String> {
 /// case, `# expect-error`, is part of what it accepts.
 pub fn sources_accepted(checked: &Checked) -> Vec<String> {
     let sources = checked.sources.display().to_string();
-    let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+    let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(["test", &sources])
         .output()
         .expect("the hgl binary runs");
@@ -941,7 +1047,7 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
-    let ran = Process::new(env!("CARGO_BIN_EXE_hgl"))
+    let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(["test", ".", "--target", "hgraph"])
         .current_dir(scratch)
         .output()
@@ -1101,30 +1207,28 @@ fn check_doc_links(
     problems
 }
 
-/// Checks that `architecture_index` links every `.md` stage document in
-/// `stage_dir`, so no split stage file is left unlinked.
-pub fn architecture_stage_links(architecture_index: &Path, stage_dir: &Path) -> Vec<String> {
-    let dir = architecture_index
-        .parent()
-        .expect("architecture index is in a directory");
-    let doc = Document::read(&Checked::new(architecture_index, dir));
+/// Checks that `index` links every `.md` in `parts`, the directory of the
+/// pages it was split into, so that none is left unlinked.
+pub fn part_links(index: &Path, parts: &Path) -> Vec<String> {
+    let dir = index.parent().expect("an index is in a directory");
+    let doc = Document::read(&Checked::new(index, dir));
     let linked: BTreeSet<PathBuf> = doc
         .links
         .iter()
         .filter_map(|link| local_path(&link.destination))
         .filter_map(|path| dir.join(path).canonicalize().ok())
         .collect();
-    markdown_in(stage_dir)
+    markdown_in(parts)
         .into_iter()
-        .filter_map(|stage| {
-            let canonical = stage.canonicalize().unwrap_or_else(|_| stage.clone());
+        .filter_map(|part| {
+            let canonical = part.canonicalize().unwrap_or_else(|_| part.clone());
             (!linked.contains(&canonical)).then(|| {
                 doc.at(
                     1,
                     format!(
                         "{} is not linked from {}",
-                        relative_name(&stage),
-                        relative_name(architecture_index)
+                        relative_name(&part),
+                        relative_name(index)
                     ),
                 )
             })

@@ -384,7 +384,7 @@ test outside_switch {
 
 # A branch that gives no map: a node's own dictionary, one key at a time.
 fn written(x: i64, y: dict<i64, i64>) -> dict<i64, i64> {
-    when modified(x) { return delta<dict<i64, i64>>(updated: [x: x]) }
+    when modified(x) { return delta<dict<i64, i64>>(updated: {x: x}) }
 }
 
 fn mixed(first: bool, a: dict<i64, i64>, x: i64) -> set<i64> =>
@@ -408,11 +408,12 @@ test never_after_silent {
     assert eval alone(first: [true, false, true], a: [{1: 0, 2: 0}, _, delta<dict<i64, i64>>(removed: {1,})]) == [{1, 2}, delta<set<i64>>(removed: {1, 2}), {2,}]
 }
 
-# A branch with store access is composed when selected (FN-9).
 fn above(x: i64, const floor: i64) -> i64 {
     when { if x > floor { return x } }
 }
 
+# Both branches map, and an outer map reads the one selected. The branch that
+# reads the store is wired before the run, as the other is (FN-3).
 fn maybe(first: bool, a: dict<i64, i64>) -> i64 {
     inject global_state
     put(global_state, "floor", 2)

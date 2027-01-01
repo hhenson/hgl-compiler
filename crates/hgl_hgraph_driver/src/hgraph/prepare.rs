@@ -21,13 +21,11 @@ use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{SourceTrees, Tree, TreeKind};
 use hgl_hgraph::provider::{self, Provider};
 use hgl_source::SourceMap;
+use hgl_stamp_and_path::resolve_path;
 use walkdir::WalkDir;
 
 use super::build::same_file;
 use crate::{EXIT_FAILED, report};
-
-#[path = "../../../resolve_path.rs"]
-mod resolve_path;
 
 /// Keep both the configured name for live checks and its destination
 /// before the first write (LIB-11).
@@ -255,7 +253,7 @@ fn place(project: &Project<'_>, path: &str) -> Result<PathBuf, String> {
 
 /// LIB-11: only a missing component may be assumed safe to append.
 fn cache_path(cache: &Path) -> Result<PathBuf, String> {
-    resolve_path::resolve_path(cache, |part| match part.symlink_metadata() {
+    resolve_path(cache, |part| match part.symlink_metadata() {
         Ok(entry) if entry.is_symlink() => part.read_link().map(Some),
         Ok(_) => Ok(None),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),

@@ -21,6 +21,12 @@ use easy_ext::ext;
 use hgl_diagnostics::{Category, Code, Location};
 
 impl Typer<'_> {
+    /// Forget the instances rejected since there were `kept` of them: a read
+    /// whose reports do not stand made them.
+    pub(in crate::values) fn keep_rejected(&self, kept: usize) {
+        self.env.program.keep_rejected_instances(kept);
+    }
+
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
     /// constant expression that holds a test of a type", and `None` where it
     /// is not one. The answer is not known where the condition names a
@@ -193,16 +199,6 @@ impl Typer<'_> {
     }
 }
 
-/// The log of rejected instances, taken back.
-#[ext(RejectedInstances)]
-impl crate::Program {
-    /// Forget the instances rejected since there were `kept` of them: a read
-    /// whose reports do not stand made them.
-    pub(in crate::values) fn keep_rejected(&self, kept: usize) {
-        self.rejected_instances.borrow_mut().truncate(kept);
-    }
-}
-
 /// Which naming a type is.
 #[ext(NamingReads)]
 impl Naming {
@@ -233,10 +229,10 @@ impl Typer<'_> {
             (Naming::Nothing, Naming::Nothing) => Naming::Nothing,
             _ => Naming::Within,
         };
-        if !self.modes.naming_tests() {
+        if self.modes.judges_for_instances() {
             // The declaration judges it here, and an instance not again.
             program.declare_test(at, naming.max(Naming::Within));
-        } else if whole(held) && whole(of) {
+        } else if self.modes.naming_tests() && whole(held) && whole(of) {
             program.declare_test(at, naming);
         }
         naming
@@ -341,7 +337,7 @@ impl Typer<'_> {
                 (self.rereads, self.spent) = allowance;
                 self.results.drop_diagnostics(reports);
             }
-            program.keep_rejected(rejected);
+            self.keep_rejected(rejected);
             for report in kept.into_iter().filter(|_| asked) {
                 if !self.results.diagnostics.as_slice().contains(&report) {
                     // An arm around this one keeps what this one's loops said.

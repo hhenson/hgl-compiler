@@ -1,5 +1,5 @@
 module demo.left_out_inputs
-# eval-run: compiler, 20 tests: an optional temporal input left out, given `null` and connected, on the hgraph runtime
+# eval-run: compiler, 21 tests: an optional temporal input left out, given `null` and connected, on the hgraph runtime
 
 # UNIT-8, TYPE-14: the `?` of a type that is no ordinary value says only that the
 # input may be left out, and a `null` written for one leaves it out.
@@ -178,9 +178,9 @@ fn null_in(t: i64, a: atomic<list<i64>?>?) -> i64 {
 test parts {
     assert eval first_of(x: [1.0, 2.0]) == [1.0, 1.0]
     assert eval position(a: [[1, 2]]) == [2]
-    assert eval entry(a: [["x": 3]]) == [3]
-    assert eval deep(a: [["x": ["y": 4]]]) == [4]
-    assert eval deeper(a: [["x": [5]]]) == [5]
+    assert eval entry(a: [{"x": 3}]) == [3]
+    assert eval deep(a: [{"x": {"y": 4}}]) == [4]
+    assert eval deeper(a: [{"x": [5]}]) == [5]
     assert eval field(a: [Quote(bid: 1.5, ask: 2.0)]) == [1.5]
     assert eval pair(a: [(7, "x")]) == [7]
     assert eval null_at(a: [_, null, [1, 2]], t: [1, 2, 3]) == [-1, 0, 2]
@@ -188,11 +188,21 @@ test parts {
 test captured_parts {
     assert eval first_in_of(x: [_, 1.0, 2.0], t: [1, 2, 3]) == [-1.0, 1.0, 1.0]
     assert eval position_in(a: [_, [1, 2]], t: [1, 2]) == [-1, 2]
-    assert eval deep_in(a: [_, ["x": ["y": 4]]], t: [1, 2]) == [-1, 4]
+    assert eval deep_in(a: [_, {"x": {"y": 4}}], t: [1, 2]) == [-1, 4]
     assert eval field_in(a: [_, Quote(bid: 1.5, ask: 2.0)], t: [1, 2]) == [-1.0, 1.5]
     assert eval pair_in(a: [_, (7, "x")], t: [1, 2]) == [-1, 7]
     assert eval whole_in(a: [_, [1, 2]], t: [1, 2]) == [-1, 3]
     assert eval position_in(t: [1]) == [-1]
     assert eval nested_in(a: [_, [1, 2]], t: [1, 2]) == [-1, 2]
     assert eval null_in(a: [_, null, [1, 2]], t: [1, 2, 3]) == [-1, 0, 2]
+}
+
+# TYPE-14, UNIT-8. The window in Live makes null select the empty default.
+struct Live { w: rolling_window<i64, 2> }
+fn seen<T>(p: i64, a: list<T>? = []) -> bool { when valid(p) { return valid(a) } }
+fn pass<U>(p: i64) -> bool => seen<U>(p, null)
+fn root(p: i64) -> bool => pass<Live>(p)
+
+test an_empty_default_is_valid {
+    assert eval root([1]) == [true]
 }

@@ -232,15 +232,15 @@ test restart_policy {
     assert eval once_in_branch([true, _, _, false, true], [2, 0, 5]) == [5, _, _, -1, 2]
     assert eval policy([2, 0, _, _, 3], [1, 2, _, 3], true) == [107, _, _, _, 107]
     assert eval policy([2, 0, _, _, 3], [1, 2, _, 3], false) == [107]
-    assert eval keyed([["a": 2, "b": 5], delta<dict<str, i64>>(updated: ["a": 0]),
-        delta<dict<str, i64>>(updated: ["a": 5, "b": 2])]) ==
-        [["a": 5, "b": 2], _, delta<dict<str, i64>>(updated: ["b": 5])]
+    assert eval keyed([{"a": 2, "b": 5}, delta<dict<str, i64>>(updated: {"a": 0}),
+        delta<dict<str, i64>>(updated: {"a": 5, "b": 2})]) ==
+        [{"a": 5, "b": 2}, _, delta<dict<str, i64>>(updated: {"b": 5})]
     # ERR-8.6: a late member stays ended until its key leaves and re-enters.
-    assert eval keyed([["b": 5], delta<dict<str, i64>>(updated: ["a": 2]),
-        delta<dict<str, i64>>(updated: ["a": 0]), delta<dict<str, i64>>(updated: ["a": 5]),
-        delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: ["a": 5])]) ==
-        [["b": 2], delta<dict<str, i64>>(updated: ["a": 5]), _, _,
-        delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: ["a": 2])]
+    assert eval keyed([{"b": 5}, delta<dict<str, i64>>(updated: {"a": 2}),
+        delta<dict<str, i64>>(updated: {"a": 0}), delta<dict<str, i64>>(updated: {"a": 5}),
+        delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 5})]) ==
+        [{"b": 2}, delta<dict<str, i64>>(updated: {"a": 5}), _, _,
+        delta<dict<str, i64>>(removed: {"a",}), delta<dict<str, i64>>(updated: {"a": 2})]
 }
 
 # ERR-8, ERR-4: the three Core regressions in captured_failures,
@@ -284,9 +284,9 @@ test fresh_parts {
     assert eval observed_keys([{2: 7}, delta<dict<i64, i64>>(updated: {1: 0}),
         delta<dict<i64, i64>>(removed: {1,})]) == [{2,}, {1, 2}, delta<set<i64>>(removed: {1,})]
     assert eval fresh_window([8, 0, 7, 8]) == [[7], _, [8], [8, 7]]
-    assert eval whole([["a": 8, "b": 5], delta<dict<str, i64>>(updated: ["a": -1]),
-        delta<dict<str, i64>>(updated: ["a": 9, "b": 6])]) ==
-        [["a": 1, "b": 1], _, delta<dict<str, i64>>(updated: ["a": 1, "b": 1])]
+    assert eval whole([{"a": 8, "b": 5}, delta<dict<str, i64>>(updated: {"a": -1}),
+        delta<dict<str, i64>>(updated: {"a": 9, "b": 6})]) ==
+        [{"a": 1, "b": 1}, _, delta<dict<str, i64>>(updated: {"a": 1, "b": 1})]
     assert eval successful_attempts(value: [8, -1, _, 9]) == [1, _, _, 1]
     assert eval watch_pass(d: 0, move_wake: false) == [_, "7 and failure"]
     assert eval watch_pass(d: 0, move_wake: true) == [_, "7 and failure"]

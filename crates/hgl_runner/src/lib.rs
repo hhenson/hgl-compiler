@@ -42,7 +42,7 @@ mod discovery;
 mod owner;
 mod site;
 
-pub use discovery::{inventory, rejection_identities};
+pub use discovery::{RejectionSource, inventory, rejection_identities, rejection_sources};
 pub use site::{CaseSite, Place};
 
 use std::collections::{HashMap, HashSet};
@@ -317,6 +317,7 @@ pub fn run(
     let PreparedRun {
         mut report,
         program,
+        ..
     } = prepare(sources, files, front_end, selection, &[]);
     if let (Some(executor), Some(program)) = (executor, program) {
         let chosen: Vec<_> = report
@@ -337,12 +338,41 @@ pub fn run(
     report
 }
 
+/// A rejection owner's selectable identity, before it is judged (TST-14, TST-17).
+#[derive(Deserialize, Serialize)]
+pub struct RejectionOwner {
+    /// Its printed identity, including the qualified name for a test.
+    pub identity: String,
+    /// The owner's source file.
+    pub file: String,
+    /// What selects the owner.
+    pub selection: CaseSelection,
+}
+
+impl RejectionOwner {
+    /// Whether this run asks to judge the owner.
+    pub fn selected(&self, selection: &Selection) -> bool {
+        selection.selects_case(
+            &self.identity,
+            CaseKind::Rejection,
+            self.selection,
+            &self.file,
+        )
+    }
+}
+
 /// A checked test run before its executable cases are handed to a target.
 pub struct PreparedRun {
     /// Rejection outcomes and the selected executable cases.
     pub report: Report,
     /// The surviving program, if it was accepted and the selection is valid.
     pub program: Option<Program>,
+    /// The selectable owners of the complete inventory, independent of outcomes.
+    pub rejection_owners: Vec<RejectionOwner>,
+    /// Warnings from restored owners, kept separately for reusable inventories.
+    pub rejection_warnings: Diagnostics,
+    /// Whether unknown selectors alone prevented the run.
+    pub unknown_selectors: bool,
 }
 
 /// Checks the surviving program and its selected rejections, and lists
@@ -355,11 +385,16 @@ pub fn prepare(
     selection: &Selection,
     denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, selection, denied, false)
+    let mut prepared = prepare_cases(sources, files, front_end, Some(selection), denied, false);
+    for warning in prepared.rejection_warnings.as_slice() {
+        prepared.report.surviving.emit(warning.clone());
+    }
+    prepared.rejection_warnings = Diagnostics::new();
+    prepared
 }
 
-/// Validates the requested names and prepares the complete test inventory
-/// so a native build can serve subsequent selections.
+/// Validates names against the full inventory and judges selected rejection
+/// owners. Lists every executable so a native build can serve later selections.
 pub fn prepare_all(
     sources: &SourceMap,
     files: &[ParsedFile],
@@ -367,14 +402,24 @@ pub fn prepare_all(
     selection: &Selection,
     denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, selection, denied, true)
+    prepare_cases(sources, files, front_end, Some(selection), denied, true)
+}
+
+/// Checks every rejection owner for a build with tests and lists all executables.
+pub fn prepare_build(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    front_end: &Diagnostics,
+    denied: &[Denied],
+) -> PreparedRun {
+    prepare_cases(sources, files, front_end, None, denied, true)
 }
 
 fn prepare_cases(
     sources: &SourceMap,
     files: &[ParsedFile],
     front_end: &Diagnostics,
-    selection: &Selection,
+    selection: Option<&Selection>,
     denied: &[Denied],
     complete: bool,
 ) -> PreparedRun {
@@ -392,6 +437,9 @@ fn prepare_cases(
     let mut surviving = Diagnostics::new();
     let surviving_files = discovery.without(files, None);
     let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
+    report
+        .problems
+        .extend(discovery.unaccepted_codes(files, &program));
     // Asked whatever else is wrong, so that every call is reported.
     denied::check(&program, denied, &mut surviving);
     for diagnostic in surviving.as_slice() {
@@ -422,12 +470,9 @@ fn prepare_cases(
         .chain(rejected_tests.iter())
         .map(String::as_str)
         .collect();
-    report.problems.extend(selection.unknown(&names));
-    let selected = |identity: &str, kind, case_selection, file| {
-        complete
-            || selection.selects_case(identity, kind, case_selection, sources.file(file).name())
-    };
-
+    let unknown = selection.map_or_else(Vec::new, |selection| selection.unknown(&names));
+    let unknown_selectors = !report.prevented() && !unknown.is_empty();
+    report.problems.extend(unknown);
     // TST-14: "Invalid metadata, ambiguous boundaries, or surviving-source
     // errors prevent execution."
     if report.prevented() {
@@ -435,27 +480,35 @@ fn prepare_cases(
         return PreparedRun {
             report,
             program: None,
+            rejection_owners: Vec::new(),
+            rejection_warnings: Diagnostics::new(),
+            unknown_selectors,
         };
     }
 
     // 4. Each rejection case: its owner put back, alone (TST-13).
-    let chosen: Vec<usize> = discovery
-        .owning
-        .iter()
-        .copied()
-        .filter(|&owner| {
-            selected(
-                &discovery.identity(sources, owner),
-                CaseKind::Rejection,
-                discovery.selection(owner),
-                discovery.file(owner),
-            )
-        })
-        .collect();
-    // The surviving source is not rejected here, so `surviving` has no
-    // error for a case to be judged by.
-    let outcomes = discovery.check_cases(sources, files, &chosen, &checks, &surviving);
-    for (owner, outcome, expected) in outcomes {
+    let mut chosen = Vec::new();
+    let mut rejection_owners = Vec::new();
+    for &owner in &discovery.owning {
+        let entry = RejectionOwner {
+            identity: discovery.identity(sources, owner),
+            file: sources.file(discovery.file(owner)).name().to_owned(),
+            selection: discovery.selection(owner),
+        };
+        if selection.is_none_or(|selection| entry.selected(selection)) {
+            chosen.push(owner);
+        }
+        if complete {
+            rejection_owners.push(entry);
+        }
+    }
+    // The surviving source has no error for a case to be judged by here.
+    let found = discovery.check_cases(sources, files, &chosen, &checks, &surviving);
+    let mut rejection_warnings = Diagnostics::new();
+    for warning in found.warnings {
+        rejection_warnings.emit(warning);
+    }
+    for (owner, outcome, expected) in found.outcomes {
         report.cases.push(Case {
             identity: discovery.identity(sources, owner),
             site: discovery.site(sources, owner),
@@ -472,12 +525,16 @@ fn prepare_cases(
         let case_selection = CaseSelection::Named {
             integration: test.integration,
         };
-        if selected(
-            &identity,
-            CaseKind::Executable,
-            case_selection,
-            test.at.file,
-        ) {
+        if complete
+            || selection.is_some_and(|selection| {
+                selection.selects_case(
+                    &identity,
+                    CaseKind::Executable,
+                    case_selection,
+                    sources.file(test.at.file).name(),
+                )
+            })
+        {
             report.cases.push(Case {
                 identity,
                 site: CaseSite {
@@ -496,6 +553,9 @@ fn prepare_cases(
     PreparedRun {
         report,
         program: Some(program),
+        rejection_owners,
+        rejection_warnings,
+        unknown_selectors,
     }
 }
 
@@ -589,5 +649,66 @@ mod selector_tests {
         assert!(matches("[error desk::lot]#example-1", identity));
         assert!(!matches("lot]#example-1", identity));
         assert!(!matches("desk::lot]#example-1", identity));
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    //! Count restored owners at the boundary between inventory and judging.
+
+    use super::*;
+    use crate::discovery::OWNERS_SENT;
+
+    #[test]
+    fn full_inventory_judges_only_selected_owners() {
+        // TST-14, TST-17: inventory includes names that the current run excludes.
+        let run = |control: &str, selection: &Selection| {
+            let text = format!(
+                r#"module m
+test unit {{ assert true }}
+integration_test live {{
+    # expect-error(type, "type.mismatch")
+    assert true
+}}
+{control}"#
+            );
+            let parsed = test_support::Parsed::of(&text);
+            OWNERS_SENT.set(usize::MAX);
+            prepare_all(
+                &parsed.sources,
+                &parsed.files,
+                &parsed.front_end,
+                selection,
+                &[],
+            )
+        };
+
+        let default = run("", &Selection::default());
+        assert_eq!(OWNERS_SENT.get(), 0);
+        assert_eq!(default.rejection_owners[0].identity, "m::live");
+        assert_eq!(default.report.cases.len(), 1);
+        assert_eq!(default.report.cases[0].identity, "m::unit");
+
+        let selection = Selection {
+            tests: vec!["live".into()],
+            ..Selection::default()
+        };
+        let selected = run("", &selection);
+        assert_eq!(OWNERS_SENT.get(), 1);
+        assert!(matches!(&selected.report.cases[0].outcome,
+            Outcome::Failed { missing, unexpected } if missing.len() == 1 && unexpected.is_empty()));
+        assert_eq!(selected.report.cases[1].identity, "m::unit");
+
+        let control = "# expect-error(type, \"type.mismatch\")\nconst fn wrong() -> i64 => true\n";
+        let declaration = run(control, &Selection::default());
+        assert_eq!(OWNERS_SENT.get(), 1);
+        assert_eq!(declaration.report.cases[0].outcome, Outcome::Passed);
+
+        let unknown = Selection {
+            tests: vec!["absent".into()],
+            ..Selection::default()
+        };
+        assert!(run(control, &unknown).report.prevented());
+        assert_eq!(OWNERS_SENT.get(), usize::MAX);
     }
 }

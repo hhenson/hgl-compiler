@@ -21,7 +21,8 @@
 //! the library's own types on both sides, so nothing converts them.
 //!
 //! The types [`first_sent`] and [`first_received`] admit are of format 1. A
-//! class with a pool for an option makes its header one of format 5. Another
+//! class carrying a delta value needs format 6. Otherwise one with a pool
+//! for an option makes its header one of format 5. Another
 //! that names an id makes its header one of format 3, and one that names
 //! any other type one of format 2.
 
@@ -107,7 +108,9 @@ pub(super) fn adaptor(
             prototype,
         }],
         declared,
-        format: if types.needed.contains(BUFFER_POOL) {
+        format: if types.delta_values {
+            super::DELTA_VALUES
+        } else if types.needed.contains(BUFFER_POOL) {
             BUFFER_POOLS
         } else if types.needed.contains(SERVICE_IDS) {
             THIRD_FORMAT
@@ -240,11 +243,13 @@ pub(super) struct Types<'a> {
     /// Whether a `result` is named. `hglrt/connector.h` has its definition for
     /// an adaptor, whose includes stay as its format has them.
     pub(super) results: bool,
+    /// Whether the declaration carries a delta as a value (format 6).
+    pub(super) delta_values: bool,
     /// The structs among them. One is named by each field of its type, and is
     /// read once.
     complete: BTreeSet<(usize, usize)>,
     /// The structs whose deltas the adaptor offers, at any depth.
-    changed: BTreeSet<(usize, usize)>,
+    pub(super) changed: BTreeSet<(usize, usize)>,
 }
 
 impl<'a> Types<'a> {
@@ -263,6 +268,7 @@ impl<'a> Types<'a> {
             needed,
             declared: Vec::new(),
             results: false,
+            delta_values: false,
             complete: BTreeSet::new(),
             changed: BTreeSet::new(),
         }
@@ -306,6 +312,17 @@ impl<'a> Types<'a> {
                 cpp_type(self.program, ty).ok_or_else(|| of(ty))?
             }
             Type::Atomic(value) => self.whole(value)?,
+            // CSVC-20.7, TYPE-16a: the value is already a change.
+            Type::Delta(inner) => {
+                self.delta_values = true;
+                self.change(inner)?
+            }
+            // SVC-41, TYPE-11: a window inside a delta argument has a
+            // list of samples as its value type and publishes one sample.
+            Type::RollingWindow { value, .. } => {
+                self.needed.insert("hglrt/values.h");
+                format!("::hglrt::list<{}>", self.whole(value)?)
+            }
             Type::Nullable(inner) => {
                 let inner = self.whole(inner)?;
                 self.needed.insert("optional");
@@ -360,6 +377,7 @@ impl<'a> Types<'a> {
     /// TYPE-16), or for a part of one.
     fn change(&mut self, ty: &Type) -> Result<String, String> {
         Ok(match ty {
+            Type::RollingWindow { .. } => self.whole(&Type::delta(ty.clone()))?,
             // TYPE-16b: the one atomic whose delta is not its value.
             Type::Atomic(value) if let Type::Nullable(payload) = &**value => {
                 let whole = self.whole(payload)?;
@@ -368,7 +386,11 @@ impl<'a> Types<'a> {
             }
             // The `?` marks a field that may be left out, and is no part of
             // what an atomic publishes.
-            Type::Nullable(value) if matches!(**value, Type::Atomic(_)) => self.change(value)?,
+            Type::Nullable(value)
+                if matches!(**value, Type::Atomic(_) | Type::RollingWindow { .. }) =>
+            {
+                self.change(value)?
+            }
             Type::Nullable(payload) => {
                 let (whole, delta) = (self.whole(payload)?, self.change(payload)?);
                 self.library("nullable_delta", &whole, payload, &delta)
@@ -537,6 +559,18 @@ impl<'a> Types<'a> {
         }
         declared_type(self.program, self.module, of)
     }
+}
+
+/// The target of a delta conversion on the way to the provider (CSVC-20.7).
+/// Reuse the header's spelling, including any explicit member delta types.
+pub(in crate::emit) fn provider_delta(
+    program: &Program,
+    module: usize,
+    ty: &Type,
+) -> Option<String> {
+    Types::new(program, module, &BTreeSet::new(), BTreeSet::new())
+        .change(ty)
+        .ok()
 }
 
 /// The namespace inside the provider of `module` that has the types of the

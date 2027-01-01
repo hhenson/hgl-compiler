@@ -20,11 +20,17 @@ reader may also want to know which reading left.
 - A window whose type and sizes a call writes, by a generic candidate of
   `convert` ([GEN-8][generics], [TYPE-11][types]).
 - A window of values that can be null ([TYPE-11][types]).
+- A generic struct with a window that holds whole batches of paired
+  readings ([TYPE-9][types], [TYPE-11][types]).
+- A generic struct that stores one arrival of a window it is given
+  ([GEN-1][generics], [TYPE-16][types]).
+- A dispatch that calls itself on a part of its value and returns a
+  struct with a window ([GEN-39][generics], [TYPE-11][types]).
 - A dictionary with a separate rolling window for each sensor
   ([TYPE-11][types], [TYPE-12][types]).
 - A value function over a window's values, lifted, and given them only
   once the window holds its minimum ([FN-12][functions]).
-- A value function given the window that an operator's call gives
+- A value function given an operator's window directly or in a dictionary
   ([GEN-5c][generics]).
 - A loop over a list in a value function ([CTRL-12][control]).
 - The value that left a window, `removed_value`, read as a `result`
@@ -33,6 +39,8 @@ reader may also want to know which reading left.
   zero, from the newest ([EXPR-7][expressions], [GEN-21][generics]).
 - A slice of a window in a graph, by a count that ticks
   ([EXPR-35][expressions], [GEN-21][generics]).
+- A test that computes its readings and expectation in locals
+  ([TST-3][tests]).
 - Tests over dense and timed traces ([TST-6][tests], [TST-7][tests]).
 - An application whose output shows the windows' exits
   ([RUN-3][execution]).
@@ -79,19 +87,62 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 
 ```hgl
 test the_average_waits_for_two_readings {
+    assert eval recent_hall(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
 }
 ```
 
-One generic candidate of core's `convert` makes a window of any type and
+A struct can store one arrival of a window. `delta<T>` of a window is the
+value that arrived, so the field holds one reading and follows the window's
+element type ([GEN-1][generics], [TYPE-16][types]):
+
+```hgl
+struct Arrival<T> {
+    sensor: str
+    reading: delta<T>
+}
+
+/** Whether the arrival is above `limit`. */
+const fn is_above(arrival: Arrival<rolling_window<f64, 3, 2>>, limit: f64) -> bool =>
+    arrival.reading > limit
+
+test an_arrival_is_one_reading {
+    let arrival = Arrival<rolling_window<f64, 3, 2>>(sensor: "hall", reading: 21.5)
+    assert arrival.reading == 21.5
+    assert is_above(arrival, limit: 20.0)
+}
+```
+
+A baseline window records the first reading. Its guard sees `null` until
+the window publishes. Later evaluations see the previous publication time
+([END-6][core-endpoints]).
+
+```hgl
+fn baseline(reading: i64) -> rolling_window<i64, 2> {
+    inject out
+    when last_modified(out) == null { out = reading }
+}
+```
+
+A test can work out its readings and what it expects with ordinary
+statements first ([TST-3][tests]):
+
+```hgl
+test a_steady_sensor_averages_its_reading {
+    let steady = 2.5
+    var sum = 0.0
+    for reading in [steady, steady] { sum += reading }
+    let mean = sum / 2.0
+    assert mean == steady
+    assert eval moving_average(reading: [steady, steady, steady]) == [_, mean, mean]
+}
+```
+
+Core supplies `convert` to make a window of any type and
 sizes. The call writes them ([GEN-8][generics]), and the `let` needs no
 type:
 
 ```hgl
-impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {
-    when { return value }
-}
-
 /** The mean of the last four readings, from the second reading on. */
 export fn average_of_four(reading: f64) -> f64 {
     let readings = convert<rolling_window<f64, 4, 2>>(reading)
@@ -166,6 +217,115 @@ test a_missing_price_takes_its_place_in_the_window {
 }
 ```
 
+Some sensors send batches of paired readings, indoors and outdoors. A
+struct's window takes its element from a type argument, and holds each
+batch whole ([TYPE-9][types], [TYPE-11][types]):
+
+```hgl
+struct Recent<T> { kept: rolling_window<T, 3, 1> }
+
+/** The last three batches of paired readings, indoors and outdoors. */
+fn recent_batches(batch: atomic<list<tuple<f64, f64>>>) -> Recent<list<tuple<f64, f64>>> {
+    inject out
+    when { out.kept = batch }
+}
+```
+
+A pair of feeds has a window in each element. The `?` lets the caller
+leave the pair out ([TYPE-14][types]). Without a default, the list stays
+invalid and its length never ticks.
+
+```hgl
+fn feed_count(feeds: list<Recent<f64>, 2>?) -> i64 => len(feeds)
+
+fn feed(reading: f64) -> Recent<f64> {
+    inject out
+    when { out.kept = reading }
+}
+
+fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
+
+test count_only_connected_feeds {
+    assert eval paired_count(a: [1.0], b: [2.0]) == [2]
+    assert eval feed_count(feeds: null) == []
+}
+```
+
+A second window can keep just the readings the handler accepts. When it
+forwards the feed, only the latest arrival enters that window. The skipped
+30 stays out of the average ([TIME-7][time]).
+
+```hgl
+# TIME-7, TYPE-11. Only the arrivals accepted here enter the second window.
+fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
+    when all_valid(r) && valid(take) { if take { return r } }
+}
+fn accepted_mean(reading: f64, take: bool) -> f64 =>
+    mean_of(accepted_feed(feed(reading), take).kept)
+
+test a_skipped_reading_stays_out_of_the_average {
+    assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
+}
+```
+
+A window by itself is passed on in the same way. This one has a minimum of
+two, so the average waits for the second reading that is taken:
+
+```hgl
+# TIME-7, TYPE-11. The same for a window by itself.
+fn accepted(readings: rolling_window<f64, 3, 2>, take: bool) -> rolling_window<f64, 3, 2> {
+    when { if take { return readings } }
+}
+fn accepted_average(reading: f64, take: bool) -> f64 => mean_of(accepted(last_three(reading), take))
+
+test a_skipped_reading_stays_out_of_its_window {
+    assert eval accepted_average([2.0, 30.0, 6.0], [true, false, true]) == [_, _, 4.0]
+}
+```
+
+A display follows one place at a time. A relay stands for another place, so
+its implementation calls `feed_of` again on its source
+([GEN-39][generics]). When the relay turns from the hall to the garden, the
+average is at once of the readings that the garden window already holds, 10
+and 20, and the next reading joins them ([TYPE-11][types]):
+
+```hgl
+abstract struct Place { name: str }
+struct Hall : Place {}
+struct Garden : Place {}
+struct Relay : Place { source: atomic<Place?> = null }
+
+/** The feed of `place`. A relay gives the feed of its source (GEN-39g, TYPE-11). */
+dispatch feed_of(place: atomic<Place>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> => hall
+impl fn feed_of(place: atomic<Garden>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> => garden
+impl fn feed_of(place: atomic<Relay>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> =>
+    feed_of(not_null(place.source), hall, garden)
+
+fn followed_mean(place: atomic<Place>, hall: f64, garden: f64) -> f64 =>
+    mean_of(feed_of(place, feed(hall), feed(garden)).kept)
+
+test a_relay_gives_the_readings_its_source_already_has {
+    let to_hall = Relay(name: "desk", source: Hall(name: "hall"))
+    let to_garden = Relay(name: "desk", source: Garden(name: "garden"))
+    assert eval followed_mean(
+        place: [to_hall, _, to_garden, _],
+        hall: [2.0, 4.0, _, 6.0],
+        garden: [10.0, 20.0, _, 30.0],
+    ) == [2.0, 3.0, 15.0, 20.0]
+}
+```
+
+A batch counts once, however many pairs it has. `mean_gap` averages the
+pairs of the batches held, and the fourth batch pushes out the first:
+
+```hgl
+test a_batch_of_pairs_is_one_value_of_the_window {
+    assert eval indoor_gap(batch: [
+        [(20.0, 10.0)], [(21.0, 11.0), (24.0, 8.0)], [(20.0, 16.0)], [(10.0, 10.0), (12.0, 12.0)],
+    ]) == [10.0, 12.0, 10.0, 6.0]
+}
+```
+
 `removed_value` gives the value that left the window in this cycle, or
 an `err` in a cycle where none did ([END-9][core-endpoints]). It is read
 into a `result`, and `left` publishes only an `ok`:
@@ -185,10 +345,13 @@ fn left(readings: rolling_window<f64, 3, 2>) -> f64 {
 export fn dropped(reading: f64) -> f64 => left(last_three(reading))
 ```
 
-The fourth reading pushes out the first, and the fifth the second:
+The trace of `last_three` shows each arrival. The fourth reading pushes
+out the first, and the fifth pushes out the second.
 
 ```hgl
 test a_full_window_drops_its_oldest {
+    # TST-16. The trace shows arrivals, even before the average is ready.
+    assert eval last_three([1.0, _, 3.0]) == [1.0, _, 3.0]
     assert eval dropped(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, _, _, 1.0, 2.0]
 }
 ```
@@ -286,6 +449,19 @@ fn by_sensor(name: str, reading: f64) -> dict<str, rolling_window<f64, 3, 2>> {
 }
 ```
 
+The node that averages one window gives the dictionary a second name with
+`let`. That reads nothing: the guard and the read each ask for the one
+window they name ([ERR-14][errors]).
+
+```hgl
+fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> f64 {
+    when modified(readings) {
+        let windows = readings
+        if all_valid(windows[name]) { return mean_of(windows[name]) }
+    }
+}
+```
+
 A function that reads the whole dictionary waits until every valid
 window has two readings ([FN-12][functions]). The function receives each window as
 a list. With readings from hall, lab, hall, lab, the hall average first
@@ -297,24 +473,22 @@ const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hal
 fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
 ```
 
+A test can select one of two recorded averages with an `if` and compare
+the selected recording ([TST-4][tests], [CTRL-10][control]).
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.rolling_average::the_count_starts_when_the_window_is_ready
+...
 passed   executable  examples.rolling_average::a_missing_price_takes_its_place_in_the_window
-passed   executable  examples.rolling_average::an_operators_window_is_averaged
-passed   executable  examples.rolling_average::the_average_waits_for_two_readings
-passed   executable  examples.rolling_average::a_full_window_drops_its_oldest
-passed   executable  examples.rolling_average::the_trend_is_the_newest_less_the_oldest
-passed   executable  examples.rolling_average::the_reader_says_how_many_readings_count
-passed   executable  examples.rolling_average::a_reading_leaves_five_seconds_after_it_arrived
-passed   executable  examples.rolling_average::each_sensor_warms_up_independently
-passed   executable  examples.rolling_average::a_call_writes_the_sizes_of_its_window
-rejection cases: 0 passed, 0 failed
-executable cases: 10 passed, 0 failed, 0 not run
+...
+passed   executable  examples.rolling_average::a_batch_of_pairs_is_one_value_of_the_window
+...
 ```
 
 Run the application, a simulation ([RUN-3][execution]). The run starts
@@ -335,9 +509,11 @@ $ hgl run .
 ran examples.rolling_average.replay on hgraph: 7 publications
 ```
 
+[time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[errors]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md

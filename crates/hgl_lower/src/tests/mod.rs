@@ -1,7 +1,8 @@
 //! Real analysed programs for tests of the facts lowering exposes to targets.
 
+use hgl_analyser::core_base::{read_core, supply_core};
 use hgl_analyser::hir::{Body, Cell, Expr, Stmt};
-use hgl_analyser::{Detail, Module, ParsedFile, Program, Signature, Type, analyse};
+use hgl_analyser::{CORE_FILES, Detail, Module, ParsedFile, Program, Signature, Type, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, Limits, parse};
@@ -9,19 +10,22 @@ use hgl_source::SourceMap;
 
 use crate::instances::CallableLimits;
 use crate::runs::{Given, Trace};
-use crate::selection::Site;
-use crate::wire::{Builder, Run, Unwritten};
+use crate::selection::{Site, Step};
+use crate::wire::{Builder, Lifted, Run, Unwritten, Wired};
 
 mod check;
 mod conditions;
 mod copies;
 mod dispatch;
+mod equality;
 mod flow;
 mod golden;
 mod graph_bodies;
+mod growth;
 mod instances;
 mod meshes;
 mod nodes;
+mod reasons;
 mod runs;
 mod selection;
 mod service_bodies;
@@ -30,6 +34,7 @@ mod service_timing;
 mod services;
 mod simple;
 mod sinks;
+mod sources;
 mod store;
 mod types;
 mod writes;
@@ -41,24 +46,29 @@ mod writes;
 /// `.gitattributes` does not reach, so a Windows checkout may hold them with
 /// CRLF. LEX-15 counts a CRLF as one line break, so line numbers hold, but the
 /// goldens keep byte offsets into those files and each CRLF would shift every
-/// later offset by a byte (#2044).
+/// later offset by a byte (#2044). Only such a checkout reads core in each
+/// case: the others share one parse of it, as the compiler does (UNIT-11).
 pub(super) fn program(files: &[(&str, &str)]) -> Program {
     analysed(files).1
 }
 
 /// [`program`], with its sources.
 fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
+    analysed_with(files, true)
+}
+
+/// [`program`], given without core.
+fn program_without_core(files: &[(&str, &str)]) -> Program {
+    analysed_with(files, false).1
+}
+
+fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, Program) {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for (index, &(name, text)) in files.iter().chain(&hgl_analyser::CORE_FILES).enumerate() {
+    for &(name, text) in files {
         let text = text.replace("\r\n", "\n");
-        let file = if index < files.len() {
-            sources.add(name, text)
-        } else {
-            sources.add_supplied(name, text)
-        }
-        .expect("a distinct fixture path");
+        let file = sources.add(name, text).expect("a distinct fixture path");
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let tree = parse(
@@ -71,6 +81,16 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
         );
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
+    let supplied = if !core {
+        Ok(Vec::new())
+    } else if CORE_FILES.iter().any(|(_, text)| text.contains("\r\n")) {
+        let core = CORE_FILES.map(|(name, text)| (name, text.replace("\r\n", "\n")));
+        let core = core.each_ref().map(|(name, text)| (*name, text.as_str()));
+        read_core(&core, &mut sources, &mut diagnostics)
+    } else {
+        supply_core(&mut sources, &mut diagnostics)
+    };
+    parsed.extend(supplied.expect("core fits in the map"));
     let program = analyse(&parsed, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),
@@ -80,10 +100,31 @@ fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     (sources, program)
 }
 
+/// What `work` gives on a thread with the stack that `hgl` analyses and lowers
+/// on under the default limits (`hgl_analyser::stack_size`). It is for a test
+/// of deep source: a test's own thread has 2 MiB, which an unoptimised build
+/// can use up well within those limits (#4500).
+///
+/// The counts of [`crate::work`] are kept for each thread, so `work` does both
+/// what is counted and the reading of the count.
+fn on_sized_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    // `thread::scope` lets the thread borrow what `work` reads.
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(hgl_analyser::stack_size(Limits::default()))
+            .spawn_scoped(scope, work)
+            .expect("a thread starts");
+        // A failed assertion carries on here, as if there had been no thread.
+        worker
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// The instances `program` asks for, as the analyser's
 /// monomorphisation pass makes them under `limits` (GEN-2, FN-17), named
 /// for a target. The pass reports nothing for a fixture that checks.
-fn typed(program: &Program, limits: CallableLimits) -> crate::instances::Instances {
+pub(super) fn typed(program: &Program, limits: CallableLimits) -> crate::instances::Instances {
     let mut diagnostics = Diagnostics::new();
     let made = hgl_analyser::monomorphise(program, limits, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -94,7 +135,7 @@ fn typed(program: &Program, limits: CallableLimits) -> crate::instances::Instanc
 const PASSES: usize = 128;
 
 /// Limits that no small fixture reaches (GEN-2).
-const LIMITS: CallableLimits = CallableLimits {
+pub(super) const LIMITS: CallableLimits = CallableLimits {
     size: 128,
     total: usize::MAX,
     depth: 16,
@@ -134,6 +175,18 @@ fn value(site: &Site, expr: &Expr) -> Result<Run, Unwritten> {
     run
 }
 
+/// The lifted call that `steps`, a run of one step, holds.
+#[track_caller]
+fn lifted(steps: &[Step]) -> &Lifted {
+    let [Step::Wire(wire)] = steps else {
+        panic!("expected one wire: {steps:#?}")
+    };
+    let Wired::Lifted { lifted } = &wire.what else {
+        panic!("expected a lift: {wire:#?}")
+    };
+    lifted
+}
+
 /// The declaration index in a fixture with one declaration of this name.
 fn declaration(module: &Module, name: &str) -> usize {
     module
@@ -160,7 +213,23 @@ pub(super) fn signature<'p>(program: &'p Program, path: &str, name: &str) -> &'p
     signature
 }
 
-fn returned(body: &Body) -> &Expr {
+/// The instance called by a fixture's return expression (FN-17).
+pub(super) fn returned_instance<'a>(
+    program: &Program,
+    instances: &'a crate::instances::Instances,
+    body: &Body,
+) -> &'a crate::instances::Instance {
+    let hgl_analyser::hir::ExprKind::Call {
+        callee, arguments, ..
+    } = &returned(body).kind
+    else {
+        panic!("expected a call")
+    };
+    instances.find_call(program, callee, arguments).unwrap()
+}
+
+/// The value of the fixture's final return statement.
+pub(super) fn returned(body: &Body) -> &Expr {
     let Some(Stmt::Return {
         value: Some(value), ..
     }) = body.statements.last()

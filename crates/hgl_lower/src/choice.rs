@@ -11,16 +11,18 @@
 //! An arm and a block share the graph's locals: what they hold is lowered
 //! here, statement by statement, each with what is bound where it stands.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
+
 use hgl_analyser::hir::{Case, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_statement_nodes};
 use hgl_diagnostics::Location;
 
-use crate::graphs::{
-    alternative_statements, anonymous_captures, may_return, parts, returning, switch_cases_cover,
-};
+use crate::graphs::{alternative_statements, anonymous_captures, may_return, parts, returning};
 use crate::reasons;
 use crate::selection::{Form, Key, Output, Site, Step, bind_expression};
 use crate::statement::{self, Ordinary, Statement};
 use crate::wire::{Builder, Operand, Unwritten};
+use crate::work::{Work, note};
 
 /// `if n > 0 { .. } else { .. }`, `switch n { .. }` over an ordinary value
 /// (CTRL-1, CTRL-11, CTRL-15).
@@ -71,6 +73,11 @@ pub struct Block {
     pub from: Option<Operand>,
     /// The connection it gives.
     pub gives: Option<Output>,
+    /// Set where the block is one of several copies of what follows a
+    /// selection, to the mark of that selection
+    /// ([`Selection::shared`](crate::selection::Selection::shared)). Its
+    /// ordinary work is the same in each and is done once (FN-3, CTRL-5).
+    pub shared: Option<Location>,
 }
 
 /// `statement`, an `if`, a `switch` or a block over ordinary values, as the
@@ -86,11 +93,12 @@ pub(crate) fn statement(
             selector,
             cases,
             default,
+            covered,
             at,
         } => Some(Step::Choice(switch(
             site,
             (statement, selector, *at),
-            (cases, default.as_deref()),
+            (cases, default.as_deref(), *covered),
             case_reads,
             in_value,
         ))),
@@ -148,6 +156,7 @@ pub(crate) fn statement(
             body: statement::run(site, &alternative_statements(Some(block)), in_value).0,
             from: None,
             gives: None,
+            shared: crate::selection::shared_block(statement),
         })),
         _ => None,
     }
@@ -158,7 +167,7 @@ pub(crate) fn statement(
 fn switch(
     site: &Site,
     (statement, selector, at): (&Stmt, &Expr, Location),
-    (cases, default): (&[Case], Option<&[Stmt]>),
+    (cases, default, covered): (&[Case], Option<&[Stmt]>, bool),
     case_reads: Option<&dyn Fn(LocalId) -> bool>,
     in_value: bool,
 ) -> Choice {
@@ -181,15 +190,17 @@ fn switch(
     };
     let mut arms: Vec<_> = cases
         .iter()
-        .map(|case| arm(Key::Label(Box::new(case.label.clone())), &case.body))
+        .map(|case| {
+            let label = Box::new(case.label.clone());
+            arm(Key::Label(label, case.value.clone()), &case.body)
+        })
         .collect();
-    match default {
-        Some(default) => arms.push(arm(Key::Default, default)),
+    if !covered {
         // CTRL-6: "An unmatched selector uses default or fails".
-        None if !switch_cases_cover(site.program, &selector.ty, cases) => {
-            arms.push(arm(Key::Unmatched, &[]));
-        }
-        None => {}
+        arms.push(match default {
+            Some(default) => arm(Key::Default, default),
+            None => arm(Key::Unmatched, &[]),
+        });
     }
     Choice {
         at,
@@ -270,6 +281,7 @@ impl Builder<'_, '_> {
                     body,
                     from: Some(from),
                     gives: Some(gives),
+                    shared: None,
                 })
             },
             value,
@@ -344,12 +356,25 @@ impl Arm {
 /// a `switch`, bind that `statements`, the whole body, name outside it,
 /// less those a `switch` around it has declared, `hoisted`.
 pub fn outliving(statement: &Stmt, statements: &[Stmt], hoisted: &[LocalId]) -> Vec<LocalId> {
+    outliving_with(statement, hoisted, &std::sync::OnceLock::new(), statements)
+}
+
+/// UNIT-12: count the enclosing body's uses once, on its first case binding.
+pub(crate) fn outliving_with(
+    statement: &Stmt,
+    hoisted: &[LocalId],
+    counts: &std::sync::OnceLock<HashMap<LocalId, usize>>,
+    statements: &[Stmt],
+) -> Vec<LocalId> {
     let mut bound = Vec::new();
     case_bindings(std::slice::from_ref(statement), false, &mut bound);
-    bound.retain(|local| {
-        !hoisted.contains(local)
-            && mentions(statements, *local) > mentions(std::slice::from_ref(statement), *local)
-    });
+    bound.retain(|local| !hoisted.contains(local));
+    if bound.is_empty() {
+        return bound;
+    }
+    let all = counts.get_or_init(|| mentions(statements));
+    let inside = mentions(std::slice::from_ref(statement));
+    bound.retain(|local| all.get(local) > inside.get(local));
     bound
 }
 
@@ -380,51 +405,56 @@ pub(crate) fn case_bindings(statements: &[Stmt], include_temporal: bool, out: &m
     }
 }
 
-/// The statements of a case or a `switch`'s default, with each binding
-/// of a `hoisted` local given as the assignment that is its value
-/// (UNIT-12): the declaration is written once around the `switch`, and
-/// each case gives the local its value where it binds it. One bound
-/// with no value is dropped, for the declaration is all there is.
+/// UNIT-12. The surrounding switch already declared each hoisted local.
+/// Keep only its initialization, borrowing all other statements so nested
+/// switches can be lowered without copying their arms.
+pub(crate) fn hoisted_statement<'a>(
+    statement: &'a Stmt,
+    hoisted: &[LocalId],
+    locals: &[Local],
+) -> Option<Cow<'a, Stmt>> {
+    if let Stmt::Declare { local, value } = statement
+        && hoisted.contains(local)
+    {
+        return value.as_ref().map(|value| {
+            Cow::Owned(Stmt::Assign {
+                local: *local,
+                operator: None,
+                value: value.clone(),
+                at: locals[*local].at,
+            })
+        });
+    }
+    Some(Cow::Borrowed(statement))
+}
+
+/// The owned statements of a case or default after hoisting (UNIT-12).
 pub fn hoisted_body(statements: &[Stmt], hoisted: &[LocalId], locals: &[Local]) -> Vec<Stmt> {
     if hoisted.is_empty() {
         return statements.to_vec();
     }
     statements
         .iter()
-        .filter_map(|statement| match statement {
-            Stmt::Declare { local, value: None } if hoisted.contains(local) => None,
-            Stmt::Declare {
-                local,
-                value: Some(value),
-            } if hoisted.contains(local) => Some(Stmt::Assign {
-                local: *local,
-                operator: None,
-                value: value.clone(),
-                at: locals[*local].at,
-            }),
-            _ => Some(statement.clone()),
-        })
+        .filter_map(|statement| hoisted_statement(statement, hoisted, locals))
+        .map(Cow::into_owned)
         .collect()
 }
 
-/// How many times `statements` name `local`, at any depth: each read of
-/// it, including each anonymous capture (FN-14), and each assignment to it.
-fn mentions(statements: &[Stmt], local: LocalId) -> usize {
-    let mut found = 0;
+/// How many times `statements` name each local, at any depth: each
+/// read of it, including each anonymous capture (FN-14), and each assignment
+/// to it.
+fn mentions(statements: &[Stmt]) -> HashMap<LocalId, usize> {
+    let mut found = HashMap::new();
+    let mut name = |local: &LocalId| *found.entry(*local).or_insert(0) += 1;
     walk_statement_nodes(statements, &mut |node| match node {
         Node::Expression(Expr {
             kind: ExprKind::Local(read) | ExprKind::Narrowed(read),
             ..
         })
-        | Node::Statement(Stmt::Assign { local: read, .. })
-            if *read == local =>
-        {
-            found += 1;
-        }
-        Node::Expression(expression) if anonymous_captures(expression).contains(&local) => {
-            found += 1;
-        }
-        _ => {}
+        | Node::Statement(Stmt::Assign { local: read, .. }) => name(read),
+        Node::Expression(expression) => anonymous_captures(expression).iter().for_each(&mut name),
+        Node::Statement(Stmt::Declare { .. }) => note(Work::MentionedDeclaration),
+        Node::Statement(_) => {}
     });
     found
 }

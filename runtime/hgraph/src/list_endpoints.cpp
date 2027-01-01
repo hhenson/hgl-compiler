@@ -47,14 +47,22 @@ bool holds_value(const hgraph::TSOutputView& part) {
 
 /// Record before the first write, including a shrink. Regrowth reuses the
 /// index and must not replace its initial validity (TIME-7, END-5).
-void remember_position(const hgraph::TSOutputView& storage, std::size_t index) {
+void remember_position(const hgraph::TSOutputView& storage, std::size_t index, bool dropped = false) {
     const auto kind = storage.schema()->element_ts()->kind;
-    if (kind != hgraph::TSTypeKind::TSL && kind != hgraph::TSTypeKind::TSB) {
+    if (!detail::ListGrowth::tracks_positions(kind)) {
         return;
     }
-    auto* before = detail::ListGrowth::positions(storage.data_view(), storage.evaluation_time(), true);
-    if (before && !before->contains(index)) {
-        before->emplace(index, holds_value(storage.indexed_child_at(index)));
+    auto* positions = detail::ListGrowth::positions(storage.data_view(), storage.evaluation_time(), true);
+    if (!positions) {
+        return;
+    }
+    if (dropped && (!positions->first_dropped || index < *positions->first_dropped)) {
+        positions->first_dropped = index;
+    }
+    if (!positions->before.contains(index)) {
+        const auto child = storage.indexed_child_at(index);
+        // END-7: hgraph calls a dictionary valid whatever its entries hold.
+        positions->before.emplace(index, detail::holds_entry_value(child.data_view()));
     }
 }
 
@@ -154,17 +162,21 @@ void clear_silent_sizes(const hgraph::TSOutputView& part) {
         return;
     }
     const auto size = part.data_view().indexed_child_count();
+    // END-7: a struct or a tuple that lost every value stays valid to hgraph,
+    // and so does a list of them. Asked before the parts lose their sizes.
+    const bool vacant = schema->is_unbounded_tsl() && size != 0 && !holds_value(part);
     for (std::size_t index = 0; index < size; ++index) {
         clear_silent_sizes(part.indexed_child_at(index));
     }
-    if (!schema->is_unbounded_tsl() || size == 0 || part.valid()) {
+    if (!vacant) {
         return;
     }
     const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
     if (owner.bound() && !owner.forwarding()) {
         const auto& data = owner.data_view();
         const auto& ops = static_cast<const hgraph::IndexedTSDataOps&>(data.ops());
-        ops.resize_impl(ops.context, data.mutable_data(), 0, part.evaluation_time());
+        // The choice is of growth alone, and this shrinks.
+        ops.resize_impl(ops.context, data.mutable_data(), 0, part.evaluation_time(), hgraph::TSLRegrowth::Keep);
     }
 }
 
@@ -225,31 +237,14 @@ void clear_silent_dictionaries(const hgraph::TSOutputView& part) {
     }
 }
 
-/// Clears the size of each growing list in the fixed `part` that lost every
-/// value, which clearing `part` itself would leave.
-void clear_vacant_sizes(const hgraph::TSOutputView& part) {
-    const auto size = part.data_view().indexed_child_count();
-    for (std::size_t index = 0; index < size; ++index) {
-        const auto child = part.indexed_child_at(index);
-        if (is_fixed_composite(child)) {
-            clear_vacant_sizes(child);
-        } else if (child.schema()->is_unbounded_tsl() && !child.valid() &&
-                   child.data_view().indexed_child_count() != 0) {
-            withdraw(child);
-        }
-    }
-}
-
 /// Clears `part`, which its list has dropped, and all it holds (TIME-10,
 /// END-10, SET-1, MAP-1). Because the list has already shrunk, clearing `part`
 /// wakes the readers of each part and its key set without marking the list's
 /// live entries.
 void clear_dropped(const hgraph::TSOutputView& part) {
     clear_silent_dictionaries(part);
-    if (is_fixed_composite(part)) {
-        clear_vacant_sizes(part);
-    }
-    if (part.valid() || (part.schema()->is_unbounded_tsl() && part.data_view().indexed_child_count() != 0)) {
+    detail::clear_vacant_sizes(part);
+    if (part.valid()) {
         withdraw(part);
     }
     detail::clear_windows(part, detail::WindowReset::Withdrawn);
@@ -390,6 +385,29 @@ class EmptyTail final : public hgraph::LifecycleObserver {
 
 } // namespace
 
+void detail::clear_vacant_sizes(const hgraph::TSOutputView& part) {
+    if (is_fixed_composite(part)) {
+        const auto size = part.data_view().indexed_child_count();
+        for (std::size_t index = 0; index < size; ++index) {
+            clear_vacant_sizes(part.indexed_child_at(index));
+        }
+    } else if (part.schema()->is_unbounded_tsl() && !part.valid() && part.data_view().indexed_child_count() != 0) {
+        withdraw(part);
+        // IDX-7: invalidating an already invalid row can leave its storage
+        // untouched. Its end moved even though it lost no value. Wake the
+        // row's readers without publishing a value on its parent.
+        if (part.data_view().indexed_child_count() != 0) {
+            clear_silent_sizes(part);
+        }
+        const auto owner = hgraph::resolve_forwarding_source(part.borrowed_ref());
+        if (owner.bound() && !owner.forwarding()) {
+            const auto& data = owner.data_view();
+            const auto& ops = data.ops();
+            ops.mutable_tracking_impl(ops.context, data.mutable_data())->observers.notify(part.evaluation_time());
+        }
+    }
+}
+
 // By the schema, as `clear_windows` (windows.cpp): the forms of the parts do
 // not matter to what is cleared.
 void detail::renewed(const hgraph::TSOutputView& part) {
@@ -427,7 +445,9 @@ void detail::renewed(const hgraph::TSOutputView& part) {
 
 void detail::withdraw_leaving(const hgraph::TSOutputView& child) {
     // hgraph's clear reaches the entries, positions and fields of `child` at
-    // every depth, and wakes the readers of each.
+    // every depth, and wakes the readers of each. A reader of the dictionary
+    // asks what the lists of a removed entry held (TIME-3, TIME-7).
+    remember_lists_before_clear(child);
     clear_silent_dictionaries(child);
     if (child.valid()) {
         withdraw(child);
@@ -442,7 +462,8 @@ void detail::withdraw_leaving_key(const hgraph::TSOutputView& dictionary, const 
 }
 
 const detail::PositionValues* detail::position_values(const hgraph::TSDataView& list, datetime now) {
-    return ListGrowth::positions(list, now, false);
+    const auto* positions = ListGrowth::positions(list, now, false);
+    return positions ? &positions->before : nullptr;
 }
 
 bool detail::pending_removal(const hgraph::TSOutputView& child) {
@@ -461,11 +482,21 @@ bool detail::pending_removal(const hgraph::TSOutputView& child) {
 
 void detail::writing_position(const hgraph::TSOutputView& list, std::size_t index, PositionWrite action) {
     const auto kind = list.schema()->element_ts()->kind;
-    if (kind != hgraph::TSTypeKind::TSL && kind != hgraph::TSTypeKind::TSB) {
-        return;
-    }
     const auto storage = hgraph::resolve_forwarding_source(list.borrowed_ref());
     if (!storage.bound() || storage.forwarding()) {
+        return;
+    }
+    // CTRL-13.2: a reader that leaves the list in this cycle never held what is
+    // written to a position with no value, unless the position lost one earlier
+    // in the cycle. `list_before` leaves out what the list grew by.
+    const auto& data = storage.data_view();
+    if (!list.schema()->is_unbounded_tsl() ||
+        index < data.as_list().previous_size(storage.evaluation_time())) {
+        if (const auto part = storage.indexed_child_at(index); !holds_value(part) && !lost_value(part)) {
+            remember_vacant(part);
+        }
+    }
+    if (!ListGrowth::tracks_positions(kind)) {
         return;
     }
     remember_position(storage, index);
@@ -518,7 +549,7 @@ void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
     std::shared_ptr<EmptyTail> pending;
     for (std::size_t index = size; index < held; ++index) {
         if (storage.bound() && !storage.forwarding()) {
-            remember_position(storage, index);
+            remember_position(storage, index, true);
         }
         auto child = list.indexed_child_at(index);
         if (defer && child.valid() && is_empty_collection(child)) {
@@ -536,10 +567,21 @@ void detail::withdraw_tail(const hgraph::TSOutputView& list, std::size_t size) {
     }
 }
 
+void detail::resize_keeping(const hgraph::TSOutputView& list, std::size_t size) {
+    list.as_list().resize(size, hgraph::TSLRegrowth::Keep);
+}
+
 void detail::remember_list_value(const hgraph::TSOutputView& list) {
     const auto owner = hgraph::resolve_forwarding_source(list.borrowed_ref());
     if (owner.bound() && !owner.forwarding()) {
         ListGrowth::record(owner.data_view(), list.evaluation_time());
+    }
+}
+
+void detail::remember_dictionary_value(const hgraph::TSOutputView& dictionary) {
+    const auto owner = hgraph::resolve_forwarding_source(dictionary.borrowed_ref());
+    if (owner.bound() && !owner.forwarding()) {
+        ListGrowth::record(owner.data_view(), dictionary.evaluation_time());
     }
 }
 
@@ -548,6 +590,8 @@ void detail::remember_lists_before_clear(const hgraph::TSOutputView& target) {
     if (schema->is_unbounded_tsl()) {
         // Clearing a growing list drops its slots. Its own storage survives.
         remember_list_value(target);
+    } else if (schema->kind == hgraph::TSTypeKind::TSD) {
+        remember_dictionary_value(target);
     } else if (is_fixed_composite(target) && can_drop(*schema)) {
         const auto count = target.data_view().indexed_child_count();
         for (std::size_t index = 0; index < count; ++index) {
@@ -578,6 +622,7 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
     // what moved.
     const bool moved = source.delta_is_sampled_rebind();
     if (schema->kind == hgraph::TSTypeKind::TSD) {
+        remember_dictionary_value(target);
         const auto held = target.as_dict();
         const auto input = source.as_dict();
         if (moved) {
@@ -607,10 +652,37 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
         withdraw_tail(target, size);
     }
     const auto both = std::min(size, target.data_view().indexed_child_count());
-    for (std::size_t index = 0; index < both; ++index) {
+    const auto visit = [&](std::size_t index) {
+#ifdef HGLRT_COUNT_COPY_VISITS
+        ++copy_visits().withdrawals;
+#endif
         const auto child = source.indexed_child_at(index);
         if (moved || child.modified() || child.delta_is_sampled_rebind()) {
+            if (schema->kind == hgraph::TSTypeKind::TSL) {
+                // TYPE-16: the copy can take the position's last value.
+                writing_position(target, index, PositionWrite::Invalidate);
+            }
             withdraw_lost(target.indexed_child_at(index), child);
+        }
+    };
+    if (schema->is_unbounded_tsl() && !moved) {
+        // MAP-6, TYPE-16: the tail was withdrawn above. Only overlapping
+        // positions need a record of their previous value before the copy.
+        const auto list = source.as_list();
+        for (const auto& [index, child] : list.modified_items()) {
+            static_cast<void>(child);
+            if (index < both) {
+                visit(index);
+            }
+        }
+        for (const std::size_t index : list.removed_positions()) {
+            if (index < both) {
+                writing_position(target, index, PositionWrite::Invalidate);
+            }
+        }
+    } else {
+        for (std::size_t index = 0; index < both; ++index) {
+            visit(index);
         }
     }
 }
@@ -629,7 +701,7 @@ bool detail::keeps_size(const hgraph::TSOutputView& part) {
 }
 
 void detail::refused_delta(std::string message, std::source_location where) {
-    fail_uncoded(std::move(message), where);
+    fail(codes::size_mismatch, std::move(message), where);
 }
 
 } // namespace hglrt

@@ -14,9 +14,20 @@ const fn use_callback(type: const fn(i64) -> i64) -> i64 => 1
 
 const fn ordinary(type: i64) -> i64 => type
 
+# UNIT-12, FN-15. The parameter hides the constant throughout the body.
+const count: i64 = 7
+const fn bump(var count: i64) { count += 1 }
+
 # FN-17, UNIT-5: written names in one callback signature must be distinct.
 # expect-error(name, "name.duplicate")
 const fn duplicate_labels(f: const fn(x: i64, x: i64) -> i64) -> i64 => f(1, 2)
+
+# FN-4, SDOC-8: one name in a documentation comment links to both functions.
+export const fn double_lots(lots: i64) -> i64 => lots * 2
+export fn double_lots(lots: i64) -> i64 => lots * 2
+
+/** Uses `double_lots`. */
+export const fn double_a_lot() -> i64 => double_lots(1)
 
 operator applied<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R
 impl const fn applied<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
@@ -28,6 +39,24 @@ const fn conflicting<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, xs: ...i64, arg
 
 const fn one_more(lots: i64) -> i64 => applied(fn(n: i64) => n + 1, lots)
 
+# GEN-1c, GEN-5, TYPE-14: the written type fixes the null's place.
+operator mark_missing<T>(value: T?) -> i64
+impl const fn mark_missing<T>(value: T?) -> i64 => 0
+impl const fn mark_missing(value: i64?) -> i64 => 1
+
+test a_written_type_gives_null_its_place {
+    assert mark_missing<str>(null) == 0
+}
+
+# FN-7, FN-17: a local holds no anonymous function, with `let` or with `var`.
+const fn held_in_a_local(lots: i64) -> i64 {
+    # expect-error(type, "function.value")
+    let f = fn(n: i64) => n + 1
+    # expect-error(type, "function.value")
+    var g = fn(n: i64) => n + 1
+    return lots
+}
+
 # FN-8b, FN-17e: check an anonymous function in the callback's argument pack.
 const fn apply_to_lots(lots: i64, adjust: const fn(i64) -> i64) -> i64 => adjust(lots)
 const fn adjust_lots(lots: i64) -> i64 =>
@@ -36,7 +65,26 @@ const fn adjust_lots(lots: i64) -> i64 =>
 const fn transform<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)
 const fn reverse(lots: i64) -> i64 => transform(neg_, lots)
 
+# GEN-6d, FN-17: the integer candidate always supplies the promised value.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn read_lots(decode: const fn(i64) -> i64?, fills: i64) -> i64 {
+    let lots = decode(fills)
+    return if lots == null { 0 } else { lots }
+}
+
+# FN-15 keeps the position resolved before the list grows.
+const fn grow(var xs: list<i64>, var elem: i64) {
+    append(xs, 99)
+    elem = 42
+}
+
 test a_function_written_in_place {
+    var xs: list<i64> = [1, 2]
+    grow(xs, xs[-1])
+    assert xs == [1, 42, 99]
+    assert read_lots(signed_lots, 5) == -5
     assert reverse(3) == -3
     # FN-17c, GEN-2b: the body supplies the open result type.
     let lots = 3
@@ -67,6 +115,47 @@ fn latest(lots: i64) -> i64 => composed(fn(n: i64) -> i64 {
     when { return n }
 }, lots)
 
+# GEN-13a, GEN-6f: a literal decides the kind of a plain parameter.
+operator count_units<N>(x: f64) -> i64
+impl const fn count_units<N>(x: f64) -> i64 requires type(N) in {i64} => 1
+# FN-17d.5: an operator reference supplies the same value.
+const fn read_units(f: const fn(f64) -> i64) -> i64 => f(1.0)
+test written_value {
+    assert count_units<4>(1.0) == 1
+    assert read_units(count_units<4>) == 1
+}
+
+# GEN-5b, FN-15: the graph lifts only the candidate without var.
+operator advance_count<T>(value: T) -> i64
+impl const fn advance_count(var value: i64) -> i64 {
+    value += 1
+    return value
+}
+impl const fn advance_count<T>(value: T) -> i64 => 0
+fn wired(count: i64) -> i64 => advance_count(count)
+
+# EXPR-2, FN-15. The next operand reads the updated local.
+test a_call_in_an_expression {
+    var n = 5
+    assert advance_count(n) + n == 12
+    assert (n, advance_count(n)) == (6, 7)
+}
+
+# GEN-6j: a temporal callback needs a temporal candidate.
+operator adjust_tick<V>(f: fn(V) -> V, x: V) -> V
+impl const fn adjust_tick(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+impl fn adjust_tick(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn next_tick(x: i64) -> i64 { when { return x + 1 } }
+# expect-error(operator, "operator.no_candidate")
+const fn cannot_adjust(x: i64) -> i64 => adjust_tick(next_tick, x)
+fn same_tick<T>(x: T) -> T => x
+# expect-error(operator, "operator.no_candidate")
+const fn cannot_specialize(x: i64) -> i64 => adjust_tick(same_tick<i64>, x)
+
+# GEN-5d, GEN-16: a text conversion cannot create an optional delta.
+# expect-error(operator, "operator.no_candidate")
+const fn nullable_text(value: str?) -> str => convert<str>(value)
+
 # GEN-6g, EXPR-5, FN-6: the omitted factors become a list<f64>.
 operator calibrated<T, C>(reading: T, factors: C = [1]) -> T
 impl const fn calibrated<U>(reading: U, factors: list<U>) -> U requires mul_(U, U) -> U {
@@ -87,7 +176,21 @@ operator extent<T>(values: T) -> str
 impl const fn extent(values: list<i64, 2>) -> str => "pair"
 impl const fn extent<const n: i64>(values: list<i64, n>) -> str => "sized"
 
+# GEN-2, GEN-8: the two entries supply N.
+operator price_change<T, const N: i64>(prices: list<T, N>) -> T
+impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
+
+# GEN-8, FN-17: the candidate supplies M and the result takes N = M.
+operator sampled<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+    -> rolling_window<f64, N>
+impl fn sampled(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, 3> {
+    when { return x }
+}
+const fn oldest(prices: list<f64>) -> f64 => prices[0]
+fn first_sample(x: f64) -> f64 => oldest(sampled(fn(xs) => xs[0], x))
+
 test written_size {
+    assert price_change<f64>([1.5, 2.5]) == 1.0
     assert extent([1, 2]) == "pair"
     assert extent([1, 2, 3]) == "sized"
 }
@@ -104,15 +207,103 @@ test default_coordinates {
 const fn fixed_origin<const Offset: tuple<...Ts>, ...Ts>(point: tuple<...Ts>) -> bool => true
 const fn use_fixed_origin<const Saved: tuple<i64, str>>() -> bool => fixed_origin<Saved>((1, "east"))
 
+# GEN-7a, GEN-10, FN-17. The callback limits the shared tuple to no entries.
+const fn check_inputs<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> i64 => 1
+const fn empty_inputs<...Us>(rest: tuple<...Us>, f: const fn(...{Us}{0}) -> i64) -> i64 =>
+    check_inputs(rest, f)
+
+# GEN-7a.1, EXPR-7. Rebuild the tuple from the same pack in order.
+const fn rebuilt_inputs<...Us{2}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> i64 =>
+    check_inputs((xs[0], xs[1]), f)
+
+# GEN-17a, EXPR-7. The callback still supplies the key.
+const fn need_label<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> i64
+    requires "label" in arg_keys(Ts) => 1
+const fn rebuilt_label<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> i64
+    requires "label" in arg_keys(Us) && tuple<...Us> == tuple<i64> => need_label((xs[0],), f)
+
+# GEN-7a.1, EXPR-7. The tuple equality states the type after the tag.
+const fn tagged_input<T, ...Us{1}>(xs: tuple<...Us>, f: const fn(str, ...{Us}) -> i64) -> i64
+    requires tuple<...Us> == tuple<T> => check_inputs(("tag", xs[0]), f)
+
+# EXPR-5, GEN-2. The callback supplies the place of the first entry.
+const fn fit_inputs<...Ts>(f: const fn(...{Ts}) -> i64, rest: tuple<...Ts>) -> i64 => 1
+const fn numeric_input<...Us{1}>(xs: tuple<...Us>, f: const fn(f64, ...{Us}) -> i64) -> i64
+    requires tuple<...Us> == tuple<i64> => fit_inputs(f, (1, xs[0]))
+
+# GEN-17a. The callback names the inputs without a tuple argument.
+const fn check_label<...Ts>(f: const fn(...{Ts}) -> i64) -> i64
+    requires "label" in arg_keys(Ts) => 1
+const fn forward_label<...Us>(f: const fn(...{Us}) -> i64) -> i64
+    requires tuple<...Us> == tuple<i64> && "label" in arg_keys(Us) => check_label(f)
+
+# GEN-17b. Each possible position gives the named input the same type.
+const label_key: str = "label"
+const fn check_cell<...Ts>(f: const fn(...{Ts}) -> i64, x: Ts[label_key]) -> i64
+    requires "label" in arg_keys(Ts) => 1
+const fn forward_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
+    requires tuple<...Us> == tuple<i64, i64> && "label" in arg_keys(Us) => check_cell(f, 1)
+
+# GEN-17a/b. Position zero has an integer key, leaving label at position one.
+const fn forward_mixed_cell<...Us>(f: const fn(...{Us}) -> i64) -> i64
+    requires tuple<...Us> == tuple<i64, bool> && 0 in arg_keys(Us) && "label" in arg_keys(Us) => check_cell(f, true)
+
+# GEN-10a, GEN-17a: visiting a type guarantees a key in the same pack.
+const fn keyed_row<...Ts>(cells: ...{Ts}) -> bool
+    requires each T in types(Ts) { any k in arg_keys(Ts) { k == k } } => true
+
+const fn forward_row<...Us>(cells: ...{Us}) -> bool => keyed_row(...cells)
+
+test forwarded_row_keys {
+    assert forward_row()
+    assert forward_row(price: 12)
+    assert forward_row(price: 12, currency: "GBP")
+}
+
 # GEN-17a/c: the whole spread carries the keys of the caller's named pack.
 const fn read_named_pack<...Ts>(rest: tuple<...Ts>, named: ...{Ts}) -> i64
     requires "a" in arg_keys(Ts) => 1
 
-const fn forward_named<...Us>(rest: tuple<...Us>, named: ...{Us}) -> i64
+# GEN-7c, GEN-18b: a body that gives its pack on states what the callee requires.
+const fn folded<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) => f(...args)
+
+const fn relayed<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires !(!associative(f)) => folded(f, ...args)
+
+test a_stated_law_goes_on_with_the_pack { assert relayed(add_<i64>, 2, 3) == 5 }
+
+# GEN-7c, GEN-18b: the second alternative suffices.
+const fn apply_values<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires associative(f) || each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+
+const fn pass_values<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => apply_values(f, ...args)
+
+test a_stated_alternative { assert pass_values(add_<i64>, 2, 3) == 5 }
+
+# GEN-8b, GEN-18b: `true` is for `law`, as a named pack takes no written argument.
+const fn by_law<...As, const law: bool = associative(f)>(
+    f: const fn(i64, i64) -> i64, args: ...{As},
+) -> bool => law
+const fn stated_law<...As>(f: const fn(i64, i64) -> i64, args: ...{As}) -> bool =>
+    by_law<true>(f, ...args)
+
+test a_written_argument_passes_over_a_named_pack { assert stated_law(add_<i64>, a: 1) }
+
+const fn forward_named<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> i64
     requires "a" in arg_keys(Us) => read_named_pack(rest, ...named)
+
+operator has_a<...Ts{1}>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+impl const fn has_a<...Ts{1}>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+    requires "a" in arg_keys(Ts) => true
+
+const fn forward_to_operator<...Us{1}>(rest: tuple<...Us>, named: ...{Us}) -> bool
+    requires "a" in arg_keys(Us) => has_a(rest, ...named)
 
 test forwarding_keys {
     assert forward_named((10,), a: 20) == 1
+    assert forward_to_operator((10,), a: 20)
 }
 
 # GEN-7c, GEN-10, GEN-17: both branches guarantee an integer at every key.
@@ -125,8 +316,31 @@ const fn increment_entry<U, const key: str, ...Ps>(
         || each k in arg_keys(Ps) { Ps[k] == i64 }
     => increment<Ps[key]>(value)
 
+# GEN-7b, GEN-10: what an `each` states of every type it states of an entry.
+operator filled_in<T>(cell: T) -> bool
+impl const fn filled_in(cell: str) -> bool => cell != ""
+impl const fn filled_in(cell: i64) -> bool => cell != 0
+
+const fn led_by_a_value<...Ts{1:*}>(row: tuple<...Ts>) -> bool
+    requires each T in types(Ts) { filled_in(T) -> bool } => filled_in(row[0])
+
+# GEN-16, GEN-17b: only the first type needs a filled_in candidate.
+const FIRST: i64 = 0
+const fn first_filled<...Ts{1:*}>(row: ...Ts) -> bool
+    requires filled_in(Ts[FIRST]) -> bool => filled_in(row[0])
+
+const fn first_two<...As>(args: ...As) -> i64
+    requires each A in types(As) { A == i64 } => args[0] + args[1]
+
+test an_operator_on_an_entry {
+    assert led_by_a_value(("east", 0))
+    assert first_filled("east", false)
+    assert first_two(2, 3, 4) == 5
+}
+
 # GEN-32: the tuple supplies the types, and the unnamed argument supplies key 0.
-const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+operator tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
+impl const fn tuple_keys<...Ts>(rest: tuple<...Ts>, entries: ...{Ts}) -> bool
     requires 0 in arg_keys(Ts) => true
 
 test positional_key_from_argument {
@@ -136,14 +350,55 @@ test positional_key_from_argument {
 abstract struct Shape { name: str }
 abstract struct Flat : Shape { sides: i64 }
 struct Square : Flat {}
+struct Triangle : Flat {}
 struct Round : Shape {}
+
+# GEN-2b.6, TYPE-10. The list supplies the parent of Round.
+const fn pick<T>(one: T, many: list<T>) -> T => one
+const fn picked(x: Round, xs: list<Shape>) -> str => pick(x, xs).name
+
+# GEN-2b.6, GEN-5. The second occurrence in the pair supplies Shape.
+const fn pick_pair<T>(one: T, pair: tuple<T, list<T>>) -> T => one
+const fn paired_name(x: Round, xs: list<Shape>) -> str => pick_pair(x, (x, xs)).name
+operator pick_many<T>(one: T, many: list<T>) -> i64
+impl const fn pick_many<T>(one: T, many: list<T>) -> i64 => 1
+const fn picked_count(x: Round, xs: list<Shape>) -> i64 => pick_many(x, xs)
+
+# EXPR-9, GEN-2b.6. The key decides K while the value widens T.
+const fn pick_keyed<T, K>(one: T, many: dict<K, T>) -> T => one
+const fn keyed_name(x: Round, y: Shape) -> str => pick_keyed(x, {1: y}).name
+
+# GEN-2d, CTRL-10. Only branches giving a row supply its length.
+const fn cols<const N: i64 = 3>(rows: list<list<i64, N>>) -> i64 => N
+const fn columns(c: bool) -> i64 => cols([if c { [1, 2] } else { [3, 4] }])
+const fn width<const N: i64 = 3>(xs: list<i64, N>) -> i64 => N
+const fn measured_width(c: bool) -> i64 => width(if c { return 0 } else { [1, 2] })
+
+# GEN-13, TYPE-10: the initializer proves the length of this named list.
+struct Mark { name: str }
+const MARKS: list<Mark> = [Mark(name: "start")]
+const fn first_mark<const X: list<Mark, 1>>() -> list<Mark, 1> => X
+
+test inferred_dimensions {
+    assert first_mark<MARKS>()[0].name == "start"
+    assert measured_width(true) == 0
+    assert measured_width(false) == 2
+    assert columns(true) == 2 && columns(false) == 2
+}
 
 operator kind<T>(value: T) -> str
 impl const fn kind(value: Shape) -> str => "shape"
 impl const fn kind(value: Flat) -> str => "flat"
 
+operator listed<T>(values: T) -> str
+impl const fn listed(values: list<Shape>) -> str => "shapes"
+impl const fn listed(values: list<Flat>) -> str => "flat"
+
 # GEN-41: the nearer parent wins when both candidates take a parent.
 test nearer_parent {
+    let square = Square(name: "s", sides: 4)
+    let triangle = Triangle(name: "t", sides: 3)
+    assert listed([square, triangle]) == "flat"
     assert kind(Round(name: "a")) == "shape"
     assert kind(Square(name: "b", sides: 4)) == "flat"
 }
@@ -157,3 +412,144 @@ test operator_with_its_pack_written {
     assert passes(filled<i64, str>, (3, "east"))
     assert !passes(filled<i64, str>, (0, "east"))
 }
+
+# GEN-17, GEN-6g: the default reads the forwarded callback input.
+const lots_key: str = "lots"
+const fn is_count<T>(sample: T?) -> bool => T is i64
+operator counts_lots<...Ps>{count: bool = is_count<Ps[lots_key]>(null)}(f: const fn(...{Ps}) -> i64) -> bool
+impl const fn counts_lots<...Qs>{count: bool}(f: const fn(...{Qs}) -> i64) -> bool => count
+const fn check_lots<...Us>(f: const fn(...{Us}) -> i64) -> bool
+    requires lots_key in arg_keys(Us) => counts_lots(f)
+
+test forwarded_lots { assert check_lots(one_more) }
+
+# GEN-7c, GEN-13b. Prove both requirements at the forwarding call.
+const fn labelled<T, Name>(x: T) -> T requires T == i64 && type(Name) == str => x
+const fn labelled_count<U, Label>(x: U) -> U
+    requires U in {i64} && type(Label) == str => labelled<U, Label>(x)
+
+const fn optional_count<const M: i64?>() -> bool requires type(M) == i64? => true
+const fn given_count<const N: i64>() -> bool => optional_count<N>()
+
+test forwarded_counts {
+    assert labelled_count<i64, "orders">(3) == 3
+    assert given_count<3>()
+}
+
+# GEN-29a. A tuple equality fixes the argument types and count.
+const fn row_width<...Ts{2}>(entries: ...Ts) -> i64 => 2
+const fn fixed_row<...Us>(row: tuple<...Us>) -> i64
+    requires tuple<...Us> == tuple<i64, str> => row_width<...Us>(1, "east")
+
+# GEN-7c, GEN-10a. At least one entry remains after the exception.
+const fn has_text<...Ts>(cells: ...Ts) -> bool requires any T in types(Ts) { T == str } => true
+const fn text_after_id<...Us{2}>(cells: ...Us) -> bool
+    requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => has_text(...cells)
+
+# GEN-7c, FN-19b. The copied cells have the source types.
+const fn copy_text<...Us>(cells: ...Us) -> bool
+    requires any U in types(Us) { U == str } {
+    let copied = {for k in arg_keys(Us): cells[k]}
+    return has_text(...copied)
+}
+
+# GEN-7c, GEN-17, FN-19b. The tag supplies the required string input.
+const fn call_with_text<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires any T in types(Ps) { T == str } => f(...args)
+const fn forward_tag<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R =>
+    call_with_text(f, ...xs)
+const fn tag_count(tag: str, count: i64) -> i64 => count
+
+# GEN-3, GEN-7c, GEN-10a. A pair has a column after the identifier.
+const fn next_column<...Ts, const M: i64 = 0>(row: tuple<...Ts>) -> i64
+    requires any k in arg_keys(Ts) { k == M + 1 } => M + 1
+const fn data_column<...Us{2}>(row: tuple<...Us>) -> i64 => next_column(row)
+
+# GEN-7c.5. A pass supplies the key. The declaration supplies the type bound.
+const fn price_weight<const K: str, T>(price: T) -> f64
+    requires K in {"bid", "ask"} && T in {i64, f64} => 0.5
+
+const fn total_weight<T, ...Ps>(price: T, entries: ...{Ps}) -> f64 requires T in {i64, f64} {
+    var sum = 0.0
+    for k in arg_keys(Ps) { sum = sum + price_weight<k>(price) }
+    return sum
+}
+
+# FN-19, CTRL-16, TYPE-18: each cell contributes one flag.
+const fn text_cells<...Ts{2}>(cells: ...Ts) -> i64 =>
+    add_counts(...{for k in arg_keys(Ts): if type(cells[k]) == type("") { 1 } else { 0 }})
+
+test forwarded_rows {
+    assert text_cells(4, "west") == 1
+    assert fixed_row((4, "west")) == 2
+    assert text_after_id(1, "east")
+    assert copy_text(1, "east")
+    assert forward_tag(tag_count, "east", 2) == 2
+    assert data_column((1, "east")) == 1
+    assert total_weight(3, bid: 1, ask: 2) == 1.0
+}
+
+# GEN-7c, FN-19b. Both reflected inputs are known at the call to checked_sum.
+const fn checked_sum<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires each k in arg_keys(As) { As[k] == Ps[k] } => f(...args)
+const fn add_counts(a: i64, b: i64) -> i64 => a + b
+const fn unchecked_counts<...As>(args: ...{As}) -> i64 {
+    # expect-error(constraint, "requires.unmet")
+    return checked_sum(add_counts, ...args)
+}
+
+# GEN-3c, GEN-13c. Only the type test distinguishes the two zeros.
+struct ZeroTag<const k: f64> { v: i64 }
+const fn positive_zero<const k: f64>() -> f64
+    requires k == -0.0 && k == 0.0 && !(ZeroTag<k> == ZeroTag<-0.0>) => k
+
+test a_filtered_zero {
+    assert positive_zero() == 0.0
+}
+
+# GEN-1, GEN-6d. The first entry fixes R for both entries.
+operator same_pair<R>(x: i64) -> tuple<R, R>
+# expect-error(operator, "impl.result")
+impl const fn same_pair(x: i64) -> tuple<i64, str> => (x, "a")
+
+# FN-19a, CTRL-16. Only the selected key supplies an argument.
+const fn is_price(key: str) -> bool => key == "price"
+const fn price_or_zero(price: i64 = 0) -> i64 => price
+const fn quoted_price<...Ts>(fields: ...{Ts}) -> i64 =>
+    price_or_zero(...{for k in arg_keys(Ts): if is_price(k) { fields[k] }})
+
+test selected_price {
+    assert quoted_price(size: 2, price: 5) == 5
+    assert quoted_price(size: 2) == 0
+}
+
+# GEN-10, FN-17c, CTRL-10. The result pack follows the list of messages.
+const fn review<...Qs, ...Ps>(input: tuple<...Qs>, check: const fn(tuple<...Qs>) -> tuple<list<str>, ...Ps>) -> tuple<list<str>, ...Ps> =>
+    check(input)
+
+test a_callback_returns_messages_and_a_score {
+    let result_row = review((3,), fn(row) => if row[0] > 0 { ([], 1.5) } else { ([], 0.0) })
+    assert result_row[1] == 1.5
+    let nested = review((3,), fn(row) => if row[0] > 0 { ([], row) } else { ([], (0,)) })
+    assert nested[1] == (3,)
+}
+
+# GEN-3c, GEN-13c: the signs compare equal but select distinct instances.
+const fn reciprocal<const k: f64>() -> f64
+    requires k == 0.0 && k == -0.0 => 1.0 / k
+const fn unresolved_sign() -> f64 {
+    # expect-error(type, "generic.unresolved")
+    return reciprocal()
+}
+
+# FN-8, CTRL-10, CTRL-13, EXPR-9: each argument supplies the type of its pack entry.
+const fn keep_values<...As{1:*}>(values: ...As) -> bool => true
+operator pack_condition<T>(input: T) -> bool
+impl const fn pack_condition<T>(input: T) -> bool => true
+impl fn pack_condition(input: i64) -> bool { when { return input > 0 } }
+fn pack_from_branch<T>(const input: T) -> bool {
+    let chosen = if pack_condition(input) { 1 }
+    return keep_values(1, if true { [1.5] } else { [chosen] })
+}
+# expect-error(type, "type.mismatch")
+fn incompatible_pack_branch() -> bool => pack_from_branch(1)

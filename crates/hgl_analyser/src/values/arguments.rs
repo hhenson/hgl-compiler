@@ -2,10 +2,12 @@
 //! field of a struct (EXPR-2, TYPE-3, TYPE-5); the arguments of a call
 //! once checked, and one given to an endpoint. Part of the typing pass ([`super`]).
 
-use super::operands::{argument_place, takes_its_type, ungrouped, written_null};
+use super::call_terms::{CallKeys, OperatorOptions, options_of};
+use super::operands::{argument_place, ungrouped, written_null};
 use super::slots::{Assigned, Slot, Takes};
 use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
+use crate::declared::MemberTypes;
 use crate::hir::{self, Expr, ExprKind, Hook, Value, ValueCategory};
 use crate::program::Program;
 use crate::values::SourceUse;
@@ -16,6 +18,7 @@ use std::collections::HashSet;
 use hgl_diagnostics::{Category, Location, Severity};
 
 use super::Typer;
+use super::dependent_packs::given_generic;
 use super::fit::{
     field_value_type, fixed_list_for_parameter, is_atomic_field, is_callback_operand, whole,
 };
@@ -24,7 +27,7 @@ use super::inference::{
     Places, has_tuple_equation, infer_complete, mentions, revisit_tuple_inputs,
 };
 use super::shared_packs::{contextual_inputs, is_pack, waiting_for_input, without_packs};
-use super::unification::bare_parameter;
+use super::unification::whole_parameter;
 use crate::types::{
     Argument, Detail, GenericKind, GenericParameter, NamedKind, Pack, StructType, Type,
 };
@@ -61,28 +64,61 @@ fn tuple_named_slot(
         if input.pack != Some(Pack::Named) || placed[index].is_some() {
             return None;
         }
-        let tuple_first = places
+        let supplied = places
             .patterns
             .iter()
             .enumerate()
-            .find_map(|(position, pattern)| {
-                if !supplied[position] || places.slots[position].pack.is_some() {
-                    return None;
-                }
-                let tuple = pattern.any_part(
-                    &|part| {
-                        matches!(part, Type::Tuple(_)) && crate::substitution::spreads(part, at)
-                    },
-                    &|_| false,
-                );
-                (tuple || super::dependent_packs::reads_names(pattern, at)).then_some(tuple)
+            .filter_map(|(position, pattern)| {
+                (supplied[position] && places.slots[position].pack.is_none()).then_some(*pattern)
             });
-        (tuple_first == Some(true)).then_some(slot)
+        tuple_decides_names(supplied, at).then_some(slot)
     })
+}
+
+/// GEN-32. A supplied tuple before any naming callback decides the pack.
+fn tuple_decides_names<'t>(mut inputs: impl Iterator<Item = &'t Type>, at: Location) -> bool {
+    inputs.find_map(|pattern| {
+        let tuple = pattern.any_part(
+            &|part| matches!(part, Type::Tuple(_)) && crate::substitution::spreads(part, at),
+            &|_| false,
+        );
+        (tuple || super::dependent_packs::reads_names(pattern, at)).then_some(tuple)
+    }) == Some(true)
+}
+
+/// GEN-32, FN-8. The same positional route for operators and their candidates.
+pub(super) fn tuple_named_parameter(
+    signature: &crate::types::Signature,
+    supplied: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let parameters = &signature.parameters;
+    let slot = parameters
+        .iter()
+        .position(|p| p.pack == Some(Pack::Named))?;
+    let generic = parameters[slot].type_pack(&signature.generics)?;
+    let inputs = parameters
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| supplied(*i) && p.pack.is_none())
+        .map(|(_, p)| &p.ty);
+    tuple_decides_names(inputs, signature.generics[generic].at).then_some(slot)
+}
+
+/// How much a declaration can check before the spread supplies its entries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpreadCheck {
+    /// Check only that the names used are bound.
+    Names,
+    /// Check the arguments written before the dependent pack.
+    Prefix,
+    /// A tuple also establishes the pack whose keys are forwarded.
+    Tuple,
 }
 
 /// Pack destinations available after the fixed positional slots.
 struct PackRouting<'a> {
+    /// The callable whose named pack can receive a whole spread.
+    signature: Option<&'a crate::types::Signature>,
     /// The dependent pack's slot and the slot of the function it is for.
     dependent: Option<(usize, Option<usize>)>,
     /// A named pack whose types can come from a tuple already supplied.
@@ -108,6 +144,7 @@ impl<'a> Typer<'a> {
             takes,
             places.aside,
             PackRouting {
+                signature: places.callable.map(|(_, _, signature)| signature),
                 dependent,
                 tuple_named: &named,
             },
@@ -119,7 +156,7 @@ impl<'a> Typer<'a> {
     pub(super) fn forwards_named_spread(
         &self,
         list: &SourceUse,
-        slots: &[Slot],
+        places: &Places<'_>,
         assigned: &[Assigned],
         slot: usize,
         pack: &hir::TypePackArgument,
@@ -127,29 +164,180 @@ impl<'a> Typer<'a> {
         let [Type::Parameter { at: source, .. }] = pack.types.as_slice() else {
             return false;
         };
-        let mut spreads = list.spreads();
-        let Some(spread) = spreads.next() else {
-            return false;
-        };
-        let signature = self.env.signature;
+        let slots = places.slots.iter().enumerate().map(|(index, input)| {
+            let filled = assigned.iter().any(|entry| entry.slot == Some(index));
+            (input.name, input.pack, input.configuration || filled)
+        });
         pack.tuple_sources.as_slice() == [*source]
-            && spreads.next().is_none()
             && assigned.iter().all(|entry| entry.slot != Some(slot))
-            && self.spread_keys_avoid_slots(*source, slots, assigned, slot)
+            && self.named_spread_source(list) == Some(*source)
+            && self.spread_keys_avoid_slots(*source, slots, places.aside.iter().copied(), slot)
+    }
+
+    /// FN-19. A single named parameter pack, including a local alias,
+    /// whose names are not determined by a callback.
+    fn named_spread_source(&self, list: &SourceUse) -> Option<Location> {
+        let mut spreads = list.spreads();
+        let spread = spreads.next()?;
+        let local = self.source_local(&spread.ungrouped())?;
+        let parameter = self.parameter_pack(self.pack_origin(local))?;
+        let signature = self.env.signature;
+        let source = signature.generics[parameter.type_pack(&signature.generics)?].at;
+        (spreads.next().is_none()
+            && parameter.pack == Some(Pack::Named)
             && super::dependent_packs::names_pack(
-                signature.parameters.iter().map(|parameter| &parameter.ty),
-                *source,
+                signature.parameters.iter().map(|p| &p.ty),
+                source,
             )
-            .is_none()
-            && self
-                .source_local(&spread.ungrouped())
-                .and_then(|local| self.parameter_pack(self.pack_origin(local)))
-                .is_some_and(|parameter| {
-                    parameter.pack == Some(Pack::Named)
-                        && parameter
-                            .type_pack(&signature.generics)
-                            .is_some_and(|index| signature.generics[index].at == *source)
-                })
+            .is_none())
+        .then_some(source)
+    }
+
+    /// FN-19: both assignment and inference leave these entries for the instance.
+    pub(super) fn pending_spread(&self, list: &SourceUse, dependent: bool) -> bool {
+        self.deferred_computed_spread(list) || dependent && self.pending_named_spread(list)
+    }
+
+    /// GEN-7c, FN-19: a dependent pack waits for the callback's keys,
+    /// but the written prefix can already be checked.
+    fn pending_named_spread(&self, list: &SourceUse) -> bool {
+        self.env.inputs.pack_inputs.is_none()
+            && list.spreads().any(|spread| {
+                self.source_local(&spread.ungrouped())
+                    .and_then(|local| self.parameter_pack(self.pack_origin(local)))
+                    .is_some_and(|parameter| parameter.pack == Some(Pack::Named))
+            })
+    }
+
+    /// FN-19. Functions and operators use the same declaration-time
+    /// spread check. Only braces can supply generics beside a dependent pack.
+    pub(super) fn spread_receiver<'s>(
+        &mut self,
+        list: &SourceUse,
+        unit: &'s crate::Module,
+        declaration: usize,
+        operator: Option<crate::program::OperatorRef>,
+    ) -> (Option<&'s Type>, SpreadCheck) {
+        let Detail::Callable(signature) = &unit.details[declaration] else {
+            return (None, SpreadCheck::Names);
+        };
+        if self.env.inputs.pack_inputs.is_some() || list.spreads().next().is_none() {
+            return (signature.result.as_ref(), SpreadCheck::Names);
+        }
+        let braces_only = super::dependent_packs::dependent_slot(unit, signature).is_some();
+        let options =
+            operator.map(|op| options_of(signature, &self.requirement_candidates(op, true)));
+        let spread = self.named_tuple_spread(list, signature, braces_only, options.as_ref());
+        let check = if spread.is_some() {
+            SpreadCheck::Tuple
+        } else if braces_only && self.pending_named_spread(list) {
+            // EXPR-10, FN-18: check_unreached_parameters diagnoses a
+            // braced duplicate. Reading the ill-placed prefix first
+            // would check the callback against an ordinary parameter.
+            if operator.is_none()
+                && !self
+                    .written_entries(unit, signature, list)
+                    .duplicates
+                    .is_empty()
+            {
+                return (signature.result.as_ref(), SpreadCheck::Names);
+            }
+            SpreadCheck::Prefix
+        } else {
+            SpreadCheck::Names
+        };
+        (signature.result.as_ref(), check)
+    }
+
+    /// GEN-7c, GEN-32. Before expansion a tuple and a whole spread can
+    /// already identify the same pack. Judge the keys at the declaration
+    /// while leaving the actual entries for the instance. GEN-8b excludes
+    /// this named pack from Signature::written_generics, so a written
+    /// generic prefix still leaves it to the tuple.
+    pub(super) fn named_tuple_spread(
+        &self,
+        list: &SourceUse,
+        signature: &crate::types::Signature,
+        braces_only: bool,
+        options: Option<&OperatorOptions<'_>>,
+    ) -> Option<Location> {
+        if self.env.inputs.pack_inputs.is_some() {
+            return None;
+        }
+        let source = self.named_spread_source(list)?;
+        let mut positional = signature.positional_parameters();
+        let mut filled = vec![false; signature.parameters.len()];
+        let receiver = signature
+            .parameters
+            .iter()
+            .position(|p| p.pack == Some(Pack::Named))?;
+        let generic = signature.parameters[receiver].type_pack(&signature.generics)?;
+        let at = signature.generics[generic].at;
+        let mut tuple = false;
+        for (brace, name, value) in self.call_entries(list) {
+            let slot = match (options, name) {
+                // GEN-6, EXPR-10. A candidate-only option has no public
+                // slot. Classify it with the same precedence as expansion.
+                (Some(options), Some(name)) if brace || !braces_only => {
+                    let key = options.name_key(name.text.as_ref(), brace);
+                    match key.public_parameter(signature) {
+                        Some(index) => index,
+                        None if options.accepts_name(&key) => continue,
+                        None => return None,
+                    }
+                }
+                (None, Some(name))
+                    if given_generic(signature, (brace, name.text.as_ref()), braces_only)
+                        .is_some() =>
+                {
+                    continue;
+                }
+                (_, Some(name)) => signature
+                    .parameters
+                    .iter()
+                    .position(|p| p.pack.is_none() && p.name == name.text.as_ref())?,
+                (_, None) => positional.next()?.0,
+            };
+            filled[slot] = true;
+            if let Type::Tuple(pattern) = &signature.parameters[slot].ty
+                && matches!(pattern.as_slice(), [Type::Parameter { at: pack, .. }] if *pack == at)
+                && let Some(local) = self.source_local(&value.ungrouped())
+                && let Type::Tuple(types) = &self.flow.locals()[local].ty
+                && matches!(types.as_slice(), [Type::Parameter { at, .. }] if *at == source)
+            {
+                tuple = true;
+            }
+        }
+        if !tuple
+            || signature
+                .parameters
+                .iter()
+                .enumerate()
+                .any(|(i, p)| !filled[i] && p.pack.is_none() && super::slots::must_be_given(p))
+            || super::dependent_packs::names_pack(signature.parameters.iter().map(|p| &p.ty), at)
+                .is_some()
+        {
+            return None;
+        }
+        Some(source)
+    }
+
+    /// GEN-8, FN-19. Candidate options can also intercept a forwarded name.
+    pub(super) fn candidate_spread_fits(
+        &self,
+        source: Location,
+        signature: &crate::types::Signature,
+        bound: &[super::call_terms::Place],
+        receiver: usize,
+    ) -> bool {
+        let slots = signature.parameters.iter().enumerate().map(|(index, p)| {
+            let filled = bound.iter().any(|place| place.parameter() == Some(index));
+            (p.name.as_str(), p.pack, p.configuration || filled)
+        });
+        let aside = signature.generics.iter().filter_map(|generic| {
+            matches!(generic.kind, GenericKind::Value(_)).then_some(generic.name.as_str())
+        });
+        self.spread_keys_avoid_slots(source, slots, aside, receiver)
     }
 
     /// GEN-2: finish inference for a constructor whose supplied fields
@@ -180,8 +368,8 @@ impl<'a> Typer<'a> {
                 Detail::Struct(structure) if structure.generics.iter().any(is_pack)))
     }
 
-    /// ERR-9: a field of a pack still to settle that one of the reports since
-    /// `from` is about is not judged again by the graph instance.
+    /// ERR-9: a field that one of the reports since `from` is about is not
+    /// judged again by the graph instance.
     pub(super) fn set_reported_aside(
         &self,
         from: usize,
@@ -242,36 +430,102 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-2e: what settled fields say of each generic parameter of the struct
+    /// `ty`, as [`Self::fields_say`] gives it.
+    pub(super) fn fields_offer(
+        &self,
+        ty: &Type,
+        fields: (&[hir::Argument], &[hir::ContextualArgument]),
+    ) -> Option<Vec<Option<Argument>>> {
+        self.fields_say(ty, fields, |field| Some(self.contextual_input_type(field)))
+    }
+
+    /// The declaration of the struct `ty`.
+    fn structure(&self, ty: &Type) -> Option<&'a StructType> {
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            ..
+        } = ty
+        else {
+            return None;
+        };
+        match &self.env.program.modules[*module].details[*declaration] {
+            Detail::Struct(structure) => Some(structure),
+            _ => None,
+        }
+    }
+
     /// GEN-2b, TYPE-5: contextual replay can recover parts of a field
     /// from its children. None means the field still needs a graph pass.
     pub(super) fn infer_fields_with(
         &self,
         mut ty: Type,
-        (fields, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        fields: (&[hir::Argument], &[hir::ContextualArgument]),
         input: impl Fn(&Expr) -> Option<Type>,
     ) -> Option<Type> {
+        let found = self.fields_say(&ty, fields, input)?;
+        let structure = self.structure(&ty)?;
+        let generics = &structure.generics;
+        let split = generics.iter().filter(|generic| is_pack(generic)).count() > 1;
+        if split && found.iter().any(Option::is_none) {
+            return None;
+        }
         let Type::Named {
-            module,
-            declaration,
-            arguments,
-            kind: NamedKind::Struct,
-            ..
+            arguments, widths, ..
         } = &mut ty
         else {
             return None;
         };
-        let Detail::Struct(structure) = &self.env.program.modules[*module].details[*declaration]
-        else {
+        // GEN-10d: the fields say where each pack ends, and the type keeps it.
+        if split {
+            let packs: Vec<_> = (found.iter().enumerate())
+                .filter(|(index, _)| is_pack(&generics[*index]))
+                .filter_map(|(index, found)| match found {
+                    Some(Argument::Type(Type::Tuple(types))) => Some((index, types.as_slice())),
+                    _ => None,
+                })
+                .collect();
+            *widths = self.env.program.inferred_widths(structure, &packs);
+        }
+        let count = arguments.len();
+        *arguments = found
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, inferred)| match inferred {
+                Some(Argument::Type(Type::Tuple(types))) if is_pack(&generics[index]) => {
+                    types.into_iter().map(Argument::Type).collect()
+                }
+                Some(inferred) => vec![inferred],
+                None => arguments[structure.taken(index, count)].to_vec(),
+            })
+            .collect();
+        Some(ty)
+    }
+
+    /// GEN-2e: what the construction of `ty` already has for each generic
+    /// parameter of its struct, or its fields then say, in declared order. A
+    /// pack is the tuple of its types.
+    fn fields_say(
+        &self,
+        ty: &Type,
+        (fields, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        input: impl Fn(&Expr) -> Option<Type>,
+    ) -> Option<Vec<Option<Argument>>> {
+        let structure = self.structure(ty)?;
+        let Type::Named { arguments, .. } = ty else {
             return None;
         };
         let generics = &structure.generics;
         // GEN-10d: the types of a pack stand in its place among the
         // struct's arguments, as many as its neighbours leave. The
-        // arguments alone do not split between two packs.
-        let pack = only_pack(generics);
-        let fits = match pack {
+        // arguments alone do not split between two packs, so the fields
+        // then say afresh what each parameter is.
+        let split = generics.iter().filter(|generic| is_pack(generic)).count() > 1;
+        let fits = match only_pack(generics) {
             Some(_) => arguments.len() + 1 >= generics.len(),
-            None => !generics.iter().any(is_pack) && arguments.len() == generics.len(),
+            None => split || arguments.len() == generics.len(),
         };
         if !fits {
             return None;
@@ -281,6 +535,9 @@ impl<'a> Typer<'a> {
             .iter()
             .enumerate()
             .map(|(index, generic)| {
+                if split {
+                    return None;
+                }
                 let given = &arguments[structure.taken(index, count)];
                 if is_pack(generic) {
                     let types: Vec<_> = given
@@ -324,11 +581,16 @@ impl<'a> Typer<'a> {
                 .filter(|(_, found)| found.is_none())
                 .map(|(generic, _)| generic.at)
                 .collect();
-            if let Some(index) = bare_parameter(pattern, generics)
+            if let Some(index) = whole_parameter(pattern, generics)
                 && inferred_here[index]
                 && let Some(Argument::Type(decided @ Type::Named { .. })) = &found[index]
             {
-                let later = input(&field.value);
+                // GEN-1c, TYPE-9: compare the payloads. An ordinary
+                // field value already has the payload type.
+                let later = input(&field.value).map(|ty| match (pattern, ty) {
+                    (Type::Atomic(_), Type::Atomic(payload)) => *payload,
+                    (_, ty) => ty,
+                });
                 let widened = self.widened_by(decided, later, &field.value)?;
                 found[index] = Some(Argument::Type(widened));
                 continue;
@@ -368,25 +630,14 @@ impl<'a> Typer<'a> {
                     .inference_input(&pattern, &ty, generics, &found, None)
                     .clone();
                 infer_complete(&pattern, &actual, generics, &mut found);
-                if pack.is_some() && has_tuple_equation(&pattern, generics) {
+                if generics.iter().any(is_pack) && has_tuple_equation(&pattern, generics) {
                     tuples.push((pattern, actual));
                 }
             }
         }
         let tuples: Vec<_> = tuples.iter().map(|(ty, actual)| (ty, actual)).collect();
         revisit_tuple_inputs(&tuples, generics, &mut found, infer_complete);
-        *arguments = found
-            .into_iter()
-            .enumerate()
-            .flat_map(|(index, inferred)| match inferred {
-                Some(Argument::Type(Type::Tuple(types))) if Some(index) == pack => {
-                    types.into_iter().map(Argument::Type).collect()
-                }
-                Some(inferred) => vec![inferred],
-                None => arguments[structure.taken(index, count)].to_vec(),
-            })
-            .collect();
-        Some(ty)
+        Some(found)
     }
 
     /// Gives each argument of `list` to one of `slots`: the parameters
@@ -411,6 +662,7 @@ impl<'a> Typer<'a> {
         aside: &[&str],
     ) -> Vec<Assigned> {
         let routing = PackRouting {
+            signature: None,
             dependent: None,
             tuple_named: &|_| None,
         };
@@ -431,6 +683,7 @@ impl<'a> Typer<'a> {
         takes: Takes,
         aside: &[&str],
         PackRouting {
+            signature,
             dependent,
             tuple_named,
         }: PackRouting<'_>,
@@ -488,7 +741,7 @@ impl<'a> Typer<'a> {
         };
         // FN-19: written arguments bind first. Forwarded names then
         // bind ahead of forwarded positions, which take the slots left.
-        let computed = self.deferred_computed_spread(list);
+        let computed = self.pending_spread(list, dependent.is_some());
         let spreads = if computed {
             Vec::new()
         } else {
@@ -684,6 +937,7 @@ impl<'a> Typer<'a> {
                 (key, entry)
             });
             arguments.push(Assigned {
+                omitted: false,
                 slot,
                 pack,
                 name,
@@ -721,6 +975,17 @@ impl<'a> Typer<'a> {
             }
         }
         for index in [positional_pack, named_pack].into_iter().flatten() {
+            if Some(index) == named_pack
+                && let Some(signature) = signature
+                && let Some(source) =
+                    self.named_tuple_spread(list, signature, dependent.is_some(), None)
+            {
+                // hold_call_pack checks the type pack's bounds against
+                // the tuple. Check only the value parameter's own bounds here.
+                let input = &signature.parameters[index];
+                self.check_spread_bounds(list, &input.name, input.pack_bounds, source);
+                continue;
+            }
             if let Some(caller) = slots[index].written_out
                 && !computed
             {
@@ -767,6 +1032,30 @@ impl<'a> Typer<'a> {
             ),
             "GEN-8",
         ));
+    }
+
+    /// GEN-10, FN-19. Every possible width of a whole named spread must
+    /// fit its receiver, even before the instance has individual entries.
+    pub(super) fn check_spread_bounds(
+        &mut self,
+        list: &SourceUse,
+        name: &str,
+        bounds: (u64, Option<u64>),
+        source: Location,
+    ) {
+        if bounds == (0, None) {
+            return;
+        }
+        let widths = self.stated_widths(source);
+        if !super::unification::widths_fit(widths, bounds) {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::PACK_CARDINALITY,
+                list.list_at(),
+                format!("the forwarded pack does not guarantee the cardinality of `{name}`"),
+                "GEN-10",
+            ));
+        }
     }
 
     /// FN-19, GEN-7: a deferred computed spread can still supply missing
@@ -1040,12 +1329,6 @@ impl<'a> Typer<'a> {
                     } else {
                         self.read_source(node, Some(&ordinary))
                     }
-                } else if takes == Takes::Fields && self.modes.graph() && self.env.testing() {
-                    // TST-5, TYPE-9: eval selects its target in graph mode,
-                    // but a constructor in a trace cell builds an ordinary
-                    // value. Shape its literals with the held field type.
-                    let ordinary = ordinary_place(self.env.program, &slot.ty);
-                    self.read_source(node, argument_place(&ordinary, node))
                 } else {
                     let place = argument_place(&slot.ty, node);
                     // FN-12, TYPE-10: a block or branch can supply an
@@ -1070,7 +1353,6 @@ impl<'a> Typer<'a> {
                         self.read_source(node, place)
                     }
                 };
-                self.check_constant_input(node, &value, slot, takes);
                 if slot.name.is_empty()
                     && let Some(index) = parameter
                 {
@@ -1088,34 +1370,13 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// ERR-9, GEN-7l: a fixed argument can still fail. Revisit
-    /// a symbolic constant when the instance supplies its value.
-    pub(super) fn check_constant_input(
-        &mut self,
-        node: &SourceUse,
-        value: &Expr,
-        slot: &Slot,
-        takes: Takes,
-    ) {
-        if takes == Takes::Parameters
-            && slot.constant
-            && !self.modes.graph()
-            && !self.modes.value_code()
-            && let Ok(read) = self.typed_value(node.view(), Some(&value.ty))
-            && !self.defer_value_check(&read.value, node.view())
-            && read.evaluation_failed()
-        {
-            self.report_failed_constant(node.view(), &value.ty, value.at, "a constant argument");
-        }
-    }
-
     /// The trace given to a parameter of an eval's call, where it is a
     /// `null` or the parameter is a `signal`.
     ///
     /// TST-5: a signal "takes a trace of ticks, written out where it is
     /// given", so a trace that is bound is none. A `null` is no trace for
     /// any parameter (TYPE-14); one that leaves its input out has not come
-    /// this far (UNIT-8, [`null_is_omission`](super::slots::null_is_omission)).
+    /// this far (UNIT-8, [`null_is_omission`](super::held::null_is_omission)).
     pub(super) fn written_trace(&mut self, node: &SourceUse, slot: &Slot) -> Expr {
         let ticks = takes_ticks(&slot.ty);
         if written_null(node) {
@@ -1196,11 +1457,10 @@ impl<'a> Typer<'a> {
     /// itself, and calls `report` where that is nothing (ERR-9).
     fn unread_unless_reported(&mut self, node: &SourceUse, report: impl FnOnce(&mut Self)) -> Expr {
         let reported = self.results.diagnostics.len();
-        let read = self.unknown_operand(node);
-        // A type that is not known has been reported where it was lost,
-        // but for a form that has none of its own.
-        let known = !matches!(read.ty, Type::Unknown) || takes_its_type(node);
-        if self.results.diagnostics.len() == reported && known {
+        // TST-5: an open place can suppress a contextual error even
+        // when the expression supplies no type of its own.
+        self.unknown_operand(node);
+        if self.results.diagnostics.len() == reported && !self.explained(node.at(), 0) {
             report(self);
         }
         unread_at(node)
@@ -1265,12 +1525,25 @@ impl<'a> Typer<'a> {
         given.clone()
     }
 
+    /// GEN-5c.6: a window or atomic given as a literal entry keeps its
+    /// connection. TYPE-10's size exception belongs to the parameter itself.
+    pub(super) fn lifted_entry(&self, value: &Expr, expected: &Type) -> bool {
+        self.composes(value)
+            && (self.lifted_atomic(expected, true, value, Takes::Parameters)
+                || self.lifted_window(expected, true, value, Takes::Parameters))
+    }
+
+    /// FN-12, TYPE-10: a parameter or block tail may also give a fixed list.
+    pub(super) fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
+        self.lifted_entry(value, expected) || self.lifted_fixed_list(expected, value)
+    }
+
     /// TYPE-10, GEN-5d: check size against the connection itself or,
     /// for a value function, the ordinary value that lifting passes.
     /// The caller decides whether the parameter accepts any size (GEN-2b).
     /// Keep the original connection for FN-12 admission.
     pub(super) fn fixed_list_input(&self, expected: &Type, listed: bool, value: &Expr) -> bool {
-        fixed_list_for_parameter(expected, &value.ty)
+        fixed_list_for_parameter(expected, self.omission_removed(&value.ty))
             || listed && self.lifted_fixed_list(expected, value)
     }
 
@@ -1351,6 +1624,24 @@ impl<'a> Typer<'a> {
         self.fit_prepared_argument_as(value, slot, traced, takes, None)
     }
 
+    /// TYPE-12, FN-1: a value function takes a whole argument even
+    /// when a heterogeneous pack supplies no type to fit it to.
+    pub(super) fn check_value_argument(
+        &mut self,
+        value: Expr,
+        slot: &Slot<'_>,
+        takes: Takes,
+    ) -> Expr {
+        if slot.listed
+            && takes == Takes::Parameters
+            && !matches!(slot.ty, Type::Endpoint(_))
+            && self.reject_window_value(&value)
+        {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
+        value
+    }
+
     fn fit_prepared_argument_as(
         &mut self,
         value: Expr,
@@ -1359,6 +1650,9 @@ impl<'a> Typer<'a> {
         takes: Takes,
         position: Option<usize>,
     ) -> Expr {
+        // TYPE-12: check before inference can reject the generic result
+        // or a fit can widen a concrete child to its abstract parent.
+        let value = self.check_value_argument(value, slot, takes);
         // FN-12: a window's connection given to a value function's
         // `list<V>` in composition (`lifted_window`), and an atomic
         // given to a lifted value helper that takes its payload whole
@@ -1369,22 +1663,23 @@ impl<'a> Typer<'a> {
         // parameter of a value function, or one declared `const`, takes
         // its entries in order. A connection's fixed list is taken by
         // an unsized input too, and a lifted value function waits for
-        // it whole (FN-12).
+        // it whole (FN-12). An earlier argument that decides the list
+        // type also decides its size (GEN-2b).
         let fixed_list = takes == Takes::Parameters
-            && if self.composes(&value) {
-                slot.any_size
-            } else {
-                slot.listed || slot.constant
-            }
+            && slot.any_size
+            && (self.composes(&value) || slot.listed || slot.constant)
             && self.fixed_list_input(&slot.ty, slot.listed, &value);
         // TYPE-14, TST-5: each publication of T can replay at a T? input.
-        // Preserve the trace's original cell type and notation.
+        // Preserve the trace's original cell type and notation. The cells are
+        // compared, as an `atomic<V>` publishes a V and no `delta<V>`: it is
+        // no V as a connection, and its trace is none of a V (TYPE-9).
         let nullable_trace = traced
             && matches!(
-                (slot.ty.trace_payload(), value.ty.trace_payload()),
-                (Some(Type::Nullable(payload)), Some(actual)) if *payload == actual
+                (slot.ty.trace_payload(), &value.ty),
+                (Some(Type::Nullable(payload)), Type::Trace { cell, .. })
+                    if Type::trace_cell((*payload).clone()) == **cell
             );
-        if lifted || fixed_list || nullable_trace || (!traced && holds_trace(&value.ty)) {
+        if lifted || fixed_list || nullable_trace || (!traced && holds_trace(&value)) {
             value
         } else {
             let place = position.map_or_else(
@@ -1400,13 +1695,6 @@ impl<'a> Typer<'a> {
                 // held to the declared `atomic<...>` boundary (EXPR-5).
                 let expected = field_value_type(&slot.ty);
                 self.fit(value, &expected, &place)
-            } else if self.modes.graph() && self.env.testing() && !self.admits(&slot.ty, &value.ty)
-            {
-                // TST-5, TYPE-9: a bound field value in a trace cell fits
-                // the same held type as a literal. Delta arguments retain
-                // their written types in ordinary_place.
-                let ordinary = ordinary_place(self.env.program, &slot.ty);
-                self.fit(value, &ordinary, &place)
             } else {
                 self.fit(value, &slot.ty, &place)
             }
@@ -1502,8 +1790,8 @@ pub(super) fn applies(read: &StructType, given: &[Argument]) -> bool {
 }
 
 /// TIME-8, TIME-12 and FMT-3 need the arguments in binding order, after fitting.
-/// Only these Core calls and a service's (SVC-3, SVC-7) keep their sites
-/// through the call checks.
+/// These Core calls, a service's (SVC-3, SVC-7) and one of a function with a
+/// `const` parameter (FN-1) keep their sites through the call checks.
 #[derive(Default)]
 pub(super) enum CheckedArguments {
     /// No source check on this call.
@@ -1524,22 +1812,32 @@ pub(super) fn endpoint_argument(node: &SourceUse) -> SourceUse {
 }
 
 impl CheckedArguments {
-    /// Native renderers, schedule, services and meshes have a source-based
-    /// call check.
+    /// The call checks that read the source: those of [`Self::settles`], and
+    /// what a `const` parameter is given.
     pub(super) fn new(program: &Program, module: usize, declaration: usize) -> Self {
+        let constant = matches!(
+            &program.modules[module].details[declaration],
+            Detail::Callable(signature)
+                if signature.parameters.iter().any(|parameter| parameter.constant)
+        );
+        if constant || Self::settles(program, module, declaration) {
+            Self::Bound(Vec::new())
+        } else {
+            Self::Skip
+        }
+    }
+
+    /// Native renderers, schedule, services and meshes have a source-based
+    /// check that a graph makes again once the call settles.
+    pub(super) fn settles(program: &Program, module: usize, declaration: usize) -> bool {
         let declared = &program.modules[module].declarations[declaration];
-        let checked = declared.kind.interface().is_some()
+        declared.kind.interface().is_some()
             || declared.kind == crate::program::DeclarationKind::Mesh
             || Some(module) == program.core()
                 && matches!(
                     declared.name.as_str(),
                     "schedule" | "format" | "_format" | "_format_value"
-                );
-        if checked {
-            Self::Bound(Vec::new())
-        } else {
-            Self::Skip
-        }
+                )
     }
 
     /// Keep the position of an unwritten witness too (GEN-6).
@@ -1559,6 +1857,23 @@ impl<'a> Typer<'a> {
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
         let reported = self.results.diagnostics.len();
+        // ERR-14, FN-19: the name of a pack entry gives the entry's endpoint.
+        if self.modes.hook().is_some()
+            && let Some(local) = self.held_entry_named(&named)
+            && let Some(entry) = self.entry_endpoint(local, at)
+        {
+            if self.modes.hook() == Some(Hook::Start) {
+                let name = self.flow.locals()[local].name.clone();
+                self.input_lifecycle(at, &name);
+            }
+            return Expr {
+                ty: Type::Endpoint(Box::new(entry.ty.clone())),
+                kind: ExprKind::ChildEndpointOf(Box::new(entry)),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        }
         if self.modes.hook().is_some()
             && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
         {

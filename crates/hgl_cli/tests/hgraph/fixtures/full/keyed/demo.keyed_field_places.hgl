@@ -11,10 +11,10 @@ struct Listener {
 }
 
 fn made(n: i64) -> Listener {
-    when { return delta<Listener>(streams: delta<dict<i64, i64>>(updated: [n: n]), seen: delta<set<i64>>(added: [n])) }
+    when { return delta<Listener>(streams: delta<dict<i64, i64>>(updated: {n: n}), seen: delta<set<i64>>(added: {n,})) }
 }
 
-fn full(n: i64) -> Listener { when { return Listener(streams: [n: n], seen: [n], failure: "f") } }
+fn full(n: i64) -> Listener { when { return Listener(streams: {n: n}, seen: {n,}, failure: "f") } }
 fn chosen(c: bool, n: i64) -> Listener { if c { return made(n) } else { return full(n) } }
 
 fn re(l: Listener) -> ref Listener { when valid(l) { return l } }
@@ -24,14 +24,14 @@ fn picked(keys: dict<str, i64>) -> dict<i64, i64> => per(keys)["a"].streams
 fn book(step: i64) -> dict<str, Listener> {
     inject out
     when {
-        if step == 0 { out = ["a": Listener(streams: [1: 1], seen: [1], failure: "x")] }
-        if step == 1 { out = delta<dict<str, Listener>>(updated: ["a": delta<Listener>(streams: delta<dict<i64, i64>>(removed: [1]))]) }
+        if step == 0 { out = {"a": Listener(streams: {1: 1}, seen: {1,}, failure: "x")} }
+        if step == 1 { out = delta<dict<str, Listener>>(updated: {"a": delta<Listener>(streams: delta<dict<i64, i64>>(removed: {1,}))}) }
         if step == 2 {
-            out = delta<dict<str, Listener>>(removed: ["a"])
-            out = delta<dict<str, Listener>>(updated: ["a": delta<Listener>(seen: delta<set<i64>>(added: [2]))])
+            out = delta<dict<str, Listener>>(removed: {"a",})
+            out = delta<dict<str, Listener>>(updated: {"a": delta<Listener>(seen: delta<set<i64>>(added: {2,}))})
         }
-        if step == 3 { out = delta<dict<str, Listener>>(updated: ["b": delta<Listener>(failure: "y")]) }
-        if step == 4 { out = delta<dict<str, Listener>>(removed: ["a"]) }
+        if step == 3 { out = delta<dict<str, Listener>>(updated: {"b": delta<Listener>(failure: "y")}) }
+        if step == 4 { out = delta<dict<str, Listener>>(removed: {"a",}) }
     }
 }
 
@@ -77,17 +77,17 @@ const fn whole(l: Listener) -> str => format("{} {}", l.streams, l.failure)
 fn lifted(n: i64) -> str => whole(full(n))
 
 test in_a_branch {
-    assert eval chosen(c: [true, _, false], n: [1, 2]) == [made_of(1), made_of(2), Listener(streams: [2: 2], seen: [2], failure: "f")]
+    assert eval chosen(c: [true, _, false], n: [1, 2]) == [made_of(1), made_of(2), Listener(streams: {2: 2}, seen: {2,}, failure: "f")]
 }
 
-const fn made_of(n: i64) -> delta<Listener> => delta<Listener>(streams: delta<dict<i64, i64>>(updated: [n: n]), seen: delta<set<i64>>(added: [n]))
+const fn made_of(n: i64) -> delta<Listener> => delta<Listener>(streams: delta<dict<i64, i64>>(updated: {n: n}), seen: delta<set<i64>>(added: {n,}))
 
 test by_reference {
     assert eval refd(n: [1]) == [made_of(1)]
 }
 
 test mapped_to {
-    assert eval picked(keys: [["a": 1], ["a": 2]]) == [[1: 1], [2: 2]]
+    assert eval picked(keys: [{"a": 1}, {"a": 2}]) == [{1: 1}, {2: 2}]
 }
 
 test an_entrys_changes {
@@ -107,11 +107,11 @@ test an_entrys_delta {
 }
 
 test in_a_list {
-    assert eval list_of(l: [[Listener(streams: [1: 4], seen: [], failure: "")]]) == [4]
+    assert eval list_of(l: [[Listener(streams: {1: 4}, seen: {,}, failure: "")]]) == [4]
 }
 
 test held_in_a_state {
-    assert eval held(l: [Listener(streams: [1: 4], seen: [], failure: "")]) == [[1: 4]]
+    assert eval held(l: [Listener(streams: {1: 4}, seen: {,}, failure: "")]) == [{1: 4}]
 }
 
 test lifted_whole {
@@ -134,7 +134,7 @@ fn numbered(keys: set<i64>) -> dict<i64, i64> {
 fn counted(keys: set<i64>) -> dict<i64, Listener> {
     when modified(keys) {
         var next: dict<i64, delta<Listener>> = {:}
-        for k in delta_value(keys).added { next[k] = delta<Listener>(streams: delta<dict<i64, i64>>(updated: [k: k])) }
+        for k in delta_value(keys).added { next[k] = delta<Listener>(streams: delta<dict<i64, i64>>(updated: {k: k})) }
         return delta<dict<i64, Listener>>(updated: next)
     }
 }
@@ -149,7 +149,7 @@ export subscribe bare(on: i64) -> dict<i64, i64>
 fn bares(keys: set<i64>) -> dict<i64, dict<i64, i64>> {
     when modified(keys) {
         var next: dict<i64, delta<dict<i64, i64>>> = {:}
-        for k in delta_value(keys).added { next[k] = delta<dict<i64, i64>>(updated: [k: k]) }
+        for k in delta_value(keys).added { next[k] = delta<dict<i64, i64>>(updated: {k: k}) }
         return delta<dict<i64, dict<i64, i64>>>(updated: next)
     }
 }
@@ -169,25 +169,25 @@ fn fanned(ks: dict<str, i64>) -> dict<str, dict<i64, i64>> => map(streams, ks)
 
 test a_subscriptions_result {
     bind desk
-    assert eval streams(on: [3]) == [_, [3: 3]]
-    assert eval mapped(on: [3]) == [_, [3: 6]]
+    assert eval streams(on: [3]) == [_, {3: 3}]
+    assert eval mapped(on: [3]) == [_, {3: 6}]
     assert eval failing(on: [3]) == [_, "f"]
-    assert eval fanned(ks: [["a": 3, "b": 4]]) == [_, ["a": [3: 3], "b": [4: 4]]]
+    assert eval fanned(ks: [{"a": 3, "b": 4}]) == [_, {"a": {3: 3}, "b": {4: 4}}]
 }
 
 test a_feeds_result {
     bind desk
-    assert eval fed(on: [3]) == [[4]]
+    assert eval fed(on: [3]) == [{4,}]
 }
 
 test as_a_dictionary_alone_does {
     bind some
-    assert eval bare_mapped(on: [3, _, 5]) == [_, [3: 6], delta<dict<i64, i64>>(removed: [3]), delta<dict<i64, i64>>(updated: [5: 10])]
+    assert eval bare_mapped(on: [3, _, 5]) == [_, {3: 6}, delta<dict<i64, i64>>(removed: {3,}), delta<dict<i64, i64>>(updated: {5: 10})]
 }
 
 test a_result_given_in_part {
     bind some
-    assert eval mapped(on: [3, _, 5]) == [_, [3: 6], delta<dict<i64, i64>>(removed: [3]), delta<dict<i64, i64>>(updated: [5: 10])]
+    assert eval mapped(on: [3, _, 5]) == [_, {3: 6}, delta<dict<i64, i64>>(removed: {3,}), delta<dict<i64, i64>>(updated: {5: 10})]
     assert eval failing(on: [3]) == []
 }
 

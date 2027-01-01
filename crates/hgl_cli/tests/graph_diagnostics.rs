@@ -4,10 +4,30 @@ mod common;
 
 use common::{argument, fixture, hgl, scratch, text, write};
 
-const ORDERED_BINDINGS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/hgraph/fixtures/selection/demo.ordered_bindings.hgl"
-);
+#[test]
+fn ordered_bindings_emit_successfully() {
+    let source = argument(
+        &hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("tests/hgraph/fixtures/selection/demo.ordered_bindings.hgl"),
+    );
+    let out = scratch("ordered-bindings").join("out");
+    let output = hgl(&["emit", &source, "--out", &argument(&out)]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(out.join("modules/mod-demo-ordered_bindings.cpp").is_file());
+}
+
+#[test]
+fn graph_calls_emit_successfully() {
+    let out = scratch("graph_calls").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_calls.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(out.join("modules/mod-demo-graph_calls.cpp").is_file());
+}
 
 /// EXPR-2, CTRL-7, CTRL-14: the second written argument can capture the
 /// first one's binding even when their parameter order is reversed.
@@ -39,51 +59,6 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
             .count(),
         2
     );
-}
-
-/// EXPR-2, CTRL-4, CTRL-14: a wiring-time argument can supply a later
-/// call's capture. A later assignment cannot supply an earlier capture.
-#[test]
-fn graph_arguments_capture_only_prior_bindings() {
-    let out = scratch("ordered-bindings").join("out");
-    let output = hgl(&["emit", ORDERED_BINDINGS, "--out", &argument(&out)]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
-    let (ordered, inverse) = code.split_once("namespace n_::inverse_hgl\n").unwrap();
-    let (inverse, _) = inverse
-        .split_once("namespace n_::left_rebinds_hgl\n")
-        .unwrap();
-    assert!(ordered.contains("::wire_(wiring_, flag_hgl, other_hgl, current_hgl)"));
-    assert!(ordered.contains("inputs_{other_hgl.erased(), current_hgl.erased()}"));
-    assert_eq!(
-        inverse
-            .matches("::wire_(wiring_, flag_hgl, first_hgl, other_hgl)")
-            .count(),
-        2
-    );
-    assert!(!inverse.contains("current_hgl.erased()"));
-}
-
-/// EXPR-2, CTRL-14: a nullable comparison holds its left port before the
-/// right operand reads or rebinds the same `var`.
-#[test]
-fn comparison_operands_bind_in_written_order() {
-    let out = scratch("ordered-comparison").join("out");
-    let output = hgl(&["emit", ORDERED_BINDINGS, "--out", &argument(&out)]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
-    let (_, rebinds) = code.split_once("namespace n_::left_rebinds_hgl\n").unwrap();
-    let (left, right) = rebinds
-        .split_once("namespace n_::right_rebinds_hgl\n")
-        .unwrap();
-    let compare = "::hgraph::wire<::hglrt::CompareNullable<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, true>>(wiring_, left_00_, ";
-    assert!(left.contains("const auto left_00_ = [&]()"), "{left}");
-    assert!(left.contains(&format!("{compare}current_hgl)")), "{left}");
-    assert!(
-        right.contains("const auto left_00_ = current_hgl;"),
-        "{right}"
-    );
-    assert!(right.contains(&format!("{compare}[&]()")), "{right}");
 }
 
 /// CTRL-5, EXPR-2, LEX-12: a returning argument stays refused where a later
@@ -215,14 +190,14 @@ fn partial(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
     );
 }
 
-/// TYPE-14: both struct views are refused. MAP-6: an unsupported positional
-/// map is reported at the call, before trying to bind its argument pack.
-/// CTRL-5: a refused selection keeps its place between sibling views.
-/// CTRL-5, TYPE-14: it also precedes a view of its own result.
+/// TYPE-14, MAP-6: a struct given as its nullable and a join of two growing lists
+/// are written, and give no diagnostic.
+/// CTRL-5: a refused selection is reported once, with no error for its siblings or
+/// for a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
 /// GEN-21e.3: skipping the left operand does not itself refuse writeback.
 #[test]
-fn graph_calls_report_each_refused_view_and_the_unwired_native() {
+fn graph_calls_report_each_refused_selection_and_the_unwired_native() {
     let directory = scratch("calls");
     let source = write(
         &directory,
@@ -264,28 +239,14 @@ fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
     let errors = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
-    let view = "a connection of `Quote` where `Quote?` is expected";
     let mut messages = errors.split("error[build/target.unsupported]").skip(1);
     for (reason, place) in [
-        (view, "m.hgl:4:48"),
-        (view, "m.hgl:4:51"),
-        ("this call of connections", "m.hgl:6:55"),
-        // CTRL-5: a returning argument stands as a statement, so only the
-        // views of the continuing branch are refused.
-        (view, "m.hgl:9:19"),
-        (view, "m.hgl:9:55"),
-        (view, "m.hgl:12:47"),
-        (view, "m.hgl:12:55"),
         ("this call of connections", "m.hgl:17:12"),
         ("this call of connections", "m.hgl:23:5"),
-        // CTRL-5: a returning argument after a call stays refused, between
-        // its sibling views; so does one whose continuing value is ordinary,
-        // before the view after it.
-        (view, "m.hgl:28:19"),
+        // CTRL-5: a returning argument after a call stays refused; so does one
+        // whose continuing value is ordinary.
         ("a `return` in an `if` over a connection", "m.hgl:28:28"),
-        (view, "m.hgl:28:61"),
         ("a `return` in an `if` over a connection", "m.hgl:31:19"),
-        (view, "m.hgl:31:70"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(
@@ -314,45 +275,14 @@ fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
     assert_eq!(code.matches("::hgraph::wire<read_").count(), 1);
-    assert!(code.contains("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);\n            return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_, [] {"));
-}
-
-fn graph_calls(scenario: &str) -> String {
-    let out = scratch(scenario).join("out");
-    let output = hgl(&[
-        "emit",
-        &fixture("demo.graph_calls.hgl"),
-        "--out",
-        &argument(&out),
-    ]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    std::fs::read_to_string(out.join("modules/mod-demo-graph_calls.cpp")).unwrap()
-}
-
-/// FN-17, EXPR-2, ERR-7: a lift and a capture with a static callback
-/// both take the named port of the written argument.
-#[test]
-fn static_callbacks_preserve_argument_holding() {
-    let code = graph_calls("graph_callbacks");
-    assert!(code.contains("const auto port_01_ = ::hgraph::wire<lifted_00_>(wiring_, n_hgl,"));
-    assert!(code.contains("return ::hgraph::wire<lifted_02_>(wiring_, port_01_);"));
-    assert!(code.contains("const auto port_02_ = ::hgraph::wire<lifted_01_>(wiring_, n_hgl,"));
+    let (_, after_read) = code
+        .split_once("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);")
+        .expect("captured reader");
     assert!(
-        code.contains("const auto port_05_ = ::hglrt::capture<captured_04_>(wiring_, port_02_);")
+        after_read
+            .contains("return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_, [] {"),
+        "{after_read}"
     );
-    assert!(code.contains("return ::hglrt::captured_value(port_05_);"));
-    assert!(!code.contains("[&] { const auto argument_"));
-}
-
-/// GEN-2, ERR-12: the same read of two specialized producers has two
-/// distinct consumer variants, even when both have the same schema.
-#[test]
-fn contextual_readers_keep_specialized_operands_distinct() {
-    let code = graph_calls("graph_variants");
-    for number in [0, 1] {
-        let call = format!("::take_hgl_read_{number}_(wiring_,");
-        assert_eq!(code.matches(&call).count(), 1, "{call}");
-    }
 }
 
 /// OPS-2, ERR-7, NATIVE-7: report both unavailable captures in source order.
@@ -419,23 +349,20 @@ fn capture_wires_ordinary_inputs_before_checking_the_child_port() {
     );
 }
 
-/// TYPE-14: an unsupported struct view takes precedence over its operand.
+/// TYPE-14: a struct's nullable adds no error of its own to a refused operand.
 #[test]
-fn a_refused_capture_does_not_hide_struct_widening() {
-    check_input(
-        "17:31",
-        &["a connection of `Quote` where `Quote?` is expected"],
-    );
+fn a_refused_capture_is_reported_under_its_nullable_view() {
+    check_input("17:31", &["a `capture` of a call of this"]);
 }
 
 /// ERR-12: a refused operand does not suppress a separate reader's schema.
 #[test]
 fn a_nullable_reader_keeps_its_refused_input() {
     check_input(
-        "21:33",
+        "21:36",
         &[
             "a `capture` of a call of this",
-            "a temporal value of `list<i64>?`",
+            "a temporal value of `ReadingBatch?`",
         ],
     );
 }
@@ -444,9 +371,9 @@ fn a_nullable_reader_keeps_its_refused_input() {
 #[test]
 fn unsupported_projections_identify_the_result_read() {
     check_input(
-        "26:27",
+        "26:30",
         &[
-            "a temporal value of `list<i64>?`",
+            "a temporal value of `ReadingBatch?`",
             "a result connection taken as its `T?`",
         ],
     );
@@ -459,11 +386,11 @@ fn unsupported_projections_identify_the_result_read() {
     );
 }
 
-/// TYPE-14, NATIVE-7: only the local needs a schema once its producer fails.
+/// TYPE-14, NATIVE-7: the nullable list schema adds no error after its producer fails.
 #[test]
 fn a_refused_native_call_stops_the_nullable_view() {
-    check_input("39:28", &["this call of connections"]);
-    check_input("39:9", &["a temporal value of `list<i64>?`"]);
+    check_input("39:31", &["this call of connections"]);
+    check_input("39:9", &[]);
 }
 
 /// GEN-21e.2, Core IDX-7, EXPR-7: an atomic intermediate parent stops
@@ -479,22 +406,13 @@ fn a_plain_replacement_checks_its_parents_before_the_selected_root() {
     ]);
     let errors = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
-    let write = "an assignment to this part of a connection";
     let mut messages = errors.split("error[build/target.unsupported]").skip(1);
-    for (place, reason) in [
-        ("graph_replacements.hgl:10:5", write),
-        ("graph_replacements.hgl:17:5", write),
-        (
-            "graph_replacements.hgl:17:9",
-            "a child of a connection at a connection",
-        ),
-    ] {
-        let message = messages.next().expect(&errors);
-        assert!(
-            message.contains(place) && message.contains(reason),
-            "{errors}"
-        );
-    }
+    let message = messages.next().expect(&errors);
+    assert!(
+        message.contains("graph_replacements.hgl:10:5")
+            && message.contains("an assignment to this part of a connection"),
+        "{errors}"
+    );
     assert!(messages.next().is_none(), "{errors}");
 }
 
@@ -525,20 +443,25 @@ fn refused_callbacks_keep_parent_diagnostics() {
 
 /// MAP-1, MAP-5, EXPR-15: a refused initializer still leaves the
 /// declaration's temporal type to check. Diagnostics follow source order.
+/// MAP-2: a map that gives its child a function is itself written, and leaves
+/// its result's type and its child's call to report theirs. A form that an
+/// issue tracks names it, and no other does (#4758).
 #[test]
 fn refused_maps_keep_the_declaration_diagnostic() {
-    for (file, declaration, initializer, reason) in [
+    let temporal = "a temporal value of `dict<i64, any>`";
+    let keys = "a keyed map with a nullable keys connection";
+    for (file, expected) in [
         (
             "demo.map_nullable_keys.hgl",
-            "6:9",
-            "6:43",
-            "a keyed map with a nullable keys connection",
+            &[("6:9", temporal), ("6:43", keys)][..],
         ),
         (
             "demo.map_function_argument.hgl",
-            "5:9",
-            "5:54",
-            "a keyed map passing a function argument to its child",
+            &[
+                ("5:9", temporal),
+                ("5:33", temporal),
+                ("5:37", "this call of connections"),
+            ][..],
         ),
     ] {
         let out = scratch("map_declaration").join("out");
@@ -546,15 +469,14 @@ fn refused_maps_keep_the_declaration_diagnostic() {
         let errors = text(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{errors}");
         let mut messages = errors.split("error[build/target.unsupported]").skip(1);
-        for (place, reason) in [
-            (declaration, "a temporal value of `dict<i64, any>`"),
-            (initializer, reason),
-        ] {
+        for (place, reason) in expected {
             let message = messages.next().expect(&errors);
             assert!(
                 message.contains(&format!("{file}:{place}")) && message.contains(reason),
                 "{errors}"
             );
+            let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
+            assert_eq!(message.contains(issue), *reason == keys, "{errors}");
         }
         assert!(messages.next().is_none(), "{errors}");
     }

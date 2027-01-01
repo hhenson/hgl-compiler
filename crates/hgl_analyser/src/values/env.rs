@@ -11,6 +11,7 @@ use super::{Anonymous, GuardedPackFaults, PackInputs, Tables, Typer};
 use crate::body::{OwnerId, TermKey, Use};
 use crate::hir::{Callee, EndpointOperation, Expr};
 use crate::program::{Declaration, Module, Phase, Program};
+use crate::substitution::Specialization;
 use crate::types::{Argument, CallArguments, Signature, Type};
 
 /// The kind of body supplied by the driver, including for nested reads.
@@ -47,6 +48,9 @@ pub(super) struct InstanceInputs<'a> {
     /// The nullable types the declared body settled for its calls' result
     /// parameters, each with that parameter of the callee, by call (GEN-8).
     pub(super) settled_results: Option<&'a HashMap<Location, (Location, Type)>>,
+    /// The types with the parts of a key that the declared body gave the type
+    /// parameters of its calls' callees, by call and parameter (TYPE-25.7).
+    pub(super) settled_keys: Option<&'a crate::program::KeyArguments>,
     /// Known const parameter values by lexical binding.
     pub(super) const_inputs: &'a [(Location, Expr)],
     /// GEN-7j: a branch trial can know some entries and still need
@@ -58,6 +62,9 @@ pub(super) struct InstanceInputs<'a> {
     pub(super) type_packs: Option<&'a PackTypes<'a>>,
     /// Compile-time callbacks available to forwarded calls.
     pub(super) pack_functions: &'a [(usize, Callee)],
+    /// A field's default read only for a constant key (EXPR-9). A key in it
+    /// reads no further default so, which could be this one again.
+    pub(super) key_default: bool,
 }
 
 /// The lexical and instance inputs shared by reference during a body read.
@@ -284,6 +291,12 @@ impl<'a> Env<'a> {
     /// The instance's generic arguments, empty for a lexical read.
     pub(super) fn instance(&self) -> &[(Location, Argument)] {
         self.inputs.arguments.as_deref().unwrap_or_default()
+    }
+
+    /// `ty` with what the instance gives each generic parameter in place.
+    pub(super) fn instance_type(&self, ty: &Type) -> Type {
+        let map: Vec<_> = self.instance().iter().map(|(at, arg)| (*at, arg)).collect();
+        self.program.specialize_type(ty, &map)
     }
 
     /// The lexical identities of the declaration's generic parameters, in signature order.

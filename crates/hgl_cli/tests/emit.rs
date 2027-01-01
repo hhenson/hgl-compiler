@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::{fs, path::Path};
+use std::fs;
 
 use common::{argument, hgl, scratch, text, write};
 
@@ -113,7 +113,7 @@ fn a_nested_operator_result_is_written_from_a_fixed_input() {
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
 fn case_distinct_modules_have_distinct_files() {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let fixtures = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../hgl_hgraph/tests/fixtures/module-stems/case");
     let out = scratch("case_distinct_modules").join("out");
     let output = hgl(&[
@@ -182,13 +182,13 @@ fn nothing_is_written_for_what_cannot_be() {
     assert!(text(&output.stderr).contains("error[type/type.mismatch]"));
     assert!(!out.exists());
 
-    // A set of lists, whose element is no scalar, is not written yet.
+    // A set of dictionaries is not written yet.
     let unwritten = write(
         &directory,
         "unwritten.hgl",
         concat!(
             "module unwritten\n",
-            "fn pass(value: set<set<bool>>) -> set<set<bool>> {\n",
+            "fn pass(value: set<dict<i64, bool>>) -> set<dict<i64, bool>> {\n",
             "    when { return value }\n",
             "}\n",
         ),
@@ -201,7 +201,7 @@ fn nothing_is_written_for_what_cannot_be() {
     );
     assert!(
         text(&output.stderr).contains(
-            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<set<bool>>` yet"
+            "error[build/target.unsupported]: the hgraph target does not write a temporal value of `set<dict<i64, bool>>` yet"
         ),
         "{}",
         text(&output.stderr)

@@ -20,6 +20,7 @@ repository = "https://github.com/hhenson/hgl-compiler"
 # One place for dependency versions. A crate opts in with
 # `name.workspace = true`.
 [workspace.dependencies]
+hgl_test_paths = { path = "crates/hgl_test_paths" }
 blake3 = "1"
 io-uring = "0.7.17"
 libc = "0.2"
@@ -27,6 +28,7 @@ mach2 = "0.8.1"
 mio = { version = "1.2", default-features = false, features = ["net", "os-poll", "os-ext"] }
 socket2 = "0.6"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+unicase = "2.10"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 syn = { version = "3.0.10", default-features = false, features = ["full", "parsing", "visit"] }
 serde = { version = "1", features = ["derive"] }
@@ -35,6 +37,7 @@ hgl_source = { path = "crates/hgl_source" }
 hgl_diagnostics = { path = "crates/hgl_diagnostics" }
 hgl_lexer = { path = "crates/hgl_lexer" }
 hgl_parser = { path = "crates/hgl_parser" }
+hgl_format = { path = "crates/hgl_format" }
 hgl_value_rules = { path = "crates/hgl_value_rules" }
 hgl_analyser = { path = "crates/hgl_analyser" }
 hgl_program = { path = "crates/hgl_program" }
@@ -44,6 +47,7 @@ hgl_runner = { path = "crates/hgl_runner" }
 hgl_driver = { path = "crates/hgl_driver" }
 hgl_hgraph = { path = "crates/hgl_hgraph" }
 hgl_hgraph_driver = { path = "crates/hgl_hgraph_driver" }
+hgl_stamp_and_path = { path = "crates/hgl_stamp_and_path" }
 hgl_rust = { path = "crates/hgl_rust" }
 hgl_rust_driver = { path = "crates/hgl_rust_driver" }
 hgl_targets = { path = "crates/hgl_targets" }
@@ -92,10 +96,15 @@ all = { level = "warn", priority = -1 }
 too_many_lines = "warn"
 
 # Every build of the `dev` profile, which `cargo test` uses too, builds
-# the dependencies (every package that is not a workspace member) with
-# optimisation: the tests take about half the time, and a dependency is
-# built once and kept. The workspace's own crates stay at level 0 for
-# incremental work. The test recipes use level 1 for workspace crates.
-# Debug assertions and overflow checks stay on at both levels.
+# the workspace's own crates at level 1, as the builders do: for
+# `hgl_analyser` a rebuild after one changed line takes about 16 s of
+# processor time at level 0 and at level 1, and the test program
+# `analyser_generic_instances` runs for 3,942 s at level 0 and 559 s at
+# level 1 (#4731). Debug assertions and overflow checks stay on.
+[profile.dev]
+opt-level = 1
+
+# The dependencies (every package that is not a workspace member) are
+# built once and kept, so they get more optimisation.
 [profile.dev.package."*"]
 opt-level = 3

@@ -26,7 +26,7 @@ fn published<T>(value: atomic<T>) -> T {
     when { return value }
 }
 
-const fn table(unit: i64) -> dict<i64, i64> => [1: unit, 2: unit * 2]
+const fn table(unit: i64) -> dict<i64, i64> => {1: unit, 2: unit * 2}
 
 fn looked_up(key: i64) -> i64 => scaled(key)
 
@@ -134,7 +134,7 @@ const fn told_both(left: i64, right: i64) -> str => format("{} {}", left, right)
 
 fn both() -> str => told_both(level(), above())
 
-# ERR-8.3, SVC-4: only the deferred callback reads the feed. Its first
+# ERR-8.3, SVC-4: only the callback reads the feed. Its first
 # tick fails the whole map, and its next tick must restart it on held xs.
 fn quoted(x: i64, rate: i64) -> i64 { when { return x // (rate - 1) } }
 fn by_level(x: i64) -> i64 => quoted(x, level())
@@ -147,4 +147,494 @@ test an_adaptor_reads_another {
     assert eval rates(xs: [{1: 8}]) == [_, _, {1: 8}, {1: 4}]
     assert eval both() == [_, "1 2", "2 3", "3 4"]
 }
-# eval-run: compiler, 6 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, #1999)
+# SVC-23, SVC-24, SVC-39. The count is worked out when the graph is
+# built. Both bindings compose the same adaptor with different paths.
+const fn many(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+const fn steps(n: i64) -> i64 {
+    var i = 0
+    while i < n { i += 1 }
+    return i
+}
+
+adaptor optional{on: bool} serves scaled, doubled {
+    scaled = if on { tenfold(scaled.keys) } else { table(10) }
+    doubled = if on { map(twice, doubled.requests) } else { silent() }
+}
+
+test feedback_selected_at_construction {
+    bind optional{on: many(3)}
+    assert eval looked_up(key: [1]) == [_, 10]
+    assert eval doubled_of(value: [3]) == [_, _, 6]
+}
+
+test feedback_left_out_at_construction {
+    bind optional{on: many(2)}
+    assert eval looked_up(key: [1]) == [10]
+}
+
+adaptor guarded{on: bool} serves level {
+    level = if on { level() } else { counting() }
+}
+
+test no_cycle_in_the_chosen_graph {
+    bind guarded{on: many(2)}
+    assert eval level() == [_, 1, 2, 3]
+}
+
+# SVC-23 items 1 and 2, CTRL-1. The channel observes key changes
+# without deciding their timing. Its arrival takes one step (SVC-25).
+channel changes() -> i64
+
+# A parameterless when has no input wake (TIME-11). Publish at start
+# (SOURCE-3) so the temporal if selects and samples its result at 0s
+# (CTRL-13), including when that result supplies the subscription key.
+fn enabled() -> bool { yield 0s: true }
+fn one() -> i64 { yield 0s: 1 }
+
+adaptor selected_count{on: bool} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = if enabled() { if on { n } else { one() } } else { one() }
+    changes = n
+}
+adaptor observer serves pending { pending = changes() }
+
+fn observe(key: i64) -> i64 {
+    let entry = scaled(key)
+    return pending()
+}
+
+test an_ordinary_choice_keeps_the_capture {
+    bind selected_count{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test an_ordinary_choice_leaves_out_the_capture {
+    bind selected_count{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# CTRL-14, SVC-23. The incoming value of a var can be left out too.
+adaptor variable_count{on: bool} serves scaled, joined, changes {
+    var n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = if enabled() { if on { n } else { one() } } else { one() }
+    changes = n
+}
+
+test the_branch_reads_the_incoming_variable {
+    bind variable_count{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_branch_skips_the_incoming_variable {
+    bind variable_count{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# FN-3, CTRL-1, SVC-23. Wiring settles the choices of both branches,
+# also one that divides. Only the first can read the key count.
+adaptor mixed_count{on: bool, by: i64 = 2} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let fallback = one()
+    scaled = table(10)
+    joined = if enabled() { if on { n } else { one() } } else {
+        if 6 / by > 2 { fallback } else { counting() }
+    }
+    changes = n
+}
+
+test a_branch_keeps_its_capture_beside_one_that_can_fail {
+    bind mixed_count{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test a_branch_skips_its_capture_beside_one_that_can_fail {
+    bind mixed_count{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# CTRL-4, CTRL-14, SVC-23. The second branch replaces x on every
+# path. Only the first can forward its incoming key count. The
+# split list gives x and fallback separate boundary slots with no node.
+adaptor mixed_variable{on: bool, by: i64 = 2} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let fallback = one()
+    let v: list<i64, 2> = [fallback, counting()]
+    scaled = table(10)
+    var x = n
+    if enabled() {
+        if !on { x = fallback }
+    } else {
+        x = if 6 / by > 2 { v[0] } else { counting() }
+    }
+    joined = x
+    changes = n
+}
+
+test one_arm_forwards_the_variable {
+    bind mixed_variable{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test both_arms_replace_the_variable {
+    bind mixed_variable{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# FN-3, CTRL-5, SVC-23. The second branch and what follows the `if` can both
+# fail, so wiring evaluates each branch before what follows. A branch that
+# goes on is wired again with that. A capture counts as read if either reads it.
+fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
+    if open {
+        if on { return n }
+    } else { let checked = 12 // by }
+    return if 6 // by > 2 { other } else { n }
+}
+adaptor returned_count{on: bool, by: i64 = 2} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = early(enabled(), n, one(), on, by)
+    changes = n
+}
+
+test a_returning_branch_keeps_its_capture {
+    bind returned_count{on: many(3), by: steps(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test a_branch_that_goes_on_skips_its_capture {
+    bind returned_count{on: many(2), by: steps(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+# Only what follows the `if` reads the capture, when wired in the branches.
+test a_branch_that_goes_on_reads_a_capture_later {
+    bind returned_count{on: many(2), by: steps(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+# SVC-39. Only the entry can close the path from keys through the
+# channel's send and the feed back to the subscription key.
+channel wire(send: i64)
+feed echo_sent() -> i64
+adaptor spy serves wire, echo_sent {
+    echo_sent = wire.send
+}
+adaptor reporting serves scaled {
+    wire(count_of(scaled.keys))
+    scaled = table(10)
+}
+
+fn guarded_client(y: i64) -> i64 {
+    if many(3) {
+        let use_echo = many(2)
+        let e = echo_sent()
+        let x = if enabled() { if use_echo { e } else { y } } else { y }
+        return scaled(x)
+    }
+    return y
+}
+
+test an_excluded_entry_capture_does_not_close_a_cycle {
+    bind spy
+    bind reporting
+    assert eval guarded_client(y: [1]) == [10]
+}
+
+# CTRL-1, SVC-39. The inner choice alone makes the read conditional.
+fn optional_client(y: i64) -> i64 {
+    let use_echo = many(2)
+    let e = echo_sent()
+    let x = if enabled() { if use_echo { e } else { y } } else { y }
+    return scaled(x)
+}
+
+test an_inner_choice_alone_can_leave_out_a_cycle {
+    bind spy
+    bind reporting
+    assert eval optional_client(y: [1]) == [10]
+}
+
+# ERR-7, CTRL-1, SVC-39. The same of the result of a capture that the
+# branch reads, whose argument is the echo.
+fn passed(n: i64) -> i64 { when { return n } }
+
+fn captured_client(y: i64) -> i64 {
+    let use_echo = many(2)
+    let seen = capture(passed, echo_sent())
+    let x = if enabled() { if use_echo { seen.value } else { y } } else { y }
+    return scaled(x)
+}
+
+test an_unused_captured_result_does_not_close_a_cycle {
+    bind spy
+    bind reporting
+    assert eval captured_client(y: [1]) == [10]
+}
+
+# TIME-9a.1, CTRL-1, SVC-39. The other branch needs the concrete
+# struct given to s. Neither composed branch takes the echo.
+abstract struct Shape { name: str }
+struct Round : Shape { radius: i64 }
+
+fn note(s: Shape, n: i64) -> i64 {
+    when modified(n) { return n }
+}
+
+fn shaped_client(s: Shape, y: i64) -> i64 {
+    let use_echo = many(2)
+    let e = echo_sent()
+    let x = if enabled() { if use_echo { e } else { y } } else { note(s, y) }
+    return scaled(x)
+}
+
+fn round_client(s: Round, y: i64) -> i64 => shaped_client(s, y)
+
+test an_abstract_input_keeps_the_unused_feed_out_of_the_cycle {
+    bind spy
+    bind reporting
+    assert eval round_client(s: [Round(name: "r", radius: 1)], y: [1]) == [10]
+}
+
+# TIME-2 items 1 and 3, SVC-23. A graph called in place drops its
+# unused argument. Inside a temporal branch, supplying that argument
+# reads n from outside the child. The channel adds one step in both runs.
+fn take_first(used: i64, unused: i64) -> i64 => used
+
+adaptor inline_count serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = take_first(one(), n)
+    changes = n
+}
+
+adaptor branch_count{on: bool} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = if enabled() { if on { take_first(one(), n) } else { one() } } else { one() }
+    changes = n
+}
+
+test the_inline_graph_ignores_its_argument {
+    bind inline_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+test the_branch_supplies_the_argument {
+    bind branch_count{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_ordinary_choice_omits_the_call {
+    bind branch_count{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# TIME-2, SVC-23. The same read in a branch supplying a captured
+# call, a whole map argument or the initial accumulator of a fold.
+adaptor caught_count serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = if enabled() { capture(take_first, one(), n).value } else { one() }
+    changes = n
+}
+
+adaptor mapped_count serves scaled, changes {
+    let n = count_of(scaled.keys)
+    scaled = if enabled() { map(take_first, table(one()), n) } else { table(one()) }
+    changes = n
+}
+
+fn items() -> list<i64> { yield 0s: [10] }
+adaptor folded_count serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = if enabled() { reduce(fn(acc: i64, item: i64) => item, items(), n) } else { one() }
+    changes = n
+}
+
+test the_branch_supplies_the_captured_call {
+    bind caught_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_branch_supplies_the_map {
+    bind mapped_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_branch_supplies_the_fold {
+    bind folded_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+# CTRL-14, SVC-23 items 1 and 2. Only the second assignment uses n,
+# and only the channel reads it. Both results have the same host.
+adaptor shared_count serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    var first = one()
+    var second = one()
+    if enabled() {
+        first = counting()
+        second = n
+    }
+    scaled = table(10)
+    joined = first
+    changes = second
+}
+
+test both_results_depend_on_the_inputs_of_the_selection {
+    bind shared_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+# CTRL-14, SVC-23. The absent arm passes n on to the channel without
+# naming it. The other result still belongs to the same selection.
+adaptor forwarded_count serves scaled, joined, changes {
+    var first = one()
+    var second = count_of(scaled.keys)
+    if !enabled() {
+        first = counting()
+        second = one()
+    }
+    scaled = table(10)
+    joined = first
+    changes = second
+}
+
+test the_absent_arm_forwards_a_shared_input {
+    bind forwarded_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+# SVC-40 item 6, SVC-23, CTRL-1. Both sends are made beside the
+# selection. Only the site chosen at construction supplies an input.
+channel relay(send: i64) -> i64
+adaptor echo_count serves relay { relay = relay.send }
+adaptor relayed_count{on: bool} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let fallback = one()
+    scaled = table(10)
+    joined = if enabled() { if on { relay(n) } else { relay(fallback) } } else { one() }
+    changes = n
+}
+
+test the_child_sends_the_count_made_outside {
+    bind relayed_count{on: many(3)}
+    bind echo_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_child_sends_only_the_fallback {
+    bind relayed_count{on: many(2)}
+    bind echo_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# CTRL-5, SVC-23. The continuation replaces x before reading it.
+# No continuing case forwards the old binding to the enclosing graph.
+fn replaced_after_switch(key: i64, n: i64) -> i64 {
+    var x = n
+    var y = key
+    switch key {
+        case 0: return one()
+        case 1: x = one()
+        default: y = one()
+    }
+    x = y
+    return x
+}
+adaptor returning_count serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    scaled = table(10)
+    joined = replaced_after_switch(one(), n)
+    changes = n
+}
+
+test the_continuation_drops_the_incoming_count {
+    bind returning_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# CTRL-1, FN-3, SVC-40 item 6. Only one branch can call relay. The division
+# of the other is evaluated in wiring too, and changes nothing for the call.
+adaptor mixed_relay{on: bool, by: i64 = 2} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let fallback = one()
+    scaled = table(10)
+    joined = if enabled() { if on { relay(n) } else { one() } } else {
+        if 6 / by > 2 { fallback } else { counting() }
+    }
+    changes = n
+}
+
+test one_branch_calls_relay {
+    bind mixed_relay{on: many(3)}
+    bind echo_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+}
+
+test the_other_branch_does_not_hold_relay {
+    bind mixed_relay{on: many(2)}
+    bind echo_count
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# TIME-9a.1, CTRL-1, SVC-23. The concrete field is itself supplied
+# by the keys. An ordinary arm left out takes no concrete source.
+fn radius_of(s: Shape) -> i64 {
+    let r: Round? = s as Round
+    if r != null { return r.radius }
+    return 0
+}
+
+adaptor shaped_count{on: bool} serves scaled, joined, changes {
+    let n = count_of(scaled.keys)
+    let s: Shape = Round(name: "keys", radius: n)
+    scaled = table(10)
+    joined = if enabled() { if on { radius_of(s) } else { one() } } else { one() }
+    changes = n
+}
+
+test the_branch_reads_the_concrete_field {
+    bind shaped_count{on: many(3)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, _, 1]
+    assert eval clients(key: [_, 1]) == [0, _, 1]
+}
+
+test the_branch_leaves_out_the_concrete_source {
+    bind shaped_count{on: many(2)}
+    bind observer
+    assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# eval-run: compiler, 39 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, SVC-40, #1999, #4456)

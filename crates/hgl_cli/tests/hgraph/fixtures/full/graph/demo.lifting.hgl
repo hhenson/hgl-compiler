@@ -240,7 +240,7 @@ fn or_zero_of(a: i64, b: i64) -> i64 => or_zero(a, b)
 
 fn shown(x: i64?) -> str {
     when {
-        let v = x
+        let v: i64? = x
         if v == null { return "null" }
         return convert<str>(v)
     }

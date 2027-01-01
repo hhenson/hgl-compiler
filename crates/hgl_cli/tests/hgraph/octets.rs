@@ -11,7 +11,7 @@ const PROVIDER: &str = include_str!("../fixtures/demo.octets/octets.cpp");
 
 /// Runs `hgl` in `project`: its status, and all it says.
 fn hgl(project: &Path, arguments: &[&str]) -> (Option<i32>, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(project)
         .env(super::common::PROGRESS, "off")
         .args(arguments)

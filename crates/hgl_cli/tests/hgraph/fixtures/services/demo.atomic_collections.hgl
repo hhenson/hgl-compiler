@@ -38,22 +38,22 @@ fn deltas(x: atomic<dict<str, i64>>) -> i64 {
     }
 }
 test a_delta {
-    assert eval deltas(x: [["a": 1, "b": 2], ["b": 5]]) == [3, 5]
+    assert eval deltas(x: [{"a": 1, "b": 2}, {"b": 5}]) == [3, 5]
 }
 
 fn kept(x: atomic<dict<str, i64>>) -> atomic<dict<str, i64>> {
     when modified(x) { return x }
 }
 test a_dictionary_replaces_the_one_before {
-    assert eval kept(x: [["a": 1], ["b": 2]]) == [["a": 1], ["b": 2]]
+    assert eval kept(x: [{"a": 1}, {"b": 2}]) == [{"a": 1}, {"b": 2}]
 }
 
 fn sets(x: atomic<set<str>>) -> atomic<set<str>> {
     when modified(x) { return x }
 }
 test a_set {
-    let both: set<str> = ["a", "b"]
-    let one: set<str> = ["b"]
+    let both: set<str> = {"a", "b"}
+    let one: set<str> = {"b",}
     assert eval sets(x: [both, one]) == [both, one]
 }
 
@@ -89,14 +89,14 @@ fn changes(x: atomic<list<delta<dict<str, i64>>>>) -> i64 {
     }
 }
 test a_list_of_deltas {
-    assert eval changes(x: [[delta<dict<str, i64>>(updated: ["a": 1]), delta<dict<str, i64>>(updated: ["b": 4])]]) == [5]
+    assert eval changes(x: [[delta<dict<str, i64>>(updated: {"a": 1}), delta<dict<str, i64>>(updated: {"b": 4})]]) == [5]
 }
 
 fn inner(x: atomic<dict<str, dict<str, i64>>>, y: atomic<list<dict<str, i64>>>) -> i64 {
     when modified(x) { return x["a"]["b"] + y[0]["c"] }
 }
 test a_part_of_a_part {
-    assert eval inner(x: [["a": ["b": 1]]], y: [[["c": 2]]]) == [3]
+    assert eval inner(x: [{"a": {"b": 1}}], y: [[{"c": 2}]]) == [3]
 }
 
 fn entry(x: atomic<dict<str, i64>>) -> i64 {
@@ -104,7 +104,7 @@ fn entry(x: atomic<dict<str, i64>>) -> i64 {
         if entry != null { return entry } }
 }
 test an_entry {
-    assert eval entry(x: [["a": 1], ["b": 1], ["a": 3]]) == [1, _, 3]
+    assert eval entry(x: [{"a": 1}, {"b": 1}, {"a": 3}]) == [1, _, 3]
 }
 
 # EXPR-2, TYPE-9: a part of what an atomic input holds outlives no read of it.
@@ -113,6 +113,6 @@ fn tags(x: atomic<Tagged>) -> i64 {
     when modified(x) { return x.tags["a"] + x.tags["c"] }
 }
 test a_part_of_an_atomic_struct {
-    assert eval tags(x: [Tagged(tags: ["a": 1, "c": 2])]) == [3]
+    assert eval tags(x: [Tagged(tags: {"a": 1, "c": 2})]) == [3]
 }
 # eval-run: compiler, 12 tests: Hgraph one-endpoint form of an atomic list, set or dictionary, and parts read of its held copy (SVC-16, #2000)

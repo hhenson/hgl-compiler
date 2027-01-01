@@ -229,8 +229,12 @@ const fn year_of<T>(x: T) -> i64
 const fn hour_of<T>(x: T) -> i64
     requires T in {date, datetime}
 => getattr_(x, "hour") #! operator/operator.no_candidate GEN-5
-const fn dotted<T>(x: T) -> i64 => x.month
-fn lifted<T>(x: T) -> i64 => x.month
+const fn dotted<T>(x: T) -> i64 requires T in {date, datetime} => x.month
+fn lifted<T>(x: T) -> i64 requires T in {date, zoned_datetime} => x.month
+const fn unstated<T>(x: T) -> i64 => x.month #! operator/operator.no_candidate GEN-7, GEN-19
+const fn clock<T>(x: T) -> i64
+    requires T in {date, datetime}
+=> x.hour #! operator/operator.no_candidate GEN-7, GEN-19
 const fn used(x: date, y: datetime) -> i64 => year_of(x) + year_of(y) + dotted(x)
 fn graph(x: zoned_datetime) -> i64 => lifted(x)
 "#,

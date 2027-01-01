@@ -17,6 +17,7 @@ mod evals;
 mod graphs;
 mod native_implementation_phases;
 mod nodes;
+mod omission_shapes;
 mod own_tick;
 mod phases;
 mod recursive_graphs;

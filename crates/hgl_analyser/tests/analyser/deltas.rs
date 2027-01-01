@@ -17,8 +17,8 @@ fn bare_delta_constructors_are_checked_in_each_instance() {
         "const fn atomic_empty<T>() -> delta<atomic<T>> => delta<atomic<T>>()\n",
         "const fn window_empty<T>() -> delta<rolling_window<T, 2>> => delta<rolling_window<T, 2>>()\n",
         "const fn wrong<T>() -> delta<T> => delta<T>(nothing: 1)\n",
-        "const fn duplicate<T>() -> delta<T> => delta<T>(added: [1], added: [2])\n",
-        "const fn bad_type<T>() -> delta<T> => delta<T>(added: [\"x\"])\n",
+        "const fn duplicate<T>() -> delta<T> => delta<T>(added: {1,}, added: {2,})\n",
+        "const fn bad_type<T>() -> delta<T> => delta<T>(added: {\"x\",})\n",
         "const fn good() -> delta<set<i64>> => empty<set<i64>>()\n",
         "const fn scalar() -> i64 => empty<i64>()\n",
         "const fn atomic_scalar() -> i64 => atomic_empty<i64>()\n",
@@ -86,9 +86,9 @@ fn bare_delta_constructors_in_nodes_and_defaults() {
 fn collection_delta_overlaps_are_checked_in_each_instance() {
     let checked = module(concat!(
         "enum Side { buy, sell }\n",
-        "const fn joined<const K: Side>() -> delta<set<Side>> => delta<set<Side>>(added: [K], removed: [Side.buy])\n",
-        "const fn keyed<const K: i64>() -> delta<dict<i64, i64>> => delta<dict<i64, i64>>(updated: [1: 5], removed: [K + 1])\n",
-        "const fn placed<const K: i64>() -> delta<list<i64>> => delta<list<i64>>(updated: [K: 5], removed: [0])\n",
+        "const fn joined<const K: Side>() -> delta<set<Side>> => delta<set<Side>>(added: {K,}, removed: {Side.buy,})\n",
+        "const fn keyed<const K: i64>() -> delta<dict<i64, i64>> => delta<dict<i64, i64>>(updated: {1: 5}, removed: {K + 1,})\n",
+        "const fn placed<const K: i64>() -> delta<list<i64>> => delta<list<i64>>(updated: {K: 5}, removed: {0,})\n",
         "const fn set_ok() -> delta<set<Side>> => joined<Side.sell>()\n",
         "const fn dict_ok() -> delta<dict<i64, i64>> => keyed<1>()\n",
         "const fn list_ok() -> delta<list<i64>> => placed<1>()\n",
@@ -208,7 +208,7 @@ fn a_delta_is_a_value_with_properties_that_are_read() {
         "    let partial: delta<set<str>> = members\n",
         "    let wrong = change.missing\n",
         "    var held = change\n",
-        "    held.added = []\n",
+        "    held.added = {,}\n",
         "    return 1\n",
         "}\n",
     ));
@@ -238,20 +238,20 @@ fn a_delta_is_a_value_with_properties_that_are_read() {
 /// properties `updated`, a `dict<K, delta<V>>` of each key added or
 /// changed with its delta, and `removed`, a `set<K>`". "A set's and a
 /// dictionary's delta is constructed by its properties, by name:
-/// `delta<set<i64>>(added: [1, 2], removed: [3])`,
-/// `delta<dict<i64, i64>>(updated: [7: 10], removed: [9])`. A property
+/// `delta<set<i64>>(added: {1, 2}, removed: {3,})`,
+/// `delta<dict<i64, i64>>(updated: {7: 10}, removed: {9,})`. A property
 /// left out is empty." The constructor of a struct's delta is proposed,
 /// and is not read.
 #[test]
 fn a_sets_and_a_dictionarys_delta_is_made_from_its_properties() {
     let checked = module(concat!(
         "struct Quote {\n    bid: f64\n    ask: f64\n}\n",
-        "const fn joined(name: str) -> delta<set<str>> => delta<set<str>>(added: [name])\n",
+        "const fn joined(name: str) -> delta<set<str>> => delta<set<str>>(added: {name,})\n",
         // In any order.
         "const fn swapped(old: str, new: str) -> delta<set<str>> =>\n",
-        "    delta<set<str>>(removed: [old], added: [new])\n",
+        "    delta<set<str>>(removed: {old,}, added: {new,})\n",
         "const fn priced(name: str, price: f64) -> delta<dict<str, f64>> =>\n",
-        "    delta<dict<str, f64>>(updated: [name: price], removed: [])\n",
+        "    delta<dict<str, f64>>(updated: {name: price}, removed: {,})\n",
         "const fn uses(change: delta<dict<str, f64>>, sets: delta<dict<str, set<i64>>>) -> i64 {\n",
         "    let gone = change.removed\n",
         "    let moved = change.updated\n",
@@ -262,15 +262,15 @@ fn a_sets_and_a_dictionarys_delta_is_made_from_its_properties() {
         "}\n",
         // A name that is no property, one given twice, and values of
         // another type.
-        "const fn wrong_name() -> delta<set<str>> => delta<set<str>>(updated: [\"a\"])\n",
-        "const fn twice() -> delta<set<str>> => delta<set<str>>(added: [\"a\"], added: [\"b\"])\n",
-        "const fn wrong_type() -> delta<set<str>> => delta<set<str>>(added: [1])\n",
-        "const fn wrong_key() -> delta<dict<str, f64>> => delta<dict<str, f64>>(removed: [1])\n",
+        "const fn wrong_name() -> delta<set<str>> => delta<set<str>>(updated: {\"a\",})\n",
+        "const fn twice() -> delta<set<str>> => delta<set<str>>(added: {\"a\",}, added: {\"b\",})\n",
+        "const fn wrong_type() -> delta<set<str>> => delta<set<str>>(added: {1,})\n",
+        "const fn wrong_key() -> delta<dict<str, f64>> => delta<dict<str, f64>>(removed: {1,})\n",
         // Proposed, and not read.
         "const fn of_struct() -> delta<Quote> => delta<Quote>(bid: 1.0)\n",
         // TIME-7: a hook publishes a delta it makes.
         "fn made(name: str) -> set<str> {\n",
-        "    when { return delta<set<str>>(added: [name]) }\n",
+        "    when { return delta<set<str>>(added: {name,}) }\n",
         "}\n",
     ));
     assert_eq!(
@@ -278,7 +278,7 @@ fn a_sets_and_a_dictionarys_delta_is_made_from_its_properties() {
         [
             "m.hgl:15:23 name/member.unknown TYPE-16",
             "m.hgl:18:61 name/delta.argument_name TYPE-16",
-            "m.hgl:19:70 name/delta.duplicate_argument TYPE-16",
+            "m.hgl:19:71 name/delta.duplicate_argument TYPE-16",
             "m.hgl:20:69 type/type.mismatch EXPR-5",
             "m.hgl:21:82 type/type.mismatch EXPR-5",
         ]
@@ -349,11 +349,11 @@ fn a_nullables_delta_is_an_optional_and_a_structs_has_its_fields() {
         // A form that takes its type from its place is the `delta<V>`:
         // an enum's member; a list's and a set's delta is no literal,
         // and a list's `updated` holds its entries to its positions.
-        "    let moved: delta<list<i64>?> = delta<list<i64>>(updated: [0: 7])\n",
+        "    let moved: delta<list<i64>?> = delta<list<i64>>(updated: {0: 7})\n",
         "    let side: delta<Side?> = .buy\n",
         "    let good: delta<result<i64, str>?> = ok(1)\n",
         "    let bad: delta<result<i64, str>?> = err(\"no\")\n",
-        "    let keyed: delta<list<i64>?> = delta<list<i64>>(updated: [\"wrong\": \"wrong\"])\n",
+        "    let keyed: delta<list<i64>?> = delta<list<i64>>(updated: {\"wrong\": \"wrong\"})\n",
         "    return 1\n",
         "}\n",
         // A branch gives the whole optional, or what it holds.
@@ -367,9 +367,9 @@ fn a_nullables_delta_is_an_optional_and_a_structs_has_its_fields() {
         // A field that is nullable: its property is a `delta<F>?`.
         // Null leaves it as it was.
         "struct Held {\n    items: list<i64>? = null\n}\n",
-        "const fn held() -> delta<Held> => delta<Held>(items: delta<list<i64>>(updated: [0: 7]))\n",
+        "const fn held() -> delta<Held> => delta<Held>(items: delta<list<i64>>(updated: {0: 7}))\n",
         "const fn kept() -> delta<Held> => delta<Held>(items: null)\n",
-        "const fn held_wrong() -> delta<Held> => delta<Held>(items: delta<list<i64>>(updated: [\"wrong\": \"wrong\"]))\n",
+        "const fn held_wrong() -> delta<Held> => delta<Held>(items: delta<list<i64>>(updated: {\"wrong\": \"wrong\"}))\n",
         // TIME-7: `return null` publishes a null, as the delta does.
         "fn cleared(command: i64) -> i64? {\n",
         "    when {\n",
@@ -619,22 +619,22 @@ fn a_lists_delta_has_its_properties_and_a_constant_overlap_is_rejected() {
         "}\n",
         "const fn shrunk(size: i64) -> delta<list<i64>> => delta<list<i64>>(size_modified: size)\n",
         "const fn placed(slot: i64, value: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [slot: value], removed: [slot])\n",
+        "    delta<list<i64>>(updated: {slot: value}, removed: {slot,})\n",
         // A list's delta is no dictionary.
         "const fn plain() -> delta<list<i64>> => [0: 1]\n",
         // Constant overlaps, of a list, a dictionary and a set.
-        "const fn listed() -> delta<list<i64>> => delta<list<i64>>(updated: [0: 1], removed: [0])\n",
+        "const fn listed() -> delta<list<i64>> => delta<list<i64>>(updated: {0: 1}, removed: {0,})\n",
         "const fn keyed() -> delta<dict<str, i64>> =>\n",
-        "    delta<dict<str, i64>>(removed: [\"a\"], updated: [\"a\": 1])\n",
-        "const fn members() -> delta<set<str>> => delta<set<str>>(added: [\"a\"], removed: [\"a\"])\n",
+        "    delta<dict<str, i64>>(removed: {\"a\",}, updated: {\"a\": 1})\n",
+        "const fn members() -> delta<set<str>> => delta<set<str>>(added: {\"a\",}, removed: {\"a\",})\n",
     ));
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:11:41 type/type.mismatch EXPR-5",
             "m.hgl:12:86 type/delta.overlap TYPE-16",
-            "m.hgl:14:53 type/delta.overlap TYPE-16",
-            "m.hgl:15:82 type/delta.overlap TYPE-16",
+            "m.hgl:14:54 type/delta.overlap TYPE-16",
+            "m.hgl:15:83 type/delta.overlap TYPE-16",
         ]
     );
     assert_eq!(
@@ -661,24 +661,24 @@ fn a_structs_delta_names_the_fields_that_lost_their_value() {
         "    return 1\n",
         "}\n",
         // What only the run knows, and what may be null, is no overlap.
-        "const fn named(name: str) -> delta<Pair> => delta<Pair>(b: 1, removed: [name])\n",
-        "const fn may(b: i64?) -> delta<Pair> => delta<Pair>(b: b, removed: [\"b\"])\n",
-        "const fn nothing() -> delta<Pair> => delta<Pair>(b: null, removed: [\"b\"])\n",
+        "const fn named(name: str) -> delta<Pair> => delta<Pair>(b: 1, removed: {name,})\n",
+        "const fn may(b: i64?) -> delta<Pair> => delta<Pair>(b: b, removed: {\"b\",})\n",
+        "const fn nothing() -> delta<Pair> => delta<Pair>(b: null, removed: {\"b\",})\n",
         "const fn other() -> delta<Pair> => delta<Pair>(a: 1, removed: {\"b\", \"tag\"})\n",
         "const fn own() -> delta<Own> => delta<Own>(removed: 2)\n",
         // Line 21 on: each a rejection.
-        "const fn both() -> delta<Pair> => delta<Pair>(b: 1, removed: [\"b\"])\n",
-        "const fn before() -> delta<Pair> => delta<Pair>(removed: [B], b: 1)\n",
-        "const fn null_set() -> delta<Pair> => delta<Pair>(tag: delta<i64?>(), removed: [\"tag\"])\n",
-        "const fn stranger() -> delta<Pair> => delta<Pair>(removed: [\"c\"])\n",
-        "const fn names() -> delta<Own> => delta<Own>(removed: [\"removed\"])\n",
-        "const fn numbers() -> delta<Pair> => delta<Pair>(removed: [1])\n",
+        "const fn both() -> delta<Pair> => delta<Pair>(b: 1, removed: {\"b\",})\n",
+        "const fn before() -> delta<Pair> => delta<Pair>(removed: {B,}, b: 1)\n",
+        "const fn null_set() -> delta<Pair> => delta<Pair>(tag: delta<i64?>(), removed: {\"tag\",})\n",
+        "const fn stranger() -> delta<Pair> => delta<Pair>(removed: {\"c\",})\n",
+        "const fn names() -> delta<Own> => delta<Own>(removed: {\"removed\",})\n",
+        "const fn numbers() -> delta<Pair> => delta<Pair>(removed: {1,})\n",
     ));
     assert_eq!(
         checked.summary(),
         [
             "m.hgl:21:63 type/delta.overlap TYPE-16",
-            "m.hgl:22:66 type/delta.overlap TYPE-16",
+            "m.hgl:22:67 type/delta.overlap TYPE-16",
             "m.hgl:23:81 type/delta.overlap TYPE-16",
             "m.hgl:24:61 name/member.unknown TYPE-16",
             "m.hgl:25:55 type/type.mismatch EXPR-5",
@@ -698,11 +698,11 @@ fn a_generic_removal_is_judged_in_each_instance() {
     let checked = module(concat!(
         "struct Pair {\n a: i64\n b: i64\n}\n",
         "const fn drop_at<const K: i64>() -> delta<tuple<i64, i64>> =>\n",
-        "    delta<tuple<i64, i64>>(removed: [K])\n",
+        "    delta<tuple<i64, i64>>(removed: {K,})\n",
         "const fn beside<const K: i64>() -> delta<tuple<i64, i64>> =>\n",
-        "    delta<tuple<i64, i64>>(updated: (1, null), removed: [K])\n",
+        "    delta<tuple<i64, i64>>(updated: (1, null), removed: {K,})\n",
         "const fn drop_name<const K: str>() -> delta<Pair> =>\n",
-        "    delta<Pair>(a: 1, removed: [K])\n",
+        "    delta<Pair>(a: 1, removed: {K,})\n",
         "test t {\n",
         "    let a = drop_at<1>()\n",
         "    let b = drop_at<2>()\n",
@@ -749,8 +749,8 @@ fn braced_delta_arguments_check_constant_entries() {
     let checked = module(concat!(
         "const fn non_overlapping() -> delta<list<i64, 2>> => delta<list<i64, 2>>(updated: {1: 5}, removed: {0,})\n",
         "const fn symbolic(k: i64) -> delta<list<i64>> => delta<list<i64>>(updated: {k: 5}, removed: {k,})\n",
-        "const fn sets() -> delta<set<str>> => delta<set<str>>(added: {\"a\",}, removed: [\"a\"])\n",
-        "const fn books() -> delta<dict<str, i64>> => delta<dict<str, i64>>(updated: [\"a\": 1], removed: {\"a\",})\n",
+        "const fn sets() -> delta<set<str>> => delta<set<str>>(added: {\"a\",}, removed: {\"a\",})\n",
+        "const fn books() -> delta<dict<str, i64>> => delta<dict<str, i64>>(updated: {\"a\": 1}, removed: {\"a\",})\n",
         "const fn both() -> delta<list<i64, 2>> => delta<list<i64, 2>>(updated: {1: 1}, removed: {1,})\n",
         "const fn high() -> delta<list<i64, 2>> => delta<list<i64, 2>>(updated: {2: 1})\n",
         "const fn low() -> delta<list<i64, 2>> => delta<list<i64, 2>>(removed: {-1,})\n",
@@ -784,21 +784,21 @@ fn a_constant_updated_position_rejects_at_or_past_a_constant_size_modified() {
     let checked = module(concat!(
         "const SIZE: i64 = 1\n",
         "const fn moved(reading: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [3: reading], size_modified: 1)\n",
+        "    delta<list<i64>>(updated: {3: reading}, size_modified: 1)\n",
         "const fn written(reading: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [3: 5], size_modified: 1)\n",
+        "    delta<list<i64>>(updated: {3: 5}, size_modified: 1)\n",
         "const fn before(reading: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [0: reading], size_modified: 1)\n",
+        "    delta<list<i64>>(updated: {0: reading}, size_modified: 1)\n",
         "const fn reduced(reading: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [3: reading], size_modified: -1)\n",
+        "    delta<list<i64>>(updated: {3: reading}, size_modified: -1)\n",
         "const fn symbolic(slot: i64, reading: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [slot: reading], size_modified: 1)\n",
+        "    delta<list<i64>>(updated: {slot: reading}, size_modified: 1)\n",
         // A size of zero leaves no updated position.
         "const fn empty() -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [0: 1], size_modified: 0)\n",
+        "    delta<list<i64>>(updated: {0: 1}, size_modified: 0)\n",
         // The size is a constant the one reader reads by value.
         "const fn named(reading: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [3: reading], size_modified: SIZE)\n",
+        "    delta<list<i64>>(updated: {3: reading}, size_modified: SIZE)\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -823,11 +823,11 @@ fn a_constant_updated_position_rejects_at_or_past_a_constant_size_modified() {
 fn a_generic_delta_bound_is_held_in_each_instance() {
     let checked = module(concat!(
         "const fn resized<const N: i64>(reading: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [1: reading], size_modified: N)\n",
+        "    delta<list<i64>>(updated: {1: reading}, size_modified: N)\n",
         "const fn keyed<const K: i64>(reading: i64) -> delta<list<i64>> =>\n",
-        "    delta<list<i64>>(updated: [K: reading], size_modified: 2)\n",
+        "    delta<list<i64>>(updated: {K: reading}, size_modified: 2)\n",
         "const fn fixed<const N: i64>() -> delta<list<i64, N>> =>\n",
-        "    delta<list<i64, N>>(updated: [2: 1])\n",
+        "    delta<list<i64, N>>(updated: {2: 1})\n",
         "test t {\n",
         "    let one: delta<list<i64>> = resized<1>(5)\n",
         "    let two: delta<list<i64>> = resized<2>(5)\n",
@@ -966,11 +966,11 @@ fn atomic_nullable_composite_delta_everywhere_it_stands() {
         "    let tup_l2: delta<tuple<atomic<list<i64>?>, str>> = ([1, 2], \"x\")\n",
         "    let tup_q: delta<tuple<atomic<Quote?>, i64>> = (Quote(bid: 1.0), null)\n",
         "    let list_d: delta<list<atomic<list<i64>?>>> =\n",
-        "        delta<list<atomic<list<i64>?>>>(updated: [0: delta<atomic<list<i64>?>>(), 1: [1, 2], 2: []])\n",
+        "        delta<list<atomic<list<i64>?>>>(updated: {0: delta<atomic<list<i64>?>>(), 1: [1, 2], 2: []})\n",
         "    let dict_d: delta<dict<str, atomic<Quote?>>> =\n",
-        "        delta<dict<str, atomic<Quote?>>>(updated: [\"a\": delta<atomic<Quote?>>(), \"b\": Quote(bid: 2.0)])\n",
+        "        delta<dict<str, atomic<Quote?>>>(updated: {\"a\": delta<atomic<Quote?>>(), \"b\": Quote(bid: 2.0)})\n",
         "    let list_t: delta<list<atomic<tuple<i64, str>?>>> =\n",
-        "        delta<list<atomic<tuple<i64, str>?>>>(updated: [0: (1, \"a\"), 1: delta<atomic<tuple<i64, str>?>>()])\n",
+        "        delta<list<atomic<tuple<i64, str>?>>>(updated: {0: (1, \"a\"), 1: delta<atomic<tuple<i64, str>?>>()})\n",
         "    let snap_l: delta<Snapshot<list<i64>?>> = delta<Snapshot<list<i64>?>>(v: delta<atomic<list<i64>?>>())\n",
         "    let snap_l_prop: delta<atomic<list<i64>?>>? = snap_l.v\n",
         "    let snap_q: delta<Snapshot<Quote?>> = delta<Snapshot<Quote?>>(v: Quote(bid: 3.0))\n",
@@ -984,7 +984,7 @@ fn atomic_nullable_composite_delta_everywhere_it_stands() {
         "const fn containers_bad(s: delta<Snapshot<list<i64>?>>) -> i64 {\n",
         "    let field_wrong: delta<Page> = delta<Page>(lines: 3)\n",
         "    let field_list_delta: delta<Page> =\n",
-        "        delta<Page>(lines: delta<list<i64>?>(value: delta<list<i64>>(updated: [0: 1])))\n",
+        "        delta<Page>(lines: delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1})))\n",
         "    let card_wrong: delta<Card> = delta<Card>(quote: delta<Quote>(bid: 1.0))\n",
         "    let tup_wrong: delta<tuple<atomic<list<i64>?>, str>> = (delta<list<i64>?>(), null)\n",
         "    let snap_wrong: list<i64>? = s.v\n",
@@ -1017,7 +1017,7 @@ fn atomic_nullable_composite_delta_everywhere_it_stands() {
         "fn bad_returns(x: atomic<list<i64>?>) -> atomic<list<i64>?> {\n",
         "    when {\n",
         "        let wrong: list<i64>? = delta_value(x)\n",
-        "        return delta<list<i64>?>(value: delta<list<i64>>(updated: [0: 1]))\n",
+        "        return delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1}))\n",
         "    }\n",
         "}\n",
         "fn bad_quote_return(q: atomic<Quote?>) -> atomic<Quote?> {\n",
@@ -1073,14 +1073,14 @@ fn atomic_nullable_composite_bare_value_and_null_rejection() {
         "    let b: delta<atomic<list<i64>?>> = []\n",
         "    let c: delta<atomic<Quote?>> = Quote(bid: 1.0)\n",
         "    let d: delta<atomic<tuple<i64, str>?>> = (1, \"a\")\n",
-        "    let e: delta<list<atomic<list<i64>?>>> = delta<list<atomic<list<i64>?>>>(updated: [0: [1, 2]])\n",
+        "    let e: delta<list<atomic<list<i64>?>>> = delta<list<atomic<list<i64>?>>>(updated: {0: [1, 2]})\n",
         "    return 1\n",
         "}\n",
         "const fn null_rejected() -> i64 {\n",
         "    let a: delta<atomic<list<i64>?>> = null\n",
-        "    let b: delta<list<atomic<list<i64>?>>> = delta<list<atomic<list<i64>?>>>(updated: [0: null])\n",
-        "    let c: delta<dict<str, atomic<Quote?>>> = delta<dict<str, atomic<Quote?>>>(updated: [\"k\": null])\n",
-        "    let d: delta<list<atomic<tuple<i64, str>?>>> = delta<list<atomic<tuple<i64, str>?>>>(updated: [0: null])\n",
+        "    let b: delta<list<atomic<list<i64>?>>> = delta<list<atomic<list<i64>?>>>(updated: {0: null})\n",
+        "    let c: delta<dict<str, atomic<Quote?>>> = delta<dict<str, atomic<Quote?>>>(updated: {\"k\": null})\n",
+        "    let d: delta<list<atomic<tuple<i64, str>?>>> = delta<list<atomic<tuple<i64, str>?>>>(updated: {0: null})\n",
         "    return 1\n",
         "}\n",
     ));
@@ -1130,7 +1130,7 @@ fn atomic_nullable_scalar_and_windows_of_nullable_composites() {
         "    d: delta<rolling_window<Quote?, 3>>,\n",
         "    e: delta<rolling_window<tuple<i64, str>?, 3>>,\n",
         ") -> i64 {\n",
-        "    let ok_scalar: delta<list<atomic<i64?>>> = delta<list<atomic<i64?>>>(updated: [0: 3])\n",
+        "    let ok_scalar: delta<list<atomic<i64?>>> = delta<list<atomic<i64?>>>(updated: {0: 3})\n",
         "    let ok_win_f64: delta<rolling_window<f64?, 3>> = delta<f64?>(value: 1.0)\n",
         "    let ok_win_list: delta<rolling_window<list<i64>?, 3>> = delta<atomic<list<i64>?>>(value: [1, 2])\n",
         "    let ok_win_list_null: delta<rolling_window<list<i64>?, 3>> = delta<atomic<list<i64>?>>()\n",
@@ -1140,9 +1140,9 @@ fn atomic_nullable_scalar_and_windows_of_nullable_composites() {
         "    return 1\n",
         "}\n",
         "const fn bad_scalar_and_windows() -> i64 {\n",
-        "    let bad_scalar_null: delta<list<atomic<i64?>>> = delta<list<atomic<i64?>>>(updated: [0: null])\n",
+        "    let bad_scalar_null: delta<list<atomic<i64?>>> = delta<list<atomic<i64?>>>(updated: {0: null})\n",
         "    let bad_win_list: delta<rolling_window<list<i64>?, 3>> =\n",
-        "        delta<list<i64>?>(value: delta<list<i64>>(updated: [0: 1]))\n",
+        "        delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1}))\n",
         "    let bad_win_quote: delta<rolling_window<Quote?, 3>> =\n",
         "        delta<Quote?>(value: delta<Quote>(bid: 1.0))\n",
         "    let bad_non_null_win = delta<rolling_window<list<i64>, 3>>()\n",
@@ -1161,7 +1161,7 @@ fn atomic_nullable_scalar_and_windows_of_nullable_composites() {
         "}\n",
         "fn win_bad_return(w: rolling_window<list<i64>?, 3>) -> rolling_window<list<i64>?, 3> {\n",
         "    when {\n",
-        "        return delta<list<i64>?>(value: delta<list<i64>>(updated: [0: 1]))\n",
+        "        return delta<list<i64>?>(value: delta<list<i64>>(updated: {0: 1}))\n",
         "    }\n",
         "}\n",
         "const fn see_win(entries: list<tuple<datetime, delta<atomic<list<i64>?>>>>) -> i64 => 1\n",
@@ -1280,7 +1280,7 @@ fn generic_atomic_and_window_deltas_infer_and_publish() {
         "    return r4\n",
         "}\n",
         "fn bad_concrete_window_list(w: rolling_window<list<i64>, 3>) -> rolling_window<list<i64>, 3> {\n",
-        "    when { return delta<list<i64>>(updated: [0: 1]) }\n",
+        "    when { return delta<list<i64>>(updated: {0: 1}) }\n",
         "}\n",
         "fn bad_concrete_window_opt(w: rolling_window<list<i64>, 3>) -> rolling_window<list<i64>, 3> {\n",
         "    when { return delta<atomic<list<i64>?>>() }\n",
@@ -1289,7 +1289,7 @@ fn generic_atomic_and_window_deltas_infer_and_publish() {
         "    when { return delta<i64?>(value: 1) }\n",
         "}\n",
         "fn bad_generic_window<T>(w: rolling_window<T, 3>) -> rolling_window<T, 3> {\n",
-        "    when { return delta<list<i64>>(updated: [0: 1]) }\n",
+        "    when { return delta<list<i64>>(updated: {0: 1}) }\n",
         "}\n",
     ));
     assert_eq!(
@@ -1338,5 +1338,58 @@ fn missing_and_empty_delta_argument_lists_are_distinct() {
         empty.report.contains("delta.argument_name"),
         "{}",
         empty.report
+    );
+}
+
+/// TYPE-8, TYPE-16a, TYPE-16d, GEN-7 (#2082): `delta<any>` is `any`, which has
+/// no constructor, written or as an instance gives it. `delta<any?>` is a type
+/// of its own, and has one.
+#[test]
+fn the_delta_of_a_box_has_no_constructor() {
+    let checked = module(concat!(
+        "const fn made<T>() -> delta<T> => delta<T>()\n",
+        "const fn good() -> delta<any?> => delta<any?>()\n",
+        "const fn good_value() -> delta<any?> => delta<any?>(value: 1)\n",
+        "const fn good_instance() -> delta<any?> => made<any?>()\n",
+        "const fn empty() -> any => delta<any>()\n",
+        "const fn named() -> any => delta<any>(value: 1)\n",
+        "const fn instance() -> any => made<any>()\n",
+    ));
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 3, "{}", checked.report);
+    for report in &summary {
+        assert!(
+            report.ends_with("name/delta.argument_name TYPE-16"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// TYPE-10, TYPE-16e, ERR-18: a position error takes precedence in the same phase.
+#[test]
+fn a_constant_size_change_rejects_a_fixed_delta() {
+    let checked = module(
+        "test t {
+    let kept = delta<list<i64, 2>>(size_modified: 2)
+    let smaller = delta<list<i64, 2>>(size_modified: 1)
+    let reduced = delta<list<i64, 2>>(size_modified: -1)
+    let outside = delta<list<i64, 2>>(updated: {1: 9}, size_modified: 1)
+}",
+    );
+    let codes: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "type/delta.size_mismatch",
+            "type/delta.size_mismatch",
+            "type/delta.index_bounds"
+        ],
+        "{}",
+        checked.report
     );
 }

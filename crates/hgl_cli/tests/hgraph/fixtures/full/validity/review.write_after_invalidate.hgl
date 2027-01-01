@@ -1,6 +1,6 @@
 module review.write_after_invalidate
 
-# eval-run: compiler, 26 tests: enforcing native output write order
+# eval-run: compiler, 27 tests: enforcing native output write order
 # TIME-7, END-4
 
 struct Quote {
@@ -90,7 +90,7 @@ fn listed(step: i64) -> list<i64> {
         if step == 1 { return [1, 2] }
         if step == 2 { return delta<list<i64>>(size_modified: 2) }
         if step == 3 { return delta<list<i64>>() }
-        return delta<list<i64>>(updated: [0: 7])
+        return delta<list<i64>>(updated: {0: 7})
     }
 }
 
@@ -109,9 +109,9 @@ fn members(step: i64) -> set<i64> {
     inject out
     when {
         if step != 1 { invalidate(out) }
-        if step == 1 { return [1] }
-        if step == 2 { out = delta<set<i64>>(removed: [1]) }
-        out = delta<set<i64>>(added: [2])
+        if step == 1 { return {1,} }
+        if step == 2 { out = delta<set<i64>>(removed: {1,}) }
+        out = delta<set<i64>>(added: {2,})
     }
 }
 
@@ -119,7 +119,7 @@ fn book(step: i64) -> dict<str, i64> {
     inject out
     when {
         if step != 1 { invalidate(out) }
-        if step == 1 { return ["a": 1] }
+        if step == 1 { return {"a": 1} }
         if step == 2 { return delta<dict<str, i64>>() }
         return {:}
     }
@@ -130,8 +130,8 @@ fn nested(step: i64) -> dict<str, set<i64>> {
     inject out
     when {
         if step == 2 { invalidate(out) }
-        out = delta<dict<str, set<i64>>>(removed: ["z"])
-        out = ["a": [step]]
+        out = delta<dict<str, set<i64>>>(removed: {"z",})
+        out = {"a": {step,}}
     }
 }
 
@@ -140,7 +140,7 @@ test any_write_of_a_collection_fails {
     assert raises("value.write_after_invalidate") { eval members(step: [1, 3]) }
     assert raises("value.write_after_invalidate") { eval book(step: [1, 2]) }
     assert raises("value.write_after_invalidate") { eval book(step: [1, 3]) }
-    assert eval nested(step: [1]) == [["a": [1]]]
+    assert eval nested(step: [1]) == [{"a": {1,}}]
     assert raises("value.write_after_invalidate") { eval nested(step: [1, 2]) }
 }
 
@@ -244,10 +244,10 @@ fn see_key(items: dict<str, i64>, clear: bool) -> i64 => seen(at_key(items, clea
 test an_invalidate_in_an_index_precedes_the_designation {
     assert eval see_fixed(items: [[5, 6]], clear: [false]) == [6]
     assert eval see_growing(items: [[5, 6]], clear: [false]) == [6]
-    assert eval see_key(items: [["a": 5, "b": 6]], clear: [false]) == [6]
+    assert eval see_key(items: [{"a": 5, "b": 6}], clear: [false]) == [6]
     assert raises("value.write_after_invalidate") { eval see_fixed(items: [[5, 6]], clear: [true]) }
     assert raises("value.write_after_invalidate") { eval see_growing(items: [[5, 6]], clear: [true]) }
-    assert raises("value.write_after_invalidate") { eval see_key(items: [["a": 5, "b": 6]], clear: [true]) }
+    assert raises("value.write_after_invalidate") { eval see_key(items: [{"a": 5, "b": 6}], clear: [true]) }
 }
 
 # TYPE-16e: a list's size is what the earlier write left.
@@ -271,8 +271,8 @@ fn resized_inside(step: i64) -> list<list<i64>> {
     when {
         if step == 0 { return [[1, 2]] }
         invalidate(out)
-        if step == 1 { out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>(size_modified: 2)]) }
-        out = delta<list<list<i64>>>(updated: [0: delta<list<i64>>()])
+        if step == 1 { out = delta<list<list<i64>>>(updated: {0: delta<list<i64>>(size_modified: 2)}) }
+        out = delta<list<list<i64>>>(updated: {0: delta<list<i64>>()})
     }
 }
 
@@ -314,7 +314,7 @@ fn replaced(i: i64) -> list<Quote, 2> {
     inject out
     when {
         invalidate(out)
-        out = delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: 1.0), i: delta<Quote>()])
+        out = delta<list<Quote, 2>>(updated: {0: delta<Quote>(bid: 1.0), i: delta<Quote>()})
     }
 }
 
@@ -330,7 +330,7 @@ fn shrunk(step: i64) -> list<Quote> {
     when {
         invalidate(out)
         out = delta<list<Quote>>(size_modified: 2)
-        out = delta<list<Quote>>(updated: [0: delta<Quote>()], size_modified: -2)
+        out = delta<list<Quote>>(updated: {0: delta<Quote>()}, size_modified: -2)
     }
 }
 
@@ -351,8 +351,8 @@ fn first(clear: bool, xs: ...set<i64>) -> set<i64> {
 fn first_of(clear: bool, a: set<i64>, b: set<i64>) -> set<i64> => first(clear, a, b)
 
 test an_entry_of_a_pack_passed_on_fails_where_it_received_a_value {
-    assert eval first_of(clear: [false], a: [[1]], b: [[2]]) == [[1]]
-    assert raises("value.write_after_invalidate") { eval first_of(clear: [true], a: [[1]], b: [[2]]) }
+    assert eval first_of(clear: [false], a: [{1,}], b: [{2,}]) == [{1,}]
+    assert raises("value.write_after_invalidate") { eval first_of(clear: [true], a: [{1,}], b: [{2,}]) }
 }
 
 # END-4, END-11: a part of the result alone (hgl-compiler#2024).
@@ -369,8 +369,8 @@ fn one_part(step: i64) -> Quote {
 }
 
 test a_write_fails_where_it_gives_an_invalidated_part_a_value {
-    assert eval one_part(step: [1, 2]) == [Quote(bid: 1.0, ask: 2.0), delta<Quote>(bid: 3.0, removed: ["ask"])]
-    assert eval one_part(step: [1, 6]) == [Quote(bid: 1.0, ask: 2.0), delta<Quote>(bid: 6.0, removed: ["ask"])]
+    assert eval one_part(step: [1, 2]) == [Quote(bid: 1.0, ask: 2.0), delta<Quote>(bid: 3.0, removed: {"ask",})]
+    assert eval one_part(step: [1, 6]) == [Quote(bid: 1.0, ask: 2.0), delta<Quote>(bid: 6.0, removed: {"ask",})]
     assert raises("value.write_after_invalidate") { eval one_part(step: [1, 3]) }
     assert raises("value.write_after_invalidate") { eval one_part(step: [1, 4]) }
     assert raises("value.write_after_invalidate") { eval one_part(step: [1, 5]) }
@@ -382,13 +382,13 @@ fn element(step: i64, at: i64) -> list<i64> {
     when {
         if step == 1 { out = [1, 2, 3] } else {
             invalidate(out[at])
-            out = delta<list<i64>>(updated: [step: 7])
+            out = delta<list<i64>>(updated: {step: 7})
         }
     }
 }
 
 test a_write_fails_where_it_gives_an_invalidated_position_a_value {
-    assert eval element(step: [1, 2], at: [0]) == [[1, 2, 3], delta<list<i64>>(updated: [2: 7], removed: [0])]
+    assert eval element(step: [1, 2], at: [0]) == [[1, 2, 3], delta<list<i64>>(updated: {2: 7}, removed: {0,})]
     assert raises("value.write_after_invalidate") { eval element(step: [1, 2], at: [2]) }
     assert raises("value.write_after_invalidate") { eval element(step: [1, 2], at: [-1]) }
 }
@@ -442,7 +442,7 @@ fn later(clear: bool, step: f64) -> Quote {
 }
 
 test a_write_of_a_part_in_a_later_handler_fails {
-    assert eval later(clear: [false, true], step: [1.0]) == [Quote(bid: 1.0, ask: 1.0), delta<Quote>(removed: ["ask"])]
+    assert eval later(clear: [false, true], step: [1.0]) == [Quote(bid: 1.0, ask: 1.0), delta<Quote>(removed: {"ask",})]
     assert raises("value.write_after_invalidate") { eval later(clear: [false, true], step: [1.0, 2.0]) }
 }
 
@@ -476,11 +476,11 @@ fn position(step: i64, i: i64) -> list<i64, 2> {
 }
 
 test a_position_fails_where_it_is_the_one_invalidated {
-    let kept = delta<list<i64, 2>>(updated: [1: 5], removed: [0])
-    assert eval beside(tick: [true]) == [delta<list<i64, 2>>(updated: [1: 5])]
+    let kept = delta<list<i64, 2>>(updated: {1: 5}, removed: {0,})
+    assert eval beside(tick: [true]) == [delta<list<i64, 2>>(updated: {1: 5})]
     assert eval position(step: [0, 1], i: [1]) == [[1, 2], kept]
     assert eval position(step: [0, 1], i: [-1]) == [[1, 2], kept]
-    assert eval position(step: [0, 3], i: [0]) == [[1, 2], delta<list<i64, 2>>(updated: [1: 6], removed: [0])]
+    assert eval position(step: [0, 3], i: [0]) == [[1, 2], delta<list<i64, 2>>(updated: {1: 6}, removed: {0,})]
     assert raises("value.write_after_invalidate") { eval position(step: [0, 1], i: [0]) }
     assert raises("value.write_after_invalidate") { eval position(step: [0, 1], i: [-2]) }
     assert raises("value.write_after_invalidate") { eval position(step: [0, 2], i: [0]) }
@@ -500,10 +500,10 @@ fn field_at(step: i64, i: i64) -> list<Quote, 2> {
 
 test a_field_below_a_position_fails_where_it_is_the_one_invalidated {
     let whole: list<Quote, 2> = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0)]
-    let taken = delta<Quote>(removed: ["ask"])
-    assert eval field_at(step: [0, 1], i: [1]) == [whole, delta<list<Quote, 2>>(updated: [0: taken, 1: delta<Quote>(ask: 9.0)])]
-    assert eval field_at(step: [0, 2], i: [0]) == [whole, delta<list<Quote, 2>>(updated: [0: delta<Quote>(bid: 9.0, removed: ["ask"])])]
-    assert eval field_at(step: [0, 4], i: [0]) == [whole, delta<list<Quote, 2>>(updated: [0: taken, 1: delta<Quote>(bid: 9.0, ask: 9.0)])]
+    let taken = delta<Quote>(removed: {"ask",})
+    assert eval field_at(step: [0, 1], i: [1]) == [whole, delta<list<Quote, 2>>(updated: {0: taken, 1: delta<Quote>(ask: 9.0)})]
+    assert eval field_at(step: [0, 2], i: [0]) == [whole, delta<list<Quote, 2>>(updated: {0: delta<Quote>(bid: 9.0, removed: {"ask",})})]
+    assert eval field_at(step: [0, 4], i: [0]) == [whole, delta<list<Quote, 2>>(updated: {0: taken, 1: delta<Quote>(bid: 9.0, ask: 9.0)})]
     assert raises("value.write_after_invalidate") { eval field_at(step: [0, 1], i: [0]) }
     assert raises("value.write_after_invalidate") { eval field_at(step: [0, 3], i: [0]) }
 }
@@ -521,17 +521,18 @@ fn wide(step: i64, i: i64) -> Wide {
 }
 
 test a_position_or_an_entry_of_a_field_fails_where_the_field_was_invalidated {
-    let row = delta<Wide>(rows: delta<list<i64>>(updated: [0: 5], size_modified: 1))
+    let row = delta<Wide>(rows: delta<list<i64>>(updated: {0: 5}, size_modified: 1))
     assert eval wide(step: [1], i: [0]) == [row]
     assert eval wide(step: [2], i: [0]) == [row]
-    assert eval wide(step: [3], i: [0]) == [delta<Wide>(book: delta<dict<str, i64>>(updated: ["a": 5]))]
+    assert eval wide(step: [3], i: [0]) == [delta<Wide>(book: delta<dict<str, i64>>(updated: {"a": 5}))]
     assert raises("value.write_after_invalidate") { eval wide(step: [4], i: [0]) }
     assert raises("value.write_after_invalidate") { eval wide(step: [5], i: [0]) }
     assert raises("value.write_after_invalidate") { eval wide(step: [6], i: [0]) }
 }
 
-# TIME-7, END-11: growing-list Reach::Known and Reach::Entry check invalidation
-# before extending the list or adding an entry (hgl-compiler#3183).
+# TIME-7, END-11: a write at a constant position of a growing list, as
+# `out[2] = 5`, or of a dictionary entry below one, as `out.rows[2]["a"] = 5`,
+# is checked before it extends the list or adds the entry (hgl-compiler#3183).
 struct RowBooks {
     rows: list<dict<str, i64>>
     ask: i64
@@ -549,7 +550,7 @@ fn growing_known(step: i64) -> list<i64> {
 }
 
 test a_growing_known_position_fails_before_resizing {
-    assert eval growing_known(step: [0, 3]) == [[1], delta<list<i64>>(updated: [2: 5], removed: [0], size_modified: 3)]
+    assert eval growing_known(step: [0, 3]) == [[1], delta<list<i64>>(updated: {2: 5}, removed: {0,}, size_modified: 3)]
     assert raises("value.write_after_invalidate") { eval growing_known(step: [1]) }
     assert raises("value.write_after_invalidate") { eval growing_known(step: [0, 1]) }
     assert raises("value.write_after_invalidate") { eval growing_known(step: [0, 2]) }
@@ -568,10 +569,66 @@ fn growing_entry(step: i64) -> RowBooks {
 }
 
 test an_entry_below_a_growing_list_fails_before_resizing {
-    let entered = delta<RowBooks>(rows: delta<list<dict<str, i64>>>(updated: [2: delta<dict<str, i64>>(updated: ["a": 5])], size_modified: 3))
+    let entered = delta<RowBooks>(rows: delta<list<dict<str, i64>>>(updated: {2: delta<dict<str, i64>>(updated: {"a": 5})}, size_modified: 3))
     assert eval growing_entry(step: [1]) == [entered]
     assert eval growing_entry(step: [2]) == [entered]
     assert raises("value.write_after_invalidate") { eval growing_entry(step: [3]) }
     assert raises("value.write_after_invalidate") { eval growing_entry(step: [4]) }
     assert raises("value.write_after_invalidate") { eval growing_entry(step: [5]) }
+}
+
+# TIME-7, END-11, ERR-8: a write at a position that only the run gives fails
+# before it publishes, so the bid beside the ask that was taken stays as it was
+# (hgl-compiler#3160).
+fn refused_fixed(step: i64, i: i64) -> list<Quote, 2> {
+    inject out
+    when {
+        if step == 0 { out = [Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 4.0)] } else {
+            invalidate(out[0].ask)
+            out[i] = Quote(bid: 9.0, ask: 9.0)
+        }
+    }
+}
+
+fn refused_growing(step: i64, i: i64) -> list<Quote> {
+    inject out
+    when {
+        if step == 0 { out = [Quote(bid: 1.0, ask: 2.0)] } else {
+            invalidate(out[0].ask)
+            if i < 0 { out[-1] = Quote(bid: 9.0, ask: 9.0) } else { out[i] = Quote(bid: 9.0, ask: 9.0) }
+        }
+    }
+}
+
+fn first_fixed_bid(probe: i64, quotes: list<Quote, 2>) -> f64 {
+    when modified(probe) && valid([]) {
+        if valid(quotes[0].bid) { return quotes[0].bid }
+        return -1.0
+    }
+}
+
+fn first_growing_bid(probe: i64, quotes: list<Quote>) -> f64 {
+    when modified(probe) && valid([]) {
+        if valid(quotes[0].bid) { return quotes[0].bid }
+        return -1.0
+    }
+}
+
+fn fixed_bid_left(step: i64, i: i64) -> f64 {
+    let caught = capture(refused_fixed, step, i)
+    return first_fixed_bid(step, caught.value)
+}
+
+fn growing_bid_left(step: i64, i: i64) -> f64 {
+    let caught = capture(refused_growing, step, i)
+    return first_growing_bid(step, caught.value)
+}
+
+test a_refused_write_at_a_position_of_the_run_publishes_no_sibling {
+    assert raises("value.write_after_invalidate") { eval refused_fixed(step: [0, 1], i: [0]) }
+    assert raises("value.write_after_invalidate") { eval refused_growing(step: [0, 1], i: [-1]) }
+    assert eval fixed_bid_left(step: [0, 1], i: [0]) == [1.0, 1.0]
+    assert eval fixed_bid_left(step: [0, 1], i: [-2]) == [1.0, 1.0]
+    assert eval growing_bid_left(step: [0, 1], i: [0]) == [1.0, 1.0]
+    assert eval growing_bid_left(step: [0, 1], i: [-1]) == [1.0, 1.0]
 }

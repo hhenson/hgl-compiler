@@ -71,7 +71,7 @@ impl Exit {
         Exit {
             result: join.shape(self.result, other.result),
             record: self.record.join(other.record, join),
-            reads: Join::Both.flow(self.reads, other.reads),
+            reads: join.flow(self.reads, other.reads),
         }
     }
 
@@ -183,7 +183,9 @@ impl State {
             .retain(|local, known| other.known.get(local) == Some(known));
         self.assigned.append(&mut other.assigned);
         let child = either(self.child, other.child, |mut a, b| {
-            a.reads.add(&b.reads);
+            // CTRL-1, SVC-39: only the composed ordinary arm contributes
+            // its captures. Temporal siblings still join with Both.
+            a.reads = join.flow(a.reads, b.reads);
             a.outside.retain(|local| b.outside.contains(local));
             a
         });
@@ -353,6 +355,18 @@ impl Path {
         }
         for local in &state.assigned {
             if let Some(shape) = state.bindings.remove(local) {
+                // CTRL-14, SVC-23: a branch can forward the incoming
+                // binding without an explicit read. The joined shape
+                // retains it only on paths that did not replace it,
+                // with the certainty of the ordinary choices inside.
+                // CTRL-5: a returning selection exports no bindings.
+                // Its continuation reads a binding only if it uses it.
+                if !returns
+                    && let Some(child) = &mut state.child
+                    && entry.bindings.contains_key(local)
+                {
+                    child.reads.add(&shape.whole().without_child());
+                }
                 state.bindings.insert(*local, shape.gated(&gate));
             }
         }

@@ -55,7 +55,16 @@ const fn updated(input: Base) -> i64 {
 
 # EXPR-3: a field of a `var` changes that place only; a value it was
 # copied from, or one copied from it, is as it was (TYPE-5).
+# FN-15, EXPR-7 keep the position resolved before writeback.
+const fn grow(var xs: list<i64>, var elem: i64) {
+    append(xs, 99)
+    elem = 42
+}
+
 test abstract_fields {
+    var xs: list<i64> = [1, 2]
+    grow(xs, xs[-1])
+    assert xs == [1, 42, 99]
     let input: Base = Concrete(x: 4, y: 5)
     assert updated(input) == 6 && input.x == 4
 
@@ -95,7 +104,7 @@ test abstract_fields {
 # FN-15: an entry of a dictionary is a place for a key it has; for one it
 # has not, the call fails with `value.missing_key`.
 test dictionary_entries {
-    var values: dict<str, i64> = ["k": 4]
+    var values: dict<str, i64> = {"k": 4}
     values["new"] = 8
     bump(values["k"])
     assert values["k"] == 6 && values["new"] == 8
@@ -103,10 +112,10 @@ test dictionary_entries {
     assert raises("value.missing_key") {
         bump(values["absent"])
     }
-    assert values == ["k": 6, "new": 8]
+    assert values == {"k": 6, "new": 8}
 
     both(values["k"], values["new"])
-    assert values == ["k": 11, "new": 22]
+    assert values == {"k": 11, "new": 22}
     both(values["k"], values["k"])
     assert values["k"] == 22
 
@@ -114,34 +123,34 @@ test dictionary_entries {
     set_read_book(values["k"], values, seen)
     assert seen == 22 && values["k"] == 9
 
-    var failed: dict<str, i64> = ["k": 1]
+    var failed: dict<str, i64> = {"k": 1}
     assert raises("value.index_out_of_range") {
         set_then_fail(failed["k"])
     }
     assert failed["k"] == 9
 
-    var pairs: dict<str, Pair> = ["p": Pair(x: 1, y: 2)]
+    var pairs: dict<str, Pair> = {"p": Pair(x: 1, y: 2)}
     bump(pairs["p"].y)
     assert pairs["p"] == Pair(x: 1, y: 4)
 
-    var nested: dict<str, list<i64>> = ["n": [1, 2]]
+    var nested: dict<str, list<i64>> = {"n": [1, 2]}
     bump(nested["n"][1])
     assert nested["n"] == [1, 4]
 
-    var grown: dict<str, i64> = ["k": 1]
+    var grown: dict<str, i64> = {"k": 1}
     set_with(grown["k"], {
         grown["other"] = 5
         3
     })
-    assert grown == ["k": 3, "other": 5]
+    assert grown == {"k": 3, "other": 5}
 
-    var gone: dict<str, i64> = ["k": 1]
+    var gone: dict<str, i64> = {"k": 1}
     assert raises("value.missing_key") {
         set_with(gone["k"], {
-            gone = []
+            gone = {:}
             3
         })
     }
-    let empty: dict<str, i64> = []
+    let empty: dict<str, i64> = {:}
     assert gone == empty
 }

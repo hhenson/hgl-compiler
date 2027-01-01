@@ -174,6 +174,100 @@ integration_test outside {
     )]);
 }
 
+/// GEN-40, TYPE-25.7, SVC-42: the key's parts belong to the mesh. Its body,
+/// its candidates and its clients have the plain `atomic`.
+#[test]
+fn a_key_names_its_parts() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+struct Option : Instrument { strike: f64 }
+subscribe spot_of(id: str) -> f64
+fn name_of(what: atomic<Instrument>) -> str => what.id
+const fn one(what: Instrument) -> set<Instrument with key {.id}> => {what,}
+fn same<T>(what: T) -> T => what
+mesh price(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> {
+    let name = name_of(what)
+    let again: atomic<Instrument> = same(what)
+    let held = one(what)
+    return ok(spot_of(what.id))
+}
+impl fn price(what: atomic<Option>) -> result<f64, error> =>
+    ok(spot_of(what.id) - what.strike)
+fn asked(what: atomic<Instrument>) -> result<f64, error> => price(what)
+fn derived(what: atomic<Share>) -> result<f64, error> => price(what)
+fn quotes(all: list<atomic<Instrument>>) -> list<result<f64, error>> => map(price, all)
+"#,
+    )]);
+}
+
+/// GEN-40, TYPE-25.3: the parts are held to the rules of any key.
+#[test]
+fn a_key_with_wrong_parts_is_refused() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Option {
+    id: str
+    strike: f64
+}
+mesh whole(what: atomic<Option>) -> result<f64, error> #! type/key.unstable SVC-42
+mesh by_id(what: atomic<Option> with key {.id}) -> result<f64, error>
+mesh floating(what: atomic<Option> with key {.strike}) -> result<f64, error> #! type/key.unstable SVC-42
+mesh twice(what: atomic<Option> with key {.id, .id}) -> result<f64, error> #! type/key.form SVC-42
+mesh missing(what: atomic<Option> with key {.name}) -> result<f64, error> #! name/member.unknown TYPE-25
+mesh scalar(what: str with key {type}) -> result<f64, error> #! type/key.form SVC-42
+"#,
+    )]);
+}
+
+/// TYPE-9, TYPE-25.7 and .9, MESH-1: a `result` is its own atomic, and its
+/// parts are the declaration's all the same.
+#[test]
+fn a_result_key_is_plain_in_the_body_and_for_callers() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Bond { id: str }
+mesh echo(x: atomic<result<Bond with key {.id}, error>>) -> result<Bond, error> => x
+mesh nested(x: atomic<result<list<Bond with key {.id}>, error>>) -> result<list<Bond>, error> => x
+mesh open<T>(x: atomic<result<T with key {.id}, error>>) -> result<i64, error>
+subscribe held(x: atomic<result<Bond with key {.id}, error>>) -> i64
+fn asked(x: result<Bond, error>) -> result<Bond, error> => echo(x)
+fn listed(x: result<list<Bond>, error>) -> result<list<Bond>, error> => nested(x)
+fn inferred(x: result<Bond, error>) -> result<i64, error> => open(x)
+fn subscribed(x: result<Bond, error>) -> i64 => held(x)
+fn wrong(x: result<str, error>) -> result<Bond, error> => echo(x) #! type/type.mismatch EXPR-5
+"#,
+    )]);
+}
+
+/// MESH-1, SVC-42, TYPE-14, TYPE-25.3: a nullable key rejects before its
+/// parts are read, for a mesh and a `subscribe`.
+#[test]
+fn a_nullable_key_with_parts_is_refused() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Bond { id: str }
+mesh good(x: atomic<Bond> with key {.id}) -> result<i64, error>
+mesh bad(x: atomic<Bond?> with key {.id}) -> result<i64, error> #! type/nullable.key SVC-42
+mesh missing(x: atomic<Bond?> with key {.name}) -> result<i64, error> #! type/nullable.key SVC-42
+subscribe price(x: atomic<Bond> with key {.id}) -> i64
+subscribe worse(x: atomic<Bond?> with key {.id}) -> i64 #! type/nullable.key SVC-42
+mesh any_key<T>(x: atomic<T> with key {.id}) -> result<i64, error>
+fn asked(x: atomic<Bond?>) -> result<i64, error> => any_key(x) #! type/nullable.key SVC-42
+"#,
+    )]);
+    assert!(
+        checked.report.contains("`atomic<Bond?> with key {.id}`"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-40.1–2: the generic arguments alone choose. A set that nothing is
 /// for is named, and a candidate goes before no other.
 #[test]
@@ -284,7 +378,7 @@ impl fn live<const on: bool>(id: str) -> result<f64, error> requires on => ok(1.
     );
 }
 
-/// GEN-40.3: a parameter that the mesh writes twice, a requirement that the
+/// GEN-6d, GEN-40.3: a parameter that the mesh writes twice, a requirement that the
 /// candidate repeats, and a condition that no argument fails.
 #[test]
 fn a_candidate_restricts_what_some_set_fails() {
@@ -293,7 +387,8 @@ fn a_candidate_restricts_what_some_set_fails() {
         r#"module m
 mesh source<R>(id: str) -> result<R, error>
 mesh couple<T>(id: str) -> result<tuple<T, T>, error> { return couple<T>(id) }
-impl fn couple<U>(id: str) -> result<tuple<U, i64>, error> => source<tuple<U, i64>>(id)
+impl fn couple<U>(id: str) -> result<tuple<U, i64>, error> => source<tuple<U, i64>>(id) #! operator/impl.result GEN-6
+impl fn couple(id: str) -> result<tuple<i64, i64>, error> => source<tuple<i64, i64>>(id)
 impl fn couple<U>(id: str) -> result<tuple<U, U>, error> => source<tuple<U, U>>(id) #! operator/impl.default GEN-40
 mesh summed<T>(k: T) -> result<T, error> requires add_(T, T) -> T => ok(k + k)
 impl fn summed<U>(k: U) -> result<U, error> requires add_(U, U) -> U => ok(k + k) #! operator/impl.default GEN-40
@@ -719,6 +814,111 @@ test calls {
     assert_eq!(checked.findings[0].primary, "again");
 }
 
+/// GEN-40: the key's parts change neither the candidates nor the table. What
+/// no candidate takes is still missing, and the key's own struct is the block's.
+#[test]
+fn the_struct_of_a_key_with_parts_chooses() {
+    for parts in ["{type, .id}", "{type}"] {
+        let checked = marked(&[(
+            "m.hgl",
+            &format!(
+                "module m\n{KEYS}{}",
+                r#"
+mesh price(what: atomic<Instrument> with key PARTS) -> result<i64, error>
+impl fn price(what: atomic<Derivative>) -> result<i64, error> => ok(what.strike)
+impl fn price(what: atomic<Future>) -> result<i64, error> => ok(1)
+mesh whole(what: atomic<Instrument> with key PARTS) -> result<i64, error> => ok(0)
+impl fn whole(what: atomic<Instrument>) -> result<i64, error> => ok(1) #! operator/impl.default GEN-40
+impl fn whole(what: Option) -> result<i64, error> => ok(1) #! operator/impl.parameter GEN-40
+fn quoted(what: atomic<Instrument>) -> result<i64, error> => price(what)
+fn optional(what: atomic<Option>) -> result<i64, error> => price(what)
+test asked {
+    assert eval quoted(what: [Share(id: "a")]) == [_, ok(0)] #! operator/impl.missing GEN-40
+}
+"#
+                .replace("PARTS", parts)
+            ),
+        )]);
+        assert!(
+            checked.report.contains("has no implementation for Share"),
+            "{}",
+            checked.report
+        );
+        let [table] = checked.program.dispatch_tables.as_slice() else {
+            panic!("{}", checked.report)
+        };
+        let mut chosen: Vec<_> = table.choices.iter().map(|(ty, _)| ty.to_string()).collect();
+        chosen.sort();
+        assert_eq!(chosen, ["Future", "Option"]);
+    }
+}
+
+/// GEN-40.1–2, TYPE-25.7: a key with parts whose type chooses nothing is
+/// taken as its plain `atomic`, and the generic arguments choose.
+#[test]
+fn a_concrete_key_with_parts_leaves_the_choice_to_the_arguments() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+struct Bond { id: str }
+mesh quote<T>(what: atomic<Bond> with key {.id}) -> result<T, error>
+impl fn quote(what: atomic<Bond>) -> result<i64, error> => ok(1)
+fn count(what: atomic<Bond>) -> result<i64, error> => quote<i64>(what)
+fn text(what: atomic<Bond>) -> result<str, error> => quote<str>(what)
+test both {
+    assert eval count(what: [Bond(id: "a")]) == [_, ok(1)]
+    assert eval text(what: [Bond(id: "a")]) == [_, ok("a")] #! operator/impl.missing GEN-40
+}
+"#,
+    )]);
+    assert!(
+        checked.report.contains("mesh `quote<str>`"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-40: parts without the bare `type` let two structs share a member, so a
+/// candidate below the key's struct warns, once and at the key. A field that
+/// is called `type` is not the struct.
+#[test]
+fn a_key_without_type_warns_of_a_candidate_for_a_struct() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Instrument {
+    id: str
+    type: str
+}
+struct Share : Instrument {}
+struct Option : Instrument {}
+mesh by_id(what: atomic<Instrument> with key {.id}) -> result<i64, error> => ok(0) #! warning/mesh.key_struct GEN-40
+impl fn by_id(what: atomic<Option>) -> result<i64, error> => ok(1)
+impl fn by_id<T>(what: atomic<T>) -> result<i64, error> requires T is Share => ok(2)
+mesh by_field(what: atomic<Instrument> with key {.type}) -> result<i64, error> #! warning/mesh.key_struct GEN-40
+impl fn by_field(what: atomic<Option>) -> result<i64, error> => ok(1)
+mesh by_struct(what: atomic<Instrument> with key {type, .id}) -> result<i64, error>
+impl fn by_struct(what: atomic<Option>) -> result<i64, error> => ok(1)
+mesh whole(what: atomic<Instrument>) -> result<i64, error>
+impl fn whole(what: atomic<Option>) -> result<i64, error> => ok(1)
+mesh block(what: atomic<Instrument> with key {.id}) -> result<i64, error> => ok(0)
+mesh refused(what: atomic<Instrument> with key {.id}) -> result<i64, error> => ok(0)
+impl fn refused(what: atomic<Instrument>) -> result<i64, error> => ok(1) #! operator/impl.default GEN-40
+mesh concrete<T>(what: atomic<Share> with key {.id}) -> result<T, error>
+impl fn concrete(what: atomic<Share>) -> result<i64, error> => ok(1)
+mesh by_both(what: atomic<Instrument> with key {type, .type}) -> result<i64, error>
+impl fn by_both(what: atomic<Option>) -> result<i64, error> => ok(1)
+"#,
+    )]);
+    for finding in &checked.findings {
+        assert_eq!(finding.primary, "what");
+    }
+    let related = checked
+        .report
+        .matches("a candidate for a struct below the key's");
+    assert_eq!(related.count(), 3, "{}", checked.report);
+}
+
 /// GEN-13d, MESH-9.5: generic arguments that change without end reject where
 /// the program is compiled, in the block and in a candidate.
 #[test]
@@ -746,4 +946,44 @@ fn a_mesh_that_asks_for_ever_new_arguments_rejects() {
             );
         }
     }
+}
+
+/// GEN-8, GEN-40.3, GEN-3e.3: the key binds a size by position. Only
+/// an abstract struct can leave room for another type under an is bound.
+#[test]
+fn inferred_sizes_and_exact_struct_bounds_cover_the_block() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+mesh quote<const N: i64>(ids: atomic<list<i64, N>>) -> result<i64, error> requires N in {1, 2} => ok(0)
+impl fn quote<const M: i64>(ids: atomic<list<i64, M>>) -> result<i64, error> requires M == 1 || M == 2 => ok(1) #! operator/impl.default GEN-40
+mesh source<R>(id: str) -> result<R, error>
+mesh sized<const N: i64>(id: str) -> result<list<i64, N>, error> requires N in {1, 2} => source<list<i64, N>>(id)
+impl fn sized<const M: i64>(id: str) -> result<list<i64, M>, error> requires M == 1 || M == 2 => source<list<i64, M>>(id) #! operator/impl.default GEN-40
+struct Leaf { x: i64 }
+mesh item<T>(id: atomic<T>) -> result<i64, error> requires T is Leaf => ok(0)
+impl fn item<U>(id: atomic<U>) -> result<i64, error> requires U == Leaf => ok(1) #! operator/impl.default GEN-40
+"#,
+    )]);
+}
+
+/// GEN-40: a name reused for the other size cannot override the key
+/// and result bindings when the program selects its implementation.
+#[test]
+fn a_mesh_can_swap_the_names_of_two_inferred_sizes() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+mesh sized<const N: i64, const M: i64>(ids: atomic<list<i64, N>>) -> result<list<i64, M>, error>
+impl fn sized<const M: i64, const N: i64>(ids: atomic<list<i64, M>>) -> result<list<i64, N>, error> => sized<M, N>(ids)
+fn first(ids: atomic<list<i64, 2>>) -> result<list<i64, 3>, error> => sized<2, 3>(ids)
+test choose {
+    assert eval first(ids: [[1, 2]]) == [_, ok([1, 2, 3])]
+}
+"#,
+    )]);
+    let tables = &checked.program.dispatch_tables;
+    assert_eq!(tables.len(), 1);
+    let selected = tables[0].default.as_ref().unwrap();
+    assert_eq!(selected.generics, tables[0].dispatch.generics);
 }

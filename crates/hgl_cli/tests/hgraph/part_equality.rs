@@ -474,7 +474,8 @@ fn a_part_is_compared_by_its_equality_in_each_shape_on_the_sdk() {
     let both = format!(
         "module both\n{grade}{}",
         concat!(
-            "const fn both<T>(x: T, y: T) -> bool requires eq_(T, T) -> bool => (x, 1) == (y, 1)\n",
+            // GEN-7b, GEN-16: require the operation on the whole tuple.
+            "const fn both<T>(x: T, y: T) -> bool requires eq_(tuple<T, i64>, tuple<T, i64>) -> bool => (x, 1) == (y, 1)\n",
             "test t {\n",
             "    assert both(Grade(label: \"a\", rank: 1), Grade(label: \"b\", rank: 1))\n",
             "    assert !both(Grade(label: \"a\", rank: 1), Grade(label: \"a\", rank: 2))\n",
@@ -880,6 +881,7 @@ fn an_instance_does_not_repeat_a_part_its_declaration_reported() {
 /// body (#1783, Astra 10190).
 #[test]
 fn a_taken_back_trial_leaves_no_reported_part_behind() {
+    // GEN-7b, OPS-14: the enum keeps the tuple structural for every T.
     let root = scratch("part-equality-trial");
     let exact = "impl const fn choose(f: const fn(Grade) -> bool, x: i64) -> i64 => 1\n";
     let generic = "impl const fn choose<V>(f: const fn(V) -> bool, x: V) -> i64 => 2\n";
@@ -894,7 +896,7 @@ fn a_taken_back_trial_leaves_no_reported_part_behind() {
              impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => false\n\
              operator choose<X, Y>(f: const fn(X) -> bool, x: Y) -> i64\n\
              {first}{second}\
-             const fn inner<T>(x: T) -> bool => choose(fn(a) => (a, 1) == (a, 1), x) == 2\n\
+             const fn inner<T>(x: T) -> bool => choose(fn(a) => (a, CmpResult.less) == (a, CmpResult.less), x) == 2\n\
              export const fn j(x: Grade) -> bool => inner(x)\n"
         );
         let file = write(&root, &format!("{name}/trial.hgl"), &source);
@@ -943,8 +945,8 @@ fn a_taken_back_trial_leaves_no_reported_part_behind() {
 /// the parts they reported: the `Grade` of `tuple<T, Grade>` is reported
 /// at the declaration, direct or through `same`, and not again by the
 /// instance `inner<bool>`; a part the instance makes newly invalid, the
-/// `Grade` of `tuple<T, i64>` where `T` is `Grade`, is reported once
-/// (#1783, Astra 10199).
+/// `Grade` of `tuple<T, CmpResult>` where `T` is `Grade`, is reported once
+/// (#1783, Astra 10199). The enum forces structural equality (GEN-7b, OPS-14).
 #[test]
 fn a_sole_failed_trial_keeps_the_parts_it_reported() {
     let root = scratch("part-equality-sole-trial");
@@ -958,8 +960,19 @@ fn a_sole_failed_trial_keeps_the_parts_it_reported() {
             "bool",
             3,
         ),
-        ("direct-new-part", "(a, 1) == (a, 1)", "Grade", 1),
-        ("callback-new-part", "same((a, 1), (a, 1))", "Grade", 1),
+        // GEN-7b, OPS-14: only the instance can expose Grade in position zero.
+        (
+            "direct-new-part",
+            "(a, CmpResult.less) == (a, CmpResult.less)",
+            "Grade",
+            1,
+        ),
+        (
+            "callback-new-part",
+            "same((a, CmpResult.less), (a, CmpResult.less))",
+            "Grade",
+            1,
+        ),
     ] {
         let source = format!(
             "module sole\n\
@@ -1297,52 +1310,9 @@ fn errors(stderr: &str) -> usize {
         .count()
 }
 
-fn without_annotations(source: &str) -> String {
-    source
-        .lines()
-        .filter(|line| !line.trim_start().starts_with("# expect-error("))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// CTRL-12, CTRL-16, TYPE-18, FN-10, FN-17: insert the same annotated loop steps into a
-/// fixed and a reflected callback. Only the receiver and its type vary.
-fn comparisons() -> String {
-    let mut source = include_str!("part_equality/comparisons.hgl").to_owned();
-    let single = include_str!("part_equality/single.hgl");
-    let mark = [single, include_str!("part_equality/requirements.hgl")].concat();
-    let clean = without_annotations(single);
-    for (name, ty, steps) in [
-        (
-            "both",
-            "Pair<Grade, Mark>",
-            include_str!("part_equality/both.hgl"),
-        ),
-        ("mark", "Pair<Clear, Mark>", &mark),
-        ("grade", "Pair<Grade, Clear>", single),
-        // OPS-2: a repeated part is reported once per site (#1789).
-        ("repeated", "Pair<Grade, Grade>", single),
-        ("clean", "Pair<Clear, Clear>", &clean),
-        ("pack", "Packed", include_str!("part_equality/pack.hgl")),
-    ] {
-        let fixed = format!("fixed_{name}");
-        source.push_str(&format!(
-            "\nconst fn {fixed}(f: const fn({ty}) -> bool, x: {ty}) -> bool => f(x)\n"
-        ));
-        for (kind, receiver) in [("fixed", fixed.as_str()), ("reflected", "reflected")] {
-            source.push_str(&format!(
-                "export const fn {name}_{kind}(x: {ty}) -> bool => {receiver}(fn(p: {ty}) -> bool {{
-    var hit = false
-    for k, item in p {{
-{steps}
-    }}
-    return hit
-}}, x)\n"
-            ));
-        }
-    }
-    source
-}
+#[path = "part_equality/assembly.rs"]
+mod assembly;
+use assembly::{comparisons, without_annotations};
 
 /// OPS-2, CTRL-12, GEN-3, GEN-17: each field's reading is checked at
 /// its own site (#1786, #1789). TST-13 checks category, code, line and

@@ -27,8 +27,8 @@
 //!
 //! Once admitted, a run is timed: what its graphs depend on ([`flow`])
 //! says where a feedback stands and which adaptor is ranked first
-//! (SVC-22 to SVC-24, SVC-39 item 4). What is left has no cycle of
-//! connections (SVC-39).
+//! (SVC-22 to SVC-24, SVC-39 item 4). Where a cycle remains possible, the
+//! target checks the selected connections at construction (SVC-39).
 //!
 //! ```text
 //! ServicePlan and Flows --[timing]--> its feedbacks and order, or a report
@@ -41,6 +41,7 @@ use hgl_analyser::ConstInputs;
 use hgl_analyser::ServiceInstances;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use hgl_analyser::hir::{
     Argument, Bind, Callee, Expr, ExprKind, Local, LocalId, Stmt, Value, ValueCategory,
@@ -76,7 +77,7 @@ pub use unmade::{Unmade, WhyUnmade};
 
 use crate::calls::{LeftOut, left_out};
 use crate::instances::Instances;
-use admission::{Admission, Applications, Shared};
+use admission::{Admission, Applications, Shared, Told};
 use bodies::{Bodies, Table};
 
 /// The services of a program: its instances, what each body calls of
@@ -85,6 +86,8 @@ use bodies::{Bodies, Table};
 pub struct Services {
     /// The instances, by their numbers.
     table: Table,
+    /// SVC-3 display names, filled on first use after admission.
+    names: OnceLock<Vec<String>>,
     /// What each body that composes a graph calls.
     bodies: BTreeMap<BodyId, Sites>,
     /// By the module's position and the test's, each eval or run of the
@@ -94,7 +97,7 @@ pub struct Services {
     applications: BTreeMap<usize, ServicePlan>,
     /// The first report of each run that has no plan for it, by where the
     /// run is: it fails admission (RUN-2), or passes and is not written yet
-    /// (#2592, #2601).
+    /// (#2601).
     refused: Vec<(Location, Diagnostic)>,
 }
 
@@ -123,11 +126,15 @@ pub struct ServicePlan {
     /// The graphs, by their places in [`ServicePlan::graphs`], each after
     /// those whose `feed`, `subscribe` or `publish` it calls (SVC-22, SVC-39
     /// item 4). A call of a `request` may go against it (SVC-39 item 5).
+    /// When possible calls cycle, only certain calls constrain this order.
     /// This is the order to compose them in. An adaptor reads what its
     /// clients send or publish after they do, where [`Served::arrives`] is
     /// [`Delivery::Direct`], whatever its place here: one may both publish
     /// to an adaptor and read a `feed` of it.
     pub order: Vec<usize>,
+    /// Check the chosen calls and connections at construction (SVC-39).
+    /// Only certain calls constrain the order if the possible calls cycle.
+    pub check_wiring: bool,
     /// Composition order including the hosts (MESH-8). Filtering this to
     /// adaptors gives [`ServicePlan::order`].
     pub composition: Vec<Composition>,
@@ -181,6 +188,9 @@ pub struct AdaptorGraph {
     pub applied: Option<Box<Bind>>,
     /// Each interface its adaptor serves, in the order of its `serves`.
     pub serves: Vec<Served>,
+    /// SVC-16: the bound instance, if any, for each skipped burst limit
+    /// of the adaptor body. These checks create no sends.
+    pub burst_checks: Vec<Option<usize>>,
 }
 
 /// One interface of an adaptor graph.
@@ -215,6 +225,8 @@ pub enum Delivery {
     Direct,
     /// Through a feedback, one smallest step later (TIME-2).
     FedBack,
+    /// Follow the connections of the composed adaptor to decide (SVC-23).
+    Wiring,
 }
 
 /// What serves an instance in a run.
@@ -438,9 +450,10 @@ impl Services {
             wanted
         };
         let made = monomorphise_with(program, limits, &mut more, diagnostics);
+        let mut told = Told::of(diagnostics);
         for (run, admission) in runs {
             let Some(admission) = admission else { continue };
-            let plan = match admission.end(diagnostics) {
+            let plan = match admission.end(&mut told) {
                 Ok(Some(plan)) => plan,
                 Ok(None) => continue,
                 Err(report) => {
@@ -462,10 +475,9 @@ impl Services {
         (made, services)
     }
 
-    /// Times each plan: its feedbacks and the order of its graphs. One that
-    /// cannot be timed, or whose adaptors call in a cycle (SVC-39 item 4),
-    /// is taken out, and `diagnostics` says why. The `instances` are those
-    /// the plans were made with.
+    /// Times each plan and leaves uncertain decisions to construction.
+    /// Reports and removes runs with a known forbidden cycle (SVC-39).
+    /// The `instances` are those the plans were made with.
     pub(crate) fn time(
         &mut self,
         program: &Program,
@@ -530,21 +542,31 @@ impl Services {
     /// The name of the instance `number`, which no other has: its module,
     /// its interface with its generic arguments, and its path (SVC-3).
     pub fn name(&self, program: &Program, number: usize) -> String {
-        let text = |number: usize| {
-            let instance = &self.table.all[number];
-            let name =
-                program.instance_text(instance.interface, &instance.generics, &instance.type_packs);
-            let module = &program.modules[instance.interface.0].path;
-            let path = instance.path.as_ref();
-            let path = path.map_or(String::new(), |path| format!(" at {path:?}"));
-            format!("{module}::{name}{path}")
-        };
-        let name = text(number);
-        // Two types that are written alike are told apart by the number.
-        match (0..number).any(|other| text(other) == name) {
-            true => format!("{name} #{number}"),
-            false => name,
-        }
+        let names = self.names.get_or_init(|| {
+            // Number order decides which of two identically written types
+            // keeps the unsuffixed name, regardless of emission order.
+            let mut seen = HashSet::new();
+            let mut names = Vec::with_capacity(self.table.all.len());
+            for (index, instance) in self.table.all.iter().enumerate() {
+                crate::work::note(crate::work::Work::InstanceName);
+                let name = program.instance_text(
+                    instance.interface,
+                    &instance.generics,
+                    &instance.type_packs,
+                );
+                let module = &program.modules[instance.interface.0].path;
+                let mut text = format!("{module}::{name}");
+                if let Some(path) = &instance.path {
+                    text.push_str(&format!(" at {path:?}"));
+                }
+                if !seen.insert(text.clone()) {
+                    text.push_str(&format!(" #{index}"));
+                }
+                names.push(text);
+            }
+            names
+        });
+        names[number].clone()
     }
 
     /// The generic arguments of the adaptor whose graph composes `body`:
@@ -569,6 +591,60 @@ impl Services {
     /// What `body` calls of services. `None` where it composes no graph.
     pub fn sites(&self, body: BodyId) -> Option<&Sites> {
         self.bodies.get(&body)
+    }
+
+    /// SVC-13, GEN-39e.7: the clients in the possible children of one
+    /// switch. Ordinary reachability stops at a program-specific choice.
+    pub fn dispatch_clients(
+        &self,
+        program: &Program,
+        view: crate::wire::ProgramId,
+        mut pending: Vec<BodyId>,
+    ) -> std::collections::BTreeSet<usize> {
+        let mut seen = HashSet::new();
+        let mut clients = std::collections::BTreeSet::new();
+        while let Some(body) = pending.pop() {
+            if !seen.insert(body) {
+                continue;
+            }
+            let Some(sites) = self.sites(body) else {
+                continue;
+            };
+            clients.extend(&sites.reaches);
+            pending.extend(sites.calls.iter().map(|call| call.body));
+            for (_, _, chosen, _) in &sites.dispatched {
+                if let Some(targets) = crate::meshes::choices(program, view, chosen) {
+                    pending.extend(targets.into_iter().filter_map(|(_, body)| body));
+                }
+            }
+        }
+        clients
+    }
+
+    /// SVC-13, GEN-39e.7: the clients that stand, at any depth, in the children of
+    /// `sites` that `made` takes, by their places in [`Sites::children`]. Those of
+    /// the implementations that `view` chooses in them are among them, which
+    /// [`Child::reaches`] leaves out.
+    pub fn child_clients(
+        &self,
+        program: &Program,
+        view: crate::wire::ProgramId,
+        sites: &Sites,
+        made: impl Fn(usize) -> bool,
+    ) -> std::collections::BTreeSet<usize> {
+        let within = |child: Option<usize>| {
+            std::iter::successors(child, |&child| sites.children[child].parent).any(&made)
+        };
+        let calls = sites.calls.iter().filter(|call| within(call.child));
+        let mut bodies: Vec<_> = calls.map(|call| call.body).collect();
+        for (_, _, chosen, child) in &sites.dispatched {
+            if within(*child)
+                && let Some(targets) = crate::meshes::choices(program, view, chosen)
+            {
+                bodies.extend(targets.into_iter().filter_map(|(_, body)| body));
+            }
+        }
+        self.dispatch_clients(program, view, bodies)
     }
 
     /// Each body that composes a graph, with what it calls.

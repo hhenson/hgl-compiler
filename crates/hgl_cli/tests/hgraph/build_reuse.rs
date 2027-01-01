@@ -4,6 +4,7 @@
 #[path = "rebuild_inputs.rs"]
 mod rebuild_inputs;
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes};
 use std::io::Read as _;
@@ -26,6 +27,7 @@ const APP: &str = "application demo.app\n\
     eval pulse(value: 51)\n";
 
 /// A cold toolchain uses the SDK's fmt even when CPATH could shadow it.
+/// The nightly and release SDK step exercises this ordinary install in isolation.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn native_build_ignores_inherited_header_search_paths() {
@@ -138,7 +140,7 @@ exec "$HGL_TEST_REAL_NINJA" "$@"
     }
 
     fn hgl(&self, arguments: &[&str]) -> Command {
-        self.command(Path::new(env!("CARGO_BIN_EXE_hgl")), arguments)
+        self.command(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"), arguments)
     }
 
     fn calls(&self) -> usize {
@@ -209,7 +211,16 @@ fn clean_rebuilds_the_workspace_and_removes_retired_units() {
     // Run real test and application hosts so recorded result files exist before retiring them.
     success(
         ninja
-            .hgl(&["test", &sources, "--target", "hgraph", "--keep", &workspace])
+            .hgl(&[
+                "test",
+                &sources,
+                "--target",
+                "hgraph",
+                "--keep",
+                &workspace,
+                "--optimise",
+                "normal",
+            ])
             .output()
             .unwrap(),
     );
@@ -430,7 +441,16 @@ fn clean_requires_recorded_provenance_for_optional_workspace_files() {
     // while a user-edited recorded result is preserved.
     success(
         ninja
-            .hgl(&["test", &sources, "--target", "hgraph", "--keep", &workspace])
+            .hgl(&[
+                "test",
+                &sources,
+                "--target",
+                "hgraph",
+                "--keep",
+                &workspace,
+                "--optimise",
+                "normal",
+            ])
             .output()
             .unwrap(),
     );
@@ -2027,13 +2047,15 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
         "src/sub/second.hgl",
         concat!(
             "module selected.second\n",
+            "const fn kept() -> set<i64> => [1, 2]\n",
             "# expect-error(type, \"type.mismatch\")\n",
             "const fn outside_mismatch() -> i64 => true\n",
             "test failing_unit { assert false }\n",
             "integration_test integration_second { assert true }\n",
             "integration_test rejected_integration {\n",
+            "    let held: set<i64> = [3]\n",
             "    # expect-error(type, \"type.mismatch\")\n",
-            "    assert 1\n",
+            "    assert true\n",
             "}\n",
         ),
     );
@@ -2041,16 +2063,40 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     let source = argument(&root.join("src"));
     let workspace = argument(&ninja.workspace);
     let run = |options: &[&str]| {
-        success(
-            ninja
-                .hgl(&["test", &source, "--target", "hgraph", "--keep", &workspace])
-                .args(options)
-                .output()
-                .unwrap(),
-        )
+        ninja
+            .hgl(&["test", &source, "--target", "hgraph", "--keep", &workspace])
+            .args(options)
+            .output()
+            .unwrap()
     };
 
-    let written = run(&["--test-path", &first]);
+    let cold = run(&["--test", "rejected_integration"]);
+    let written = text(&cold.stdout);
+    assert_eq!(
+        cold.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&cold.stderr)
+    );
+    assert!(written.contains("FAILED   rejection   selected.second::rejected_integration"));
+    assert_eq!(written.matches(": not reported").count(), 1, "{written}");
+    let check_warning_order = |output: &Output| {
+        let stderr = text(&output.stderr);
+        let baseline = stderr
+            .find("=> [1, 2]")
+            .unwrap_or_else(|| panic!("{stderr}"));
+        let owner = stderr.find("= [3]").unwrap_or_else(|| panic!("{stderr}"));
+        assert!(baseline < owner, "{stderr}");
+        assert_eq!(
+            stderr.matches("warning[sequence.braces_expected]").count(),
+            2,
+            "{stderr}"
+        );
+    };
+    check_warning_order(&cold);
+    assert_eq!(ninja.calls(), 0);
+
+    let written = success(run(&["--test-path", &first]));
     assert!(
         written.contains("passed   executable  selected.first::unit\n"),
         "{written}"
@@ -2060,7 +2106,21 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     assert!(!written.contains("outside_mismatch"), "{written}");
     assert_eq!(ninja.calls(), 1);
 
-    let written = run(&["--test-path", &second, "--integration-only"]);
+    let stamp: Value =
+        serde_json::from_slice(&fs::read(ninja.workspace.join(".hgl-built.json")).unwrap())
+            .unwrap();
+    let cases = stamp["program"]["tests"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    assert!(cases.iter().all(|case| case["kind"] == "executable"));
+
+    let selected = run(&["--test-path", &second, "--integration-only"]);
+    let written = text(&selected.stdout);
+    assert_eq!(
+        selected.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&selected.stderr)
+    );
     assert!(
         written.contains("passed   executable  selected.second::integration_second\n"),
         "{written}"
@@ -2069,12 +2129,21 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     assert!(!written.contains("failing_unit"), "{written}");
     assert!(written.contains("const fn outside_mismatch\n"), "{written}");
     assert!(
-        written.contains("passed   rejection   selected.second::rejected_integration\n"),
+        written.contains("FAILED   rejection   selected.second::rejected_integration\n"),
         "{written}"
     );
     assert_eq!(ninja.calls(), 1);
 
-    let written = run(&["--integration-only"]);
+    assert_eq!(written.matches(": not reported").count(), 1, "{written}");
+
+    let selected = run(&["--integration-only"]);
+    let written = text(&selected.stdout);
+    assert_eq!(
+        selected.status.code(),
+        Some(1),
+        "{written}{}",
+        text(&selected.stderr)
+    );
     assert!(
         written.contains("passed   executable  selected.first::integration_first\n"),
         "{written}"
@@ -2085,6 +2154,36 @@ fn changing_test_paths_and_kinds_reuses_the_full_build() {
     );
     assert!(!written.contains("failing_unit"), "{written}");
     assert!(written.contains("const fn outside_mismatch\n"), "{written}");
+    let reused = run(&["--test", "rejected_integration"]);
+    assert_eq!(reused.status.code(), Some(1));
+    check_warning_order(&reused);
+
+    let build = ninja
+        .hgl(&[
+            "build",
+            &source,
+            "--out",
+            &workspace,
+            "--tests",
+            "--optimise",
+            "none",
+        ])
+        .output()
+        .unwrap();
+    check_warning_order(&build);
+    success(build);
+
+    let unknown = run(&["--test", "absent"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    let stderr = text(&unknown.stderr);
+    let warning = stderr
+        .find("=> [1, 2]")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    let error = stderr
+        .find("no test is named `absent`")
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(warning < error, "{stderr}");
+    assert!(!stderr.contains("= [3]"), "{stderr}");
     assert_eq!(ninja.calls(), 1);
 }
 
@@ -2338,7 +2437,7 @@ fn build_reuse_tracks_test_coverage_and_invalidates_by_content() {
     {
         // Give the same executable machinery a distinct compiler version.
         // Linux permits a patched version string in this disposable ELF.
-        let compiler = Path::new(env!("CARGO_BIN_EXE_hgl"));
+        let compiler = hgl_test_paths::path!("CARGO_BIN_EXE_hgl");
         let other = root.join("other-hgl");
         let mut bytes = fs::read(compiler).unwrap();
         let version = concat!(env!("CARGO_PKG_VERSION"), " (hgraph ").as_bytes();
@@ -2421,7 +2520,15 @@ fn a_test_waits_for_its_workspaces_build() {
     let ninja = NinjaTrace::new(&root);
     let workspace = argument(&ninja.workspace);
     let mut build = ninja
-        .hgl(&["build", &source, "--out", &workspace, "--tests"])
+        .hgl(&[
+            "build",
+            &source,
+            "--out",
+            &workspace,
+            "--tests",
+            "--optimise",
+            "none",
+        ])
         .env("HGL_TEST_BUILD_DELAY", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2467,7 +2574,7 @@ fn a_stop_while_preparing_exits_without_waiting_for_the_workspace() {
     let lock = File::create(&lock_path).unwrap();
     lock.lock().unwrap();
     let lock_path = lock_path.canonicalize().unwrap();
-    let mut build = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let mut build = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .args(["build", &source, "--out", &argument(&workspace)])
         .env(super::common::PROGRESS, "off")
         .stdout(Stdio::null())
@@ -2832,7 +2939,7 @@ fn application_launches_preserve_both_explicit_inputs() {
         let result = format!("out/{result}");
         let app = write(&root, &result, APP);
         let invoke = |application: &str| {
-            Command::new(env!("CARGO_BIN_EXE_hgl"))
+            Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
                 .current_dir(&root)
                 .env(super::common::PROGRESS, "off")
                 .args(command)
@@ -2853,7 +2960,7 @@ fn application_launches_preserve_both_explicit_inputs() {
         } else {
             let description: Value = serde_json::from_str(&stdout).unwrap();
             let launch = &description["debugLaunch"];
-            let record = success(super::run_debug_launch(launch));
+            let record = success(super::debugger::run_debug_launch(launch));
             fs::set_permissions(&app, fs::Permissions::from_mode(0o600)).unwrap();
             assert!(
                 record
@@ -2962,7 +3069,7 @@ fn build_debug_reports_the_application_launch() {
         let original = current.join("src/backtest.hgl");
         assert!(unit.contains(&format!("{original:?}")), "{unit}");
         #[cfg(target_os = "linux")]
-        super::check_backtest_line_table(executable);
+        super::debugger::check_backtest_line_table(executable);
     }
     assert_eq!(ninja.calls(), 2);
 }
@@ -2987,18 +3094,28 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
             "module demo.rejected\n\n",
             "# expect-error(name, \"name.unknown\")\n",
             "const fn wrong() -> i64 => true\n",
+            "integration_test rejected {\n",
+            "    let held: set<i64> = [3]\n",
+            "    # expect-error(type, \"type.mismatch\")\n",
+            "    assert 1\n",
+            "}\n",
         ),
     );
     let ninja = NinjaTrace::new(&root);
     let sources = argument(&root.join("src"));
     let workspace = argument(&ninja.workspace);
     let build_tests = || {
-        success(
-            ninja
-                .hgl(&["build", &sources, "--out", &workspace, "--tests"])
-                .output()
-                .unwrap(),
+        let output = ninja
+            .hgl(&["build", &sources, "--out", &workspace, "--tests"])
+            .output()
+            .unwrap();
+        let stderr = text(&output.stderr);
+        assert_eq!(
+            stderr.matches("warning[sequence.braces_expected]").count(),
+            1,
+            "{stderr}"
         );
+        success(output);
         assert!(ninja.workspace.join(".hgl-built.json").is_file());
     };
     for ordinary in [
@@ -3023,4 +3140,202 @@ fn ordinary_commands_check_the_sources_omitted_from_test_builds() {
         assert!(!ninja.workspace.join("results").exists());
     }
     assert_eq!(ninja.calls(), 1);
+}
+
+/// #4228: exercise the real compiler, its dependency files and Ninja in
+/// separate workspaces for a small module and a larger multipart program.
+#[test]
+#[ignore = "needs the packed SDK gate"]
+fn packed_objects_match_uncached_builds() {
+    if std::env::var_os("HGL_PACKED_CXX").is_none_or(|path| path.is_empty()) {
+        return;
+    }
+    let root = scratch("packed-objects");
+    write(&root, "small/calc.hgl", CALC);
+    for index in 0..12 {
+        write(
+            &root,
+            &format!("large/p{index}.hgl"),
+            &format!(
+                "module desk part p{index}\n\
+                 const fn total{index}(a: i64, b: i64) -> i64 => a + b\n\
+                 test sums{index} {{ assert total{index}(2, 3) == 5 }}\n"
+            ),
+        );
+    }
+    for (name, minimum) in [("small", 2), ("large", 12)] {
+        let store = tempfile::tempdir().unwrap();
+        let build = |label: &str, enabled: bool| {
+            let workspace = root.join(format!("{name}-{label}"));
+            let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
+            command
+                .arg("build")
+                .arg(root.join(name))
+                .arg("--tests")
+                .arg("--out")
+                .arg(&workspace);
+            if enabled {
+                command.env("HGL_PACKED_OBJECTS", store.path());
+            } else {
+                // An empty launcher must produce the ordinary Ninja rules.
+                command.env("HGL_PACKED_CXX", "");
+            }
+            success(command.output().unwrap());
+            let mut objects = std::collections::BTreeMap::new();
+            for entry in WalkDir::new(workspace.join("obj")) {
+                let path = entry.unwrap().into_path();
+                if path.extension().is_some_and(|ext| ext == "o") {
+                    objects.insert(
+                        path.strip_prefix(&workspace).unwrap().to_owned(),
+                        fs::read(path).unwrap(),
+                    );
+                }
+            }
+            assert!(objects.len() >= minimum);
+            objects
+        };
+        let plain = build("plain", false);
+        let cold = build("cold", true);
+        let entries = || {
+            fs::read_dir(store.path())
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().path().is_dir())
+                .count()
+        };
+        assert_eq!(entries(), plain.len());
+        let warm = build("warm", true);
+        assert_eq!(entries(), plain.len());
+        assert!(plain == cold && plain == warm, "different {name} objects");
+    }
+}
+
+/// Confirms the effective optimisation flag for every exported command.
+fn assert_optimisation_commands(built: &Value, defaults: &str, effective: &str) {
+    let database: Value = serde_json::from_str(
+        &fs::read_to_string(built["compileCommands"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let commands = database.as_array().unwrap();
+    assert!(!commands.is_empty());
+    for entry in commands {
+        let command = entry["command"].as_str().unwrap();
+        let mut words = command.split_whitespace();
+        assert!(words.any(|word| word == defaults), "{command}");
+        assert!(words.any(|word| word == "-ffp-contract=off"), "{command}");
+        assert_eq!(
+            command
+                .split_whitespace()
+                .rfind(|word| word.starts_with("-O")),
+            Some(effective),
+            "{command}"
+        );
+    }
+}
+
+/// #4445: the levels keep independent builds and publish the same values.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn native_optimisation_levels_preserve_results_and_reuse() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("native-optimisation");
+    let source = write(
+        &root,
+        "calc.hgl",
+        r#"module demo.optimisation
+
+fn work(x: f64) -> f64 {
+    when modified(x) {
+        return x * 0.5 + 0.25
+    }
+}
+
+test calculation {
+    assert eval work(x: [2.0, 4.0]) == [1.25, 2.25]
+}
+"#,
+    );
+    let record = argument(&root.join("record.txt"));
+    let invoke = |args: &[&str]| success(hgl_in(args, &[], &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"]));
+    let build = |level: &str| -> Value {
+        let mut args = vec![
+            "build",
+            source.as_str(),
+            "--tests",
+            "--format",
+            "json",
+            "--compile-commands",
+        ];
+        if level != "normal" {
+            args.extend(["--optimise", level]);
+        }
+        serde_json::from_str(&invoke(&args)).unwrap()
+    };
+    let mut workspaces = BTreeMap::new();
+    let mut first_record = None;
+    for (level, flag) in [("none", "-O0"), ("normal", "-O2"), ("full", "-O3")] {
+        let built = build(level);
+        assert_eq!(built["reused"], false);
+        let workspace = built["workspace"].as_str().unwrap().to_owned();
+        assert!(!workspaces.values().any(|other| other == &workspace));
+        workspaces.insert(level, workspace);
+        assert_optimisation_commands(&built, flag, flag);
+
+        let mut args = vec![
+            "test",
+            source.as_str(),
+            "--target",
+            "hgraph",
+            "--record",
+            &record,
+        ];
+        if level != "none" {
+            args.extend(["--optimise", level]);
+        }
+        let output = hgl_in(
+            &args,
+            &[(super::common::PROGRESS, "json")],
+            &["HGL_CPP_FLAGS", "HGL_PACKED_CXX"],
+        );
+        let summary = text(&output.stderr)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|event| event["event"] == "summary");
+        success(output);
+        assert_eq!(summary.unwrap()["buildReused"], true);
+        let recorded = fs::read_to_string(&record).unwrap();
+        assert!(recorded.lines().any(|line| line.starts_with("cell ")));
+        assert_eq!(
+            first_record
+                .get_or_insert_with(|| recorded.clone())
+                .as_str(),
+            recorded
+        );
+    }
+    for (level, workspace) in workspaces {
+        let again = build(level);
+        assert_eq!(again["workspace"].as_str(), Some(workspace.as_str()));
+        assert_eq!(again["reused"], true);
+    }
+
+    let source = write(&root, "override.hgl", CALC);
+    let built = hgl_in(
+        &[
+            "build",
+            &source,
+            "--optimise",
+            "full",
+            "--format",
+            "json",
+            "--compile-commands",
+        ],
+        &[("HGL_CPP_FLAGS", "-O1")],
+        &["HGL_PACKED_CXX"],
+    );
+    assert_optimisation_commands(
+        &serde_json::from_str(&success(built)).unwrap(),
+        "-O3",
+        "-O1",
+    );
 }

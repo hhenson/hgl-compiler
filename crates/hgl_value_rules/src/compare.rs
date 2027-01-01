@@ -3,11 +3,12 @@
 
 use std::cmp::Ordering;
 
-/// Core's four comparison outcomes (OPS-3, NUM-6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Core's four comparison outcomes (OPS-3, NUM-6). A set can hold them (TYPE-1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(i64)]
 pub enum CmpResult {
     /// The left value precedes the right.
+    #[default]
     Less = 0,
     /// The values compare equal, including opposite signed zeros.
     Equivalent = 1,

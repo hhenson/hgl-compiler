@@ -865,3 +865,475 @@ fn the_requested_result_fixes_an_inferred_candidates_slot_type() {
         checked.report
     );
 }
+
+/// GEN-2d, GEN-13: a default that names another parameter is of that one's
+/// type, which the call gives, and so is no value of every type (#2077).
+#[test]
+fn a_default_has_the_type_of_the_parameter_it_names() {
+    for (generics, good, bad) in [
+        (
+            "T, const x: i64, const y: T = x",
+            "f<i64, 1>()",
+            "f<str, 1>()",
+        ),
+        (
+            "T, const y: T = x, const x: i64",
+            "f<i64>(x: 1)",
+            "f<str>(x: 1)",
+        ),
+        (
+            "T, U, const x: U, const y: T = x",
+            "f<i64, i64, 1>()",
+            "f<str, i64, 1>()",
+        ),
+    ] {
+        let source = |ty: &str, call: &str| {
+            format!(
+                "const fn f<{generics}>() -> T => y\n\
+                 const fn use_it() -> {ty} => {call}\n"
+            )
+        };
+        let checked = module(&source("i64", good));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+        let checked = module(&source("str", bad));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:29 type/type.mismatch GEN-13"],
+            "{generics}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-13: the call can decide the type of what is given to a fixed one, by
+/// itself or in an aggregate (EXPR-9).
+#[test]
+fn a_default_of_a_known_type_is_held_to_what_the_call_gives() {
+    for (ty, default, result) in [("str", "x", "y"), ("list<str>", "[x]", "y[0]")] {
+        let source = |given: &str| {
+            format!(
+                "const fn f<U, const x: U, const y: {ty} = {default}>() -> str => {result}\n\
+                 const fn use_it() -> str => f<{given}>()\n"
+            )
+        };
+        let checked = module(&source("str, \"a\""));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+        let checked = module(&source("i64, 1"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:29 type/type.mismatch GEN-13"],
+            "{default}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-13, ERR-9: where no call decides either type, the declaration is
+/// wrong, whether a call takes the default or not.
+#[test]
+fn a_default_of_a_known_type_is_judged_where_it_is_declared() {
+    let declaration = "const fn f<const x: i64, const y: str = x>() -> str => y\n";
+    for call in ["", "const fn use_it() -> str => f<1>()\n"] {
+        let checked = module(&format!("{declaration}{call}"));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:2:41 type/type.mismatch GEN-13"],
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-12, GEN-13: a `T?` that holds a value is read as its T, and a null
+/// is no T.
+#[test]
+fn a_default_reads_the_nullable_parameter_it_names() {
+    let declaration = "const fn f<T, const x: T?, const y: T = x>() -> T => y\n";
+    let checked = module(&format!(
+        "{declaration}const fn use_it() -> i64 => f<i64, 1>()\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let checked = module(&format!(
+        "{declaration}const fn use_it() -> i64 => f<i64, null>()\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:3:29 type/type.mismatch GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
+/// ERR-12, TYPE-8: each name in an aggregate is read for its own place. A box
+/// beside it does not keep the `T?` from being read as its T.
+#[test]
+fn a_nullable_parameter_beside_a_box_is_read_for_its_own_place() {
+    let declaration =
+        "const fn f<U, const x: U?, const y: tuple<i64, any> = (x, true)>() -> i64 => y[0]\n";
+    let checked = module(&format!(
+        "{declaration}const fn use_it() -> i64 => f<i64, 1>()\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for given in ["i64, null", "str, \"a\""] {
+        let checked = module(&format!(
+            "{declaration}const fn use_it() -> i64 => f<{given}>()\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:3:29 type/type.mismatch GEN-13"],
+            "{given}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-5, GEN-13: a candidate whose default is of another type than the call
+/// gives its parameter is not admitted.
+#[test]
+fn a_candidates_default_has_the_type_of_the_parameter_it_names() {
+    let checked = module(concat!(
+        "operator pick<T, const x: i64>(v: T) -> T\n",
+        "impl const fn pick<T, const x: i64, const y: T = x>(v: T) -> T => y\n",
+        "const fn good() -> i64 => pick(2, x: 1)\n",
+        "const fn bad() -> str => pick(\"a\", x: 1)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:26 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6g, GEN-13: so is one that the candidate takes from the operator. The
+/// call is rejected once, by the operator's own reading or the candidate's.
+#[test]
+fn an_inherited_default_has_the_type_of_the_parameter_it_names() {
+    let head = concat!(
+        "operator pick<T, const x: i64, const y: T = x>(v: T) -> T\n",
+        "impl const fn pick<T, const x: i64, const y: T>(v: T) -> T => y\n",
+    );
+    let checked = module(&format!("{head}const fn good() -> i64 => pick(2, x: 1)\n"));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let checked = module(&format!(
+        "{head}const fn bad() -> str => pick(\"a\", x: 1)\n"
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert!(finding.at.starts_with("m.hgl:4:"), "{}", checked.report);
+    assert!(
+        ["operator/operator.no_candidate", "type/type.mismatch"].contains(&finding.code.as_str()),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-13a, GEN-3, UNIT-8: the tested type can be an abstract one, beside a
+/// `requires` of its parent, and a call can still give the argument.
+#[test]
+fn a_default_tests_for_an_abstract_kind_of_its_argument() {
+    let checked = module(concat!(
+        "abstract struct Trade { book: str }\n",
+        "struct Spot : Trade {}\n",
+        "abstract struct Deferred : Trade {}\n",
+        "struct Forward : Deferred { months: i64 }\n",
+        "const fn label<T>(trade: T, later: bool = T is Deferred) -> str requires T is Trade =>\n",
+        "    if later { trade.book + \" later\" } else { trade.book + \" now\" }\n",
+        "const fn spot() -> str => label(Spot(book: \"a\"))\n",
+        "const fn forward() -> str => label(Forward(book: \"b\", months: 1))\n",
+        "const fn given() -> str => label(Forward(book: \"b\", months: 1), false)\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-13a, EXPR-34: `T is S` asks of a type or of a value, so a default that
+/// tests `T` does not make it a value. `T == 1` still does.
+#[test]
+fn a_type_test_in_a_default_does_not_make_its_parameter_a_value() {
+    let checked = module(concat!(
+        "struct Round { radius: i64 }\n",
+        "const fn tested<T>(x: T, d: bool = T is Round) -> bool => d\n",
+        "const fn grouped<T>(x: T, d: bool = (T) is Round) -> bool => d\n",
+        "const fn branch<T>(x: T, d: i64 = if T is i64 { 1 } else { 2 }) -> i64 => d\n",
+        "const fn both<T, U>(x: T, y: U, d: bool = T is U) -> bool => d\n",
+        "const fn alone<T>(d: bool = T is Round) -> bool => d\n",
+        "const fn used() -> bool => tested(1) || grouped(1) || both(1, 2) || alone<Round>()\n",
+        "const fn chosen() -> i64 => branch(1) + branch(\"a\")\n",
+        "const fn valued<T>(x: T, d: bool = T == 1) -> bool => d\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:36 type/generic.kind_conflict GEN-13"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-2, GEN-2e, GEN-8: a generic default can hold a call that is chosen by
+/// its result where a constructor's field or a written type argument gives
+/// that result. The call that leaves the default out chooses it, or is
+/// rejected for it.
+#[test]
+fn a_default_can_choose_a_call_by_a_result_that_the_call_decides() {
+    let head = "\
+operator make<T>() -> T
+impl const fn make() -> i64 => 1
+impl const fn make() -> str => \"x\"
+struct Boxed<U> { v: U }
+struct Two<A, B> {
+    a: Boxed<A>
+    b: B
+}
+const fn pass<U>(v: U) -> U => v
+const fn size<U>(v: U) -> i64 => 3
+";
+    let lines = head.lines().count();
+    for (ty, default) in [
+        ("Boxed<T>", "Boxed(v: make())"),
+        ("Boxed<T>", "Boxed<T>(v: make())"),
+        ("Two<i64, T>", "Two(a: Boxed(v: 1), b: make())"),
+        ("T", "pass<T>(make())"),
+        ("T", "pass(pass<T>(make()))"),
+        ("i64", "size<T>(make())"),
+    ] {
+        let declared = format!("{head}const fn n<T, const x: {ty} = {default}>() -> {ty} => x\n");
+        let result = |given: &str| ty.replace('T', given).replace(&format!("{given}wo"), "Two");
+        let good = format!(
+            "const fn one() -> {} => n<i64>()\nconst fn two() -> {} => n<str>()\n",
+            result("i64"),
+            result("str")
+        );
+        let checked = module(&format!("{declared}{good}"));
+        assert!(checked.findings.is_empty(), "{default}\n{}", checked.report);
+        let bad = format!("const fn bad() -> {} => n<f64>()\n", result("f64"));
+        let checked = module(&format!("{declared}{bad}"));
+        assert_eq!(checked.findings.len(), 1, "{default}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        let line = format!("m.hgl:{}:", lines + 3);
+        assert!(
+            finding.at.starts_with(&line),
+            "{default}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-8, OPS-2: a written type argument, or a field's own type, that no
+/// call changes leaves nothing to decide: the default rejects as declared.
+#[test]
+fn a_default_with_a_fixed_result_rejects_where_it_is_declared() {
+    let head = "\
+operator make<T>() -> T
+impl const fn make() -> i64 => 1
+impl const fn make() -> str => \"x\"
+struct Flagged<U> {
+    v: U
+    w: bool
+}
+const fn pass<U>(v: U) -> U => v
+const fn size<U>(v: U) -> i64 => 3
+";
+    let line = head.lines().count() + 2;
+    for (ty, default, code) in [
+        (
+            "i64",
+            "pass<bool>(make())",
+            "operator/operator.no_candidate",
+        ),
+        ("i64", "size(make())", "operator/operator.ambiguous"),
+        (
+            "Flagged<T>",
+            "Flagged<T>(v: make(), w: make())",
+            "operator/operator.no_candidate",
+        ),
+    ] {
+        let checked = module(&format!(
+            "{head}const fn n<T, const x: {ty} = {default}>() -> i64 => 1\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{default}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, code, "{default}\n{}", checked.report);
+        assert!(
+            finding.at.starts_with(&format!("m.hgl:{line}:")),
+            "{default}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7 condition 4, UNIT-8, GEN-8d, EXPR-6: skipping evaluation still
+/// requires a candidate for the operand type supplied by the omitting call.
+#[test]
+fn a_written_type_decides_an_operator_operand_in_a_default() {
+    let head = "\
+operator probe<T>(v: T) -> bool
+impl const fn probe(v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+";
+    let declared = format!(
+        "{head}const fn n<T, const on: bool = true || probe(nothing<T>())>() -> bool => on\n"
+    );
+    let checked = module(&format!(
+        "{declared}const fn good() -> bool => n<i64>()\n\
+         const fn given() -> bool => n<str, false>()\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+
+    let checked = module(&format!("{declared}const fn bad() -> bool => n<str>()\n"));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    let finding = &checked.findings[0];
+    assert_eq!(finding.code, "operator/operator.no_candidate");
+    assert!(finding.at.starts_with("m.hgl:6:"), "{}", checked.report);
+
+    // UNIT-8: neither a concrete argument nor a fixed result depends on T.
+    for operand in [
+        "nothing<str>()",
+        "fixed<T>()",
+        "keep<str, T>(nothing<T>())",
+        "nothing<list<T>>()",
+    ] {
+        let checked = module(&format!(
+            "{head}const fn fixed<U>() -> str? => null\n\
+             const fn keep<A, B>(v: B?) -> A? => null\n\
+             const fn n<T, const on: bool = true || probe({operand})>() -> bool => on\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert_eq!(finding.primary, "probe", "{}", checked.report);
+    }
+}
+
+/// UNIT-8, GEN-8b,d, TYPE-10: a later pack entry or a list extent in a
+/// written type can decide whether a candidate takes the operand.
+#[test]
+fn default_operands_keep_pack_entries_and_list_extents() {
+    for (parameter, input, operand, good, bad) in [
+        ("T", "tuple<i64, str>?", "blank<i64, T>()", "str", "i64"),
+        (
+            "const N: i64",
+            "list<i64, 2>?",
+            "nothing<list<i64, N>>()",
+            "2",
+            "3",
+        ),
+        ("const N: i64", "list<i64, 2>?", "blank_size<N>()", "2", "3"),
+    ] {
+        let declared = format!(
+            "operator probe<U>(v: U) -> bool\n\
+             impl const fn probe(v: {input}) -> bool => true\n\
+             const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn blank_size<const M: i64>() -> list<i64, M>? => null\n\
+             const fn n<{parameter}, const on: bool = true || probe({operand})>() -> bool => on\n"
+        );
+        let checked = module(&format!(
+            "{declared}const fn good() -> bool => n<{good}>()\n"
+        ));
+        assert!(checked.findings.is_empty(), "{operand}\n{}", checked.report);
+        let checked = module(&format!("{declared}const fn bad() -> bool => n<{bad}>()\n"));
+        assert_eq!(checked.findings.len(), 1, "{operand}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(
+            finding.at.starts_with("m.hgl:8:"),
+            "{operand}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-8, GEN-5, GEN-1c: one candidate must fit the whole call with one
+/// binding per parameter, even when no call takes the default.
+#[test]
+fn a_default_with_no_consistent_operand_binding_rejects_at_declaration() {
+    for (public, candidate, call) in [
+        (
+            "<A, B>(x: A, y: B) -> bool",
+            "(x: i64, y: i64?) -> bool => true",
+            "probe(\"x\", nothing<T>())",
+        ),
+        (
+            "<A>(x: A) -> bool",
+            "(x: tuple<i64, str>?) -> bool => true",
+            "probe(blank<T, T>())",
+        ),
+        (
+            "<R, A>(x: A) -> R",
+            "(x: i64?) -> str => \"x\"",
+            "probe<bool>(nothing<T>())",
+        ),
+    ] {
+        let checked = module(&format!(
+            "operator probe{public}\n\
+             impl const fn probe{candidate}\n\
+             const fn blank<...Ts>() -> tuple<...Ts>? => null\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<T, const on: bool = true || {call}>() -> bool => on\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{call}\n{}", checked.report);
+        let finding = &checked.findings[0];
+        assert_eq!(finding.code, "operator/operator.no_candidate");
+        assert!(
+            finding.at.starts_with("m.hgl:6:"),
+            "{call}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-8, TYPE-10, TYPE-14: the same fixed list fits both nullable
+/// inputs, regardless of which parameter names its extent first.
+#[test]
+fn a_default_can_use_the_common_fixed_list_in_either_order() {
+    for (x, y) in [
+        ("list<i64>?", "list<i64, 2>?"),
+        ("list<i64, 2>?", "list<i64>?"),
+    ] {
+        let declared = format!(
+            "operator probe<A, B>(x: A, y: B) -> bool\n\
+             impl const fn probe(x: {x}, y: {y}) -> bool => true\n\
+             const fn nothing<U>() -> U? => null\n\
+             const fn n<T, const on: bool = true || probe(nothing<T>(), nothing<T>())>() -> bool => on\n"
+        );
+        let good = module(&format!(
+            "{declared}const fn good() -> bool => n<list<i64, 2>>()\n"
+        ));
+        assert!(good.findings.is_empty(), "{x}, {y}\n{}", good.report);
+        let bad = module(&format!(
+            "{declared}const fn bad() -> bool => n<list<i64, 3>>()\n"
+        ));
+        assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+        assert_eq!(bad.findings[0].code, "operator/operator.no_candidate");
+        assert!(bad.findings[0].at.starts_with("m.hgl:6:"), "{}", bad.report);
+    }
+}
+
+/// UNIT-8, GEN-5e: crossing inputs tie for every matching T unless
+/// another substitution selects a unique candidate.
+#[test]
+fn a_default_needs_a_unique_winner_for_some_operand_type() {
+    let tied = "\
+operator probe<A, B, C>(x: B, y: C, v: A) -> bool
+impl const fn probe(x: i64, y: any, v: i64?) -> bool => true
+impl const fn probe(x: any, y: i64, v: i64?) -> bool => true
+const fn nothing<U>() -> U? => null
+const fn n<T, const on: bool = true || probe(1, 1, nothing<T>())>() -> bool => on
+";
+    // ERR-9: an omission that matches neither candidate adds no second error.
+    for suffix in ["", "const fn missing() -> bool => n<str>()\n"] {
+        let checked = module(&format!("{tied}{suffix}"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.ambiguous");
+        assert_eq!(checked.findings[0].primary, "probe");
+    }
+
+    let possible = format!("{tied}impl const fn probe(x: i64, y: i64, v: str?) -> bool => true\n");
+    let good = module(&format!("{possible}const fn good() -> bool => n<str>()\n"));
+    assert!(good.findings.is_empty(), "{}", good.report);
+    let bad = module(&format!("{possible}const fn bad() -> bool => n<i64>()\n"));
+    assert_eq!(bad.findings.len(), 1, "{}", bad.report);
+    assert_eq!(bad.findings[0].code, "operator/operator.ambiguous");
+    assert!(bad.findings[0].at.starts_with("m.hgl:8:"), "{}", bad.report);
+}

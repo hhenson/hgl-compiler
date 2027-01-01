@@ -1,0 +1,30 @@
+module demo.tagged_bounds
+
+# GEN-5h.2, ERR-2 (#4443): the result payload takes its literal place
+# from the candidate, including inside a written constructor or collection.
+struct Bounds<L, H> {
+    low: L
+    high: H
+}
+
+operator classify<T>(item: T) -> str
+impl const fn classify(item: result<Bounds<i64, i64>, error>) -> str => "other"
+impl const fn classify(item: result<Bounds<f64, f64>, error>) -> str => "real"
+
+operator decimal_only<T>(item: T) -> str
+impl const fn decimal_only(item: result<Bounds<f64, f64>, error>) -> str => "real"
+
+test selects_by_payload_precision {
+    assert classify(ok(Bounds(low: 1, high: 2))) == "other"
+    assert classify(ok(Bounds(low: 1.0, high: 2.0))) == "real"
+    assert decimal_only(ok(Bounds(low: 1, high: 2))) == "real"
+}
+
+# GEN-5h.4, ERR-2: both candidates widen low. R7 compares high.
+operator widest<T>(item: T) -> str
+impl const fn widest(item: result<Bounds<f64, i64>, error>) -> str => "mixed"
+impl const fn widest(item: result<Bounds<f64, f64>, error>) -> str => "real"
+
+test widens_every_differing_literal_in_the_payload {
+    assert widest(ok(Bounds(low: 1, high: 2))) == "real"
+}

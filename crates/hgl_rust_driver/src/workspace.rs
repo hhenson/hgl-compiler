@@ -28,6 +28,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use hgl_driver::progress::{self, Phase};
+use hgl_driver::target::Optimisation;
 use hgl_driver::tree::SourcePath;
 use hgl_rust::Output;
 use hgl_rust::runtime::FILES;
@@ -102,15 +103,16 @@ impl Workspace {
         &self,
         output: &Output,
         jobs: Option<NonZeroUsize>,
+        optimisation: Optimisation,
     ) -> Result<Built, String> {
         progress::begin(Phase::Generating);
-        self.write(output)?;
+        write(output, &self.directory, optimisation)?;
         cargo::build(&self.directory, jobs)
     }
 
-    /// Writes the workspace while holding its lock.
+    /// Emits an unoptimised workspace while holding its lock.
     pub(crate) fn write(&self, output: &Output) -> Result<usize, String> {
-        write(output, &self.directory)
+        write(output, &self.directory, Optimisation::None)
     }
 }
 
@@ -128,14 +130,14 @@ fn cache() -> Result<PathBuf, String> {
 
 /// Writes all that Cargo builds the program of `output` from under
 /// `directory`, and gives the number of files.
-fn write(output: &Output, directory: &Path) -> Result<usize, String> {
+fn write(output: &Output, directory: &Path, optimisation: Optimisation) -> Result<usize, String> {
     let inputs = output
         .files
         .iter()
         .map(|file| (file.path.as_str(), file.text.as_str()))
         .chain(FILES.iter().copied());
     // Sort a copy of the iterator for hashing, keeping the write order.
-    let manifests = manifests::of(output, &inputs.clone().collect());
+    let manifests = manifests::of(output, &inputs.clone().collect(), optimisation);
     let files: Vec<_> = manifests
         .iter()
         .map(|file| (file.path.as_str(), file.text.as_str()))

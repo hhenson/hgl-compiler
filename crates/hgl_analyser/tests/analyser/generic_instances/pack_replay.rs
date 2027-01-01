@@ -59,7 +59,7 @@ fn settled_pack_keeps_fields_beside_contextual_aggregates() {
     for (ty, value) in [
         ("list<tuple<...Ps>?>", "[null]"),
         ("list<tuple<...Ps>?>", "[]"),
-        ("dict<str, tuple<...Ps>?>", "[\"k\": null]"),
+        ("dict<str, tuple<...Ps>?>", "{\"k\": null}"),
         ("result<tuple<...Ps>?, error>", "ok(null)"),
     ] {
         let good = paired_fields("\"ok\"", ty, value);
@@ -252,7 +252,8 @@ fn settled_pack_completes_a_callback_from_a_written_fallback() {
     let checked = late(program);
     assert_eq!(
         checked.summary(),
-        ["m.hgl:10:23 type/type.mismatch EXPR-5"],
+        // GEN-7a.4: the call names no generic parameter, so its result is known.
+        ["m.hgl:8:12 type/type.mismatch EXPR-5"],
         "{}",
         checked.report
     );
@@ -327,7 +328,10 @@ fn both_codes(declaration: &str, chosen: &str, call: &str) -> [Vec<String>; 2] {
     // Findings are already in source order within each file.
     let mut early = Vec::new();
     let mut late = Vec::new();
-    for finding in checked.findings {
+    // EXPR-9: some cases compare brackets with braces, and say so (#4062).
+    let judged = (checked.findings.into_iter())
+        .filter(|finding| finding.code != "local:warning/sequence.braces_expected");
+    for finding in judged {
         match finding.at.split_once(':') {
             Some(("early.hgl", _)) => early.push(finding.code),
             Some(("late.hgl", _)) => late.push(finding.code),
@@ -418,10 +422,19 @@ fn partial_pack_reports_an_entry_inside_a_block_or_an_if() {
     for (call, codes) in [
         ("f((chosen, { let k = 1\n null }))", 1),
         ("f((chosen, if true { null } else { null }))", 2),
-        ("f(if true { (chosen, null) } else { (2, 3) })", 1),
     ] {
         check_both_codes(ONE_TUPLE, &[("1", call, &vec![NULL; codes])]);
     }
+    // GEN-2b, CTRL-10, TYPE-14: the other branch supplies a whole
+    // tuple, whose second position cannot take null.
+    check_both_codes(
+        ONE_TUPLE,
+        &[(
+            "1",
+            "f(if true { (chosen, null) } else { (2, 3) })",
+            &[MISMATCH],
+        )],
+    );
 }
 
 /// TYPE-5: a constructor's field that captures a pack does the same.
@@ -535,6 +548,7 @@ fn check_both_codes(declaration: &str, cases: &[(&str, &str, &[&str])]) {
 const NULL: &str = "type/null.context_type";
 const EMPTY: &str = "type/sequence.context_type";
 const MISMATCH: &str = "type/type.mismatch";
+const NO_CANDIDATE: &str = "operator/operator.no_candidate";
 
 /// GEN-2b (item 4), GEN-10, TYPE-5: the fields that share a pack settle
 /// together, and each is then held to it, a contextual entry included.
@@ -796,6 +810,11 @@ fn undecided_pack_keeps_the_fixed_types_beside_it() {
         "f((1,), beside, (1,))",
         "f((1,), fn(u) => ([], 1.5), (1,))",
         "f((1,), fn(u) { return ([], 1.5) }, (1,))",
+        // CTRL-10, FN-17c: the list needs its place in both branches.
+        "f((1,), fn(u) => if u[0] == 1 { ([], 1.5) } else { ([], 2.5) }, (1,))",
+        "f((1,), fn(u) { if u[0] == 1 { return if chosen == 1 { ([], 1.5) } else { ([], 2.5) } }\nreturn ([], 3.5) }, (1,))",
+        // CTRL-6: switch cases contain separate returns.
+        "f((1,), fn(u) { switch u[0] { case 1: return ([], 1.5)\ndefault: return ([], 2.5) } }, (1,))",
         "g((1,), taken, (1,))",
     ] {
         let early = early_pack_call(declaration, "1", call);
@@ -859,7 +878,8 @@ fn callback_result_decides_a_pack_its_input_leaves_open() {
 
 /// GEN-2, GEN-7, GEN-17, FN-17: the instance holds a callback to the pack
 /// that a graph value settles, as the direct call does, and selects a generic
-/// function or an operator by it (#2103).
+/// function or an operator by it (#2103). An operator that no candidate fits
+/// has none (GEN-5).
 #[test]
 fn settled_pack_checks_a_named_callback() {
     let declaration = format!(
@@ -881,7 +901,7 @@ fn settled_pack_checks_a_named_callback() {
             ("\"a\"", "f((1.5, chosen), text)", &[]),
             ("1.5", "f((1.5, chosen), second)", &[]),
             ("1.5", "f((1.5, chosen), judged)", &[]),
-            ("\"a\"", "f((1.5, chosen), judged)", &[MISMATCH]),
+            ("\"a\"", "f((1.5, chosen), judged)", &[NO_CANDIDATE]),
         ],
     );
 }
@@ -1034,19 +1054,21 @@ fn partial_pack_reports_where_it_is_declared() {
             &[NULL, NULL],
         ),
         (list, "f([(chosen, 1)])", &[]),
-        (list, "f([(chosen, null), (chosen, 1)])", &[]),
+        (list, "f([(chosen, null), (chosen, 1)])", &[NULL]),
+        (list, "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+        // GEN-7: an instance can make the first position nullable.
+        (list, "f([(null, 1), (chosen, 1)])", &[]),
         (
             list_and_tuple,
             "f([(chosen, null)], (chosen, 1))",
             &[MISMATCH],
         ),
         (set, "f({(chosen, null),})", &[NULL]),
-        (set, "f([(chosen, [])])", &[EMPTY]),
+        (set, "f({(chosen, []),})", &[EMPTY]),
         (set, "f({(chosen, 1),})", &[]),
         (dict, "f({1: (chosen, null)})", &[NULL]),
-        (dict, "f([1: (chosen, null)])", &[NULL]),
         (dict, "f({1: (chosen, null), 2: (1, [])})", &[NULL, EMPTY]),
-        (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[]),
+        (dict, "f({1: (chosen, null), 2: (chosen, 1)})", &[MISMATCH]),
         (keys, "f({(chosen, null): 1})", &[NULL]),
         (sides, "f({(chosen, null): (chosen, null)})", &[NULL, NULL]),
         (fields, &sided, &[NULL, NULL]),
@@ -1081,6 +1103,7 @@ fn partial_pack_reads_a_field_as_an_argument() {
         ("[null]", "1", MISMATCH),
         // TYPE-7: the decided type names the member's enum.
         ("{1: .bad}", "{1: Side.buy}", "name/member.unknown"),
+        ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
         // ERR-2: so does it say what an `ok` or an `err` is.
         ("ok(1)", "1", "type/result.context_type"),
         ("err(1)", "1", "type/result.context_type"),
@@ -1088,7 +1111,6 @@ fn partial_pack_reads_a_field_as_an_argument() {
         ("[1: .buy]", "{(1, Side.buy),}", MISMATCH),
         ("{1: .buy}", "{(1, Side.buy),}", MISMATCH),
         ("{.buy,}", "[Side.buy]", EMPTY),
-        ("[1: .bad]", "{1: Side.buy}", "name/member.unknown"),
     ] {
         for first in [first.to_owned(), some_if(first), left_if(first)] {
             let fields = format!("a: (chosen, {first}), b: (chosen, {second})");
@@ -1098,8 +1120,8 @@ fn partial_pack_reads_a_field_as_an_argument() {
         }
     }
     for (first, second) in [
-        ("[1: .buy]", "{1: Side.buy}"),
         ("{1: .buy}", "{1: Side.buy}"),
+        ("[1: .buy]", "{1: Side.buy}"),
         ("[.buy]", "{Side.buy,}"),
         ("null", "if true { 1 }"),
     ] {
@@ -1546,6 +1568,30 @@ fn a_late_value_decides_the_pack() {
             ("1", "f((1, []), 1, [])", &[EMPTY, EMPTY]),
         ],
     );
+}
+
+/// EXPR-9, CTRL-10, CTRL-13: branches must agree before a conditional
+/// can supply an inferred value pack entry, including beside a partial tuple.
+#[test]
+fn value_pack_rejects_conditional_branches_of_two_types() {
+    for (declaration, prefix) in [
+        ("const fn f<...Ps>(xs: ...Ps) -> bool => true", "1"),
+        (TUPLE_AND_VALUES, "(1, []), 1"),
+    ] {
+        let good = format!("f({prefix}, if true {{ [1] }} else {{ chosen }})");
+        let bad = "if true { [1.5] } else { [chosen] }";
+        let bare = format!("f({prefix}, {bad})");
+        let block = format!("f({prefix}, {{ {bad} }})");
+        check_both_codes(
+            declaration,
+            &[
+                // In the graph only the first branch has a type at first (#5218).
+                ("1", &bare, &[MISMATCH]),
+                ("1", &block, &[MISMATCH]),
+                ("[1]", &good, &[]),
+            ],
+        );
+    }
 }
 
 /// EXPR-9, GEN-2b, TYPE-10: a connected entry fixes the length when
@@ -2063,8 +2109,8 @@ fn a_list_field_gives_the_construction_its_type() {
     }
 }
 
-/// EXPR-9, GEN-2b: the first entry with a type gives it to those after it, and
-/// not to those before it. Entries of two types reject.
+/// EXPR-9, GEN-2b: entries share one element type. A whole tuple
+/// supplies the missing context on either side.
 #[test]
 fn a_list_entry_gives_those_after_it_their_type() {
     for (chosen, pattern, argument, codes) in [
@@ -2106,12 +2152,7 @@ fn a_list_entry_gives_those_after_it_their_type() {
             "([], (chosen, []))",
             &[EMPTY],
         ),
-        (
-            "1",
-            "list<tuple<...Ps>>",
-            "[(chosen, []), (1, [2])]",
-            &[EMPTY],
-        ),
+        ("1", "list<tuple<...Ps>>", "[(chosen, []), (1, [2])]", &[]),
         (
             "1",
             "list<tuple<...Ps>>",
@@ -2286,10 +2327,23 @@ fn partial_pack_reports_an_entry_inside_a_list() {
             ("1", "f([(chosen, null)])", &[NULL]),
             ("1", "f([(chosen, []), (1, null)])", &[EMPTY, NULL]),
             ("1", "f([({ let k = 1\n null }, 1)])", &[NULL]),
+            // EXPR-9, TYPE-14 (#2102): the sibling's `i64` is no place for a null.
             ("1", "f([(1, { null }), (1, 1)])", &[NULL]),
-            ("1", "f([(1, { [] }), (1, [1])])", &[EMPTY]),
+            // GEN-7: a sibling that waits gives the null no place either.
+            ("1", "f([(chosen, null), (chosen, 1)])", &[NULL]),
+            ("1", "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+            ("1", "f([(1, 1), (chosen, if true { null })])", &[NULL]),
+            ("1", "f([(chosen, (1, null)), (chosen, (1, 1))])", &[NULL]),
+            // The instance settles the position before it judges this null.
+            ("1", "f([(null, 1), (chosen, 1)])", &[NULL]),
+            ("1", "f([(1, { [] }), (1, [1])])", &[]),
             ("1", "f([(1, 2), (true, 2)])", &[MISMATCH]),
         ],
+    );
+    // TYPE-14: a nullable one gives the same null its place.
+    check_both_codes(
+        "const fn maybe() -> i64? => 1\nconst fn f<...Ps>(a: list<tuple<...Ps>>) -> bool => true",
+        &[("maybe()", "f([(null, 1), (chosen, 1)])", &[])],
     );
 }
 
@@ -2431,6 +2485,360 @@ fn a_requires_compares_a_pack_key_with_any_constant() {
     }
 }
 
+/// GEN-2, GEN-2e, TYPE-5: a constructor in the field that decides the pack has
+/// the type its own fields give it, in a graph too. In brackets it is read
+/// again as the element of its place (EXPR-9), and a `T?` is in either the type
+/// of the tuple or that of the struct around it (#2153).
+#[test]
+fn a_deciding_constructor_field_keeps_its_own_type() {
+    for (place, value, codes) in [
+        (
+            "Box<tuple<...Ps>?>",
+            "Box(val: (chosen, 2))",
+            &[MISMATCH][..],
+        ),
+        ("Box<tuple<...Ps>>?", "Box(val: (chosen, 2))", &[]),
+        (
+            "Box<tuple<f64, ...Ps>>",
+            "Box(val: (1, chosen))",
+            &[MISMATCH],
+        ),
+        ("Box<tuple<f64, ...Ps>>", "Box(val: (1.0, chosen))", &[]),
+        (
+            "list<Box<tuple<f64, ...Ps>>>",
+            "[Box(val: (1, chosen))]",
+            &[],
+        ),
+        ("list<Box<tuple<...Ps>?>>", "[Box(val: (chosen, 2))]", &[]),
+    ] {
+        let boxed = "struct Box<V> { val: V }";
+        let function = format!("{boxed}\nconst fn f<...Ps>(a: {place}) -> bool => true");
+        let structure = format!("{boxed}\nstruct S<...Ps> {{ a: {place} }}");
+        check_both_codes(&function, &[("1", &format!("f({value})"), codes)]);
+        let built = constructed(&format!("a: {value}"));
+        check_both_codes(&structure, &[("1", &built, codes)]);
+    }
+}
+
+/// ERR-2, GEN-2b, GEN-8: the payload of a written `ok` or `err` says what the
+/// pack on its side is. A pack that nothing decides rejects, of a construction
+/// as of a call (#2154).
+#[test]
+fn a_tagged_payload_decides_the_pack_or_the_pack_rejects() {
+    const UNRESOLVED: &str = "type/generic.unresolved";
+    for (place, value, codes) in [
+        (
+            "result<Box<tuple<...Ps>>, str>",
+            "ok(Box(val: (chosen, 2)))",
+            &[][..],
+        ),
+        (
+            "result<Box<tuple<...Ps>>, str>",
+            "ok(Box(val: (chosen, [])))",
+            &[EMPTY],
+        ),
+        (
+            "result<Box<tuple<...Ps>>, str>",
+            "err(\"x\")",
+            &[UNRESOLVED],
+        ),
+        (
+            "result<Box<tuple<f64, ...Ps>>, str>",
+            "ok(Box(val: (1, chosen)))",
+            &[],
+        ),
+        ("result<tuple<...Ps>, str>", "ok((chosen, 2))", &[]),
+        ("result<tuple<...Ps>, str>", "ok((chosen, []))", &[EMPTY]),
+        ("result<str, tuple<...Ps>>", "err((chosen, 2))", &[]),
+        (
+            "result<list<tuple<...Ps>>, str>?",
+            "(ok([(chosen, 2)]))",
+            &[],
+        ),
+    ] {
+        let boxed = "struct Box<V> { val: V }";
+        let function = format!("{boxed}\nconst fn f<...Ps>(a: {place}) -> bool => true");
+        let structure = format!("{boxed}\nstruct S<...Ps> {{ a: {place} }}");
+        check_both_codes(&function, &[("1", &format!("f({value})"), codes)]);
+        let built = constructed(&format!("a: {value}"));
+        check_both_codes(&structure, &[("1", &built, codes)]);
+    }
+}
+
+/// GEN-10d, GEN-2e: a field settles one pack of a struct, and with it the split
+/// of the tuple that spreads both. The construction then has its whole type, in
+/// a graph as where every type is known at once (#2182).
+#[test]
+fn a_construction_of_two_packs_settles() {
+    let two = "struct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<...As, ...Ps>> }";
+    let beside =
+        "struct S<T, ...As, ...Ps> { t: T\n left: tuple<...As>\n a: list<tuple<...As, ...Ps>> }";
+    for (declaration, fields) in [
+        (two, "left: (true,), a: [(true, chosen, 1.5)]"),
+        (two, "a: [(true, chosen, 1.5)], left: (true,)"),
+        (beside, "t: chosen, left: (true,), a: [(true, chosen, 1.5)]"),
+    ] {
+        for (index, ty, codes) in [
+            (0, "bool", &[][..]),
+            (1, "i64", &[]),
+            (1, "str", &[MISMATCH]),
+            (2, "f64", &[]),
+            (2, "i64", &[MISMATCH]),
+        ] {
+            let used =
+                format!("{{ let s = S({fields})\n let used: {ty} = s.a[0][{index}]\n true }}");
+            check_both_codes(declaration, &[("1", &used, codes)]);
+        }
+    }
+    check_both_codes(
+        two,
+        &[(
+            "1",
+            &constructed("left: (true,), a: [(1.5, chosen)]"),
+            &[MISMATCH],
+        )],
+    );
+}
+
+/// GEN-10d, TYPE-4: a construction that settles late keeps the split its fields
+/// give, as a direct one does, though the types in it are the same.
+#[test]
+fn a_late_construction_keeps_its_inferred_split() {
+    let spread = "struct S<...As, ...Ps> { left: tuple<...As>\n a: list<tuple<...As, ...Ps>> }";
+    let apart = "struct S<...As, ...Ps> { left: tuple<...As>\n right: tuple<...Ps> }";
+    let (one, two) = ("(true,)", "(true, 1)");
+    for (declaration, fields, read, ty, codes) in [
+        (
+            spread,
+            format!("left: {one}, a: [(true, chosen, 1.5)]"),
+            "left",
+            "tuple<bool>",
+            &[][..],
+        ),
+        (
+            spread,
+            format!("left: {one}, a: [(true, chosen, 1.5)]"),
+            "left",
+            "tuple<bool, i64>",
+            &[MISMATCH],
+        ),
+        (
+            spread,
+            format!("left: {two}, a: [(true, chosen, 1.5)]"),
+            "left",
+            "tuple<bool, i64>",
+            &[],
+        ),
+        (
+            spread,
+            format!("left: {two}, a: [(true, chosen, 1.5)]"),
+            "left",
+            "tuple<bool>",
+            &[MISMATCH],
+        ),
+        (
+            apart,
+            format!("left: {one}, right: (chosen, 1.5)"),
+            "right",
+            "tuple<i64, f64>",
+            &[],
+        ),
+        (
+            apart,
+            format!("left: {one}, right: (chosen, 1.5)"),
+            "right",
+            "tuple<f64>",
+            &[MISMATCH],
+        ),
+        (
+            apart,
+            "left: (true, chosen), right: ()".to_string(),
+            "right",
+            "tuple<>",
+            &[],
+        ),
+        (
+            apart,
+            "left: (true, chosen), right: ()".to_string(),
+            "left",
+            "tuple<bool>",
+            &[MISMATCH],
+        ),
+    ] {
+        let used = format!("{{ let s = S({fields})\n let used: {ty} = s.{read}\n true }}");
+        check_both_codes(declaration, &[("1", &used, codes)]);
+    }
+    // GEN-2b: a construction that takes its type from its place takes the split.
+    // A wrong width is told once, in the body (ERR-9).
+    let same = format!("{apart}\nconst fn same<T>(a: T, b: T) -> bool => true");
+    for (right, codes) in [("(chosen, 2)", &[][..]), ("(chosen,)", &[MISMATCH])] {
+        let call = format!("same(S(left: (1,), right: (1, 2)), S(left: (1,), right: {right}))");
+        check_both_codes(&same, &[("1", &call, codes)]);
+    }
+}
+
+/// GEN-2e, GEN-8, GEN-10d: a tuple that spreads two packs gives a width and no
+/// split, so it decides neither, in a graph as in a direct call. A part that
+/// lacks a type is told alone (ERR-9).
+#[test]
+fn a_tuple_of_two_packs_alone_decides_neither() {
+    const UNRESOLVED: &str = "type/generic.unresolved";
+    let plain = "struct S<...As, ...Ps> { a: tuple<...As, ...Ps> }";
+    let listed = "struct S<...As, ...Ps> { a: list<tuple<...As, ...Ps>> }";
+    let split = "struct S<...As, ...Ps> { left: tuple<...As>\n a: tuple<...As, ...Ps> }";
+    for (declaration, fields, codes) in [
+        (plain, "a: (chosen, 2)", &[UNRESOLVED][..]),
+        (listed, "a: [(true, chosen)]", &[UNRESOLVED]),
+        (plain, "a: (chosen, [])", &[EMPTY]),
+        (split, "left: (true,), a: (true, chosen)", &[]),
+        (split, "left: (), a: (true, chosen)", &[]),
+    ] {
+        check_both_codes(declaration, &[("1", &constructed(fields), codes)]);
+    }
+}
+
+/// GEN-2b, GEN-2e: in a graph too, a constructor given to a `T` that an earlier
+/// argument decided takes that struct (#2277).
+#[test]
+fn a_late_constructor_takes_the_struct_an_earlier_argument_decided() {
+    for (declared, codes) in [
+        ("i64?", &[][..]),
+        ("any", &[]),
+        ("i64", &[]),
+        ("str", &[MISMATCH]),
+    ] {
+        let same = "struct Box<V> { val: V }\nconst fn same<T>(a: T, b: T) -> bool => true";
+        let typed = match declared {
+            "str" => "\"x\"",
+            _ => "1",
+        };
+        let call = format!("same(Box<{declared}>(val: {typed}), Box(val: chosen))");
+        check_both_codes(same, &[("1", &call, codes)]);
+    }
+}
+
+/// GEN-2, GEN-10d, TYPE-5: a construction that writes its generic arguments
+/// holds each field to them, also a field that settles only in a graph
+/// instance. The fields say where one pack ends, and not what is in it.
+#[test]
+fn written_types_of_two_packs_hold_a_late_field() {
+    let two = "struct S<...As, ...Ps> { left: tuple<...As>\n right: tuple<...Ps> }";
+    let beside = "struct S<T, ...As, ...Ps> { one: T\n left: tuple<...As>\n right: tuple<...Ps> }";
+    let omitted = "struct S<T, ...As, ...Ps, U> { one: T\n left: tuple<...As>? = null\n \
+                   right: tuple<...Ps>? = null\n last: U }";
+    let mut wrong = Vec::new();
+    for (declaration, construction, codes) in [
+        (
+            two,
+            "S<str, i64>(left: (chosen,), right: (2,))",
+            &[MISMATCH][..],
+        ),
+        (
+            two,
+            "S<i64, str>(left: (2,), right: (chosen,))",
+            &[MISMATCH],
+        ),
+        (two, "S<i64, i64>(left: (chosen,), right: (2,))", &[]),
+        (two, "S<i64?, f64>(left: (chosen,), right: (2,))", &[]),
+        (
+            two,
+            "S<i64, i64>(left: (chosen, 1), right: (2,))",
+            &[MISMATCH],
+        ),
+        (
+            beside,
+            "S<str, i64, i64>(one: chosen, left: (1,), right: (2,))",
+            &[MISMATCH],
+        ),
+        (
+            beside,
+            "S<i64, str, i64>(one: 1, left: (chosen,), right: (2,))",
+            &[MISMATCH],
+        ),
+        (
+            beside,
+            "S<any, i64, i64>(one: chosen, left: (1,), right: (2,))",
+            &[],
+        ),
+        // GEN-10d: a written type gives `Ps` one type, with both fields left out.
+        (
+            omitted,
+            "S<str, i64, i64, i64>(one: chosen, last: 1)",
+            &[MISMATCH],
+        ),
+        (
+            omitted,
+            "S<i64, i64, i64, str>(one: 1, last: chosen)",
+            &[MISMATCH],
+        ),
+        (
+            omitted,
+            "S<i64, i64, i64, i64>(one: chosen, last: chosen)",
+            &[],
+        ),
+        (
+            omitted,
+            "S<i64, str, i64, i64>(one: 1, left: (chosen,), last: 1)",
+            &[MISMATCH],
+        ),
+        (
+            omitted,
+            "S<i64, i64, str, i64>(one: 1, right: (chosen,), last: 1)",
+            &[MISMATCH],
+        ),
+    ] {
+        let call = format!("{{ let s = {construction}\n true }}");
+        let found = both_codes(declaration, "1", &call);
+        if found != [codes, codes] {
+            wrong.push(format!("{construction}: {found:?}"));
+        }
+    }
+    for (context, codes) in [
+        ("S<str, i64>", &[MISMATCH][..]),
+        ("S<i64, i64>", &[]),
+        ("S<i64?, f64>", &[]),
+    ] {
+        let declaration = format!("{two}\nconst fn take(s: {context}) -> bool => true");
+        let found = both_codes(&declaration, "1", "take(S(left: (chosen,), right: (2,)))");
+        if found != [codes, codes] {
+            wrong.push(format!("{context}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ERR-9, TYPE-5: the generic body tells a field that no instance can make
+/// right, and the instance does not tell it again (#4336). A field beside it
+/// that only the instance can judge is still told there.
+#[test]
+fn a_field_the_body_rejects_is_told_once() {
+    let pack = "struct P<...As> { left: tuple<...As> }";
+    let beside = "struct P<T, ...As> { one: T\n left: tuple<...As> }";
+    let plain = "struct P { left: tuple<i64> }";
+    let nullable = "struct P<T> { left: tuple<T>? }";
+    for (declaration, construction, codes) in [
+        (pack, "P<i64>(left: (chosen, 1))", &[MISMATCH][..]),
+        (pack, "P<i64, str>(left: (chosen, 1))", &[MISMATCH]),
+        (pack, "P<i64, i64>(left: (chosen, 1))", &[]),
+        (plain, "P(left: (chosen, 1))", &[MISMATCH]),
+        (plain, "P(left: (chosen,))", &[]),
+        (nullable, "P<i64>(left: (chosen, 1))", &[MISMATCH]),
+        (
+            beside,
+            "P<i64, i64>(one: chosen, left: (chosen, 1))",
+            &[MISMATCH],
+        ),
+        (
+            beside,
+            "P<str, i64>(one: chosen, left: (chosen, 1))",
+            &[MISMATCH, MISMATCH],
+        ),
+    ] {
+        let used = format!("{{ let s = {construction}\n true }}");
+        check_both_codes(declaration, &[("1", &used, codes)]);
+    }
+}
+
 /// GEN-7 and GEN-32: the instance call keeps the written pack key as
 /// the related location of the fault inside its body.
 #[test]
@@ -2461,4 +2869,34 @@ fn a_late_tuple_pack_reports_the_excess_key() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-5d, GEN-10, FN-17d. The held tuple fixes the width of the result.
+#[test]
+fn a_lifted_callback_infers_its_pack_from_the_held_input() {
+    let checked = module(
+        r#"native const fn after<T, ...Us>(u: tuple<...Us>) -> tuple<list<T>, ...Us>
+fn split_with<...Ps, ...Qs>(a: atomic<tuple<...Qs>>, cb: fn(atomic<tuple<...Qs>>) -> tuple<list<i64>, ...Ps>) -> tuple<list<i64>, ...Ps> => cb(a)
+fn lifted(a: atomic<tuple<i64>>) -> tuple<list<i64>, i64> => split_with(a, after)
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-10, FN-17c, CTRL-10. A name and a literal can have the same
+/// tuple type. Their different spellings leave the outer width intact.
+#[test]
+fn callback_arms_share_the_outer_width_beside_a_nested_tuple() {
+    let declaration = "const fn review<...Qs, ...Ps>(input: tuple<...Qs>, check: const fn(tuple<...Qs>) -> tuple<list<str>, ...Ps>) -> bool => true";
+    for (left, right) in [("row", "(0,)"), ("(0,)", "row")] {
+        let call = format!(
+            "review((3,), fn(row) => if row[0] > 0 {{ ([], {left}) }} else {{ ([], {right}) }})"
+        );
+        let checked = early_pack_call(declaration, "1", &call);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        assert_eq!(
+            pack_types(body(&checked, "run_it")),
+            [["i64"], ["tuple<i64>"]]
+        );
+    }
 }

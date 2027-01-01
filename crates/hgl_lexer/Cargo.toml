@@ -14,3 +14,6 @@ hgl_value_rules.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+hgl_test_paths.workspace = true

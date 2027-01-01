@@ -1,6 +1,6 @@
 module demo.result_children_and_null
 
-# eval-run: compiler, 8 tests: comparing a checked result read with null
+# eval-run: compiler, 11 tests: comparing a checked result read with null
 # ERR-14, TIME-1, TIME-9
 # ERR-15: a checked child that is a result is compared with `null` for its
 # read. A held failure is a value that is there.
@@ -16,7 +16,7 @@ fn input(x: result<i64, error>) -> bool { when { return x == null } }
 fn input_after(a: i64) -> bool => input(held(a))
 test t_at { assert eval at(xs: [[err(error(message: "no"))]], i: [0, 1]) == [false, true] }
 test t_at_not { assert eval at_not(xs: [[err(error(message: "no"))]], i: [0, 1]) == [true, false] }
-test t_entry { assert eval entry(d: [["a": err(error(message: "no"))]], k: ["a", "b"]) == [false, true] }
+test t_entry { assert eval entry(d: [{"a": err(error(message: "no"))}], k: ["a", "b"]) == [false, true] }
 test t_bound { assert eval bound(xs: [[err(error(message: "no"))]], i: [0, 1]) == [false, true] }
 test t_input { assert eval input_after(a: [1]) == [true] }
 fn constant(xs: list<result<i64, error>>) -> bool { when all_valid(xs) { return xs[0] == null } }
@@ -25,3 +25,31 @@ fn guarded(xs: list<result<i64, error>>) -> bool { when valid(xs[0]) { return xs
 test t_constant { assert eval constant(xs: [[err(error(message: "no"))]]) == [false] }
 test t_constant_past { assert eval constant_past(xs: [[err(error(message: "no"))]]) == [true] }
 test t_guarded { assert eval guarded(xs: [[err(error(message: "no"))]]) == [true] }
+
+# ERR-15: in composition a connection of `result<T?, error>` compared with
+# `null` takes the nullable: a null for a failure, which fails no node.
+fn parsed(n: i64) -> result<i64?, error> { when {
+    if n < 0 { return err(error(message: "negative")) }
+    if n == 0 { return ok(null) }
+    return ok(n) } }
+const fn lifted(n: i64) -> result<i64?, error> => if n < 0 { err(error(message: "negative")) } else { ok(n) }
+fn generic<T>(n: T, bad: bool) -> result<T?, error> { when {
+    if bad { return err(error(message: "bad")) }
+    return ok(n) } }
+fn absent(n: i64) -> bool => parsed(n) == null
+fn present(n: i64) -> bool => null != parsed(n)
+fn absent_held(n: i64) -> bool {
+    let whole = parsed(n)
+    return whole == null
+}
+fn absent_lifted(n: i64) -> bool => lifted(n) == null
+fn absent_generic<T>(n: T, bad: bool) -> bool => generic(n, bad) == null
+test t_composed {
+    assert eval absent(n: [1, 0, -1]) == [false, true, true]
+    assert eval present(n: [1, 0, -1]) == [true, false, false]
+}
+test t_composed_held { assert eval absent_held(n: [1, 0, -1]) == [false, true, true] }
+test t_composed_instances {
+    assert eval absent_lifted(n: [1, -1]) == [false, true]
+    assert eval absent_generic(n: [1, 2], bad: [false, true]) == [false, true]
+}

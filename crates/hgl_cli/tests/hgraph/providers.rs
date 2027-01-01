@@ -173,7 +173,7 @@ eval both(from: "a,b", square: 81.0)
 fn runs(directory: &Path, arguments: &[&str], wanted: &str) {
     let (status, output, errors) = hgl(directory, arguments);
     assert_eq!(status, Some(0), "{output}{errors}");
-    let both = format!("updated: [0: \"{wanted}\", 1: \"{wanted}\"]");
+    let both = format!("updated: {{0: \"{wanted}\", 1: \"{wanted}\"}}");
     assert!(output.contains(&both), "{both} in {output}");
 }
 
@@ -191,7 +191,7 @@ const TWICE_BODY: &str = "::hgraph::Int twice_hgl(::hgraph::Int value) { return 
 
 /// `hgl` with `arguments`, to be run in `directory`.
 fn command(directory: &Path, arguments: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     command
         .current_dir(directory)
         .env(super::common::PROGRESS, "off")
@@ -234,6 +234,47 @@ fn twice_project(name: &str) -> PathBuf {
     prepared(&root);
     write(&root, "native/hgraph/demo/twice.cpp", &twice(TWICE_BODY));
     root
+}
+
+/// UNIT-13, FN-3, CTRL-5 (#2429): both branches go on to what follows, and the
+/// first copy of it alone makes the constant. The provider's call after that read
+/// gives each copy its own result, and not the one that made the constant.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_constant_first_read_after_a_selection_keeps_its_calls_apart_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("providers/cold-constant");
+    write(&root, "hgl.toml", "source = ['src']\n");
+    write(
+        &root,
+        "src/cold.hgl",
+        r#"module demo.cold
+native const fn echo(flag: bool) -> bool
+const SEED: bool = echo(true)
+fn flag(x: i64, const seen: bool) -> bool { when { return seen } }
+fn chosen(b: bool, c: bool, x: i64) -> bool {
+    if b { if c { return true } }
+    let first = SEED
+    let second = echo(false)
+    return flag(x, first && second)
+}
+test cold {
+    assert eval chosen(b: [true, false], c: [false], x: [1, 2]) == [false, false]
+}
+"#,
+    );
+    prepared(&root);
+    write(
+        &root,
+        "native/hgraph/demo/cold.cpp",
+        "#include \"cold.hpp\"\nnamespace hgl_native::demo_hgl::cold_hgl::n_\n{\n\
+         ::hgraph::Bool echo_hgl(::hgraph::Bool flag) { return flag; }\n}\n",
+    );
+    let (passed, said) = tested(&root);
+    assert!(passed, "{said}");
+    assert!(said.contains("1 passed, 0 failed, 0 not run"), "{said}");
 }
 
 /// #3689: a provider compile error leaves the previous executable on
@@ -374,7 +415,15 @@ fn a_projects_own_provider_is_built_reused_and_built_again() {
     let test = || {
         test_result(
             &project,
-            &["test", "--target", "hgraph", "--keep", &workspace],
+            &[
+                "test",
+                "--target",
+                "hgraph",
+                "--keep",
+                &workspace,
+                "--optimise",
+                "normal",
+            ],
         )
     };
     let build = |reused: bool| {
@@ -542,7 +591,7 @@ test lifted {
             ),
         );
         // The author prepares it in a checkout, which is no cache.
-        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(&tree)
             .env("HGL_LIBRARY_CACHE", root.join("no-cache"))
             .arg("prepare")
@@ -568,6 +617,7 @@ test lifted {
             ),
         );
     }
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     let near = root.join("local");
     let before = (files(&near), files(&far));
     {
@@ -591,6 +641,7 @@ test lifted {
     let header = far.join("native/hgraph/far.hpp");
     let right = fs::read_to_string(&header).unwrap();
     fs::write(&header, right.replace("format 1:", "format 99:")).unwrap();
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     let (passed, said) = tested(&root);
     assert!(
         !passed
@@ -602,6 +653,7 @@ test lifted {
     );
 
     fs::remove_file(header).unwrap();
+    hgl_fetch::Cache::new(root.join("libraries")).index_fixture("far", COMMIT);
     fs::remove_file(root.join("local/native/hgraph/local.cpp")).unwrap();
     let (passed, said) = tested(&root);
     assert!(!passed, "{said}");
@@ -941,10 +993,12 @@ fn a_native_adaptors_provider_is_held_to_its_declaration() {
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn a_build_that_no_longer_holds_is_not_reused() {
     use std::os::unix::fs::PermissionsExt as _;
+    // #4831: clear a previous run's links even if this run lacks the SDK.
+    let root = scratch("providers/a|b $c");
     if !sdk_named() {
+        fs::remove_dir(&root).unwrap();
         return;
     }
-    let root = scratch("providers/a|b $c");
     let (both, moved) = (
         "source = ['src', 'cases']\n",
         "source = ['src']\ntests = ['cases']\n",
@@ -959,6 +1013,15 @@ fn a_build_that_no_longer_holds_is_not_reused() {
         assert!(passed, "{said}");
     };
     passes();
+
+    // LIB-16: changing the owner alone invalidates the previous success.
+    write(
+        &root,
+        "hgl.toml",
+        &format!("{both}[library]\nname = 'pricing'\n"),
+    );
+    let (passed, said) = tested(&root);
+    assert!(!passed && said.contains("module.owner"), "{said}");
 
     write(&root, "hgl.toml", moved);
     let (passed, said) = tested(&root);
@@ -1022,6 +1085,8 @@ fn a_build_that_no_longer_holds_is_not_reused() {
         "{said}"
     );
     passes();
+    // The next test step walks this tree and cannot follow "through".
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// NATIVE-7, LIB-15f, #3477: a workspace under `toolchains` still needs

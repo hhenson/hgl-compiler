@@ -10,8 +10,11 @@ use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
+use super::collection_constants::KeyPool;
 use super::fit::{nullable, placed};
+use super::held::omission_removed;
 use super::list_extent::ListConstant;
+use crate::constant::CompareConstants;
 use crate::hir::{Argument, Expr, ExprKind, Value};
 use crate::program::Program;
 
@@ -128,7 +131,9 @@ impl Program {
                         let delta = if ty == Type::Unknown {
                             ty
                         } else {
-                            nullable(Type::delta(ty))
+                            // TYPE-14, TYPE-16a: the `?` of an optional
+                            // field of no ordinary type is not published.
+                            nullable(Type::delta(omission_removed(self, &ty).clone()))
                         };
                         (member.name.clone(), delta)
                     })
@@ -233,6 +238,8 @@ impl<'a> Typer<'a> {
         &self,
         written: &[(usize, Written<'w>, Type)],
         position: usize,
+        arguments: &[Argument],
+        pool: &mut KeyPool,
     ) -> Vec<(Written<'w>, ConstantValue)> {
         let mut entries = Vec::new();
         for (_, value, ty) in written.iter().filter(|(at, _, _)| *at == position) {
@@ -248,7 +255,8 @@ impl<'a> Typer<'a> {
             ) {
                 continue;
             }
-            for entry in value.entries() {
+            let property = arguments.iter().find(|arg| arg.parameter == Some(position));
+            for (index, entry) in value.entries().enumerate() {
                 // `key: value`: the key is the first child.
                 let entry = if entry.pair() {
                     let Some(key) = entry.entries().next() else {
@@ -258,7 +266,12 @@ impl<'a> Typer<'a> {
                 } else {
                     entry
                 };
-                if let Ok(constant) = self.read_value(entry, Some(element)) {
+                let expr = property.and_then(|arg| match &arg.value.kind {
+                    ExprKind::Sequence(items) => items.get(index),
+                    ExprKind::Pairs(items) => items.get(index).map(|(key, _)| key),
+                    _ => None,
+                });
+                if let Some(constant) = self.constant_key(entry, element, expr, pool) {
                     entries.push((entry, constant));
                 }
             }
@@ -276,9 +289,7 @@ impl<'a> Typer<'a> {
     /// `size_modified` written in the same delta gives contradicts it:
     /// where the compiler sees both ... it rejects (`delta.index_bounds`
     /// ...)". A negative `size_modified` is a count the size reduces
-    /// by, whose new size the compiler does not see, so it rejects
-    /// nothing. A position known only as the program runs is checked
-    /// then.
+    /// by. TYPE-16f.7 checks positions against reductions at publication.
     ///
     /// TYPE-16f.1, GEN-7: a bound that names a generic value parameter
     /// is held in each instance, which reads this body again with the
@@ -288,6 +299,7 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -310,25 +322,29 @@ impl<'a> Typer<'a> {
             _ => None,
         };
         let mut constants = Vec::new();
-        // TYPE-16f.1, TYPE-16f.7: the size a compile-time constant
-        // written for `size_modified` gives, when it is no reduction.
-        let given = written
+        // TYPE-16e.2–3: a reduction stops at zero. Only a fixed
+        // list has a known size before the write.
+        let resize = written
             .iter()
             .find(|(position, _, _)| *position == 2)
             .and_then(|(_, value, expected)| {
                 let constant = self.read_value(*value, Some(expected)).ok()?;
                 note_symbolic(&constant, value.at());
                 constants.push((*value, constant.clone()));
-                match constant {
-                    ConstantValue::Int(size) if size >= 0 => Some(size),
-                    _ => None,
-                }
+                let ConstantValue::Int(size) = constant else {
+                    return None;
+                };
+                Some((value.at(), size))
             });
+        // TYPE-16f.7 checks only nonreductions against constant positions.
+        let given = resize.map(|(_, size)| size).filter(|size| *size >= 0);
         // A list's `updated` is keyed by position, and its `removed`
         // holds positions.
         let mut outside = Vec::new();
         for position in [0, 1] {
-            for (entry, value) in self.delta_entries(written, position) {
+            for (entry, value) in
+                self.delta_entries(written, position, &[], &mut KeyPool::new(select))
+            {
                 let at = entry.at();
                 constants.push((entry, value.clone()));
                 let ConstantValue::Int(value) = value else {
@@ -388,6 +404,24 @@ impl<'a> Typer<'a> {
                 "TYPE-16",
             ));
         }
+        // TYPE-10, TYPE-16e.2, ERR-18: a position failure wins in this phase.
+        if !rejected && let (Some(size), Some((at, written))) = (fixed, resize) {
+            let after = if written < 0 {
+                (size + written).max(0)
+            } else {
+                written
+            };
+            if size != after {
+                self.results.diagnostics.emit(error(
+                    Category::Type,
+                    codes::DELTA_SIZE_MISMATCH,
+                    at,
+                    format!("`{of}` has fixed size {size}, but the delta gives size {after}"),
+                    "TYPE-16e",
+                ));
+                return;
+            }
+        }
         // GEN-7: what a generic value parameter decides is no rejection
         // here. The declaration leaves the check to its instances, and
         // each reads this body again with the parameter's argument in
@@ -433,6 +467,8 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
+        arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -445,8 +481,18 @@ impl<'a> Typer<'a> {
         // collection does when the graph runs: `-1`, an enum's member
         // however it is written, a module's constant, `60s` and `1m`
         // alike.
-        let removed = self.delta_entries(written, 1);
-        let changed = self.delta_entries(written, 0);
+        let mut pool = KeyPool::new(select);
+        let removed = self.delta_entries(written, 1, arguments, &mut pool);
+        let changed = self.delta_entries(written, 0, arguments, &mut pool);
+        // END-11, TIME-7: let the handler compare an explicit update
+        // with a bracket index, including a key in parentheses (EXPR-1).
+        if matches!(**of, Type::Dict { .. }) && self.flow.out().is_some() {
+            for (entry, _) in &changed {
+                for key in [*entry, entry.ungrouped()] {
+                    self.retain_read(super::Read::Key, key.at(), key);
+                }
+            }
+        }
         let own = self.value_parameters();
         if let Some((entry, _)) = changed
             .iter()
@@ -484,6 +530,7 @@ impl Typer<'_> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -506,7 +553,7 @@ impl Typer<'_> {
         };
         let own = self.value_parameters();
         let mut symbolic = None;
-        for (entry, name) in self.delta_entries(written, removed) {
+        for (entry, name) in self.delta_entries(written, removed, &[], &mut KeyPool::new(select)) {
             let gone = entry.at();
             let ConstantValue::Str(name) = name else {
                 if name.names_one_of(&own) {
@@ -553,6 +600,7 @@ impl Typer<'_> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -560,7 +608,7 @@ impl Typer<'_> {
         let Type::Tuple(positions) = &**of else {
             return;
         };
-        let removed = self.delta_entries(written, 1);
+        let removed = self.delta_entries(written, 1, &[], &mut KeyPool::new(select));
         let packed = positions.iter().any(|position| {
             matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
         });

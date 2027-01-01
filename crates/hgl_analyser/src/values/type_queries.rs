@@ -25,7 +25,7 @@ use crate::constant::{
     Constants, Fault, QueryType, Refused, Scope, Typed, has_deferred_type_query,
     type_has_deferred_query,
 };
-use crate::declared::substitute_within;
+use crate::declared::{substitute_within, symbolic_argument};
 use crate::hir::LocalId;
 use crate::program::{Binding, LocalKind, Served};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind};
@@ -34,6 +34,13 @@ use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
 /// The enclosing reader supplies the type visible under its declaration bounds.
 pub(super) type CapturedLocalType =
     for<'read, 'env> fn(&'read Typer<'env>, LocalId) -> Cow<'read, Type>;
+
+/// True where `node` holds a `type(...)` query (TYPE-18).
+pub(super) fn holds_type_query(node: &SourceUse) -> bool {
+    let mut queries = Vec::new();
+    outermost_type_queries(node, &mut queries);
+    !queries.is_empty()
+}
 
 /// Collects every outermost `type(...)` query inside `node` (queries nested
 /// inside another `type(...)` are typed as part of the outer operand).
@@ -119,6 +126,44 @@ fn query_type_with_bindings(
     result
 }
 
+/// TYPE-18: a query outside a declaration uses a test or instantiate owner.
+fn query_stand_in(
+    program: &Program,
+    module: &crate::program::Module,
+    file: FileId,
+    query: &SourceUse,
+) -> Option<Declaration> {
+    let file_index = module.files.iter().position(|source| source.file == file)?;
+    let owner = module
+        .instantiations
+        .iter()
+        .any(|&(_, owner)| owner == query.owner)
+        .then_some(query.owner);
+    let span = owner.map_or_else(|| query.span(), |item| program.body_tree.owner(item).span());
+    Some(Declaration::stand_in(
+        "type query",
+        Location::new(file, query.span()),
+        file_index,
+        span,
+        owner,
+        false,
+    ))
+}
+
+/// TYPE-18: borrow a callable signature or build the query's local one.
+fn query_signature(detail: Option<&Detail>) -> Cow<'_, Signature> {
+    match detail {
+        Some(Detail::Callable(signature)) => Cow::Borrowed(signature),
+        Some(Detail::Struct(read)) => Cow::Owned(Signature::of_struct(read)),
+        _ => Cow::Owned(Signature {
+            generics: Vec::new(),
+            parameters: Vec::new(),
+            result: None,
+            reference: false,
+        }),
+    }
+}
+
 fn query_type_with_bindings_inner(
     program: &Program,
     file: FileId,
@@ -141,40 +186,14 @@ fn query_type_with_bindings_inner(
     let declaration = if let Some((_, declaration)) = found {
         declaration
     } else {
-        let Some(file_index) = module.files.iter().position(|source| source.file == file) else {
+        let Some(synthetic) = query_stand_in(program, module, file, query) else {
             return QueryType::Unresolved;
         };
-        let owner = module
-            .instantiations
-            .iter()
-            .any(|&(_, owner)| owner == query.owner)
-            .then_some(query.owner);
-        let span = owner.map_or_else(|| query.span(), |item| program.body_tree.owner(item).span());
-        stand_in = Declaration::stand_in(
-            "type query",
-            Location::new(file, query.span()),
-            file_index,
-            span,
-            owner,
-            false,
-        );
+        stand_in = synthetic;
         &stand_in
     };
-    let empty = Signature {
-        generics: Vec::new(),
-        parameters: Vec::new(),
-        result: None,
-        reference: false,
-    };
-    let of_struct;
-    let signature = match found.and_then(|(position, _)| module.details.get(position)) {
-        Some(Detail::Callable(signature)) => signature,
-        Some(Detail::Struct(read)) => {
-            of_struct = Signature::of_struct(read);
-            &of_struct
-        }
-        _ => &empty,
-    };
+    let signature = query_signature(found.and_then(|(position, _)| module.details.get(position)));
+    let signature = signature.as_ref();
     let map: Vec<_> = instance.iter().map(|(at, arg)| (*at, arg)).collect();
     let captured: HashMap<Location, &Argument> = map.iter().copied().collect();
     // TYPE-18, GEN-7: a replay marker or a captured local binds a local or
@@ -289,21 +308,7 @@ fn query_type_with_bindings_inner(
 
 /// Capture a generic parameter until a cold operand selects its concrete result.
 fn query_binding(g: &crate::GenericParameter) -> (Location, Argument) {
-    let arg = if matches!(g.kind, GenericKind::Value(_)) {
-        Argument::Constant(Constant {
-            text: g.name.clone(),
-            value: ConstantValue::Parameter {
-                name: g.name.clone(),
-                at: g.at,
-            },
-        })
-    } else {
-        Argument::Type(Type::Parameter {
-            name: g.name.clone(),
-            at: g.at,
-        })
-    };
-    (g.at, arg)
+    (g.at, symbolic_argument(g))
 }
 
 /// TYPE-18, GEN-7: mark a provisional local for replay. A local is
@@ -620,6 +625,23 @@ struct QueryPass {
     diagnosed: HashSet<Location>,
 }
 
+/// TYPE-18: resolve the declared type of a value generic, if it changes.
+fn changed_generic(
+    program: &Program,
+    kind: &GenericKind,
+    sink: Option<&mut Diagnostics>,
+    pass: &mut QueryPass,
+) -> Option<Type> {
+    let GenericKind::Value(ty) = kind else {
+        return None;
+    };
+    if !type_has_deferred_query(ty) {
+        return None;
+    }
+    let next = resolve_type_declared(program, ty, sink, pass);
+    (&next != ty).then_some(next)
+}
+
 fn resolve_pass(
     program: &Program,
     mut sink: Option<&mut Diagnostics>,
@@ -638,20 +660,16 @@ fn resolve_pass(
                 }
                 Detail::Struct(read) => {
                     for (slot, generic) in read.generics.iter().enumerate() {
-                        if let GenericKind::Value(ty) = &generic.kind
-                            && type_has_deferred_query(ty)
+                        if let Some(next) =
+                            changed_generic(program, &generic.kind, sink.as_deref_mut(), pass)
                         {
-                            let next =
-                                resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
-                            if &next != ty {
-                                struct_changed = true;
-                                updates.push(SlotUpdate::StructGeneric(
-                                    module_index,
-                                    decl_index,
-                                    slot,
-                                    next,
-                                ));
-                            }
+                            struct_changed = true;
+                            updates.push(SlotUpdate::StructGeneric(
+                                module_index,
+                                decl_index,
+                                slot,
+                                next,
+                            ));
                         }
                     }
                     for (slot, parent) in read.parents.iter().enumerate() {
@@ -711,19 +729,15 @@ fn resolve_pass(
                 }
                 Detail::Callable(signature) => {
                     for (slot, generic) in signature.generics.iter().enumerate() {
-                        if let GenericKind::Value(ty) = &generic.kind
-                            && type_has_deferred_query(ty)
+                        if let Some(next) =
+                            changed_generic(program, &generic.kind, sink.as_deref_mut(), pass)
                         {
-                            let next =
-                                resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
-                            if &next != ty {
-                                updates.push(SlotUpdate::CallableGeneric(
-                                    module_index,
-                                    decl_index,
-                                    slot,
-                                    next,
-                                ));
-                            }
+                            updates.push(SlotUpdate::CallableGeneric(
+                                module_index,
+                                decl_index,
+                                slot,
+                                next,
+                            ));
                         }
                     }
                     for (slot, parameter) in signature.parameters.iter().enumerate() {
@@ -761,29 +775,46 @@ fn resolve_pass(
                 _ => {}
             }
         }
-        for (slot, written) in module.annotations().enumerate() {
-            if type_has_deferred_query(&written.ty)
-                && is_declaration_level(program, module_index, module.annotation_keys[slot])
-            {
-                let next = resolve_type_declared(program, &written.ty, sink.as_deref_mut(), pass);
-                if next != written.ty {
-                    updates.push(SlotUpdate::Written(module_index, slot, next));
-                }
-            }
-        }
-        for (slot, input) in module.delta_inputs.iter().enumerate() {
-            if type_has_deferred_query(&input.payload)
-                && is_declaration_level(program, module_index, input.key)
-            {
-                let next =
-                    resolve_type_declared(program, &input.payload, sink.as_deref_mut(), pass);
-                if next != input.payload {
-                    updates.push(SlotUpdate::DeltaInput(module_index, slot, next));
-                }
+        resolve_written_queries(
+            program,
+            module_index,
+            sink.as_deref_mut(),
+            pass,
+            &mut updates,
+        );
+    }
+    (updates, struct_changed)
+}
+
+/// TYPE-18: collect changes to the module's written types and delta inputs.
+fn resolve_written_queries(
+    program: &Program,
+    module_index: usize,
+    mut sink: Option<&mut Diagnostics>,
+    pass: &mut QueryPass,
+    updates: &mut Vec<SlotUpdate>,
+) {
+    let module = &program.modules[module_index];
+    for (slot, written) in module.annotations().enumerate() {
+        if type_has_deferred_query(&written.ty)
+            && is_declaration_level(program, module_index, module.annotation_keys[slot])
+        {
+            let next = resolve_type_declared(program, &written.ty, sink.as_deref_mut(), pass);
+            if next != written.ty {
+                updates.push(SlotUpdate::Written(module_index, slot, next));
             }
         }
     }
-    (updates, struct_changed)
+    for (slot, input) in module.delta_inputs.iter().enumerate() {
+        if type_has_deferred_query(&input.payload)
+            && is_declaration_level(program, module_index, input.key)
+        {
+            let next = resolve_type_declared(program, &input.payload, sink.as_deref_mut(), pass);
+            if next != input.payload {
+                updates.push(SlotUpdate::DeltaInput(module_index, slot, next));
+            }
+        }
+    }
 }
 
 fn apply_updates(program: &mut Program, updates: Vec<SlotUpdate>) {
@@ -1146,6 +1177,8 @@ fn evaluate_deferred_declared(
     };
     let should_report = final_pass && pass.diagnosed.insert(expr_at);
     let constants = Constants::default();
+    let test = (module.declarations.get(declaration)).is_some_and(|declared| declared.test_only);
+    constants.see(crate::TestCandidateScope::of(program, module, test));
     let mut depends_on_instance = false;
     let mut queries = Vec::new();
     outermost_type_queries(&node, &mut queries);
@@ -1186,6 +1219,7 @@ fn evaluate_deferred_declared(
         parameter: &parameter,
         arguments: &arguments,
         type_packs: &[],
+        present: &[],
         constants: &constants,
     };
     let read = crate::constant::typed((node.owner, node.used), expected, &scope);
@@ -1200,7 +1234,7 @@ fn evaluate_deferred_declared(
         _ if !final_pass => pending,
         Ok(_) => {
             if should_report && let (Some(sink), Some(place)) = (sink, place) {
-                let why = Refused::unvalued(program, (node.owner, node.used), failed);
+                let why = Refused::unvalued(program, (node.owner, node.used), failed, &constants);
                 sink.emit(why.report(expr_at, place));
             }
             ConstantValue::Unknown
@@ -1439,11 +1473,11 @@ impl<'a> Typer<'a> {
                 let Some(id) = declared else {
                     continue;
                 };
-                // TYPE-18, ERR-12: replay starts outside the enclosing
-                // guard. Only unrefined parameters can use the signature.
+                // TYPE-18, ERR-12, FN-12: replay starts outside the guard
+                // and hook. A payload read also needs its captured type.
                 #[cfg(test)]
                 PARAMETER_PROBES.set(PARAMETER_PROBES.get() + 1);
-                if !present && parameters.contains(at) {
+                if !present && !self.reads_payload(id) && parameters.contains(at) {
                     continue;
                 }
                 if self.flow.provisional_locals().contains_key(&id) {

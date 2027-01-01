@@ -330,9 +330,9 @@ struct NullableDriver {
         if (step.value() == -2) {
             hglrt::fn_invalidate(out);
         } else if (step.value() == -1) {
-            hglrt::publish_nullable(out, std::optional<i64>{});
+            hglrt::publish(out, std::optional<i64>{});
         } else {
-            hglrt::publish_nullable(out, std::optional<i64>{step.value()});
+            hglrt::publish(out, std::optional<i64>{step.value()});
         }
     }
 };
@@ -360,16 +360,16 @@ struct NullableCombinerNode {
 
     static void eval(hgraph::In<"acc", Nullable> acc, hgraph::In<"member", Nullable> member,
                      hgraph::Out<Nullable> out) {
-        const auto a = hglrt::nullable_value(acc);
-        const auto m = hglrt::nullable_value(member);
+        const auto a = hglrt::checked_whole(acc);
+        const auto m = hglrt::checked_whole(member);
         if (!a.has_value() && !m.has_value()) {
-            hglrt::publish_nullable(out, std::optional<i64>{100});
+            hglrt::publish(out, std::optional<i64>{100});
         } else if (!a.has_value()) {
-            hglrt::publish_nullable(out, std::optional<i64>{200 + *m});
+            hglrt::publish(out, std::optional<i64>{200 + *m});
         } else if (!m.has_value()) {
-            hglrt::publish_nullable(out, std::optional<i64>{*a + 1000});
+            hglrt::publish(out, std::optional<i64>{*a + 1000});
         } else {
-            hglrt::publish_nullable(out, std::optional<i64>{*a + *m});
+            hglrt::publish(out, std::optional<i64>{*a + *m});
         }
     }
 };
@@ -397,7 +397,7 @@ struct ReadNullableProbe {
             out.set(i64{-1});
             return;
         }
-        const auto held = hglrt::nullable_value(value);
+        const auto held = hglrt::checked_whole(value);
         out.set(held.has_value() ? *held : i64{-2});
     }
 };
@@ -406,7 +406,7 @@ struct ReadNullableProbe {
 struct AppendOptional {
     static void eval(hgraph::In<"acc", TS<i64>> acc, hgraph::In<"digit", Nullable> digit,
                      hgraph::Out<TS<i64>> out) {
-        out.set(acc.value() * 10 + hglrt::nullable_value(digit).value_or(5));
+        out.set(acc.value() * 10 + hglrt::checked_whole(digit).value_or(5));
     }
 };
 
@@ -605,6 +605,41 @@ struct FoldScaled {
                                             std::get<1>(captures.value()));
     }
 };
+
+// FN-3, FN-14, RED-5: slots 0 and 3 denote one connection in this
+// branch. Both registrations (step and present) must preserve that alias.
+struct AliasedFold {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> acc, Port<TS<i64>> member,
+                                 hgraph::Scalar<"captures", FoldScaled::captures_type> captures) {
+        const auto read = [&](auto scale) {
+            return hglrt::shared_node<FoldScaledNode>(wiring, acc, member, scale, scale);
+        };
+        const auto left = read(std::get<0>(captures.value()));
+        const auto right = read(std::get<1>(captures.value()));
+        CHECK(left.erased().peered_node() == right.erased().peered_node());
+        CHECK(left.erased().peered_node() != read(member).erased().peered_node());
+        return left;
+    }
+};
+
+struct AliasedBranch {
+    static constexpr auto name = "test::aliased_branch";
+
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> scale, Port<Growing> items,
+                                 Port<TS<i64>> seed, Port<TS<i64>> offset) {
+        return hglrt::ordered_list_reduce<AliasedFold>(wiring, items, seed,
+                                                       FoldScaled::captures_type{scale, offset});
+    }
+};
+
+TEST_CASE("RED-5, FN-3: ordered steps inherit the enclosing branch's aliases") {
+    hgraph::Wiring wiring;
+    const auto items = list_from(wiring, {whole({1, 2})});
+    const auto seed = seed_from(wiring, Dense<i64>{5});
+    const auto scale = replayed(wiring, Dense<i64>{10});
+    const std::array inputs{scale.erased(), items.erased(), seed.erased(), scale.erased()};
+    (void)hglrt::compile_child<AliasedBranch>(wiring, hglrt::Calls::inputs(inputs));
+}
 
 /// A branch whose own inputs, at indices 0 and 3, its fold captures.
 struct FoldBranch {

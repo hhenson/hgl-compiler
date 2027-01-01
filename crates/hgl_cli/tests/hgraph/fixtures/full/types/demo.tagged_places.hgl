@@ -1,0 +1,108 @@
+module demo.tagged_places
+
+# GEN-5l, GEN-5d, TYPE-16, ERR-2 (#4502): a candidate that takes a written
+# tag as the result it is comes before one that widens it to a delta.
+operator passed<T, U>(item: T, other: U) -> str
+impl const fn passed<V>(item: result<i64, V>, other: V) -> str => "exact"
+impl const fn passed(item: delta<result<i64, str>?>, other: str) -> str => "delta"
+
+operator failed<T, U>(item: T, other: U) -> str
+impl const fn failed<V>(item: result<V, i64>, other: V) -> str => "exact"
+impl const fn failed(item: delta<result<str, i64>?>, other: str) -> str => "delta"
+
+operator unbound<T>(item: T) -> str
+impl const fn unbound<V>(item: result<V, error>) -> str => "exact"
+impl const fn unbound(item: delta<result<i64, error>?>) -> str => "delta"
+
+test a_delta_widens_a_tag {
+    assert passed(ok(1), "a") == "exact"
+    assert failed(err(1), "a") == "exact"
+    let held: result<i64, error> = ok(1)
+    assert unbound(held) == "exact"
+    # ERR-2, GEN-2b: the payload alone does not bind `V`.
+    assert unbound(ok(1)) == "delta"
+}
+
+# CTRL-10, GEN-5l: a block and an `if` pass their place to the tag.
+operator failure<T, U>(item: T, other: U) -> str
+impl const fn failure<S>(item: result<S, i64>, other: S) -> str => "exact"
+impl const fn failure(item: result<str, i64?>, other: str) -> str => "nullable"
+
+operator success<T, U>(item: T, other: U) -> str
+impl const fn success<S>(item: result<i64, S>, other: S) -> str => "exact"
+impl const fn success(item: result<i64?, str>, other: str) -> str => "nullable"
+
+test a_block_and_a_branch_compare_the_payload {
+    assert failure(err(1), "a") == "exact"
+    assert failure({ err(1) }, "a") == "exact"
+    assert failure(if true { err(1) } else { err(2) }, "a") == "exact"
+    assert success(ok(1), "a") == "exact"
+    assert success({ ok(1) }, "a") == "exact"
+    assert success(if true { ok(1) } else { ok(2) }, "a") == "exact"
+}
+
+# GEN-41, GEN-5e: an entry of a collection supplies its payload.
+abstract struct Base { count: i64 }
+abstract struct Near : Base {}
+struct Leaf : Near {}
+
+operator nearer_list<A>(items: A) -> str
+operator nearer_set<A>(items: A) -> str
+operator nearer_dict<A>(items: A) -> str
+impl const fn nearer_list(items: list<result<Base, str>>) -> str => "base"
+impl const fn nearer_list(items: list<result<Near, str>>) -> str => "near"
+impl const fn nearer_list(items: list<result<str, Base>>) -> str => "base"
+impl const fn nearer_list(items: list<result<str, Near>>) -> str => "near"
+impl const fn nearer_set(items: set<result<Base, str>>) -> str => "base"
+impl const fn nearer_set(items: set<result<Near, str>>) -> str => "near"
+impl const fn nearer_set(items: set<result<str, Base>>) -> str => "base"
+impl const fn nearer_set(items: set<result<str, Near>>) -> str => "near"
+impl const fn nearer_dict(items: dict<str, result<Base, str>>) -> str => "base"
+impl const fn nearer_dict(items: dict<str, result<Near, str>>) -> str => "near"
+impl const fn nearer_dict(items: dict<str, result<str, Base>>) -> str => "base"
+impl const fn nearer_dict(items: dict<str, result<str, Near>>) -> str => "near"
+
+test an_entry_supplies_the_nearer_parent {
+    assert nearer_list([ok(Leaf(count: 1))]) == "near"
+    assert nearer_list([err(Leaf(count: 1))]) == "near"
+    assert nearer_set({ok(Leaf(count: 1)),}) == "near"
+    assert nearer_set({err(Leaf(count: 1)),}) == "near"
+    assert nearer_dict({"a": ok(Leaf(count: 1))}) == "near"
+    assert nearer_dict({"a": err(Leaf(count: 1))}) == "near"
+}
+
+# One candidate is better at `tag` and the other at `items`.
+operator crossed_list<A, B>(items: A, tag: B) -> str
+operator crossed_set<A, B>(items: A, tag: B) -> str
+operator crossed_dict<A, B>(items: A, tag: B) -> str
+impl const fn crossed_list(items: list<result<Base, str>>, tag: i64) -> str => "base"
+impl const fn crossed_list<U>(items: list<result<Near, str>>, tag: U) -> str => "near"
+impl const fn crossed_list(items: list<result<str, Base>>, tag: i64) -> str => "base"
+impl const fn crossed_list<U>(items: list<result<str, Near>>, tag: U) -> str => "near"
+impl const fn crossed_set(items: set<result<Base, str>>, tag: i64) -> str => "base"
+impl const fn crossed_set<U>(items: set<result<Near, str>>, tag: U) -> str => "near"
+impl const fn crossed_set(items: set<result<str, Base>>, tag: i64) -> str => "base"
+impl const fn crossed_set<U>(items: set<result<str, Near>>, tag: U) -> str => "near"
+impl const fn crossed_dict(items: dict<str, result<Base, str>>, tag: i64) -> str => "base"
+impl const fn crossed_dict<U>(items: dict<str, result<Near, str>>, tag: U) -> str => "near"
+impl const fn crossed_dict(items: dict<str, result<str, Base>>, tag: i64) -> str => "base"
+impl const fn crossed_dict<U>(items: dict<str, result<str, Near>>, tag: U) -> str => "near"
+
+test crossed_lists {
+    # expect-error(operator, "operator.ambiguous")
+    assert crossed_list([ok(Leaf(count: 1))], 0) == "near"
+    # expect-error(operator, "operator.ambiguous")
+    assert crossed_list([err(Leaf(count: 1))], 0) == "near"
+}
+test crossed_sets {
+    # expect-error(operator, "operator.ambiguous")
+    assert crossed_set({ok(Leaf(count: 1)),}, 0) == "near"
+    # expect-error(operator, "operator.ambiguous")
+    assert crossed_set({err(Leaf(count: 1)),}, 0) == "near"
+}
+test crossed_dictionaries {
+    # expect-error(operator, "operator.ambiguous")
+    assert crossed_dict({"a": ok(Leaf(count: 1))}, 0) == "near"
+    # expect-error(operator, "operator.ambiguous")
+    assert crossed_dict({"a": err(Leaf(count: 1))}, 0) == "near"
+}

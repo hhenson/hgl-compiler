@@ -27,11 +27,11 @@ use hgl_analyser::Program;
 use hgl_diagnostics::{Category, Diagnostics, Severity};
 use hgl_driver::case_outcome::{CaseOutcome, place};
 use hgl_driver::cases::{Action, NativeTest, TestCase};
-use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
+use hgl_driver::launch::{Host, print_cases, write_record};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::report::{
-    count, print_empty_test_selection, print_problems, print_report, report as print_diagnostics,
+    Warnings, count, print_empty_test_selection, print_report, report as print_diagnostics,
 };
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
@@ -156,6 +156,7 @@ fn declined(command: &str) -> ExitCode {
 }
 
 /// What the target writes for `program`.
+#[cfg(test)]
 fn transpiled(program: &Program, diagnostics: &mut Diagnostics) -> Output {
     hgl_rust::transpile(&lower(program, diagnostics), diagnostics)
 }
@@ -185,21 +186,35 @@ fn test(
         ..
     } = parse_sources(&inputs, arguments.limits.limits(), None, true)?;
     let mut prepared =
-        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
+        hgl_runner::prepare(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };
-    hgl_driver::report::Warnings::new(&sources, &prepared.report.surviving).show()?;
+    // ERR-10, MESH-10: lowering has warnings too, also of a selection that
+    // no target runs.
+    let warn = |analysed: &Diagnostics| {
+        let (limits, passes) = (CALLABLE_LIMITS, RETURNING_PASSES);
+        Warnings::checked(&sources, &program, analysed, limits, passes).show()
+    };
     if let Some(shown) = hgl_driver::report::checked_selection(
         &sources,
         &mut prepared.report,
         selection,
         arguments.results_json.as_deref(),
+        warn,
     ) {
         return Ok(write_record(record, &[], shown));
     }
-    // What is not written blocks tests, and is reported with each of them.
-    let output = transpiled(&program, &mut Diagnostics::new());
+    // The lowered program is dropped before Cargo starts.
+    let (output, warnings) = {
+        let mut diagnostics = prepared.report.surviving.clone();
+        let lowered = lower(&program, &mut diagnostics);
+        let warnings = Warnings::lowered(&sources, &diagnostics);
+        // What is not written blocks tests, and is reported with each of them.
+        let output = hgl_rust::transpile(&lowered, &mut diagnostics);
+        (output, warnings)
+    };
+    warnings.show()?;
     Ok(run_tests(
         &output,
         &prepared.report,
@@ -225,10 +240,7 @@ fn run_tests(
     let json = arguments.results_json.as_deref();
     let cases = report.cases.iter();
     let cases: Vec<_> = cases.map(|case| test_case(case, output, sources)).collect();
-    let chosen = match select_tests(&cases, selection) {
-        Ok(chosen) => chosen,
-        Err(problems) => return print_problems(sources, &problems),
-    };
+    let chosen: Vec<_> = cases.iter().collect();
     if chosen.is_empty() {
         let shown = print_empty_test_selection(selection.source_files.is_some(), json);
         return write_record(record, &[], shown);
@@ -238,8 +250,12 @@ fn run_tests(
         return print_cases(&chosen, Err("the target gave it no outcome"), record, json);
     }
     // The workspace's lock is held until the last test has ended.
-    let built = Workspace::open(arguments.keep.as_deref(), source_paths)
-        .and_then(|workspace| Ok((workspace.build(output, arguments.jobs)?, workspace)));
+    let built = Workspace::open(arguments.keep.as_deref(), source_paths).and_then(|workspace| {
+        Ok((
+            workspace.build(output, arguments.jobs, arguments.optimisation)?,
+            workspace,
+        ))
+    });
     match built {
         Ok((built, workspace)) => {
             let jobs = arguments.jobs.map(|jobs| jobs.to_string());
@@ -269,9 +285,8 @@ fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
             Some(blocked) => Action::Checked(CaseOutcome::blocked(blocked, sources)),
             None => Action::Run(NativeTest {
                 module: test.module.clone(),
-                // A module's tests are launched together. The path names
-                // their results files, which are numbered.
-                stem: test.module.clone(),
+                // Keep numbered results files clear of Windows device names.
+                stem: format!("test-{}", test.module),
                 timeout: test.limit(),
                 // ERR-1, TST-3: the host numbers statements from one,
                 // including those sharing an HGL source line.

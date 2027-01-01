@@ -240,7 +240,7 @@ Outcome bounded(Body body, std::chrono::microseconds limit, std::chrono::millise
 
 } // namespace
 
-Registration::Registration(std::string_view name, Body body) {
+Registration::Registration(const char* name, Body body) {
     registered().emplace(std::string{name}, body);
 }
 

@@ -73,7 +73,9 @@ A `switch` in a value function compares its selector with each label, a
 constant of the selector's type, and runs the case that matches. There
 is no fallthrough, and a `switch` has no value, so each case returns
 ([CTRL-6][control], [CTRL-12][control]). The cases cover every member of
-the enum, so no `default` is needed:
+the enum, so the empty `default` can never run. Adding a status makes
+that path reachable. The compiler then reports a missing return until
+the function handles the new status ([FN-7][functions]).
 
 ```hgl
 const fn is_closed(status: Status) -> bool {
@@ -83,6 +85,7 @@ const fn is_closed(status: Status) -> bool {
         case .filled: return true
         case .cancelled: return true
         case .expired: return true
+        default: {}
     }
 }
 ```
@@ -353,19 +356,11 @@ From this directory, run the tests on the hgraph target:
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.order_lifecycle::a_filled_order_takes_no_more_events
+...
 passed   executable  examples.order_lifecycle::an_order_fills_in_parts
-passed   executable  examples.order_lifecycle::an_unfinished_order_expires
-passed   executable  examples.order_lifecycle::an_order_with_no_event_expires
-passed   executable  examples.order_lifecycle::a_fill_as_the_order_expires_is_too_late
-passed   executable  examples.order_lifecycle::a_cancelled_order_does_not_expire
-passed   executable  examples.order_lifecycle::the_text_follows_the_status
-passed   executable  examples.order_lifecycle::a_closing_note_waits_for_the_order_to_close
-passed   executable  examples.order_lifecycle::each_event_plays_after_the_one_before
-passed   executable  examples.order_lifecycle::a_cancel_needs_no_fill
-passed   executable  examples.order_lifecycle::a_fill_the_graph_writes_is_filled_at_its_start
-rejection cases: 0 passed, 0 failed
-executable cases: 11 passed, 0 failed, 0 not run
+...
 ```
 
 Run the application. It prints each publication of the entry's result

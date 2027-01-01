@@ -4,6 +4,7 @@
 use super::inputs::reader_read;
 use super::{Builder, Held, Operand, Unwritten, Wired};
 use crate::selection::{Output, Step, bind_expression};
+use crate::types::has_members;
 use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Value};
 use hgl_analyser::{Detail, NamedKind, Phase, Scalar, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
@@ -24,8 +25,9 @@ pub enum ReadKind {
     /// Read the property at this position, of a native value (NATIVE-6) or of
     /// a scalar (TYPE-2, TYPE-24).
     Property(usize),
-    /// ERR-12, TIME-9: project the present payload, clearing the output on
-    /// null. A guard may prove presence, or a child endpoint may need it.
+    /// ERR-12: project the payload that a guard proved present, clearing the
+    /// output on null. A struct, tuple or collection uses a port selection
+    /// ([`super::Selector::Payload`]).
     Present,
     /// OPS-2: equality (true) or inequality, with null or a second input.
     Compare(bool),
@@ -96,6 +98,10 @@ pub(super) fn reader_chain(mut value: &Expr) -> Vec<Read> {
 impl Builder<'_, '_> {
     pub(super) fn refined(&mut self, value: &Expr, local: usize, ty: &Type) -> Operand {
         let of = Operand::Local { local };
+        // TYPE-9: V's own children are there already.
+        if has_members(&value.ty) && matches!(ty, Type::Nullable(_)) {
+            return self.payload(value.at, Ok(of), ty, &value.ty);
+        }
         let read = Read {
             kind: ReadKind::Present,
             input: ty.clone(),
@@ -202,8 +208,10 @@ impl Builder<'_, '_> {
                 let unit = &self.site.program.modules[module];
                 // GEN-39c, GEN-40: the phase of a mesh or a dispatch is that of
                 // its default block, and another implementation may answer.
+                // GEN-6d: a contextual read follows the callback's success tag.
                 if unit.phases.get(index).copied().flatten() == Some(Phase::Node)
                     && !unit.declarations[index].kind.chooses_per_program()
+                    && crate::calls::first_result_step(self.site.program, input).is_none()
                     && matches!(unit.details.get(index),Some(Detail::Callable(signature)) if !signature.reference)
                 {
                     return Some(self.call(input, Held::default()).map(|operand| {
@@ -273,8 +281,8 @@ pub fn property(value: &Expr) -> Option<&Expr> {
 }
 
 /// True where a connection of `ty` is compared by one reader: a nullable with
-/// null, and, where it has `another` connection beside it, one of a scalar or
-/// a tuple (OPS-2).
+/// null, and, where it has `another` connection beside it, one of a scalar, a
+/// tuple or a struct (OPS-2).
 fn compared(ty: &Type, another: bool) -> bool {
     // ERR-12, TYPE-9: a null test can inspect the held optional of an
     // atomic connection without expanding its payload into children.
@@ -285,8 +293,18 @@ fn compared(ty: &Type, another: bool) -> bool {
         return false;
     };
     match **payload {
-        Type::Scalar(_) | Type::Tuple(_) => true,
-        Type::Error | Type::Result { .. } | Type::Named { .. } => !another,
+        Type::Scalar(_)
+        | Type::Tuple(_)
+        | Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => true,
+        Type::Error
+        | Type::Result { .. }
+        | Type::Named { .. }
+        | Type::List { .. }
+        | Type::Set(_)
+        | Type::Dict { .. } => !another,
         _ => false,
     }
 }
@@ -302,14 +320,7 @@ pub fn null_test(value: &Expr) -> Option<(&Expr, bool)> {
     else {
         return None;
     };
-    let null = |side: &Expr| {
-        // GEN-8, TYPE-14: a generic argument can materialize a typed null.
-        let literal = match &side.kind {
-            ExprKind::NullableValue(inner) => &inner.kind,
-            kind => kind,
-        };
-        matches!(literal, ExprKind::Literal(Value::Null))
-    };
+    let null = |side: &Expr| matches!(side.kind.placed_literal(), Some(Value::Null));
     let tested = match (null(left), null(right)) {
         (true, false) => right,
         (false, true) => left,

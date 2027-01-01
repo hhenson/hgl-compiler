@@ -16,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace hglrt {
 
@@ -23,15 +24,13 @@ namespace hglrt {
 
 namespace detail {
 
-/// Whether `input` published in the cycle (END-2). A struct, a tuple or a list
-/// with no valid part has no value (END-7) and publishes nothing, as when a
-/// list in it is given another size, where hgraph reports a write that reached
-/// it. Any other form is asked by hgraph's own `modified`, and so is each
-/// first: the parts of a quiet input are not walked.
+/// TIME-3, END-2: use the same publication test as an explicit `modified`
+/// for composites. Other inputs report publications directly.
 template <class E>
 bool published(const E& input) {
-    if constexpr (requires { endpoint_read<schema_of<E>>::valid(input); }) {
-        return input.modified() && fn_valid(input);
+    if constexpr (requires { endpoint_read<schema_of<E>>::valid(input); } ||
+                  requires { requires can_resize<schema_of<E>>; }) {
+        return fn_modified(input);
     } else {
         return input.modified();
     }
@@ -61,13 +60,37 @@ bool ticked(const E& input) {
 /// supplies the fallback.
 [[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty);
 
+namespace detail {
+
+/// TIME-3, TIME-10: hgraph follows a struct, a tuple or a fixed list through a
+/// reference by a link for each part. When the reference comes to designate
+/// nothing it unbinds each link and tells the readers of that part, but not
+/// those of the whole. This makes the reader of the whole `input` observe each
+/// part too, or no longer. Does nothing for another input.
+void watch_parts(const hgraph::TSInputView& input, bool watch);
+
+/// Whether a part of such an `input` has no source now.
+[[nodiscard]] bool has_unbound_part(const hgraph::TSInputView& input);
+
+} // namespace detail
+
 /// What a node's state keeps of an input from one evaluation to the next,
 /// for `LossWatch`.
 struct InputRecord {
     /// Whether it was valid while active as the evaluation ended.
     bool valid{false};
+    /// Whether it was active then.
+    bool active{false};
     /// The failure count for detecting skipped evaluations.
     std::uint64_t failures{failures_interrupting_evaluation()};
+};
+
+/// The state of a lifted call's node that asks what woke it (FN-11, TIME-3).
+struct InputRecords {
+    /// The cycle the node started in (CTRL-2).
+    hgraph::DateTime started{};
+    /// One for each input that the call runs without.
+    std::vector<InputRecord> of{};
 };
 
 /// Whether an active input lost its value in this evaluation (TIME-3,
@@ -90,9 +113,20 @@ template <class E>
 class [[nodiscard]] LossWatch {
   public:
     LossWatch(const E& input, InputRecord& record, hgraph::DateTime started)
-        : input_(input), record_(record), lost_(!fn_valid(input) && loses(input, record, started)) {}
+        : input_(input), record_(record), moved_(moves(input, record, started)),
+          lost_(moved_ && !fn_valid(input) && loses(input, record, started)) {}
     ~LossWatch() {
-        record_ = {.valid = fn_is_active(input_) && fn_valid(input_),
+        const bool active = fn_is_active(input_);
+        const bool valid = active && (moved_ ? fn_valid(input_) : record_.valid);
+        // Only an input that holds a value can lose one. hgraph keeps the
+        // parts observed while the input follows the same reference.
+        if (valid && (!record_.valid || input_.base().delta_is_sampled_rebind())) {
+            detail::watch_parts(input_.base(), true);
+        } else if (!active && record_.active) {
+            detail::watch_parts(input_.base(), false);
+        }
+        record_ = {.valid = valid,
+                   .active = active,
                    .failures = failures_interrupting_evaluation()};
     }
 
@@ -105,20 +139,41 @@ class [[nodiscard]] LossWatch {
     [[nodiscard]] bool lost() const noexcept { return lost_; }
 
   private:
+    /// False where the input is as valid as `record` says: it was active then,
+    /// no cycle was missed since, and this one moved no value of it. Only a form
+    /// whose validity can take a walk of its entries is asked.
+    static bool moves(const E& input, const InputRecord& record, hgraph::DateTime started) {
+        if constexpr (requires { requires detail::sized_entries<schema_of<E>>; }) {
+            const auto& view = input.base();
+            return !record.active || record.failures != failures_interrupting_evaluation() ||
+                   started == view.evaluation_time() || detail::value_moved(view);
+        } else {
+            return true;
+        }
+    }
+
     static bool loses(const E& input, const InputRecord& record, hgraph::DateTime started) {
         const auto& view = input.base();
         if (started == view.evaluation_time()) {
             return false;
         }
+        const bool failed = record.failures != failures_interrupting_evaluation();
+        // TIME-10: hgraph leaves no record of a reference that came to
+        // designate nothing in the parts it unbinds. The reader held a value
+        // as its last evaluation ended and has missed no cycle since, so it
+        // lost it now. After a failure the record cannot tell when.
+        if (!failed && record.valid && detail::has_unbound_part(view)) {
+            return true;
+        }
         // Use the reader's previous observation when producer evidence is
         // unavailable. After a failure that observation may be stale.
-        const bool failed = record.failures != failures_interrupting_evaluation();
         const bool empty = failed ? view.modified() : record.valid;
         return lost_in_cycle(view, empty).value_or(record.valid || failed);
     }
 
     const E& input_;
     InputRecord& record_;
+    bool moved_;
     bool lost_;
 };
 
@@ -179,3 +234,11 @@ class [[nodiscard]] Lending {
 };
 
 } // namespace hglrt
+
+template <>
+struct hgraph::scalar_descriptor<hglrt::InputRecords> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return TypeRegistry::instance().register_scalar<hglrt::InputRecords>("hglrt.input_records");
+    }
+};

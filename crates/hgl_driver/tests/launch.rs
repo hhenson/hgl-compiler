@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -168,6 +168,58 @@ fn only_written_results_reach_the_callback() {
     );
 }
 
+/// TST-14: the test that a sanitizer stopped has its report, up to 60 lines
+/// from the one that names the fault. Those after it have that line.
+#[test]
+fn a_sanitizer_stop_gives_its_report() {
+    for fault in [
+        "==7==ERROR: AddressSanitizer: container-overflow",
+        "demo.cpp:3:5: runtime error: signed integer overflow",
+    ] {
+        for frames in [2, 80] {
+            let directory = tempfile::tempdir().unwrap();
+            let script = format!(
+                r#"#!/bin/sh
+printf 'start 0\npassed 0\nstart 1\n' > "$1"
+{{
+    echo 'printed before'
+    echo '{fault}'
+    at=0
+    while [ $at -lt {frames} ]; do
+        echo "    #$at frame"
+        at=$((at + 1))
+    done
+    echo '==7==ABORTING'
+}} >&2
+exit 1
+"#
+            );
+            scripted_host(directory.path(), &script, |host, _| {
+                let cases = ["first", "second", "third"].map(runnable);
+                let outcomes = run_cases(&cases.each_ref(), Ok(host), false);
+                assert_eq!(outcomes[0].0, CaseOutcome::Passed);
+                let report: Vec<_> = std::iter::once(fault.to_string())
+                    .chain((0..frames).map(|at| format!("    #{at} frame")))
+                    .chain(["==7==ABORTING".to_string()])
+                    .take(60)
+                    .collect();
+                let stopped = "the executable stopped (exit status: 1)";
+                assert_eq!(
+                    outcomes[1].0,
+                    CaseOutcome::NotRun(format!(
+                        "{stopped} while running this test:\n{}",
+                        report.join("\n")
+                    ))
+                );
+                assert_eq!(
+                    outcomes[2].0,
+                    CaseOutcome::NotRun(format!("{stopped}: {fault} before this test"))
+                );
+            });
+        }
+    }
+}
+
 fn with_missing_executable(directory: &Path, check: impl FnOnce(&Host)) {
     let host = Host {
         directory,
@@ -228,29 +280,27 @@ fn a_results_file_with_the_records_identity_is_kept() {
     assert_eq!(fs::read_to_string(&results).unwrap(), expected);
 }
 
-/// Opens a record in the isolated test child. A FIFO loses its only reader
-/// when this function returns, so the final write fails.
-fn record_at(path: &Path) -> RecordFile {
-    // A pipe opens for writing alone only while it has a reader.
-    let _reader = (path.metadata())
-        .is_ok_and(|found| found.file_type().is_fifo())
-        .then(|| {
-            let mut both = fs::OpenOptions::new();
-            both.read(true).write(true).open(path).unwrap()
-        });
-    RecordFile::create(path, "fixture").unwrap()
-}
-
 /// TST-14: the final record error still reports the failed and unrun cases.
 #[test]
 fn a_final_record_write_error_keeps_exit_one() {
     // Run this test in a child so its real stdout and stderr can be captured
-    // separately. Only the selected test runs there, so another test cannot
-    // spawn a process that inherits the FIFO reader before it closes.
+    // separately and the file-size limit applies only to this test.
     const RECORD_PATH: &str = "HGL_DRIVER_TEST_RECORD_PATH";
+    const FAIL_WRITE: &str = "HGL_DRIVER_TEST_FAIL_RECORD_WRITE";
     const START_WITH_SUCCESS: &str = "HGL_DRIVER_TEST_START_WITH_SUCCESS";
     if let Some(record_path) = std::env::var_os(RECORD_PATH) {
-        let record = record_at(Path::new(&record_path));
+        let record = RecordFile::create(Path::new(&record_path), "fixture").unwrap();
+        if std::env::var_os(FAIL_WRITE).is_some() {
+            use nix::sys::resource::{Resource, getrlimit, setrlimit};
+            use nix::sys::signal::{SigSet, Signal};
+
+            // EFBIG reaches the record writer while the signal stays blocked.
+            let mut blocked = SigSet::empty();
+            blocked.add(Signal::SIGXFSZ);
+            blocked.thread_block().unwrap();
+            let (_, hard) = getrlimit(Resource::RLIMIT_FSIZE).unwrap();
+            setrlimit(Resource::RLIMIT_FSIZE, 0, hard).unwrap();
+        }
         if std::env::var_os(START_WITH_SUCCESS).is_some() {
             assert_eq!(
                 write_record(Some(record), &[], ExitCode::SUCCESS),
@@ -274,10 +324,8 @@ fn a_final_record_write_error_keeps_exit_one() {
     }
 
     let directory = tempfile::tempdir().unwrap();
-    let pipe = directory.path().join("pipe");
-    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
-    assert!(made.unwrap().success());
-    let run = |path: &Path, start_with_success| {
+    let record_path = directory.path().join("record.txt");
+    let run = |fail_write, start_with_success| {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
             .args([
@@ -286,8 +334,13 @@ fn a_final_record_write_error_keeps_exit_one() {
                 "--nocapture",
                 "--quiet",
             ])
-            .env(RECORD_PATH, path)
+            .env(RECORD_PATH, &record_path)
             .current_dir(directory.path());
+        if fail_write {
+            command.env(FAIL_WRITE, "1");
+        } else {
+            command.env_remove(FAIL_WRITE);
+        }
         if start_with_success {
             command.env(START_WITH_SUCCESS, "1");
         } else {
@@ -299,8 +352,8 @@ fn a_final_record_write_error_keeps_exit_one() {
         assert!(output.status.success(), "{stdout}\n{stderr}");
         (stdout, stderr)
     };
-    let (regular_output, regular_errors) = run(&directory.path().join("record.txt"), false);
-    let (broken_output, broken_errors) = run(&pipe, false);
+    let (regular_output, regular_errors) = run(false, false);
+    let (broken_output, broken_errors) = run(true, false);
     // Libtest's elapsed-time line can differ between runs. Compare the
     // printed report up through its executable totals.
     let report = |stdout: String| {
@@ -326,8 +379,11 @@ fn a_final_record_write_error_keeps_exit_one() {
     );
     assert_eq!(report(broken_output), regular_report);
     assert!(regular_errors.is_empty(), "{regular_errors}");
-    let (_, success_path_errors) = run(&pipe, true);
-    let diagnostic = format!("hgl: the record {} cannot be written:", pipe.display());
+    let (_, success_path_errors) = run(true, true);
+    let diagnostic = format!(
+        "hgl: the record {} cannot be written:",
+        record_path.display()
+    );
     for errors in [broken_errors, success_path_errors] {
         assert!(errors.starts_with(&diagnostic), "{errors}");
         assert_eq!(errors.lines().count(), 1, "{errors}");

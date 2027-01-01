@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn the_checked_in_table_reads() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hgl_analyser/layers.toml");
+        let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_analyser/layers.toml");
         let summary =
             Summary::parse(&fs::read_to_string(path).expect("layers.toml")).expect("a table");
         assert!(summary.rows > 0 && summary.uses >= summary.rows);

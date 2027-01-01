@@ -132,7 +132,10 @@ fn every_selected_owner_and_test_has_its_own_outcome() -> Result<()> {
 #[test]
 fn gaps_require_the_exact_failure_and_must_still_occur() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let dir = root.path();
+    // #2847: a Unix directory can itself contain a line-number separator.
+    let dir = &root
+        .path()
+        .join(if cfg!(unix) { "build:1 core" } else { "core" });
     let runtime = &SUITES[2];
     let passing = rows(dir, "programs")?;
     for (table, index, cause, outcome, code) in [
@@ -224,6 +227,8 @@ fn realtime_cases_are_excluded_by_module_and_path() -> Result<()> {
     for folder in ["programs", "realtime"] {
         let root = tempfile::tempdir()?;
         let mut cases = rows(root.path(), folder)?;
+        // #2847: a declaration can have a one-word label.
+        cases[1].site.name = "instantiate".into();
         if folder == "programs" {
             for row in &mut cases {
                 row.site.module.push_str(".realtime");
@@ -238,6 +243,11 @@ fn realtime_cases_are_excluded_by_module_and_path() -> Result<()> {
             &mut BTreeMap::new(),
             false,
         )?;
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("real-time") && p.ends_with("::instantiate"))
+        );
         assert_eq!(
             problems.iter().filter(|p| p.contains("real-time")).count(),
             2
@@ -288,8 +298,11 @@ fn absent_reports_fail_the_gate_after_every_suite_has_run() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir()?;
     let runner = root.path().join("runner");
-    fs::write(&runner, "#!/bin/sh\necho \"$2\" >> \"$0.log\"\nexit 23\n")?;
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    crate::executable::publish_executable(
+        &runner,
+        "#!/bin/sh\necho \"$2\" >> \"$0.log\"\nexit 23\n".as_bytes(),
+        fs::Permissions::from_mode(0o700),
+    );
     assert!(!check(
         &runner,
         root.path(),
@@ -326,8 +339,11 @@ fn regeneration_requires_complete_reports() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dir = root.path();
     let runner = dir.join("runner");
-    fs::write(&runner, "#!/bin/sh\ncp \"$2/results.json\" \"$6\"\n")?;
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700))?;
+    crate::executable::publish_executable(
+        &runner,
+        "#!/bin/sh\ncp \"$2/results.json\" \"$6\"\n".as_bytes(),
+        fs::Permissions::from_mode(0o700),
+    );
     let path = dir.join("unsupported_cases.toml");
     let original = "# Header\n\nold = [\"conformance.runtime::ok\"]\n";
     fs::write(&path, original)?;

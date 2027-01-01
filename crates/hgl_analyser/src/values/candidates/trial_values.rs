@@ -30,7 +30,6 @@ impl Typer<'_> {
         if depth > TRIAL_NESTING {
             return None;
         }
-        let selections: Vec<Selecting> = self.results.selections().to_vec();
         let no_packs = crate::values::dependent_packs::PackTypes::new(&[], &[]);
         let map: Vec<(Location, &Argument)> = combination.iter().map(|(at, a)| (*at, a)).collect();
         let own: Vec<Location> = combination.iter().map(|(at, _)| *at).collect();
@@ -44,10 +43,10 @@ impl Typer<'_> {
                 ty: in_place(&given.value.ty),
                 ..given.value.clone()
             };
-            if let Some(inner) = selections.iter().find(|call| call.at == given.value.at) {
-                let nested = self.trial_values(inner, combination, depth + 1);
+            if let Some(inner) = self.results.trial_selection(given.value.at) {
+                let nested = self.trial_values(&inner, combination, depth + 1);
                 if let AtInstance::Selected(chosen, ..) =
-                    self.select_at_instance(inner, combination, &no_packs, nested)
+                    self.select_at_instance(&inner, combination, &no_packs, nested)
                     && let Some(result) = chosen.result()
                 {
                     value.ty = result.clone();

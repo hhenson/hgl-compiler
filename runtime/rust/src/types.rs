@@ -5,6 +5,7 @@
 
 mod composites;
 mod layout;
+mod member;
 mod scalars;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use std::any::{Any, TypeId};
 use std::cmp::Ordering;
 
 pub use layout::{ListView, Reader, Writer, put, view};
+pub use member::Member;
 pub use scalars::Str;
 
 /// A component of a definition. The function keeps even a generic type's

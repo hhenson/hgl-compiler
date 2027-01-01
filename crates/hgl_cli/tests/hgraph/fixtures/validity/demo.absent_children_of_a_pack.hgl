@@ -1,6 +1,6 @@
 module demo.absent_children_of_a_pack
 
-# eval-run: compiler, 6 tests: reading captured pack entries through endpoints
+# eval-run: compiler, 7 tests: reading captured pack entries through endpoints
 # ERR-14, TIME-1, TIME-9 (#2436)
 # A child of a captured pack entry is read of the entry's endpoint, at
 # a constant key and at one known when it runs (FN-14, FN-19).
@@ -114,31 +114,80 @@ fn both_one(d: dict<str, f64>) -> f64 => both(d)
 fn nested_one(d: dict<str, f64>) -> f64? => nested(d)
 
 test an_absent_constant_child {
-    assert eval called_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
-    assert eval given_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval called_one(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
+    assert eval given_one(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
     assert eval position_one(xs: [[1.0]]) == [null]
-    assert eval is_absent_one(d: [["b": 1.0], ["a": 2.0]]) == [true, false]
-    assert eval straight_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
-    assert eval nested_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
-    assert eval named_one(x: [1], d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
-    assert eval homogeneous_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
-    assert eval bound_one(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval is_absent_one(d: [{"b": 1.0}, {"a": 2.0}]) == [true, false]
+    assert eval straight_one(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
+    assert eval nested_one(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
+    assert eval named_one(x: [1], d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
+    assert eval homogeneous_one(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
+    assert eval bound_one(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
 }
 test an_absent_child_read_for_its_value {
-    assert eval plain_one(d: [["a": 1.0]]) == [1.0]
-    assert raises("value.unset_read") { eval plain_one(d: [["b": 1.0]]) }
+    assert eval plain_one(d: [{"a": 1.0}]) == [1.0]
+    assert raises("value.unset_read") { eval plain_one(d: [{"b": 1.0}]) }
 }
 test a_key_known_when_it_runs {
-    assert eval computed_one(d: [["a": 2.0]]) == [2.0]
-    assert eval computed_called_one(d: [["b": 1.0], ["a": 2.0]], k: ["a"]) == [null, 2.0]
+    assert eval computed_one(d: [{"a": 2.0}]) == [2.0]
+    assert eval computed_called_one(d: [{"b": 1.0}, {"a": 2.0}], k: ["a"]) == [null, 2.0]
 }
 test an_optional_field {
     assert eval field_one(x: [delta<Tagged>(amount: 1), delta<Tagged>(tag: delta<i64?>(value: 3))]) == [null, 3]
 }
 test a_branch_not_taken_reads_nothing {
-    assert eval untaken_one(d: [["b": 1.0]], go: [false]) == [0.0]
+    assert eval untaken_one(d: [{"b": 1.0}], go: [false]) == [0.0]
 }
 test a_child_and_the_whole {
-    assert eval child_and_whole_one(d: [["b": 1.0], ["a": 2.0]]) == [1.0, 4.0]
-    assert eval both_one(d: [["b": 1.0], ["a": 2.0]]) == [11.0, 4.0]
+    assert eval child_and_whole_one(d: [{"b": 1.0}, {"a": 2.0}]) == [1.0, 4.0]
+    assert eval both_one(d: [{"b": 1.0}, {"a": 2.0}]) == [11.0, 4.0]
+}
+
+# ERR-14, FN-19 (#5246): a `let` of a whole entry reads nothing. Its uses are
+# those of the entry, under a guard by either name.
+struct Pair {
+    low: i64
+    high: i64
+}
+fn held(d: ...i64) -> i64 {
+    when valid([]) {
+        let v = d[1]
+        if valid(v) { return v }
+        return 0
+    }
+}
+fn held_pair<...Ts>(d: ...Ts) -> i64 {
+    when valid([]) {
+        let v = d[0]
+        if all_valid(v) { return v.low + v.high }
+        if valid(d[0].low) { return v.low }
+        return 0
+    }
+}
+fn held_in_a_call(d: ...i64) -> i64 {
+    when valid([]) {
+        let v = d[1]
+        return (fn() -> i64 {
+            if valid(v) { return v }
+            return 0
+        })()
+    }
+}
+fn held_present(d: ...i64?) -> i64 {
+    when {
+        let v = d[0]
+        if v != null { return v }
+        return 0
+    }
+}
+fn held_one(a: i64, b: i64) -> i64 => held(a, b)
+fn held_pair_one(p: Pair) -> i64 => held_pair(p)
+fn held_in_a_call_one(a: i64, b: i64) -> i64 => held_in_a_call(a, b)
+fn held_present_one(a: i64?) -> i64 => held_present(a)
+
+test a_held_entry_is_read_where_it_is_used {
+    assert eval held_one(a: [1, _], b: [_, 5]) == [0, 5]
+    assert eval held_pair_one(p: [delta<Pair>(low: 1), delta<Pair>(high: 2)]) == [1, 3]
+    assert eval held_in_a_call_one(a: [1, _], b: [_, 5]) == [0, 5]
+    assert eval held_present_one(a: [null, 4]) == [0, 4]
 }

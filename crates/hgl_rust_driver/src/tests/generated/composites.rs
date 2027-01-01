@@ -1,0 +1,197 @@
+//! Structs, tuples and lists of a fixed length between nodes, by the record that
+//! both targets give.
+
+use super::*;
+
+/// FN-3, UNIT-2, UNIT-7, ERR-17: a struct of another module, a struct result that a
+/// failing default ends early, two equal calls that are one node, and a struct
+/// with a text, given on from node to node. EXPR-7, CTRL-12, TYPE-9: a fixed list in
+/// a local and one that an `atomic` holds are read as any list is.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composites_compile_in_the_other_places() {
+    let types = "module types
+export struct Named {
+    name: str
+    size: i64
+}
+export fn named(size: i64) -> Named {
+    when { return Named(size: size, name: \"a\") }
+}
+";
+    let source = "module m
+use types as t
+const fn step() -> i64 => 1 + 1
+const fn offset(x: i64, by: i64 = step()) -> i64 => x + by
+fn grown(x: i64) -> t::Named => t::named(offset(x))
+fn size(n: t::Named) -> i64 { when all_valid(n) { return n.size * len(n.name) } }
+fn both(x: i64) -> i64 => size(t::named(x)) + size(t::named(x)) + size(grown(x))
+fn row(x: i64) -> list<tuple<i64, bool>, 2> { when { return [(x, true), (x + 1, false)] } }
+fn picked(x: i64) -> i64 {
+    let made = row(x)
+    return made[1][0]
+}
+fn plain(x: i64) -> i64 {
+    when {
+        let xs: list<i64, 2> = [x, x + 1]
+        var sum = xs[1]
+        for v in xs { sum += v }
+        return sum
+    }
+}
+fn pair_of(x: i64) -> atomic<list<i64, 2>> { when { return [x, x + 1] } }
+fn held(xs: atomic<list<i64, 2>>) -> i64 {
+    when {
+        var sum = xs[0]
+        for v in xs { sum += v }
+        return sum
+    }
+}
+fn passed(xs: atomic<list<i64, 2>>) -> atomic<list<i64, 2>> { when { return xs } }
+fn holds(x: i64) -> i64 => held(passed(pair_of(x)))
+test runs {
+    assert eval both([1, 2]) == [5, 8]
+    assert eval picked([1, 2]) == [2, 3]
+    assert eval plain([1, 2]) == [5, 8]
+    assert eval holds([1, 2]) == [4, 7]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("types.hgl", types), ("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\n\
+         test m::runs\neval 32\ncell 0 5\ncell 1 8\nended\n\
+         eval 33\ncell 0 2\ncell 1 3\nended\n\
+         eval 34\ncell 0 5\ncell 1 8\nended\n\
+         eval 35\ncell 0 4\ncell 1 7\nended\npassed\n"
+    );
+}
+
+/// TYPE-3, TYPE-5, TYPE-9, CTRL-7, ERR-8, TIME-9a: a struct with a field of each kind as the
+/// result of a branch and of a `capture`, as an entry of a dictionary, and cast from its
+/// generic parent; a list of structs; and two applications of one struct in one graph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn fields_of_each_kind_go_everywhere() {
+    // The check of changed fixtures reads this file, so what the analyser says of it is seen
+    // before the program is built.
+    let source = include_str!("../../../tests/goldens/composite_fields/composite_fields.hgl");
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 8]);
+}
+
+/// END-3, END-4, TIME-3: losing a field publishes a removal while a
+/// sibling still holds a value. Losing the last field only wakes the reader.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_removal_ticks_a_still_valid_struct() {
+    let source = "module m
+struct Pair {
+    a: i64
+    b: i64
+}
+fn tick(p: Pair) -> i64 { when modified(p) { return 1 } }
+fn watch(d: dict<i64, i64>, b: i64) -> i64 => tick(Pair(a: d[0], b: b))
+test loss {
+    assert eval watch([{0: 7}, delta<dict<i64, i64>>(removed: {0,})], [8, _]) == [1, 1]
+    assert eval watch([{0: 7}, delta<dict<i64, i64>>(removed: {0,})], [_, _]) == [1, _]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\n\
+         test m::loss\neval 9\ncell 0 1\ncell 1 1\nended\n\
+         eval 10\ncell 0 1\nended\npassed\n"
+    );
+}
+
+/// FN-3, CTRL-1, CTRL-10. Both arms and a block-local copy must give the
+/// caller the selected row after the inner scope has ended.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composite_arguments_outlive_their_scopes() {
+    let source = "module m
+fn first(xs: list<i64, 2>) -> i64 => xs[0]
+fn choose(a: list<i64, 2>, b: list<i64, 2>, const flag: bool) -> i64 {
+    let chosen = first(if flag { a } else { b })
+    return chosen + first({
+        let saved = b
+        saved
+    })
+}
+test rows {
+    assert eval choose([[1, 2]], [[3, 4]], true) == [4]
+    assert eval choose([[1, 2]], [[3, 4]], false) == [6]
+}
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
+/// EXPR-2: a later call argument can rebind a local after an earlier argument
+/// has taken its connection.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn composite_argument_keeps_its_connection_across_a_rebind() {
+    let source = "module m
+fn pick(first: list<i64, 2>, second: list<i64, 2>) -> i64 => first[0]
+fn run_pick(a: list<i64, 2>, b: list<i64, 2>) -> i64 {
+    var xs = a
+    return pick(xs, {
+        xs = b
+        xs
+    })
+}
+test order { assert eval run_pick([[1, 2]], [[3, 4]]) == [1] }
+";
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
+/// EXPR-2, TIME-7. Each index writes the same output it selects from.
+/// The second index must see the first one's write, exactly once.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn output_selectors_finish_before_borrowing_the_parts() {
+    let source = "module m
+fn selected(p: i64) -> list<list<i64, 2>, 2> {
+    inject out
+    when {
+        out[0][0] = p
+        out[1][0] = 0
+        out[1][1] = out[{
+            out[1][0] = out[1][0] + 1
+            0
+        }][{
+            out[1][0] = out[1][0] * 2
+            0
+        }] + out[1][0]
+    }
+}
+fn seen(p: i64) -> i64 {
+    let rows = selected(p)
+    return rows[1][1]
+}
+test indices {
+    assert eval seen([3, 5]) == [5, 7]
+}
+";
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(
+        made,
+        "target hgl-rust\ntest m::indices\neval 21\ncell 0 5\ncell 1 7\nended\npassed\n"
+    );
+}

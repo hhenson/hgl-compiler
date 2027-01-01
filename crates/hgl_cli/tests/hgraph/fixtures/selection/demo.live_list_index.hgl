@@ -39,8 +39,8 @@ test constant_control {
 
 # TYPE-16: a position grown over and given nothing is there, with no value.
 test sparse_growth {
-    let grown = delta<list<i64>>(updated: [3: 9])
-    let filled = delta<list<i64>>(updated: [1: 5])
+    let grown = delta<list<i64>>(updated: {3: 9})
+    let filled = delta<list<i64>>(updated: {1: 5})
     assert eval at([[7], grown, filled], [1]) == [_, _, 5]
     assert eval at([[7], grown, filled], [-1]) == [7, 9, _]
 }
@@ -52,7 +52,7 @@ test the_list_and_the_index_together {
 # GEN-21a: the index ticks and still selects the same child. The child's own
 # publication reaches the reader, and the designation does not tick.
 test the_same_position_publishes {
-    let other = delta<list<i64>>(updated: [1: 9])
+    let other = delta<list<i64>>(updated: {1: 9})
     assert eval at([[7, 8], [9, 8]], [0, -2]) == [7, 9]
     assert eval at([[7, 8], other], [0, -2]) == [7, _]
     assert eval watch_at([0, 1], [[7, 8], [9, 8]], [0, -2]) == [(true, true), (true, false)]

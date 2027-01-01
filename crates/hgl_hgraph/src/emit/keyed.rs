@@ -7,18 +7,19 @@
 //! | --- | --- |
 //! | A temporal value of `set<K>`, of `dict<K, V>` | hgraph's `TSS<K>`, `TSD<K, V'>`, `V'` the form of `V` |
 //! | A set or dictionary used as a constant connection (FN-3) | `::hglrt::constant<T, Schema>` publishes its whole membership or entries once |
-//! | A read of one whole in a hook (TIME-1) | `::hglrt::keyed_value(view)`: an `::hglrt::set` or `::hglrt::dict`, which fails with `value.unset_read` where it is not valid |
-//! | `return value`, `out = value`, of a whole value or a delta (TIME-7) | `::hglrt::keyed_publish(view, value);`: hgraph's whole write of the one, its write of a delta of the other |
+//! | A read of one whole in a hook (TIME-1) | `::hglrt::checked_whole(view)`: an `::hglrt::set` or `::hglrt::dict`, which fails with `value.unset_read` where it is not valid |
+//! | `return value`, `out = value`, of a whole value or a delta (TIME-7) | `::hglrt::publish(view, value);`: hgraph's whole write of the one, its write of a delta of the other |
 //! | `delta_value(view)` (END-3, TYPE-16, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked`: an `::hglrt::set_delta`, `::hglrt::dict_delta` |
 //! | `all_valid(book)` (TIME-9) | `::hglrt::fn_all_valid(book)` |
-//! | `book[key]` read in a hook, as a value or into a `result` (TIME-1, EXPR-7, ERR-14) | `::hglrt::keyed_entry_value(book, key)`, `keyed_entry_result`: an entry the dictionary does not hold, or that is not valid, fails with `value.unset_read` or gives an `err` of it |
+//! | `book[key]` read in a hook, as a value or into a `result` (TIME-1, EXPR-7, ERR-14) | `::hglrt::checked_whole(::hglrt::keyed_child(book, key))`, with `read_as::result` for a result: an entry the dictionary does not hold, or that is not valid, fails with `value.unset_read` or gives an `err` of it |
 //! | `valid(book[key])`, `modified`, `last_modified`, `delta_value` of an entry (TIME-9) | `::hglrt::keyed_entry_valid(book, key)` and the like: an entry the dictionary does not hold is not valid |
+//! | Handlers that can write `out` more than once in one evaluation (TIME-7, END-5) | `::hglrt::KeyedEvaluation`, which stands for `out_` in them: it holds the writes, those of each part of an entry among them (`parts`), gives a read of `out` what they have made, and publishes their net change once |
 //! | `invalidate(out)` (END-4) | the endpoints' `::hglrt::fn_invalidate(out_)`, which the library writes for these forms; no write follows it in one evaluation (TIME-7) |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Whole<T>{value}` for a value written whole; the delta itself for a delta |
 //!
 //! A set's element and a dictionary's key are a scalar, an enum, a bundled
-//! struct, a tuple or a growing list of such, which hgraph holds as a value of
-//! its own (TYPE-1); a dictionary's value is a scalar, an enum, a result, an
+//! struct, a tuple or a growing list of such, or a set of one, which hgraph
+//! holds as a value of its own (TYPE-1); a dictionary's value is a scalar, an enum, a result, an
 //! error, a window, a set,
 //! a dictionary or a tuple of such positions, whose form the library
 //! converts (TIME-1), a struct or a list, whose entry its own form's
@@ -29,25 +30,28 @@
 //! temporal forms.
 //! Nested entries (`book["a"]["b"]`) use the `endpoints` family's view of
 //! the complete path for observations (END-8) and checked payload reads.
+//! So does any other child below an entry at a key known when compiled
+//! (`book["a"].bid`, `desk.quotes["a"]`): it is read alone, whatever its
+//! siblings hold (TIME-1).
 //! A key's child as a graph connection (EXPR-7) is the `references`
 //! family's, a designation of the entry.
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
 use hgl_analyser::{NamedKind, Program, Scalar, Type};
+use hgl_lower::endpoints::{Root, path};
 use hgl_lower::nodes::When;
 use hgl_lower::types::fields_of;
-use hgl_lower::writes::stages_writes;
 
 use super::Emitter;
-use super::endpoints::{capability_type, is_id, optional_child};
+use super::configuration::holds_result;
+use super::endpoints::{capability_type, checked_reader, declared_child, is_id, part_of_payload};
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::natives::is_native_value;
-use super::nodes::{Kind, OUT, Role};
+use super::nodes::{Kind, Role};
 use super::statements::Scope;
 use super::structs::{abstract_atomic, bundled};
 use super::types::cpp_type;
-use super::values::INDENT;
 use crate::runtime;
 
 /// The family of sets and dictionaries.
@@ -57,16 +61,33 @@ pub(super) struct Keyed;
 /// this family writes (TYPE-1, TYPE-14: "A set's element and a dictionary's
 /// key are never null"): a scalar, but `timezone`, `zoned_time` and `any`,
 /// an enum, a struct hgraph holds as a bundle, a tuple or a growing list of
-/// such, and the id of a client or of a request of a service (CSVC-6).
+/// such, the id of a client or of a request of a service (CSVC-6), and a set
+/// of any of these, which is one value as an `atomic<set<K>>` is.
 fn key(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let program = emitter.program;
-    keyable(program, ty, &mut |key| bundled(program, key).is_some()).then_some(())?;
+    let mut member = ty;
+    while let Type::Set(element) = member {
+        member = element;
+    }
+    keyable(program, member, &mut |key| bundled(program, key).is_some()).then_some(())?;
     emitter.named_type(ty)
+}
+
+/// True where `ty` is a set of sets, a dictionary with a set as its key, or a
+/// dictionary of one. No list, tuple or struct takes one as a part yet.
+pub(super) fn keyed_by_set(ty: &Type) -> bool {
+    match ty {
+        Type::Set(element) => matches!(**element, Type::Set(_)),
+        Type::Dict { key, value } => matches!(**key, Type::Set(_)) || keyed_by_set(value),
+        _ => false,
+    }
 }
 
 /// True where hgraph holds a value of `ty` as a member of a set ([`key`]).
 /// `held` says whether a struct has a nominal bundle: a caller that is itself
-/// part of that check keeps its bound of the depth (TYPE-6).
+/// part of that check keeps its bound of the depth (TYPE-6). hgraph hashes a
+/// struct that is a key through its parts, and has no hash of a result: one
+/// that holds a result at any depth is no key here (TYPE-1).
 pub(super) fn keyable(program: &Program, ty: &Type, held: &mut dyn FnMut(&Type) -> bool) -> bool {
     match ty {
         Type::Scalar(scalar) => {
@@ -86,7 +107,11 @@ pub(super) fn keyable(program: &Program, ty: &Type, held: &mut dyn FnMut(&Type) 
             element,
             size: None,
         } => keyable(program, element, held),
-        _ => id(program, ty) || is_native_value(program, ty) || held(ty),
+        _ => {
+            id(program, ty)
+                || is_native_value(program, ty)
+                || (held(ty) && !holds_result(program, ty, &mut Vec::new()))
+        }
     }
 }
 
@@ -100,10 +125,11 @@ pub(super) fn key_connection(program: &Program, ty: &Type) -> Option<Type> {
 }
 
 /// The atomic of `key`, a dictionary's key, where its own temporal form has
-/// parts: a struct's, a tuple's or a list's (TYPE-9).
+/// parts or members: a struct's, a tuple's, a list's or a set's (TYPE-9).
 pub(super) fn whole_key(program: &Program, key: &Type) -> Option<Type> {
-    (matches!(key, Type::Tuple(_) | Type::List { .. }) || bundled(program, key).is_some())
-        .then(|| Type::Atomic(Box::new(key.clone())))
+    (matches!(key, Type::Tuple(_) | Type::List { .. } | Type::Set(_))
+        || bundled(program, key).is_some())
+    .then(|| Type::Atomic(Box::new(key.clone())))
 }
 
 /// True where a connection of `ty` has a dictionary in it, at any depth, whose
@@ -205,24 +231,16 @@ fn schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-// Keyed deltas can cancel inside a keyed child. A tuple, struct or list child
-// publishes each write through its own form, and is not staged.
-// A child that is one endpoint, an atomic, an enum, a result, an error or a
-// nullable, stages as a scalar's does (TIME-7).
-fn staged_shape(ty: &Type) -> bool {
-    match ty {
-        Type::Dict { value, .. } => staged_shape(value),
-        Type::Atomic(_)
-        | Type::Set(_)
-        | Type::Scalar(_)
-        | Type::Error
-        | Type::Result { .. }
-        | Type::Named {
-            kind: NamedKind::Enum | NamedKind::Native,
-            ..
-        } => true,
-        _ => super::nullables::entry(ty),
-    }
+/// Whether the evaluation can hold the writes of a dictionary `out` (TIME-7).
+pub(super) fn holds_out_writes(emitter: &Emitter) -> bool {
+    emitter
+        .temporal
+        .as_ref()
+        .and_then(|context| context.result.as_ref())
+        .is_some_and(|result| {
+            matches!(result, Type::Dict { .. })
+                && super::parts::holds_writes(emitter.program, result)
+        })
 }
 
 impl Family for Keyed {
@@ -240,73 +258,21 @@ impl Family for Keyed {
         ))
     }
 
-    // TIME-1: "A dictionary and an unsized list hold what they hold: a
-    // read of one whole requires its `valid` and no more", as a set's does.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        schema(emitter, ty)?;
-        Some(format!("::{}::keyed_value({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "a complete value of the result's type T, published whole,
-    // or a `delta<T>` (TYPE-16), published as that change": the library
-    // tells the two apart by their C++ types.
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        schema(emitter, ty)?;
-        Some(format!(
-            "::{}::keyed_publish({view}, {value});",
-            runtime::NAMESPACE
-        ))
-    }
-
     // END-5 updates one publication through the evaluation; TIME-7
     // leaves a valid keyed result silent if those changes cancel.
     fn evaluation(
         &self,
         emitter: &mut Emitter<'_>,
         ty: &Type,
-        selected: &[When<'_>],
+        _selected: &[When<'_>],
         handlers: &str,
     ) -> Option<String> {
         schema(emitter, ty)?;
-        let context = emitter.temporal.as_ref()?;
-        let out = context.roles.iter().position(|role| *role == Role::Out)?;
-        // TIME-7, END-5, SET-1: keep direct replay for top-level scalar
-        // dictionaries, whose add/remove deltas cancel quietly (hgraph#2009).
-        // Restoring an empty nested entry can tick (#1070). Sets and atomic
-        // dictionaries needed staging up to hgraph 0.9.36 (hgraph#2188,
-        // hgraph#2198, hgraph#2199) and keep it.
-        let direct = matches!(ty, Type::Dict { value, .. } if matches!(**value, Type::Scalar(_)));
-        if direct
-            || !staged_shape(ty)
-            || context
-                .signature
-                .as_ref()
-                .is_some_and(|signature| signature.reference)
-            || !stages_writes(
-                selected
-                    .iter()
-                    .map(|handler| (handler.body, handler.conditions.iter().copied())),
-                out,
-            )
-        {
-            return None;
-        }
-        let indent = INDENT.repeat(2);
-        let inner: String = handlers
-            .lines()
-            .map(|line| format!("{INDENT}{line}\n"))
-            .collect();
-        let library = runtime::NAMESPACE;
-        Some(format!(
-            "{indent}::{library}::KeyedEvaluation<decltype({OUT})> keyed_evaluation_{{{OUT}}};\n\
-             {indent}keyed_evaluation_.run([&](auto& {OUT}) {{\n{inner}{indent}}});\n"
-        ))
+        super::parts::holds_writes(emitter.program, ty).then_some(())?;
+        emitter
+            .temporal
+            .as_ref()?
+            .staged_handlers("Keyed", "keyed", handlers)
     }
 
     // END-3, TYPE-16: a set's delta "with the properties `added` and
@@ -445,24 +411,27 @@ impl Family for Keyed {
                 scope.read = true;
                 scope.acted = true;
                 let native = if *result {
-                    "keyed_entry_result"
+                    "checked_whole<::hglrt::read_as::result>"
                 } else {
-                    "keyed_entry_value"
+                    "checked_whole"
                 };
-                Some(format!("::{library}::{native}({view}, {key})"))
+                Some(format!(
+                    "::{library}::{native}(::{library}::keyed_child({view}, {key}))"
+                ))
             }
-            ExprKind::Index { .. } if nested_child(emitter, scope, value) => {
+            // TIME-1: a child that its guard admits is read alone. Its entry
+            // and its dictionary can still have parts with no value.
+            ExprKind::Field { .. } | ExprKind::Index { .. }
+                if nested_child(emitter, scope, value)
+                    || below_a_dictionary(emitter, scope, value) =>
+            {
                 let view = emitter.read_endpoint_view(scope, value)?;
                 let at = emitter.source_location(value.at);
                 scope.read = true;
                 scope.acted = true;
-                // TIME-9: an optional position that is not valid is null.
-                let entry = matches!(&value.kind, ExprKind::Index { base, .. } if matches!(base.ty, Type::Dict { .. }));
-                let native = if !entry && optional_child(emitter, scope, value) {
-                    "admitted_value"
-                } else {
-                    "checked_whole"
-                };
+                // TIME-9: an optional field or position that is not valid is null.
+                // The library keeps the check of an entry (`Child::entry`).
+                let native = checked_reader(emitter, scope, value, true, false);
                 Some(format!("::{library}::{native}({view}, {at})"))
             }
             ExprKind::Index { .. } => {
@@ -472,7 +441,9 @@ impl Family for Keyed {
                 };
                 scope.read = true;
                 scope.acted = true;
-                Some(format!("::{library}::keyed_entry_value({view}, {key})"))
+                Some(format!(
+                    "::{library}::checked_whole(::{library}::keyed_child({view}, {key}))"
+                ))
             }
             _ => None,
         }
@@ -482,9 +453,10 @@ impl Family for Keyed {
 /// A child of a dictionary's entry, `book["a"]["b"]` or `rows["a"][0]`, rooted
 /// at an input uses the endpoint family's recursive view, which also represents
 /// a missing parent (TIME-1, EXPR-7, END-8). A bound child stays with that
-/// family's own read path (ERR-14), and what an atomic holds has no child
-/// (TYPE-9). A position of a list or a tuple is this only under an input that
-/// is a dictionary: one of another input is the `lists` or `structs` family's.
+/// family's own read path (ERR-14), and what an atomic or a window holds has
+/// no child (TYPE-9, TYPE-11). A position of a list or a tuple is this only
+/// under an input that is a dictionary: a value read of one below another
+/// input's dictionary is [`below_a_dictionary`]'s.
 fn nested_child(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
     let (ExprKind::Local(local) | ExprKind::Narrowed(local)) = child.place_root().kind else {
         return false;
@@ -500,12 +472,33 @@ fn nested_child(emitter: &Emitter, scope: &Scope, child: &Expr) -> bool {
                         || matches!(base.ty, Type::List { .. } | Type::Tuple(_))
                             && matches!(declared, Type::Dict { .. }))
         )
+        && !part_of_payload(emitter, scope, child)
+}
+
+/// True where `value` is an endpoint of an input that a dictionary's entry is
+/// on the way to: `book["a"].bid`, `desk.quotes["a"]`, `books[0]["a"].bid`
+/// (TIME-1, TYPE-9). The input's own entry, `book["a"]`, is [`entry_of`]'s.
+fn below_a_dictionary(emitter: &Emitter, scope: &Scope, value: &Expr) -> bool {
+    let Some(path) = path(value) else {
+        return false;
+    };
+    let Root::Local(local) = path.root else {
+        return false;
+    };
+    emitter.role(local) == Role::Input
+        && path.steps.len() > 1
+        && path
+            .steps
+            .iter()
+            .any(|step| matches!(step.base.ty, Type::Dict { .. }))
+        && declared_child(emitter, scope, value).is_some()
 }
 
 /// The view of the dictionary input and the C++ of the key, where `read`
 /// is the direct entry `book[key]` of a temporal input of a dictionary this
-/// family writes; `None` where another family writes the read. Nested entries
-/// are answered before this helper.
+/// family writes; `None` where another family writes the read, or where it is
+/// a part of the value an entry holds. Nested entries are answered before this
+/// helper.
 fn entry_of(
     emitter: &mut Emitter,
     scope: &mut Scope,
@@ -523,6 +516,11 @@ fn entry_of(
         return None;
     }
     if nested {
+        // TYPE-9, TYPE-11: an element of an atomic or a window is read of the
+        // value its entry holds.
+        if part_of_payload(emitter, scope, read) {
+            return None;
+        }
         return Some(Err(
             emitter.missing(read.at, "an entry of a dictionary's entry")
         ));

@@ -2,7 +2,6 @@
 //! call or read its payload. Keep those observations append-only so that
 //! Results can undo them and a cached reading can replay them (#1039).
 
-use easy_ext::ext;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -23,20 +22,22 @@ use crate::{
     Declaration, DeclarationKind, Module, OperatorRef, TestCandidateScope, Type, selections::*,
 };
 
-/// The equalities the tests of a program use.
-#[ext(EqualityRecords)]
-impl TestEqualities {
-    pub(super) fn record(&mut self, scope: TestCandidateScope, reports: Reports) {
-        for call in reports.finish(None) {
-            if direct_equality(&call) {
-                self.0.insert(
-                    (scope, call.enclosing.identity.at),
-                    (call.requested, call.outcome),
-                );
-            }
-        }
-    }
+/// The equality that each concrete inequality default called in a reading for
+/// the candidates of `scope` ([`TestEqualities`]).
+pub(super) fn direct_equalities(
+    scope: TestCandidateScope,
+    reports: Reports,
+) -> impl Iterator<Item = ((TestCandidateScope, Location), Decision)> {
+    (reports.finish(None).into_iter())
+        .filter(direct_equality)
+        .map(move |call| {
+            let at = (scope, call.enclosing.identity.at);
+            (at, (call.requested, call.outcome))
+        })
 }
+
+/// Why a call whose selection no reading has completed is not judged.
+const UNJUDGED: &str = "The inputs or output did not settle candidate selection.";
 
 /// GEN-7: whether a known binding depends on a parameter declared at `own`.
 fn names_generic(bindings: &[Option<Binding>], own: &[Location]) -> bool {
@@ -666,6 +667,25 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-8, FN-17: the operator reference at `at` writes the output
+    /// `written`, and is rejected before a candidate of it is judged.
+    pub(super) fn report_written_request(&self, at: Location, written: &Type) {
+        if let Some(reports) = self.results.reports()
+            && super::fit::whole(written)
+        {
+            let requested = Requested {
+                ty: written.clone(),
+                written: true,
+            };
+            let outcome = Outcome::NotJudged { reason: UNJUDGED };
+            reports.push(Event::Decision(
+                at,
+                self.env.test_candidates,
+                Rc::new((Some(requested), outcome)),
+            ));
+        }
+    }
+
     /// GEN-2, GEN-7: an open component cannot decide its own call.
     /// Keep compound contexts for operand inference so their closed
     /// components still reach the corresponding inputs.
@@ -694,8 +714,10 @@ impl<'a> Typer<'a> {
                 .filter_map(|(&at, arg)| Some((at, arg.as_ref()?)))
                 .collect();
             let mut origins = ResultOrigins::default();
-            let among = self.result_intersection(operator, public, &map, &own, Some(&mut origins));
-            if origins.destination(fixed, among.as_deref()).is_some() {
+            let listed = self.result_intersection(operator, public, &map, &own, Some(&mut origins));
+            if let Ok(among) = listed
+                && origins.destination(fixed, among.as_deref()).is_some()
+            {
                 return None;
             }
         }
@@ -724,14 +746,7 @@ impl<'a> Typer<'a> {
             .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
             .map(|generic| generic.at)
             .collect();
-        // An input that the request leaves out stays unknown.
-        let unknown = Binding::Type(Type::Unknown);
-        let map: Vec<_> = public
-            .generics
-            .iter()
-            .zip(found)
-            .map(|(generic, binding)| (generic.at, binding.as_ref().unwrap_or(&unknown)))
-            .collect();
+        let map = super::inference::partial_bindings(&public.generics, found);
         for argument in given.iter_mut().filter(|argument| argument.retried) {
             let Some(slot) = argument.key.public_parameter(public) else {
                 continue;
@@ -775,9 +790,7 @@ impl<'a> Typer<'a> {
                     ty: ty.clone(),
                     written: false,
                 }),
-            outcome: Outcome::NotJudged {
-                reason: "The inputs or output did not settle candidate selection.",
-            },
+            outcome: Outcome::NotJudged { reason: UNJUDGED },
             basis: None,
             members: Vec::new(),
         }
@@ -804,4 +817,20 @@ pub(super) fn unresolved_call<'n>(
         ),
         "GEN-8",
     )
+}
+
+/// GEN-8: true where both reports are of [`unresolved_call`] and name the same
+/// parameters. The callee's name is left out: a call through an alias has the
+/// alias where the body is declared, and the declared name in an instance.
+pub(super) fn same_unresolved(
+    left: &hgl_diagnostics::Diagnostic,
+    right: &hgl_diagnostics::Diagnostic,
+) -> bool {
+    let parameters = |report: &hgl_diagnostics::Diagnostic| {
+        (report.code.as_str() == crate::codes::GENERIC_UNRESOLVED && report.rule == Some("GEN-8"))
+            .then(|| report.message.split_once("` leaves "))
+            .flatten()
+            .map(|(_, parameters)| parameters.to_string())
+    };
+    parameters(left).is_some_and(|left| parameters(right) == Some(left))
 }

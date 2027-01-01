@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 
 /// The `spec/` directory at the workspace root.
 pub(super) fn spec_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec")
+    // The workspace root is two levels above the crate.
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec")
 }
 
 /// Collects every file under `directory`, depth first, in name order so the

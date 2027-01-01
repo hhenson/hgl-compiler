@@ -3,7 +3,6 @@
 set -euo pipefail
 artifacts=$(mktemp "${TMPDIR:-/tmp}/hgl-tests.XXXXXXXX")
 trap 'rm -f "$artifacts"' EXIT
-export CARGO_PROFILE_DEV_OPT_LEVEL=${CARGO_PROFILE_DEV_OPT_LEVEL:-1}
 # Apply the same grant to compilation, ordinary harnesses and doctests.
 jobs=
 for limit in "${CARGO_BUILD_JOBS:-}" "${RUST_TEST_THREADS:-}"; do

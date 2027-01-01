@@ -12,9 +12,11 @@
 
 use hgl_diagnostics::Location;
 
-use crate::hir::{CalendarDate, ClockTime, Temporal, Tenor};
+use crate::Program;
+use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
-    Argument, Constant, ConstantValue, EnumOf, NamedKind, Scalar, ScalarProperty, Type,
+    Argument, Constant, ConstantValue, EntryOrigin, EnumOf, NamedKind, Scalar, ScalarProperty,
+    Type, TypeAlias,
 };
 
 // ---- Temporal values ----
@@ -45,6 +47,14 @@ pub fn leaves_out_offset(text: &str) -> bool {
 
 // ---- Plain types ----
 
+impl Type {
+    /// TYPE-8, TYPE-14: a required or optional box.
+    pub fn is_any_box(&self) -> bool {
+        matches!(self, Type::Scalar(crate::Scalar::Any))
+            || matches!(self, Type::Nullable(inner) if **inner == Type::Scalar(crate::Scalar::Any))
+    }
+}
+
 /// True for a scalar type but `any`, and for an enum: a type whose name
 /// alone says what a generic value parameter is a value of (GEN-7c).
 pub fn plain_value_type(ty: &Type) -> bool {
@@ -63,22 +73,60 @@ pub fn plain_value_type(ty: &Type) -> bool {
 // ---- Queries ----
 
 /// True where `matches` holds of a leaf of `value`. It descends through a
-/// unary or binary expression, a range length, a construction, a list and
-/// a tuple, and into each constant embedded in a type value, and asks
-/// `matches` only of what none of those is. So a predicate that looks for
-/// one of those composite values itself never sees it.
+/// unary or binary expression, a range length, a construction, a box, a list, a
+/// tuple, a set and a dictionary, and into each constant embedded in a type
+/// value, and asks `matches` only of what none of those is. So a predicate
+/// that looks for one of those composite values itself never sees it.
 pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) -> bool) -> bool {
-    let nested = |value: &ConstantValue| contains_query(value, matches);
+    contains_leaf(value, matches, true)
+}
+
+/// UNIT-13: a computed byte string is complete. Its source name serves
+/// only to compare it with other references to that constant.
+pub fn contains_unresolved_leaf(value: &ConstantValue) -> bool {
+    contains_leaf(
+        value,
+        &|leaf| {
+            matches!(
+                leaf,
+                ConstantValue::Named { .. }
+                    | ConstantValue::Unknown
+                    | ConstantValue::Parameter { .. }
+            )
+        },
+        false,
+    )
+}
+
+fn contains_leaf(
+    value: &ConstantValue,
+    matches: &dyn Fn(&ConstantValue) -> bool,
+    follow_octets: bool,
+) -> bool {
+    let nested = |value: &ConstantValue| contains_leaf(value, matches, follow_octets);
     match value {
+        ConstantValue::Boxed(ty, value, _) => {
+            nested(value) || ty.any_part(&|_| false, &|c| nested(&c.value))
+        }
+        ConstantValue::Struct(ty, fields) => {
+            fields.iter().any(|(_, value)| nested(value))
+                || ty.any_part(&|_| false, &|c| nested(&c.value))
+        }
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
-        ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        ConstantValue::Octets { .. } if !follow_octets => false,
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => nested(operand),
         ConstantValue::Binary(_, left, right)
-        | ConstantValue::Entry(left, right)
+        | ConstantValue::Entry(left, right, _)
         | ConstantValue::RangeLength(left, right) => nested(left) || nested(right),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(nested),
+        ConstantValue::Choice(parts) => parts.iter().any(nested),
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(nested),
         _ => matches(value),
     }
 }
@@ -95,6 +143,50 @@ pub fn type_has_instance_query(ty: &Type) -> bool {
 // ---- Comparing ----
 
 impl ConstantValue {
+    /// EXPR-2, ERR-9, GEN-7l: an entry must still be evaluated before
+    /// a later write can discard it. A resolved bytes value already has
+    /// all its octets, even though it has no textual key (UNIT-13).
+    pub fn evaluation_pending(&self) -> bool {
+        use ConstantValue as V;
+        match self {
+            V::List(parts) | V::Tuple(parts) | V::Set(parts, _) | V::Dict(parts, _) => {
+                parts.iter().any(Self::evaluation_pending)
+            }
+            V::Struct(ty, fields) => {
+                ty.identity().is_none()
+                    || fields.iter().any(|(_, value)| value.evaluation_pending())
+            }
+            V::Boxed(ty, value, lifted) => {
+                *lifted || ty.identity().is_none() || value.evaluation_pending()
+            }
+            V::Type(ty) => ty.identity().is_none(),
+            V::Temporal(parts) => parts.leaves_out_offset(),
+            V::Named {
+                offset_left_out, ..
+            } => *offset_left_out,
+            V::Octets { .. } => false,
+            V::Unknown
+            | V::Unevaluated
+            | V::InstanceTypeQuery { .. }
+            | V::DeferredTypeQuery(_)
+            | V::DeferredDefaultQuery(_) => true,
+            other => other.symbolic_form(),
+        }
+    }
+
+    /// EXPR-9: a collection with local entries can still lose a member
+    /// or replace a value when the remaining expressions settle.
+    pub fn pending_local_entries(&self) -> bool {
+        match self {
+            Self::Set(parts, origins) | Self::Dict(parts, origins) => {
+                parts.len() > 1
+                    && origins.iter().any(|origin| origin.local)
+                    && parts.iter().any(Self::evaluation_pending)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether two constants are the same constant: `Some(true)` where
     /// they are, `Some(false)` where they are not, `None` where that is
     /// not known. This is what type identity and a target's instances
@@ -145,6 +237,26 @@ impl ConstantValue {
     /// differ in how they compare two `f64`: `floats`.
     fn compared(&self, other: &ConstantValue, floats: &dyn Fn(f64, f64) -> bool) -> Option<bool> {
         use ConstantValue as V;
+        // EXPR-9, UNIT-13, GEN-7a: a pending set can match in any
+        // order. A mismatch may disappear when members coincide.
+        if self.pending_local_entries() || other.pending_local_entries() {
+            if let (V::Set(left, _), V::Set(right, _)) = (self, other) {
+                return unordered(left, right, floats).filter(|same| *same);
+            }
+            // Only dictionary writes can replace earlier values.
+            // Matching writes in source order have the same effect.
+            let (V::Dict(left, here), V::Dict(right, there)) = (self, other) else {
+                return None;
+            };
+            if left.len() != right.len() {
+                return None;
+            }
+            return source_entries(left, here)?
+                .into_iter()
+                .zip(source_entries(right, there)?)
+                .all(|((_, a), (_, b))| a.compared(b, floats) == Some(true))
+                .then_some(true);
+        }
         // All of two lists of answers: false where one is, true where
         // each is, and otherwise not known.
         let all = |left: &[ConstantValue], right: &[ConstantValue]| {
@@ -191,6 +303,22 @@ impl ConstantValue {
                 (at == other).then_some(true)
             }
             (
+                V::PackKeyMembership {
+                    pack,
+                    key,
+                    sequence,
+                },
+                V::PackKeyMembership {
+                    pack: other_pack,
+                    key: other_key,
+                    sequence: other_sequence,
+                },
+            ) if sequence == other_sequence && (sequence.is_some() || pack == other_pack) => {
+                // With what an application gives it, which pack is asked says
+                // nothing more.
+                alike(key.compared(other_key, floats))
+            }
+            (
                 V::Named {
                     module,
                     declaration,
@@ -202,11 +330,16 @@ impl ConstantValue {
                     ..
                 },
             ) => ((module, declaration) == (other_module, other_declaration)).then_some(true),
+            (V::BoxRead(a, left), V::BoxRead(b, right)) if a == b => {
+                alike(left.compared(right, floats))
+            }
             (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
                 if operator == other_operator =>
             {
                 alike(operand.compared(other_operand, floats))
             }
+            // The same guard over the same two values is one value.
+            (V::Choice(parts), V::Choice(other)) => alike(all(&parts[..], &other[..])),
             (
                 V::Binary(operator, left, right),
                 V::Binary(other_operator, other_left, other_right),
@@ -214,10 +347,10 @@ impl ConstantValue {
                 &[(**left).clone(), (**right).clone()],
                 &[(**other_left).clone(), (**other_right).clone()],
             )),
-            (V::Field(of, name), V::Field(other_of, other_name)) if name == other_name => {
+            (V::Field(of, name, _), V::Field(other_of, other_name, _)) if name == other_name => {
                 alike(of.compared(other_of, floats))
             }
-            (V::Entry(of, key), V::Entry(other_of, other_key)) => alike(all(
+            (V::Entry(of, key, _), V::Entry(other_of, other_key, _)) => alike(all(
                 &[(**of).clone(), (**key).clone()],
                 &[(**other_of).clone(), (**other_key).clone()],
             )),
@@ -243,6 +376,19 @@ impl ConstantValue {
                 },
             ) if left_of.declared == right_of.declared => alike(left.compared(right, floats)),
             (left, right) if left.symbolic_form() || right.symbolic_form() => None,
+            // TYPE-14: a pending lift from `T?` is absent where its value
+            // comes to null, which only an instance knows (GEN-7).
+            (V::Boxed(_, _, true), V::Null) | (V::Null, V::Boxed(_, _, true)) => None,
+            // TYPE-8: only like payload types compare their values (UNIT-13).
+            (V::Boxed(a, left, left_lifted), V::Boxed(b, right, right_lifted)) => {
+                if a != b && a.identity()? != b.identity()? {
+                    // TYPE-14: two pending lifts are equal where both are
+                    // absent, whatever their payload types.
+                    (!(*left_lifted && *right_lifted)).then_some(false)
+                } else {
+                    left.compared(right, floats)
+                }
+            }
             (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => None,
             (V::Int(left), V::Int(right)) => Some(left == right),
             (V::Float(left), V::Float(right)) => Some(floats(*left, *right)),
@@ -260,6 +406,10 @@ impl ConstantValue {
             (V::Bool(left), V::Bool(right)) => Some(left == right),
             (V::Str(left), V::Str(right)) => Some(left == right),
             (V::StringSet(left), V::StringSet(right)) => Some(left == right),
+            // An empty set written where its type was not known yet.
+            (V::StringSet(names), V::Set(values, _)) | (V::Set(values, _), V::StringSet(names)) => {
+                Some(names.is_empty() && values.is_empty())
+            }
             (V::Null, V::Null) | (V::Unbounded, V::Unbounded) => Some(true),
             (V::Duration(left), V::Duration(right)) => Some(left == right),
             // TYPE-17: "Two tenors are equal when they are of the same
@@ -277,7 +427,30 @@ impl ConstantValue {
                         _ => true,
                     },
             ),
+            // UNIT-13: field constants retain signed zero and symbolic values.
+            (V::Struct(a, left), V::Struct(b, right)) => {
+                if left.len() != right.len() || (a != b && a.identity()? != b.identity()?) {
+                    return Some(false);
+                }
+                let mut same = Some(true);
+                for ((name, x), (other, y)) in left.iter().zip(right) {
+                    if name != other {
+                        return Some(false);
+                    }
+                    match x.compared(y, floats) {
+                        Some(false) => return Some(false),
+                        None => same = None,
+                        Some(true) => {}
+                    }
+                }
+                same
+            }
             (V::List(left), V::List(right)) | (V::Tuple(left), V::Tuple(right)) => all(left, right),
+            (V::Set(left, _), V::Set(right, _)) | (V::Dict(left, _), V::Dict(right, _)) => {
+                all(left, right)
+                    .filter(|same| *same)
+                    .or_else(|| unordered(left, right, floats))
+            }
             // Values of two types: no one place holds both.
             _ => Some(false),
         }
@@ -290,10 +463,13 @@ impl ConstantValue {
         matches!(
             self,
             V::Parameter { .. }
+                | V::PackKeyMembership { .. }
                 | V::Named { .. }
                 | V::Constructed { .. }
+                | V::BoxRead(..)
                 | V::Unary(..)
                 | V::Binary(..)
+                | V::Choice(..)
                 | V::Field(..)
                 | V::Entry(..)
                 | V::Octets { .. }
@@ -302,18 +478,81 @@ impl ConstantValue {
     }
 }
 
+/// EXPR-9: undo canonical sorting for comparison. Collections without
+/// a source position for every entry cannot establish write order.
+fn source_entries<'a>(
+    parts: &'a [ConstantValue],
+    origins: &'a [EntryOrigin],
+) -> Option<Vec<(&'a EntryOrigin, &'a ConstantValue)>> {
+    if parts.len() != origins.len() {
+        return None;
+    }
+    let mut entries: Vec<_> = origins.iter().zip(parts).collect();
+    entries.sort_by_key(|(origin, _)| origin.at.span.start);
+    Some(entries)
+}
+
+/// Whether two sets, or the entries of two dictionaries, hold the same, in
+/// any order (EXPR-9). [`ConstantValue::set`] gives one order to known
+/// members, and one that waits for a parameter may stand elsewhere in the
+/// other. Members that `floats` makes one count once: `{-0.0, 0.0}` holds one
+/// number, and is no `{0.0, 1.0}` (NUM-5).
+fn unordered(
+    left: &[ConstantValue],
+    right: &[ConstantValue],
+    floats: &dyn Fn(f64, f64) -> bool,
+) -> Option<bool> {
+    let distinct = |values: &'_ [ConstantValue]| {
+        let mut kept: Vec<ConstantValue> = Vec::new();
+        for value in values {
+            if !(kept.iter()).any(|kept| kept.compared(value, floats) == Some(true)) {
+                kept.push(value.clone());
+            }
+        }
+        kept
+    };
+    let (left, right) = (distinct(left), distinct(right));
+    if left.len() != right.len() {
+        return Some(false);
+    }
+    let mut told = true;
+    for value in &left {
+        let answers: Vec<Option<bool>> = right
+            .iter()
+            .map(|other| value.compared(other, floats))
+            .collect();
+        if answers.iter().all(|answer| *answer == Some(false)) {
+            return Some(false);
+        }
+        told &= answers.contains(&Some(true));
+    }
+    told.then_some(true)
+}
+
 /// True when `value` names a generic value parameter, at any depth.
 pub fn symbolic(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Parameter { .. } => true,
-        ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        ConstantValue::Struct(ty, fields) => {
+            fields.iter().any(|(_, value)| symbolic(value))
+                || ty.any_part(&|part| matches!(part, Type::Parameter { .. }), &|c| {
+                    symbolic(&c.value)
+                })
+        }
+        ConstantValue::Boxed(_, value, _) => symbolic(value),
+        ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => symbolic(operand),
-        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             symbolic(left) || symbolic(right)
         }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(symbolic),
+        ConstantValue::Choice(parts) => parts.iter().any(symbolic),
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(symbolic),
         _ => false,
     }
 }
@@ -430,6 +669,102 @@ fn days_from_civil(date: CalendarDate) -> i128 {
 // ---- Keys ----
 
 impl ConstantValue {
+    /// The set of `members`, no two of them the same constant, each written
+    /// at the place in `written` beside it. A set of known strings is a
+    /// [`ConstantValue::StringSet`].
+    pub fn set(members: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        Self::set_with_origins(
+            members,
+            written.into_iter().map(EntryOrigin::from).collect(),
+        )
+    }
+
+    /// EXPR-9: retain the origins of set members read in a value call.
+    pub fn set_with_origins(
+        members: Vec<ConstantValue>,
+        written: Vec<EntryOrigin>,
+    ) -> ConstantValue {
+        let name = |member: &ConstantValue| match member {
+            ConstantValue::Str(name) => Some(name.clone()),
+            _ => None,
+        };
+        match members.iter().map(name).collect() {
+            Some(names) if !members.is_empty() => ConstantValue::StringSet(names),
+            _ => {
+                let (members, written) = ordered(members, written);
+                ConstantValue::Set(members, written)
+            }
+        }
+    }
+
+    /// The dictionary of `entries`, each a tuple of a key and a value, no
+    /// two of the keys the same constant, each key written at the place in
+    /// `written` beside its entry.
+    pub fn dictionary(entries: Vec<ConstantValue>, written: Vec<Location>) -> ConstantValue {
+        Self::dictionary_with_origins(
+            entries,
+            written.into_iter().map(EntryOrigin::from).collect(),
+        )
+    }
+
+    /// EXPR-9: retain the origins of dictionary entries read in a value call.
+    pub fn dictionary_with_origins(
+        entries: Vec<ConstantValue>,
+        written: Vec<EntryOrigin>,
+    ) -> ConstantValue {
+        let (entries, written) = ordered(entries, written);
+        ConstantValue::Dict(entries, written)
+    }
+
+    /// The members of a set, or the entries of a dictionary, of type `of`,
+    /// as an expression holds them (EXPR-9), each made by `part` from its
+    /// value and its type. That type is `other` where `of` says none; with
+    /// neither there is no expression, nor for any other constant.
+    pub fn collection(
+        &self,
+        of: &Type,
+        other: Option<&Type>,
+        part: &dyn Fn(&ConstantValue, &Type) -> Option<Expr>,
+    ) -> Option<ExprKind> {
+        let member = match of {
+            Type::Set(element) => Some(element.as_ref()),
+            _ => other,
+        };
+        match self {
+            ConstantValue::StringSet(names) => {
+                let names = names.iter().cloned().map(ConstantValue::Str);
+                let members = names.map(|name| part(&name, member?));
+                members.collect::<Option<_>>().map(ExprKind::Sequence)
+            }
+            ConstantValue::Set(values, _) => {
+                let members = values.iter().map(|value| part(value, member?));
+                members.collect::<Option<_>>().map(ExprKind::Sequence)
+            }
+            ConstantValue::Dict(..) => {
+                let (key, value) = match of {
+                    Type::Dict { key, value } => (key.as_ref(), value.as_ref()),
+                    _ => (other?, other?),
+                };
+                let entry = |(name, held)| Some((part(name, key)?, part(held, value)?));
+                let entries = self.entries().map(entry);
+                entries.collect::<Option<_>>().map(ExprKind::Pairs)
+            }
+            _ => None,
+        }
+    }
+
+    /// The key and the value of each entry of a dictionary.
+    pub fn entries(&self) -> impl Iterator<Item = (&ConstantValue, &ConstantValue)> {
+        let entries = match self {
+            ConstantValue::Dict(entries, _) => entries.as_slice(),
+            _ => &[],
+        };
+        entries.iter().filter_map(|entry| match entry {
+            ConstantValue::Tuple(sides) => Some((sides.first()?, sides.get(1)?)),
+            _ => None,
+        })
+    }
+
     /// The constant as text that no constant other than one the same
     /// ([`ConstantValue::same`]) is written as: what tells one instance
     /// of a generic declaration from another on a target. `None` for
@@ -446,6 +781,7 @@ impl ConstantValue {
             )
         };
         Some(match self {
+            V::Boxed(ty, value, _) => format!("any<{}>({})", ty.identity()?, value.key()?),
             V::Type(ty) => format!("type({})", ty.identity()?),
             V::Int(value) => value.to_string(),
             // `0.0` and `-0.0` are one value (NUM-4); `{:?}` writes a
@@ -455,8 +791,8 @@ impl ConstantValue {
             V::Float(value) if value.is_nan() => "NaN".to_string(),
             V::Float(value) => format!("{value:?}"),
             V::Bool(value) => value.to_string(),
-            // `{:?}` writes a string quoted, each character that needs
-            // it escaped.
+            // Rust's `{:?}` quotes and escapes, so no two strings share a
+            // key. A type's text has FMT-5's escapes (`str_spelling`).
             V::Str(value) => format!("{value:?}"),
             V::Null => "null".to_string(),
             V::Duration(microseconds) => format!("{microseconds}us"),
@@ -474,18 +810,31 @@ impl ConstantValue {
                 Some(EnumOf { written, .. }) => format!("{written}.{}", member.name),
                 None => format!(".{}", member.name),
             },
+            V::Struct(ty, fields) => {
+                let entries = fields
+                    .iter()
+                    .map(|(name, value)| Some(format!("{name}: {}", value.key()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                format!("{}({})", ty.identity()?, entries.join(", "))
+            }
             V::List(values) => format!("[{}]", all(values)?),
+            V::StringSet(values) if values.is_empty() => "set[]".to_string(),
             V::StringSet(values) => {
                 let names: Vec<String> = values.iter().map(|name| format!("{name:?}")).collect();
                 format!("set<str>[{}]", names.join(", "))
             }
             V::Tuple(values) => format!("({})", all(values)?),
+            V::Set(values, _) => format!("set[{}]", all(values)?),
+            V::Dict(values, _) => format!("dict[{}]", all(values)?),
             V::Unbounded => "unbounded".to_string(),
             V::Parameter { .. }
+            | V::PackKeyMembership { .. }
             | V::Named { .. }
             | V::Constructed { .. }
+            | V::BoxRead(..)
             | V::Unary(..)
             | V::Binary(..)
+            | V::Choice(..)
             | V::Field(..)
             | V::Entry(..)
             | V::Octets { .. }
@@ -497,6 +846,24 @@ impl ConstantValue {
             | V::Unknown => return None,
         })
     }
+}
+
+/// `parts` in one order, however they were written (UNIT-13, EXPR-9): by
+/// what each is written as, and those with no such text first. The places in
+/// `written` keep to their parts.
+fn ordered(
+    parts: Vec<ConstantValue>,
+    written: Vec<EntryOrigin>,
+) -> (Vec<ConstantValue>, Vec<EntryOrigin>) {
+    let places = written.into_iter().map(Some).chain(std::iter::repeat(None));
+    let mut parts: Vec<_> = parts.into_iter().zip(places).collect();
+    parts.sort_by_cached_key(|(part, _)| match part {
+        // An entry stands by its key, whose value may have no text.
+        ConstantValue::Tuple(sides) => (sides.first().and_then(ConstantValue::key), part.key()),
+        part => (part.key(), None),
+    });
+    let (parts, written): (_, Vec<Option<EntryOrigin>>) = parts.into_iter().unzip();
+    (parts, written.into_iter().flatten().collect())
 }
 
 /// A temporal constant's key: a `datetime` as the instant it is, in
@@ -544,10 +911,9 @@ fn temporal_key(parts: &Temporal) -> String {
 
 /// The UTC `datetime` of an instant ([`instant`]).
 pub fn from_instant(instant: i128) -> Temporal {
-    let microsecond = instant.rem_euclid(1_000_000);
-    let seconds = instant.div_euclid(1_000_000);
-    let of_day = seconds.rem_euclid(86_400);
-    let mut days = seconds.div_euclid(86_400);
+    let micros_per_day = 86_400 * 1_000_000i128;
+    let micros_of_day = instant.rem_euclid(micros_per_day);
+    let mut days = instant.div_euclid(micros_per_day);
     // The year, then the month, counted off one at a time: a key is
     // made rarely, and this is plain to check.
     let mut year: i128 = 1;
@@ -583,12 +949,23 @@ pub fn from_instant(instant: i128) -> Temporal {
         days -= length;
         month += 1;
     }
-    // The `try_from`s cannot fail for an instant of a date TYPE-2 holds.
+    Temporal {
+        offset: Some(0),
+        ..from_civil_parts(year, month, days + 1, micros_of_day)
+    }
+}
+
+/// Assemble an offsetless temporal value from a calendar date and a
+/// microsecond count within that day (TYPE-2).
+pub fn from_civil_parts(year: i128, month: i128, day: i128, micros_of_day: i128) -> Temporal {
+    let of_day = micros_of_day / 1_000_000;
+    let microsecond = micros_of_day % 1_000_000;
+    // These conversions fit for a date and time that TYPE-2 holds.
     Temporal {
         date: Some(CalendarDate {
             year: u16::try_from(year).unwrap_or(u16::MAX),
             month: u8::try_from(month).unwrap_or(12),
-            day: u8::try_from(days + 1).unwrap_or(31),
+            day: u8::try_from(day).unwrap_or(31),
         }),
         time: Some(ClockTime {
             hour: u8::try_from(of_day / 3600).unwrap_or(0),
@@ -596,7 +973,7 @@ pub fn from_instant(instant: i128) -> Temporal {
             second: u8::try_from(of_day % 60).unwrap_or(0),
             microsecond: u32::try_from(microsecond).unwrap_or(0),
         }),
-        offset: Some(0),
+        offset: None,
         zone: None,
     }
 }
@@ -613,9 +990,23 @@ impl ConstantValue {
 
     /// [`ConstantValue::names_one_of`] of the parameters `named` holds of,
     /// each told by where it is declared.
-    fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
+    pub fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
         match self {
             ConstantValue::Parameter { at, .. } => named(*at),
+            ConstantValue::Boxed(ty, value, _) => {
+                mentions_where(ty, named) || value.names_where(named)
+            }
+            ConstantValue::PackKeyMembership {
+                pack,
+                key,
+                sequence,
+            } => {
+                let asked = match sequence {
+                    Some(positions) => positions.names_where(named),
+                    None => named(*pack),
+                };
+                asked || key.names_where(named)
+            }
             ConstantValue::Type(ty) => mentions_where(ty, named),
             ConstantValue::InstanceTypeQuery { bindings, .. } => {
                 bindings.iter().any(|(_, arg)| match arg {
@@ -624,18 +1015,25 @@ impl ConstantValue {
                     Argument::NoResult => false,
                 })
             }
-            ConstantValue::Unary(_, operand)
-            | ConstantValue::Field(operand, _)
+            ConstantValue::BoxRead(_, operand)
+            | ConstantValue::Unary(_, operand)
+            | ConstantValue::Field(operand, _, _)
             | ConstantValue::Octets { read: operand, .. }
             | ConstantValue::Constructed { from: operand, .. } => operand.names_where(named),
             ConstantValue::Binary(_, left, right)
-            | ConstantValue::Entry(left, right)
+            | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => {
                 left.names_where(named) || right.names_where(named)
             }
-            ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-                values.iter().any(|value| value.names_where(named))
+            ConstantValue::Choice(parts) => parts.iter().any(|value| value.names_where(named)),
+            ConstantValue::Struct(ty, fields) => {
+                mentions_where(ty, named)
+                    || fields.iter().any(|(_, value)| value.names_where(named))
             }
+            ConstantValue::List(values)
+            | ConstantValue::Tuple(values)
+            | ConstantValue::Set(values, _)
+            | ConstantValue::Dict(values, _) => values.iter().any(|value| value.names_where(named)),
             _ => false,
         }
     }
@@ -701,7 +1099,7 @@ pub fn mentions_any(ty: &Type) -> bool {
 
 /// [`mentions`] of the parameters `named` holds of, each told by where it
 /// is declared.
-fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
+pub fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
     ty.any_part(
         &|part| match part {
             Type::Parameter { at, .. } => named(*at),
@@ -718,31 +1116,91 @@ fn mentions_where(ty: &Type, named: &dyn Fn(Location) -> bool) -> bool {
 
 // ---- Spelling and identity ----
 
+/// EXPR-9, FMT-5: an empty or singleton set needs a comma to distinguish
+/// its braces from a block.
+fn set_spelling(text: &str, len: usize) -> String {
+    let comma = if len < 2 { "," } else { "" };
+    format!("{{{text}{comma}}}")
+}
+
 // FMT-5: display names are not identity keys. In particular an enum
 // member has its declared type's name, just as a named type does; the
 // module identity remains in ConstantValue::key for equality.
-fn value_spelling(value: &ConstantValue) -> Option<String> {
+//
+// With `alias` the text is source for a file with those module aliases
+// (UNIT-2): an enum's name is qualified as a named type's is, and a type is
+// written as an expression of `Type`.
+fn value_spelling<'a>(
+    value: &'a ConstantValue,
+    alias: TypeAlias<'a>,
+    program: Option<&Program>,
+) -> Option<String> {
+    let one = |value: &'a ConstantValue| value_spelling(value, alias, program);
     Some(match value {
-        ConstantValue::Type(ty) => ty.canonical_spelling(),
+        ConstantValue::Boxed(_, value, _) => one(value)?,
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, value)| Some(format!("{name}: {}", one(value)?)))
+                .collect::<Option<Vec<_>>>()?;
+            format!("{}({})", ty.with_aliases(alias), entries.join(", "))
+        }
+        // TYPE-18: `type(e)` takes an expression and evaluates nothing of it.
+        // An unassigned local is one of any type. LEX-5: the line break ends
+        // its declaration.
+        ConstantValue::Type(ty) if alias.is_some() => format!(
+            "type({{ var type_argument: {}\ntype_argument }})",
+            ty.with_aliases(alias)
+        ),
+        ConstantValue::Type(ty) => ty.spelling(program),
+        // FMT-5, TEN-9: identity stores months and days. Source keeps its literal.
+        ConstantValue::Tenor(tenor) if alias.is_none() => tenor.to_string(),
+        ConstantValue::Temporal(parts)
+            if matches!(
+                temporal_type(parts),
+                Scalar::Date | Scalar::Time | Scalar::Datetime
+            ) =>
+        {
+            temporal_spelling(parts, alias.is_some())?
+        }
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
+        ConstantValue::Str(text) => str_spelling(text),
         ConstantValue::Member(member) => match &member.of {
-            Some(EnumOf { written, .. }) => format!(
-                "{}.{}",
-                written.rsplit("::").next().unwrap_or(written),
-                member.name
-            ),
+            Some(EnumOf { written, declared }) => {
+                let name = written.rsplit("::").next().unwrap_or(written);
+                match alias.and_then(|alias| alias(declared.0, name)) {
+                    Some(prefix) => format!("{prefix}::{name}.{}", member.name),
+                    None => format!("{name}.{}", member.name),
+                }
+            }
             None => format!(".{}", member.name),
         },
         ConstantValue::List(values) | ConstantValue::Tuple(values) => {
             let text = values
                 .iter()
-                .map(value_spelling)
+                .map(one)
                 .collect::<Option<Vec<_>>>()?
                 .join(", ");
             if matches!(value, ConstantValue::List(_)) {
                 format!("[{text}]")
             } else {
                 format!("({text})")
+            }
+        }
+        ConstantValue::Set(values, _) => {
+            let members = values.iter().map(one);
+            let text = members.collect::<Option<Vec<_>>>()?.join(", ");
+            set_spelling(&text, values.len())
+        }
+        ConstantValue::StringSet(values) => {
+            let members: Vec<_> = values.iter().map(|name| str_spelling(name)).collect();
+            set_spelling(&members.join(", "), values.len())
+        }
+        ConstantValue::Dict(_, _) => {
+            let entry = |(key, of)| Some(format!("{}: {}", one(key)?, one(of)?));
+            match value.entries().map(entry).collect::<Option<Vec<_>>>()? {
+                entries if entries.is_empty() => "{:}".to_string(),
+                entries => format!("{{{}}}", entries.join(", ")),
             }
         }
         _ => value.key()?,
@@ -754,47 +1212,85 @@ impl ConstantValue {
     /// `duration` in its largest units, a `str` as a literal. `None` for
     /// one not valued, as [`ConstantValue::key`].
     pub fn canonical_spelling(&self) -> Option<String> {
-        value_spelling(self)
+        value_spelling(self, None, None)
+    }
+
+    /// TYPE-18: resolve field order also in a nested descriptor.
+    pub fn reflected_spelling(&self, program: &Program) -> Option<String> {
+        value_spelling(self, None, Some(program))
     }
 }
 
-/// A duration as FMT-5 writes it with no specifier: its literal, in its
-/// largest units, a whole number of each unit that is not zero (`1h30m`,
-/// `1s500ms`), `0s` for none, and a `-` before one below zero.
-fn duration_spelling(microseconds: i64) -> String {
-    /// Microseconds in each unit, largest first (LEX-13).
-    const UNITS: [(u64, &str); 6] = [
-        (86_400_000_000, "d"),
-        (3_600_000_000, "h"),
-        (60_000_000, "m"),
-        (1_000_000, "s"),
-        (1_000, "ms"),
-        (1, "us"),
-    ];
-    if microseconds == 0 {
-        return "0s".to_string();
-    }
-    // `unsigned_abs` keeps the least `i64` in range.
-    let mut rest = microseconds.unsigned_abs();
-    let mut text = if microseconds < 0 { "-" } else { "" }.to_string();
-    for (size, unit) in UNITS {
-        let count = rest / size;
-        rest %= size;
-        if count > 0 {
-            text.push_str(&format!("{count}{unit}"));
+/// FMT-5 uses ISO text. Generated HGL needs the LEX-11 literal instead.
+fn temporal_spelling(parts: &Temporal, source: bool) -> Option<String> {
+    use hgl_value_rules::temporal::{Date, DateTime, Time};
+    use hgl_value_rules::text;
+
+    let date = |d: CalendarDate| Date::new(d.year.into(), d.month.into(), d.day.into());
+    let time = |t: ClockTime| {
+        let seconds = (i64::from(t.hour) * 60 + i64::from(t.minute)) * 60 + i64::from(t.second);
+        Time::from_micros(seconds * 1_000_000 + i64::from(t.microsecond))
+    };
+    let mut out = String::new();
+    match (parts.date, parts.time) {
+        (Some(d), None) => {
+            let write = if source {
+                text::date_literal
+            } else {
+                text::date_text
+            };
+            write(&mut out, date(d)?);
         }
+        (None, Some(t)) => {
+            let write = if source {
+                text::time_literal
+            } else {
+                text::time_text
+            };
+            write(&mut out, time(t)?);
+        }
+        (Some(d), Some(t)) => {
+            let local = date(d)?.at(time(t)?);
+            let utc =
+                DateTime::from_micros(local.micros() - i64::from(parts.offset?) * 60_000_000)?;
+            let write = if source {
+                text::datetime_literal
+            } else {
+                text::datetime_text
+            };
+            write(&mut out, utc);
+        }
+        _ => return None,
     }
-    text
+    Some(out)
 }
 
-/// A constant's canonical spelling inside a type's text (TYPE-18,
-/// FMT-5): the value it comes to, written by `ConstantValue::key`
-/// ([`value_spelling`]) with a duration as FMT-5 writes it, and the
-/// expression as written where no value is known. Type values and generic-type diagnostics share this one
-/// path, so a diagnostic writes the same constant text a `Type`'s
-/// conversion does.
+/// FMT-5 writes a duration in its largest units.
+fn duration_spelling(microseconds: i64) -> String {
+    let mut out = String::new();
+    hgl_value_rules::text::duration_text(
+        &mut out,
+        hgl_value_rules::temporal::Duration::from_micros(microseconds),
+    );
+    out
+}
+
+/// TYPE-18: a `str` as its literal, with the escapes of FMT-5.
+fn str_spelling(value: &str) -> String {
+    let mut out = String::new();
+    hgl_value_rules::text::quoted(&mut out, value);
+    out
+}
+
+/// TYPE-18, FMT-5: fall back to the expression where no value is known.
 pub(crate) fn constant_spelling(constant: &Constant) -> String {
-    value_spelling(&constant.value).unwrap_or_else(|| constant.text.clone())
+    constant_spelling_with(constant, None)
+}
+
+/// [`constant_spelling`], as source for a file with the module aliases
+/// `alias` where it is given (UNIT-2).
+pub(crate) fn constant_spelling_with<'a>(constant: &'a Constant, alias: TypeAlias<'a>) -> String {
+    value_spelling(&constant.value, alias, None).unwrap_or_else(|| constant.text.clone())
 }
 
 impl Type {
@@ -802,8 +1298,28 @@ impl Type {
     /// FMT-5). Resolved constants are written by value rather than by
     /// the expression that supplied them.
     pub fn canonical_spelling(&self) -> String {
-        let one = Type::canonical_spelling;
-        let constant = constant_spelling;
+        self.spelling(None)
+    }
+
+    /// TYPE-18, TYPE-25.6: use the program's specialized field order
+    /// when writing a reflected type, including its nested arguments.
+    pub fn reflected_spelling(&self, program: &Program) -> String {
+        self.spelling(Some(program))
+    }
+
+    fn spelling(&self, program: Option<&Program>) -> String {
+        let one = |ty: &Type| ty.spelling(program);
+        let constant = |c: &Constant| {
+            value_spelling(&c.value, None, program).unwrap_or_else(|| c.text.clone())
+        };
+        // TYPE-25.3: wrappers precede the key suffix.
+        let keyed = |base: &Type, parts: &[String], prefix: &str, end: &str| {
+            let Some(program) = program else {
+                return self.to_string();
+            };
+            let suffix = crate::canonical::key_suffix(program, base, parts);
+            format!("{prefix}{}{end}{suffix}", one(base))
+        };
         match self {
             Type::Named {
                 name, arguments, ..
@@ -846,6 +1362,19 @@ impl Type {
                     }
                     _ => format!("rolling_window<{}, {maximum_text}>", one(value)),
                 }
+            }
+            Type::Keyed(base, parts) => keyed(base, parts, "", ""),
+            Type::Nullable(payload) if let Type::Keyed(base, parts) = payload.as_ref() => {
+                keyed(base, parts, "", "?")
+            }
+            Type::Atomic(payload) if let Type::Keyed(base, parts) = payload.as_ref() => {
+                keyed(base, parts, "atomic<", ">")
+            }
+            Type::Atomic(payload)
+                if let Type::Nullable(inner) = payload.as_ref()
+                    && let Type::Keyed(base, parts) = inner.as_ref() =>
+            {
+                keyed(base, parts, "atomic<", "?>")
             }
             Type::Atomic(payload) => {
                 let normalized = Type::atomic((**payload).clone());
@@ -913,6 +1442,9 @@ impl Type {
                 }
                 Some(size) => format!("list<{},{}>", one(element)?, size.value.key()?),
             },
+            Type::Keyed(inner, parts) => {
+                format!("{} with key {{{}}}", one(inner)?, parts.join(","))
+            }
             Type::Set(element) => format!("set<{}>", one(element)?),
             Type::Dict { key, value } => format!("dict<{},{}>", one(key)?, one(value)?),
             Type::RollingWindow {
@@ -970,5 +1502,220 @@ impl Type {
             | Type::Expansion { .. }
             | Type::Unknown => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// TYPE-2, LEX-11: a literal's instant counts from 1970-01-01T00:00Z,
+    /// less its offset, from the first date to the last ("years 1 to 9999").
+    #[test]
+    fn instants_are_counted_from_the_epoch() {
+        const DAY: i64 = 86_400_000_000;
+        let micros = |(year, month, day), hour, offset| {
+            Temporal {
+                date: Some(CalendarDate { year, month, day }),
+                time: Some(ClockTime {
+                    hour,
+                    minute: 0,
+                    second: 0,
+                    microsecond: 0,
+                }),
+                offset: Some(offset),
+                zone: None,
+            }
+            .epoch_micros()
+        };
+        for (date, days) in [
+            ((1970, 1, 1), 0),
+            ((2000, 3, 1), 11_017),
+            ((1969, 12, 31), -1),
+            ((2026, 9, 3), 20_699),
+            ((9999, 12, 31), 2_932_896),
+        ] {
+            assert_eq!(micros(date, 0, 0), Some(days * DAY), "{date:?}");
+        }
+        assert_eq!(micros((1, 1, 1), 0, 0), Some(-62_135_596_800_000_000));
+        assert_eq!(micros((1970, 1, 1), 1, 60), Some(0));
+    }
+
+    /// TYPE-18, FMT-5 and EXPR-9: type text uses set literals for constant
+    /// arguments, including the comma in singleton and empty sets.
+    #[test]
+    fn constant_set_arguments_use_braces_in_type_text() {
+        let strings = |names: &[&str]| {
+            ConstantValue::set(
+                names
+                    .iter()
+                    .map(|name| ConstantValue::Str((*name).to_string()))
+                    .collect(),
+                Vec::new(),
+            )
+        };
+        for (value, expected) in [
+            (strings(&["a", "b"]), r#"Tab<{"a", "b"}>"#),
+            (strings(&["a"]), r#"Tab<{"a",}>"#),
+            (strings(&[]), "Tab<{,}>"),
+        ] {
+            let ty = Type::Named {
+                widths: None,
+                name: "Tab".to_string(),
+                module: 0,
+                declaration: 0,
+                arguments: vec![Argument::Constant(Constant {
+                    text: "Names".to_string(),
+                    value,
+                })],
+                kind: NamedKind::Struct,
+            };
+            assert_eq!(ty.canonical_spelling(), expected);
+            assert_eq!(ty.to_string(), expected);
+        }
+    }
+
+    /// TYPE-18, FMT-5: a `str` argument has the escapes of its literal, alone
+    /// and inside a list, a tuple, a set and a dictionary.
+    #[test]
+    fn str_arguments_have_the_escapes_of_a_literal_in_type_text() {
+        for (value, literal) in [
+            ("a, b", r#""a, b""#),
+            ("a\t\n\r\"\\日", r#""a\t\n\r\"\\日""#),
+            ("\0", r#""\u{0}""#),
+            ("\u{1}\u{7f}", r#""\u{1}\u{7f}""#),
+            // Rust's `{:?}` escapes each of these; FMT-5 does not.
+            ("\u{85}", "\"\u{85}\""),
+            ("\u{ad}", "\"\u{ad}\""),
+            ("\u{200b}", "\"\u{200b}\""),
+            ("\u{301}", "\"\u{301}\""),
+            ("\u{feff}", "\"\u{feff}\""),
+            ("\u{e000}", "\"\u{e000}\""),
+            ("\u{378}", "\"\u{378}\""),
+        ] {
+            let text = || ConstantValue::Str(value.to_string());
+            let entry = ConstantValue::Tuple(vec![text(), text()]);
+            for (value, expected) in [
+                (text(), literal.to_string()),
+                (
+                    ConstantValue::List(vec![text(), ConstantValue::Null]),
+                    format!("[{literal}, null]"),
+                ),
+                (
+                    ConstantValue::Tuple(vec![text(), ConstantValue::Int(1)]),
+                    format!("({literal}, 1)"),
+                ),
+                (
+                    ConstantValue::set(vec![text()], Vec::new()),
+                    format!("{{{literal},}}"),
+                ),
+                (
+                    ConstantValue::Dict(vec![entry], Vec::new()),
+                    format!("{{{literal}: {literal}}}"),
+                ),
+            ] {
+                assert_eq!(value.canonical_spelling(), Some(expected));
+            }
+        }
+    }
+
+    /// GEN-10d, GEN-17c: a pack has the same positions in whichever order an
+    /// application passes packs on, and others where one is passed on again.
+    #[test]
+    fn positions_are_the_same_in_either_order_of_the_packs() {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources.add("m.hgl", "module m").expect("a short file");
+        let place = |start: u32| {
+            let span = hgl_source::Span::new(start, start + 1);
+            Location::new(file, span)
+        };
+        let spread = |start: u32| Type::Expansion {
+            pack: place(start),
+            pattern: Box::new(Type::Unknown),
+        };
+        let test = |packs: &[u32]| {
+            let types: Vec<Type> = packs.iter().copied().map(spread).collect();
+            let positions = crate::types::PackPositions::of(&types);
+            ConstantValue::in_positions(place(0), ConstantValue::Int(0), positions)
+        };
+        assert_eq!(test(&[1, 2]).same(&test(&[2, 1])), Some(true));
+        assert_eq!(test(&[1, 2, 1]).same(&test(&[1, 1, 2])), Some(true));
+        assert_eq!(test(&[1, 2]).same(&test(&[1, 1, 2])), None);
+        assert_eq!(test(&[1, 1, 2]).same(&test(&[1, 2, 2])), None);
+
+        // GEN-10: twice 2^62 types, less the one that another parameter takes,
+        // are 2^63 - 1: more than an `i64` holds on the way.
+        let types: Vec<Type> = [1, 1].map(spread).into();
+        let width = |_| Some(crate::types::PackPositions::known(1 << 62));
+        let left = crate::types::PackPositions::of(&types)
+            .less(1)
+            .placed(&width);
+        let has = |key: i64| left.has(&ConstantValue::Int(key));
+        assert_eq!(has(i64::MAX - 1), Some(true));
+        assert_eq!(has(i64::MAX), Some(false));
+    }
+
+    /// NUM-5, UNIT-13: the two zeros are one number and two constants, so a
+    /// set of both equals neither a longer set nor, as a constant, a set of
+    /// one of them. The answer is the same from either side.
+    #[test]
+    fn sets_with_both_zeros_are_compared_by_what_they_hold() {
+        let set = |members: &[f64]| {
+            let members = members.iter().copied().map(ConstantValue::Float);
+            ConstantValue::set(members.collect(), Vec::new())
+        };
+        let zeros = set(&[-0.0, 0.0]);
+        for (other, equal, same) in [
+            (set(&[0.0, 1.0]), false, false),
+            (set(&[0.0]), true, false),
+            (set(&[-0.0]), true, false),
+            (set(&[0.0, -0.0]), true, true),
+            (set(&[-0.0, 1.0, 0.0]), false, false),
+        ] {
+            for (left, right) in [(&zeros, &other), (&other, &zeros)] {
+                assert_eq!(left.equals(right), Some(equal), "{left:?} == {right:?}");
+                assert_eq!(left.same(right), Some(same), "{left:?} is {right:?}");
+            }
+        }
+    }
+
+    /// TYPE-8, TYPE-14, UNIT-13: a lift that waits for its parameter may be
+    /// absent, so it is not told apart from `null`, nor from another such
+    /// lift of any type. A present box is no `null`, and is apart from every
+    /// box of another type, a pending lift among them.
+    #[test]
+    fn a_pending_lift_may_be_absent() {
+        let file = hgl_source::SourceMap::new().add("m.hgl", "").unwrap();
+        let parameter = |name: &str, start| ConstantValue::Parameter {
+            name: name.to_string(),
+            at: Location::new(file, hgl_source::Span::new(start, start + 1)),
+        };
+        let boxed = |scalar, value, lifted| {
+            ConstantValue::Boxed(Box::new(Type::Scalar(scalar)), Box::new(value), lifted)
+        };
+        let null = ConstantValue::Null;
+        let open = boxed(Scalar::I64, parameter("N", 0), true);
+        let other = boxed(Scalar::I64, parameter("M", 1), true);
+        let text = boxed(Scalar::Str, parameter("S", 2), true);
+        let present = boxed(Scalar::I64, parameter("P", 3), false);
+        let seven = boxed(Scalar::I64, ConstantValue::Int(7), false);
+        let word = boxed(Scalar::Str, ConstantValue::Str("a".to_string()), false);
+        for (one, two, expected) in [
+            (&open, &null, None),
+            (&open, &open, Some(true)),
+            (&open, &other, None),
+            (&open, &text, None),
+            (&open, &seven, None),
+            (&open, &word, Some(false)),
+            (&present, &null, Some(false)),
+            (&present, &text, Some(false)),
+            (&seven, &null, Some(false)),
+            (&seven, &word, Some(false)),
+        ] {
+            for (left, right) in [(one, two), (two, one)] {
+                assert_eq!(left.equals(right), expected, "{left:?} == {right:?}");
+                assert_eq!(left.same(right), expected, "{left:?} is {right:?}");
+            }
+        }
     }
 }

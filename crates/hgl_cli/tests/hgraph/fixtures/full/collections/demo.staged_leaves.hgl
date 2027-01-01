@@ -15,12 +15,12 @@ struct Quote { bid: i64 }
 fn nulled(step: i64) -> dict<str, i64?> {
     inject out
     when {
-        if step == 0 { return ["a": 1] }
+        if step == 0 { return {"a": 1} }
         out = delta<dict<str, i64?>>(updated: {"b": 2})
         return delta<dict<str, i64?>>(removed: {"b",})
     }
 }
-test cancelled_nullables { assert eval nulled(step: [0, 1]) == [["a": 1], _] }
+test cancelled_nullables { assert eval nulled(step: [0, 1]) == [{"a": 1}, _] }
 
 fn sides(step: i64) -> set<Side> {
     inject out
@@ -33,7 +33,7 @@ fn sides(step: i64) -> set<Side> {
 fn atomics(step: i64) -> dict<str, atomic<list<i64>>> {
     inject out
     when {
-        if step == 0 { return ["a": [1]] }
+        if step == 0 { return {"a": [1]} }
         out = delta<dict<str, atomic<list<i64>>>>(updated: {"b": [2]})
         return delta<dict<str, atomic<list<i64>>>>(removed: {"b",})
     }
@@ -45,7 +45,7 @@ fn atomics_ticked(step: i64) -> i64 => ticked(atomics(step))
 fn enums(step: i64) -> dict<str, Side> {
     inject out
     when {
-        if step == 0 { return ["a": Side.buy] }
+        if step == 0 { return {"a": Side.buy} }
         out = delta<dict<str, Side>>(updated: {"b": Side.sell})
         return delta<dict<str, Side>>(removed: {"b",})
     }
@@ -53,15 +53,15 @@ fn enums(step: i64) -> dict<str, Side> {
 fn paired(step: i64) -> dict<Pair, i64> {
     inject out
     when {
-        if step == 0 { return [Pair(a: 1, b: 1): 1] }
+        if step == 0 { return {Pair(a: 1, b: 1): 1} }
         out = delta<dict<Pair, i64>>(updated: {Pair(a: 1, b: 2): 2})
         return delta<dict<Pair, i64>>(removed: {Pair(a: 1, b: 2),})
     }
 }
 test cancelled_sides { assert eval sides(step: [0, 1]) == [{Side.buy,}, _] }
 test cancelled_atomics { assert eval atomics_ticked(step: [0, 1]) == [1, _] }
-test cancelled_enums { assert eval enums(step: [0, 1]) == [["a": Side.buy], _] }
-test cancelled_pairs { assert eval paired(step: [0, 1]) == [[Pair(a: 1, b: 1): 1], _] }
+test cancelled_enums { assert eval enums(step: [0, 1]) == [{"a": Side.buy}, _] }
+test cancelled_pairs { assert eval paired(step: [0, 1]) == [{Pair(a: 1, b: 1): 1}, _] }
 
 # An empty entry removed and given again.
 fn restore_side(step: i64) -> dict<str, dict<str, Side>> {

@@ -39,6 +39,18 @@ void offered(Out& out, Offer offer)
     if (!out.try_send(::std::move(offer))) { throw ::std::logic_error("an offer was refused"); }
 }
 
+/// CSVC-20.7: offer the same delta on the return trip.
+template <class Base, class Change>
+struct Relay final : Base
+{
+    using Connector = typename Base::connector;
+    explicit Relay(Connector& out) : out{out} {}
+    void start() override {}
+    void stop() override {}
+    void on_input(const Change& value) override { offered(out, value); }
+    Connector& out;
+};
+
 /// Answers each value it is given with its text.
 struct Describer final : describer_hgl
 {
@@ -216,6 +228,14 @@ void held(holder_hgl::connector& out)
 }
 }
 
+::std::unique_ptr<relay_numbers_hgl> relay_numbers_hgl::make(const options&, connector& out)
+{
+    return ::std::make_unique<Relay<relay_numbers_hgl, ::hglrt::set_delta<::hgraph::Int>>>(out);
+}
+::std::unique_ptr<relay_grades_hgl> relay_grades_hgl::make(const options&, connector& out)
+{
+    return ::std::make_unique<Relay<relay_grades_hgl, Grades_hgl::delta>>(out);
+}
 ::std::unique_ptr<describer_hgl> describer_hgl::make(const options&, connector& out)
 {
     return ::std::make_unique<Describer>(out);

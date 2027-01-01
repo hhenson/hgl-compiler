@@ -1,6 +1,6 @@
 module probe.list_whole_selection
 
-# eval-run: compiler, 86 tests: routing replacement and incremental list deltas
+# eval-run: compiler, 88 tests: routing replacement and incremental list deltas
 # TIME-10, TYPE-16, END-3, END-10, TYPE-16e.1, TIME-7
 
 errors { "probe.list_wake" }
@@ -134,17 +134,18 @@ test first_row_keeps_loss_recording {
     ]) == [[8, 9], delta<list<i64, 2>>(removed: {1,})]
 }
 
+# CTRL-13.2: the reader held the ask of the list it leaves, and holds none after.
 test switch_from_a_held_ask {
     assert eval read([false, true], [[7, 9]],
-        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, false)]
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, true)]
 }
 test switch_from_a_held_ask_recording {
     assert eval pick([false, true], [[7, 9]],
-        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [[7, 9], delta<list<i64, 2>>(updated: {0: 8})]
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [[7, 9], delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]
 }
 test switch_onto_old_vacancy {
     assert eval read([false, true], [[7, 9], _, _],
-        [delta<list<i64, 2>>(updated: {0: 8}), _, _]) == [(false, false), (true, false)]
+        [delta<list<i64, 2>>(updated: {0: 8}), _, _]) == [(false, false), (true, true)]
 }
 
 fn pick_bid(go: bool, ref a: i64, ref b: i64) -> ref i64 {
@@ -210,11 +211,11 @@ test p2a_recording {
         == [[7, 6], delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]
 }
 test p2b_whole_switch_with_quiet_shared_bid {
-    assert eval shared_bid([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, false)]
+    assert eval shared_bid([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, true)]
 }
 test p2b_recording {
     assert eval shared_bid_rec([false, true], [8, _], [7], [9, 0])
-        == [delta<list<i64, 2>>(updated: {0: 8, 1: 7}), delta<list<i64, 2>>(updated: {0: 8})]
+        == [delta<list<i64, 2>>(updated: {0: 8, 1: 7}), delta<list<i64, 2>>(updated: {0: 8}, removed: {1,})]
 }
 
 fn last_row_report(rows: list<list<i64, 2>>) -> tuple<bool, bool> => report(rows[-1])
@@ -245,7 +246,7 @@ fn captured_switch(go: bool, sel: bool, a: list<i64, 2>, b: list<i64, 2>) -> tup
 }
 test captured_whole_switch_inside_a_branch {
     assert eval captured_switch([true, _], [false, true], [[7, 9]],
-        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, false)]
+        [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [(false, false), (true, true)]
 }
 fn captured_kept(open: bool, go: bool, x: i64, a: i64, ask: i64) -> tuple<bool, bool> {
     let q: list<i64, 2> = [x, pick_bid(go, a, offer_until_zero(ask))]
@@ -267,7 +268,7 @@ fn captured_child(go: bool, sel: bool, a: list<i64, 2>, b: list<i64, 2>) -> i64 
     return if go { pick_child(q) } else { 0 }
 }
 test captured_child_designation_survives_a_whole_switch {
-    assert eval captured_child([true, _], [false, true], [[7, 9]],
+    assert eval captured_child([true, _], [false, true], [delta<list<i64, 2>>(updated: {0: 7})],
         [[8, 9], delta<list<i64, 2>>(removed: {1,})]) == [7, 8]
 }
 
@@ -281,7 +282,7 @@ fn row_report(q: list<list<i64, 2>, 2>) -> tuple<bool, bool> {
     when modified(q) {
         let change = delta_value(q)
         let row: dict<i64, i64> = {0: 8, 1: 9}
-        let none: set<i64> = []
+        let none: set<i64> = {,}
         return (change.updated[0].updated == row, change.removed == none)
     }
 }
@@ -315,7 +316,7 @@ test a_whole_switch_samples_a_shared_nested_row_recording {
 # so its arrival of the cycle is held, not received; a continuing arrival still is.
 fn make_fixed(x: i64) -> list<rolling_window<i64, 2, 1>, 1> {
     when {
-        if x == 0 { return delta<list<rolling_window<i64, 2, 1>, 1>>(removed: [0]) }
+        if x == 0 { return delta<list<rolling_window<i64, 2, 1>, 1>>(removed: {0,}) }
         return delta<list<rolling_window<i64, 2, 1>, 1>>(updated: {0: x})
     }
 }
@@ -466,8 +467,8 @@ fn stop_checked(q: list<i64, 2>) -> tuple<bool, bool> {
         if modified(q) {
             let last = delta_value(q)
             let held: dict<i64, i64> = {0: 8}
-            let none: set<i64> = []
-            let agreed: list<i64> = if last.updated == held && last.removed == none { [0] } else { [] }
+            let gone: set<i64> = {1,}
+            let agreed: list<i64> = if last.updated == held && last.removed == gone { [0] } else { [] }
             let checked = agreed[0]
         }
     }
@@ -478,7 +479,7 @@ fn shared_bid_stop(go: bool, x: i64, vacant: i64, ask: i64) -> tuple<bool, bool>
     return stop_checked(pick(go, left, right))
 }
 test a_stop_reads_the_quiet_bid_of_a_whole_switch {
-    assert eval shared_bid_stop([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, false)]
+    assert eval shared_bid_stop([false, true], [8, _], [7], [9, 0]) == [(false, false), (true, true)]
 }
 
 fn shared_wins_quiet_projected(go: bool, x: i64, a: i64, b: i64) -> tuple<bool, bool, bool> {
@@ -804,7 +805,7 @@ fn quiet_report(q: list<i64, 2>) -> tuple<bool, bool> {
     when modified(q) {
         let change = delta_value(q)
         let held: dict<i64, i64> = {0: 8}
-        let gone: set<i64> = []
+        let gone: set<i64> = {,}
         return (change.updated == held, change.removed == gone)
     }
 }
@@ -937,6 +938,36 @@ fn quiet_list(go: bool, x: i64, vacant: i64, ask: i64) -> list<i64, 2> {
     let left: list<i64, 2> = [x, vacant]
     let right: list<i64, 2> = [x, offer_until_zero(ask)]
     return pick(go, left, right)
+}
+
+# TIME-3, TIME-10. Taking a different list with the same held first
+# position counts both in the guard and in the body.
+fn no_change(q: list<i64, 2>) -> bool {
+    when modified(q) { return modified([]) }
+}
+
+fn quiet_no_change(go: bool, x: i64, vacant: i64, ask: i64) -> bool =>
+    no_change(quiet_list(go, x, vacant, ask))
+
+test a_quiet_switch_counts_in_the_body {
+    assert eval quiet_no_change([false, true], [8, _], [_, _], [_, _]) == [false, false]
+}
+
+# TIME-3, TIME-10. Only the negated question needs the passive list's
+# designation. In the selected body the empty selection is always true.
+fn sampled_on_alarm(q: list<i64, 2>) -> bool {
+    inject alarm
+    start { schedule(alarm, 1us) }
+    when modified([]) && !modified([]) { return modified([]) }
+    when modified([]) { return false }
+}
+
+fn quiet_sample(go: bool, x: i64, vacant: i64, ask: i64) -> bool =>
+    sampled_on_alarm(quiet_list(go, x, vacant, ask))
+
+test a_passive_switch_counts_at_the_alarm {
+    assert eval quiet_sample([false, true], [8, _], [_, _], [_, _]) == [_, true]
+    assert eval quiet_sample([false, false], [8, _], [_, _], [_, _]) == [_, false]
 }
 
 fn quiet_scheduler(go: bool, x: i64, vacant: i64, ask: i64) -> i64 =>

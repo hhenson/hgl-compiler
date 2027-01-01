@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::error::CapturedError;
 use crate::piece::{Fault, NodeDesc, Place};
 
 // The walk of a graph ends a run that panics in an orderly way, so the panic
@@ -55,11 +56,28 @@ impl fmt::Display for Path {
     }
 }
 
+/// What a [`Failure`] says beside its code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Detail {
+    /// FN-20, ERR-17.3. The failed expectation.
+    Expected {
+        /// The condition as written.
+        written: &'static str,
+        /// The line of the `expect`.
+        at: Place,
+    },
+    /// ERR-5. The `error` that the program raised.
+    Raised(CapturedError),
+}
+
 /// The failure of a node (ERR-4, ERR-17).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
-    /// The execution code, or [`PANIC`](Self::PANIC).
+    /// The execution code, or [`PANIC`](Self::PANIC). It is empty for an `error` that
+    /// the program made, whose code is that of [`reported_code`](Self::reported_code).
     pub code: &'static str,
+    /// What there is to say beside the code. In a box, so that a failure stays small.
+    pub detail: Option<Box<Detail>>,
     /// The operation that failed. After a panic it is the node's own place.
     pub at: Place,
     /// The node. Where the clock of the run panicked outside any, it is named `clock`.
@@ -78,11 +96,27 @@ impl Failure {
     /// own.
     pub const PANIC: &'static str = "engine.panic";
 
+    /// The code that a run reports (ERR-4): `None` for an `error` that was given none.
+    pub fn reported_code(&self) -> Option<&str> {
+        match self.detail.as_deref() {
+            Some(Detail::Raised(error)) => error.code_text(),
+            _ => Some(self.code),
+        }
+    }
+
     pub(crate) fn new(fault: Fault, node: &'static NodeDesc, phase: Phase) -> Self {
-        let Fault { code, at } = fault;
+        let detail = match (fault.raised, fault.message) {
+            (Some(error), _) => Some(Detail::Raised(*error)),
+            (None, Some(written)) => Some(Detail::Expected {
+                written,
+                at: fault.expected.unwrap_or(fault.at),
+            }),
+            (None, None) => None,
+        };
         Failure {
-            code,
-            at,
+            code: fault.code,
+            at: fault.at,
+            detail: detail.map(Box::new),
             node,
             phase,
             path: Path::default(),
@@ -120,10 +154,26 @@ impl fmt::Display for Failure {
         write!(
             f,
             "{file}:{line}: {}, in {phase} of `{}`",
-            self.code, self.node.name
+            self.reported_code().unwrap_or("an error with no code"),
+            self.node.name
         )?;
         if !self.path.steps.is_empty() {
             write!(f, " in {}", self.path)?;
+        }
+        match self.detail.as_deref() {
+            Some(Detail::Expected { written, at }) => {
+                write!(f, ": {written}")?;
+                if *at != self.at {
+                    write!(f, ", at {}:{}", at.file, at.line)?;
+                }
+            }
+            Some(Detail::Raised(error)) => {
+                write!(f, ": {}", error.message().as_str())?;
+                if let Some(at) = error.expected_at().filter(|at| *at != self.at) {
+                    write!(f, ", at {}:{}", at.file, at.line)?;
+                }
+            }
+            None => {}
         }
         self.panic.iter().try_for_each(|said| write!(f, ": {said}"))
     }

@@ -38,10 +38,12 @@ struct dict_schema<hgraph::TSD<K, V>> : std::true_type {
 };
 
 /// Whether `S` is a form LIFT-11 asks to be all valid: a struct, a tuple, a
-/// fixed list or a window.
+/// fixed list or a window, or a nullable of one, which a held null makes so.
 template <class S>
 constexpr bool held_whole() {
-    if constexpr (list_schema<S>::value) {
+    if constexpr (null_or_schema<S>::value) {
+        return held_whole<typename null_or_schema<S>::held>();
+    } else if constexpr (list_schema<S>::value) {
         return !list_schema<S>::growing;
     } else {
         return bundle<S> || is_window<S>::value;
@@ -59,43 +61,54 @@ constexpr bool may_hold_back() {
         return may_hold_back<typename list_schema<S>::element>();
     } else if constexpr (dict_schema<S>::value) {
         return may_hold_back<typename dict_schema<S>::entry>();
+    } else if constexpr (null_or_schema<S>::value) {
+        return may_hold_back<typename null_or_schema<S>::held>();
     } else {
         return false;
     }
 }
 
-template <class E>
+template <bool Gaps = false, class E>
 bool holds_back(const E& view);
 
 /// Whether a child of `view`, a valid endpoint, holds a lifted call back
 /// however deep (LIFT-11: "a field, a position, an element of an unsized
 /// list and an entry of a dictionary alike").
-template <class E>
+template <bool Gaps = false, class E>
 bool holds_back_below(const E& view) {
     using S = schema_of<E>;
     if constexpr (bundle<S>) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (holds_back(child<I>(view)) || ...);
+            return (holds_back<Gaps>(child<I>(view)) || ...);
         }(std::make_index_sequence<field_count<S>>{});
+    } else if constexpr (null_or_schema<S>::value) {
+        return !endpoint_read<S>::is_null(view) && holds_back_below<Gaps>(held_view(view));
     } else if constexpr (list_schema<S>::value) {
-        if constexpr (!may_hold_back<typename list_schema<S>::element>()) {
+        if constexpr (!Gaps && !may_hold_back<typename list_schema<S>::element>()) {
             return false;
         } else {
             const std::size_t size = present(view) ? viewed(view).size() : 0;
             for (std::size_t index = 0; index < size; ++index) {
-                if (holds_back(child(view, static_cast<i64>(index)))) {
+                const auto part = child(view, static_cast<i64>(index));
+                if constexpr (Gaps && list_schema<S>::growing) {
+                    using V = schema_value_t<typename list_schema<S>::element>;
+                    if (!fn_valid(part) && !hole<V>().has_value()) {
+                        return true;
+                    }
+                }
+                if (holds_back<Gaps>(part)) {
                     return true;
                 }
             }
             return false;
         }
     } else if constexpr (dict_schema<S>::value) {
-        if constexpr (!may_hold_back<typename dict_schema<S>::entry>() ||
+        if constexpr ((!Gaps && !may_hold_back<typename dict_schema<S>::entry>()) ||
                       !requires { viewed(view).values(); }) {
             return false;
         } else {
             for (const auto& entry : viewed(view).values()) {
-                if (holds_back(entry)) {
+                if (holds_back<Gaps>(entry)) {
                     return true;
                 }
             }
@@ -113,22 +126,24 @@ bool holds_back_below(const E& view) {
 /// not valid does not: its parent's own `all_valid` asks it where it must
 /// be, and an unsized list's position that holds no value is read as
 /// TIME-1's table has it by the read that takes it (FN-12).
-template <class E>
+/// With Gaps, use the same walk for FN-12's unreadable positions
+/// instead. Their error is reported only after every input is admitted.
+template <bool Gaps, class E>
 bool holds_back(const E& view) {
     using S = schema_of<E>;
-    if constexpr (!may_hold_back<S>()) {
+    if constexpr (!Gaps && !may_hold_back<S>()) {
         static_cast<void>(view);
         return false;
     } else {
         if (!fn_valid(view)) {
             return false;
         }
-        if constexpr (held_whole<S>()) {
+        if constexpr (!Gaps && held_whole<S>()) {
             if (!fn_all_valid(view)) {
                 return true;
             }
         }
-        return holds_back_below(view);
+        return holds_back_below<Gaps>(view);
     }
 }
 

@@ -1,0 +1,76 @@
+# eval-run: compiler, 5 tests: GEN-39g, TYPE-11, CTRL-13 keep a window across a round.
+module demo.dispatch_windows
+
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+
+dispatch recent(what: atomic<Instrument>, reading: i64) -> rolling_window<i64, 2> {
+    when { return reading }
+}
+fn oldest(readings: rolling_window<i64, 2>) -> i64 {
+    when { if all_valid(readings) { return readings[0] } }
+}
+fn book(what: atomic<Instrument>, reading: i64) -> i64 => oldest(recent(what, reading))
+
+test simple { assert eval book(what: [Share(id: "a")], reading: [3, 4]) == [_, 3] }
+
+test parts {
+    struct Lent : Instrument { on: atomic<Instrument?> = null }
+    impl fn recent(what: atomic<Lent>, reading: i64) -> rolling_window<i64, 2> =>
+        recent(not_null(what.on), reading)
+
+    assert eval book(what: [Lent(id: "b", on: Share(id: "a"))], reading: [3, 4]) == [_, 3]
+}
+
+struct Loan : Instrument { on: atomic<Instrument?> = null }
+
+# The outer Loan stays selected. Its part changes from a Share to another
+# Loan, whose child starts with the same already populated input window.
+dispatch counted(what: atomic<Instrument>, w: rolling_window<i64, 2>) -> rolling_window<i64, 2> => w
+impl fn counted(what: atomic<Loan>, w: rolling_window<i64, 2>) -> rolling_window<i64, 2> =>
+    counted(not_null(what.on), w)
+fn by_count(what: atomic<Instrument>, w: rolling_window<i64, 2>) -> i64 => oldest(counted(what, w))
+
+test held_count {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval by_count(what: [a, _, b, _], w: [3, 4, _, 5]) == [_, 3, 3, 4]
+}
+
+dispatch timed(what: atomic<Instrument>, w: rolling_window<i64, 3us, 0s>) -> rolling_window<i64, 3us, 0s> => w
+impl fn timed(what: atomic<Loan>, w: rolling_window<i64, 3us, 0s>) -> rolling_window<i64, 3us, 0s> =>
+    timed(not_null(what.on), w)
+fn first_held(w: rolling_window<i64, 3us, 0s>) -> i64 {
+    when modified(w) {
+        if all_valid(w) { return w[0] }
+        return -1
+    }
+}
+fn by_age(what: atomic<Instrument>, w: rolling_window<i64, 3us, 0s>) -> i64 => first_held(timed(what, w))
+
+# TYPE-11. Selection at 2us must not postpone either departure.
+test held_age {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval by_age(what: [a, _, b], w: [3, 4]) == [3, 3, 3, _, 4, -1]
+}
+
+# The same window in a tuple, whose positions forward one by one.
+fn aged(reading: i64) -> tuple<i64, rolling_window<i64, 3us, 0s>> {
+    inject out
+    when {
+        out[0] = reading
+        out[1] = reading
+    }
+}
+dispatch timed_pair(what: atomic<Instrument>, p: tuple<i64, rolling_window<i64, 3us, 0s>>)
+    -> tuple<i64, rolling_window<i64, 3us, 0s>> => p
+impl fn timed_pair(what: atomic<Loan>, p: tuple<i64, rolling_window<i64, 3us, 0s>>)
+    -> tuple<i64, rolling_window<i64, 3us, 0s>> => timed_pair(not_null(what.on), p)
+fn pair_by_age(what: atomic<Instrument>, reading: i64) -> i64 => first_held(timed_pair(what, aged(reading))[1])
+
+test held_age_in_a_tuple {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval pair_by_age(what: [a, _, b], reading: [3, 4]) == [3, 3, 3, _, 4, -1]
+}

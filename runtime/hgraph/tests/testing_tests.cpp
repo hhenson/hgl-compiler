@@ -134,11 +134,7 @@ hglrt::testing::Entry keys_leave(i64 keys) {
         const hgraph::Port<Entries> mapped{
             wiring, hgraph::compiled::map_(
                         wiring, inputs, split,
-                        hgraph::DeferredSubGraph{
-                            hgraph::boundary_of<Child>(), hglrt::deferred_composer([](hgraph::Wiring& live) {
-                                return hglrt::compile_deferred_subgraph<Child>("test::child", live);
-                            }),
-                            "test::child"},
+                        hgraph::compile_subgraph<Child>(wiring),
                         hgraph::MapKeyArg::None, std::nullopt)};
         hgraph::wire<Reader>(wiring, mapped);
     };
@@ -182,6 +178,17 @@ TEST_CASE("assert raises takes a failure of its code alone (TST-10, TST-11)") {
                                                });
                                            }),
                     hglrt::testing::AssertionFailed);
+}
+
+TEST_CASE("assert raises displays zero bytes without changing the comparison (TST-10, ERR-16)") {
+    constexpr std::string_view code{"a\0b", 3};
+    hglrt::testing::raises(code, [code] { hglrt::fail(code, "bad"); });
+    CHECK_THROWS_WITH_AS(hglrt::testing::raises(code, [] {}),
+                         "the block raised nothing, and `a\\u{0}b` was expected",
+                         hglrt::testing::AssertionFailed);
+    CHECK_THROWS_WITH_AS(hglrt::testing::raises("a", [code] { hglrt::fail(code, "bad"); }),
+                         "the block raised a\\u{0}b: bad, and `a` was expected",
+                         hglrt::testing::AssertionFailed);
 }
 
 TEST_CASE("a run's bounds (CRUN-2, CRUN-3)") {

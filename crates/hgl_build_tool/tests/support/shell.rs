@@ -1,11 +1,11 @@
 //! Shared workspace and Bash setup for the Unix release script tests.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// The workspace root, two levels above this crate.
 pub(super) fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..")
 }
 
 /// The shell the release scripts run under: `/bin/bash` (Bash 3.2) on

@@ -6,24 +6,37 @@
 //! one executable that runs the program's tests. Building and running belong
 //! to the adjacent `hgl_rust_driver`, which also writes the manifests.
 //!
-//! **What it writes** is slices R2.1 to R2.4 and R2.6 of the plan
-//! (`docs/design/hgl-rust/PLAN.md`): a crate for each module, the functions of
-//! its graphs, and tests with bare runs, literal trace comparisons and
-//! `assert raises`. Graphs and basic written nodes use `i64`, `bool` and
-//! `f64`. In a graph, core's native arithmetic between connections is a node
-//! for each call. Unsupported pieces are reported where they stand, and
-//! left out with what calls them.
+//! Graphs, scalar value functions, basic written nodes, ordinary assertions,
+//! literal trace comparisons and `assert raises` share the same scalar rules.
+//! Unsupported pieces are reported where they stand and left out with their callers.
 //!
 //! - `names`: the Rust names of crates, functions, tests and locals.
+//! - `collections`: the Rust types of sets and dictionaries.
+//! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
-//!   an `eval` makes. A connection of a struct is written in `graphs::structs`.
+//!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
+//!   an `if` or a `switch` over a connection in `graphs::branches`, one with several
+//!   results in `graphs::results`, a `map` over dictionaries in `graphs::maps`, and a
+//!   `capture` in `graphs::captures`. What a graph does with the run's
+//!   store is in `graphs::store`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
-//! - `nodes`: a written node's interface, guards and hooks.
+//! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
+//!   `nodes::cells`, and what it has of its run in `nodes::capabilities`. A call of `format` is
+//!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
+//!   a part of an input or a value put together in `nodes::parts`, and what is read
+//!   and published of a set or a dictionary in `nodes::keyed`, and what changes a local in
+//!   place in `nodes::changes`. `nodes::repr` has the
+//!   Rust types of ordinary values, and `nodes::ordinary` what makes, reads and compares
+//!   those that hold others. `nodes::outcomes` has an `error` and a `result`, and
+//!   `nodes::sources` the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
+//! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
+mod collections;
+mod composites;
 mod graphs;
 mod names;
 mod natives;
@@ -31,9 +44,8 @@ mod nodes;
 mod program;
 pub mod runtime;
 #[cfg(test)]
-mod structs_tests;
-#[cfg(test)]
 mod tests;
+mod windows;
 
 use std::time::Duration;
 

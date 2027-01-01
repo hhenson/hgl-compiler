@@ -20,20 +20,30 @@
 //! depth. A type met again, as a struct that holds a list of itself, is
 //! recorded once.
 
+use crate::constant::{Comparison, ComparisonSelection, ComparisonSelections};
 use crate::hir::{
     self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
     ValueCategory,
 };
+use crate::instance_set::TypeKey;
 use crate::layout_queries::LayoutChecks;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
+use std::sync::Arc;
 
-use crate::program::Equality;
+use crate::program::{CollectionComparison, Equality};
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
 use super::fit::whole;
-use super::{Env, Typer};
+use super::{ConstantExpressions, Env, Typer};
+
+#[cfg(test)]
+thread_local! {
+    /// How many comparisons of constants were selected, and how many programs
+    /// were copied for an equality, on this test thread.
+    pub(crate) static SELECTIONS: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
 
 /// Equality lookup for values whose boxing did not select a candidate.
 /// Reuses recorded answers and runs missing selections on a private copy
@@ -48,23 +58,27 @@ impl<'p> EqualityLookup<'p> {
     pub fn new(program: &'p Program) -> Self {
         Self {
             program,
-            isolated: std::cell::OnceCell::new(),
+            isolated: Default::default(),
         }
     }
 
-    /// OPS-2, OPS-12: whether two values select a program equality
-    /// candidate, directly or through core's `compare_` default.
-    pub fn has_declared_equality(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
-        if self.program.equality(ty, scope).is_some() {
-            return matches!(
-                part_equality(self.program, ty, scope),
-                PartEquality::Declared(_)
-            );
+    /// OPS-2, OPS-12, GEN-5: only a core selection permits ordinary
+    /// equality. A tie cannot fall back to structural equality either.
+    pub fn needs_equality_check(&self, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+        if self.program.equality(ty, scope).is_some() || complement(self.program).is_none() {
+            return needs_equality_check(self.program, ty, scope);
         }
-        let Some((module, declaration)) = complement(self.program) else {
-            return false;
-        };
-        let isolated = self.isolated.get_or_init(|| {
+        needs_equality_check(self.private_program(), ty, scope)
+    }
+
+    /// One copy serves every selection of this lookup.
+    fn private_program(&self) -> &Program {
+        self.isolated.get_or_init(|| {
+            #[cfg(test)]
+            SELECTIONS.set({
+                let [selected, copied] = SELECTIONS.get();
+                [selected, copied + 1]
+            });
             let mut isolated = self.program.clone();
             // Layout queries normally share a cache across program clones.
             // A synthetic read must keep any new identities private too.
@@ -73,20 +87,256 @@ impl<'p> EqualityLookup<'p> {
                 *isolated.layout_queries.table().write().unwrap() = known.read().unwrap().clone();
             }
             isolated
-        });
-        if isolated.equality(ty, scope).is_none() {
-            let unit = &isolated.modules[module];
-            let readers = super::tables::BareReaders::new(isolated, unit);
-            let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-            let mut typer =
-                readers.scoped_reader(&unit.declarations[declaration], scope, &mut diagnostics);
-            typer.note_equality(ty.clone());
-        }
-        matches!(
-            part_equality(isolated, ty, scope),
-            PartEquality::Declared(_)
-        )
+        })
     }
+}
+
+/// [`EqualityLookup::needs_equality_check`], with a missing answer recorded
+/// in `program` itself.
+fn needs_equality_check(program: &Program, ty: &Type, scope: Option<TestCandidateScope>) -> bool {
+    if program.equality(ty, scope).is_none() {
+        let Some(complement) = complement(program) else {
+            return false;
+        };
+        probe(program, complement, scope, |typer| {
+            typer.note_equality(ty.clone());
+        });
+        if program.equality(ty, scope).is_none() {
+            return false;
+        }
+    }
+    matches!(
+        equality_for(program, ty, scope, true),
+        PartEquality::Declared(_) | PartEquality::Unselected
+    )
+}
+
+/// What `read` finds as core's declaration `asking` reads it with the
+/// candidates of `scope`. Its reports are dropped.
+fn probe<R>(
+    program: &Program,
+    asking: (usize, usize),
+    scope: Option<TestCandidateScope>,
+    read: impl FnOnce(&mut Typer<'_>) -> R,
+) -> R {
+    let unit = &program.modules[asking.0];
+    let readers = super::tables::BareReaders::new(program, unit);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let mut typer = readers.scoped_reader(&unit.declarations[asking.1], scope, &mut diagnostics);
+    let mark = typer.mark();
+    let found = read(&mut typer);
+    typer.take_back(mark, false);
+    found
+}
+
+/// GEN-7l, OPS-2, OPS-12: folding may use ordinary equality only when
+/// the caller selects core at every comparison reached from the root.
+/// Follow structural parts once, excluding set members and dictionary keys.
+fn core_equality(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+) -> bool {
+    // OPS-12: check the outer != separately from the equality it requires.
+    if operator == BinaryOperator::NotEqual
+        && !complement(program).is_some_and(|asking| {
+            probe(program, asking, scope, |typer| {
+                typer.selects_complement(ty, asking)
+            })
+        })
+    {
+        return false;
+    }
+    let mut pending = vec![ty.clone()];
+    let mut seen = Vec::new();
+    while let Some(part) = pending.pop() {
+        if seen.contains(&part) {
+            continue;
+        }
+        if needs_equality_check(program, &part, scope) {
+            return false;
+        }
+        match part_equality(program, &part, scope) {
+            PartEquality::Structural => pending.extend(parts(program, &part)),
+            PartEquality::Plain => {}
+            PartEquality::Declared(_) | PartEquality::Unselected => return false,
+        }
+        seen.push(part);
+    }
+    true
+}
+
+/// OPS-12, GEN-7l: use the same scoped answers as ordinary comparisons.
+/// The program keeps each selection, so a later comparison of the type
+/// only evaluates its operands.
+pub(crate) fn compare_constants(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+    operands: [&crate::ConstantValue; 2],
+    selections: &ComparisonSelections,
+) -> Comparison {
+    let cached = selections
+        .answers
+        .borrow()
+        .iter()
+        .find(|(of, op, _)| of == ty && *op == operator)
+        .map(|(_, _, selected)| selected.clone());
+    let selected = cached.unwrap_or_else(|| {
+        let key = TypeKey::of(program, ty);
+        let kept = program.comparisons.selected(scope, operator, (&key, ty));
+        let selected = kept.or_else(|| {
+            let selected = Arc::new(select_comparison(program, ty, scope, operator)?);
+            (program.comparisons).keep(scope, operator, (&key, ty), &selected);
+            Some(selected)
+        });
+        selections
+            .answers
+            .borrow_mut()
+            .push((ty.clone(), operator, selected.clone()));
+        selected
+    });
+    match selected.as_deref() {
+        Some(ComparisonSelection::Structural) => Comparison::Structural,
+        Some(ComparisonSelection::Selected(compare, at)) => {
+            evaluate_comparison(program, (compare, *at), ty, scope, operator, operands)
+                .unwrap_or(Comparison::Deferred)
+        }
+        None => Comparison::Deferred,
+    }
+}
+
+/// Resolve the candidate once, before evaluating any operand pairs. The
+/// solver's records are taken back: no reading of the program asked for them.
+fn select_comparison(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+) -> Option<ComparisonSelection> {
+    #[cfg(test)]
+    SELECTIONS.set({
+        let [selected, copied] = SELECTIONS.get();
+        [selected + 1, copied]
+    });
+    let _apart = program.read_apart();
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    if equality && core_equality(program, ty, scope, operator) {
+        return Some(ComparisonSelection::Structural);
+    }
+    let name = if operator == BinaryOperator::Compare {
+        "lt_"
+    } else {
+        operator.identity()
+    };
+    let asking = if equality {
+        complement(program)?
+    } else {
+        core_candidate(program, name, |kind| {
+            matches!(kind, DeclarationKind::Implementation(Role::Value, _))
+        })?
+    };
+    let answer = probe(program, asking, scope, |typer| {
+        let admitted = equality
+            || operator == BinaryOperator::Compare
+            || typer.selects_comparison(ty, asking, name);
+        admitted.then(|| typer.equality_answer(asking, ty))
+    })?;
+    let compare = if equality {
+        if matches!(&answer, Answer::Candidate { module, declaration, .. }
+            if structural_equality(program) == Some((*module, *declaration)))
+        {
+            return Some(ComparisonSelection::Structural);
+        }
+        let Answer::Candidate { requirements, .. } = &answer else {
+            return None;
+        };
+        let [compare] = requirements.as_slice() else {
+            return None;
+        };
+        compare
+    } else {
+        &answer
+    };
+    // No candidate yet: a later reading can still find one, so this is no
+    // selection to keep.
+    if !matches!(compare, Answer::Candidate { .. }) {
+        return None;
+    }
+    let at = program.modules[asking.0].declarations[asking.1].at;
+    Some(ComparisonSelection::Selected(compare.clone(), at))
+}
+
+/// Evaluate a pair with a previously selected comparison candidate.
+fn evaluate_comparison(
+    program: &Program,
+    (compare, at): (&Answer, Location),
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+    operands: [&crate::ConstantValue; 2],
+) -> Option<Comparison> {
+    use crate::known_constants::{Evaluated, Reader, comparison_call};
+    let [left, right] = operands.map(|value| {
+        Some(Expr::unsettled(
+            program.constant(value, ty, at)?,
+            ty.clone(),
+            at,
+        ))
+    });
+    let call = comparison_call(program, compare, [left?, right?], (scope, at))?;
+    let calls = super::pack_entries::GuardCalls(program);
+    let outcome = Reader::new(program).constant_outcome(&calls, &call);
+    let outcome = match outcome {
+        Evaluated::Value(member) => member.to_string(),
+        Evaluated::None => return Some(Comparison::Failed),
+        Evaluated::ReaderLimit => return None,
+        Evaluated::Unsupported => {
+            let Answer::Candidate {
+                operator,
+                module,
+                declaration,
+                generics,
+                ..
+            } = compare
+            else {
+                return None;
+            };
+            if !generics.is_empty() || Some(*module) == program.core() {
+                return None;
+            }
+            match crate::constant::selected_comparison(
+                program,
+                scope,
+                (*module, *declaration),
+                *operator,
+                ty,
+                operands,
+            ) {
+                Ok(crate::ConstantValue::Member(member)) => member.name,
+                Err(crate::constant::Fault::Failed) => return Some(Comparison::Failed),
+                _ => return None,
+            }
+        }
+    };
+    if operator == BinaryOperator::Compare {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = call.ty
+        else {
+            return None;
+        };
+        let member = crate::constant::enum_values(program, (module, declaration))?
+                .into_iter()
+                .find(|value| matches!(value, crate::ConstantValue::Member(member) if member.name == outcome))?;
+        return Some(Comparison::Value(member));
+    }
+    let value = crate::known_constants::comparison_truth(operator, &outcome)?;
+    Some(Comparison::Value(crate::ConstantValue::Bool(value)))
 }
 
 /// The equality of each part of a value.
@@ -119,7 +369,22 @@ impl Program {
         part_call(self, answer, ty, test_candidates, at)
     }
 
-    /// The calls ([`Program::part_call`]) of each equality a program
+    /// OPS-2, OPS-12, OPS-14: for a plain abstract part, keep core's
+    /// default `eq_` as a call. Its instance registers the parent comparison
+    /// and selects candidates for the fields of each possible held struct.
+    pub fn parent_equality_call(
+        &self,
+        ty: &Type,
+        scope: Option<TestCandidateScope>,
+        at: Location,
+    ) -> Option<Expr> {
+        if super::requirements::abstract_struct(self, ty) != Some(true) {
+            return None;
+        }
+        candidate_call(&self.equality(ty, scope)?, ty, scope, at)
+    }
+
+    /// The calls of core's default equality for abstract parts and each equality a program
     /// declares that `==` of two values of `ty` reaches through its
     /// parts at any depth, with the candidates of `test_candidates` in
     /// view (OPS-2).
@@ -129,7 +394,7 @@ impl Program {
         test_candidates: Option<crate::TestCandidateScope>,
         at: Location,
     ) -> Vec<crate::hir::Expr> {
-        part_calls(self, ty, test_candidates, at)
+        part_calls(self, ty, test_candidates, at).equality_calls
     }
 
     /// OPS-2: the types of the parts of a value of `ty` that core's
@@ -221,34 +486,64 @@ impl Typer<'_> {
             return;
         };
         let scope = self.env.test_candidates;
-        {
-            let mut recorded = program.equalities.borrow_mut();
-            if recorded
-                .iter()
-                .any(|equality| equality.ty == ty && equality.test_candidates == scope)
-            {
-                return;
-            }
-            // Recorded before it is answered, so that a part met again
-            // on the way is not answered a second time.
-            recorded.push(Equality {
-                ty: ty.clone(),
-                test_candidates: scope,
-                answer: Answer::Unread,
-                past_size: false,
-            });
+        if !program.enter_equality(&ty, scope) {
+            return;
         }
         let failures = crate::declared::size_failures();
         let answer = self.equality_answer(complement, &ty);
-        if let Some(equality) = program
-            .equalities
-            .borrow_mut()
-            .iter_mut()
-            .find(|equality| equality.ty == ty && equality.test_candidates == scope)
+        // OPS-14. Dictionary comparison uses == for each value. Record it
+        // after reserving the dictionary above so recursive fields stop.
+        if let Type::Dict { value, .. } = &ty
+            && core_dictionary(program, &answer)
         {
-            equality.answer = answer;
-            equality.past_size = crate::declared::size_failures() > failures;
+            self.note_equality((**value).clone());
         }
+        let collection_comparison = if matches!(ty, Type::List { .. } | Type::Tuple(_)) {
+            self.collection_comparison(&answer)
+        } else {
+            CollectionComparison::Plain
+        };
+        program.answer_equality(Equality {
+            ty,
+            test_candidates: scope,
+            answer,
+            collection_comparison,
+            past_size: crate::declared::size_failures() > failures,
+        });
+    }
+
+    /// OPS-14, GEN-16: core's tuple `compare_` already records each member
+    /// answer in `requirements`. Follow those answers once, even for nested tuples.
+    fn collection_comparison(&self, answer: &Answer) -> CollectionComparison {
+        let mut comparison = CollectionComparison::Plain;
+        let program = self.env.program;
+        let structural = structural_equality(program);
+        let mut pending = vec![answer];
+        while let Some(next) = pending.pop() {
+            let Answer::Candidate {
+                module,
+                declaration,
+                generics,
+                requirements,
+                ..
+            } = next
+            else {
+                continue;
+            };
+            let callee = (*module, *declaration);
+            if Some(*module) != program.core() {
+                return CollectionComparison::Declared;
+            }
+            if Some(callee) == structural
+                || matches!(generics.as_slice(), [Argument::Type(ty)]
+                    if super::requirements::abstract_struct(program, ty) == Some(true))
+            {
+                // A sibling tuple member can still select a program candidate.
+                comparison = CollectionComparison::Core;
+            }
+            pending.extend(requirements);
+        }
+        comparison
     }
 
     /// Answer core's equality requirement for two values of one type.
@@ -395,6 +690,21 @@ impl Typer<'_> {
         self.check_roots(&roots, at);
     }
 
+    /// `ty`, or its parts at any depth that its structural `==` compares, for
+    /// which `==` selects no one candidate (OPS-2).
+    pub(super) fn unselected_equalities(&mut self, ty: &Type) -> Vec<Type> {
+        self.note_equality(ty.clone());
+        match part_equality(self.env.program, ty, self.env.test_candidates) {
+            PartEquality::Unselected => vec![ty.clone()],
+            PartEquality::Structural => {
+                let mut walk = PartWalk::default();
+                self.unselected_parts(ty, &mut walk);
+                walk.found
+            }
+            PartEquality::Declared(_) | PartEquality::Plain => Vec::new(),
+        }
+    }
+
     /// The parts of `compared`, at any depth, whose `==` selects no one
     /// candidate, each once, in `walk.found`. `walk.seen` holds the types
     /// already looked at: each is looked at once, however many places hold
@@ -428,10 +738,10 @@ impl Typer<'_> {
                 // one no candidate takes: the equality that reached it
                 // keeps growing.
                 PartEquality::Unselected
-                    if !walk.active.is_empty()
+                    if !walk.path.active.is_empty()
                         && program.equality_past_size(&part, self.env.test_candidates) =>
                 {
-                    walk.past = walk.active.last().map(|(callee, _)| *callee);
+                    walk.past = walk.path.active.last().map(|(callee, _)| *callee);
                     return;
                 }
                 PartEquality::Unselected if whole(&part) && !walk.found.contains(&part) => {
@@ -451,8 +761,7 @@ impl Typer<'_> {
                     ..
                 }) => {
                     let callee = (module, declaration);
-                    let weight = crate::declared::weight(&part);
-                    if walk.keeps_growing(callee, weight) {
+                    if !walk.path.enter(callee, &part) {
                         walk.past = Some(callee);
                         return;
                     }
@@ -461,11 +770,10 @@ impl Typer<'_> {
                     } else {
                         self.pack_answers(callee, &generics, &type_packs)
                     };
-                    walk.active.push((callee, weight));
                     for compared in self.structural_roots(&answers) {
                         self.unselected_parts(&compared, walk);
                     }
-                    walk.active.pop();
+                    walk.path.active.pop();
                 }
                 _ => {}
             }
@@ -542,9 +850,8 @@ struct PartWalk {
     seen: Vec<Type>,
     /// The parts found with no one `==`, each once.
     found: Vec<Type>,
-    /// The declared equalities the walk is within, each as its declaration
-    /// and the weight of the part that reached it (GEN-13d).
-    active: Vec<((usize, usize), usize)>,
+    /// The declared equalities the walk is within (GEN-13d).
+    path: EqualityPath,
     /// The declared equality the walk went past the bound in, if any.
     past: Option<(usize, usize)>,
 }
@@ -555,7 +862,25 @@ struct PartWalk {
 /// repeats, so only one that keeps growing goes on.
 pub(super) const GROWING: usize = 8;
 
-impl PartWalk {
+/// GEN-13d: bounds on the current path through equality requirements
+/// or through the concrete descendants compared by an abstract type.
+#[derive(Clone, Default)]
+pub struct EqualityPath {
+    active: Vec<((usize, usize), usize)>,
+}
+
+impl EqualityPath {
+    /// Enter an application on this path if it stays within the bounds.
+    /// Clone the path for siblings so independent applications do not count.
+    pub fn enter(&mut self, owner: (usize, usize), ty: &Type) -> bool {
+        let weight = crate::declared::weight(ty);
+        if self.keeps_growing(owner, weight) {
+            return false;
+        }
+        self.active.push((owner, weight));
+        true
+    }
+
     /// True where reaching `callee` through a part of `weight` is past a
     /// bound (GEN-13d): the part is heavier than a type may be, `callee`
     /// is walked into [`REQUIRING`] times at once, or the last
@@ -673,6 +998,7 @@ fn qualify(program: &Program, ty: &mut Type) {
         | Type::Delta(one)
         | Type::Trace { cell: one, .. }
         | Type::Nullable(one)
+        | Type::Keyed(one, _)
         | Type::StripNull(one)
         | Type::RollingWindow { value: one, .. } => inner(one),
         Type::Dict { key, value } => {
@@ -730,7 +1056,22 @@ pub(crate) fn part_equality(
     ty: &Type,
     scope: Option<TestCandidateScope>,
 ) -> PartEquality {
-    let Some(answer) = program.equality(ty, scope) else {
+    equality_for(program, ty, scope, false)
+}
+
+/// TYPE-8, OPS-14: a box checks held structs and their fields separately.
+/// Typed comparisons still need the call that compares those structs.
+fn equality_for(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    boxing: bool,
+) -> PartEquality {
+    let recorded = program.equalities.borrow();
+    let Some(equality) = recorded
+        .iter()
+        .find(|e| e.ty == *ty && e.test_candidates == scope)
+    else {
         return PartEquality::Unselected;
     };
     let Answer::Candidate {
@@ -738,17 +1079,34 @@ pub(crate) fn part_equality(
         declaration,
         requirements,
         ..
-    } = &answer
+    } = &equality.answer
     else {
         return PartEquality::Unselected;
     };
-    if structural_equality(program) == Some((*module, *declaration)) {
+    if structural_equality(program) == Some((*module, *declaration))
+        || (matches!(ty, Type::Dict { .. }) && core_dictionary(program, &equality.answer))
+    {
         PartEquality::Structural
-    } else if of_core(program, *module, requirements) {
+    } else if of_core(program, *module, requirements)
+        && match equality.collection_comparison {
+            CollectionComparison::Plain => true,
+            CollectionComparison::Core => boxing,
+            CollectionComparison::Declared => false,
+        }
+    {
         PartEquality::Plain
     } else {
-        PartEquality::Declared(answer)
+        PartEquality::Declared(equality.answer.clone())
     }
+}
+
+/// OPS-12, OPS-14. Walk a dictionary's values only when core supplies
+/// both the default equality and its comparison. Either can be overridden.
+fn core_dictionary(program: &Program, answer: &Answer) -> bool {
+    matches!(answer, Answer::Candidate { module, requirements, .. }
+        if Some(*module) == program.core()
+            && matches!(requirements.as_slice(), [Answer::Candidate { module: order, .. }]
+                if order == module))
 }
 
 /// True where the candidate is core's, and so is each that answers its
@@ -795,6 +1153,16 @@ pub(crate) fn part_call(
     } else {
         answer
     };
+    candidate_call(called, ty, scope, at)
+}
+
+/// Build the selected call with two unread operands for instance lookup.
+fn candidate_call(
+    called: &Answer,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    at: Location,
+) -> Option<Expr> {
     let Answer::Candidate {
         operator,
         module,
@@ -850,21 +1218,33 @@ pub(crate) fn part_call(
     })
 }
 
-/// The calls of each declared equality that `==` of two values of `ty`
+/// OPS-2, OPS-14: core's parent calls request instances even when no
+/// field needs a program candidate. Keep those dependencies separate.
+#[derive(Default)]
+pub(super) struct PartCalls {
+    /// All calls needed by the instance pass.
+    equality_calls: Vec<Expr>,
+    /// Whether any call uses a candidate the program declares.
+    pub(super) declared: bool,
+    /// Abstract parts whose held fields may need such a candidate.
+    pub(super) parents: Vec<Type>,
+}
+
+/// The calls of each part equality that `==` of two values of `ty`
 /// reaches through its parts ([`Program::part_calls`]).
-pub(crate) fn part_calls(
+pub(super) fn part_calls(
     program: &Program,
     ty: &Type,
     scope: Option<TestCandidateScope>,
     at: Location,
-) -> Vec<Expr> {
+) -> PartCalls {
     // `seen` holds the types already walked, each walked once.
     fn walk(
         program: &Program,
         ty: &Type,
         (scope, at): (Option<TestCandidateScope>, Location),
         seen: &mut Vec<Type>,
-        found: &mut Vec<Expr>,
+        found: &mut PartCalls,
     ) {
         if seen.contains(ty) {
             return;
@@ -874,16 +1254,68 @@ pub(crate) fn part_calls(
             match part_equality(program, &part, scope) {
                 PartEquality::Declared(answer) if !seen.contains(&part) => {
                     seen.push(part.clone());
-                    found.extend(part_call(program, &answer, &part, scope, at));
+                    if let Some(call) = part_call(program, &answer, &part, scope, at) {
+                        found.declared = true;
+                        found.equality_calls.push(call);
+                    }
+                }
+                PartEquality::Plain if !seen.contains(&part) => {
+                    seen.push(part.clone());
+                    if let Some(call) = program.parent_equality_call(&part, scope, at) {
+                        found.parents.push(part);
+                        found.equality_calls.push(call);
+                    }
                 }
                 PartEquality::Structural => walk(program, &part, (scope, at), seen, found),
                 PartEquality::Declared(_) | PartEquality::Plain | PartEquality::Unselected => {}
             }
         }
     }
-    let mut found = Vec::new();
+    let mut found = PartCalls::default();
     walk(program, ty, (scope, at), &mut Vec::new(), &mut found);
     found
+}
+
+/// The type a comparison compares part by part, with the test
+/// candidates in view where it is read (OPS-2, TST-1): the `T` of a call
+/// of core's structural `eq_<T>`, or the `T?` of `==` or `!=` of a `T?`.
+pub(crate) fn compared_by_parts(
+    program: &Program,
+    value: &Expr,
+) -> Option<(Type, Option<TestCandidateScope>)> {
+    match &value.kind {
+        ExprKind::Call {
+            callee:
+                callee @ Callee::Candidate {
+                    module,
+                    declaration,
+                    generics,
+                    ..
+                },
+            ..
+        } if program.structural_equality() == Some((*module, *declaration)) => {
+            match generics.as_slice() {
+                [Argument::Type(compared)] => Some((compared.clone(), callee.test_candidates())),
+                _ => None,
+            }
+        }
+        ExprKind::Binary {
+            operator: BinaryOperator::Equal | BinaryOperator::NotEqual,
+            left,
+            right,
+            test_candidates,
+        } if ![left, right]
+            .into_iter()
+            .any(|operand| matches!(operand.kind, ExprKind::Literal(Value::Null))) =>
+        {
+            // A test against `null` compares no payloads (TYPE-14).
+            [&left.ty, &right.ty]
+                .into_iter()
+                .find(|ty| matches!(ty, Type::Nullable(_)))
+                .map(|compared| (compared.clone(), *test_candidates))
+        }
+        _ => None,
+    }
 }
 
 /// The parts of a value of `ty` that core's structural `==` compares,
@@ -935,7 +1367,7 @@ pub(crate) fn structural_equality(program: &Program) -> Option<(usize, usize)> {
 }
 
 /// Core's `ne_<T>(lhs: T, rhs: T) requires eq_(T, T) -> bool` (OPS-12).
-fn complement(program: &Program) -> Option<(usize, usize)> {
+pub(super) fn complement(program: &Program) -> Option<(usize, usize)> {
     core_candidate(program, "ne_", |kind| {
         matches!(kind, DeclarationKind::Implementation(Role::Value, _))
     })
@@ -943,7 +1375,7 @@ fn complement(program: &Program) -> Option<(usize, usize)> {
 
 /// Core's candidate named `name`, of a kind `kind` admits, with one
 /// generic parameter.
-fn core_candidate(
+pub(super) fn core_candidate(
     program: &Program,
     name: &str,
     kind: impl Fn(DeclarationKind) -> bool,

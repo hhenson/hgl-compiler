@@ -8,9 +8,12 @@
 // `yield`, and drives it under the timing SOURCE-2 and SOURCE-3 give.
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/capabilities.h>
+#include <hglrt/collections.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
+#include <hglrt/given.h>
 #include <hglrt/scalar.h>
 #include <hglrt/temporal.h>
 #include <hglrt/values.h>
@@ -32,6 +35,19 @@ namespace hglrt {
 
 namespace detail {
 
+struct constant_error_tag {};
+struct unknown_identity_tag {};
+
+template <class T>
+struct trait_base<constant_error_tag, T> : std::bool_constant<std::is_same_v<T, error>> {};
+
+template <class T>
+struct trait_base<unknown_identity_tag, T> : std::bool_constant<std::is_same_v<T, any> || abstract_value<T>> {};
+
+/// Walk the stored types, including fields of recursive structs (ERR-4).
+template <class T>
+inline constexpr bool constant_holds_error = trait_reach<true>(&trait_node_holder<constant_error_tag, T>::value);
+
 template <class T>
 struct native_constant_impl : std::false_type {};
 
@@ -39,15 +55,15 @@ struct native_constant_impl : std::false_type {};
 /// (hgraph#2000) and that is made of leaves, of bundled structs hgraph packs
 /// whole (`store_as_bundle`, hgraph#1834), of such tuples and fixed lists and
 /// of nullables of those (nullables.h): a constant of it is configured as
-/// itself, and hgraph's interning reads the sign of every `f64` in it
-/// (NUM-2). An empty one stays opaque, as does one with a nullable of a
-/// bundled struct, which is an atomic.
+/// itself. Empty values and nullables of bundled structs stay opaque.
+/// FN-3 sharing compares both forms by identity, including signed zeros
+/// and error provenance (NUM-2, ERR-4).
 template <class T>
-inline constexpr bool native_constant = native_constant_impl<T>::value;
+inline constexpr bool native_constant = native_constant_impl<T>::value && !constant_holds_error<T>;
 
 template <class T>
 struct native_constant_part
-    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || native_constant<T>> {};
+    : std::bool_constant<native_leaf<T> || store_as_bundle<T> || native_constant_impl<T>::value> {};
 template <class T>
 struct native_constant_part<std::optional<T>> : native_constant_impl<T> {};
 
@@ -67,50 +83,42 @@ struct Constant {
     static constexpr bool schedule_on_start = true;
 
     static constexpr bool atomic = std::is_same_v<Schema, hgraph::TS<T>>;
-    // A value published through its parts is configured whole (FN-1):
-    // natively where hgraph holds it (`native_constant`, hgraph#2000).
-    static constexpr bool direct = atomic || detail::native_constant<T>;
-    using Storage = std::conditional_t<direct, T, configured<T>>;
+    // Use the SDK identity wrapper for statically known error payloads.
+    // Shared lookup also inspects values boxed in any or abstract structs.
+    static constexpr bool identified_storage =
+        detail::constant_holds_error<T> &&
+        !detail::trait_reach<true>(&detail::trait_node_holder<detail::unknown_identity_tag, T>::value);
+    static constexpr bool direct = !identified_storage && (atomic || detail::native_constant<T>);
+    using Storage = std::conditional_t<direct, T,
+                                       std::conditional_t<identified_storage, identified<T>, configured<T>>>;
 
     static void eval(hgraph::Scalar<"value", Storage> value, hgraph::Out<Schema> out) {
-        if constexpr (atomic) {
-            out.set(value.value());
-        } else if constexpr (direct) {
-            publish_as_form(out, value.value(), std::source_location::current());
+        if constexpr (direct) {
+            hglrt::publish(out, value.value());
         } else {
-            publish_as_form(out, value.value().held, std::source_location::current());
+            hglrt::publish(out, value.value().held);
         }
     }
 };
 
 /// FN-3: "An ordinary value of type T is accepted where composition expects
 /// a connection of T, and is wired as a constant, one publication when the
-/// graph starts." hgraph distinguishes native Float zero signs when it
-/// interns nodes, directly and inside native tuples and fixed lists, their
-/// bundled parts included (NUM-2, `detail::native_constant`). Other constants keep separate nodes because
-/// opaque values such as HGL lists can hide a signed zero from hgraph.
+/// graph starts."
 template <class T, class Schema = hgraph::TS<T>>
 hgraph::Port<Schema> constant(hgraph::Wiring& wiring, const T& value) {
     using Node = Constant<T, Schema>;
-    if constexpr ((Node::atomic && std::is_same_v<T, hgraph::Float>) || detail::native_constant<T>) {
-        return hgraph::wire<Node>(wiring, value);
+    if constexpr (Node::direct) {
+        return shared_node<Node>(wiring, value);
     } else {
-        using Signature = hgraph::StaticNodeSignature<Node>;
-        hgraph::Value scalars{
-            hgraph::value_type_for_wiring(Signature::scalar_schema(), wiring.realization_options())};
-        {
-            auto fields = scalars.as_bundle().begin_mutation();
-            if constexpr (Node::atomic) {
-                fields["value"].set(value);
-            } else {
-                fields["value"].set(typename Node::Storage{value});
+        auto made = shared_node<Node>(wiring, typename Node::Storage{value});
+        // TIME-9a.1: empty literals and zero-iteration lists have no prior
+        // producers. A moving write can supply the only concrete struct.
+        if constexpr (detail::holds_abstract<Schema> && (detail::is_list<T>::value || detail::is_dict<T>::value)) {
+            if (value.empty()) {
+                made.set_parts({}, nullptr);
             }
         }
-        hgraph::NodeBuilder builder;
-        builder.implementation<Node>();
-        return hgraph::Port<Schema>{wiring, wiring.add_unique_node(typeid(Node), std::move(builder),
-                                                                   std::span<const hgraph::WiringPortRef>{},
-                                                                   std::move(scalars))};
+        return made;
     }
 }
 
@@ -126,6 +134,7 @@ template <class T>
 struct Yielded {
     YieldTime time;
     T value;
+    std::source_location where{}; // ERR-17.3: the yield, before suspension
 };
 
 /// A source between two evaluations of its node: the payload it keeps for a
@@ -134,6 +143,7 @@ struct Yielded {
 template <class T>
 struct Source {
     std::optional<T> pending{};
+    std::source_location pending_at{};
     datetime target{};
     std::optional<datetime> previous{};
 };
@@ -162,12 +172,16 @@ void resume(Source<T>& source, datetime now, const Scheduler& scheduler, Step&& 
         }
         T due = std::move(*source.pending);
         source.pending.reset();
+        const CallSite site{CallSite::current.line() ? CallSite::current : source.pending_at};
         publish(std::move(due));
     }
     while (true) {
         std::optional<Yielded<T>> next = step();
         if (!next.has_value()) {
             return;
+        }
+        if (next->where.line()) {
+            where = next->where;
         }
         datetime target{};
         if (const duration* after = std::get_if<duration>(&next->time)) {
@@ -191,10 +205,12 @@ void resume(Source<T>& source, datetime now, const Scheduler& scheduler, Step&& 
             continue;
         }
         if (target == now) {
+            const CallSite site{CallSite::current.line() ? CallSite::current : next->where};
             publish(std::move(next->value));
             continue;
         }
         source.pending = std::move(next->value);
+        source.pending_at = next->where;
         source.target = target;
         scheduler.schedule(target);
         return;

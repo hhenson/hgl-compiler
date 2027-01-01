@@ -320,6 +320,40 @@ fn an_enum_in_an_inferred_list_uses_the_module_alias() {
     assert!(stderr.contains("was not run"), "{stderr}");
 }
 
+/// RUN-2, UNIT-2, TYPE-7 and TYPE-18: an enum member and a type that the
+/// entry takes as generic values are written so that the application reads
+/// them, and the contextual replacement is accepted.
+#[test]
+fn an_inferred_generic_value_uses_the_module_alias() {
+    for (name, parameter) in [
+        ("member", "const TAG: Side = Side.buy"),
+        ("type", "const KIND: Type = type(Side.buy)"),
+    ] {
+        let root = scratch(&format!("replacement_generic_{name}"));
+        write(
+            &root,
+            "market.hgl",
+            &format!(
+                "module demo.market\nexport enum Side {{ buy, sell }}\n\
+                 export fn replay<T, {parameter}>(const value: T) -> T {{\n    yield 1s: value\n}}\n"
+            ),
+        );
+        write(
+            &root,
+            "app.hgl",
+            "application demo.app\nuse demo.market::{replay}\nuse demo.market as market\neval replay(market::Side.buy)\n",
+        );
+        let missing = argument(&root.join("no-such-sdk"));
+        let output = hgl_with(
+            &["run", &argument(&root), "--arg", "value=.sell"],
+            &[("HGL_HGRAPH_SDK", &missing)],
+        );
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{name}: {stderr}");
+        assert!(stderr.contains("was not run"), "{name}: {stderr}");
+    }
+}
+
 /// An application that needs a form the target does not write yet is
 /// not run, and says what it needs and where: status 2. The target is
 /// hgraph, the one there is, where none is named.

@@ -11,6 +11,22 @@ use crate::{codes, error};
 use hgl_diagnostics::{Category, Diagnostic, Location};
 
 impl Typer<'_> {
+    /// ERR-15, GEN-19: once no candidate takes the whole result, check
+    /// propagation at its operand before diagnosing the missing member.
+    pub(super) fn missing_read(
+        &mut self,
+        base: &Expr,
+        name: &str,
+        at: Location,
+    ) -> Option<Diagnostic> {
+        let report = missing_member(&base.ty, name, at)?;
+        if matches!(base.ty, Type::Result { .. }) {
+            let read = self.received(base.clone(), |_| false);
+            return missing_member(&read.ty, name, at);
+        }
+        Some(report)
+    }
+
     /// GEN-20e: a candidate returns a value. Core has no `setattr_`
     /// candidate that could write it back to a place.
     pub(super) fn candidate_member_place(&self, place: &Expr) -> Option<Diagnostic> {
@@ -48,9 +64,25 @@ impl Typer<'_> {
     /// native type, is one. ERR-4: "`.context` is a read-only nullable
     /// record": an error's context and its parts are read-only too.
     /// IDX-5: an `error`'s fields are read-only (GEN-20).
-    pub(super) fn read_only_inside(place: &Expr) -> Option<(String, &'static str)> {
+    pub(super) fn read_only_inside(&self, place: &Expr) -> Option<(String, &'static str)> {
+        self.read_only_within(place, usize::MAX)
+    }
+
+    /// The same, for what `place` reaches of the value `base` alone: what
+    /// `base` is itself a part of is not looked at.
+    pub(super) fn read_only_below(
+        &self,
+        place: &Expr,
+        base: &Expr,
+    ) -> Option<(String, &'static str)> {
+        let depth = |of: &Expr| std::iter::successors(Some(of), |&at| Self::place_base(at)).count();
+        self.read_only_within(place, depth(place).saturating_sub(depth(base)))
+    }
+
+    /// [`Typer::read_only_inside`] for the outer `steps` parts of `place`.
+    fn read_only_within(&self, place: &Expr, steps: usize) -> Option<(String, &'static str)> {
         let mut at = place;
-        loop {
+        for _ in 0..steps {
             match &at.kind {
                 // GEN-20: `.value` and `.error` of a result or a capture
                 // are read-only whatever holds the result.
@@ -71,23 +103,32 @@ impl Typer<'_> {
                 ExprKind::Field { base, .. }
                 | ExprKind::DeferredMember { base, .. }
                 | ExprKind::Index { base, .. } => {
+                    // GEN-7 D1: a singleton bound can already establish
+                    // that this member or element is read-only.
+                    let recovered;
+                    let ty = if matches!(base.ty, Type::Parameter { .. } | Type::Unknown) {
+                        recovered = self.declaration_child_type(base);
+                        &recovered
+                    } else {
+                        &base.ty
+                    };
                     // GEN-20b: an element of a `str` or a `bytes`, and in
                     // composition one of a window, is read-only. A hook has
                     // a window as the list it holds (TYPE-11).
                     if matches!(at.kind, ExprKind::Index { .. })
                         && matches!(
-                            base.ty,
+                            ty,
                             Type::Scalar(Scalar::Str | Scalar::Bytes) | Type::RollingWindow { .. }
                         )
                     {
-                        let what = format!("`{}`, whose elements are read-only", base.ty);
+                        let what = format!("`{}`, whose elements are read-only", ty);
                         return Some((what, "GEN-20"));
                     }
-                    match &base.ty {
+                    match ty {
                         Type::Named {
                             kind: NamedKind::Native,
                             ..
-                        } => return Some((format!("`{}`, a native type", base.ty), "NATIVE-6")),
+                        } => return Some((format!("`{}`, a native type", ty), "NATIVE-6")),
                         // GEN-20b: a date or clock property (TYPE-2), and
                         // `is_contiguous` (TYPE-24).
                         Type::Scalar(scalar) if !scalar.properties().is_empty() => {
@@ -95,7 +136,7 @@ impl Typer<'_> {
                             return Some((what, scalar.properties()[0].rule()));
                         }
                         Type::Delta(_) => {
-                            return Some((format!("`{}`, a delta", base.ty), "TYPE-16"));
+                            return Some((format!("`{}`, a delta", ty), "TYPE-16"));
                         }
                         _ => {}
                     }
@@ -112,6 +153,7 @@ impl Typer<'_> {
                 _ => return None,
             }
         }
+        None
     }
 
     /// The expression a place is a part of, one step toward its root:
@@ -216,7 +258,9 @@ pub(super) fn missing_member(ty: &Type, name: &str, at: Location) -> Option<Diag
             "GEN-19",
         ),
         Type::Scalar(scalar) if scalar.properties().is_empty() => language_missing(ty, name, at),
-        Type::Tuple(_)
+        Type::TypeValue
+        | Type::Trace { .. }
+        | Type::Tuple(_)
         | Type::List { .. }
         | Type::Dict { .. }
         | Type::Set(_)

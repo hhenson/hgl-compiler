@@ -7,6 +7,7 @@ use hgl_engine::{
     CapturedError, Cx, Dict, Failure, Fault, In, Join, NodeDesc, Out, Phase, Piece, Wiring, stored,
 };
 
+use crate::common::branch_parts::tell;
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{Count, Div, MAP, Shown, desc, dict, drive, gives, maybe, said, say};
 use crate::common::{Alone, START};
@@ -47,6 +48,147 @@ node! {
         say(format!("{} {:?} {} {when:?} {}", cx.now()-START, value.value(), value.modified(), error.modified()));
     }
     const SINK: bool = true;
+}
+
+node! {
+    /// Tells of each captured error.
+    TellsError, 6, {}, (error: CapturedError) -> (),
+    |_own, _out, _cx| {
+        assert!(error.modified());
+        say("error".to_owned());
+    }
+    const SINK: bool = true;
+}
+
+/// ERR-7, TYPE-5. One element of a captured list is read. Nothing reads the other one or the
+/// error.
+#[test]
+fn a_captured_list_wakes_the_reader_of_one_element() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 3), (1, 4)]);
+    let c = w.capture(CAP, |p| {
+        let x = p.outer(x);
+        [p.node::<Pass>(1, (x,)), p.node::<Pass>(2, (x,))]
+    });
+    w.result(c.value[0]);
+    gives::<i64>(w, &["0 3", "1 4"]);
+}
+
+/// ERR-8, TIME-3. The readers of each element and of the error hear of that alone, whichever
+/// of them there are. The last walk is a second one at its time.
+#[test]
+fn a_captured_list_and_its_error_wake_their_own_readers() {
+    for read in 1..8 {
+        let mut w = Wiring::new();
+        // Their own times are after all of the steps: only the wakes below play them.
+        let xs = [5, -1, -1, 7, 8].map(Some);
+        let x = maybe(&mut w, (100..).zip(xs).collect());
+        let y = maybe(&mut w, vec![(100, Some(10)), (101, Some(20))]);
+        let c = w.capture(CAP, |p| {
+            let (x, y) = (p.outer(x), p.outer(y));
+            [p.node::<Positive>((), (x,)), y]
+        });
+        let reads = |reader: usize| read & (1 << reader) != 0;
+        for nth in (0..2).filter(|nth| reads(*nth)) {
+            tell(&mut w, nth as i64, c.value[nth]);
+        }
+        if reads(2) {
+            w.node::<TellsError>((), (c.error,));
+        }
+        let mut run = Alone::start(&Arc::new(w.plan()), START).unwrap();
+        said();
+        // The time, whether `y` ticks too, and what each reader is told.
+        let steps = [
+            (1, true, [Some("0 5"), Some("1 10"), None]),
+            (2, false, [None, None, Some("error")]),
+            // ERR-8.5. The new part has a value for the second element alone.
+            (3, true, [Some("0 lost"), Some("1 20"), Some("error")]),
+            (4, false, [Some("0 7"), Some("1 20"), None]),
+            (4, false, [Some("0 8"), None, None]),
+        ];
+        for (nth, (time, both, told)) in steps.into_iter().enumerate() {
+            run.wake(x.node());
+            if both {
+                run.wake(y.node());
+            }
+            run.cycle(START + time).unwrap();
+            let told = told.into_iter().enumerate();
+            let told = told.filter_map(|(reader, text)| text.filter(|_| reads(reader)));
+            let mut heard = said();
+            heard.sort();
+            assert_eq!(heard, told.collect::<Vec<_>>(), "read {read}, step {nth}");
+        }
+        run.stop().unwrap();
+    }
+}
+
+/// ERR-8, TIME-10, FN-16. Only the designation restarts this ref input.
+#[test]
+fn a_reference_lead_does_not_restart_a_capture() {
+    use crate::common::refs::{Relay, row};
+
+    let mut w = Wiring::new();
+    let key = row(&mut w, "1 _ 2");
+    let book = dict(
+        &mut w,
+        vec![(0, vec![Set(1, 0), Set(2, 20)]), (1, vec![Set(2, 99)])],
+    );
+    let selected = w.select(book, key);
+    let c = w.capture(CAP, |p| {
+        let named = p.outer_ref(selected);
+        let relay = p.node::<Relay>((), (named,));
+        let value = p.follow(relay);
+        p.node::<Div>((), (value,))
+    });
+    w.node::<Observe>((), (c.value, c.error));
+    w.result(c.error);
+    said();
+    drive(w, |_| {}, |_, _: In<'_, CapturedError>| {}).unwrap();
+    assert_eq!(
+        said(),
+        [
+            "div 0",
+            "0 None false Some(0) true",
+            "div 99",
+            "2 Some(0) true Some(0) false",
+        ]
+    );
+}
+
+/// ERR-8, FN-16. A target tick is not a designation tick. An explicit
+/// argument sharing that target still restarts the part in either order.
+#[test]
+fn a_shared_lead_restarts_only_as_an_argument() {
+    use crate::common::refs::{Pick, Relay, row};
+
+    for explicit in [None, Some(false), Some(true)] {
+        let mut w = Wiring::new();
+        let flag = row(&mut w, "0 _ _");
+        let a = row(&mut w, "0 _ 3");
+        let b = row(&mut w, "4 5 _");
+        let named = w.node::<Pick>((), (flag, a, b));
+        let selected = w.follow(named);
+        let c = w.capture(CAP, |p| {
+            if explicit == Some(false) {
+                p.outer(a);
+            }
+            let r = p.outer_ref(selected);
+            if explicit == Some(true) {
+                p.outer(a);
+            }
+            let relay = p.node::<Relay>((), (r,));
+            let value = p.follow(relay);
+            p.node::<Div>((), (value,))
+        });
+        w.result(c.value);
+        said();
+        drive(w, |_| {}, |_, _: In<'_, i64>| {}).unwrap();
+        if explicit.is_some() {
+            assert_eq!(said(), ["div 0", "div 3"]);
+        } else {
+            assert_eq!(said(), ["div 0"]);
+        }
+    }
 }
 
 #[test]

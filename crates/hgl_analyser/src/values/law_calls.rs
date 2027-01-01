@@ -80,6 +80,67 @@ fn law_query(
     Some((crate::laws::parameter(signature, &name)?, law))
 }
 
+/// GEN-18b: opposite adverse answers to the same unstated law must
+/// be tried together. Each trial gives every site of that law one value.
+pub(super) fn mixed_laws(
+    program: &crate::Program,
+    (module, declaration): (usize, usize),
+    laws: &[(Site, Option<bool>)],
+) -> Vec<Vec<Site>> {
+    if !laws.iter().any(|(_, answer)| *answer == Some(true))
+        || !laws.iter().any(|(_, answer)| *answer == Some(false))
+    {
+        return Vec::new();
+    }
+    paired_sites(program, (module, declaration), |site, _, _| {
+        laws.iter().find(|(at, _)| *at == site)?.1
+    })
+}
+
+/// GEN-18b: group sites of one formal and law when their answers differ.
+/// The caller supplies favourable answers for unbound functions or adverse
+/// answers for unstated laws, and skips sites with no answer.
+pub(super) fn paired_sites(
+    program: &crate::Program,
+    (module, declaration): (usize, usize),
+    mut answer: impl FnMut(Site, usize, bool) -> Option<bool>,
+) -> Vec<Vec<Site>> {
+    let unit = &program.modules[module];
+    let Some(crate::types::Detail::Callable(signature)) = unit.details.get(declaration) else {
+        return Vec::new();
+    };
+    let Some(condition) = unit.declarations[declaration].requirement(program) else {
+        return Vec::new();
+    };
+    let mut queries = Vec::new();
+    let mut groups: Vec<Vec<(Site, bool)>> = Vec::new();
+    for (node, positive) in wanted(&condition) {
+        let Some(query) = law_query(unit, signature, &node) else {
+            continue;
+        };
+        let site = node.site();
+        let Some(value) = answer(site, query.0, positive) else {
+            continue;
+        };
+        if let Some(index) = queries.iter().position(|known| *known == query) {
+            groups[index].push((site, value));
+        } else {
+            queries.push(query);
+            groups.push(vec![(site, value)]);
+        }
+    }
+    opposite_sites(groups)
+}
+
+/// GEN-3: keep groups whose sites cannot all take their preferred answers.
+pub(super) fn opposite_sites(groups: Vec<Vec<(Site, bool)>>) -> Vec<Vec<Site>> {
+    groups
+        .into_iter()
+        .filter(|sites| sites.iter().any(|(_, answer)| *answer != sites[0].1))
+        .map(|sites| sites.into_iter().map(|(site, _)| site).collect())
+        .collect()
+}
+
 /// A formal takes only the laws of its lexical declaration. Read a concrete
 /// function's law from its metadata.
 pub(super) fn callback_law(
@@ -257,32 +318,51 @@ impl Typer<'_> {
             else {
                 continue;
             };
-            let Some(value) = self.law_answer(callee, signature, &default, argument) else {
-                continue;
-            };
-            found[index] = Some(Argument::Constant(Constant {
-                text: default.text().to_string(),
-                value: value.map_or(ConstantValue::Unknown, ConstantValue::Bool),
-            }));
+            if let Some(value) = self.law_default(callee, signature, &default, argument) {
+                found[index] = Some(Argument::Constant(value));
+            }
         }
+    }
+
+    /// GEN-18a: read one predicate default as a constant. A law without
+    /// evidence is unknown, distinct from a non-law default.
+    fn law_default(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        default: &SourceUse,
+        argument: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
+    ) -> Option<Constant> {
+        let answer = self.law_answer(callee, signature, default, argument)?;
+        Some(Constant {
+            text: super::operands::constant_text(default),
+            value: answer.map_or(ConstantValue::Unknown, ConstantValue::Bool),
+        })
+    }
+
+    /// GEN-18b.5: public and candidate defaults consult the same lexical
+    /// evidence, with their own mapping from formal slots to arguments.
+    pub(super) fn operator_law_default<'g>(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        default: &SourceUse,
+        argument: impl Fn(usize) -> Option<&'g Given>,
+        unstated: &std::cell::Cell<bool>,
+    ) -> Option<Constant> {
+        self.law_default(callee, signature, default, &|typer, slot, law| {
+            let input = argument(slot)?;
+            let answer = typer.argument_law(law, input);
+            if answer.is_none() && input.function_parameter().is_some() {
+                unstated.set(true);
+            }
+            answer
+        })
     }
 
     /// GEN-18: find the formal function a query names and read the
     /// supplied function's law. Outer `None` means an ordinary call;
     /// `Some(None)` is a law whose value is not known under GEN-7.
-    pub(super) fn law_call<'e>(
-        &self,
-        callee: (usize, usize),
-        signature: &Signature,
-        node: &SourceUse,
-        argument: &dyn Fn(usize) -> Option<&'e Expr>,
-    ) -> Option<Option<bool>> {
-        self.law_answer(callee, signature, node, &|typer, slot, law| {
-            argument(slot).and_then(|expression| typer.law_value(law, expression))
-        })
-    }
-
-    /// Resolve the law and its parameter before asking the current call for the answer.
     pub(super) fn law_answer(
         &self,
         callee: (usize, usize),
@@ -389,10 +469,23 @@ impl Typer<'_> {
         given: &[Given],
         bound: &[Place],
     ) -> Vec<(Site, Option<bool>)> {
+        self.operator_laws(candidate, signature, condition, &|slot| {
+            given_for(given, bound, slot)
+        })
+    }
+
+    /// GEN-18b: public and candidate predicates see the same lexical function.
+    pub(super) fn operator_laws<'g>(
+        &self,
+        candidate: (usize, usize),
+        signature: &Signature,
+        condition: &SourceUse,
+        argument: &dyn Fn(usize) -> Option<&'g Given>,
+    ) -> Vec<(Site, Option<bool>)> {
         let unstated = std::cell::RefCell::new(Vec::new());
         let mut laws = verdicts(condition, &|node| {
             self.law_answer(candidate, signature, node, &|typer, parameter, law| {
-                let given = given_for(given, bound, parameter)?;
+                let given = argument(parameter)?;
                 let answer = typer.argument_law(law, given);
                 if answer.is_none() && given.function_parameter().is_some() {
                     unstated.borrow_mut().push(node.site());
@@ -424,20 +517,35 @@ impl Typer<'_> {
         index: usize,
         argument: &dyn Fn(usize) -> Option<&'e Expr>,
     ) -> bool {
-        let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
-        let Some(default) =
-            generic_default(self.env.program, declaration, &signature.generics[index])
-        else {
-            return false;
-        };
         let formal = |slot: usize| {
             argument(slot).is_some_and(|value| {
                 matches!(&value.kind, ExprKind::StaticCallable(callback)
                     if matches!(callback.as_ref(), Callee::Parameter { .. }))
             })
         };
+        self.law_default_unstated(callee, signature, index, &formal, &|typer, slot, law| {
+            argument(slot).and_then(|value| typer.law_value(law, value))
+        })
+    }
+
+    /// [`Self::default_unstated`] by whether the argument for a parameter is one
+    /// of the body's own function parameters, and by what is known of its laws.
+    pub(super) fn law_default_unstated(
+        &self,
+        callee: (usize, usize),
+        signature: &Signature,
+        index: usize,
+        formal: &dyn Fn(usize) -> bool,
+        answer: &dyn Fn(&Typer<'_>, usize, Law) -> Option<bool>,
+    ) -> bool {
+        let declaration = &self.env.program.modules[callee.0].declarations[callee.1];
+        let Some(default) =
+            generic_default(self.env.program, declaration, &signature.generics[index])
+        else {
+            return false;
+        };
         crate::laws::default_parameter(signature, default.body(), default.used).is_some_and(formal)
-            && self.law_call(callee, signature, &default, argument) == Some(None)
+            && self.law_answer(callee, signature, &default, answer) == Some(None)
     }
 
     /// The note of [`unstated_note`] for an operator call that gives `given`,
@@ -498,7 +606,7 @@ impl Typer<'_> {
     }
 
     /// What this declaration's `requires` states of its function `parameter`.
-    fn stated_law(&self, law: Law, parameter: usize) -> Option<bool> {
+    pub(super) fn stated_law(&self, law: Law, parameter: usize) -> Option<bool> {
         self.lexical_laws().stated(self.env.program, parameter, law)
     }
 
@@ -551,11 +659,19 @@ pub(super) fn verdicts(
 /// GEN-3: each constraint call `condition` writes, and the answer to it that
 /// lets the condition hold: that it does not hold, for one under a `!`.
 pub(super) fn wanted(condition: &SourceUse) -> Vec<(SourceUse, bool)> {
+    wanted_leaves(condition, &|node| node.predicate() == Some(Predicate::Call))
+}
+
+/// GEN-3: follow Boolean connectives to the selected predicates. A
+/// quantifier can itself be selected when its domain awaits reflection.
+pub(super) fn wanted_leaves(
+    condition: &SourceUse,
+    select: &dyn Fn(&SourceUse) -> bool,
+) -> Vec<(SourceUse, bool)> {
     let mut found = Vec::new();
     let mut left = vec![(condition.condition_term(), true)];
     while let Some((node, wanted)) = left.pop() {
         match node.predicate() {
-            Some(Predicate::Call) => found.push((node, wanted)),
             Some(Predicate::Not) => left.extend(
                 node.operand(Operand::Sole)
                     .map(|negated| (negated.condition_term(), !wanted)),
@@ -566,6 +682,7 @@ pub(super) fn wanted(condition: &SourceUse) -> Vec<(SourceUse, bool)> {
                     .filter_map(|side| node.operand(side))
                     .map(|side| (side.condition_term(), wanted)),
             ),
+            _ if select(&node) => found.push((node, wanted)),
             None if node.quantifier().is_some() => left.extend(
                 node.iteration_body()
                     .map(|body| (body.condition_term(), wanted)),

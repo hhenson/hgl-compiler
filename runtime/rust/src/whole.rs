@@ -6,7 +6,7 @@ use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Frame, Link, Lower};
 use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up};
-use crate::publications::Publications;
+use crate::publications::{Publications, Report};
 use crate::views::News;
 use crate::wakes::Found;
 use crate::{Cx, Failure, In, InstanceId, Plan, Stored, Time};
@@ -80,6 +80,32 @@ pub(crate) fn end(
     )
 }
 
+/// What a child's outputs hold as a walk of it is complete, for its host to copy. It is
+/// `pub` only because `BranchResult` names it.
+pub struct Gave<'a> {
+    lower: Lower<'a>,
+    report: Option<Report<'a>>,
+    pub(crate) now: Time,
+    /// Whether the child entered on this walk.
+    pub(crate) first: bool,
+}
+
+impl Gave<'_> {
+    /// The same, for a host that says itself whether all of the result is to be copied.
+    pub(crate) fn entering(&self, first: bool) -> Gave<'_> {
+        Gave { first, ..*self }
+    }
+
+    /// The output at `link`, and what happened to it on this walk.
+    pub(crate) fn of<T: Stored>(&self, link: Link<T>) -> (In<'_, T>, News) {
+        let input = self.lower.input(link, self.now);
+        let news = self
+            .report
+            .map_or_else(|| input.news(), |r| self.lower.publication(link, r));
+        (input, news)
+    }
+}
+
 /// Borrow the live state for one visit, leaving its lifetime to the host.
 pub(crate) struct Whole<'a> {
     pub(crate) region: &'a mut Frame,
@@ -93,14 +119,13 @@ pub(crate) struct Whole<'a> {
 impl Whole<'_> {
     /// Gather once across waits. An entering child samples held arguments
     /// (CTRL-2). Later walks at the same time use publication reports (TIME-3).
-    pub(crate) fn walk<'p, V: Stored>(
+    pub(crate) fn walk<'p>(
         self,
         plan: &Plan,
         host: Lower<'_>,
         cx: &Cx<'_>,
         ports: impl Iterator<Item = (Source, &'p Tell)>,
-        result: Option<Link<V>>,
-        retain: impl FnOnce(In<'_, V>, News, bool),
+        retain: impl FnOnce(&Gave<'_>),
     ) -> Result<Walked, Box<Failure>> {
         let Self {
             region,
@@ -151,13 +176,13 @@ impl Whole<'_> {
         let walked = graph::walk(plan, &mut frame, &mut child);
         *walking = matches!(walked, Ok(Walked::Waits));
         // ERR-8. Completed writes also stand on the failing walk.
-        if !*walking && let Some(result) = result {
-            let lower = frame.read();
-            let input = lower.input(result, now);
-            let news = child
-                .report()
-                .map_or_else(|| input.news(), |r| lower.publication(result, r));
-            retain(input, news, first);
+        if !*walking {
+            retain(&Gave {
+                lower: frame.read(),
+                report: child.report(),
+                now,
+                first,
+            });
         }
         walked
     }

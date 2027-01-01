@@ -1,6 +1,6 @@
 module review.own_tick
 
-# eval-run: compiler, 4 tests: tracking the last change of a native output
+# eval-run: compiler, 5 tests: tracking the last change of a native output
 # TIME-9, END-6
 
 struct Quote {
@@ -65,9 +65,9 @@ fn nested(step: i64) -> dict<i64, set<i64>> {
     inject out, clock
     cache changed: datetime? = null
     when {
-        out = delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [step])])
+        out = delta<dict<i64, set<i64>>>(updated: {1: delta<set<i64>>(added: {step,})})
         if last_modified(out) != changed { return {:} }
-        out = delta<dict<i64, set<i64>>>(updated: [2: delta<set<i64>>(added: [step])])
+        out = delta<dict<i64, set<i64>>>(updated: {2: delta<set<i64>>(added: {step,})})
         changed = clock.evaluation_time
     }
 }
@@ -75,9 +75,22 @@ fn nested(step: i64) -> dict<i64, set<i64>> {
 test a_part_and_a_staged_write_do_not_move_it {
     assert eval quoted(step: [1, 2]) == [Quote(bid: 1, ask: 1), Quote(bid: 2, ask: 2)]
     assert eval nested(step: [1, 2]) == [
-        [1: [1], 2: [1]],
-        delta<dict<i64, set<i64>>>(updated: [1: delta<set<i64>>(added: [2]), 2: delta<set<i64>>(added: [2])]),
+        {1: {1,}, 2: {1,}},
+        delta<dict<i64, set<i64>>>(updated: {1: delta<set<i64>>(added: {2,}), 2: delta<set<i64>>(added: {2,})}),
     ]
+}
+
+# A field's own time, in a node that writes each field once.
+fn first_bid(step: i64) -> Quote {
+    inject out
+    when {
+        out.bid = step
+        if last_modified(out.bid) == null { out.ask = step }
+    }
+}
+
+test a_write_does_not_move_the_time_of_its_field {
+    assert eval first_bid(step: [1, 2]) == [Quote(bid: 1, ask: 1), delta<Quote>(bid: 2)]
 }
 
 # FN-16: a designation is a write of a `ref` result.

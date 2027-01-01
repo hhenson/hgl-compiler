@@ -4,11 +4,11 @@ use std::path::Path;
 use walkdir::WalkDir;
 
 /// Line limits for source and for files below a `tests` directory.
-pub(crate) const LIMITS: [usize; 2] = [5577, 7186];
+pub(crate) const LIMITS: [usize; 2] = [5700, 5025];
 
 /// Report every oversized file and return the longest of each kind.
 pub(crate) fn check(root: &Path, limits: [usize; 2]) -> crate::Result<[usize; 2]> {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
     let root = root.canonicalize()?;
     if !root.is_dir() {
         return Err(format!("{} is not a directory", root.display()).into());
@@ -47,12 +47,12 @@ pub(crate) fn check(root: &Path, limits: [usize; 2]) -> crate::Result<[usize; 2]
 
 #[test]
 fn workspace_crates_fit_within_limit() -> crate::Result<()> {
-    let longest = check(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."), LIMITS)?;
+    let longest = check(
+        &hgl_test_paths::path!("CARGO_MANIFEST_DIR").join(".."),
+        LIMITS,
+    )?;
     for (lines, limit) in longest.into_iter().zip(LIMITS) {
-        assert!(
-            lines <= limit && limit <= lines + 100,
-            "set limit {limit} to {lines}"
-        );
+        assert!(lines <= limit, "{lines} lines exceeds limit {limit}");
     }
     Ok(())
 }

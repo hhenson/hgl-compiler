@@ -7,6 +7,7 @@
 use crate::common;
 
 use common::{body, check, locals, module};
+use hgl_analyser::Role;
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 
 /// No lines.
@@ -40,7 +41,7 @@ fn nullable_probe_discards_a_rejected_result_read() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:64 type/type.mismatch EXPR-5"],
+        ["m.hgl:6:43 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -380,6 +381,8 @@ fn a_guard_proves_a_results_tag() {
             "m.hgl:13:36 type/result.required_variant ERR-3",
             "m.hgl:14:28 type/result.required_variant ERR-3",
             "m.hgl:16:43 type/result.required_variant ERR-3",
+            // ERR-15, ERR-5: the projection also reads the success.
+            "m.hgl:31:35 type/result.propagation_type ERR-5",
             "m.hgl:31:43 name/member.unknown EXPR-7",
             "m.hgl:32:18 type/type.mismatch ERR-3",
         ]
@@ -1174,6 +1177,43 @@ fn composition_records_each_form_of_a_result() {
     );
 }
 
+/// ERR-15: "A comparison with `null` takes the nullable" of a connection, a
+/// null for a failure, also where its T is nullable. Value code expects that
+/// T and raises. An instance settles what a generic graph compares.
+#[test]
+fn a_nullable_result_compared_with_null_is_read_only_in_value_code() {
+    use hgl_analyser::hir::{Raise, walk_statements};
+
+    let checked = module(concat!(
+        "const fn parsed(value: i64) -> result<i64?, error> => ok(value)\n",
+        "fn called(value: i64) -> bool => parsed(value) == null\n",
+        "fn held(value: i64) -> bool {\n",
+        "    let whole = parsed(value)\n",
+        "    return null != whole\n",
+        "}\n",
+        "const fn read(value: i64) -> bool => parsed(value) == null\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let form = |name: &str| {
+        let mut observed = Vec::new();
+        walk_statements(&body(&checked, name).statements, &mut |expr| {
+            match expr.kind {
+                ExprKind::OrNull { reader, .. } => observed.push(Some(reader)),
+                ExprKind::Raised {
+                    raise: Raise::Execution,
+                    ..
+                } => observed.push(None),
+                _ => return,
+            }
+            assert_eq!(expr.ty.to_string(), "i64?");
+        });
+        observed
+    };
+    assert_eq!(form("called"), [Some(false)]);
+    assert_eq!(form("held"), [Some(true)]);
+    assert_eq!(form("read"), [None]);
+}
+
 /// ERR-15 and ERR-12: an operator's places are independent. An
 /// argument can keep its result while another takes the result's
 /// value or reads a nullable payload.
@@ -1788,16 +1828,7 @@ fn deferred_operators_replay_both_operands_under_capture() {
         };
         let program = &checked.program;
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        hgl_analyser::monomorphise(
-            program,
-            hgl_analyser::CallableLimits {
-                size: 200_000,
-                total: 2_000_000,
-                depth: 512,
-                growth: 64,
-            },
-            &mut diagnostics,
-        );
+        common::monomorphise_with_diagnostics(program, &mut diagnostics);
         assert!(
             diagnostics.is_empty(),
             "{application} reported instance diagnostics"
@@ -2067,4 +2098,92 @@ const fn tagged(c: bool, other: result<i64, error>, e: error) -> result<i64, err
 "#,
     );
     assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// ERR-7, FN-7, FN-14. Placement settles the enclosing local and the
+/// function parameter used inside a directly invoked graph.
+#[test]
+fn graph_captures_use_the_settled_enclosing_instance() {
+    let declarations = r#"operator helper<T>(x: T) -> i64
+impl const fn helper<T>(x: T) -> i64 => 3
+impl fn helper(x: i64) -> i64 { when { return x } }
+const fn ordinary(x: i64) -> i64 => x + 1
+fn apply(f: fn(i64) -> i64?, x: i64) -> i64? => f(x)
+fn wraps<T>(const input: T, x: i64) -> i64? {
+    let derived = helper(input)
+    return apply(fn(y: i64) => capture(ordinary, derived).value, x)
+}
+fn wired(step: const fn(i64) -> i64, x: i64) -> i64? =>
+    (fn(y: i64) => capture(step, 3).value)(x)
+"#;
+    for use_site in [
+        r#"fn bad_a(x: i64) -> i64? => wraps("s", x)"#,
+        "fn bad_b(x: i64) -> i64? => wired(ordinary, x)",
+    ] {
+        let checked = module(&format!("{declarations}{use_site}\n"));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(
+            checked.findings[0].code, "phase/capture.phase",
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// ERR-7, RED-3, RED-5, MAP-1, GEN-5: `.value` and `.error` are connections, so a
+/// list written out with one in it selects the temporal candidate of `reduce`
+/// and `map`. The capture itself has no type, which the call does not await.
+#[test]
+fn a_part_of_a_capture_in_a_list_settles_the_call_around_it() {
+    let uses = [
+        ("i64", "reduce(dig, [v.value, a], 0)"),
+        ("i64", "reduce(dig, [capture(neg, a).value, a], 0)"),
+        ("i64", "reduce(dig, [neg(v.value), a], 0)"),
+        ("i64", "reduce(dig, [if c { v.value } else { a }, a], 0)"),
+        ("i64", "reduce(add_, [v.value, a], 0)"),
+        ("i64", "reduce(tally, [v.error, v.error], 0)"),
+        ("list<i64, 2>", "map(neg, [v.value, a])"),
+    ];
+    for (result, call) in uses {
+        let checked = module(&format!(
+            "fn neg(a: i64) -> i64 {{ when {{ return 0 - a }} }}
+fn dig(t: i64, d: i64) -> i64 {{ when {{ return t * 10 + d }} }}
+fn tally(t: i64, e: error) -> i64 {{ when {{ return t + 1 }} }}
+fn f(a: i64, c: bool) -> {result} {{
+    let v = capture(neg, a)
+    return {call}
+}}
+"
+        ));
+        // GEN-5: over `add_` a warning says that a set reading also fits.
+        assert!(
+            !checked.report.contains("error["),
+            "{call}: {}",
+            checked.report
+        );
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = body(&checked, "f").statements.last()
+        else {
+            panic!("`f` ends in its result");
+        };
+        let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    ..
+                },
+            ..
+        } = &value.kind
+        else {
+            panic!("{call} selects a candidate: {:?}", value.kind);
+        };
+        let kind = checked.program.modules[*module].declarations[*declaration].kind;
+        assert!(
+            matches!(kind.candidate(), Some((Role::Temporal, _))),
+            "{call}: {kind:?}"
+        );
+        assert_eq!(value.ty.to_string(), result, "{call}");
+    }
 }

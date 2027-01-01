@@ -366,10 +366,10 @@ fn inherited_configuration_defaults_keep_the_fitted_literal_type() {
 operator seed<T>() -> list<T>
 impl const fn seed() -> list<i64> => [5]
 impl const fn seed() -> list<f64> => [2.5]
-operator plain<T>{initial: list<T> = seed<T>()}(item: T) -> i64
+operator plain<T>{initial: list<T> = seed<T>()}(item: T?) -> i64
     requires seed() -> list<T>
 impl const fn plain{initial: list<i64>}(item: i64?) -> i64 => initial[0]
-operator widened<T, const on: bool = true>{initial: list<T> = seed<T>()}(item: T) -> f64
+operator widened<T, const on: bool = true>{initial: list<T> = seed<T>()}(item: T?) -> f64
     requires seed() -> list<T>
 impl const fn widened<const on: bool = true>{initial: list<f64>}(item: f64?) -> f64 requires on => initial[0]
 const fn wrap<U>(unused: U) -> f64 => widened(1)
@@ -465,6 +465,8 @@ fn a_viable_alternate_set_warns_at_the_selected_literal() {
         [
             "m.hgl:8:33 local:warning/operator.sequence_reading GEN-5",
             "m.hgl:8:50 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:9:47 local:warning/sequence.braces_expected EXPR-9",
+            "m.hgl:10:36 local:warning/sequence.braces_expected EXPR-9",
             "m.hgl:11:19 name/warning.unknown ERR-10",
             "m.hgl:12:38 local:warning/operator.sequence_reading GEN-5",
         ],
@@ -472,7 +474,7 @@ fn a_viable_alternate_set_warns_at_the_selected_literal() {
         checked.report
     );
     assert!(
-        checked.report.contains("let members: set<i64> = [3,4]"),
+        checked.report.contains("let members: set<i64> = {3,4}"),
         "{}",
         checked.report
     );
@@ -482,7 +484,7 @@ fn a_viable_alternate_set_warns_at_the_selected_literal() {
 /// settle the integer literal's precision before candidate conditions run.
 #[test]
 fn exact_integer_fits_count_within_the_selected_sequence_reading() {
-    let operator = "operator pick<const on:bool>(xs:any, n:any)->i64\n";
+    let operator = "operator pick<X, N, const on:bool>(xs:X, n:N)->i64\n";
     let exact = "impl const fn pick<const on:bool>(xs:list<i64>, n:i64)->i64 requires on => 1\n";
     let list = "impl const fn pick<const on:bool>(xs:list<i64>, n:f64)->i64 => 2\n";
     let set = "impl const fn pick<const on:bool>(xs:set<i64>, n:f64)->i64 => 3\n";
@@ -512,7 +514,7 @@ fn exact_integer_fits_count_within_the_selected_sequence_reading() {
 /// list. Its condition can also leave the list as the only admitted reading.
 #[test]
 fn a_disabled_set_type_fit_does_not_set_the_lists_precision() {
-    let operator = "operator pick<const on:bool>(xs:any, n:any)->i64\n";
+    let operator = "operator pick<X, N, const on:bool>(xs:X, n:N)->i64\n";
     let exact = "impl const fn pick<const on:bool>(xs:set<i64>, n:i64)->i64 requires on => 1\n";
     let list = "impl const fn pick<const on:bool>(xs:list<i64>, n:f64)->i64 => 2\n";
     let set = "impl const fn pick<const on:bool>(xs:set<i64>, n:f64)->i64 => 3\n";
@@ -613,7 +615,12 @@ fn a_whole_result_precedes_a_competing_list_reading() {
         "impl const fn pick(xs:set<i64>,b:result<i64,error>)->i64 => 2\n",
         "const fn kept(input:result<i64,error>)->i64 => pick([5],input)\n",
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:53 local:warning/sequence.braces_expected EXPR-9"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-5, EXPR-9: a dictionary's key and value each supply context to
@@ -634,8 +641,12 @@ fn dictionary_keys_and_values_warn_at_the_inner_literal() {
     assert_eq!(
         checked.summary(),
         [
+            "m.hgl:8:31 local:warning/sequence.braces_expected EXPR-9",
             "m.hgl:8:37 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:9:30 local:warning/sequence.braces_expected EXPR-9",
             "m.hgl:9:31 local:warning/operator.sequence_reading GEN-5",
+            "m.hgl:10:53 local:warning/sequence.braces_expected EXPR-9",
+            "m.hgl:10:59 local:warning/sequence.braces_expected EXPR-9",
         ],
         "{}",
         checked.report
@@ -669,7 +680,12 @@ fn a_written_tuple_member_leaves_its_any_sibling_open() {
         "impl const fn pick(xs:tuple<list<i64>,set<i64>>)->i64=>1\n",
         "const fn chosen()->i64 => pick<tuple<list<i64>,any>>(([1],[2]))\n",
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:4:59 local:warning/sequence.braces_expected EXPR-9"],
+        "{}",
+        checked.report
+    );
 }
 
 /// EXPR-9, GEN-5g: an `any` expects no collection, so brackets given to it
@@ -772,11 +788,20 @@ fn an_any_reads_no_list_where_the_entries_make_none_or_the_set_is_given() {
         "const fn empty()->i64=>pick([])\n",
         "const fn public()->i64=>pick<set<i64>>([1,2])\n",
         "const fn bound()->i64 {\n",
-        "    let members: set<i64> = [1,2]\n",
+        "    let members: set<i64> = {1,2}\n",
         "    return pick(members)\n",
         "}\n",
     ));
-    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:29 local:warning/sequence.braces_expected EXPR-9",
+            "m.hgl:6:29 local:warning/sequence.braces_expected EXPR-9",
+            "m.hgl:7:40 local:warning/sequence.braces_expected EXPR-9"
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-5g, condition 3: an `any` beside a set at each of two arguments
@@ -816,6 +841,7 @@ fn tagged_payload_choices_follow_the_candidate_result_type() {
             "m.hgl:5:26 operator/operator.ambiguous GEN-5",
             "m.hgl:6:26 operator/operator.ambiguous GEN-5",
             "m.hgl:7:26 operator/operator.ambiguous GEN-5",
+            "m.hgl:8:59 local:warning/sequence.braces_expected EXPR-9",
         ],
         "{}",
         checked.report
@@ -887,7 +913,7 @@ fn recovered_dictionary_check_ignores_a_non_pair() {
     for (item, duplicates) in [(r#"f("a")"#, 0), (r#"("a")"#, 0)] {
         let source = format!(
             "module m\nconst fn f(x: str) -> str => x\n\
-             const fn bad() -> dict<str, i64> => [\"a\": 1, {item}]\n"
+             const fn bad() -> dict<str, i64> => {{\"a\": 1, {item}}}\n"
         );
         let checked = common::check_broken(&[("m.hgl", &source)]);
         assert_eq!(checked.front_end_errors, 1);
@@ -1112,7 +1138,6 @@ fn aggregate_integer_literals_beside_a_callback_take_the_candidates_type() {
             format!("nested_fold({callback}, [1.5, 2.0], [[1], []]) == 2.5"),
             format!("tuple_list_fold({callback}, [1.5, 2.0], [(1, 2), (3, 4)]) == 2.5"),
             format!("dict_fold({callback}, [1.5, 2.0], {{\"a\": 1}}) == 3.5"),
-            format!("str_dict_fold({callback}, [1.5, 2.0], [\"a\": 1]) == 3.5"),
             format!("str_dict_fold({callback}, [1.5, 2.0], {{\"a\": 1}}) == 3.5"),
             format!("set_fold({callback}, [1, 2], {{1, 2}}) == 3"),
             format!("keyed_fold({callback}, [1.5, 2.0], (\"x\", 1)) == 2.5"),
@@ -1277,8 +1302,8 @@ fn callback_context_leaves_incompatible_peers_to_the_candidate() {
 fn callback_context_keeps_the_peers_collection_type() {
     for (ty, literal) in [
         ("list<f64, 2>", "[1, 2]"),
-        ("set<i64>", "[1, 2]"),
-        ("dict<str, f64>", "[\"a\": 1]"),
+        ("set<i64>", "{1, 2}"),
+        ("dict<str, f64>", "{\"a\": 1}"),
     ] {
         let checked = module(&format!(
             "operator check_pack<T, ...Ps>(f: const fn(...{{Ps}}) -> T, a: T, b: T) -> T\n\
@@ -1325,16 +1350,16 @@ fn callback_context_keeps_independent_tuple_parameters() {
 
 /// GEN-2b, GEN-5, EXPR-5, EXPR-9, FN-17: an integer literal for public U
 /// cannot undo the peer's T when checking a partly literal tuple.
-/// The candidates take the earlier integer separately, so the tuple
+/// The candidates take the earlier integer as an `any` (GEN-6b.4), so the tuple
 /// decides their own U in declared parameter order.
 #[test]
 fn callback_context_keeps_the_peer_despite_a_provisional_sibling_type() {
     let checked = module(concat!(
         "operator pick<T, U>(f: const fn(T) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool\n",
-        "impl const fn pick<T, U>(f: const fn(T) -> bool, u0: i64, x: tuple<T, U>, y: T) -> bool requires T == f64 => f(y)\n",
+        "impl const fn pick<T, U>(f: const fn(T) -> bool, u0: any, x: tuple<T, U>, y: T) -> bool requires T == f64 => f(y)\n",
         "const fn picked() -> bool => pick(fn(a) => true, 1, (1, 2.5), 2.5)\n",
         "operator pick_pack<T, U, ...Ps>(f: const fn(T, ...{Ps}) -> bool, u0: U, x: tuple<T, U>, y: T) -> bool\n",
-        "impl const fn pick_pack<T, U>(f: const fn(T) -> bool, u0: i64, x: tuple<T, U>, y: T) -> bool => f(y)\n",
+        "impl const fn pick_pack<T, U>(f: const fn(T) -> bool, u0: any, x: tuple<T, U>, y: T) -> bool => f(y)\n",
         "const fn reflected() -> bool => pick_pack(fn(a) => a == 2.5, 1, (1, 2.5), 2.5)\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -1349,7 +1374,8 @@ fn callback_context_keeps_a_written_sibling_schema() {
         "operator pick<U, T>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool\n",
         "impl const fn pick<U, T>(f: const fn(T) -> bool, x: tuple<T, U>, y: T) -> bool requires T == list<f64, 2> => f(y)\n",
         "const fn run_it(items: list<f64, 2>) -> bool => pick<Row>(fn(a) => true, ([1, 2], {value: 1}), items)\n",
-        "operator seeded<U, T>(f: const fn(T) -> bool, seed: T, x: tuple<T, U>, y: T) -> bool\n",
+        // GEN-6b: the seed and tuple entry share S independently of the callback's T.
+        "operator seeded<U, T, S>(f: const fn(T) -> bool, seed: S, x: tuple<S, U>, y: T) -> bool\n",
         "impl const fn seeded<U, T>(f: const fn(T) -> bool, seed: i64, x: tuple<i64, U>, y: T) -> bool requires T == f64 => f(y)\n",
         "const fn run_seeded() -> bool => seeded<Row>(fn(a) => true, 1, (1, {value: 1}), 2.5)\n",
     ));

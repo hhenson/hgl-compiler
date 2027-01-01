@@ -157,7 +157,7 @@ fn a_direct_anonymous_call_in_value_code_is_written() {
 
 /// FN-14, TIME-1: a direct call in a hook is given the child it reads,
 /// `q.bid`, and not the whole input, which reads every field: the call
-/// is `anonymous_00_(7, checked_value(child<0>(q)))`, as a read of the
+/// is `anonymous_00_(7, checked_whole(child<0>(q)))`, as a read of the
 /// child in the hook is.
 #[test]
 fn a_direct_call_in_a_hook_is_given_only_the_child_it_reads() {
@@ -200,8 +200,8 @@ fn a_direct_call_in_a_hook_is_given_only_the_child_it_reads() {
     assert_eq!(calls.len(), 2, "{code}");
     // `child`: the child's read, with no whole input.
     assert!(
-        calls[0].contains("::hglrt::checked_value(::hglrt::child<0>(q_hgl))")
-            && !calls[0].contains("whole_value"),
+        calls[0].contains("::hglrt::checked_whole(::hglrt::child<0>(q_hgl))")
+            && !calls[0].contains("checked_whole(q_hgl)"),
         "{}",
         calls[0]
     );
@@ -263,20 +263,26 @@ fn a_direct_call_is_given_its_child_through_a_reread_an_alias_and_a_nest() {
         .expect("the module is written");
     // The reads are of the child: nothing reads the whole input, and the
     // alias's helper is given the input's endpoint.
-    assert!(!code.contains("whole_value"), "{code}");
+    assert!(!code.contains("checked_whole(q_hgl)"), "{code}");
     let calls: Vec<&str> = code
-        .lines()
-        .filter(|line| line.contains("out_.set(anonymous_0"))
+        .split("::hglrt::publish(out_, ")
+        .skip(1)
+        .map(|output| {
+            output
+                .lines()
+                .find(|line| line.contains("return anonymous_0"))
+                .expect("anonymous call supplying the output")
+        })
         .collect();
     assert_eq!(calls.len(), 3, "{code}");
     assert!(
-        calls[0].contains("checked_value(::hglrt::child<0>(q_hgl))"),
+        calls[0].contains("checked_whole(::hglrt::child<0>(q_hgl))"),
         "{}",
         calls[0]
     );
     assert!(calls[1].contains("anonymous_01_(q_hgl)"), "{}", calls[1]);
     assert!(
-        calls[2].contains("checked_value(::hglrt::child<0>(q_hgl))"),
+        calls[2].contains("checked_whole(::hglrt::child<0>(q_hgl))"),
         "{}",
         calls[2]
     );

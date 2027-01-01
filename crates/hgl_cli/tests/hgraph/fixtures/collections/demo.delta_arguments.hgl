@@ -1,0 +1,69 @@
+module demo.delta_arguments
+# eval-run: compiler, 7 tests: The nominal bundle of a generic struct whose type argument or field is a delta (#4388)
+
+# TYPE-9, TYPE-16b: a delta is one whole value, also where a struct's type
+# argument gives it, so the field is one endpoint of that value.
+
+struct Box<T> { value: T }
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn read_change(box: Box<delta<set<str>>>) -> set<str> {
+    when all_valid(box) { return box.value.added }
+}
+fn pass_change(box: Box<delta<set<str>>>) -> delta<set<str>> {
+    when modified(box.value) { return delta_value(box.value) }
+}
+fn read_entries(box: Box<delta<dict<str, i64>>>) -> dict<str, i64> {
+    when all_valid(box) { return box.value.updated }
+}
+fn read_bid(box: Box<delta<Quote>>) -> i64? {
+    when all_valid(box) { return box.value.bid }
+}
+
+test a_set_delta {
+    assert eval read_change(box: [Box<delta<set<str>>>(value: delta<set<str>>(added: {"a",}))]) == [{"a",}]
+}
+
+test a_set_delta_passed_on {
+    assert eval pass_change(box: [Box(value: delta<set<str>>(added: ["a"]))]) == [delta<set<str>>(added: ["a"])]
+}
+
+test a_dictionary_delta {
+    assert eval read_entries(box: [Box<delta<dict<str, i64>>>(value: delta<dict<str, i64>>(updated: {"a": 1}))]) == [{"a": 1}]
+}
+
+test a_struct_delta {
+    assert eval read_bid(box: [Box<delta<Quote>>(value: delta<Quote>(bid: 7))]) == [7]
+}
+
+# TYPE-16: the field is the delta of the struct's own parameter.
+struct Revision<T> { change: delta<T> }
+
+fn set_parts(rev: Revision<set<str>>) -> Revision<set<str>> {
+    when all_valid(rev) { return rev }
+}
+fn dictionary_parts(rev: Revision<dict<str, i64>>) -> Revision<dict<str, i64>> {
+    when all_valid(rev) { return rev }
+}
+fn struct_parts(rev: Revision<Quote>) -> Revision<Quote> {
+    when all_valid(rev) { return rev }
+}
+
+test a_field_of_a_set_delta {
+    let r = Revision<set<str>>(change: delta<set<str>>(added: ["VOD.L"]))
+    assert eval set_parts([r]) == [r]
+}
+
+test a_field_of_a_dictionary_delta {
+    let r = Revision<dict<str, i64>>(change: delta<dict<str, i64>>(updated: {"a": 1}))
+    assert eval dictionary_parts([r]) == [r]
+}
+
+test a_field_of_a_struct_delta {
+    let r = Revision<Quote>(change: delta<Quote>(bid: 7))
+    assert eval struct_parts([r]) == [r]
+}

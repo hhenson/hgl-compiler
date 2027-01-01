@@ -16,13 +16,13 @@ struct Quote {
 }
 
 fn by_instrument(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
-    when { return delta<dict<str, atomic<Fill>>>(updated: [fill.instrument: fill]) }
+    when { return delta<dict<str, atomic<Fill>>>(updated: {fill.instrument: fill}) }
 }
 
 test recorded {
     assert eval by_instrument(fill: [Fill(instrument: "a", quantity: 1), Fill(instrument: "b", quantity: 2)]) == [
-        delta<dict<str, atomic<Fill>>>(updated: ["a": Fill(instrument: "a", quantity: 1)]),
-        ["a": Fill(instrument: "a", quantity: 1), "b": Fill(instrument: "b", quantity: 2)],
+        delta<dict<str, atomic<Fill>>>(updated: {"a": Fill(instrument: "a", quantity: 1)}),
+        {"a": Fill(instrument: "a", quantity: 1), "b": Fill(instrument: "b", quantity: 2)},
     ]
 }
 
@@ -33,18 +33,18 @@ fn changes(book: dict<str, atomic<Fill>>) -> dict<str, atomic<Fill>> {
 # TST-9: a cell written whole replaces what the input held.
 test replayed_whole_and_by_delta {
     assert eval changes(book: [
-        ["a": Fill(instrument: "a", quantity: 1)],
-        ["b": Fill(instrument: "b", quantity: 2)],
-        delta<dict<str, atomic<Fill>>>(updated: ["c": Fill(instrument: "c", quantity: 3)], removed: {"b",}),
+        {"a": Fill(instrument: "a", quantity: 1)},
+        {"b": Fill(instrument: "b", quantity: 2)},
+        delta<dict<str, atomic<Fill>>>(updated: {"c": Fill(instrument: "c", quantity: 3)}, removed: {"b",}),
     ]) == [
-        delta<dict<str, atomic<Fill>>>(updated: ["a": Fill(instrument: "a", quantity: 1)]),
-        delta<dict<str, atomic<Fill>>>(updated: ["b": Fill(instrument: "b", quantity: 2)], removed: {"a",}),
-        ["c": Fill(instrument: "c", quantity: 3)],
+        delta<dict<str, atomic<Fill>>>(updated: {"a": Fill(instrument: "a", quantity: 1)}),
+        delta<dict<str, atomic<Fill>>>(updated: {"b": Fill(instrument: "b", quantity: 2)}, removed: {"a",}),
+        {"c": Fill(instrument: "c", quantity: 3)},
     ]
 }
 
 test a_different_member_differs {
-    assert eval changes(book: [["a": Fill(instrument: "a", quantity: 1)]]) != [["a": Fill(instrument: "a", quantity: 2)]]
+    assert eval changes(book: [{"a": Fill(instrument: "a", quantity: 1)}]) != [{"a": Fill(instrument: "a", quantity: 2)}]
 }
 
 fn grown(fills: list<atomic<Fill>>) -> list<atomic<Fill>> {
@@ -75,10 +75,10 @@ fn maybe(books: dict<str, atomic<Fill?>>) -> dict<str, atomic<Fill?>> {
 }
 
 test nested_collections_and_other_atomics {
-    assert eval nested(books: [["x": [1: Fill(instrument: "a", quantity: 1)]]]) == [["x": [1: Fill(instrument: "a", quantity: 1)]]]
-    assert eval sizes(books: [["x": [1, 2]], ["x": [3]]]) == [["x": [1, 2]], ["x": [3]]]
-    assert eval maybe(books: [["x": Fill(instrument: "a", quantity: 1), "y": null]]) == [
-        ["x": Fill(instrument: "a", quantity: 1), "y": null],
+    assert eval nested(books: [{"x": {1: Fill(instrument: "a", quantity: 1)}}]) == [{"x": {1: Fill(instrument: "a", quantity: 1)}}]
+    assert eval sizes(books: [{"x": [1, 2]}, {"x": [3]}]) == [{"x": [1, 2]}, {"x": [3]}]
+    assert eval maybe(books: [{"x": Fill(instrument: "a", quantity: 1), "y": null}]) == [
+        {"x": Fill(instrument: "a", quantity: 1), "y": null},
     ]
 }
 
@@ -90,15 +90,15 @@ const fn publications(seen: list<tuple<datetime, delta<dict<str, atomic<Fill>>>>
 
 # TST-16: given to a value function, the trace is its publications.
 test given_to_a_value_function {
-    let seen = eval changes(book: [["a": Fill(instrument: "a", quantity: 1)], _, ["b": Fill(instrument: "b", quantity: 2)]])
+    let seen = eval changes(book: [{"a": Fill(instrument: "a", quantity: 1)}, _, {"b": Fill(instrument: "b", quantity: 2)}])
     assert publications(seen) == 2
 }
 
-const fn quoted_v(key: str, quote: Quote) -> dict<str, Quote> => [key: quote]
+const fn quoted_v(key: str, quote: Quote) -> dict<str, Quote> => {key: quote}
 fn quoted(key: str, quote: Quote) -> dict<str, Quote> => quoted_v(key, quote)
 
 test a_dictionary_of_structs {
-    assert eval quoted(key: ["a"], quote: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0)]) == [_, ["a": Quote(bid: 1.0, ask: 3.0)]]
+    assert eval quoted(key: ["a"], quote: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 3.0)]) == [_, {"a": Quote(bid: 1.0, ask: 3.0)}]
 }
 
 fn kept(book: dict<str, Quote>) -> dict<str, Quote> {
@@ -106,8 +106,8 @@ fn kept(book: dict<str, Quote>) -> dict<str, Quote> {
 }
 
 test a_struct_delta_in_an_entry {
-    assert eval kept(book: [["a": Quote(bid: 1.0, ask: 2.0)], delta<dict<str, Quote>>(updated: ["a": delta<Quote>(ask: 3.0)])]) == [
-        ["a": Quote(bid: 1.0, ask: 2.0)],
-        delta<dict<str, Quote>>(updated: ["a": delta<Quote>(ask: 3.0)]),
+    assert eval kept(book: [{"a": Quote(bid: 1.0, ask: 2.0)}, delta<dict<str, Quote>>(updated: {"a": delta<Quote>(ask: 3.0)})]) == [
+        {"a": Quote(bid: 1.0, ask: 2.0)},
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(ask: 3.0)}),
     ]
 }

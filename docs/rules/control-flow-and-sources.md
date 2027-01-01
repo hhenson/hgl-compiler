@@ -12,8 +12,8 @@ analyser: done
 
 lowering: partial
 
-- Lowering supplies the selected child graph, its captured locals and its composition timing to the hgraph printer. A selected child composes on the live run store, including store reads that choose its wiring (FN-9, CRUN-7).
-- `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, reference-preserving return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening including widened bindings and returns (TYPE-14), and records which of those inputs also require a value route (child projection, fixed-list iteration under CTRL-15, nullable widening, or non-whole node designation follower).
+- Lowering supplies the selected child graph and its captured locals to the hgraph printer. Every child is wired with the graph around it, before the run, whether or not it is ever selected (FN-3, FN-9, #2429).
+- `hgl_lower::references` tracks which captured inputs of a selection may flow to a `ref` parameter or whole-parameter designation follower (through aliases, nested selections, `reduce`/`map` callbacks, recursive graphs, generic instances, anonymous helpers, reference-preserving return-forwarding graphs, and cross-module graphs), stops backward reference demand at nullable widening including widened bindings and returns (TYPE-14), and records which of those inputs also require a value route (child projection, fixed-list iteration under CTRL-15, nullable widening, or non-whole node designation follower). So does one that an ordinary reader takes in any branch: its value has the sample of a selection, which its designation has not (CTRL-13, #2111).
 - One branch analysis covers captures, locals, wiring-time arms and every output
   expression (CTRL-1, CTRL-4, CTRL-13, CTRL-14). For both locals and temporaries,
   a projection of a call result requires the value port of each input the call
@@ -73,29 +73,27 @@ hgraph: partial
   and no arrival in that cycle, the input counts as modified and the parent
   delta omits the child's arrival (hgl_spec#362, #1325). The child's own
   checked delta gives `value.unset_read`.
-- A child with fallible ordinary composition work is built when selected, and an
-  unselected child does not evaluate that work (#896, #1501, #2070, #2125, FN-9, ERR-5). Pass-through,
-  projected and forwarding results terminate at a child-owned forwarding node, as hgraph
-  requires of deferred children. One that gives what a selection in it gives says
-  on its boundary that it may forward, so it can stand beside a branch that
-  computes its result (CTRL-13, #2683).
+- Every branch is compiled in wiring, once. Its ordinary values and store calls are
+  evaluated then, and each start of the child is made from that wiring (FN-3, FN-9, RUN-4,
+  `demo.child_construction`, #2429). A branch that gives what a selection in it gives
+  can stand beside one that computes its result (CTRL-13, #2683).
 - At branch entry a valid window counts as modified and has no delta,
   even with a simultaneous arrival. The value includes that arrival,
   and a later arrival supplies a delta again (TYPE-11, ERR-14).
 - At branch entry (a sampled rebind, `delta_is_sampled_rebind()`), a list
-  reader omits the producer's prior removals and size delta: a growing list
+  reader that held no list omits the producer's prior removals and size delta: a growing list
   reports its nonzero held size (leaving an empty sample's size `null`), and
   both growing and fixed lists report no removals (`list_endpoints.h`,
   #1494; TYPE-16, END-3). Continuing readers keep the producer's delta.
   Verified on SDK 0.9.35 for the non-map cases; SDK 0.9.36 and map cases run
   on the builders (#1930).
 - A fixed list's reader given another list whole while it runs (a `ref` result, a temporal `if`, a projection
-  that moves) reports no removal it never held; a list that stays the reader's keeps its removals (#2169;
-  TIME-10, TYPE-16, END-3). See TIME-10.
+  that moves) reports each position it held and holds no more, and no removal it never held; a list that stays
+  the reader's keeps its removals (#2169, #3021; CTRL-13.2, TIME-10, TYPE-16, END-3). See TIME-10.
 - Mapping children start on entry (CTRL-7, MAP-7).
 - A fixed list, a struct or a tuple made of separate connections is an input of
-  a branch at each position, at any depth, in a branch with no result and in one
-  composed as it is selected too (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
+  a branch at each position, at any depth, in a branch with no result too
+  (`hglrt::branch_inputs`, #2049; EXPR-9, EXPR-15).
   One given to a `signal` keeps its positions (TYPE-12). So has a branch of a selection that
   takes or gives a plain abstract struct (`GivenBranches`, TIME-9a.1). Tests:
   `review.split_inputs`, `given.split`.
@@ -104,9 +102,9 @@ hgraph: partial
   a first selection, nor after a move from a source that did not hold it, one that
   publishes it in that cycle, itself or through a copy (a list or a dictionary made of
   connections, a `map`'s result), included. A selection that samples the source its reader
-  has already keeps the removal (`newly_given` in `timing.cpp`, #2049; CTRL-13.2,
+  has already keeps the removal (`before_cycle` in `timing.cpp`, #2049; CTRL-13.2,
   END-3). Tests: `review.split_inputs`. For what is left see CTRL-13.
-- Left: several split growing lists (#370).
+- Each split growing list in a positional join samples its positions when its source changes (`copy_positions`, MAP-6, TIME-10). The left join keeps children across a switch to a shorter peer (`demo.map_boundaries.hgl`).
 
 hgl-rust: partial
 
@@ -116,6 +114,10 @@ hgl-rust: partial
 - A starting map member samples a valid outer window as modified,
   with no delta or removed value even on a coincident tick (#3798).
 - Composite deltas on selection remain open (4e).
+- Of an `if` or a `switch` over a connection one child runs, in the host's turn. Another
+  selector value, or its loss, stops it, and the next starts fresh. The host depends on each
+  connection that a branch takes, read or not.
+- Left: a branch that takes a growing list, a window or a reference.
 
 ## CTRL-3
 
@@ -131,6 +133,12 @@ hgraph: done
 
 - An omitted `else` of a consumed temporal `if` is a typed branch with no publication.
   An outputless `if` needs no synthetic result.
+
+hgl-rust: partial
+
+- An `if` over a connection with no `else` has one branch, and no value while the condition is
+  false. One with no result keeps only its sinks.
+- Left: the results that CTRL-13 names.
 
 ## CTRL-4
 
@@ -175,6 +183,9 @@ lowering: partial
   into the continuing path (#3833, CTRL-10). An anonymous graph, including
   a `map` callback, owns its own returns (FN-14).
 - A wiring-time exit in an operand returns before the call runs.
+- A block that stands as a statement of a hook has a plan beside its typed form, with a
+  return in it and a tail whose value is dropped (#5247). In a value function such a
+  block has none yet.
 - Left: a temporal exit in a nested connection block (`BLOCK_RETURN`)
   and a return from the graph in a composed comprehension (`COMPREHENSION_RETURN`)
   are reported where lowering cannot carry the continuation.
@@ -190,6 +201,12 @@ lowering: partial
   pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
   The report names the first loop whose range alone is past what is left of the
   budget, and with none the first whose written copies exceed it (#1591).
+- CTRL-5, CTRL-14 (#1571). In every graph, including one without loops,
+  each continuing arm after the first adds a copy of the remaining statements.
+  Two such guards in sequence add three copies, one at the first guard and
+  two at the second. Lowering counts these separately against the same target
+  budget (128 for hgraph and hgl-rust). It reports `CONTINUATION_LIMIT` at
+  the first top-level statement that takes the graph over budget.
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -199,16 +216,18 @@ lowering: partial
   statement with its value in the `if`'s place, then what follows (#1656,
   EXPR-2). An argument written before it must be a literal or a local that
   cannot fail and that neither the condition nor those statements name.
+  Where the second branch returns and has work whose order can show, the `if`
+  has a `let` of its own before the statement, as has each such `if` before it in
+  the statement (FN-3, `held_argument`).
   An earlier argument that acts or can fail, a constant or zoned literal
   included (UNIT-13, LEX-12), a continuing branch whose building as
   rewritten (its statements, later arguments and the calls around the `if`),
-  through the graphs it calls, checks a zoned literal, an `if` with no
-  `else`, a continuing branch that can also return or gives an ordinary
+  through the graphs it calls, checks a zoned literal, an `if` with no `else`, a continuing branch that can also return or gives an ordinary
   value, and an `if` anywhere but an argument keep the value refusal.
 - Left: a temporal return in a loop over an ordinary collection or an unresolved
   range (`UNROLLED_RETURN`), and the forms above that keep the value refusal
   (`VALUE_RETURN`), are reported.
-- A `switch` with no `default` whose resolved labels cover its `bool` or enum
+- A `switch` whose resolved labels cover its `bool` or enum
   selector, and every case body of which returns, returns on every path: it
   completes a returning branch's continuation, after a loop pass or inside one
   (#1502, CTRL-6, CTRL-14, CTRL-15). A covered `switch` with a case that can
@@ -221,14 +240,32 @@ hgraph: partial
   eight guarded passes whose arms both continue exceed it at the loop (`RETURNING_PASSES`, `lib.rs`).
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- A block that stands as a statement of a hook is written as a scope of its own (#5247).
+  Left: one in a value function.
+- What follows an early `return` is wired in each branch that goes on. A failure there comes
+  after one in the work of a later branch (ERR-17). Later branches skip the
+  failed continuation when they reach it, even inside another selection.
+  Tested in `a_failed_continuation_is_not_wired_twice` and
+  `a_nested_branch_stops_at_the_failed_continuation`.
+- Left: the forms the `lowering` entry reports.
+
 ## CTRL-6
 
 analyser: partial
 
 - A label is a compile-time constant of the selector's type (`switch.label_constant`, CTRL-12 and UNIT-13), read by the one reader (`constant`) and compared as the selector's `==` compares them (`ConstantValue::equals`): a literal however written, an enum member however written, a constant followed to its value, a field or an entry of one (FN-1), and a constant expression of those. One whose evaluation fails is `constant.failure` (ERR-9)
 - A repeated value is rejected (`switch.duplicate_label`), `case 1:` beside `case 0x1:` among them, and the coverage by such labels of an enum, or of both values of a `bool`, stands for a `default`
+- A covered `default` is checked. Its exit contributes nothing to assignment, return, proof or invalidation joins (CTRL-11, FN-7, ERR-3, TIME-7, #4814).
+  A temporal default still wires once. Its nested continuation copies count
+  against the limit. Its returns leave later statements in the parent
+  when no named arm returns (FN-3, FN-9, CTRL-5).
+- A selector whose type depends on an operator candidate defers the default's
+  reachability to each instance (GEN-7 I3). A switch with no named cases retains
+  its default even for an empty enum (#4814).
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
-- A configured symbol with a readable single return can supply a label directly or through a builtin operator. Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
+- A configured symbol with a readable single return can supply a label directly, through a builtin operator, a module constant (UNIT-13) or a fixed struct field default (TYPE-5). Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
 - An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
@@ -239,12 +276,16 @@ analyser: partial
 
 lowering: partial
 
-- A `switch` over a connection is lowered to a selection with a branch for each case and
-  for `default` (`hgl_lower::selection`). Where the resolved labels cover the `bool` or
-  enum selector, a missing `default` cannot fail (`graphs::switch_cases_cover`).
-- A wiring-time switch with a possible miss and no default defers its enclosing
-  temporal arm until selection. Enclosing composition still checks the temporal
-  selector and labels for fallible work (#1501, CTRL-2, FN-9, ERR-5).
+- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426). That of a hook has the same beside the typed statement (#5200).
+- A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
+  A covered default contributes no exit or assignment, including to an
+  enclosing temporal selection. Its writes still wire within the default
+  and leave the incoming designation available after the selection
+  (CTRL-14, FN-16, #4988). An ordinary switch folded to a single default
+  keeps that body (#4814).
+- An ordinary switch with no matching case and no default raises
+  `switch.unmatched` in wiring, in a temporal arm that is never selected too
+  (`audit.wiring_switch_in_temporal_arm`, FN-3, #1501, #2429).
 - An ordinary switch exposes the slot of a default binding used only as an
   anonymous call's capture after the switch. The default assigns that slot
   (UNIT-12, FN-14, #3444, tested in `hgl_lower` and `docs/cheat-sheet/branches.hgl`).
@@ -263,27 +304,37 @@ hgraph: partial
   and assigned by the inner one.
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
+- A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed. An unmatched value fails at the `switch`.
+- A `switch` in a hook of a node does as one in a value function, and each arm can publish and leave (#5200).
+- Left: a graph `switch` over an ordinary value.
+
 ## CTRL-7
 
-analyser: partial
+analyser: done
 
 - A graph loop binds values from ordinary data and child connections from a fixed-size temporal list.
 - A loop over a connection whose members change rejects (CTRL-15): no loop makes a child for each member.
-- Left: struct fields (#373).
+- A graph expands struct fields into lexical blocks before lowering (CTRL-15).
 
 lowering: partial
 
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values.
+- A branch takes each connection that it uses and that has a value where the branch is
+  written, also a `let` that an anonymous function around it captures (FN-14, #5276). Tested by
+  `each_graph_has_one_place` and `review.branch_lets`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
 
 - A graph unrolls an ordinary collection or a fixed-list connection.
-  Core mapping operators build live children on the shared run store at
-  entry and re-entry, keeping the child across updates (FN-9, MAP-7).
-- Left: Struct-field loops await #373. The
-  corresponding Core mapping forms are tracked in #370. The target reports a list size left unresolved
+  Core mapping operators wire their function once, before the run, and start a
+  child from that wiring at entry and re-entry, keeping it across updates (FN-3, MAP-7).
+- Struct passes wire ordinary blocks and field projections.
+- Left: Core mapping forms are tracked in #370. The target reports a list size left unresolved
   by constant evaluation (#240).
 
 ## CTRL-8
@@ -321,7 +372,7 @@ analyser: done
   and rejects a branch written as `null`.
 - A float arm supplies the type of integer literal tails in nested blocks and
   else-if chains, including when the float arm is nullable. An omitted inner
-  arm keeps its null path (EXPR-5, TYPE-14).
+  arm or an explicit `null` keeps its null path (EXPR-5, TYPE-14).
 
 lowering: partial
 
@@ -330,7 +381,6 @@ lowering: partial
 - In a graph, a block with no statements gives its tail as a connection. A block
   with a temporal exit follows CTRL-5 above. Other blocks with statements are
   `Block` steps.
-  A block with neither statements nor a tail is reported defensively (`WIRE_BLOCK`).
 - Nested wiring-time guards leave the fallthrough declarations and tail in the
   same connection block (CTRL-5).
 - Left: the forms the `hgraph` entry lists.
@@ -341,8 +391,11 @@ hgraph: partial
   also of an `else if` chain, of an inner `if` and at the end of a block (#2290).
   A block with a `let` and a value can be used as a call argument, a module initializer
   or a parameter default.
+- A test can compare the recording selected by an `if`, including in a block (TST-4, #4763). Tests: `demo.trace_choices`.
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
-  statements before the statement that reads it (#1585).
+  statements before the statement that reads it (#1585). A tail after a
+  statement that returns on every path, a `switch` in a hook too, gives it no
+  value (CTRL-5, CTRL-6, #4159). Tests: `demo.returning_values`.
 - In a graph, a block that gives a connection is its statements, written before
   the statement that reads it, and then its tail (#3720). Tests: `demo.graph_slices`.
 - Left: one that returns is reported in the condition of a `while`, in an operand
@@ -365,12 +418,14 @@ analyser: done
 
 - In value functions and hooks, tracks assignment after conditionals and loops,
   ignoring paths that return. An uninitialized `var` written `T?` starts as null.
+- Constant evaluation resets a local declared without an initializer on each pass. A nullable local starts as null and other locals wait for assignment (`buffer_pools`).
 - After a `switch` whose coverage only an instance knows, by its labels or by its selector's type, the instance judges the assignment (CTRL-6, GEN-7).
 
 ## CTRL-12
 
 analyser: partial
 
+- For FN-20, the constant reader visits each distinct set member or dictionary entry once, binding both dictionary names from the original value (CTRL-17, EXPR-9). Projected keys remain unsupported. Tested in `expected_calls.rs`.
 - In a value function: `for` over a list, a set or a dictionary; `while` with its condition (`while.condition`), in an anonymous function inside a source too (FN-14, #1595); a `switch`'s selector, and each label a constant of its type (CTRL-6)
 - Value code and hooks traverse a known nominal struct in parent-first
   declaration order. A one-name pattern binds the field name. A two-name
@@ -394,6 +449,11 @@ analyser: partial
 - Left: checks that need the specific field name or type to supply a
   constant argument in the generic body (#373).
 
+lowering: partial
+
+- Value functions keep the test and body of `While` and the bindings, sequence and body of `For` (#4426). `Over` records both range bounds or the collection. `Bind::Copy` requests a snapshot (CTRL-17). Tested in the `functions` golden and `tests/golden.rs`.
+- Left: loops in hooks stay typed.
+
 hgraph: partial
 
 - Loops over ordinary lists, sets and dictionaries in value code and hooks.
@@ -402,6 +462,12 @@ hgraph: partial
 - A one-name loop in a hook holds the endpoint of a child, and holds
   nothing of an input.
 
+hgl-rust: partial
+
+- Value functions evaluate the condition before each pass of a `while` and the bounds once for a range loop. A loop over an ordinary collection of scalars takes a snapshot. Collection construction still has typed leaves.
+- A hook loops over a range, an ordinary collection of scalars and the elements of a
+  fixed list it is given (#4543).
+
 ## CTRL-13
 
 analyser: done
@@ -409,6 +475,7 @@ analyser: done
 - In a graph the condition of an `if` expects a `bool`, a value or a connection, reading a result or nullable where necessary (ERR-12, ERR-15); the `if` has its branches' one type, and is a connection when its condition or a branch is one; with no `else` it is a `T` connection under a temporal condition, and a `T?` or a `T` connection under a wiring-time one by what its branch is
 - When an instance selects a deferred operator call, the resulting categories settle a no-else expression. Its type propagates through inferred tuple and list members, block tails and local reads. The analyser fits newly known types at their conditions, assignments, arguments and returns, including any required implicit reads (GEN-7, EXPR-5).
 - A consumed `if` with an `else` reconciles newly known branch types using the source rules. When one branch returns, the surviving branch supplies the type. A dropped `if` still has no common type requirement (CTRL-10, GEN-7).
+- When a conditional supplies an inferred value pack entry, its settled branches must share a type. A partial tuple sharing the pack supplies no expected type (CTRL-10, EXPR-9, GEN-2b, #2152).
 
 lowering: partial
 
@@ -431,10 +498,55 @@ hgraph: partial
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
   such a window after a change of branch is left to #2176.
-- Left (#4161; CTRL-13.2, END-3): in the cycle that clears a field, a selected struct
-  names it in `removed` at a first selection, and a selected struct or fixed list after
-  a move from a source without the field, though the reader never held it. A move to a
-  list's row that lost a field in an earlier cycle does not name it.
+- A reader that moves (an `if`, a `ref` result, a key or an index) names in `removed` each field, tuple position
+  or list position that it held before the cycle and that has no value after it, a field that is a collection
+  included, and none that it never held, whatever either source does in that cycle, a first value that the
+  source left gets in it included (`remember_first_value`, `remember_dictionary_value`, `writing_position`). A growing
+  list gives its size where it differs from the size held (`before_cycle` and `list_before` in `timing.cpp`; #3021,
+  #4161; CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
+  specification by `hgraph/changed_endpoint.rs`, `review.moved_readers`, `review.moved_collections`,
+  `review.first_written_fields`, `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
+- A reader that moves to another set gets in `added` the members it did not hold and in `removed` those it holds no
+  more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
+  change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
+  One that the reader did not hold before has one, also where its delta is empty (`members_moved` in
+  `map_entries.cpp`, `held_a_value` in `timing.cpp`; #3021; CTRL-13.1, CTRL-13.3, TIME-10, TYPE-16c). Tests:
+  `review.moved_members`, `branch_parts.hgl` (equal sets, shared by hgraph and Rust).
+- A sample of the set, dictionary or growing list that the reader has already, as where both branches give one
+  connection or two replays that are alike, gives what that source changed in the cycle: no member again, each key and
+  position that left, and a size only where it changed. hgraph's `resample_current` leaves its link as a first source
+  does, so the selection notes on each link that it was there before (`note_held` in `control.cpp`, `shown_before` in
+  `timing.cpp`; #4911; CTRL-13.1 to CTRL-13.4). An entry or a position that its source gives again in that cycle is no
+  update where it was held and is equal, and one that is new is, also where it is empty (`place_was_held`). Tests:
+  `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
+  An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
+  cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
+- A move to a result that the new branch makes itself is such a sample too, where the reader left another source:
+  the result holds no value as the link moves, so hgraph records the move with no sample (`left_for_an_unset_source`
+  in `control.cpp`; #5345; CTRL-13.2, CTRL-13.4). A list that its source clears in the cycle in which the reader
+  leaves it keeps its positions until the cycle ends, and its size is that before the clear (`size_before` and
+  `moved_from` in `timing.cpp`; #5345). Tests: `review.moved_collections`.
+- Left (CTRL-13.2, CTRL-13.4, #5366): a collection with a window in it that the new branch makes gives the delta of that
+  result alone, as a sample would hide the window's arrival (TYPE-11). So a loss in an entry, and a size that did not
+  change, are told wrongly there.
+- Left (CTRL-13.2): what an entry of a dictionary lost, where the dictionary is in a growing list that its source
+  clears in the cycle in which the reader leaves it.
+- The result of an `if` or a `switch` that is a fixed list of structs, tuples or collections names in `removed` each
+  position that lost its value while the branch stays, and none that got a value and lost it in one cycle (`losses` in
+  `list_endpoints.h`, `changed` in `timing.cpp`; #5344; TYPE-16e.1, TIME-7). Test: `review.forwarded_positions`.
+- Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
+  sample. A vacant position given its first empty set by a direct hgraph writer loses its update. The same
+  loss is expected for a first empty dictionary, which these cases do not exercise. A position
+  following its own source keeps an empty update when that source republishes an unchanged set. The reader
+  needs the position's index in the list even when the position forwards, and whether that index held a
+  value at the start of the cycle. hgraph's previous size only tells which indices existed. The library's
+  `writing_position` records vacancies only for writes it handles. A per-position first-value marker like
+  dictionary `slot_added` would let direct writes supply the missing history.
+- Left: a struct, a tuple, a list or a dictionary with a sampled window in it keeps its update in what holds it after
+  a move, also where its delta is empty, as on the far side of a `publish` that crosses a feedback (`keeps_update`
+  in `endpoints.h`; CTRL-13.5, SVC-53, TYPE-16c). Test: `publish_crossing_tuples_tests.cpp`.
+- Left: a field with an output of its own that first publishes in the cycle in which the reader leaves it counts as
+  held (CTRL-13.6).
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial
@@ -446,8 +558,22 @@ hgl-rust: partial
 - On a key change the hand-wired resolver samples valid fields and removes
   previously held fields missing from the new entry, recursively. See
   `graph::selections` for `examples.changed_endpoint.by_key` (#3860).
-- Whole struct and list references, branch samples of composites and
-  generated code remain open.
+- A moving mesh reader keeps the previous fixed composite and its leaf stamps
+  even if the old member edits it before the move. Whole replacements transfer
+  ownership without requiring cloneable leaves
+  (`moving_reader_keeps_the_quote_before_edits`,
+  `moving_reader_accepts_opaque_fixed_outputs`, #4547).
+- A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
+  an entry only the parts that ticked tick, and a new branch gives each part that it has
+  (`results.hgl`, #5200).
+- A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
+  change of branch each part and key of the new result ticks, and one that it lacks is removed
+  (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
+- Whole struct and list references remain open.
+- A new selection copies the held scalar once. A branch with no value loses the old one.
+- Selecting a map with neither keys nor a value leaves the result invalid.
+  A second map waits for the first publication (`demo.map_before_publication`, MAP-10, #5361).
+- Left: a result that is a nullable composite, a growing list, a window or a reference.
 
 ## CTRL-14
 
@@ -469,6 +595,7 @@ lowering: partial
   In an outputless graph a bare return ends its temporal branch; the
   continuation of each other branch owns its writes, ordinary `var` copies
   included, and the selection gives nothing (#1656, CTRL-5).
+- The continuation copy limit under CTRL-5 applies with or without a result.
 - Left: Returns from a temporal branch in a loop over ordinary values or an unresolved
   range are reported (#1042, incorporating #986).
 
@@ -477,6 +604,15 @@ hgraph: partial
 - Writes the selections and continuations `lowering` gives. Each selected `var`
   and result has the sample of CTRL-13.
 - Left: the forms the `lowering` entry reports.
+
+hgl-rust: partial
+
+- A branch gives each `var` that it assigns, or the graph's result. Several are the parts of one
+  composite, and each ticks alone (#5200). A `var` that each path replaces before a
+  read keeps no producer (FN-3).
+- A bare graph return leaves struct fields silent, including nested fields
+  (TIME-9, TST-7, #4830).
+- Left: a set or a dictionary among several results.
 
 ## CTRL-15
 
@@ -490,7 +626,8 @@ analyser: partial
 - A `for` over a connection of a tuple, or of `list<T>`, `list<T, unbounded>`, `set<T>` or `dict<K, V>`, nullable or not, is `for.sequence` at the sequence, and so is a loop form over one (EXPR-17). It is reported alone, whatever the number of names, an outer assignment or a `return` in the body.
 - A sequence that settles to such a connection only in an instance is reported there (GEN-7).
 - CTRL-15 allows an outer `var` to carry across passes over a connection of `list<T, N>` or a range (EXPR-16). Each pass rebinds the `var` at wiring time (EXPR-15).
-- Left: struct and atomic struct iteration (#373). A connection of a struct, an atomic list or a window keeps `type.mismatch`.
+- Graph statements visit parent fields first, then the declared fields. The name is constant and the optional second binding has the projected type and category, including over an atomic struct (EXPR-7). An input’s omission marker leaves its published layout intact (TYPE-14). Generic layouts expand in the instance, including when a temporal condition first gives a loop its struct type there (CTRL-13, GEN-7 I6). Tests in `graphs`, `field_types` and `graph_settlement`.
+- An atomic list or a window keeps `type.mismatch`.
 
 lowering: partial
 
@@ -506,14 +643,25 @@ hgraph: partial
 - Wires a fixed-list source once, including a call result, and visits its child
   ports in position order (`emit/each.rs`).
 - Emits wiring-time and temporal switches, and unrolls range and fixed-list connection loops.
-- Left: field traversal (#373). The loop size and branch return
+- Struct passes use ordinary field connections or projections of the atomic payload.
+- Left: the loop size and branch return
   restrictions are listed under CTRL-7 and CTRL-14.
+
+hgl-rust: partial
+
+- A graph `for` over a range, and a `switch` over a connection.
+- Left: a `for` over a connection or an ordinary collection, and a `switch` over an ordinary
+  value.
 
 ## CTRL-16
 
 analyser: partial
 
-- A computed pack reads only the branch selected in each concrete pack-key pass. A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
+- A field-name guard can read a qualified enum member or index a generic constant. The instance checks the selected arm (GEN-7j).
+- When a graph loop's sequence type awaits an instance, a guard on the first name waits too. The instance checks the selected branch for each struct field and both branches for a runtime list element (GEN-7, `graph_settlement`).
+- A computed pack reads only the branch selected in each concrete pack-key pass. The condition can call a value function, evaluate a block or index a literal with the pass key in scope (FN-19a, #4776). An inner type query can select a call that reads a `const` parameter (TYPE-18, FN-1). A chain with no selected branch and no `else` supplies no entry (FN-19, GEN-7).
+- In a selected type branch, list sizes, collection keys and deltas are checked only in arms and loop bodies reached in that pass. The reaching pass supplies the key in a member type such as `Us[k]` and in size expressions. An empty pack contributes no passes (GEN-7j, GEN-17, #5012). Tests: `declared`, `is_tests`.
+- A written struct application in a pack-key arm or loop checks its spread count and `requires` only where an instance selects the arm or supplies a pass. Inside a selected type branch, the inner guard must hold in the same pass. A loop with no keys checks no applications, even concrete ones (GEN-10c, GEN-7a, GEN-7j, #4719).
 - A standalone `for key in arg_keys(Ps)` in a body unrolls into its passes only where the instance supplies the pack's keys, one pass per key in the pack's order. In a pass the key is a constant, a constant condition or membership selects its branch, and the loop is left unread at the declaration (GEN-7, GEN-17).
 - The current pack key can supply a generic value argument (GEN-8, GEN-17).
 - Before folding a guard in a pack-key pass, the body reader checks its
@@ -522,7 +670,10 @@ analyser: partial
   spread entry also reads the current pass's types (TYPE-18, GEN-17, FN-19, #3493).
 - A pack-key condition with a resolved module constant or generic value parameter checks only the selected branch. A generic pack supplies its keys in the making instance. Ordinary `const` and runtime parameters cannot supply the key (FN-1, GEN-17).
 - The name of a graph range is a constant in each pass only where both bounds are compile-time constants (GEN-8c). With a local or a `const` parameter in a bound it is an ordinary value, and cannot select a pack entry or its branch (#2605).
-- An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
+- A guard can combine a constant range index and a struct field name in a nested comprehension. A list element remains an ordinary value. Past the pass limit, the runtime fallback covers an index in a guarded arm only if it depends on the guarded range, directly or through inner range bounds. Independent indexes remain checked. A rejected arm reports `range.passes` only when the guard could select a branch in a pass. A temporal input prevents that selection. This also holds when a local names the struct or list (EXPR-17, EXPR-7).
+- In a pass of such a range, in a statement and in a loop form, the name is a tuple's index, a generic value argument of a function, after its name or by name, or of a struct, whose `requires` is held in each pass (GEN-7c), a `switch` label, a pack key and the operand of a constant condition, and an `if` on it checks only the branch it selects (#1277). A body that needs this is read once for each pass. Any other stays one loop, whose constant list indexes are judged for each pass (`list.index`). A range bounded by the name of an outer pass has its passes there too. Where a bound names a generic value parameter, the passes are each instance's, and a fault in one reports at the call that makes the instance (GEN-7i, GEN-7j). Unit: `values/range_passes`. Tests: `range_passes`.
+- Left: when a `for` statement needs separate readings for more than 4096 passes, counting nested ranges together, the name is read as an ordinary `i64`. A list index using it is checked as a runtime read (#4491). If the ordinary reading rejects, the analyser also reports `range.passes`, a local code. A loop form past the limit can still check a list index across the whole range. An operator that the program adds (GEN-4a) is not worked out: in a condition both branches are checked, and in a bound the range stays one loop, whose list form is `list.size`. The name is no size of a written list, `list<f64, i>`, nor a generic argument of an operator (#3961).
+- An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type, also to the `null` at a block's tail (#1751). A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
   bindings (TYPE-18). The body reader uses the current field name and the
@@ -580,16 +731,16 @@ hgraph: partial
 
 ## CTRL-17
 
-analyser: planned
+analyser: partial
 
-- `for` evaluates its iterable once before the first pass and iterates over the value it gave (#1453).
+- A graph field loop holds its receiver once. Rebinding the source changes subsequent written reads and leaves the pass bindings on the original receiver. Tests in `graphs` and `sheet.loops`.
+- Left: other iterables (#1453).
 
-lowering: partial
+lowering: done
 
 - The copy rule marks a loop that changes the place it iterates, so that it runs over a copy: a value function's `for` whose body changes the place, and a value loop form (EXPR-17) whose entry does, in an application's entry arguments too (UNIT-14) (`hgl_lower::copies`).
-- Left: the forms the `hgraph` entry lists.
 
-hgraph: partial
+hgraph: done
 
 - Evaluates the iterable once before the first pass so mutations to the source place during the loop do not affect its iterations.
 - Holds a copy where `lowering` marks the loop. Otherwise a statement `for` visits a place
@@ -603,7 +754,7 @@ hgraph: partial
 analyser: done
 
 - A source's shape: no temporal parameter (`source.input`), no `when` (`source.when`), no `var`, and no `inject` of `out`, `scheduler` or `alarm` (`source.statement`)
-- One with a declaration or a hook has its declarations, `start`, one block that holds every `yield` (`{ }`, `while` or `for`), and `stop`, in that order and nothing else: a statement outside the block, a second block, a hook out of order and a `yield` in a hook are `source.statement`
+- One with a declaration or a hook has its declarations, `start`, one block that holds every `yield` (`{ }`, `while` or `for`), and `stop`, in that order and nothing else: a statement outside the block, a second block, a hook out of order and a `yield` in a hook or declaration initializer are `source.statement`
 - Its declarations and hooks stand in its body itself and each hook once, as a node's do (TIME-5)
 - Its body is read: its declarations and hooks as a node's, and its other statements as value code, with each `yield`'s value held to the result's type
 - An anonymous function has its own body (FN-14). Its `yield` is rejected with `yield.outside_source`, including where the enclosing function is a source. Only the source's own `yield` counts towards its source classification (FN-2).
@@ -618,24 +769,25 @@ hgraph: done
 
 hgl-rust: partial
 
-- A hand-written source uses the piece's hooks. Stop sees the state before the first yield, during suspension and after completion. Source emission is left.
+- A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`.
+- Left: `clock`, `logger` and `global_state` in a source, a setting that is no scalar, an `expect` line, and a result that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 
 analyser: done
 
 - A `yield` time is a `duration` or `datetime` (`yield.time_type` for other types). A nullable or fallible time is read as its payload (ERR-12, ERR-15). Any failure is raised in the source (ERR-5).
-- Agreed. A time of a generic type is admitted when its declared type bounds prove it can only be `duration` or `datetime`, for example `T == duration` or `T in {duration, datetime}` (GEN-7). Positive conjunctions intersect known bounds. In a disjunction, every branch must provide a bound. The typed body retains the time's generic type for each instance.
+- Agreed. A time of a generic type is admitted when its declared type bounds prove it can only be `duration` or `datetime`, for example `T == duration` or `T in {duration, datetime}` (GEN-7). Equality works in either order. Conjunctions intersect known bounds. In a disjunction, every branch must provide a bound. The full requirement removes only candidates it disproves, as in `T in {duration, i64} && T != i64`. The analyser checks finite choices of related parameters together, including alternatives written as equalities joined by `||` (GEN-3b.5). An empty set proves nothing. The typed body retains the time's generic type for each instance.
 
 hgraph: done
 
 - Evaluates each yield's time and payload once in order, then resolves relative or
   absolute time and validates it. Each generic instance uses the relative or
-  absolute form selected by its actual time type.
+  absolute form selected by its actual time type. The `demo.yield_order` fixture checks both calls across suspension (FN-15).
 
 hgl-rust: partial
 
-- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Emitting the expressions in order is left.
+- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Generated code evaluates the time and then the payload. Each generic instance has the form of its own time type.
 
 ## SOURCE-3
 
@@ -646,7 +798,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Capture and source emission are left.
+- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Generated code gives each yield with its place. `capture` in generated graphs is left.
 
 ## SOURCE-4
 
@@ -665,4 +817,4 @@ hgraph: done
 
 hgl-rust: partial
 
-- The hand-written machine keeps locals in the frame, ends on return or completion and starts fresh in a new instance. Restore and source emission are left.
+- Lowering cuts the body into stages at each yield, and generated code is a state machine of them. The locals that two stages share lie in the frame. It ends on return or completion and starts fresh in a new instance. Restore is left.

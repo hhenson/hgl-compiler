@@ -40,7 +40,7 @@ test held_nullable {
 }
 
 test held_beside_a_removal {
-    let changed = delta<Row>(cells: delta<tuple<str, i64>>(updated: ("a", null), removed: [1]))
+    let changed = delta<Row>(cells: delta<tuple<str, i64>>(updated: ("a", null), removed: {1,}))
     let right: tuple<str?, i64?> = ("a", null)
     assert changed.cells != right
     assert right != changed.cells

@@ -2,6 +2,7 @@
 //! The documentation stage supplies links for references it can resolve.
 
 use hgl_analyser::written::{Item, NameClass};
+use hgl_diagnostics::Location;
 use hgl_source::Span;
 
 use super::line_endings;
@@ -15,8 +16,8 @@ pub(crate) enum SignaturePart {
     Text(String),
     /// A name that may resolve in the declaration's source scope.
     Reference {
-        /// The lookup spelling, without trivia.
-        name: String,
+        /// The resolved declaration, independent of the page that displays it.
+        target: Option<Location>,
         /// The original spelling and trivia.
         text: String,
     },
@@ -24,7 +25,11 @@ pub(crate) enum SignaturePart {
 
 /// Split the original spelling before normalizing line endings so that
 /// byte offsets still address the source, including qualified-name trivia.
-pub(super) fn read<'a>(item: &Item, slice: impl Fn(Span) -> &'a str + Copy) -> WrittenSignature {
+pub(super) fn read<'a>(
+    item: &Item,
+    slice: impl Fn(Span) -> &'a str + Copy,
+    resolve: impl Fn(&str, Span) -> Option<Location>,
+) -> WrittenSignature {
     let mut parts = Vec::new();
     let mut from = item.header.start;
     for name in &item.names {
@@ -41,7 +46,10 @@ pub(super) fn read<'a>(item: &Item, slice: impl Fn(Span) -> &'a str + Copy) -> W
             parts.push(SignaturePart::Text(line_endings(plain)));
         }
         parts.push(SignaturePart::Reference {
-            name: name.parts.iter().copied().map(slice).collect(),
+            target: resolve(
+                &name.parts.iter().copied().map(slice).collect::<String>(),
+                name.span,
+            ),
             text: line_endings(slice(name.span)),
         });
         from = name.span.end;

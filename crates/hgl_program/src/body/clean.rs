@@ -156,6 +156,9 @@ impl Held {
             .extend(declaration.export.iter().map(|word| word.span));
         held.spans
             .extend(declaration.timeout.iter().map(|word| word.span));
+        // GEN-45: the descriptor holds the contextual order marker.
+        held.spans
+            .extend(declaration.order_statements.iter().map(|word| word.span));
         for binder in declaration
             .generics
             .iter()
@@ -176,6 +179,11 @@ impl Held {
                 }
                 Term::Atom(Literal::Member(word)) => {
                     held.words.insert((at, word.clone()));
+                }
+                Term::Atom(Literal::KeyPart(path, _)) => {
+                    for word in path.split('.').filter(|word| !word.is_empty()) {
+                        held.words.insert((at, word.into()));
+                    }
                 }
                 Term::Atom(Literal::Category(words)) => {
                     for word in words.split(' ') {

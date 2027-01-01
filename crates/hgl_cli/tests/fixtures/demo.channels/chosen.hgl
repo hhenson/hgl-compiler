@@ -113,16 +113,17 @@ integration_test the_link_read_before_its_call {
     assert texts(run{length: 30s} channels::listened()) == failures()
 }
 
-# SVC-40: the same choice in a temporal child, whose argument is made outside.
-adaptor gated{each: bool} serves channels::heard {
+# SVC-40, FN-3: a choice in a temporal child, whose argument is made outside. It is
+# computed, and so could fail (hgl-compiler#2733).
+adaptor gated{by: i64} serves channels::heard {
     let open = ticks([true])
     let x = ticks([7])
     let y = ticks([8])
-    let got = if open { if each { channels::wire(x) } else { conflate(channels::wire(y)) } }
+    let got = if open { if 6 / by > 2 { channels::wire(x) } else { conflate(channels::wire(y)) } }
     channels::heard = channels::shown(got)
 }
 integration_test each_in_a_child {
-    bind gated{each: true}
+    bind gated{by: 2}
     bind channels::socket{count: 3}
     bind channels::hearing
     bind channels::ear{answers: "4"}
@@ -130,7 +131,7 @@ integration_test each_in_a_child {
     assert texts(run{length: 30s} channels::listened()) == ["1", "2", "3", "7"]
 }
 integration_test conflate_in_a_child {
-    bind gated{each: false}
+    bind gated{by: 3}
     bind channels::socket{count: 3}
     bind channels::hearing
     bind channels::ear{answers: "2"}

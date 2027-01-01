@@ -4,7 +4,7 @@
 
 use std::marker::PhantomData;
 
-use super::{TimeWindow, Value};
+use super::TimeWindow;
 use crate::stored::registered;
 use crate::{Cx, Fault, In, NodeDesc, Out, Piece, Place, Stored, Time, Wakes, Wire, Wiring};
 
@@ -18,7 +18,7 @@ registered! {
     Timed<T, MAX, MIN> { Self { exit, of } }
 }
 
-impl<T: Stored + Value, const MAX: Time, const MIN: Time> Piece for Timed<T, MAX, MIN> {
+impl<T: Stored + Clone, const MAX: Time, const MIN: Time> Piece for Timed<T, MAX, MIN> {
     const DESC: &'static NodeDesc = &NodeDesc {
         name: "rolling_window",
         at: Place {
@@ -68,10 +68,11 @@ impl Wiring {
     /// TYPE-11, END-9. Each publication of `arrivals` adds one value.
     /// Withdrawal clears the window. A value leaves one microsecond past
     /// `MAX`, even if the supplier is silent. `MIN` is the required span.
-    pub fn time_window<T: Stored + Value, const MAX: Time, const MIN: Time>(
+    /// Two windows of the same bounds over one connection share a node (FN-3).
+    pub fn time_window<T: Stored + Clone, const MAX: Time, const MIN: Time>(
         &mut self,
         arrivals: Wire<T>,
     ) -> Wire<TimeWindow<T, MAX, MIN>> {
-        self.node::<Timed<T, MAX, MIN>>((), (arrivals,))
+        self.written::<Timed<T, MAX, MIN>, _, _>((), (arrivals,), [arrivals.node()], [])
     }
 }

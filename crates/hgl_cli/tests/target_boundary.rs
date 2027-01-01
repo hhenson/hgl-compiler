@@ -1,13 +1,12 @@
 //! Keeps concrete targets and native build tools out of the CLI source (#1255).
 
 use std::fs;
-use std::path::Path;
 
 use walkdir::WalkDir;
 
 #[test]
 fn cli_sources_do_not_name_target_dependencies() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src");
     let names = ["cmake", "ninja", "hgraph", "hgl-rust", "hgl_rust"];
     let mut violations = Vec::new();
 

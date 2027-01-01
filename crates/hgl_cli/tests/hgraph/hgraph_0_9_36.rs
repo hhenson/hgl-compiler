@@ -731,7 +731,8 @@ fn tree_contents(directory: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8
 const MAP_BOUNDARIES: &str = include_str!("fixtures/map_children/demo.map_boundaries.hgl");
 
 /// MAP-7, MAP-8, MAP-10, TYPE-16c: a pass-through needs a writer if
-/// the child can survive the loss of its input value.
+/// the child can survive the loss of its input value. FN-3, FN-9: the child
+/// is wired once, as the map is, and hgraph takes that graph.
 #[cfg(feature = "nightly")]
 #[test]
 fn map_child_forwarding_depends_on_the_split() {
@@ -741,6 +742,16 @@ fn map_child_forwarding_depends_on_the_split() {
     let emitted = hgl_in(&["emit", &file, "--out", &super::argument(&out)], &[], &[]);
     assert!(emitted.status.success(), "{}", text(&emitted.stderr));
     let cpp = std::fs::read_to_string(out.join("modules/mod-demo-map_boundaries.cpp")).unwrap();
+    // MAP-2, MAP-6, MAP-9: the SDK supplies the position. Only the three
+    // list ports participate in the join, skipping the whole scale input.
+    let (_, scores) = cpp.split_once("namespace n_::scores_hgl").unwrap();
+    let (scores, _) = scores.split_once("}  // namespace n_::").unwrap();
+    let (before_map, _) = scores
+        .split_once("::hgraph::compiled::map_(")
+        .expect(scores);
+    assert!(before_map.contains("split_{0, 2, 3}"), "{scores}");
+    assert_eq!(before_map.matches("::hglrt::position_entries<").count(), 3);
+    assert!(before_map.contains("::hglrt::joined_map_keys("), "{scores}");
     for (graph, forwarded) in [
         ("by_entry", false),
         ("echoed", true),
@@ -750,10 +761,11 @@ fn map_child_forwarding_depends_on_the_split() {
         let start = format!("namespace n_::{graph}_hgl");
         let (_, body) = cpp.split_once(&start).unwrap();
         let (body, _) = body.split_once("}  // namespace n_::").unwrap();
-        assert!(body.contains("::hgraph::compiled::map_("), "{body}");
+        let (_, map) = body.split_once("::hgraph::compiled::map_(").expect(body);
+        let (map, _) = map.split_once('\n').unwrap();
         assert!(
-            body.contains(&format!("boundary_.preserve_terminal = {};", !forwarded)),
-            "{body}"
+            map.contains("::hglrt::compile_child<keyed_map_00_>("),
+            "{map}"
         );
         assert!(
             body.contains(&format!("::hglrt::keyed_map_child_result<{forwarded}>(")),
@@ -840,18 +852,17 @@ fn map_switches_wire_each_split_and_the_explicit_key_reader() {
     }
 }
 
-/// RUN-4, CRUN-6, FN-9, CTRL-2: uncaught failures while building a deferred
-/// child preserve graph identity, `construction` phase, selection time, code,
-/// raise site, and no successful output across both `composer` callers
-/// (`selection` and `keyed_map`), while moving the failure into `when` still
-/// reports `evaluate` and unselected/valid controls succeed.
+/// FN-3, RUN-4, CRUN-6: a failure in the wiring of a branch or of a mapped
+/// function ends the run before its first cycle, whether or not a child is made.
+/// It keeps its code and raise site, is reported as `construction` at the run's
+/// start, and leaves no output. One in a node's `when` still reports `evaluate`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
-fn deferred_child_construction_reports_phase_on_the_sdk() {
+fn child_wiring_failures_report_construction_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let root = scratch("deferred-construction");
+    let root = scratch("child-wiring");
 
     // 1. Successful controls and raising tests matching #2046.
     let controls = write(
@@ -865,7 +876,7 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn late(b: bool, n: i64, const d: i64) -> i64 {\n",
             "    if b { scale(n, factor(d)) } else { n }\n",
             "}\n",
-            "test unselected { assert eval late(b: [false], n: [7], d: 0) == [7] }\n",
+            "test unselected { assert raises(\"numeric.division_by_zero\") { eval late(b: [false], n: [7], d: 0) } }\n",
             "test valid { assert eval late(b: [false, true], n: [7, 8], d: 3) == [7, 16] }\n",
             "test selected { assert raises(\"numeric.division_by_zero\") { eval late(b: [false, true], n: [7, 8], d: 0) } }\n",
         ),
@@ -878,10 +889,10 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
         "{stdout}"
     );
 
-    // 2. Both composer callers plus the evaluate control as applications:
+    // 2. A branch, a map and the evaluate control as applications:
     // verify exit 1, empty stdout (no published output), phase, identity, time,
     // code, and HGL raise site.
-    let run_case = |dir: &str, name: &str, body: &str, expect_site: Option<usize>| -> String {
+    let run_case = |dir: &str, name: &str, body: &str, line: usize| -> String {
         let case_root = root.join(dir);
         let file = write(&case_root, name, body);
         let output = hgl_in(
@@ -900,20 +911,19 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
         let stderr = text(&output.stderr);
         let last = stderr.lines().last().unwrap_or("").to_string();
         assert!(last.contains("numeric.division_by_zero"), "{dir}: {stderr}");
-        if let Some(line) = expect_site {
-            assert!(
-                last.ends_with(&format!(", raised at {file}:{line}")),
-                "{dir}: {stderr}"
-            );
-        }
+        // ERR-17.3: both phases report the operator in factor.
+        assert!(
+            last.ends_with(&format!(", raised at {file}:{line}")),
+            "{dir}: {stderr}"
+        );
         last
     };
 
-    let selected = run_case(
-        "app_selected",
-        "audit.selected.hgl",
+    let unselected = run_case(
+        "app_unselected",
+        "audit.unselected.hgl",
         concat!(
-            "application audit.selected\n",
+            "application audit.unselected\n",
             "\n",
             "fn scale(n: i64, const k: i64) -> i64 { when { return n * k } }\n",
             "const fn factor(d: i64) -> i64 => 6 // d\n",
@@ -922,7 +932,6 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "}\n",
             "fn flags() -> bool {\n",
             "    yield 1us: false\n",
-            "    yield 1us: true\n",
             "}\n",
             "fn nums() -> i64 {\n",
             "    yield 1us: 7\n",
@@ -931,14 +940,10 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn entry() -> i64 => late(flags(), nums(), 0)\n",
             "eval entry()\n",
         ),
-        Some(4),
+        4,
     );
-    assert!(
-        selected.contains(
-            "audit.selected:if on line 6:branch 0, construction, at 1970-01-01T00:00:00.000003)"
-        ),
-        "{selected}"
-    );
+    let at_start = "(in graph, construction, at 1970-01-01T00:00:00.000001)";
+    assert!(unselected.contains(at_start), "{unselected}");
 
     let mapped = run_case(
         "app_map",
@@ -951,21 +956,13 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn item(n: i64) -> i64 => scale(n, factor(0))\n",
             "fn items() -> list<i64> {\n",
             "    yield 1us: []\n",
-            "    yield 1us: [1]\n",
             "}\n",
             "fn entry() -> list<i64> => map(item, items())\n",
             "eval entry()\n",
         ),
-        Some(4),
+        4,
     );
-    assert!(
-        mapped.contains("audit.mapped:map on line 10:keyed_map_"),
-        "{mapped}"
-    );
-    assert!(
-        mapped.contains(", construction, at 1970-01-01T00:00:00.000003)"),
-        "{mapped}"
-    );
+    assert!(mapped.contains(at_start), "{mapped}");
 
     let evaluated = run_case(
         "app_eval_phase",
@@ -989,11 +986,11 @@ fn deferred_child_construction_reports_phase_on_the_sdk() {
             "fn entry() -> i64 => late(flags(), nums(), 0)\n",
             "eval entry()\n",
         ),
-        None,
+        4,
     );
     assert!(
         evaluated.contains(", evaluate, at 1970-01-01T00:00:00.000003)"),
         "{evaluated}"
     );
-    assert!(!evaluated.contains("construction"), "{evaluated}");
+    assert!(!evaluated.contains(", construction, at "), "{evaluated}");
 }

@@ -8,6 +8,7 @@
 #include <hgraph/types/subgraph_wiring.h>
 
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -22,6 +23,53 @@ using hglrt_test::Outcomes;
 using hglrt_test::Ran;
 using hglrt_test::ran;
 using hglrt_test::Requests;
+using services::detail::withdrawal_comparisons;
+
+TEST_CASE("SVC-24, CSVC-14, CSVC-15: replies withdraw only the previous batch of feedback requests") {
+    services::detail::RequestBook book(std::make_shared<services::detail::Ids>(),
+                                       {.request = true, .response = true});
+    const datetime now{1h};
+    std::vector<hglrt::requestor_id> clients;
+    for (int i = 0; i < 500; ++i) {
+        clients.push_back(book.join());
+        book.send(clients.back(), {}, 1s, now);
+    }
+    book.close(now);
+    const auto first = book.entries(now + 1us);
+    REQUIRE(first.added.size() == clients.size());
+    for (const auto client : clients) {
+        book.send(client, {}, 1s, now + 1us);
+    }
+    for (const auto& entry : first.added) {
+        book.reply(entry.key, std::make_shared<i64>(1), now + 1us);
+    }
+    const auto before = withdrawal_comparisons();
+    book.close(now + 1us);
+    CHECK(withdrawal_comparisons() - before == 0);
+    const auto second = book.entries(now + 2us);
+    REQUIRE(second.removed.size() == clients.size());
+    REQUIRE(second.added.size() == clients.size());
+    for (std::size_t i = 0; i < clients.size(); ++i) {
+        CHECK(second.removed[i] == first.added[i].key);
+        CHECK(second.added[i].key != first.added[i].key);
+    }
+}
+
+TEST_CASE("CSVC-36: a client leaving in its send cycle cancels the addition") {
+    for (const bool feedback : {false, true}) {
+        services::detail::RequestBook book(std::make_shared<services::detail::Ids>(), {.request = feedback});
+        const datetime now{1h};
+        const auto client = book.join();
+        book.send(client, {}, 1s, now);
+        const auto before = withdrawal_comparisons();
+        book.leave(client, now);
+        CHECK(withdrawal_comparisons() - before == (feedback ? 0u : 1u));
+        book.close(now);
+        const auto change = book.entries(now + 1us);
+        CHECK(change.added.empty());
+        CHECK(change.removed.empty());
+    }
+}
 
 // ---- The adaptors ----------------------------------------------------------------
 
@@ -51,7 +99,7 @@ void publish_due(datetime now, const hgraph::Out<Outcomes>& out) {
         owed.erase(owed.begin());
     }
     if (!delta.updated.empty()) {
-        hglrt::keyed_publish(out, delta);
+        hglrt::publish(out, delta);
     }
 }
 
@@ -111,10 +159,10 @@ struct OneKey {
         const bool held = out.valid() && out.contains(1);
         if (on.value() == 0) {
             if (held) {
-                hglrt::keyed_publish(out, EntriesDelta{{}, {1}});
+                hglrt::publish(out, EntriesDelta{{}, {1}});
             }
         } else if (argument.valid() && (!held || argument.modified())) {
-            hglrt::keyed_publish(out, EntriesDelta{{{1, argument.value()}}, {}});
+            hglrt::publish(out, EntriesDelta{{{1, argument.value()}}, {}});
         }
     }
 };
@@ -236,6 +284,31 @@ TEST_CASE("a request and its response each cross a feedback (CSVC-5, CSVC-7, CSV
               5});
 }
 
+TEST_CASE("construction picks the feedbacks from the chosen request output (SVC-23, SVC-24)") {
+    delays = {{1, 3}};
+    const auto selected = [](bool depends) {
+        owed.clear();
+        arrivals = {};
+        return ran([=](Wiring& wiring) {
+            const auto requests = services::open_wired_request<i64, i64>(wiring, doubled, {});
+            services::begin_adaptor({doubled});
+            hgraph::wire<hglrt_test::ReadRequests>(wiring, requests);
+            if (depends) {
+                services::serve_request<i64, i64>(wiring, doubled, hgraph::wire<Desk>(wiring, requests));
+            } else {
+                hgraph::wire<Outward>(wiring, requests);
+                services::serve_request<i64, i64>(wiring, doubled, hgraph::wire<Inward>(wiring));
+            }
+            services::end_adaptor(wiring);
+            call(wiring, replayed(wiring, Dense<i64>{1}));
+            services::check_cycles();
+            services::close(wiring, doubled);
+        });
+    };
+    CHECK(selected(true) == run_request(Row::first, in_root({1})));
+    CHECK(selected(false) == run_request(Row::third, in_root({1})));
+}
+
 TEST_CASE("a time-out counts from the request, and its entry leaves as its cycle begins (CSVC-16, CSVC-25)") {
     // Core's "A time-out".
     delays = {{1, -1}};
@@ -313,7 +386,6 @@ TEST_CASE("two replies in one cycle, in each row and each kind of child (SVC-24,
                     4};
     CHECK(run_request(Row::third, in_root({1, 5})) == third);
     CHECK(run_request(Row::third, in_switch({1, 5}, {1})) == third);
-    CHECK(run_request(Row::third, in_switch({1, 5}, {1}, true)) == third);
     CHECK(run_request(Row::third, in_map({1, 5}, {1})) == third);
     CHECK(run_request(Row::third, in_switch<MapInSwitch>({1, 5}, {1})) == third);
     CHECK(run_request(Row::third, in_map<SwitchInMap>({1, 5}, {1})) == third);
@@ -334,7 +406,6 @@ TEST_CASE("a removed client's requests are cancelled and its responses dropped (
                      "5: requests {}", "7: requests {3}", "9: got 3 -> 6", "10: requests {}"},
                     9};
     CHECK(run_request(Row::third, in_switch({1, 2, 3}, on)) == third);
-    CHECK(run_request(Row::third, in_switch({1, 2, 3}, on, true)) == third);
     CHECK(run_request(Row::third, in_map({1, 2, 3}, on)) == third);
     CHECK(run_request(Row::third, in_switch<MapInSwitch>({1, 2, 3}, on)) == third);
     CHECK(run_request(Row::third, in_map<SwitchInMap>({1, 2, 3}, on)) == third);

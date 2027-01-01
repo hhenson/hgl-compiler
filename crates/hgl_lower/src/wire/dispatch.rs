@@ -22,10 +22,8 @@ use hgl_diagnostics::Location;
 
 use super::calls::Placed;
 use super::{Builder, Call, Held, Input, Operand, Step, Unwritten, Wire, Wired};
-use crate::graphs::implementation_built;
 use crate::packs::{Captures, Slot, expanded};
 use crate::reasons;
-use crate::selection::Built;
 
 /// A program that is run: the application or the tested module and, for a
 /// named test, its position there ([`hgl_analyser::DispatchTable::program`]).
@@ -41,8 +39,9 @@ pub(crate) fn programs(program: &Program) -> BTreeSet<ProgramId> {
 /// a round. A target gives it to its table of layouts, which in the engine is
 /// `hgl_engine::Layouts`. That fails with
 /// [`codes::GRAPH_INSTANCE_LIMIT`](crate::codes::GRAPH_INSTANCE_LIMIT) at the
-/// call that asks for one more. A layout is wired inside the one that refers
-/// to it first, so this bounds the depth of wiring too.
+/// call that asks for one more. The engine wires a layout inside the one that
+/// refers to it first, so this bounds the depth of its wiring too. The hgraph
+/// target gives it to `hglrt::Round`, which wires them one after another.
 pub const LAYOUTS: usize = 256;
 
 /// What a call of a dispatch chooses. The call's own inputs are those of the
@@ -53,10 +52,18 @@ pub struct Dispatched {
     /// The dispatch with this call's generic arguments, as a failure names it
     /// (GEN-39f.2).
     pub name: String,
+    /// GEN-39a.4: the public result after substitution, before any contextual read.
+    pub result: Option<Type>,
+    /// GEN-39a.4: expanded input types in call order, even with no arms.
+    pub inputs: Vec<Type>,
     /// The place of the selector among the call's inputs.
     pub selector: usize,
     /// The struct S of the `atomic<S>` that the selector's connection has.
     pub given: Type,
+    /// The struct S that the dispatch declares its selector as the `atomic`
+    /// of. The calls on one round can each give another struct below it, and
+    /// share their layouts (GEN-39g.6).
+    pub declared: Type,
     /// What the programs that make this call choose. Empty where none does:
     /// the graph is then wired in no run.
     pub plans: Vec<Plan>,
@@ -82,6 +89,8 @@ impl Dispatched {
 ///   (GEN-39e.1), and another number starts its own fresh in that cycle
 ///   (GEN-39e.2);
 /// * without a value no graph runs, and the result is not valid (GEN-39e.3).
+///
+/// Wiring evaluates the graph of each arm once, before the run (FN-3).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Plan {
@@ -137,9 +146,6 @@ pub struct Arm {
     pub inputs: Vec<ArmInput>,
     /// The type it gives, which the call gives as the dispatch's (GEN-39a.4).
     pub result: Option<Type>,
-    /// GEN-39e.7: what happens when its graph is built, as for a branch of a
-    /// `switch` ([`Branch::built`](crate::selection::Branch::built)).
-    pub built: Built,
 }
 
 impl Call {
@@ -209,7 +215,7 @@ impl Builder<'_, '_> {
     ) -> Result<Operand, Unwritten> {
         let at = held.named.unwrap_or(expr.at);
         let program = self.site.program;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "GEN-39");
         let id = callee.declaration().ok_or_else(unknown)?;
         let mut public = Public::of(program, callee, arguments).ok_or_else(unknown)?;
         let (declared, known) =
@@ -221,6 +227,10 @@ impl Builder<'_, '_> {
         // GEN-39e.4: the connection keeps the type that it is given with. A
         // view of it as the declared parent would be a copy.
         let parameter = &mut public.signature.parameters[selector];
+        let Type::Atomic(struct_declared) = &parameter.ty else {
+            return Err(unknown());
+        };
+        let struct_declared = struct_declared.as_ref().clone();
         if let Some(known) = known {
             parameter.ty = Type::Atomic(Box::new(known));
         }
@@ -230,11 +240,10 @@ impl Builder<'_, '_> {
         let given = given.as_ref().clone();
         let mut plans = Vec::new();
         for choice in dispatch_choices(program, callee, arguments) {
-            let given = (arguments, choice.programs.as_slice());
             let arms = choice
                 .arms
                 .iter()
-                .map(|arm| self.arm(expr.at, at, arm, &public, given))
+                .map(|arm| self.arm(at, arm, &public, arguments))
                 .collect::<Result<Vec<_>, _>>()?;
             plans.push(Plan {
                 programs: choice.programs,
@@ -261,8 +270,16 @@ impl Builder<'_, '_> {
         {
             call.dispatch = Some(Box::new(Dispatched {
                 name: program.instance_text(id, callee.generics(), callee.type_packs()),
+                result: public.signature.result,
+                inputs: public
+                    .signature
+                    .parameters
+                    .into_iter()
+                    .map(|p| p.ty)
+                    .collect(),
                 selector,
                 given,
+                declared: struct_declared,
                 plans,
             }));
         }
@@ -272,15 +289,14 @@ impl Builder<'_, '_> {
     /// The implementation `found` as this call would run it.
     fn arm(
         &self,
-        site: Location,
         at: Location,
         found: &DispatchArm,
         public: &Public,
-        (arguments, programs): (&[Argument], &[ProgramId]),
+        arguments: &[Argument],
     ) -> Result<Arm, Unwritten> {
         let program = self.site.program;
         let instances = self.site.instances;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "GEN-39");
         let arguments = found.arguments(arguments);
         let instance = if instances.instanced_call(program, &found.callee) {
             let made = instances.find_call(program, &found.callee, &arguments);
@@ -317,13 +333,6 @@ impl Builder<'_, '_> {
             instance: instance.map(|item| item.position),
             inputs,
             result: signature.result.clone(),
-            built: implementation_built(
-                program,
-                instances,
-                (&found.callee, arguments.as_slice()),
-                site,
-                programs,
-            ),
         })
     }
 }

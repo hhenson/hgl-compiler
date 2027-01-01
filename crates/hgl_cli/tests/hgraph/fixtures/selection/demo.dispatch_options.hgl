@@ -1,0 +1,69 @@
+# eval-run: compiler, 4 tests: GEN-39g finds a round whose option only an implementation reads while compiling.
+module demo.dispatch_options
+
+abstract struct Instrument { id: str }
+
+struct Share : Instrument {}
+
+struct Half : Instrument { inner: atomic<Instrument?> = null }
+
+# FMT-3. The pattern is read while compiling, so its value makes an instance.
+const fn checked(const pattern: str, spot: f64) -> f64 {
+    let text = format(pattern, spot)
+    if text == "none" { return 0.0 }
+    return spot
+}
+
+# The block does not read the option.
+dispatch quote{const first: str = "first {}"}(what: atomic<Instrument>, spot: f64) -> f64 => spot
+
+impl fn quote{const first: str}(what: atomic<Half>, spot: f64) -> f64 =>
+    quote(not_null(what.inner), checked(first, spot)) * 0.5
+
+fn desk(what: atomic<Instrument>, spot: f64) -> f64 => quote(what, spot)
+
+# The dispatch has no block to read the option.
+dispatch price{const first: str = "first {}"}(what: atomic<Instrument>, spot: f64) -> f64
+
+impl fn price{const first: str}(what: atomic<Share>, spot: f64) -> f64 => spot
+
+impl fn price{const first: str}(what: atomic<Half>, spot: f64) -> f64 =>
+    price(not_null(what.inner), checked(first, spot)) * 0.5
+
+fn counter(what: atomic<Instrument>, spot: f64) -> f64 => price(what, spot)
+
+# Each scenario runs with the block and without one.
+struct Values {
+    block: f64
+    no_block: f64
+}
+
+fn desks(what: atomic<Instrument>, spot: f64) -> Values =>
+    Values(block: desk(what, spot), no_block: counter(what, spot))
+
+test one_round {
+    let half = Half(id: "a", inner: Share(id: "s"))
+    assert eval desks(what: [half], spot: [8.0, 16.0])
+        == [Values(block: 4.0, no_block: 4.0), Values(block: 8.0, no_block: 8.0)]
+}
+
+test two_rounds {
+    let half = Half(id: "a", inner: Share(id: "s"))
+    assert eval desks(what: [Half(id: "b", inner: half)], spot: [8.0])
+        == [Values(block: 2.0, no_block: 2.0)]
+}
+
+test swapped {
+    let half = Half(id: "a", inner: Share(id: "s"))
+    assert eval desks(what: [Half(id: "b", inner: half), half], spot: [8.0, _])
+        == [Values(block: 2.0, no_block: 2.0), Values(block: 4.0, no_block: 4.0)]
+}
+
+# GEN-39g.6. This call gives another value. The call inside takes the default
+# again, and so it is the one that leads into the round.
+fn other_desk(what: atomic<Instrument>, spot: f64) -> f64 => quote{first: "other {}"}(what, spot)
+
+test another_value_before_the_round {
+    let half = Half(id: "a", inner: Share(id: "s"))
+    assert eval other_desk(what: [Half(id: "b", inner: half), half], spot: [8.0, _]) == [2.0, 4.0]
+}

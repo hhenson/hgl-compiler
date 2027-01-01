@@ -15,7 +15,10 @@ TEST_CASE("an error is equal by its code and message, not its context (ERR-4)") 
     hglrt::error placed = plain;
     placed.context =
         hgraph::ErrorContext{"m::f@1", "evaluate", hglrt::datetime{std::chrono::microseconds{2}}};
+    placed.place.where = std::source_location::current();
     CHECK(plain == placed);
+    CHECK(hglrt::hash_of(plain) == hglrt::hash_of(placed));
+    CHECK(hglrt::text_of(plain) == hglrt::text_of(placed));
     CHECK_FALSE(plain == hglrt::make_error("broken"));
     CHECK_FALSE(plain == hglrt::make_error("other", "value.unset_read"));
 }
@@ -51,6 +54,24 @@ TEST_CASE("raise keeps the error's provenance (ERR-5, ERR-8)") {
         CHECK(failure.error().context->node == "m::g@4");
         CHECK(failure.error() == retained);
     }
+}
+
+TEST_CASE("a failure handled where it is raised interrupts no evaluation (ERR-4, ERR-8)") {
+    const auto interrupting = hglrt::failures_interrupting_evaluation();
+    const auto before = hglrt::failures_raised();
+    CHECK_THROWS((void)hglrt::fail_uncoded("handled here"));
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
+    hglrt::discard_handled_failure(before);
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
+    // Nothing raised, nothing to exclude.
+    hglrt::discard_handled_failure(hglrt::failures_raised());
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting);
+    // One raised before the handled operation still counts.
+    CHECK_THROWS((void)hglrt::fail_uncoded("another node failed"));
+    const auto later = hglrt::failures_raised();
+    CHECK_THROWS((void)hglrt::fail_uncoded("handled here"));
+    hglrt::discard_handled_failure(later);
+    CHECK(hglrt::failures_interrupting_evaluation() == interrupting + 1);
 }
 
 TEST_CASE("the error a failure nests is found through hgraph's nesting") {

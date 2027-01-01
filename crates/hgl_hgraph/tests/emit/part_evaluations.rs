@@ -1,0 +1,320 @@
+//! Which results with parts one evaluation holds the writes of (TIME-7, END-5), and
+//! that a node that writes each place once is written as it was.
+
+use super::module;
+
+const TYPES: &str = "module m
+struct Pair { a: i64
+    b: i64 }
+struct Grown { xs: list<i64>
+    tag: i64 }
+struct Box<T> { value: T }
+struct Recent { last: rolling_window<i64, 3, 1>
+    tag: i64 }
+";
+
+/// A node of the result `ty` that returns what it has assigned to `out`.
+fn twice(ty: &str) -> String {
+    module(&format!(
+        "{TYPES}export fn twice(x: {ty}) -> {ty} {{
+    inject out
+    when all_valid(x) {{
+        out = x
+        return x
+    }}
+}}
+"
+    ))
+}
+
+/// TIME-7: one builder stands for `out`, and nothing publishes beside it.
+#[test]
+fn repeated_writes_of_a_result_with_parts_share_an_evaluation() {
+    for (ty, form) in [
+        ("Pair", "Parts"),
+        ("tuple<i64, Pair>", "Parts"),
+        ("list<i64, 2>", "Parts"),
+        ("list<Pair, 2>", "Parts"),
+        ("Pair?", "Parts"),
+        // TYPE-16b: a delta held as a value is one endpoint.
+        ("Box<delta<set<str>>>", "Parts"),
+        ("dict<str, Box<delta<set<str>>>>", "Keyed"),
+        ("dict<str, Pair>", "Keyed"),
+        ("dict<str, tuple<i64, i64>>", "Keyed"),
+        ("dict<str, list<i64, 2>>", "Keyed"),
+        ("dict<str, dict<str, Pair>>", "Keyed"),
+    ] {
+        let unit = twice(ty);
+        let made = format!("::hglrt::{form}Evaluation<decltype(out_)>");
+        assert_eq!(unit.matches(&made).count(), 1, "{ty}:\n{unit}");
+        assert_eq!(unit.matches("Evaluation<").count(), 1, "{ty}:\n{unit}");
+        let (before, held) = unit
+            .split_once("_evaluation_.run([&](auto& out_) {")
+            .unwrap_or_else(|| panic!("{ty}:\n{unit}"));
+        let (_, after) = held.split_once("\n        }").expect("its end");
+        assert!(
+            !before.contains("publish(out_") && !after.contains("publish(out_"),
+            "{ty}:\n{unit}"
+        );
+    }
+}
+
+/// #2026, A4: a growing list or a window in a result leaves its writes direct.
+#[test]
+fn a_result_that_can_grow_or_holds_a_window_is_not_held() {
+    for ty in [
+        "list<i64>",
+        "Grown",
+        "dict<str, list<i64>>",
+        "list<Grown, 2>",
+    ] {
+        assert!(!twice(ty).contains("Evaluation<"), "{ty}");
+    }
+    let unit = module(&format!(
+        "{TYPES}export fn recent(x: i64) -> Recent {{
+    inject out
+    when {{
+        out.last = x
+        out.tag = x
+        out.tag = x + 1
+    }}
+}}
+"
+    ));
+    assert!(!unit.contains("Evaluation<"), "{unit}");
+}
+
+/// TIME-7, point 5 of #2026: a node with one write needs no builder. This is the
+/// whole of its handler, which is the same text without the builder in the target.
+#[test]
+fn a_node_with_one_write_is_unchanged() {
+    for (write, text) in [
+        ("return delta<Pair>(a: x)", "::hglrt::publish(out_, "),
+        (
+            "out.a = x",
+            "::hglrt::publish(::hglrt::child<0>(out_), ::hglrt::checked_whole(x_hgl));",
+        ),
+    ] {
+        let unit = module(&format!(
+            "{TYPES}export fn once(x: i64) -> Pair {{
+    inject out
+    when {{ {write} }}
+}}
+"
+        ));
+        assert!(!unit.contains("Evaluation<"), "{unit}");
+        assert_eq!(unit.matches("::hglrt::publish(").count(), 1, "{unit}");
+        assert!(unit.contains(text), "{unit}");
+    }
+}
+
+/// TIME-7, point 5 of #2026: nor does one that writes each of its parts once.
+#[test]
+fn a_node_that_writes_each_place_once_is_unchanged() {
+    let unit = module(&format!(
+        "{TYPES}export fn once(x: i64) -> Pair {{
+    inject out
+    when {{
+        if x > 0 {{ return Pair(a: x, b: 2) }}
+        out.a = x
+        out.b = 3
+    }}
+}}
+"
+    ));
+    assert!(!unit.contains("Evaluation<"), "{unit}");
+    super::in_order(
+        &unit,
+        &[
+            "::hglrt::publish(out_, ",
+            "return;",
+            "::hglrt::publish(::hglrt::child<0>(out_), ::hglrt::checked_whole(x_hgl));",
+            "::hglrt::publish(::hglrt::child<1>(out_), 3);",
+        ],
+    );
+}
+
+/// END-11, TIME-7: a part that is written and cleared is held, and its handlers'
+/// statements are written as they are in any node.
+#[test]
+fn a_part_written_and_cleared_is_held() {
+    let unit = module(&format!(
+        "{TYPES}export fn cleared(x: i64) -> Pair {{
+    inject out
+    when {{
+        out.a = x
+        if x == 1 {{ invalidate(out.a) }}
+    }}
+}}
+"
+    ));
+    super::in_order(
+        &unit,
+        &[
+            "::hglrt::PartsEvaluation<decltype(out_)> parts_evaluation_{out_};",
+            "parts_evaluation_.run([&](auto& out_) {",
+            "::hglrt::publish(::hglrt::child<0>(out_), ",
+            "invalidated_.part(out_, {0}, ",
+        ],
+    );
+}
+
+/// TIME-9: a part of `out` is asked through the view its writes go to, held by an
+/// evaluation or not.
+#[test]
+fn a_part_of_the_result_is_asked_where_it_is_written() {
+    for (ty, body, held, asked) in [
+        (
+            "Pair",
+            "out.a = x
+        if x == 1 { invalidate(out.a) }
+        if !valid(out.a) { out.b = 1 }",
+            true,
+            "::hglrt::fn_valid(::hglrt::child<0>(out_))",
+        ),
+        (
+            "Pair",
+            "if !valid(out.a) { out.a = x }",
+            false,
+            "::hglrt::fn_valid(::hglrt::child<0>(out_))",
+        ),
+        (
+            "dict<str, Pair>",
+            "out[\"k\"] = Pair(a: x, b: x)
+        let whole = all_valid(out[\"k\"])",
+            false,
+            "::hglrt::fn_all_valid(::hglrt::keyed_child(out_, ",
+        ),
+    ] {
+        let unit = asking(ty, body);
+        assert!(unit.contains(asked), "{ty}:\n{unit}");
+        assert_eq!(unit.contains("Evaluation<"), held, "{ty}:\n{unit}");
+    }
+}
+
+/// TIME-9: the node's own writes do not move `last_modified` of a part, so a node
+/// that asks for it holds even a single write.
+#[test]
+fn a_node_that_asks_for_the_time_of_a_part_holds_its_writes() {
+    for (ty, body, form, asked) in [
+        (
+            "Pair",
+            "out.a = x
+        let before = last_modified(out.a)",
+            "Parts",
+            "::hglrt::fn_last_modified(::hglrt::child<0>(out_))",
+        ),
+        (
+            "dict<str, Pair>",
+            "out[\"k\"] = Pair(a: x, b: x)
+        let before = last_modified(out[\"k\"])",
+            "Keyed",
+            "::hglrt::fn_last_modified(::hglrt::keyed_child(out_, ",
+        ),
+    ] {
+        let unit = asking(ty, body);
+        let made = format!("::hglrt::{form}Evaluation<decltype(out_)>");
+        assert!(unit.contains(&made), "{ty}:\n{unit}");
+        assert!(unit.contains(asked), "{ty}:\n{unit}");
+    }
+    // #2026, A4: no evaluation holds these writes, so the time is refused.
+    let text = asking_source(
+        "Grown",
+        "out.tag = x
+        let before = last_modified(out.tag)",
+    );
+    let emitted = super::emit_with(&[("m.hgl", text.as_str())], &hgl_hgraph::runtime::provides);
+    let reported = format!("{:?}", emitted.reported);
+    assert!(
+        reported.contains("`last_modified` of a part of this `out`"),
+        "{reported}"
+    );
+}
+
+/// TIME-9: a native borrows a part of `out`, of any form, through the view that its
+/// writes go to, held by an evaluation or not.
+#[test]
+fn a_native_borrows_a_part_of_the_result() {
+    const PAIR: &str = "Pair(a: x, b: x)";
+    const ENTRY: &str = "{\"k\": Pair(a: x, b: x)}";
+    for (ty, whole, part, view) in [
+        ("Pair", PAIR, "out.a", "::hglrt::child<0>(out_)"),
+        (
+            "Pair?",
+            PAIR,
+            "out.a",
+            "::hglrt::child<0>(::hglrt::held_view(out_))",
+        ),
+        ("list<i64, 2>", "[x, x]", "out[0]", "::hglrt::child(out_, 0"),
+        (
+            "dict<str, Pair>",
+            ENTRY,
+            "out[\"k\"]",
+            "::hglrt::keyed_child(out_, ",
+        ),
+        (
+            "dict<str, Pair>",
+            ENTRY,
+            "out[\"k\"].a",
+            "::hglrt::child<0>(::hglrt::keyed_child(out_, ",
+        ),
+    ] {
+        for (body, held) in [
+            (format!("if !peek({part}) {{ out = {whole} }}"), false),
+            (
+                format!("out = {whole}\n        if peek({part}) {{ invalidate(out) }}"),
+                true,
+            ),
+        ] {
+            let text = asking_source(ty, &body);
+            let unit = peeking_unit(&text, &format!("{part} of {ty}"));
+            assert!(
+                unit.contains(&format!("::hglrt::fn_peek({view}")),
+                "{part} of {ty}:\n{unit}"
+            );
+            assert_eq!(
+                unit.contains("Evaluation<"),
+                held,
+                "{part} of {ty}:\n{unit}"
+            );
+        }
+    }
+}
+
+/// The C++ of the module `m` in `source`, which reports nothing: a program with a
+/// core native `peek` that borrows an endpoint, and a runtime that defines it. `case`
+/// names the case in a failure.
+#[track_caller]
+pub(super) fn peeking_unit(source: &str, case: &str) -> String {
+    let emitted = super::emit_with(
+        &[
+            (
+                "peek.hgl",
+                "module core part peeking\n\
+                 export native const fn peek<T>(input: endpoint<T>) -> bool\n",
+            ),
+            ("m.hgl", source),
+        ],
+        &|name| name == "fn_peek" || hgl_hgraph::runtime::provides(name),
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new(), "{case}");
+    emitted.module_cpp("m")
+}
+
+/// A program whose node of the result `ty` runs `body`.
+fn asking_source(ty: &str, body: &str) -> String {
+    format!(
+        "{TYPES}export fn asking(x: i64) -> {ty} {{
+    inject out
+    when {{
+        {body}
+    }}
+}}
+"
+    )
+}
+
+/// The C++ of [`asking_source`].
+fn asking(ty: &str, body: &str) -> String {
+    module(&asking_source(ty, body))
+}

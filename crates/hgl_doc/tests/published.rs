@@ -38,6 +38,72 @@ fn checked_files<const N: usize>(files: [(&str, &str); N]) -> (Program, SourceMa
     (program, sources)
 }
 
+/// SDOC-8, FN-4: bare, selective, aliased and dotted names can link to both functions.
+#[test]
+fn code_spans_link_to_both_functions_of_a_pair() {
+    let (program, sources) = checked_files([
+        (
+            "provider.hgl",
+            r#"module provider
+/** Value. */
+export const fn pair(x: i64) -> i64 => x
+/** Temporal. */
+export fn pair(x: i64) -> i64 => x
+/** Solo. */
+export const fn solo() -> i64 => 1
+/** Local: `pair` and `solo`. */
+export const fn local() -> i64 => 1
+"#,
+        ),
+        (
+            "consumer.hgl",
+            r#"module consumer
+use provider::{pair}
+/** Selective: `pair`. Dotted: `provider.pair`. */
+export const fn selective() -> i64 => 1
+"#,
+        ),
+        (
+            "aliased.hgl",
+            r#"module aliased
+use provider as dep
+/** Alias: `dep::pair`. */
+export const fn aliased() -> i64 => 1
+"#,
+        ),
+    ]);
+    let site = hgl_doc::build_site(&program, &sources, |_| "source.hgl".into(), false);
+    for (module, prefix, occurrences) in [
+        ("provider", "", vec![("Local", "pair")]),
+        (
+            "consumer",
+            "mod-provider.html",
+            vec![("Selective", "pair"), ("Dotted", "provider.pair")],
+        ),
+        ("aliased", "mod-provider.html", vec![("Alias", "dep::pair")]),
+    ] {
+        let path = format!("modules/mod-{module}.html");
+        let page = site.iter().find(|file| file.path == path).unwrap();
+        let html = std::str::from_utf8(&page.contents).unwrap();
+        for (label, name) in occurrences {
+            let start = format!("{label}: ");
+            let (_, paragraph) = html.split_once(&start).unwrap();
+            let links = paragraph.split_once("</p>").unwrap().0;
+            for anchor in ["decl-pair", "decl-pair-2"] {
+                assert!(
+                    links.contains(&format!(
+                        r#"<a href="{prefix}#{anchor}"><code>{name}</code></a>"#
+                    )),
+                    "{links}"
+                );
+            }
+        }
+        if module == "provider" {
+            assert!(html.contains(r##"<a href="#decl-solo"><code>solo</code></a>"##));
+        }
+    }
+}
+
 /// The model of `source`, a module that checks, with private
 /// declarations.
 fn model(source: &str) -> Value {
@@ -280,7 +346,13 @@ export const fn plain(v: i64 = x) -> i64 => v
     hgl_doc::take();
     let mut written = Vec::new();
     hgl_doc::write_json(&mut written, &program, &sources, |_| "m.hgl".into(), true).unwrap();
-    assert_eq!(hgl_doc::take(), hgl_doc::Counts::default());
+    assert_eq!(
+        hgl_doc::take(),
+        hgl_doc::Counts {
+            file_reads: 1,
+            ..Default::default()
+        }
+    );
     let model: Value = serde_json::from_slice(&written).unwrap();
     let sample = model["modules"][0]["declarations"]
         .as_array()
@@ -395,4 +467,159 @@ impl const fn choose(x: str) -> i64 => 0
         }
         assert!(page("z").contains("mod-lib.html#decl-choose-2"));
     }
+}
+
+/// SDOC-1, SDOC-4, SDOC-10, ERR-16: one classified file view supplies
+/// both the part and the error code even when there is no signature.
+#[test]
+fn private_error_comments_share_the_part_read() {
+    let (program, sources) = checked(
+        r#"module guide.only_codes
+
+errors {
+    /** Standalone code. */
+    "only.code",
+}
+"#,
+    );
+    hgl_doc::take();
+    let mut written = Vec::new();
+    hgl_doc::write_json(
+        &mut written,
+        &program,
+        &sources,
+        |_| "only_codes.hgl".into(),
+        true,
+    )
+    .unwrap();
+    let json = hgl_doc::take();
+    let site = hgl_doc::build_site(&program, &sources, |_| "only_codes.hgl".into(), true);
+    let html = hgl_doc::take();
+    for counts in [json, html] {
+        assert_eq!(counts.file_reads, 1);
+        assert_eq!(counts.projected, 0);
+    }
+    let model: Value = serde_json::from_slice(&written).unwrap();
+    let codes = model["modules"][0]["errorCodes"].as_array().unwrap();
+    assert_eq!(codes.len(), 1);
+    assert_eq!(codes[0]["documentation"]["summary"], "Standalone code.");
+    let page = site
+        .iter()
+        .find(|file| file.path == "modules/mod-guide.only_codes.html")
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&page.contents)
+            .matches("Standalone code.")
+            .count(),
+        1
+    );
+}
+
+/// SDOC-4: the implementing module and the operator's module share
+/// the resolved source site, then format their own destinations.
+#[test]
+fn external_candidate_resolves_each_reference_once() {
+    let (program, sources) = checked_files([
+        (
+            "api.hgl",
+            "module guide.api\nexport operator choose<T>(value: T) -> i64\n",
+        ),
+        (
+            "types.hgl",
+            "module guide.types\nexport struct Price { raw: i64 }\n",
+        ),
+        (
+            "impls.hgl",
+            "module guide.impls\nuse guide.api::{choose}\nuse guide.types as types\nimpl const fn choose(value: types::Price) -> i64 => value.raw\n",
+        ),
+    ]);
+    use hgl_analyser::written::{NameClass, WrittenView};
+    let sites = program
+        .modules
+        .iter()
+        .flat_map(|module| &module.declarations)
+        .map(|item| {
+            let view = item.written(&program);
+            std::iter::once(&view.item)
+                .chain(view.members.iter().map(|member| &member.item))
+                .flat_map(|item| &item.names)
+                .filter(|site| site.class == NameClass::Reference)
+                .count()
+        })
+        .sum::<usize>();
+    hgl_doc::take();
+    let site = hgl_doc::build_site(&program, &sources, |_| "m.hgl".into(), false);
+    assert_eq!(hgl_doc::take().resolved, sites);
+    for module in ["guide.api", "guide.impls"] {
+        let page = site
+            .iter()
+            .find(|file| file.path == format!("modules/mod-{module}.html"))
+            .unwrap();
+        let page = String::from_utf8_lossy(&page.contents);
+        assert_eq!(
+            page.matches("href=\"mod-guide.types.html#decl-Price\">types::Price</a>")
+                .count(),
+            1
+        );
+    }
+}
+
+/// SDOC-3, SDOC-7, SDOC-9: the same records serve the v3 wire order
+/// and the rendered entry, with prose retained only for display.
+#[test]
+fn comment_records_keep_wire_order_and_markdown() {
+    let source = r#"module m
+/** **Add**.
+Args:
+    x: The *input*.
+    More prose.
+Examples:
+    ~~~hgl
+    assert true
+    ~~~
+*/
+export const fn add(x: i64) -> i64 => x
+"#;
+    let (program, sources) = checked(source);
+    let mut written = Vec::new();
+    hgl_doc::write_json(&mut written, &program, &sources, |_| "m.hgl".into(), false).unwrap();
+    let json = String::from_utf8(written).unwrap();
+    let comment = json.split_once("\"documentation\": {").unwrap().1;
+    let mut rest = comment;
+    for key in [
+        "text",
+        "summary",
+        "sections",
+        "heading",
+        "recognized",
+        "text",
+        "entries",
+        "key",
+        "text",
+        "heading",
+        "recognized",
+        "text",
+        "entries",
+        "examples",
+        "code",
+        "position",
+        "runnable",
+    ] {
+        rest = rest.split_once(&format!("\"{key}\":")).unwrap().1;
+    }
+    assert!(!comment.contains("\"prose\":"));
+    let model: Value = serde_json::from_str(&json).unwrap();
+    let comment = &model["modules"][0]["declarations"][0]["documentation"];
+    assert_eq!(comment["summary"], "**Add**.");
+    assert_eq!(comment["sections"][0]["entries"][0]["text"], "The *input*.");
+    assert_eq!(comment["sections"][1]["text"], "~~~hgl\nassert true\n~~~");
+    assert_eq!(comment["examples"][0]["position"], 1);
+    let site = hgl_doc::build_site(&program, &sources, |_| "m.hgl".into(), false);
+    let page = site
+        .iter()
+        .find(|file| file.path == "modules/mod-m.html")
+        .unwrap();
+    let page = String::from_utf8_lossy(&page.contents);
+    assert!(page.contains("The <em>input</em>."));
+    assert_eq!(page.matches("More prose.").count(), 1);
 }

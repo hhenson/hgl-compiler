@@ -5,8 +5,6 @@
 //! `wire::Reader` or `net::wire`, names that layer, whatever it is renamed to.
 //! A variable or a field may be called `frame`; a module of a layer may not.
 
-use std::path::Path;
-
 use proc_macro2::{TokenStream, TokenTree};
 use syn::visit::{self, Visit};
 
@@ -99,7 +97,7 @@ fn breaches(layer: &str, allowed: &[&str], text: &str) -> Vec<String> {
 
 /// The text of each file of a layer: `src/LAYER.rs` and those in `src/LAYER/`.
 fn sources(layer: &str) -> Vec<String> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src");
     let mut paths = vec![src.join(layer), src.join(format!("{layer}.rs"))];
     let mut texts = Vec::new();
     while let Some(path) = paths.pop() {

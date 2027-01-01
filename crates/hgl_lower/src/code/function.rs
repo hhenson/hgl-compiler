@@ -10,13 +10,22 @@
 //! The body of a function written in place stays typed: its call holds it
 //! ([`super::Target::Anonymous`]).
 
-use super::{Block, Calls, Lower, Pending, Propagation, Returns, Value};
+use std::collections::HashSet;
+
+use super::{
+    Bind, Block, Calls, Constant, Lower, Pending, Propagation, Reads, Returns, Statement,
+    StatementKind, Value,
+};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::nodes::{Local, Role};
 use crate::operations::Operations;
-use hgl_analyser::hir::{Body, Expectations};
-use hgl_analyser::{DeclarationKind, Program, Role as Declared, Type};
+use hgl_analyser::hir::{
+    Body, Callee, Expectations, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
+};
+use hgl_analyser::{
+    DeclarationKind, Detail, LocalKind, Program, Role as Declared, Signature, Type,
+};
 use hgl_diagnostics::Location;
 
 /// One concrete value function (GEN-2).
@@ -26,6 +35,17 @@ pub struct FunctionId {
     pub declaration: (usize, usize),
     /// The instance suffix within that declaration, if specialised.
     pub instance: Option<String>,
+}
+
+/// FN-12: one use of a list as a parameter of another call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListCall {
+    /// Identifies arguments of the same invocation within this function.
+    pub site: usize,
+    /// The selected function and concrete instance.
+    pub function: FunctionId,
+    /// The argument's slot after binding names and expanding packs.
+    pub parameter: usize,
 }
 
 /// What a call of a value function runs: its checks in the order written,
@@ -52,6 +72,9 @@ pub struct Function {
     /// Which contextual reads in the checks and the body end the function
     /// with its own error (ERR-5).
     pub propagates: Propagation,
+    /// FN-12: per parameter, the calls that also receive the list.
+    /// None for parameters needing ownership or of another type.
+    pub list_calls: Vec<Option<Vec<ListCall>>>,
     /// The statements in execution order.
     pub body: Block,
 }
@@ -109,6 +132,74 @@ impl Functions {
         self.0.iter()
     }
 
+    /// UNIT-13. The constants of the program whose value is computed, each as a
+    /// function of no parameter that gives it. One that is a literal is read where it
+    /// is named ([`Constant::literal`]).
+    pub(crate) fn constants(
+        program: &Program,
+        instances: &Instances,
+        operations: &Operations,
+    ) -> Self {
+        let mut constants = Vec::new();
+        let pending = Pending::default();
+        for (module, unit) in program.modules.iter().enumerate() {
+            for (index, constant) in unit.constants.iter().enumerate() {
+                let (Some(constant), Some(Detail::Constant(ty))) =
+                    (constant, unit.details.get(index))
+                else {
+                    continue;
+                };
+                if Constant::simple_initializer(program, module, index) {
+                    continue;
+                }
+                let at = constant.value.at;
+                let body = constant.clone().into_body();
+                let copies = Copies::of(program, &body);
+                // CTRL-10. The statements of a block in it are those of a value function.
+                let signature = Signature {
+                    generics: Vec::new(),
+                    parameters: Vec::new(),
+                    result: Some(ty.clone()),
+                    reference: false,
+                };
+                let plans = crate::optimise::Optimisations::of(&body);
+                let lower = Lower {
+                    program,
+                    signature: &signature,
+                    body: &body,
+                    returns: Returns::Gives,
+                    copies: &copies,
+                    optimisations: Some(&plans),
+                    selected_empty: false,
+                    reads: &[],
+                    calls: Calls::of(instances, operations, &copies, &pending),
+                };
+                let given = StatementKind::Give(Some(lower.values().value(&constant.value)));
+                constants.push(Function {
+                    of: FunctionId {
+                        declaration: (module, index),
+                        instance: None,
+                    },
+                    at: unit.declarations[index].at,
+                    locals: locals(&body),
+                    parameters: 0,
+                    result: Some(ty.clone()),
+                    checks: Vec::new(),
+                    checked: Vec::new(),
+                    raises: Raises::Fails,
+                    propagates: Propagation::default(),
+                    list_calls: Vec::new(),
+                    body: Block {
+                        statements: vec![Statement::new(at, given)],
+                    },
+                });
+            }
+        }
+        // Made in the order that `get` searches by: the modules, and then their
+        // declarations.
+        Self(constants)
+    }
+
     pub(crate) fn of(program: &Program, instances: &Instances, operations: &Operations) -> Self {
         let mut functions = Vec::new();
         let pending = Pending::default();
@@ -129,6 +220,11 @@ impl Functions {
                     let copies = Copies::of(program, concrete.body);
                     let calls = Calls::of(instances, operations, &copies, &pending);
                     let lower = Lower::of(program, &concrete, Returns::Gives, calls);
+                    let plans = crate::optimise::Optimisations::of(concrete.body);
+                    let lower = Lower {
+                        optimisations: Some(&plans),
+                        ..lower
+                    };
                     let checks = concrete.expectations;
                     functions.push(Function::lower(of, written.at, &lower, checks));
                 }
@@ -149,28 +245,31 @@ impl Function {
         expectations: Option<&Expectations>,
     ) -> Self {
         let mut propagates = Propagation::of(&lower.body.statements);
+        let mut list_calls: Vec<_> = lower
+            .signature
+            .parameters
+            .iter()
+            .map(|p| (!p.var && matches!(p.ty, Type::List { size: None, .. })).then(Vec::new))
+            .collect();
+        let mut site = 0;
+        list_uses(lower, &mut list_calls, &mut site);
         let mut checks = Vec::new();
         let mut checked = Vec::new();
         if let Some(lines) = expectations.filter(|lines| !lines.lines.is_empty()) {
-            // EXPR-3. The conditions' own bindings follow the copy rule, as
-            // the statements of a body do.
-            let body = lines.as_body();
-            let copies = Copies::of(lower.program, &body);
-            let guard = Lower {
-                body: &body,
-                copies: &copies,
-                ..*lower
-            };
-            for line in &lines.lines {
-                line.condition.walk(&mut |part| propagates.observe(part));
-                checks.push(Check {
-                    at: line.at,
-                    written: line.written.clone(),
-                    code: line.code.clone(),
-                    holds: guard.values().value(&line.condition),
-                });
-            }
-            checked = locals(&body);
+            within_checks(lower, lines, |guard| {
+                // FN-20: guards share the parameters but have their own locals.
+                list_uses(guard, &mut list_calls, &mut site);
+                for line in &lines.lines {
+                    line.condition.walk(&mut |part| propagates.observe(part));
+                    checks.push(Check {
+                        at: line.at,
+                        written: line.written.clone(),
+                        code: line.code.clone(),
+                        holds: guard.values().value(&line.condition),
+                    });
+                }
+                checked = locals(guard.body);
+            });
         }
         Self {
             of,
@@ -182,7 +281,251 @@ impl Function {
             checked,
             raises: Raises::of(lower.signature.result.as_ref()),
             propagates,
+            list_calls,
             body: lower.block(&lower.body.statements),
+        }
+    }
+}
+
+/// FN-20. Gives `look` the context in which the conditions of `lines` are lowered: value
+/// code, where each parameter is an ordinary value, in a node too. They have locals of
+/// their own, and their bindings follow the copy rule as those of a body do (EXPR-3).
+pub(crate) fn within_checks<T>(
+    lower: &Lower,
+    lines: &Expectations,
+    look: impl FnOnce(&Lower) -> T,
+) -> T {
+    let body = lines.as_body();
+    let copies = Copies::of(lower.program, &body);
+    let plans = crate::optimise::Optimisations::of(&body);
+    look(&Lower {
+        optimisations: Some(&plans),
+        body: &body,
+        copies: &copies,
+        returns: Returns::Gives,
+        selected_empty: false,
+        reads: &[],
+        ..*lower
+    })
+}
+
+/// FN-12, CTRL-12, EXPR-7, EXPR-17: every read must be a supported source,
+/// an index, a reference binding, an argument to another reader or a
+/// result that can take ownership as it leaves the call.
+fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usize) {
+    if calls.iter().all(Option::is_none) {
+        return;
+    }
+    let locals = &lower.body.locals;
+    let instances = lower.calls.instances;
+    let mut roots = vec![None; locals.len()];
+    for (slot, uses) in calls.iter().enumerate() {
+        if uses.is_some() {
+            roots[slot] = Some(slot);
+        }
+    }
+    let mut reads = vec![0; calls.len()];
+    let mut supported = vec![0; calls.len()];
+    let mut returned = HashSet::new();
+    let mut bound_callables = HashSet::new();
+    walk_statement_nodes(&lower.body.statements, &mut |node| {
+        let root = |expr: &hgl_analyser::hir::Expr| roots[expr.local_read()?];
+        match node {
+            Node::Statement(Stmt::Return {
+                value: Some(value), ..
+            }) => {
+                returned_lists(value, lower.signature.result.as_ref(), &mut returned);
+            }
+            Node::Statement(Stmt::Declare {
+                local,
+                value: Some(value),
+            }) => {
+                let Some(slot) = root(value) else {
+                    return;
+                };
+                let binding = &locals[*local];
+                if binding.kind != LocalKind::Let || binding.ty != value.ty {
+                    return;
+                }
+                let bind = lower.bind(
+                    lower.program,
+                    &lower.body.locals,
+                    lower.copies,
+                    *local,
+                    &binding.ty,
+                    value,
+                );
+                if bind == Bind::Refer {
+                    roots[*local] = Some(slot);
+                    supported[slot] += 1;
+                }
+            }
+            Node::Statement(Stmt::For { sequence, .. }) => {
+                if let Some(slot) = root(sequence) {
+                    supported[slot] += 1;
+                }
+            }
+            Node::Expression(expr) => match &expr.kind {
+                ExprKind::Index { base, .. }
+                | ExprKind::ListComprehension { sequence: base, .. } => {
+                    if let Some(slot) = root(base) {
+                        supported[slot] += 1;
+                    }
+                }
+                ExprKind::StaticCallable(callee) => {
+                    if !bound_callables.contains(&std::ptr::from_ref(expr)) {
+                        reject_captures(callee, &roots, calls);
+                    }
+                }
+                ExprKind::Call {
+                    callee, arguments, ..
+                } => {
+                    *site += 1;
+                    if let Callee::Anonymous(function) = callee {
+                        if let Some(bound) =
+                            crate::wire::anonymous_arguments(locals, function, arguments)
+                        {
+                            let slots = anonymous_list_calls(lower, function, site);
+                            for (index, arg) in bound.iter().enumerate() {
+                                let Some(slot) = root(&arg.value) else {
+                                    continue;
+                                };
+                                let forwarded = arg
+                                    .parameter
+                                    .and_then(|parameter| slots.get(parameter))
+                                    .and_then(Option::as_ref);
+                                if let Some(forwarded) = forwarded {
+                                    if let Some(uses) = &mut calls[slot] {
+                                        uses.extend(forwarded.iter().cloned());
+                                    }
+                                    supported[slot] += usize::from(index < arguments.len());
+                                } else {
+                                    calls[slot] = None;
+                                }
+                            }
+                        } else {
+                            reject_captures(callee, &roots, calls);
+                        }
+                        return;
+                    }
+                    let made = instances.find_call(lower.program, callee, arguments);
+                    if let Some(instance) = made {
+                        for (index, arg) in arguments.iter().enumerate() {
+                            if let ExprKind::StaticCallable(callback) = &arg.value.kind
+                                && let Callee::Anonymous(function) = callback.as_ref()
+                                && function.captures.iter().enumerate().all(|(offset, local)| {
+                                    roots[*local].is_none()
+                                        || arguments.get(index + 1 + offset).is_some_and(
+                                            |capture| {
+                                                capture.value.local_read() == Some(*local)
+                                                    && instance.parameter(capture).is_some()
+                                            },
+                                        )
+                                })
+                            {
+                                // FN-14: the analyser places the callback's
+                                // captured arguments immediately after it.
+                                bound_callables.insert(std::ptr::from_ref(&arg.value));
+                            }
+                        }
+                    }
+                    for arg in arguments {
+                        let Some(slot) = root(&arg.value) else {
+                            continue;
+                        };
+                        let Some(declaration) = callee.declaration() else {
+                            continue;
+                        };
+                        let parameter = match made {
+                            Some(instance) => instance.parameter(arg),
+                            None => arg.parameter,
+                        };
+                        if let (Some(parameter), Some(uses)) = (parameter, &mut calls[slot]) {
+                            uses.push(ListCall {
+                                site: *site,
+                                function: FunctionId {
+                                    declaration,
+                                    instance: made.map(|instance| instance.suffix.clone()),
+                                },
+                                parameter,
+                            });
+                            supported[slot] += 1;
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(slot) = expr.named_local().and_then(|local| roots[local]) {
+                        reads[slot] += 1;
+                        supported[slot] +=
+                            usize::from(returned.contains(&std::ptr::from_ref(expr)));
+                    }
+                }
+            },
+            _ => {}
+        }
+    });
+    for (slot, uses) in calls.iter_mut().enumerate() {
+        if reads[slot] != supported[slot] {
+            *uses = None;
+        }
+    }
+}
+
+/// FN-7, CTRL-10: a selected list result can take ownership at its return.
+fn returned_lists(value: &Expr, expected: Option<&Type>, returned: &mut HashSet<*const Expr>) {
+    if expected != Some(&value.ty) || !matches!(value.ty, Type::List { size: None, .. }) {
+        return;
+    }
+    match &value.kind {
+        ExprKind::If {
+            then, otherwise, ..
+        } => {
+            returned_lists(then, expected, returned);
+            if let Some(otherwise) = otherwise {
+                returned_lists(otherwise, expected, returned);
+            }
+        }
+        ExprKind::Block {
+            value: Some(last), ..
+        } => returned_lists(last, expected, returned),
+        ExprKind::Local(_) => {
+            returned.insert(std::ptr::from_ref(value));
+        }
+        _ => {}
+    }
+}
+
+/// FN-14: a callback runs inside this call. Its named readers contribute
+/// to the same plan, with distinct invocation sites for each callback.
+fn anonymous_list_calls(
+    outer: &Lower,
+    function: &hgl_analyser::hir::AnonymousFunction,
+    site: &mut usize,
+) -> Vec<Option<Vec<ListCall>>> {
+    let signature = crate::wire::anonymous_signature(function);
+    let copies = Copies::of(outer.program, &function.body);
+    let lower = Lower {
+        signature: &signature,
+        body: &function.body,
+        copies: &copies,
+        ..*outer
+    };
+    let mut calls: Vec<_> = signature
+        .parameters
+        .iter()
+        .map(|parameter| matches!(parameter.ty, Type::List { size: None, .. }).then(Vec::new))
+        .collect();
+    list_uses(&lower, &mut calls, site);
+    calls
+}
+
+/// FN-14: a closure captures a local without an explicit read.
+fn reject_captures(callee: &Callee, roots: &[Option<usize>], calls: &mut [Option<Vec<ListCall>>]) {
+    if let Callee::Anonymous(function) = callee {
+        for &local in &function.captures {
+            if let Some(slot) = roots[local] {
+                calls[slot] = None;
+            }
         }
     }
 }
@@ -190,7 +533,7 @@ impl Function {
 /// The locals of `body`. One that holds a caller's endpoint, which a
 /// function written in place captured, is asked about and read as a held
 /// child is (FN-14, ERR-14).
-fn locals(body: &Body) -> Vec<Local> {
+pub(crate) fn locals(body: &Body) -> Vec<Local> {
     body.locals
         .iter()
         .map(|local| Local {

@@ -5,7 +5,7 @@
 mod repository;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 use repository::{git, repository};
@@ -49,13 +49,7 @@ fn commit(root: &Path, message: &str) {
 
 /// Run the command as the builder's step does.
 fn run(root: &Path) -> Result<Output> {
-    // The tester puts the relocated command one directory above the harness.
-    let packed = std::env::current_exe()?.with_file_name("../hgl_release_notes");
-    let command = if packed.is_file() {
-        packed
-    } else {
-        PathBuf::from(env!("CARGO_BIN_EXE_hgl_release_notes"))
-    };
+    let command = hgl_test_paths::path!("CARGO_BIN_EXE_hgl_release_notes");
     Ok(Command::new(command)
         .current_dir(root)
         .arg("base")

@@ -367,7 +367,7 @@ fn a_decided_parameter_takes_no_other_list_size() {
             "const fn same(u: list<i64>, s: list<i64, 1>) -> i64 => one(u, u) + one(s, s) + one(u, [1])\n",
         ),
         &[
-            "m.hgl:3:63 type/type.mismatch GEN-2b",
+            "m.hgl:3:63 type/type.mismatch EXPR-5",
             "m.hgl:4:65 type/type.mismatch TYPE-10",
         ],
     );
@@ -401,7 +401,7 @@ fn a_local_in_a_types_place_is_the_wrong_kind_alone() {
 
 /// GEN-5g condition 2: a candidate that takes brackets as the list their
 /// entries make outranks one that re-reads them as the fixed-size list
-/// another argument decided, in either order (#1622). Condition 10: a
+/// another argument decided, in either order (#1622). Condition 4: a
 /// pattern a candidate declares is no re-reading. Two that cross are
 /// ambiguous (condition 3).
 #[test]
@@ -531,5 +531,68 @@ fn a_local_after_a_ranged_pack_is_the_wrong_kind_alone() {
             "m.hgl:5:54 type/generic.argument_kind GEN-14",
             "m.hgl:7:68 type/generic.argument_count GEN-29",
         ],
+    );
+}
+
+/// EXPR-21, GEN-5, COLL-6: membership selects by the collection type.
+/// The local warning records the competing set reading of brackets (#4062).
+#[test]
+fn membership_selects_the_collection_candidate() {
+    let checked = module(
+        r#"const fn listed(n: i64) -> bool => n in [1, 2]
+const fn member(n: i64) -> bool => n in {1, 2}
+const fn known(d: dict<str, i64>, k: str) -> bool => k in d
+const fn entry(d: dict<str, i64>, k: str, n: i64) -> bool => (k, n) in d
+fn closed_on(day: date, closed: set<date>) -> bool => day in closed
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:2:41 local:warning/operator.sequence_reading GEN-5"],
+        "{}",
+        checked.report
+    );
+    for (function, collection) in [
+        ("listed", "list<"),
+        ("member", "set<"),
+        ("known", "dict<"),
+        ("entry", "tuple<"),
+        ("closed_on", "set<"),
+    ] {
+        let selected = common::selected(&checked, function);
+        let prefix = if function == "closed_on" {
+            "lifted in_("
+        } else {
+            "in_("
+        };
+        assert!(
+            selected
+                .iter()
+                .any(|call| call.starts_with(prefix) && call.contains(collection)),
+            "{selected:?}"
+        );
+    }
+    assert_eq!(
+        codes("const fn bad(n: i64) -> bool => n in 7\n"),
+        ["operator/operator.no_candidate"]
+    );
+}
+
+/// EXPR-10, EXPR-21, GEN-17: a configured user candidate takes the entry
+/// first. Pack membership needs no candidate for the pack keys.
+#[test]
+fn membership_keeps_options_and_pack_reads_separate() {
+    reports(
+        r#"impl const fn in_{strict: bool}(entry: i64, values: str) -> bool => strict
+const fn matches(n: i64, text: str) -> bool => n in{strict: true} text
+const fn by_name(n: i64, text: str) -> bool => in_{strict: true}(n, text)
+const fn has_position<const K: i64, ...Ps>(items: ...Ps) -> bool => K in arg_keys(Ps)
+test pack_keys {
+    assert matches(1, "one") == by_name(1, "one")
+    assert has_position<1>(4, 5)
+    assert !has_position<1>(4)
+}
+"#,
+        &NONE,
     );
 }

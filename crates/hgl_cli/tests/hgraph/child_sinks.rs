@@ -6,7 +6,7 @@
 //! ERR-8 boundary: none of these tests place a sink ranked after a failing
 //! node inside a `capture`.
 
-use super::formatting::run_test_case;
+use super::formatting::printed_cases;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 const SOURCE: &str = r#"module probe.sinks
@@ -70,6 +70,11 @@ fn mapped(d: dict<str, i64>) -> dict<str, i64> {
     let ignored = map(member, d)
     return d
 }
+
+# DBG-7, MAP-12: both members tick in the same cycle.
+fn tell(id: str) { when { debug_print("<{}:{}>", id, id) } }
+fn show(ids: set<str>) { map(tell, ids) }
+test member_lines { eval show([{"A", "B"}]) }
 
 # Branch in a branch.
 fn nested_arm(x: i64) -> i64 {
@@ -189,6 +194,12 @@ fn reduced(xs: list<i64>) -> list<i64> {
     return xs
 }
 
+# RED-9, FN-3: each fixed step owns its receipt even when both read x.
+fn reduced_twice(x: i64) -> i64 {
+    let xs: list<i64, 2> = [x, x]
+    return reduce(combine, xs, 0)
+}
+
 test plain_case {
     assert eval plain(x: [1, 2]) == [1, 2]
 }
@@ -247,8 +258,93 @@ test service_publish_in_unread_branch {
 test switched_case {
     assert eval switched(x: [1, 2]) == [1, 2]
 }
+test separate_steps {
+    assert eval reduced_twice(x: [7]) == [14]
+}
 test reduced_case {
     assert eval reduced(xs: [[1, 2]]) == [[1, 2]]
+}
+
+# FN-3, FN-9. Count the hooks too, including an eval with no input tick.
+fn report(x: i64, const config: dict<i64, f64>) {
+    start { debug_print("open") }
+    when modified(x) { debug_print("read {}", x) }
+    stop { debug_print("close") }
+}
+fn reports(x: i64, const zero: f64) {
+    report(x, {1: 0.5, 2: 0.0})
+    report(x, {2: zero, 1: 0.5})
+}
+test same_reports {
+    eval reports([7, _, 8], 0.0)
+    eval reports([], 0.0)
+}
+test different_reports { eval reports([7, _, 8], -0.0) }
+
+# FN-6, DBG-3. The lifted writer is a sink too.
+fn messages(x: i64) {
+    debug_print("tick {}", x)
+    debug_print("tick {}", x)
+}
+test shared_writer { eval messages([7, 9]) }
+
+# FN-3, FN-6. A nullable scalar default shares with an explicit null.
+const fn write_default(x: i64, y: i64? = null) { debug_print("value {}", x) }
+fn write_both(x: i64, const n: i64?) {
+    write_default(x)
+    write_default(x, y: n)
+}
+test nullable_default {
+    eval write_both([7], null)
+    eval write_both([8], 1)
+}
+
+# FN-3, MAP-7, MAP-10. Both fixed passes call the same sink on p.
+fn one(x: i64, p: i64) -> i64 {
+    receipt(p)
+    return x
+}
+fn both(xs: list<i64, 2>, p: i64) -> list<i64, 2> => map(one, xs, p)
+# UNIT-5: this temporal callback has its own name.
+fn tell_position(x: i64, p: i64) { receipt(p) }
+fn tell_both(xs: list<i64, 2>, p: i64) { map(tell_position, xs, p) }
+test fixed_sinks {
+    assert eval both([[1, 2]], [7]) == [[1, 2]]
+    eval tell_both([[1, 2]], [8])
+}
+
+# EXPR-2, DBG-3, MAP-5. Even a redundant join runs at wiring time.
+const fn choose(n: i64) -> Join {
+    debug_print("join {}", n)
+    return .left
+}
+fn echo(x: i64) -> i64 => x
+fn picked(d: dict<str, i64>, const n: i64) -> dict<str, i64> =>
+    map{join: choose(n)}(echo, d)
+fn restricted(d: dict<str, i64>, only: set<str>, const n: i64) -> dict<str, i64> =>
+    map{keys: only, join: choose(n)}(echo, d)
+test written_join {
+    assert eval picked([{"a": 1}], 3) == [{"a": 1}]
+    assert eval restricted([{"a": 1, "b": 2}], [{"b",}], 4) == [{"b": 2}]
+}
+
+# MAP-7, EXPR-17. A helper used as a callback and in an ordinary loop.
+fn counted(x: i64) -> i64 {
+    start { debug_print("open") }
+    when modified(x) { return x }
+    stop { debug_print("close") }
+}
+fn pair(item: i64, x: i64) -> i64 {
+    let reads = [for j in 0..<2: counted(x)]
+    return reads[0] + reads[1]
+}
+fn mixed_calls(xs: list<i64, 2>, x: i64) -> i64 {
+    let a = map(pair, xs, x)
+    let b = [for i in 0..<2: pair(xs[i], x)]
+    return a[0] + a[1] + b[0] + b[1]
+}
+test map_and_loop {
+    assert eval mixed_calls([[5, 6]], [1, 2]) == [8, 16]
 }
 "#;
 
@@ -278,29 +374,23 @@ fn child_sinks_run_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let root = scratch("child_sinks");
-    let file = write(&root, "probe.sinks.hgl", SOURCE);
-    let kept = root.join("build");
-    let kept_at = argument(&kept);
-    let output = hgl_in(
-        &["test", &file, "--target", "hgraph", "--keep", &kept_at],
-        &[],
-        &[],
-    );
-    let stdout = text(&output.stdout);
-    let stderr = text(&output.stderr);
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(
-        stdout.contains("executable cases: 19 passed, 0 failed, 0 not run\n"),
-        "{stdout}{stderr}"
-    );
+    let run = printed_cases("child_sinks", "probe.sinks", SOURCE, 28);
 
-    let results = root.join("results");
-    let run = |case: &str| {
-        let out = run_test_case(&kept, &results, "probe.sinks", case);
-        assert!(out.status.success(), "{case}: {}", text(&out.stderr));
-        text(&out.stdout)
-    };
+    // FN-3: neither an unused configuration nor an empty recording
+    // changes the number of readers. Each eval starts a fresh graph.
+    assert_eq!(
+        run("same_reports"),
+        "open\nread 7\nread 8\nclose\nopen\nclose\n"
+    );
+    assert_eq!(
+        run("different_reports"),
+        "open\nopen\nread 7\nread 7\nread 8\nread 8\nclose\nclose\n"
+    );
+    assert_eq!(run("nullable_default"), "value 7\nvalue 8\nvalue 8\n");
+    assert_eq!(run("shared_writer"), "tick 7\ntick 9\n");
+    assert_eq!(run("map_and_loop"), "open\nclose\n");
+    assert_eq!(run("fixed_sinks"), "paid 7\npaid 8\n");
+    assert_eq!(run("written_join"), "join 3\njoin 4\n");
 
     // Five graphs from #3016.
     assert_eq!(run("plain_case"), "paid 1\npaid 2\n");
@@ -309,6 +399,13 @@ fn child_sinks_run_on_the_sdk() {
     assert_eq!(run("cap_sink_case"), "paid 1\npaid 2\n");
     assert_eq!(run("cap_restart_case"), "paid a\n");
     assert_eq!(run("mapped_case"), "paid 1\npaid 2\n");
+
+    // DBG-7, MAP-12: independent members can print in either order.
+    let lines = run("member_lines");
+    assert!(
+        matches!(lines.as_str(), "<A:A>\n<B:B>\n" | "<B:B>\n<A:A>\n"),
+        "{lines:?}"
+    );
 
     // Branch in a branch, `let b = a + 1`, generic children, unread no-sink `if`.
     assert_paid_and_charge("nested_arm_case", &run("nested_arm_case"), &[1, 2]);
@@ -325,6 +422,9 @@ fn child_sinks_run_on_the_sdk() {
     // Unread `switch` and `reduce` with sinks.
     assert_paid_and_charge("switched_case", &run("switched_case"), &[1]);
     assert_eq!(run("reduced_case"), "paid 1\npaid 2\n");
+
+    // RED-9, FN-3: the sum alone would miss a shared sink.
+    assert_eq!(run("separate_steps"), "paid 7\npaid 7\n");
 }
 
 /// FN-3, hgl_spec#643, hgl-compiler#3016: verifies `SOURCE` emits cleanly on

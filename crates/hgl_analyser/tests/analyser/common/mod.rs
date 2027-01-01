@@ -15,7 +15,7 @@ use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_lexer::{TokenKind, lex, literal};
-use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};
+use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::{SourceMap, Span};
 
@@ -201,6 +201,10 @@ pub struct Finding {
     pub rule: &'static str,
     /// The message.
     pub message: String,
+    /// The lines of help under the message, without the rule.
+    pub notes: Vec<String>,
+    /// Related spans and their labels.
+    pub related: Vec<hgl_diagnostics::Related>,
 }
 
 /// What the compiler makes of a program.
@@ -259,6 +263,21 @@ impl Checked {
         self.judging()
             .map(|finding| format!("{} {} {}", finding.at, finding.code, finding.rule))
             .collect()
+    }
+
+    /// GEN-7b: a use is admitted or has a single missing operator candidate.
+    #[track_caller]
+    pub fn assert_operator_admission(&self, admitted: bool) {
+        let codes: Vec<_> = self
+            .judging()
+            .map(|finding| finding.code.as_str())
+            .collect();
+        let expected: &[&str] = if admitted {
+            &[]
+        } else {
+            &["operator/operator.no_candidate"]
+        };
+        assert_eq!(codes, expected, "{}", self.report);
     }
 
     /// Asserts that the errors are `calls` ambiguous operator calls and
@@ -412,6 +431,8 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
                         code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                         rule,
                         message: diagnostic.message.clone(),
+                        notes: diagnostic.notes.clone(),
+                        related: diagnostic.related.clone(),
                     }
                 })
                 .collect()
@@ -560,6 +581,9 @@ fn check_configured(
                         catalogue::is_warning(code),
                         "`{code}` is a row of the warning catalogue"
                     );
+                } else if matches!(diagnostic.code, hgl_diagnostics::Code::Listed(_)) {
+                    // FN-20: the code of an `expect` line needs no row.
+                    assert_eq!(diagnostic.category, hgl_diagnostics::Category::Constraint);
                 } else {
                     assert!(
                         catalogue::contains(diagnostic.category, code),
@@ -587,6 +611,8 @@ fn check_configured(
                     code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                     rule,
                     message: diagnostic.message.clone(),
+                    notes: diagnostic.notes.clone(),
+                    related: diagnostic.related.clone(),
                 }
             })
             .collect()
@@ -654,17 +680,24 @@ pub fn module(text: &str) -> Checked {
     check(&[("m.hgl", &format!("module m\n{text}"))])
 }
 
-/// The typed body of the function `name` of module `m`.
 /// Makes the instances `program` asks for (GEN-2, FN-17), under the
 /// hgraph target's limits.
 pub fn monomorphise(program: &Program) {
+    monomorphise_with_diagnostics(program, &mut Diagnostics::new());
+}
+
+/// Returns the instances and records their diagnostics under the same limits (GEN-2, FN-17).
+pub fn monomorphise_with_diagnostics(
+    program: &Program,
+    diagnostics: &mut Diagnostics,
+) -> hgl_analyser::Monomorphised {
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
         total: 2_000_000,
         depth: 512,
         growth: 64,
     };
-    hgl_analyser::monomorphise(program, limits, &mut Diagnostics::new());
+    hgl_analyser::monomorphise(program, limits, diagnostics)
 }
 
 /// The signature and body of the instance of `declaration` a call
@@ -684,6 +717,7 @@ pub fn instance(
     Some((made.signature().clone(), made.body().clone()))
 }
 
+/// The typed body of the function `name` of module `m`.
 pub fn body<'a>(checked: &'a Checked, name: &str) -> &'a Body {
     let module = checked.program.module("m").expect("module m exists");
     let index = module
@@ -749,14 +783,31 @@ pub fn visit_selected(
 /// The generic arguments of each call of the function or the candidate
 /// `callee` in `caller` of module `m`, one entry for a call.
 pub fn call_generics(checked: &Checked, caller: &str, callee: &str) -> Vec<Vec<String>> {
+    generics_of_calls(&checked.program, body(checked, caller), callee)
+}
+
+/// The same for the calls in the instances of `caller`.
+pub fn call_generics_in_instances(
+    checked: &Checked,
+    caller: &str,
+    callee: &str,
+) -> Vec<Vec<String>> {
     let mut found = Vec::new();
-    walk_statement_nodes(&body(checked, caller).statements, &mut |node| {
+    each_instance_body(checked, caller, &mut |program, body| {
+        found.extend(generics_of_calls(program, body, callee));
+    });
+    found
+}
+
+fn generics_of_calls(program: &Program, body: &Body, callee: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    walk_statement_nodes(&body.statements, &mut |node| {
         if let Node::Expression(Expr {
             kind: ExprKind::Call { callee: called, .. },
             ..
         }) = node
             && let Some((module, declaration)) = called.declaration()
-            && checked.program.modules[module].declarations[declaration].name == callee
+            && program.modules[module].declarations[declaration].name == callee
         {
             found.push(called.generics().iter().map(ToString::to_string).collect());
         }
@@ -764,10 +815,8 @@ pub fn call_generics(checked: &Checked, caller: &str, callee: &str) -> Vec<Vec<S
     found
 }
 
-/// Each candidate that the instances of `function` of module `m` select, its
-/// anonymous functions included: its role, its name with its generic
-/// arguments, and its parameter types.
-pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
+/// Visits the body of each instance of `function` of module `m`.
+fn each_instance_body(checked: &Checked, function: &str, visit: &mut dyn FnMut(&Program, &Body)) {
     monomorphise(&checked.program);
     let program = &checked.program;
     let module = program.modules.iter().position(|unit| unit.path == "m");
@@ -781,10 +830,19 @@ pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
         .instances()
         .of_declaration((module, declaration))
         .to_vec();
-    let mut found = Vec::new();
     for id in made {
-        candidates_of(program, program.instance(id).body(), &mut found);
+        visit(program, program.instance(id).body());
     }
+}
+
+/// Each candidate that the instances of `function` of module `m` select, its
+/// anonymous functions included: its role, its name with its generic
+/// arguments, and its parameter types.
+pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    each_instance_body(checked, function, &mut |program, body| {
+        candidates_of(program, body, &mut found);
+    });
     found
 }
 
@@ -867,9 +925,8 @@ pub struct Sample {
 
 /// The `spec/` directory at the workspace root.
 pub fn spec_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec")
+    // The workspace root is two levels above the crate.
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec")
 }
 
 /// Collects every file under `directory`, depth first, in name order so
@@ -987,7 +1044,7 @@ pub fn spec_hgl() -> Vec<Sample> {
 
 /// Every `.hgl` file of the workspace's `examples/` (#1216).
 pub fn workspace_examples() -> Vec<Sample> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples");
     let mut files = Vec::new();
     files_under(&root, &mut files);
     files
@@ -1053,8 +1110,9 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// Parses `text` and returns SDOC-1 documented-line mappings (TST-12).
-fn parse_documented_lines(text: &str) -> Vec<(usize, usize)> {
+/// SDOC-1, TST-12/13: match annotations by line and diagnostics by span.
+/// Each attached comment has a span, its line and its declaration's line.
+fn parse_documented_comments(text: &str) -> Vec<(Span, usize, usize)> {
     let mut sources = SourceMap::new();
     let file = sources.add("<sample>", text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
@@ -1069,7 +1127,10 @@ fn parse_documented_lines(text: &str) -> Vec<(usize, usize)> {
         &mut diagnostics,
     );
     let parsed_root = tree.syntax();
-    documented_lines(sources.file(file), &parsed_root)
+    let source = sources.file(file);
+    documented_comment_spans(source, &parsed_root)
+        .map(|(span, declaration)| (span, source.line_index(span.start), declaration))
+        .collect()
 }
 
 /// Parses `text` and returns each top-level (or test-context) item's
@@ -1120,11 +1181,11 @@ pub fn matched_line(text: &str, line: usize, column: usize) -> usize {
             if token.kind != TokenKind::DocComment {
                 return start.0;
             }
-            // The lines of the pairs are counted from 0.
-            return parse_documented_lines(text)
-                .iter()
-                .find(|(comment, _)| comment + 1 == start.0)
-                .map_or(start.0, |(_, declaration)| declaration + 1);
+            // TST-13: a detached comment can share the attached one's line.
+            return parse_documented_comments(text)
+                .into_iter()
+                .find(|(span, _, _)| *span == token.span)
+                .map_or(start.0, |(_, _, declaration)| declaration + 1);
         }
     }
     line
@@ -1148,7 +1209,7 @@ fn is_closed_text_block(text: &str) -> bool {
 /// applies to, counted from 1, and `category/code`.
 pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let documented = parse_documented_lines(text);
+    let documented = parse_documented_comments(text);
     let lines = split_lines(text);
     let mut found = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -1176,8 +1237,8 @@ pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
             }
             let target = documented
                 .iter()
-                .find(|(comment, _)| *comment == next)
-                .map_or(next, |(_, declaration)| *declaration);
+                .find(|(_, comment, _)| *comment == next)
+                .map_or(next, |(_, _, declaration)| *declaration);
             (target + 1, expected)
         })
         .collect()

@@ -6,7 +6,7 @@ use hgl_analyser::hir::{Body, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::check::{self, Rule, Scope, Violation};
-use crate::choice::Choice;
+use crate::choice::{Block, Choice};
 use crate::instances::{CallableLimits, Instances};
 use crate::selection::{Output, Selection, Site, Step};
 use crate::statement::{Evaluate, Ordinary, Statement};
@@ -203,6 +203,31 @@ fn a_temp_no_earlier_step_gives_fails() {
     );
 }
 
+/// ERR-7, ERR-8. A restart operand must name a local in the enclosing graph.
+#[test]
+fn a_capture_checks_the_restart_operand() {
+    let source = "module m
+fn price(x: i64) -> i64 { when { return x } }
+fn watch(x: i64, const again: bool) -> i64 => capture{restart: again}(price, x).value
+";
+    let program = program(&[("m.hgl", source)]);
+    let (mut run, scope) = lowered(&program, "watch");
+    for step in &mut run.steps {
+        if let Step::Wire(wire) = step
+            && let Wired::Capture { capture } = &mut wire.what
+        {
+            capture.restart = Some(Operand::Local {
+                local: scope.locals,
+            });
+        }
+    }
+    assert!(
+        run_broken(&run, scope)
+            .iter()
+            .any(|(_, _, rule)| *rule == Rule::NoLocal(scope.locals))
+    );
+}
+
 /// An operand names a local the body has.
 #[test]
 fn a_local_the_body_lacks_fails() {
@@ -328,7 +353,8 @@ fn a_branch_that_gives_other_than_its_selection_fails() {
     );
 }
 
-/// EXPR-17: a pass is statements, in the last of which its entry is taken.
+/// EXPR-17: a pass is statements, in the last of which its entry is taken. One
+/// that is a step alone gives no temp for it, and the one before is not read.
 #[test]
 fn a_pass_that_gives_no_entry_fails() {
     let program = program(&[("m.hgl", COMPREHENSION)]);
@@ -347,11 +373,18 @@ fn a_pass_that_gives_no_entry_fails() {
     each.pass.push(after);
     assert_eq!(
         run_broken(&run, scope),
-        [located(
-            &format!("run/step 0/pass/{last}/statement"),
-            0,
-            Rule::Unread(0)
-        )]
+        [
+            located(
+                &format!("run/step 0/pass/{last}/statement"),
+                0,
+                Rule::Unread(0)
+            ),
+            located(
+                &format!("run/step 0/pass/{}/statement", last + 1),
+                0,
+                Rule::NoTemp(0)
+            ),
+        ]
     );
     let Step::Each(each) = &mut run.steps[0] else {
         panic!("the comprehension's passes");
@@ -674,15 +707,21 @@ fn a_broken_node_fails_at_the_changed_fact() {
         node.inputs[1].required = Demand::Valid
     });
     breaks("wrong admission", |node| {
-        let Work::Handlers(handlers) = &mut node.work;
+        let Work::Handlers(handlers) = &mut node.work else {
+            panic!("a node with handlers")
+        };
         handlers[0].guards.clear();
     });
     breaks("selector names a non-input", |node| {
-        let Work::Handlers(handlers) = &mut node.work;
+        let Work::Handlers(handlers) = &mut node.work else {
+            panic!("a node with handlers")
+        };
         handlers[0].selects = Selects::Named(vec![node.settings[0]]);
     });
     breaks("invalid validity requirement", |node| {
-        let Work::Handlers(handlers) = &mut node.work;
+        let Work::Handlers(handlers) = &mut node.work else {
+            panic!("a node with handlers")
+        };
         handlers[0]
             .guards
             .push(crate::nodes::Guard::Valid(node.settings[0]));
@@ -690,11 +729,16 @@ fn a_broken_node_fails_at_the_changed_fact() {
     breaks("check names a non-input", |node| {
         node.checks[0].reads.push(node.settings[0])
     });
+    breaks("non-boolean check", |node| {
+        node.checks[0].holds.ty = hgl_analyser::Type::Error
+    });
     breaks("missing timer injection", |node| {
         node.timer = Some((crate::nodes::Timer::Alarm, 0));
     });
     breaks("handler cannot run", |node| {
-        let Work::Handlers(handlers) = &mut node.work;
+        let Work::Handlers(handlers) = &mut node.work else {
+            panic!("a node with handlers")
+        };
         handlers[0].scheduled = true;
     });
     assert_eq!(
@@ -722,14 +766,18 @@ fn choose(x: i64, const enabled: bool, const take: bool) -> i64 {
         "choose",
     );
     let mut copy = node.clone();
-    let Work::Handlers(handlers) = &mut copy.work;
+    let Work::Handlers(handlers) = &mut copy.work else {
+        panic!("a node with handlers")
+    };
     let Some(Guard::Holds(guard)) = handlers[0].guards.last_mut() else {
         panic!("missing when condition")
     };
     guard.ty = Type::Scalar(Scalar::Any);
     assert_eq!(check::nodes(&[copy]), Err((0, "non-boolean guard")));
 
-    let Work::Handlers(handlers) = &mut node.work;
+    let Work::Handlers(handlers) = &mut node.work else {
+        panic!("a node with handlers")
+    };
     let StatementKind::If(choice) = &mut handlers[0].body.code.statements[0].kind else {
         panic!("missing hook if")
     };
@@ -748,7 +796,9 @@ fn a_broken_handler_fails_at_the_changed_action() {
     let node = checked_node(include_str!("fixtures/nodes/code/m.hgl"), "describe");
     let breaks = |reason, change: fn(&mut Handler)| {
         let mut copy = node.clone();
-        let Work::Handlers(handlers) = &mut copy.work;
+        let Work::Handlers(handlers) = &mut copy.work else {
+            panic!("a node with handlers")
+        };
         change(&mut handlers[0]);
         assert_eq!(check::nodes(&[copy]), Err((0, reason)));
     };
@@ -803,7 +853,9 @@ fn a_broken_handler_fails_at_the_changed_action() {
 
 fn hook_value(node: &mut crate::nodes::Node, index: usize) -> &mut crate::code::Value {
     use crate::code::{Change, StatementKind};
-    let crate::nodes::Work::Handlers(handlers) = &mut node.work;
+    let crate::nodes::Work::Handlers(handlers) = &mut node.work else {
+        panic!("a node with handlers")
+    };
     match &mut handlers[0].body.code.statements[index].kind {
         StatementKind::Let { value, .. }
         | StatementKind::Publish {
@@ -878,6 +930,39 @@ fn hook_call_holds_what_a_later_argument_changes() {
     let call = call_of(hook_value(&mut node, 1));
     assert_eq!(call.arguments[1].pass, Pass::Copy);
     assert_eq!(call.hold(false), Hold::InTurn);
+}
+
+/// FN-15, GEN-2. A copy that a generic native takes has the type of the call, and not the
+/// parameter `V` of its declaration.
+#[test]
+fn a_copy_for_a_generic_native_has_the_type_of_the_call() {
+    use crate::code::{Pass, StatementKind, ValueKind};
+    let node = checked_node(
+        "module m
+fn grown(x: i64) -> i64 {
+    when {
+        var items = [x]
+        append(items, len(items))
+        return len(items)
+    }
+}
+",
+        "grown",
+    );
+    let crate::nodes::Work::Handlers(handlers) = &node.work else {
+        panic!("a node with handlers")
+    };
+    let statement = &handlers[0].body.code.statements[1];
+    let plan = statement.plan.as_deref().unwrap_or(&statement.kind);
+    let StatementKind::Do { value, .. } = plan else {
+        panic!("{plan:?}")
+    };
+    let ValueKind::Call(call) = &value.kind else {
+        panic!("{value:?}")
+    };
+    assert_eq!(call.arguments[1].pass, Pass::Copy);
+    let whole = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::I64);
+    assert_eq!(call.arguments[1].held, whole);
 }
 
 /// EXPR-13, UNIT-8, FN-15. Arguments keep the order written, then the
@@ -1161,10 +1246,7 @@ fn hook_value_allows_open_takes() {
 #[test]
 fn hook_value_accepts_a_placed_nullable_constant() {
     use crate::code::{Constant, ValueKind as K};
-    use hgl_analyser::{
-        Scalar, Type,
-        hir::{ExprKind, Value as Literal},
-    };
+    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
 
     let mut node = checked_node(
         "module m
@@ -1179,18 +1261,72 @@ fn use_pick(x: i64) -> i64? => pick<1>(x)
         value.ty,
         Type::Nullable(Box::new(Type::Scalar(Scalar::I64)))
     );
-    let K::Typed(placed) = &value.kind else {
-        panic!("expected a typed nullable value");
-    };
-    let ExprKind::NullableValue(payload) = &placed.kind else {
-        panic!("expected a materialized nullable value");
-    };
-    assert_eq!(placed.ty, value.ty);
-    assert_eq!(payload.ty, Type::Scalar(Scalar::I64));
-    assert!(matches!(payload.kind, ExprKind::Literal(Literal::Int(1))));
+    assert!(matches!(
+        value.kind,
+        K::Literal(Constant::Written(Literal::Int(1)))
+    ));
     breaks(&node, 0, "wrong literal type", |value| {
         value.kind = K::Literal(Constant::Written(Literal::Bool(true)));
     });
+}
+
+/// TYPE-8, GEN-8, ERR-12. A placed constant can box an f64 directly.
+/// An existing box needs no conversion and an optional box needs a read.
+#[test]
+fn hook_value_checks_boxed_generic_constants() {
+    use crate::code::ValueKind as K;
+    use hgl_analyser::{Scalar, Type};
+
+    let mut node = checked_node(
+        "module m
+fn pick<const n: any>(x: f64) -> bool {
+    when {
+        let held = n
+        return held == x
+    }
+}
+fn use_pick(x: f64) -> bool => pick<1.0>(x)
+",
+        "pick",
+    );
+    let value = hook_value(&mut node, 0);
+    let K::Convert(payload) = &value.kind else {
+        panic!("expected a boxed constant");
+    };
+    let any = Type::Scalar(Scalar::Any);
+    assert_eq!(value.ty, any);
+    assert_eq!(payload.ty, Type::Scalar(Scalar::F64));
+    for ty in [any.clone(), Type::nullable(any)] {
+        breaks(&node, 0, "invalid widening", |value| {
+            let K::Convert(payload) = &mut value.kind else {
+                panic!()
+            };
+            payload.ty = ty;
+        });
+    }
+}
+
+/// GEN-8, ERR-12. A null instance supplies either a test or a typed null.
+#[test]
+fn hook_value_recognises_a_placed_null() {
+    use crate::code::{Constant, ValueKind as K};
+
+    let source = "module m
+fn differs<const k: i64?>(x: i64?) -> bool { when { return x != k } }
+fn limit<const k: i64?>(x: i64) -> i64? { when { return k } }
+fn test_x(x: i64?) -> bool => differs<null>(x)
+fn get_limit(x: i64) -> i64? => limit<null>(x)
+";
+    let mut differs = checked_node(source, "differs");
+    assert!(matches!(
+        hook_value(&mut differs, 0).kind,
+        K::TestNull(_, false, _)
+    ));
+    let mut limit = checked_node(source, "limit");
+    assert!(matches!(
+        hook_value(&mut limit, 0).kind,
+        K::Literal(Constant::PlacedNull)
+    ));
 }
 
 /// ERR-12. Only the payload of a declared optional can be read by proof.
@@ -1312,6 +1448,42 @@ fn a_broken_hook_value_fails_at_the_changed_operand() {
     });
 }
 
+/// FMT-3, CTRL-10. An unresolved pattern drops the arguments, but a return
+/// in one still determines the flow of the enclosing initializer.
+#[test]
+fn unresolved_format_keeps_argument_returns() {
+    use std::fmt::Write;
+
+    // Double the literal past the pattern reader's 64 KiB limit.
+    let mut source = String::from("module m\nconst p0: str = \"x\"\n");
+    for level in 1..=17 {
+        let prev = level - 1;
+        writeln!(source, "const p{level}: str = p{prev} + p{prev}").unwrap();
+    }
+    source.push_str(
+        r#"const fn show(a: bool, b: bool) -> str {
+    # LEX-9: result is reserved.
+    let shown = if a { format(p17 + "{}", if b { return "early" } else { 1 }) } else { "" }
+    return shown
+}
+"#,
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let lowered = crate::lower(&program, super::LIMITS, super::PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    let id = (module, super::declaration(&program.modules[module], "show"));
+    let function = lowered.functions.get(id, None).unwrap();
+    assert_eq!(check::functions(std::slice::from_ref(function)), Ok(()));
+    let dump = crate::print::functions(&lowered, Some(module));
+    assert!(
+        dump.lines()
+            .any(|line| line.contains("format Unknown(") && line.ends_with(" exits")),
+        "{dump}"
+    );
+}
+
 /// Break each invariant of a value function separately (FN-1, FN-7, FN-20,
 /// GEN-2).
 #[test]
@@ -1355,6 +1527,23 @@ fn a_broken_function_fails_at_the_changed_fact() {
     breaks(priced, "a function leaves a hook", |f| {
         f.body.statements[0].kind = StatementKind::Leave;
     });
+    // CTRL-12, EXPR-3. Check the write inside the loop as well as its header.
+    let visit = find("visit").expect("a function");
+    breaks(visit, "invalid while condition", |f| {
+        let StatementKind::While { cond, .. } = &mut f.body.statements[1].kind else {
+            panic!("a while loop")
+        };
+        cond.ty = hgl_analyser::Type::Error;
+    });
+    breaks(visit, "invalid assignment", |f| {
+        let StatementKind::While { body, .. } = &mut f.body.statements[1].kind else {
+            panic!("a while loop")
+        };
+        let StatementKind::Set { local, .. } = &mut body.statements[0].kind else {
+            panic!("a local assignment")
+        };
+        *local = usize::MAX;
+    });
     let twice = find("twice").expect("a function");
     breaks(twice, "missing read local", |f| {
         let StatementKind::Give(Some(value)) = &mut f.body.statements[0].kind else {
@@ -1375,14 +1564,58 @@ fn a_hook_that_gives_a_value_fails() {
         "module m\nfn seen(x: i64) {\n    when { return }\n}\n",
         "seen",
     );
-    let crate::nodes::Work::Handlers(handlers) = &mut node.work;
+    let crate::nodes::Work::Handlers(handlers) = &mut node.work else {
+        panic!("a node with handlers")
+    };
     let statements = &mut handlers[0].body.code.statements;
     statements[0].kind = crate::code::StatementKind::Give(None);
     assert_eq!(check::nodes(&[node]), Err((0, "a hook gives a value")));
 }
 
+/// ERR-12, TYPE-9, TYPE-14: both comparisons test the input, even
+/// when the second operand has already been proved present.
+#[test]
+fn repeated_atomic_null_tests_keep_the_binding() {
+    use crate::code::{Tested, ValueKind as K};
+
+    for ty in ["atomic<Leg?>", "atomic<Leg?>?"] {
+        let mut node = checked_node(
+            &format!(
+                "module m
+struct Leg {{ id: str }}
+fn seen(leg: {ty}) -> bool {{
+    when {{ return leg != null && leg == null }}
+}}
+"
+            ),
+            "seen",
+        );
+        let K::And(left, right) = &hook_value(&mut node, 0).kind else {
+            panic!("expected two tests for {ty}")
+        };
+        assert!(matches!(
+            left.kind,
+            K::TestNull(_, false, Tested::Binding(0))
+        ));
+        let K::TestNull(read, true, Tested::Binding(0)) = &right.kind else {
+            panic!("expected a repeated binding test for {ty}")
+        };
+        assert!(matches!(read.kind, K::Proved(0)));
+        assert_eq!(read.ty.to_string(), "Leg");
+        breaks(&node, 0, "invalid proved read", |value| {
+            let K::And(_, right) = &mut value.kind else {
+                unreachable!()
+            };
+            let K::TestNull(read, ..) = &mut right.kind else {
+                unreachable!()
+            };
+            read.ty = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::Bool);
+        });
+    }
+}
+
 /// GEN-7, TYPE-14, ERR-12: a generic hook tests the value held by
-/// the input. Only an ordinary nullable binding tests its declared '?'.
+/// the input. A nullable payload is tested through its binding.
 #[test]
 fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
     use crate::code::{Tested, ValueKind as K};
@@ -1392,7 +1625,7 @@ fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
         ("tuple<rolling_window<i64, 3, 2>, i64>", Tested::Present),
         ("atomic<list<i64>>", Tested::Present),
         ("tuple<atomic<list<i64>>, i64>", Tested::Present),
-        ("atomic<list<i64>?>", Tested::Optional),
+        ("atomic<list<i64>?>", Tested::Binding(0)),
         ("list<i64>", Tested::Binding(0)),
     ] {
         let source = format!(
@@ -1458,4 +1691,43 @@ fn empty_tree(items: list<tuple<atomic<list<i64>>, i64>, 0>, zero: tuple<atomic<
     for node in nodes.iter() {
         assert_eq!(check::nodes(std::slice::from_ref(node)), Ok(()));
     }
+}
+
+/// #1042 rule 3, CTRL-10: a block that ends in a statement that is one step
+/// alone takes nothing the block has not, as any other does.
+#[test]
+fn a_whole_statement_does_not_hide_what_its_block_gives() {
+    use hgl_analyser::{Scalar, Type};
+
+    let program = program(&[("m.hgl", SOURCE)]);
+    let module = program.module_index("m").expect("module m");
+    let at = program.modules[module].declarations[0].at;
+    let run = |from: Operand| Run {
+        steps: vec![Step::Block(Block {
+            at,
+            body: vec![Statement {
+                at,
+                steps: vec![Step::Reserve(0)],
+                ends: false,
+                discarded_call: false,
+            }],
+            from: Some(from),
+            gives: Some(Output::Value {
+                name: Temp(0),
+                ty: Type::Scalar(Scalar::I64),
+            }),
+            shared: None,
+        })],
+        result: Operand::Temp { name: Temp(0) },
+    };
+    let scope = Scope {
+        locals: 1,
+        inputs: 0,
+    };
+    assert_eq!(
+        run_broken(&run(Operand::Input { index: 0 }), scope),
+        [located("run/step 0/body/0/statement", 0, Rule::NoInput(0))]
+    );
+    let control = run_broken(&run(Operand::Local { local: 0 }), scope);
+    assert!(control.is_empty(), "{control:?}");
 }

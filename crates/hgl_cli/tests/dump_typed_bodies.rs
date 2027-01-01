@@ -164,3 +164,34 @@ fn a_production_dump_skips_the_documentation_examples() {
         assert_eq!(production.status.code(), Some(0), "{command}");
     }
 }
+
+/// UNIT-14, GEN-2: each instance is labelled with the module in its view.
+#[test]
+fn concrete_instances_in_the_second_application() {
+    let root = scratch("dump-applications");
+    write(
+        &root,
+        "z.hgl",
+        "module z\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n",
+    );
+    for (name, by) in [("p", 1), ("q", 7)] {
+        write(
+            &root,
+            &format!("{name}.hgl"),
+            &format!(
+                "application {name}\nuse z::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nconst fn id_{name}<T>(x: T) -> T => x\nfn g() -> i64 => id_{name}(base)\neval g()\n"
+            ),
+        );
+    }
+    let result = hgl(&["dump-typed-bodies", &argument(&root)]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let dump = text(&result.stdout);
+    for name in ["p", "q"] {
+        assert!(
+            dump.lines()
+                .any(|line| line.starts_with(&format!("--- {name} concrete "))
+                    && line.contains(&format!("`id_{name}`"))),
+            "{dump}"
+        );
+    }
+}

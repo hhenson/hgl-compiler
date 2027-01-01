@@ -37,8 +37,8 @@
       to 2 Value @0:455..478 i64 fails call m.first hold No
         to 0 Value @0:461..477 list<tuple<datetime, i64>> fails typed
       to 3 Value @0:482..483 i64 literal Written(Int(2))
-      to 0 Value default @s20:8105..8108 f64 literal Written(Float(0.0))
-      to 1 Value default @s20:8121..8124 f64 literal Written(Float(0.0))
+      to 0 Value default @s23:8290..8293 f64 literal Written(Float(0.0))
+      to 1 Value default @s23:8306..8309 f64 literal Written(Float(0.0))
 run @0:222..242 simulation
   bounds none
   in#0 = replay i64 core.replay`i64` cells [0] @0:234..241
@@ -263,5 +263,5 @@ run @0:461..477 simulation
     @0:527..529 bool fails call core eq_(i64, i64, f64, f64) hold No
       to 2 Refer @0:525..526 i64 read #0
       to 3 Value @0:530..531 i64 literal Written(Int(1))
-      to 0 Value default @s20:8105..8108 f64 literal Written(Float(0.0))
-      to 1 Value default @s20:8121..8124 f64 literal Written(Float(0.0))
+      to 0 Value default @s23:8290..8293 f64 literal Written(Float(0.0))
+      to 1 Value default @s23:8306..8309 f64 literal Written(Float(0.0))

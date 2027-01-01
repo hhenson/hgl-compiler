@@ -50,7 +50,7 @@ fn a_rolling_window_payload_reaches_an_operator_value_candidate_on_the_sdk() {
     );
 }
 
-/// GEN-5c, GEN-2b: a generic candidate that the written type of an untyped
+/// OPS-17, GEN-5c, GEN-2b: a generic candidate that the written type of an untyped
 /// binding selects makes the window of that size, in a generic caller too:
 /// the mean waits for three prices, and a fourth evicts the first.
 #[test]
@@ -61,9 +61,6 @@ fn a_window_converted_in_an_untyped_binding_holds_its_prices_on_the_sdk() {
         "src/audit/conversion.hgl",
         concat!(
             "module audit.conversion\n",
-            "impl fn convert<T, Max, Min>(value: T) -> rolling_window<T, Max, Min> {\n",
-            "    when { return value }\n",
-            "}\n",
             "const fn mean(prices: list<f64>) -> f64 => (prices[0] + prices[1] + prices[2]) / 3.0\n",
             "fn bound(price: f64) -> f64 {\n",
             "    let window = convert<rolling_window<f64, 3>>(price)\n",
@@ -121,5 +118,55 @@ fn a_direct_window_value_index_reads_the_held_list_on_the_sdk() {
         "passed   executable  audit.window_index::reads_the_oldest_held_value\n\
          rejection cases: 0 passed, 0 failed\n\
          executable cases: 1 passed, 0 failed, 0 not run\n"
+    );
+}
+
+/// FN-12, TYPE-11, END-9: the same two-pass reader sees partial, wrapped
+/// and expiring windows. The oldest member makes order observable.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_window_reader_can_scan_twice_and_index_on_the_sdk() {
+    let _ = run_two_sdk_cases(
+        "window_scans",
+        "src/audit/scans.hgl",
+        "module audit.scans
+const fn total(xs: list<i64>) -> i64 {
+    var sum: i64 = 0
+    for x in xs { sum += x }
+    return sum
+}
+const fn score(xs: list<i64>) -> i64 {
+    var sum = total(xs)
+    for x in xs { sum += x }
+    return sum + xs[0] + len(xs)
+}
+fn count(w: rolling_window<i64, 3, 2>) -> i64 => score(w)
+fn recent(w: rolling_window<i64, 3us, 0s>) -> i64 => score(w)
+test wrapped { assert eval count([1, 2, 3, 4]) == [_, 9, 16, 23] }
+test expired { assert eval recent([1, 2]) == [4, 9, _, _, 7] }
+",
+    );
+}
+
+/// FN-12, FN-18, EXPR-3, EXPR-17: borrow through an alias with a named
+/// index and produce an independent result from a list comprehension.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn window_arguments_aliases_and_comprehensions_on_the_sdk() {
+    let _ = run_two_sdk_cases(
+        "window_arguments",
+        "src/audit/arguments.hgl",
+        "module audit.arguments
+const fn pick(xs: list<i64>, i: i64) -> i64 => xs[i]
+const fn oldest(xs: list<i64>) -> i64 {
+    let ys = xs
+    return pick(i: 0, xs: ys)
+}
+const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
+fn indexed(w: rolling_window<i64, 2, 1>) -> i64 => pick(w, -1) + oldest(w)
+fn squared(w: rolling_window<i64, 2, 1>) -> list<i64> => squares(w)
+test indices { assert eval indexed([2, 3, 4]) == [4, 5, 7] }
+test outputs { assert eval squared([2, 3, 4]) == [[4], [4, 9], [9, 16]] }
+",
     );
 }

@@ -4,19 +4,23 @@
 use hgl_analyser::hir::{
     AnonymousFunction, Argument, Callee, Expr, ExprKind, Form, LocalId, ValueCategory,
 };
-use hgl_analyser::{DeclarationKind, Detail, InterfaceKind, Phase, Type};
+use hgl_analyser::{
+    DeclarationKind, Detail, DispatchChoice, DispatchRound, InterfaceKind, Phase, Type,
+    dispatch_choices, dispatch_round, dispatch_selector,
+};
 use hgl_diagnostics::Location;
 
 use super::super::{bodies::Named, omitted_null};
 use super::generics::Generics;
 use super::shape::{Certainty, Flow, Join, Shape, Source};
 use super::state::{Exit, Path};
-use super::walk::{node, read, root, source};
+use super::walk::{Arm, node, read, root, source};
 use super::{BodyId, CallId, Flows, Given, Id, ServiceCall};
 use crate::calls::{
     KeyedMap, KeyedMapInput, LeftOut, OrderedReduction, keyed_map_call, left_out,
     ordered_list_reduction,
 };
+use crate::work::Work;
 
 impl<'a> Flows<'a> {
     /// The call `value`: its arguments in written order, then what it calls.
@@ -90,8 +94,8 @@ impl<'a> Flows<'a> {
             .collect();
         let given = arguments.iter().zip(straight).map(|(argument, straight)| {
             let known = self.known(&argument.value, path.state.as_ref());
-            // The target puts the send beside the child, so what is made
-            // outside and sent as it is is nothing the child reads.
+            // The target places this send beside the child. Follow its
+            // argument separately so it adds no rank edge to the child.
             let child = match &mut path.state {
                 Some(state) if straight => state.child.take(),
                 _ => None,
@@ -99,6 +103,8 @@ impl<'a> Flows<'a> {
             let shape = self.expression(&argument.value, path);
             if let (Some(state), Some(child)) = (&mut path.state, child) {
                 state.child = Some(child);
+                // SVC-40 item 6: for timing the child still sends it.
+                state.read(&shape.whole().dependence_only());
             }
             Given { shape, known }
         });
@@ -161,8 +167,7 @@ impl<'a> Flows<'a> {
             // that is not known.
             return Shape::Leaf(all(&given).possible());
         };
-        let (program, instances) = (self.program, self.instances);
-        let owner = &program.modules[module];
+        let owner = &self.program.modules[module];
         // MESH-8, SVC-23 item 1: an outside ask behaves like a subscribe
         // even if the implementation ignores the key. Connections cuts the
         // send at its feedback and reads the host directly (MESH-3).
@@ -174,6 +179,99 @@ impl<'a> Flows<'a> {
                 path,
             );
         }
+        if owner.declarations[declaration].kind == DeclarationKind::Dispatch {
+            let choices = dispatch_choices(self.program, callee, arguments);
+            if let Some(view) = self.view {
+                let choice = choices.iter().find(|one| one.programs.contains(&view));
+                return match choice {
+                    Some(choice) => self.dispatch(choice, (callee, at), arguments, &given, path),
+                    None => Shape::Leaf(all(&given).possible()),
+                };
+            }
+            // GEN-39g: programs with identical arms can differ on rounds.
+            let given = &given;
+            let mut arms: Vec<Arm<'_, 'a>> = Vec::new();
+            for choice in &choices {
+                for &view in &choice.programs {
+                    arms.push(Box::new(move |flows, path| {
+                        flows.view = Some(view);
+                        let result = flows.dispatch(choice, (callee, at), arguments, given, path);
+                        flows.view = None;
+                        result
+                    }));
+                }
+            }
+            return match arms.len() {
+                0 => Shape::Leaf(all(given).possible()),
+                1 => arms[0](self, path),
+                // A program's arm declares nothing in the body around the call.
+                _ => self.choose(path, arms, true),
+            };
+        }
+        self.implementation(callee, arguments, given, false, path)
+    }
+
+    /// GEN-39e, GEN-39g.4: abstract selectors and calls on a round gate
+    /// every reachable implementation. Entering a round alone does not.
+    fn dispatch(
+        &mut self,
+        choice: &DispatchChoice,
+        (callee, at): (&Callee, Location),
+        arguments: &[Argument],
+        given: &[Given],
+        path: &mut Path,
+    ) -> Shape {
+        let body = self
+            .base
+            .active
+            .last()
+            .copied()
+            .or_else(|| self.active.last().map(|frame| frame.key.visit.call.body));
+        let caller = body.and_then(|id| crate::rounds::caller(self.program, self.instances, id));
+        let view = self.view.expect("dispatch program");
+        let on_round = dispatch_round(self.program, view, callee, caller.as_ref(), at)
+            == Some(DispatchRound::On);
+        if let [only] = choice.arms.as_slice()
+            && !choice.chooses
+            && !on_round
+        {
+            let inputs = only.arguments(arguments);
+            return self.implementation(&only.callee, &inputs, given.to_vec(), false, path);
+        }
+        let (slot, _) = dispatch_selector(self.program, callee, arguments).expect("dispatch");
+        let selector = arguments
+            .iter()
+            .zip(given)
+            .find(|(argument, _)| argument.parameter == Some(slot))
+            .map(|(_, input)| input.shape.whole())
+            .unwrap_or_default();
+        // GEN-39f: an unmatched value fails at runtime. With no known
+        // arms, wiring still continues after the call.
+        if choice.arms.is_empty() {
+            return node(selector, path);
+        }
+        let arms = choice.arms.iter().map(|arm| -> Arm<'_, 'a> {
+            Box::new(move |flows, path| {
+                let inputs = arm.arguments(arguments);
+                flows.implementation(&arm.callee, &inputs, given.to_vec(), on_round, path)
+            })
+        });
+        self.select(&selector, &all(given), path, arms.collect())
+    }
+
+    /// Enter a resolved call directly. A selected default has the dispatch's
+    /// own declaration and must not start selection again (GEN-39e.5).
+    fn implementation(
+        &mut self,
+        callee: &Callee,
+        arguments: &[Argument],
+        given: Vec<Given>,
+        on_round: bool,
+        path: &mut Path,
+    ) -> Shape {
+        let (module, declaration) = callee.declaration().expect("resolved call");
+        let (program, instances) = (self.program, self.instances);
+        let owner = &program.modules[module];
         let graph = owner.phases.get(declaration).copied().flatten() == Some(Phase::Graph);
         if !graph {
             return self.native(arguments, &given, path);
@@ -254,7 +352,7 @@ impl<'a> Flows<'a> {
             })
         });
         let slots = slots.collect();
-        let exit = self.body(key, body, slots, generics);
+        let exit = self.body(key, body, slots, generics, on_round);
         enter(exit, self, path)
     }
 
@@ -346,7 +444,7 @@ impl<'a> Flows<'a> {
             };
             let sends = record.sends.entry(call).or_default();
             sends.add(&sent.clone().with(&gate));
-            through = sent.beyond_a_call();
+            through = sent.dependence_only();
         }
         // SVC-25: what a channel gives is an arrival, which comes from
         // nothing in this cycle.
@@ -358,11 +456,7 @@ impl<'a> Flows<'a> {
     }
 
     fn numbered(&mut self, call: ServiceCall) -> CallId {
-        let found = self.calls.iter().position(|known| *known == call);
-        CallId(found.unwrap_or_else(|| {
-            self.calls.push(call);
-            self.calls.len() - 1
-        }))
+        CallId(self.calls.number(call.at, call, Work::CallCompared))
     }
 
     /// A temporal function that HGL has no graph of. One that is given a
@@ -534,9 +628,8 @@ fn enter(exit: Option<Exit>, flows: &Flows<'_>, path: &mut Path) -> Shape {
         let composed = state.record.calls.entry(call).or_insert(certainty);
         *composed = certainty.max(*composed);
         // What a service called in it gives comes from outside the child.
-        let kind = flows.program.modules[flows.calls[call.0].interface.0].declarations
-            [flows.calls[call.0].interface.1]
-            .kind;
+        let (module, declaration) = flows.call(call).interface;
+        let kind = flows.program.modules[module].declarations[declaration].kind;
         if kind == DeclarationKind::Mesh
             || matches!(
                 kind.interface(),

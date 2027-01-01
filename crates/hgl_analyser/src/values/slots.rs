@@ -3,7 +3,6 @@
 use crate::body::TokenSite;
 use crate::hir;
 use crate::hir::Expr;
-use crate::type_facts::names_parameter;
 use crate::types::{Pack, Parameter, Type};
 use crate::values::SourceUse;
 
@@ -32,6 +31,8 @@ impl Takes {
 
 /// An argument tied to a place before its value is read.
 pub(super) struct Assigned {
+    /// UNIT-8: the callback identified a null omission after pack binding.
+    pub(super) omitted: bool,
     /// The index of its parameter or field.
     pub(super) slot: Option<usize>,
     /// The position and key within the capture when the slot is a pack.
@@ -94,31 +95,13 @@ pub(super) struct Slot<'a> {
     /// list of its publications there (TST-16).
     pub(super) listed: bool,
     /// True where a written `null` is the argument left out
-    /// ([`null_is_omission`]).
+    /// ([`null_is_omission`](super::held::null_is_omission)).
     pub(super) omits_null: bool,
     /// True for a parameter declared an unsized `list<V>` or `list<V>?`,
     /// or decided as one before the call's arguments are read: it takes a
     /// list of any size, and one an argument decided does not (TYPE-10,
     /// GEN-2b).
     pub(super) any_size: bool,
-}
-
-/// UNIT-8: "For an optional signal input, writing `null` is equivalent to
-/// omission (TYPE-14), and so it is for any temporal parameter whose type is
-/// a `V?` of a V that is no ordinary value type". Such an argument takes its
-/// place, so that one after it keeps its own, and then gives no value. For
-/// an ordinary `T?` a written `null` is a value.
-pub(super) fn null_is_omission(parameter: &Parameter) -> bool {
-    !parameter.constant
-        && parameter.pack.is_none()
-        && (marks_omission(&parameter.ty) || parameter.ty == Type::Signal && parameter.has_default)
-}
-
-/// True for a `V?` whose `?` marks only that the input may be left out
-/// (TYPE-14). TYPE-9: a generic atomic can normalize to an ordinary
-/// type after substitution, so its null has to wait.
-pub(super) fn marks_omission(ty: &Type) -> bool {
-    ty.omission_removed() != ty && !names_parameter(ty)
 }
 
 /// True for an unsized `list<V>` or a `list<V>?` of one (TYPE-10).

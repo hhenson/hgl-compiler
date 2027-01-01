@@ -82,22 +82,22 @@ const fn bool_proxy_is_materialized() -> bool {
 }
 const fn containers() -> bool {
     let items: list<any> = [1, 1.0, "hi", true]
-    let entries: dict<str, any> = ["i": 1, "f": 1.0]
+    let entries: dict<str, any> = {"i": 1, "f": 1.0}
     let pair: tuple<any, any> = (1, "hi")
     let h = Holder(v: 1)
     return items[0] == 1 && items[0] != items[1] && entries["i"] != entries["f"] && pair[0] == 1 && h.v == 1 && h.o == null
 }
-const fn unstable_set() -> set<any> => [1.0]
-const fn unstable_dict() -> dict<any, i64> => [1.0: 7]
+const fn unstable_set() -> set<any> => {1.0,}
+const fn unstable_dict() -> dict<any, i64> => {1.0: 7}
 # TYPE-1, TYPE-8 (#2075). A boxed delta is checked as a key.
 const fn unstable_delta() -> set<any> {
-    let d = delta<dict<str, f64>>(updated: ["x": 0.0 / 0.0])
-    return [d]
+    let d = delta<dict<str, f64>>(updated: {"x": 0.0 / 0.0})
+    return {d,}
 }
-const fn unstable_cyclic_set() -> set<any> => [CyclicA()]
+const fn unstable_cyclic_set() -> set<any> => {CyclicA(),}
 const fn unstable_empty_abstract_list() -> set<any> {
     let xs: list<Quote> = []
-    return [xs]
+    return {xs,}
 }
 const fn publish_any(p: any) -> delta<any?> => p
 const fn publish_any_opt(p: any) -> delta<any?>? => p
@@ -120,10 +120,10 @@ const fn take_set(s: set<any>, n: i64) -> i64 => n
 const fn take_dict(d: dict<any, i64>, n: i64) -> i64 => n
 const fn eq_set_item(p: any, items: list<any>) -> bool => {p,} == items[5]
 const fn eq_item_set(items: list<any>, p: any) -> bool => items[5] == {p,}
-const fn set_arg_fails_before_div(p: any) -> i64 => take_set([p], 1 // 0)
-const fn dict_arg_fails_before_div(p: any) -> i64 => take_dict([p: 1], 1 // 0)
+const fn set_arg_fails_before_div(p: any) -> i64 => take_set({p,}, 1 // 0)
+const fn dict_arg_fails_before_div(p: any) -> i64 => take_dict({p: 1}, 1 // 0)
 const fn stable_keys() -> bool {
-    let d: dict<any, i64> = [1: 10, "1": 20, true: 30]
+    let d: dict<any, i64> = {1: 10, "1": 20, true: 30}
     return d[1] == 10 && d["1"] == 20 && d[true] == 30
 }
 const fn box_item(items: list<i64>, idx: i64) -> any => items[idx]
@@ -188,6 +188,45 @@ test issue_2073_programs {
     assert unless_set(true, 1) == null
 }
 
+# TYPE-8, TYPE-11, TYPE-16b: an empty change still belongs to its window type.
+test boxed_window_deltas {
+    let two = delta<list<rolling_window<i64, 2>>>()
+    let three = delta<list<rolling_window<i64, 3>>>()
+    let explicit = delta<list<rolling_window<i64, 2, 2>>>()
+    let early = delta<list<rolling_window<i64, 2, 1>>>()
+    assert type(two) != type(three)
+    assert !eq_any(two, three)
+    assert !eq_any(two, early)
+    assert eq_any(two, explicit)
+    let boxed: any = two
+    assert boxed == explicit
+    assert boxed != three
+    let keys: set<any> = {two, three}
+    let equivalent: set<any> = {three, explicit}
+    assert len(keys) == 2
+    assert keys == equivalent
+
+    # TYPE-8, TYPE-16b: boxing a container keeps the element's type.
+    let xs = [two]
+    let ys = [three]
+    let nested: any = xs
+    assert nested == xs
+    assert nested != ys
+    assert eq_any(xs, [explicit])
+    assert !eq_any(xs, ys)
+
+    # TYPE-8, TYPE-14: any? boxes only the present payload.
+    let present: delta<list<rolling_window<i64, 2>>>? = two
+    let absent: delta<list<rolling_window<i64, 2>>>? = null
+    let lifted: any? = present
+    let direct: any? = two
+    let other: any? = three
+    let missing: any? = absent
+    assert eq_any(lifted, direct)
+    assert !eq_any(lifted, other)
+    assert missing == null
+}
+
 test exact_type_and_equality {
     assert eq_any(1, 1) == true
     assert eq_any(1, 1.0) == false
@@ -228,4 +267,259 @@ test unstable_keys_fail {
     assert raises("key.unstable") { let _n = set_arg_fails_before_div(1.0) }
     assert raises("key.unstable") { let _n = dict_arg_fails_before_div(1.0) }
     assert raises("value.index_out_of_range") { let _b = eval_order_fails_left_first() }
+}
+
+# TYPE-8, TYPE-14, GEN-5k, GEN-8, EXPR-7
+struct Tag<const N: any> { v: i64 }
+struct OptionalTag<const N: any?> { v: i64 }
+const NUMS: list<any> = [1, 1.0]
+const PAIR: tuple<any, any> = (1, 1.0)
+const PRESENT_I: i64? = 7
+const PRESENT_S: str? = "seven"
+const NONE_I: i64? = null
+const NONE_S: str? = null
+const BOX_I: any = NONE_I
+const BOX_S: any = NONE_S
+const CALLED: i64? = make_optional<7>()
+
+const fn make_optional<const N: i64>() -> i64? => N
+const fn take_box<const N: any>() -> any => N
+const fn is_absent<const N: any?>() -> bool => N == null
+
+const SEVEN: any = 7
+const fn make_map() -> dict<any, any> => {7: 10, PRESENT_I: 20}
+const D: dict<any, any> = make_map()
+const BY_CALL: dict<any, any> = {CALLED: 10}
+const MIXED: dict<any, any> = {CALLED: 10, 1: 20}
+struct PickKey<const K: any> { t: Tag<MIXED[K]> }
+
+test deferred_dictionary_boxes {
+    assert take_box<D[7]>() == 10
+    assert take_box<D[PRESENT_I]>() == 20
+    assert take_box<D[SEVEN]>() == 10
+    assert take_box<BY_CALL[PRESENT_I]>() == 10
+    let picked = PickKey<1>(t: Tag<20>(v: 4))
+    assert picked.t.v == 4
+}
+
+test projected_boxes {
+    assert NUMS[0] != NUMS[1]
+    assert PAIR[0] != PAIR[1]
+    assert NUMS[0] == PAIR[0]
+    assert take_box<NUMS[0]>() != take_box<PAIR[1]>()
+}
+
+test generic_box_payloads {
+    assert take_box<PRESENT_I>() == box_optional<i64>(7)
+    assert take_box<CALLED>() == box_optional<i64>(7)
+    assert take_box<PRESENT_S>() == box_optional<str>("seven")
+    assert take_box<NONE_I>() == BOX_I
+    assert take_box<NONE_S>() == BOX_S
+    assert take_box<NONE_I>() != take_box<NONE_S>()
+    let i = Tag<NONE_I>(v: 1)
+    let s = Tag<NONE_S>(v: 1)
+    assert type(i) != type(s)
+    let present = OptionalTag<BOX_I>(v: 1)
+    let absent = OptionalTag<null>(v: 1)
+    assert type(present) != type(absent)
+    assert !is_absent<CALLED>()
+    assert !is_absent<BOX_I>()
+    assert !is_absent<BOX_S>()
+    assert is_absent<NONE_I>()
+}
+
+# TYPE-14, ERR-12: lift a call before reading the required box.
+# Generic calls keep these reads deferred until the instance runs.
+const fn deferred_absence<T>() -> T? => null
+const ABSENT_NUMBER: i64? = deferred_absence<i64>()
+const ABSENT_TEXT: str? = deferred_absence<str>()
+const LIFTED_I: any? = ABSENT_NUMBER
+const LIFTED_S: any? = ABSENT_TEXT
+const LIFTED_PRESENT: any? = CALLED
+
+const fn get_flag<const B: bool>() -> bool => B
+const WHOLE_I: any = ABSENT_NUMBER
+const WHOLE_S: any = ABSENT_TEXT
+
+# CTRL-10, GEN-7l: the unselected failure leaves the comparison intact.
+const fn compare_first<const N: i64>() -> bool => get_flag<eq_any(if N > 0 { 1 } else { 4 // 0 }, 1)>()
+const fn compare_second<const N: i64>() -> bool => get_flag<eq_any(if N > 0 { 4 // 0 } else { 1 }, 1)>()
+
+test boxed_choice_comparisons {
+    assert compare_first<1>()
+    assert compare_second<0>()
+}
+
+# GEN-8, ERR-12: forwarding through any requires a read even when
+# the same source is also compared as any? in this program.
+const fn forward_box<const X: any>() -> bool => get_flag<(X == 1)>()
+const fn forward_optional<const X: any?>() -> bool => get_flag<(X == 1)>()
+const fn relay<const X: any>() -> bool => forward_optional<X>()
+const fn optional_value<const X: any?>() -> any? => X
+const fn relay_value<const X: any>() -> any? => optional_value<X>()
+
+test forwarded_comparison_reads {
+    assert !get_flag<(LIFTED_I == 1)>()
+    assert !forward_optional<LIFTED_I>()
+    assert raises("value.null") { forward_box<LIFTED_I>() }
+    assert raises("value.null") { relay<LIFTED_I>() }
+    assert !relay<LIFTED_PRESENT>()
+    assert relay<1>()
+    assert optional_value<LIFTED_I>() == null
+    assert raises("value.null") { relay_value<LIFTED_I>() }
+    assert relay_value<LIFTED_PRESENT>() == SEVEN
+    assert relay_value<BOX_I>() == BOX_I
+    assert !forward_box<LIFTED_PRESENT>()
+    assert forward_box<1>()
+}
+
+# EXPR-7, TYPE-8: reads of a call's entries and fields use their declared types.
+const fn make_items<const N: i64>() -> list<any> => [N, 1.0]
+const ITEMS: list<any> = make_items<1>()
+const fn make_holder() -> Holder => Holder(v: 1)
+const CALLED_HOLDER: Holder = make_holder()
+
+test projected_call_comparisons {
+    assert get_flag<(ITEMS[0] == 1)>()
+    assert get_flag<(ITEMS[0] != ITEMS[1])>()
+    assert get_flag<(CALLED_HOLDER.v == ITEMS[0])>()
+    assert get_flag<(CALLED_HOLDER.o == null)>()
+}
+
+test lifted_call_boxes {
+    assert LIFTED_I == LIFTED_S
+    assert get_flag<(LIFTED_I == LIFTED_S)>()
+    # EXPR-6, GEN-8, TYPE-14: both calls return null, so negation gives false.
+    assert !get_flag<(!(LIFTED_I == LIFTED_S))>()
+    assert get_flag<(!(!(LIFTED_I == LIFTED_S)))>()
+    assert get_flag<(!(LIFTED_I == LIFTED_PRESENT))>()
+    assert !get_flag<(LIFTED_I != LIFTED_S)>()
+    assert get_flag<(LIFTED_I != LIFTED_PRESENT)>()
+    assert !get_flag<(WHOLE_I == WHOLE_S)>()
+    assert take_box<LIFTED_PRESENT>() == 7
+    assert raises("value.null") { take_box<LIFTED_I>() }
+}
+
+# TYPE-8, GEN-5k: the outer layout supplies the concrete boxed tag.
+struct TagHolder<const N: i64> { t: Tag<N> }
+
+const fn make_box<const N: i64>() -> any => N
+const fn make_optional_box<const N: i64>() -> any? => N
+const CALLED_BOX: any = make_box<3>()
+const CALLED_OPTIONAL_BOX: any? = make_optional_box<4>()
+
+# GEN-2, GEN-5k: lifting a present box preserves the argument and
+# the optional parameter can be inferred through a required read.
+const MISSING_BOX: any? = deferred_absence<any>()
+const AGAIN: any? = CALLED_BOX
+const WHOLE_AGAIN: any? = WHOLE_I
+struct OptionalHolder<const X: any?> { t: Tag<X> }
+const fn unpack<const X: any?>(x: Tag<X>) -> any? => X
+const fn tag_value<const X: any>(x: Tag<X>) -> i64 => x.v
+
+test present_box_identity {
+    let direct = Tag<CALLED_BOX>(v: 1)
+    let whole = Tag<WHOLE_I>(v: 1)
+    assert tag_value<AGAIN>(direct) == 1
+    assert tag_value<WHOLE_AGAIN>(whole) == 1
+    assert unpack(Tag<1>(v: 0)) == NUMS[0]
+    let holder = OptionalHolder<AGAIN>(t: direct)
+    assert unpack(holder.t) == CALLED_BOX
+    assert unpack(whole) == WHOLE_I
+    assert optional_value<MISSING_BOX>() == null
+    assert raises("value.null") { relay_value<MISSING_BOX>() }
+}
+
+# EXPR-7, TYPE-14, GEN-5k, ERR-12: whole projections retain their
+# identity. A lift of a nullable field or entry still checks presence.
+struct NumberFields {
+    n: i64
+    maybe: i64?
+}
+const fn numbers<const N: i64>() -> list<i64> => [N]
+const fn optional_numbers<const N: i64>() -> list<i64?> => [null, N]
+const fn number_fields() -> NumberFields => NumberFields(n: 3, maybe: null)
+const NS: list<i64> = numbers<3>()
+const OPTIONAL_NS: list<i64?> = optional_numbers<3>()
+const FIELDS: NumberFields = number_fields()
+const ENTRY_BOX: any = NS[0]
+const FIELD_BOX: any = FIELDS.n
+const ENTRY_AGAIN: any? = ENTRY_BOX
+const FIELD_AGAIN: any? = FIELD_BOX
+# TYPE-14: widening the element's place does not change its source.
+const WRAPPED: list<i64?> = [NS[0], FIELDS.n, OPTIONAL_NS[0], FIELDS.maybe]
+const VIA_ENTRY: any? = WRAPPED[0]
+const VIA_FIELD: any? = WRAPPED[1]
+const VIA_ABSENT_ENTRY: any? = WRAPPED[2]
+const VIA_ABSENT_FIELD: any? = WRAPPED[3]
+const ABSENT_ENTRY: any? = OPTIONAL_NS[0]
+const PRESENT_ENTRY: any? = OPTIONAL_NS[1]
+const ABSENT_FIELD: any? = FIELDS.maybe
+
+test projected_box_identity {
+    let entry = Tag<ENTRY_BOX>(v: 1)
+    let member_tag = Tag<FIELD_BOX>(v: 1)
+    assert tag_value<ENTRY_AGAIN>(entry) == 1
+    assert tag_value<FIELD_AGAIN>(member_tag) == 1
+    assert tag_value<VIA_ENTRY>(entry) == 1
+    assert tag_value<VIA_FIELD>(member_tag) == 1
+    assert take_box<VIA_ENTRY>() == 3
+    assert take_box<VIA_FIELD>() == 3
+    # GEN-8c, TST-11: pass the optional constant intact. Only the ordinary
+    # read in box_it can raise value.null during the test.
+    assert raises("value.null") { box_it<any?>(optional_value<VIA_ABSENT_ENTRY>()) }
+    assert raises("value.null") { box_it<any?>(optional_value<VIA_ABSENT_FIELD>()) }
+    assert unpack(entry) == CALLED_BOX
+    assert unpack(member_tag) == CALLED_BOX
+    assert optional_value<ABSENT_ENTRY>() == null
+    assert optional_value<ABSENT_FIELD>() == null
+    assert take_box<PRESENT_ENTRY>() == 3
+    assert raises("value.null") { box_it<any?>(optional_value<ABSENT_ENTRY>()) }
+    assert raises("value.null") { box_it<any?>(optional_value<ABSENT_FIELD>()) }
+}
+
+# TYPE-8, GEN-5k, EXPR-7: projected boxes keep their declaration keys.
+const VIA_BOXES: list<any?> = [CALLED_HOLDER.v, ITEMS[0], CALLED_HOLDER.o]
+const VIA_BOX_ALIAS: any? = VIA_BOXES[0]
+const fn round_trip(x: Tag<VIA_BOXES[0]>) -> Tag<CALLED_HOLDER.v> => x
+const fn round_trip_item(x: Tag<VIA_BOXES[1]>) -> Tag<ITEMS[0]> => x
+
+test projected_box_layouts {
+    let item = Tag<ITEMS[0]>(v: 1)
+    let member_tag = Tag<CALLED_HOLDER.v>(v: 2)
+    let optional = OptionalTag<CALLED_HOLDER.o>(v: 3)
+    assert item.v == 1
+    assert round_trip_item(item).v == 1
+    assert round_trip(member_tag).v == 2
+    assert optional.v == 3
+    assert tag_value<VIA_BOXES[0]>(member_tag) == 2
+    assert tag_value<VIA_BOXES[1]>(item) == 1
+    assert tag_value<VIA_BOX_ALIAS>(member_tag) == 2
+    assert get_flag<(VIA_BOXES[0] == VIA_BOXES[1])>()
+    assert get_flag<(VIA_BOXES[2] == null)>()
+    assert raises("value.null") { take_box<VIA_BOXES[2]>() }
+}
+
+# GEN-5k, TYPE-14: the enclosing index selects an absent or present box.
+const OPTIONS: list<any?> = [null, 1]
+struct Pick<const I: i64> { t: OptionalTag<OPTIONS[I]> }
+
+test indexed_optional_box_layouts {
+    let absent = Pick<0>(t: OptionalTag<null>(v: 3))
+    let present = Pick<1>(t: OptionalTag<1>(v: 4))
+    assert absent.t.v == 3
+    assert present.t.v == 4
+}
+
+test boxed_layout_arguments {
+    let holder = TagHolder<1>(t: Tag<1>(v: 2))
+    let called = Tag<CALLED>(v: 3)
+    let checked = Tag<LIFTED_PRESENT>(v: 6)
+    assert checked.v == 6
+    let boxed = Tag<CALLED_BOX>(v: 4)
+    let optional = OptionalTag<CALLED_OPTIONAL_BOX>(v: 5)
+    assert boxed.v == 4
+    assert optional.v == 5
+    assert holder.t.v == 2
+    assert called.v == 3
 }

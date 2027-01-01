@@ -1,5 +1,5 @@
-// Unit tests of the reads checked when they run (checked.h).
-#include <hglrt/checked.h>
+// Unit tests of checked reads (checked.h and endpoints.h).
+#include <hglrt/endpoints.h>
 
 #include <doctest/doctest.h>
 
@@ -15,6 +15,8 @@ namespace {
 /// An endpoint as a typed hgraph input view shows one: valid or not, and its
 /// value.
 struct Endpoint {
+    using schema = hgraph::TS<hglrt::i64>;
+
     bool is_valid = false;
     hglrt::i64 held = 0;
 
@@ -63,9 +65,13 @@ TEST_CASE("a read of what is not there fails with value.unset_read (TIME-1, ERR-
         CHECK(failure.error().code == "value.unset_read");
         CHECK(failure.error().message == "a part that has not published is read");
     }
-    CHECK(hglrt::checked_value(Endpoint{true, 4}) == 4);
+    CHECK(hglrt::checked_whole(Endpoint{true, 4}) == 4);
+    const auto missing = hglrt::checked_whole<hglrt::read_as::result>(Endpoint{false, 4});
+    REQUIRE_FALSE(missing.has_value());
+    CHECK(missing.error().code == "value.unset_read");
+    CHECK(missing.error().message == "the child read is not valid");
     try {
-        (void)hglrt::checked_value(Endpoint{false, 4});
+        (void)hglrt::checked_whole(Endpoint{false, 4});
         FAIL("nothing was raised");
     } catch (const hglrt::Failure& failure) {
         CHECK(failure.error().code == "value.unset_read");

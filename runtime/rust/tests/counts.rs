@@ -166,6 +166,35 @@ fn a_cycle_allocates_nothing() {
     }
 }
 
+/// TYPE-5, TIME-7. A struct written by part and a list written whole.
+/// The parts lie in the output of the one node that gives them.
+#[test]
+fn parts_in_place_allocate_nothing() {
+    use common::composites::{Ladder, PartialQuote, Spread, Total};
+
+    let cycles = if cfg!(miri) { 3 } else { 1000 };
+    let mut wiring = Wiring::new();
+    let source = wiring.node::<Ticks>(cycles, ());
+    let quote = wiring.node::<PartialQuote>((), (source,));
+    let quote = wiring.parts(quote);
+    let spread = wiring.node::<Spread>((), (quote.rest.first, quote.first));
+    let ladder = wiring.node::<Ladder>((), (spread,));
+    let ladder = wiring.parts(ladder);
+    let total = wiring.node::<Total>((), (ladder,));
+    wiring.result(total);
+    let plan = Arc::new(wiring.plan());
+    assert_eq!(plan.nodes(), 5);
+    let mut run = Alone::start(&plan, START).expect("it starts");
+    let ((), made) = counted(|| {
+        for time in 1..=cycles {
+            run.wake(source.node());
+            run.cycle(START + time).expect("no node fails");
+        }
+    });
+    assert_eq!((made.allocations, made.bytes), (0, 0));
+    run.stop().expect("it stops");
+}
+
 /// The frame, at every size.
 #[test]
 fn a_start_allocates_the_same_at_every_size() {
@@ -421,6 +450,48 @@ fn a_turn_of_a_map_allocates_nothing_once_it_has_grown() {
         assert_eq!(counted(|| walk(&mut run, cycles)), ((), NOTHING));
         run.end().expect("it stops");
     }
+}
+
+/// G4, MAP-2, MAP-5. A set that is split, and one of explicit keys: a member that comes as
+/// another leaves. The trace itself copies each change, so that is taken off.
+#[test]
+fn a_turn_of_a_map_over_a_set_allocates_nothing_once_it_has_grown() {
+    use hgl_engine::collections::{SetDelta, SetEdit};
+    use hgl_engine::{Dict, Set};
+
+    let cycles = if cfg!(miri) { 10 } else { 500 };
+    let made = [0, 1, 2].map(|splits| {
+        let mut wiring = Wiring::new();
+        let change = |at: i64| {
+            SetEdit::Delta(SetDelta {
+                added: vec![at % 3],
+                removed: vec![(at + 2) % 3],
+            })
+        };
+        let set =
+            wiring.replay_edits::<Set<i64>>((0..2 * cycles).map(|at| (at, change(at))).collect());
+        let values = wiring.replay_edits::<Dict<i64, i64>>(vec![]);
+        if splits == 0 {
+            wiring.result(set);
+        } else {
+            let members = wiring.members(set);
+            let result = if splits == 1 {
+                wiring.map(MAP, Join::Inner, (members,), |inner, (x,)| inner.owned(x))
+            } else {
+                wiring.map(MAP, Join::Left, (members, values), |inner, (_, x)| {
+                    inner.owned(x)
+                })
+            };
+            wiring.result(result);
+        }
+        let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap();
+        walk(&mut run, cycles);
+        let made = counted(|| walk(&mut run, cycles)).1;
+        run.end().unwrap();
+        made
+    });
+    assert_eq!(made[1], made[0]);
+    assert_eq!(made[2], made[0]);
 }
 
 /// G2, END-10. Stopping several members without a return needs no index

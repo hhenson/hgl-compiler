@@ -1,6 +1,6 @@
 //! The cases of a program as a target driver runs them. They hold source
-//! locations and checked rejection outcomes, so that a driver can keep them
-//! beside its build and reuse it with no parsed program.
+//! locations and checked outcomes or native launch information. Executable
+//! entries can be kept beside a build for reuse.
 
 use std::time::Duration;
 

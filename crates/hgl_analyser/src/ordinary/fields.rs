@@ -443,7 +443,10 @@ impl<'p> Fields<'p> {
                     part.atomic = Runs::of(scope.counts());
                 }
             }
-            Type::List { element: inner, .. } | Type::Set(inner) | Type::Nullable(inner) => {
+            Type::List { element: inner, .. }
+            | Type::Set(inner)
+            | Type::Keyed(inner, _)
+            | Type::Nullable(inner) => {
                 return self.part(scope, inner, alone);
             }
             Type::Dict {

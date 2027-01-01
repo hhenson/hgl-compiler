@@ -378,6 +378,16 @@ fn an_import_after_a_declaration_is_rejected() {
     // It is bound all the same.
     let app = checked.program.module("app").unwrap();
     assert_eq!(app.files[0].imports.len(), 3);
+
+    // UNIT-2: either kind of test alone ends the imports.
+    for first in ["test {}", "test t { assert true }"] {
+        let app = format!("module app\n{first}\nuse lib as dep\n");
+        let checked = check(&[("lib.hgl", "module lib\n"), ("app.hgl", &app)]);
+        assert_eq!(
+            checked.summary(),
+            ["app.hgl:3:1 module/import.misplaced UNIT-2"]
+        );
+    }
 }
 
 /// UNIT-12: a `use` binds no name already bound in its file. UNIT-2:
@@ -1194,6 +1204,43 @@ fn native_parts_keep_accepted_spellings_of_a_signature() {
     assert_eq!(checked.summary(), [] as [&str; 0]);
 }
 
+/// NATIVE-2, GEN-8: a rename preserves each generic slot, even inside a list.
+#[test]
+fn native_parts_keep_the_generic_positions() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn pick<T, U>(a: T, b: U) -> T\n",
+                "native const fn nested<T, U>(a: list<T>, b: U) -> U\n",
+                "native const fn renamed<T, U>(a: T, b: U) -> T\n",
+                "native const fn sized<const N: i64, const M: i64>() -> list<i64, N>\n",
+                "native const fn kept<const N: i64, const M: i64>() -> list<i64, N>\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn pick<A, B>(a: A, b: B) -> B {}\n",
+                "native const fn nested<A, B>(a: list<B>, b: B) -> B {}\n",
+                "native const fn renamed<A, B>(a: A, b: B) -> A {}\n",
+                "native const fn sized<const A: i64, const B: i64>() -> list<i64, B> {}\n",
+                "native const fn kept<const A: i64, const B: i64>() -> list<i64, A> {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
+        ]
+    );
+}
+
 /// NATIVE-2 compares finite type memberships for both functions and candidates.
 /// A rename or reorder keeps the contract, but a changed set or slot does not.
 #[test]
@@ -1270,6 +1317,36 @@ fn native_parts_match_whether_a_finite_constraint_is_present() {
             "provider.hgl:4:22 name/native.signature NATIVE-2",
             "provider.hgl:5:22 name/native.signature NATIVE-2",
         ]
+    );
+}
+
+/// NATIVE-2, GEN-36: both spellings of inequality match in either
+/// direction, even with operands reversed. Positive equality still differs.
+#[test]
+fn native_parts_match_nonbinding_inequality() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            r#"module probe.inequality
+native const fn direct<T, U>(x: T, y: U) -> i64 requires T != U
+native const fn reverse<T, U>(x: T, y: U) -> i64 requires !(T == U)
+native const fn positive<T, U>(x: T, y: U) -> i64 requires T == U
+"#,
+        ),
+        (
+            "provider.hgl",
+            r#"module probe.inequality part provider
+native const fn direct<T, U>(x: T, y: U) -> i64 requires !(T == U) {}
+native const fn reverse<A, B>(x: A, y: B) -> i64 requires B != A {}
+native const fn positive<T, U>(x: T, y: U) -> i64 requires !(T == U) {}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["provider.hgl:4:17 name/native.signature NATIVE-2"],
+        "{}",
+        checked.report
     );
 }
 
@@ -1436,6 +1513,369 @@ fn native_parts_match_grouped_memberships() {
     );
 }
 
+/// NATIVE-2, GEN-3c: all plain conjuncts matter, regardless of order,
+/// and dependent types and constants are compared in their own domains.
+#[test]
+fn native_parts_match_compound_constraints() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn omitted<T, U, V>(a: T, b: U, c: V) -> i64 requires T == U && U == V\n",
+                "native const fn nested<T, U>(a: T, b: U) -> i64 requires T == list<U> && U == i64\n",
+                "native const fn changed<T, U>(a: T, b: U) -> i64 requires T == list<U> && U == i64\n",
+                "native const fn count<const N: i64>() -> i64 requires N == 1 + 2\n",
+                "native const fn other<const N: i64>() -> i64 requires N == 1 + 2\n",
+                "native const fn packed<...Ts>(items: ...Ts) -> i64 requires any T in types(Ts) { T == str }\n",
+                "operator pick<T, U, V>(a: T, b: U, c: V) -> i64\n",
+                "native impl const fn pick<T, U, V>(a: T, b: U, c: V) -> i64 requires T == U && U == V\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn omitted<A, B, C>(a: A, b: B, c: C) -> i64 {}\n",
+                "native const fn nested<A, B>(a: A, b: B) -> i64 requires (i64 == B && list<B> == A) {}\n",
+                "native const fn changed<A, B>(a: A, b: B) -> i64 requires A == list<B> && B == str {}\n",
+                "native const fn count<const M: i64>() -> i64 requires 3 == M {}\n",
+                "native const fn other<const M: i64>() -> i64 requires M == 4 {}\n",
+                "native const fn packed<...Ts>(items: ...Ts) -> i64 {}\n",
+                "native impl const fn pick<A, B, C>(a: A, b: B, c: C) -> i64 requires C == B && B == A {}\n",
+                "native impl const fn pick<T, U, V>(a: T, b: U, c: V) -> i64 {}\n",
+                "native impl const fn pick<T, U, V>(a: T, b: U, c: V) -> i64 requires T == U && U == V {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
+            "provider.hgl:9:22 name/native.signature NATIVE-2",
+            "provider.hgl:10:22 name/name.duplicate NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-3c, UNIT-13: an unresolved quantifier cannot hide a
+/// different equality. Closed relations and numeric operands use the
+/// requirement's equality semantics.
+#[test]
+fn native_parts_compare_constant_relations_and_quantifiers() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn always() -> i64 requires !(1 + 2 == 4)\n",
+                "native const fn closed_false() -> i64 requires 1 + 2 == 4\n",
+                "native const fn rounded<const N: f64>() -> i64 ",
+                "requires N == 9007199254740992 + 1 - 9007199254740992\n",
+                "native const fn packed<T, ...Ts>(value: T, items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == str } && T == i64\n",
+                "const KEY: str = \"item\"\n",
+                "native const fn member<T, ...Ps>(value: T, f: const fn(...{Ps}) -> i64) -> i64 ",
+                "requires T in {Ps[KEY], i64} && T in {i64, str}\n",
+                "const I: any = 1\n",
+                "const F: any = 1.0\n",
+                "native const fn boxed<const N: any>() -> i64 requires N == I\n",
+                "native const fn equivalent<const N: any>() -> i64 requires N == I\n",
+                "native const fn literal<const N: any>() -> i64 requires N != 1\n",
+                "native const fn named<const N: any>() -> i64 requires N != I\n",
+                "native const fn optional<const N: any?>() -> i64 requires N != 1\n",
+                "native const fn numeric<const N: f64>() -> i64 requires N != 1\n",
+                "native const fn same_box<const N: any>() -> i64 requires N != I\n",
+                "native const fn mixed<const N: i64>() -> i64 requires N != I\n",
+                "native const fn mixed_match<const N: i64>() -> i64 requires N != I\n",
+                "native const fn mixed_float<const N: f64>() -> i64 requires N != 1\n",
+                "native const fn wrong_tag<const N: i64>() -> i64 requires N != F\n",
+                "native const fn fraction<const N: i64>() -> i64 requires N != F\n",
+                "native const fn beyond<const N: i64>() -> i64 requires N != F\n",
+                "native const fn unordered<const N: i64>() -> i64 requires N != F\n",
+                "native const fn inexact<const N: f64>() -> i64 requires N != I\n",
+                "native const fn exact<const N: f64>() -> i64 requires N != I\n",
+                "native const fn nan_float<const N: f64>() -> i64 requires N != I\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn always() -> i64 {}\n",
+                "native const fn closed_false() -> i64 requires 2 == 2 {}\n",
+                "native const fn rounded<const N: f64>() -> i64 requires N == 0.0 {}\n",
+                "native const fn packed<T, ...Ts>(value: T, items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == str } && T == str {}\n",
+                "native const fn member<T, ...Ps>(value: T, f: const fn(...{Ps}) -> i64) -> i64 ",
+                "requires T in {Ps[KEY], i64} && T in {i64, bool} {}\n",
+                "native const fn boxed<const N: any>() -> i64 requires N == F {}\n",
+                "native const fn equivalent<const N: any>() -> i64 requires N == 1 {}\n",
+                "native const fn literal<const N: any>() -> i64 requires N != 1.0 {}\n",
+                "native const fn named<const N: any>() -> i64 requires N != 1.0 {}\n",
+                "native const fn optional<const N: any?>() -> i64 requires 1.0 != N {}\n",
+                "native const fn numeric<const N: f64>() -> i64 requires N != 1.0 {}\n",
+                "native const fn same_box<const N: any>() -> i64 requires N != 1 {}\n",
+                "native const fn mixed<const N: i64>() -> i64 requires N != 2 {}\n",
+                "native const fn mixed_match<const N: i64>() -> i64 requires N != 1 {}\n",
+                "native const fn mixed_float<const N: f64>() -> i64 requires F != N {}\n",
+                "native const fn wrong_tag<const N: i64>() -> i64 requires N != 1.0 {}\n",
+                "native const fn fraction<const N: i64>() -> i64 requires N != 1.5 {}\n",
+                "native const fn beyond<const N: i64>() -> i64 requires N != 9223372036854775808.0 {}\n",
+                "native const fn unordered<const N: i64>() -> i64 requires N != 0.0 / 0.0 {}\n",
+                "native const fn inexact<const N: f64>() -> i64 requires N != 9007199254740993 {}\n",
+                "native const fn exact<const N: f64>() -> i64 requires N != 9007199254740992 {}\n",
+                "native const fn nan_float<const N: f64>() -> i64 requires N != 0.0 / 0.0 {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:3:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
+            "provider.hgl:9:17 name/native.signature NATIVE-2",
+            "provider.hgl:10:17 name/native.signature NATIVE-2",
+            "provider.hgl:11:17 name/native.signature NATIVE-2",
+            "provider.hgl:14:17 name/native.signature NATIVE-2",
+            "provider.hgl:17:17 name/native.signature NATIVE-2",
+            "provider.hgl:22:17 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, TYPE-8: a concrete subject can equal a boxed constant only
+/// when the payload type agrees, even when the provider uses a literal.
+#[test]
+fn native_parts_compare_boxed_booleans_and_strings() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "const B: any = true\n",
+                "const S: any = \"item\"\n",
+                "const OPT: any? = B\n",
+                "native const fn mixed_bool<const N: bool>() -> i64 requires N != B\n",
+                "native const fn same_bool<const N: bool>() -> i64 requires N != B\n",
+                "native const fn mixed_str<const N: str>() -> i64 requires N != S\n",
+                "native const fn same_str<const N: str>() -> i64 requires N != S\n",
+                "native const fn wrong_bool<const N: bool>() -> i64 requires N != S\n",
+                "native const fn wrong_str<const N: str>() -> i64 requires N != B\n",
+                "native const fn lifted<const N: bool?>() -> i64 requires N != OPT\n",
+                "native const fn whole<const N: bool?>() -> i64 requires N != B\n",
+                "native const fn items<const N: list<f64>>() -> i64 requires N != B\n",
+                "native const fn finite<const N: list<f64>>() -> i64 requires N != B\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn mixed_bool<const N: bool>() -> i64 requires N != false {}\n",
+                "native const fn same_bool<const N: bool>() -> i64 requires N != true {}\n",
+                "native const fn mixed_str<const N: str>() -> i64 requires N != \"other\" {}\n",
+                "native const fn same_str<const N: str>() -> i64 requires \"item\" != N {}\n",
+                "native const fn wrong_bool<const N: bool>() -> i64 requires N != true {}\n",
+                "native const fn wrong_str<const N: str>() -> i64 requires N != \"item\" {}\n",
+                "native const fn lifted<const N: bool?>() -> i64 requires N != true {}\n",
+                "native const fn whole<const N: bool?>() -> i64 requires N != true {}\n",
+                "native const fn items<const N: list<f64>>() -> i64 requires N != [0.0 / 0.0] {}\n",
+                "native const fn finite<const N: list<f64>>() -> i64 requires N != [1.0] {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:6:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
+            "provider.hgl:9:17 name/native.signature NATIVE-2",
+            "provider.hgl:11:17 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-3c, GEN-10, UNIT-13: binding equalities preserve
+/// constant identity, and an existential compares known type identities.
+#[test]
+fn native_parts_compare_offers_and_existential_types() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "native const fn zero<const N: f64>() -> i64 requires N == 0.0\n",
+                "native const fn nonzero<const N: f64>() -> i64 requires N != 0.0\n",
+                "native const fn packed<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == i64 }\n",
+                "const ONE: f64 = 1.0\n",
+                "native const fn named<const N: f64>() -> i64 requires N == ONE\n",
+                "native const fn named_match<const N: f64>() -> i64 requires N == ONE\n",
+                "native const fn packed_lists<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == list<i64> }\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn zero<const N: f64>() -> i64 requires N == -0.0 {}\n",
+                "native const fn nonzero<const N: f64>() -> i64 requires N != -0.0 {}\n",
+                "native const fn packed<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == str } {}\n",
+                "native const fn named<const N: f64>() -> i64 requires N == 2.0 {}\n",
+                "native const fn named_match<const N: f64>() -> i64 requires 1.0 == N {}\n",
+                "native const fn packed_lists<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == list<str> } {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:2:17 name/native.signature NATIVE-2",
+            "provider.hgl:4:17 name/native.signature NATIVE-2",
+            "provider.hgl:5:17 name/native.signature NATIVE-2",
+            "provider.hgl:7:17 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, UNIT-10: equal header text does not establish candidate
+/// identity when a deferred constraint refers to different declarations.
+#[test]
+fn native_candidate_completion_respects_imports_in_deferred_constraints() {
+    let checked = check(&[
+        (
+            "first.hgl",
+            "module first\nexport struct Item { value: i64 }\nexport const LIMIT: i64 = 1\n",
+        ),
+        (
+            "second.hgl",
+            "module second\nexport struct Item { value: i64 }\nexport const LIMIT: i64 = 1\n",
+        ),
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "use first as dep\n",
+                "operator pick<...Ts>(items: ...Ts) -> i64\n",
+                "native impl const fn pick<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == dep::Item }\n",
+                "native const fn other<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == i64 && dep::LIMIT == 1 }\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "use second as dep\n",
+                "native impl const fn pick<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == dep::Item } {}\n",
+                "native impl const fn pick<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == dep::Item } {}\n",
+                "native const fn other<...Ts>(items: ...Ts) -> i64 ",
+                "requires any X in types(Ts) { X == i64 && dep::LIMIT == 1 } {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "provider.hgl:3:22 name/native.signature NATIVE-2",
+            "provider.hgl:4:22 name/native.signature NATIVE-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-3, TYPE-8: a symbolic member can duplicate a concrete
+/// member, and an absent nullable box compares as null.
+#[test]
+fn native_parts_keep_deferred_members_and_match_absent_boxes() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "const ABSENT: any? = null\n",
+                "native const fn sized<T, const N: i64>(value: T) -> i64 ",
+                "requires N == 3 && T in {list<i64, N>, list<i64, 3>}\n",
+                "operator pick(value: i64) -> i64\n",
+                "native impl const fn pick<const N: any?>(value: i64) -> i64 requires N == ABSENT\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native const fn sized<T, const N: i64>(value: T) -> i64 ",
+                "requires N == 3 && T in {list<i64, N>} {}\n",
+                "native impl const fn pick<const N: any?>(value: i64) -> i64 requires N == ABSENT {}\n",
+                "native impl const fn pick<const N: any?>(value: i64) -> i64 requires N == null {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["provider.hgl:4:22 name/name.duplicate NATIVE-2"],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-8, TYPE-8: a symbolic boxed entry refers to the same
+/// generic by position in the declaration and its provider.
+#[test]
+fn native_candidate_completions_match_symbolic_boxes_by_position() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            concat!(
+                "module m\n",
+                "operator pick(value: i64) -> i64\n",
+                "native impl const fn pick<const N: any, const XS: list<any>>(value: i64) -> i64 ",
+                "requires N == XS[0]\n",
+            ),
+        ),
+        (
+            "provider.hgl",
+            concat!(
+                "module m part provider\n",
+                "native impl const fn pick<const M: any, const YS: list<any>>(value: i64) -> i64 ",
+                "requires M == YS[0] {}\n",
+                "native impl const fn pick<const K: any, const ZS: list<any>>(value: i64) -> i64 ",
+                "requires K == ZS[0] {}\n",
+            ),
+        ),
+    ]);
+    assert_eq!(
+        checked.summary(),
+        ["provider.hgl:3:22 name/name.duplicate NATIVE-2"],
+        "{}",
+        checked.report
+    );
+}
+
 /// NATIVE-2 compares known callback types. A symbolic size belongs to
 /// the signature that declares it and leaves that comparison deferred.
 #[test]
@@ -1453,7 +1893,7 @@ fn native_parts_defer_symbolic_callback_sizes() {
             "provider.hgl",
             concat!(
                 "module m part provider\n",
-                "native const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i64 {}\n",
+                "native const fn apply<const M: i64>(f: const fn(list<i64, M>) -> i64) -> i64 {}\n",
                 "native const fn concrete(f: const fn(list<i64, 3>) -> i64) -> i64 {}\n",
             ),
         ),
@@ -1871,4 +2311,118 @@ native impl const fn apply<const N: i64>(f: const fn(list<i64, N>) -> i64) -> i6
         "{}",
         checked.report
     );
+}
+
+/// NATIVE-2, TYPE-8 keep the contained type in both signs of a test.
+#[test]
+fn native_boxed_constraints() {
+    let checked = check(&[
+        (
+            "interface.hgl",
+            r#"module m
+native const fn boxed_ne<const N: any>() -> i64 requires N != 1
+operator pick<const N: any>() -> i64
+native impl const fn pick<const N: any>() -> i64 requires N == 1
+"#,
+        ),
+        (
+            "provider.hgl",
+            r#"module m part provider
+native const fn boxed_ne<const N: any>() -> i64 requires N != 1.0 {}
+native impl const fn pick<const N: any>() -> i64 requires N == 1.0 {}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        checked
+            .findings
+            .iter()
+            .map(|f| f.code.as_str())
+            .collect::<Vec<_>>(),
+        ["name/native.signature"; 2],
+        "{}",
+        checked.report
+    );
+}
+
+/// NATIVE-2, GEN-3 compare sets after known bindings simplify members.
+#[test]
+fn native_normalized_members() {
+    for (bound, member) in [
+        ("i64?", "strip_null(U)"),
+        ("i64", "atomic<U>"),
+        ("i64", "delta<U>"),
+    ] {
+        let renamed = member.replace('U', "B");
+        for concrete in ["i64", "str"] {
+            let checked = check(&[
+                (
+                    "interface.hgl",
+                    &format!(
+                        "module m\nnative const fn strip<T, U>(a: T, b: U) -> i64 requires U == {bound} && T in {{{member}, {concrete}}}\n"
+                    ),
+                ),
+                (
+                    "provider.hgl",
+                    &format!(
+                        "module m part provider\nnative const fn strip<A, B>(a: A, b: B) -> i64 requires B == {bound} && A in {{{renamed}}} {{}}\n"
+                    ),
+                ),
+            ]);
+            let expected = if concrete == "i64" {
+                vec![]
+            } else {
+                vec!["provider.hgl:2:17 name/native.signature NATIVE-2"]
+            };
+            assert_eq!(checked.summary(), expected, "{}", checked.report);
+        }
+    }
+}
+
+/// NATIVE-2, GEN-3: normalized types also occur in comparisons and
+/// singleton membership restrictions. A genuinely different test still fails.
+#[test]
+fn normalized_type_tests() {
+    for (bound, member) in [
+        ("i64?", "strip_null(U)"),
+        ("i64", "atomic<U>"),
+        ("i64", "delta<U>"),
+    ] {
+        let renamed = member.replace('U', "B");
+        let closed = member.replace('U', bound);
+        let checked = check(&[
+            (
+                "interface.hgl",
+                &format!(
+                    "module m
+native const fn eq<T,U>(a: T, b: U) -> i64 requires U == {bound} && T == {member}
+native const fn ne<T,U>(a: T, b: U) -> i64 requires U == {bound} && T != {member}
+native const fn one<T,U>(a: T, b: U) -> i64 requires U in {{{bound}}} && T in {{{member}, i64}}
+native const fn direct<T>(a: T) -> i64 requires T == {closed}
+native const fn wrong<T,U>(a: T, b: U) -> i64 requires U == {bound} && T != {member}
+native const fn chain<T,U,V>(a: T, b: U, c: V) -> i64 requires T == {member} && V == U && V == {bound}
+"
+                ),
+            ),
+            (
+                "provider.hgl",
+                &format!(
+                    "module m part provider
+native const fn eq<A,B>(a: A, b: B) -> i64 requires A == i64 && B == {bound} {{}}
+native const fn ne<A,B>(a: A, b: B) -> i64 requires B == {bound} && A != i64 {{}}
+native const fn one<A,B>(a: A, b: B) -> i64 requires B in {{{bound}}} && A in {{{renamed}}} {{}}
+native const fn direct<A>(a: A) -> i64 requires A == i64 {{}}
+native const fn wrong<A,B>(a: A, b: B) -> i64 requires B == {bound} && A != str {{}}
+native const fn chain<A,B,C>(a: A, b: B, c: C) -> i64 requires C == {bound} && B == C && A == i64 {{}}
+"
+                ),
+            ),
+        ]);
+        assert_eq!(
+            checked.summary(),
+            ["provider.hgl:6:17 name/native.signature NATIVE-2"],
+            "{}",
+            checked.report
+        );
+    }
 }

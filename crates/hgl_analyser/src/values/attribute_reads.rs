@@ -3,26 +3,138 @@
 //! constants (CTRL-15). And `getitem_(x, k)` of a list, a dictionary or a
 //! tuple: the index read `x[k]` (GEN-19d, GEN-19e). Part of the typing
 //! pass ([`super`]); the member or the element itself is read as
-//! [`super::members`] reads `x.name` or `x[k]`.
+//! [`super::members`] reads `x.name` or `x[k]`. Deferred operators
+//! are replayed here once their arguments settle (FN-3, GEN-7).
 
 use super::Written;
 use crate::body::TokenSite;
 use crate::values::operands::SourceOperands;
 
 use super::Typer;
+use super::fit::whole;
 use super::forms::{index_collection, read_source};
 use super::held::held_type;
 use super::member_calls::MemberName;
+use super::modes::Modes;
+use super::operands::Read;
+use super::operators::{OperatorRead, ReplayedCall};
 use super::places::owner_shape;
 use crate::body::terms::CoreName;
 use crate::declared::{agree, same_type, substitute_within};
-use crate::hir::{self, DeferredOperator, Expr, ExprKind, Local, Stmt};
+use crate::hir::{
+    self, Callee, DeferredOperator, Expr, ExprKind, Form, Local, Stmt, ValueCategory,
+};
 use crate::program::LocalKind;
 use crate::types::{Argument, CallArguments, Constant, ConstantValue, Signature, Type};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
 
 impl<'a> Typer<'a> {
+    /// GEN-5 and GEN-7: reapply named selection to the original written
+    /// call with the types and categories of its settled arguments.
+    pub(super) fn settle_operator(&mut self, call: &Expr) -> Option<(ExprKind, Type)> {
+        let ExprKind::Call {
+            callee: Callee::DeferredOperator(deferred),
+            arguments,
+            form,
+            ..
+        } = &call.kind
+        else {
+            return None;
+        };
+        let ready = arguments
+            .iter()
+            .zip(&deferred.contextual)
+            .all(|(argument, contextual)| {
+                if *contextual {
+                    // GEN-2e: a constructor is ready once only the candidate
+                    // can say more of it, as in `Box(value: (chosen, .buy))`.
+                    !self.contextual_operator_argument_pending(&argument.value, true)
+                        && !self.still_settles(&argument.value)
+                } else {
+                    whole(&argument.value.ty)
+                        && self.category(&argument.value) != ValueCategory::Unsettled
+                }
+            });
+        if !ready {
+            return None;
+        }
+        if *form != Form::Named {
+            let node = self.retained_operand(Read::Logic, deferred.list)?.retain();
+            return self.settle_logic(*form, deferred.identity, &node, arguments);
+        }
+        // EXPR-2: a deferred named call records the list, even for ().
+        let application = self
+            .retained_operand(Read::Operator, deferred.list)?
+            .retain();
+        // GEN-7, GEN-14: an undecided run that has no constructor arm has no
+        // separate unqualified name for replay.
+        let list = application.construction();
+        if !deferred.captured
+            && matches!(list.term(), crate::body::Term::Select { .. })
+            && !list.qualified()
+        {
+            return None;
+        }
+        let callable = if deferred.captured {
+            Some(super::operands::arguments_of(&list).into_iter().next()?.1)
+        } else {
+            None
+        };
+        let named = callable
+            .clone()
+            .or_else(|| list.callee())
+            .unwrap_or_else(|| list.clone());
+        let name = named.name()?;
+        let map: Vec<_> = self
+            .env
+            .instance()
+            .iter()
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        let expected = deferred
+            .expected
+            .as_ref()
+            .map(|ty| substitute_within(ty, &map));
+        let written = deferred.generics.as_ref().map(|given| CallArguments {
+            at: given.at,
+            arguments: given
+                .arguments
+                .iter()
+                .map(|(at, argument)| (*at, crate::instance::placed(argument, &map)))
+                .collect(),
+            declined: given.declined.clone(),
+        });
+        // IDX-1, IDX-6, GEN-19b/d/e: the settled owner can make
+        // this call a member or index read before candidate selection.
+        if callable.is_none()
+            && let Some(read) =
+                self.settled_projection(deferred, list.view(), &name, written.as_ref(), arguments)
+        {
+            return Some(read);
+        }
+        self.index_instance_locals();
+        let captured = callable.as_ref().map(|node| node.site());
+        let lifted = deferred.lifted.then(|| list.at());
+        let selected = self.with_position(Modes::CALLABLE, captured, |typer| {
+            typer.with_position(Modes::LIFTED_CALL, lifted, |typer| {
+                typer.call_operator_with(
+                    &name,
+                    &list,
+                    deferred.identity,
+                    expected.as_ref(),
+                    written.as_ref(),
+                    OperatorRead::Replay(ReplayedCall {
+                        arguments,
+                        contextual: &deferred.contextual,
+                        source_expected: deferred.expected.as_ref(),
+                    }),
+                )
+            })
+        });
+        Some(selected)
+    }
+
     /// GEN-19: "`getattr_(x, name)` written with a name that is a
     /// constant (CTRL-15) is the read `x.name` and binds as that read
     /// does." The call names core's `getattr_` with its two arguments, and
@@ -64,8 +176,18 @@ impl<'a> Typer<'a> {
                 && !matches!(base.kind, ExprKind::Unread)
                 && generics.is_none()
                 && matches!(&read, MemberName::Field(_));
+            // GEN-19b, TIME-9: a constant selector naming a dependent
+            // endpoint follows the same child path as a dot.
+            let endpoint = self.modes.naming().is_some()
+                && matches!(read, MemberName::Field(_))
+                && (matches!(base.ty, Type::Parameter { .. } | Type::PackMember { .. })
+                    || super::children::dependent_projection(&base));
             if !guarded
+                && !endpoint
                 && !unsettled
+                // GEN-7, TIME-9: a hook's child of a pack entry waits for the
+                // entry's type, as the dot form does.
+                && self.deferred_pack_selection(&base).is_none()
                 && !language_member(&base.ty, &read)
                 && !self.generic_struct(owner_shape(&base.ty), &read)
             {
@@ -94,8 +216,11 @@ impl<'a> Typer<'a> {
         }) {
             return Some((ExprKind::Unread, Type::Unknown));
         }
-        let ty = if base.ty == over {
-            self.membership_type(item)
+        // GEN-19b, EXPR-7: the layout identifies the field, but the
+        // receiver of this read determines how that field is published.
+        let (layout, atomic) = self.iteration_layout(&base);
+        let ty = if *layout == over {
+            self.membership_type(if atomic { Type::atomic(item) } else { item })
         } else {
             Type::Unknown
         };
@@ -177,7 +302,11 @@ impl<'a> Typer<'a> {
             (key, None)
         };
         let base = self.projection_base_with_hint(container, owner);
-        if !indexes(&base.ty) {
+        // GEN-19d, TIME-9: preserve brackets on a dependent child
+        // when naming an endpoint. Its instance checks the actual key.
+        let endpoint =
+            self.modes.naming().is_some() && super::children::dependent_projection(&base);
+        if !indexes(&base.ty) && !endpoint {
             self.take_back(mark, false);
             // GEN-7b, GEN-7e, GEN-19d: leave admission to the operator.
             // Each instance must classify the read again before selecting
@@ -235,7 +364,12 @@ impl<'a> Typer<'a> {
         }
         let (given, contextual) = read(key)?;
         let key_first = self.key_first(call, key);
-        let (key, value) = if *contextual {
+        // GEN-2e: a constructor that has settled whole has been read.
+        let placed = *contextual
+            && self
+                .settled_alone(&key.retain(), &given.value)
+                .is_none_or(|ty| !whole(&ty));
+        let (key, value) = if placed {
             self.index_instance_locals();
             (key, None)
         } else {
@@ -310,6 +444,7 @@ impl<'a> Typer<'a> {
             kind: LocalKind::Let,
             ty: index.ty.clone(),
             category: self.category(index),
+            holds: None,
         });
         let held = Expr::unsettled(ExprKind::Local(local), index.ty.clone(), index.at);
         let key = std::mem::replace(index.as_mut(), held);
@@ -321,6 +456,7 @@ impl<'a> Typer<'a> {
                     value: Some(key),
                 }],
                 value: Some(Box::new(read)),
+                returns: false,
             },
             ty,
         )
@@ -345,8 +481,9 @@ impl<'a> Typer<'a> {
             self.written_mismatch(written, &base.ty, base.at);
             return false;
         }
-        super::members::index_operand(shape)
-            .is_none_or(|(expected, _)| self.check_written(index, expected, at))
+        super::members::index_operand(shape).is_none_or(|(expected, _)| {
+            self.check_written(index, &expected.without_key_parts(), at)
+        })
     }
 
     /// GEN-7/8: a member's phase or a tuple element's type can settle
@@ -537,9 +674,11 @@ impl<'a> Typer<'a> {
         ));
     }
 
-    /// GEN-8c: the member of `base` whose name each instance gives. Of a
+    /// GEN-8c, CTRL-14, GEN-19b: a graph keeps the base so the deferred
+    /// projection has the same connection category as a direct read. Of a
     /// struct a hook reads the children of, the read keeps its base, so what
-    /// holds of every child is judged where it is declared (TIME-5, FN-16).
+    /// holds of every child is judged where it is declared (TIME-5, FN-16). One of
+    /// a pack entry waits for the entry's own type too (FN-19).
     fn awaited_member(
         &self,
         base: Expr,
@@ -565,7 +704,11 @@ impl<'a> Typer<'a> {
             Type::Unknown,
             at,
         );
-        let kind = if self.modes.hook().is_some() && self.input_of(&member).is_some() {
+        let kind = if self.modes.graph()
+            || self.modes.hook().is_some()
+                && (self.input_of(&member).is_some()
+                    || self.deferred_pack_selection(&member).is_some())
+        {
             member.kind
         } else {
             ExprKind::Unread

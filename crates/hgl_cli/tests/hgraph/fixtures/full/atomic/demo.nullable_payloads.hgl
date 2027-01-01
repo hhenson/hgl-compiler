@@ -49,8 +49,101 @@ fn above_payload(x: i64) -> bool {
 }
 fn guarded_argument(x: i64?) -> bool => x != null && above_payload(x)
 fn guarded_generic<const missing: i64?>(x: i64?) -> bool => x != missing && x > 3
+fn generic_or<const missing: i64?>(x: i64?) -> bool => x == missing || x > 3
+
+# EXPR-6, ERR-12: projections and constructed arguments can require a payload.
+fn bid_above(q: Quote?) -> bool => q != null && q.bid > 3
+fn none_or_above(q: Quote?) -> bool => q == null || q.bid > 3
+fn block_bid(q: Quote?) -> bool => q != null && ({ q }).bid > 3
+fn negated_and(q: Quote?) -> bool => !(q == null) && q.bid > 3
+fn negated_or(q: Quote?) -> bool => !(q != null) || q.bid > 3
+const fn pos(p: tuple<i64, i64>) -> bool => p[0] > 0
+fn check(x: i64?) -> bool => x != null && pos((x, 1))
+fn first_above(p: tuple<i64, i64>?) -> bool => p == null || p[0] > 3
+fn message_matches(e: error?) -> bool => e != null && e.message == "bad"
+struct Price { amount: i64 }
+const fn positive_price(p: Price) -> bool => p.amount > 0
+fn made(x: i64?) -> bool => x == null || positive_price(Price(amount: x))
+fn in_block(x: i64?) -> bool => x != null && ({
+    let greater = x > 3
+    greater
+})
+
+# EXPR-6, ERR-12, CTRL-14: an assignment stands even on the stop path.
+fn step(c: i64, a: i64?, b: i64?) -> tuple<bool, i64?> {
+    var x: i64? = a
+    let fine = x != null && ({
+        x = b
+        c > 0
+    }) && x > 3
+    return (fine, x)
+}
+fn separate(c: i64, b: i64, a: i64?) -> tuple<bool, i64> {
+    var x = c
+    let fine = a == null || ({
+        x = b
+        c < 0
+    }) || a > 3
+    return (fine, x)
+}
+
+# EXPR-6, ERR-12, FN-15: guard aliases and calls taking a var by value.
+fn alias_bid(q: Quote?) -> bool => q != null && ({
+    let current = q
+    current.bid > 3
+})
+fn alias_number(x: i64?) -> bool => x != null && ({
+    let current = x
+    current > 3
+})
+fn sibling(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && (fn(b: i64) -> bool => 10 // b > 0)(y) && x > 3
+}
+fn sibling_bid(c: i64, q: Quote?) -> bool {
+    var y = c
+    return q != null && (fn(b: i64) -> bool => 10 // b > 0)(y) && q.bid > 3
+}
+fn guarded_direct(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && (fn(a: i64, b: i64) -> bool => a > b)(x, y)
+}
+fn guarded_bid(c: i64, q: Quote?) -> bool {
+    var y = c
+    return q != null && (fn(a: i64, b: i64) -> bool => a > b)(q.bid, y)
+}
+fn plain(c: i64, x: i64?) -> bool {
+    let y = c
+    return x != null && (fn(a: i64, b: i64) -> bool => a > b)(x, y)
+}
+fn plain_bid(c: i64, q: Quote?) -> bool {
+    let y = c
+    return q != null && (fn(a: i64, b: i64) -> bool => a > b)(q.bid, y)
+}
 
 test temporal_null_guards {
+    assert eval alias_bid([null]) == [false]
+    assert eval alias_bid([quote(5, 6)]) == [true]
+    assert eval alias_number([null, 5, 2]) == [false, true, false]
+    assert eval sibling([0, 1], [null, 5]) == [false, true]
+    assert eval sibling_bid([0, 1], [null, quote(5, 6)]) == [false, true]
+    assert eval plain([1], [null, 5]) == [false, true]
+    assert eval plain_bid([1], [null, quote(5, 6)]) == [false, true]
+    assert eval guarded_direct([1], [null, 5]) == [false, true]
+    assert eval guarded_bid([1], [null, quote(5, 6)]) == [false, true]
+    assert eval block_bid(q: [null, quote(5, 6), quote(2, 3)]) == [false, true, false]
+    assert eval negated_and(q: [null, quote(5, 6), quote(2, 3)]) == [false, true, false]
+    assert eval negated_or(q: [null, quote(5, 6), quote(2, 3)]) == [true, true, false]
+    assert eval step(c: [1, 1], a: [null, 5], b: [10, 10]) == [(false, 10), (true, 10)]
+    assert eval separate(c: [1, 1], b: [10, 11], a: [null, 2]) == [(true, 10), (false, 11)]
+    assert eval bid_above(q: [null, quote(5, 6), quote(2, 3), null]) == [false, true, false, false]
+    assert eval none_or_above(q: [null, quote(5, 6), quote(2, 3)]) == [true, true, false]
+    assert eval check(x: [null, 5, -1]) == [false, true, false]
+    assert eval first_above(p: [null, (5, 1), (2, 1)]) == [true, true, false]
+    assert eval message_matches(e: [null, error(message: "bad"), error(message: "other")]) ==
+        [false, true, false]
+    assert eval made(x: [null, 5, -1]) == [true, true, false]
+    assert eval in_block(x: [null, 5, 2]) == [false, true, false]
     assert eval above(x: [null, 5, 2, null, 7]) == [false, true, false, false, true]
     assert eval absent_or_above(x: [null, 5, 2, null, 7]) == [true, true, false, true, true]
     assert eval all_above(enabled: [true, true, false, true], x: [null, 5, 5, 7]) ==
@@ -62,6 +155,7 @@ test temporal_null_guards {
     assert eval guarded_selector(x: [null, 5, 2, null]) == [false, true, false, false]
     assert eval guarded_argument(x: [null, 5, 2, null]) == [false, true, false, false]
     assert eval guarded_generic<null>(x: [null, 5, 2, null]) == [false, true, false, false]
+    assert eval generic_or<null>(x: [null, 5, 2, null]) == [true, true, false, true]
 }
 
 # eval-run: compiler, 4 tests: The payload port that hgraph's `TS` of an optional struct is projected to (#2309, #2744) and temporal Boolean guards around nullable payload reads (#4317)

@@ -1,0 +1,290 @@
+# What a node and a branch give beside numbers and texts: an enum, a nullable, several
+# results at once, a dictionary of structs and an `atomic` struct. And what a node keeps.
+module demo.results
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+enum Side { buy = 4, sell, hold }
+
+# TYPE-7: an enum as the input, the state and the result of a node.
+fn turned(side: Side) -> Side {
+    state last: Side = Side.hold
+    when {
+        let before = last
+        last = side
+        if side == before { return Side.hold }
+        return side
+    }
+}
+
+fn signed(side: Side, size: i64) -> i64 {
+    when {
+        switch side {
+            case .buy: { return size }
+            case .sell: { return 0 - size }
+            case .hold: { return 0 }
+        }
+    }
+}
+
+fn picked(on: bool, a: Side, b: Side) -> Side => if on { a } else { b }
+
+test enums {
+    let first = Side.buy
+    assert eval turned([first, Side.buy, Side.sell]) == [Side.buy, Side.hold, Side.sell]
+    assert eval signed([first, _, Side.sell, Side.hold], [3, 4, _, _]) == [3, 4, -4, 0]
+    assert eval picked([true, false], [first, _], [Side.sell, _]) == [first, Side.sell]
+}
+
+# TYPE-14, TYPE-15: a null is published, and is not the silence of a node.
+fn above(x: i64, const floor: i64) -> i64? {
+    when {
+        if x == floor { return }
+        if x < floor { return null }
+        return x
+    }
+}
+
+fn sided(side: Side, size: i64) -> Side? {
+    when { if size > 0 { return side } else { return null } }
+}
+
+fn known(x: i64?) -> bool { when { return x != null } }
+
+fn opened(on: bool, y: i64, x: i64?) -> i64? => if on { x } else { y }
+
+fn nulled(on: bool, x: i64?) -> i64? => if on { x } else { null }
+
+fn passed(x: i64) -> bool => known(x)
+
+test nullables {
+    assert eval above([1, 2, 3], 2) == [null, _, 3]
+    assert eval sided([Side.buy, _], [1, 0]) == [Side.buy, null]
+    assert eval opened([true, false, true], [7, _, _], [null, _, 3]) == [null, 7, 3]
+    assert eval opened([true, _, _], [7, _, _], [_, null, 4]) == [_, null, 4]
+    assert eval nulled([false, true], [5, _]) == [null, 5]
+    assert eval passed([0, 1]) == [true, true]
+}
+
+# CTRL-4, CTRL-14: several results of one selection, each of which ticks alone.
+fn crossed(on: bool, x: i64, y: i64) -> i64 {
+    var a = x
+    var b = y
+    if on {
+        a = y
+        b = x
+    }
+    return a * 10 + b
+}
+
+fn ticks(a: i64, b: i64) -> i64 {
+    when {
+        var seen = 0
+        if modified(a) { seen += 1 }
+        if modified(b) { seen += 2 }
+        return seen
+    }
+}
+
+fn ticked(on: bool, x: i64, y: i64) -> i64 {
+    var a = x
+    var b = y
+    if on {
+        a = y
+        b = x
+    }
+    return ticks(a, b)
+}
+
+fn weighed(n: f64, q: Quote) -> f64 {
+    when valid(n) && all_valid(q) { return (q.ask - q.bid) * n }
+}
+
+fn weighed_by(up: bool, x: f64, q: Quote) -> f64 {
+    var n = x
+    var last = q
+    if up {
+        n = q.bid
+        last = Quote(bid: q.ask, ask: q.bid)
+    }
+    return weighed(n, last)
+}
+
+fn beside(on: bool, x: i64, y: i64) -> i64 {
+    var last = x
+    let made = if on {
+        last = y
+        x + 1
+    } else { y }
+    return made * 100 + last
+}
+
+fn routed(route: i64, x: i64, y: i64) -> i64 {
+    var a = x
+    var b = y
+    switch route {
+        case 1: a = y
+        case 2: b = x
+        default: {
+            a = y
+            b = x
+        }
+    }
+    return a * 10 + b
+}
+
+test several {
+    assert eval crossed([true, false, _], [1, _, 3], [2, _, _]) == [21, 12, 32]
+    assert eval ticked([true, _, _, false], [1, 3, _, _], [2, _, 4, _]) == [3, 2, 1, 3]
+    assert eval weighed_by([true, false, _], [2.0, _, 3.0], [Quote(bid: 1.0, ask: 4.0), _, _]) == [-3.0, 6.0, 9.0]
+    assert eval beside([true, false], [1, _], [2, _]) == [202, 201]
+    assert eval routed([1, 2, 3], [1, _, _], [2, _, _]) == [22, 11, 21]
+}
+
+# CTRL-13, TYPE-9: a part of an entry ticks alone, and a new branch gives the whole change.
+fn booked(live: bool, book: dict<str, Quote>, held: dict<str, Quote>) -> dict<str, Quote> {
+    return if live { book } else { held }
+}
+
+fn bid_moves(book: dict<str, Quote>) -> f64 {
+    when modified(book["a"].bid) { return book["a"].bid }
+}
+
+fn live_bid(live: bool, book: dict<str, Quote>, held: dict<str, Quote>) -> f64 {
+    return bid_moves(booked(live, book, held))
+}
+
+fn gap(q: atomic<Quote>) -> f64 { when { return q.ask - q.bid } }
+
+fn quoted(on: bool, a: atomic<Quote>, b: atomic<Quote>) -> atomic<Quote> => if on { a } else { b }
+
+fn quoted_gap(on: bool, a: atomic<Quote>, b: atomic<Quote>) -> f64 => gap(quoted(on, a, b))
+
+test entries_and_atoms {
+    assert eval booked([true, _, false, true], [
+        {"a": Quote(bid: 1.0, ask: 2.0), "b": Quote(bid: 3.0, ask: 4.0)},
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1.5)}),
+        _,
+        _,
+    ], [{"a": Quote(bid: 5.0, ask: 6.0)}, _, _, _]) == [
+        {"a": Quote(bid: 1.0, ask: 2.0), "b": Quote(bid: 3.0, ask: 4.0)},
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1.5)}),
+        {"a": Quote(bid: 5.0, ask: 6.0)},
+        {"a": Quote(bid: 1.5, ask: 2.0), "b": Quote(bid: 3.0, ask: 4.0)},
+    ]
+    assert eval live_bid([true, _, _, false], [
+        {"a": Quote(bid: 1.0, ask: 2.0)},
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(ask: 3.0)}),
+        delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1.5)}),
+        _,
+    ], [{"a": Quote(bid: 5.0, ask: 6.0)}, _, _, _]) == [1.0, _, 1.5, 5.0]
+    assert eval quoted_gap([true, false, _], [Quote(bid: 1.0, ask: 2.0), _, _], [Quote(bid: 1.0, ask: 5.0), _, Quote(bid: 1.0, ask: 9.0)]) == [1.0, 4.0, 8.0]
+}
+
+# TIME-5, TIME-6: a `state` or a `cache` holds any ordinary value.
+fn recent(x: i64) -> i64 {
+    state seen: list<i64> = [0, 0]
+    when {
+        seen[0] = seen[1]
+        seen[1] = x
+        return seen[0] * 10 + seen[1]
+    }
+}
+
+fn tally(word: str) -> i64 {
+    state counts: dict<str, i64> = {:}
+    when {
+        if has(counts, word) { counts[word] += 1 } else { counts[word] = 1 }
+        return counts[word]
+    }
+}
+
+fn members(x: i64) -> i64 {
+    state met: set<i64> = {,}
+    when {
+        let before = len(met)
+        met = {x, 0}
+        return before * 10 + len(met)
+    }
+}
+
+fn moved(q: Quote) -> f64 {
+    cache before: Quote = Quote(bid: 0.0, ask: 0.0)
+    when all_valid(q) {
+        let step = q.bid - before.bid
+        before = q
+        return step
+    }
+}
+
+fn lasting(x: i64?) -> i64 {
+    state last: i64? = null
+    when {
+        let before = last
+        last = x
+        if before != null { return before }
+        return -1
+    }
+}
+
+fn paired(x: i64) -> i64 {
+    state pair: tuple<i64, i64> = (0, 0)
+    when {
+        pair = (x, pair[0])
+        return pair[0] - pair[1]
+    }
+}
+
+fn rows(x: i64) -> i64 {
+    cache row: list<i64, 2> = [0, 0]
+    when {
+        row = [row[1], x]
+        return row[0]
+    }
+}
+
+test kept {
+    assert eval recent([1, 2, 3]) == [1, 12, 23]
+    assert eval tally(["a", "b", "a"]) == [1, 1, 2]
+    assert eval members([0, 5]) == [1, 12]
+    assert eval moved([Quote(bid: 1.0, ask: 2.0), delta<Quote>(bid: 4.0)]) == [1.0, 3.0]
+    assert eval lasting([null, 3, 4]) == [-1, -1, 3]
+    assert eval paired([5, 7]) == [5, 2]
+    assert eval rows([1, 2, 3]) == [0, 1, 2]
+}
+
+# ERR-5, ERR-12, CTRL-6, EXPR-7: what fails has published what came before it.
+fn beyond(x: i64) -> i64 {
+    state seen: list<i64> = [0, 0]
+    when {
+        seen[x] = x
+        return seen[x]
+    }
+}
+
+fn needed(x: i64?) -> i64 { when { return x } }
+
+fn needed_from(on: bool, x: i64?) -> i64 => needed(nulled(on, x))
+
+fn strict(route: i64, x: i64, y: i64) -> i64 {
+    var a = x
+    var b = y
+    switch route {
+        case 1: {
+            a = y
+            b = x
+        }
+    }
+    return a * 10 + b
+}
+
+test failures {
+    assert raises("value.index_out_of_range") { eval beyond([1, 2]) }
+    assert raises("value.null") { eval needed_from([true, false], [5, _]) }
+    assert raises("switch.unmatched") { eval strict([1, 4], [1, _], [2, _]) }
+}
+
+# eval-run: compiler, 6 tests: enums, nullables, several results and cells of every type, by one record for both targets

@@ -162,8 +162,8 @@ fn nullable_atomic_type_descriptors_share_one_identity() {
         let source = format!(
             "module m\n\
              fn repeated(b: {other}, a: atomic<i64?>?) -> i64 {{\n\
-                 let members: set<Type> = [type(a), type(b)]\n\
-                 let descriptor_map: dict<Type, i64> = [type(a): 1, type(b): 2]\n\
+                 let members: set<Type> = {{type(a), type(b)}}\n\
+                 let descriptor_map: dict<Type, i64> = {{type(a): 1, type(b): 2}}\n\
                  return 0\n\
              }}\n"
         );
@@ -934,7 +934,7 @@ test nested_and_constructor {
         "m.hgl",
         "module m\nstruct Plain { value: i64 }\n\
          const fn good() { let whole = delta<Plain>(value: 1)\n\
-         let added = delta<set<str>>(added: [\"a\"]) }\n",
+         let added = delta<set<str>>(added: {\"a\",}) }\n",
     )]);
     assert_eq!(
         ordinary.summary(),
@@ -1268,8 +1268,8 @@ fn contextual_type_slots_keep_value_only_lookup_diagnostics_separate() {
         r#"module m
 struct Box<T> { value: T }
 const fn outer(var Type: i64) -> Type {
-    let query = fn() -> Type => type(Box<Type>(value: type(1)))
-    return query()
+    let query = (fn() -> Type => type(Box<Type>(value: type(1))))()
+    return query
 }
 "#,
     )]);
@@ -1437,7 +1437,7 @@ fn an_instance_type_query_keeps_selected_operand_diagnostics() {
         r#"module m
 operator items<T, C>(value: T) -> C
 impl const fn items<T>(value: T) -> list<i64, 2> => [1, 2]
-impl const fn items(value: bool) -> set<i64> => [3]
+impl const fn items(value: bool) -> set<i64> => {3,}
 const fn kind<T>(value: T) -> Type => type(items(value)[0])
 const fn concrete() -> Type => kind(true)
 "#,
@@ -1553,8 +1553,11 @@ const fn original<T>(x: T, tag: Type = type(sample(make<T>()))) -> Type => tag
                     .unwrap(),
                 declaration,
             ),
-            &[hgl_analyser::Argument::Type(Type::Scalar(argument))],
-            &[],
+            hgl_analyser::DefaultInputs {
+                generics: &[hgl_analyser::Argument::Type(Type::Scalar(argument))],
+                type_packs: &[],
+                ..Default::default()
+            },
             &signature.parameters[1],
             &mut diagnostics,
         );
@@ -1576,7 +1579,7 @@ fn omitted_type_query_defaults_keep_selected_operand_errors() {
         r#"module m
 operator items<T, R>(value: T) -> R
 impl const fn items<T>(value: T) -> list<i64> => [1]
-impl const fn items(value: list<str>) -> set<i64> => [2]
+impl const fn items(value: list<str>) -> set<i64> => {2,}
 const fn make<T>() -> list<T> => []
 const fn original<T>(value: T, tag: Type = type(items(make<T>())[0])) -> Type => tag
 const fn concrete() -> Type => original("one")
@@ -1677,8 +1680,11 @@ const fn single() -> str => inspect(("one",))
                 .as_ref()
                 .unwrap(),
             (module, declaration),
-            callee.generics(),
-            callee.type_packs(),
+            hgl_analyser::DefaultInputs {
+                generics: callee.generics(),
+                type_packs: callee.type_packs(),
+                ..Default::default()
+            },
             &signature.parameters[1],
             &mut diagnostics,
         );
@@ -1876,6 +1882,34 @@ fn indexed_inherited_storage_follows_the_expanded_pack() {
         };
         assert_eq!(codes, expected, "{ty}\n{}", checked.report);
     }
+}
+
+/// TYPE-16, TYPE-18, GEN-10c: two applications of one struct in a delta are
+/// two where they select two members, in either order, whatever stands before
+/// the selecting argument, with a type parameter still free, and where the
+/// selecting value is inside a type argument (#4527).
+#[test]
+fn each_selected_member_of_a_tuple_delta_is_checked() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pick<...Ts, const k: i64, const n: i64> { value: Ts[k] }
+struct Free<...Ts, U, const k: i64> { value: Ts[k]
+    other: list<U> }
+struct Held<T> { value: T }
+struct Nested<...Ts, const k: i64> { value: Ts[k] }
+struct Through<const k: i64> { inner: Nested<Pick<i64, Type, k, 7>, str, 0> }
+const fn last(x: delta<tuple<Pick<i64, Type, 0, 7>, Pick<i64, Type, 1, 7>>>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn first(x: delta<tuple<Pick<i64, Type, 1, 7>, Pick<i64, Type, 0, 7>>>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn whole(x: delta<tuple<Pick<i64, Type, 0, 7>, Pick<i64, Type, 0, 8>>>) {}
+const fn open_last<U>(x: delta<tuple<Free<i64, Type, U, 0>, Free<i64, Type, U, 1>>>, y: Held<U>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn open_first<U>(x: delta<tuple<Free<i64, Type, U, 1>, Free<i64, Type, U, 0>>>, y: Held<U>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn open_whole<U>(x: delta<tuple<Free<i64, Type, U, 0>, Free<i64, str, U, 1>>>, y: Held<U>) {}
+const fn through(x: delta<tuple<Through<0>, Through<1>>>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn through_first(x: delta<tuple<Through<1>, Through<0>>>) {} #! shape/delta.unsupported_shape TYPE-16
+const fn through_whole(x: delta<tuple<Through<0>, Through<0>>>) {}
+"#,
+    )]);
 }
 
 /// GEN-7/13: a generic value key must also trigger the existing making-
@@ -2596,7 +2630,9 @@ struct S {{
         );
         let checked = common::check_broken(&[("m.hgl", &source)]);
         assert_eq!(checked.front_end_errors > 0, arguments.is_empty());
-        assert!(checked.findings.is_empty(), "{}", checked.report);
+        // UNIT-13, TYPE-10: a size admits no `if`.
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/list.size");
         let written = checked
             .program
             .module("m")

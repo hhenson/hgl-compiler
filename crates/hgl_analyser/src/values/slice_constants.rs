@@ -276,11 +276,15 @@ impl<'a> Typer<'a> {
             }
             Ok(_) => {
                 let reported = self.results.diagnostics.len();
-                self.report_failed_constant(part, ty, part.at(), "this part of a slice");
+                self.report_failed_computation(part, ty, part.at(), "this part of a slice");
                 if self.results.diagnostics.len() != reported {
                     return Part::Rejected;
                 }
-                crate::constant::unknown_reason(self.env.program, (part.owner, part.used))
+                crate::constant::unknown_reason(
+                    self.env.program,
+                    (part.owner, part.used),
+                    &self.constants,
+                )
             }
             Err(Fault::NotConstant) => "it is known only when the program runs",
             // Reported where the constant is declared, or by the fit.

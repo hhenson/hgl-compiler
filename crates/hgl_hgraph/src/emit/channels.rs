@@ -34,7 +34,8 @@ use hgl_analyser::hir::{Bind, Body, ReceivingForm, ServiceMember};
 use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::services::{
-    AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, ServicePlan, ServiceTypes, Sites,
+    AdaptorBody, BodyId, ChannelInput, ChannelSite, ChannelWiring, Composed, Received, ServicePlan,
+    ServiceTypes, Sites,
 };
 use hgl_lower::wire::Call;
 
@@ -43,7 +44,7 @@ use super::graphs::WIRING;
 use super::names;
 use super::provider::declared_type;
 use super::reasons;
-use super::services::RunServices;
+use super::services::{HeldOptions, RunServices};
 use super::statements::Scope;
 use super::types::{enum_member, enum_name};
 
@@ -67,7 +68,7 @@ impl Emitter<'_> {
     fn channel_types(&mut self, ends: &ServiceTypes, at: Location) -> Option<String> {
         self.piece.channels = true;
         let mut schema = |ty: &Option<Type>| match ty {
-            Some(ty) => self.temporal_schema(ty, at),
+            Some(ty) => self.crossing_schema(ty, at),
             None => Some("void".to_string()),
         };
         Some(format!(
@@ -109,14 +110,50 @@ impl Emitter<'_> {
         &mut self,
         adaptor: &AdaptorBody,
         names: &names::LocalNames,
+        body: &mut Scope,
+        checks: &mut Vec<String>,
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let mut scope = Scope::with_names(self.program, &adaptor.body, names.clone());
         // What is said of the calls of one channel, by the first of them.
         let mut groups: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        // SVC-16: validate a skipped call without choosing how to receive.
+        for (local, limit) in &adaptor.burst_checks {
+            self.piece.channels = true;
+            let name = names.local(&adaptor.body.locals, *local);
+            let most = self.expression(&mut scope, limit);
+            lines.append(&mut scope.before);
+            lines.push(format!("{LIBRARY}::check_burst({name}, {most});"));
+        }
         for called in &adaptor.calls {
             self.piece.channels = true;
             let name = names.local(&adaptor.body.locals, called.name);
+            let mut alternatives = self
+                .sites
+                .map(|sites| sites.alternatives(called.call))
+                .unwrap_or_default();
+            // SVC-13: even a single conditional call needs a record
+            // when its member may be read independently of the call.
+            if alternatives.is_empty()
+                && !called.members.is_empty()
+                && self
+                    .sites
+                    .is_some_and(|sites| sites.channels[called.call].composed != Composed::Once)
+            {
+                alternatives.push(called.call);
+            }
+            if self
+                .sites
+                .is_some_and(|sites| sites.channels[called.call].composed == Composed::MemberOnly)
+            {
+                // Keep its port slot, without registering a possible caller.
+                if let Some(&first) = alternatives.first() {
+                    groups.entry(first).or_default().push(format!(
+                        "{{.name = {name}, .form = {LIBRARY}::Form::plain, .member_only = true}}"
+                    ));
+                }
+                continue;
+            }
             let (form, most) = match &called.received {
                 Received::Each => (form(None), None),
                 Received::Conflate => (form(Some(ReceivingForm::Conflate)), None),
@@ -125,8 +162,7 @@ impl Emitter<'_> {
             let most = most.map(|most| self.expression(&mut scope, most));
             lines.append(&mut scope.before);
             let most = most.map(|most| format!(", {most}")).unwrap_or_default();
-            let alternatives = self.sites.map(|sites| sites.alternatives(called.call));
-            match alternatives.unwrap_or_default().first() {
+            match alternatives.first() {
                 Some(&first) => {
                     let said = format!("{{{name}, {form}{most}}}");
                     groups.entry(first).or_default().push(said);
@@ -140,11 +176,22 @@ impl Emitter<'_> {
                 "[[maybe_unused]] const {LIBRARY}::CallSites {sites}{{{}}};",
                 said.join(", ")
             ));
+            let called = &adaptor.calls[first];
+            if !called.members.is_empty() {
+                checks.push(format!("{sites}.check_members();"));
+                if said.len() == 1 {
+                    let start = called.name + ChannelInput::ALL.len();
+                    for local in start..start + called.members.len() {
+                        body.channel_members.insert(local, sites.clone());
+                    }
+                }
+            }
             for member in &adaptor.chosen {
                 if member.of.first().map(|(call, _)| *call) != Some(first) {
                     continue;
                 }
                 let local = |local: usize| names.local(&adaptor.body.locals, local);
+                body.channel_members.insert(member.local, sites.clone());
                 let of: Vec<String> = member.of.iter().map(|(_, one)| local(*one)).collect();
                 lines.push(format!(
                     "[[maybe_unused]] const auto {} = {sites}.member({WIRING}, {{{}}});",
@@ -158,12 +205,16 @@ impl Emitter<'_> {
 
     /// Has `run` open the instance of the channel that `bind`, of a native
     /// adaptor, serves in the graph `graph` of `plan` (SVC-30), and gives
-    /// the name of what the graph that calls it is given.
+    /// the name of what the graph that calls it is given. `bounds` is
+    /// what [`Emitter::native_bounds`] gave for the binding, and `held` has
+    /// the options it evaluated for an earlier graph.
     pub(super) fn serve_native(
         &mut self,
         plan: &ServicePlan,
         graph: usize,
         (bind, written_in): (&Bind, &Body),
+        bounds: &str,
+        held: &mut HeldOptions,
         run: &mut RunServices,
     ) -> Option<String> {
         let program = self.program;
@@ -188,24 +239,7 @@ impl Emitter<'_> {
             run.options
                 .insert(usize::from(run.pools), (bind.at, declared));
         }
-        // SVC-20, SVC-44: the bounds, and then the adaptor's own options.
-        let mut bounds = vec![
-            ("max_pending", &bind.max_pending),
-            ("max_status_pending", &bind.max_status_pending),
-        ];
-        bounds.sort_by_key(|(_, value)| value.as_ref().map(|value| value.at.span.start));
-        let mut settings = BTreeMap::new();
-        let mut scope = Scope::cold(program, written_in);
-        for (name, value) in bounds {
-            let Some(value) = value else { continue };
-            let written = self.expression(&mut scope, value);
-            let held = names::temporary("option", self.temporary());
-            let mut lines = std::mem::take(&mut scope.before);
-            lines.push(format!("const ::hgraph::Int {held} = {written};"));
-            run.options.push((bind.at, lines.join("\n")));
-            settings.insert(name, format!(", .{name} = {held}"));
-        }
-        let options = self.bind_options(bind, None, written_in, run)?;
+        let options = self.bind_options(bind, None, written_in, held, run)?;
 
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];
@@ -213,7 +247,7 @@ impl Emitter<'_> {
         let types = self.channel_types(&ends, bind.at)?;
         let mut made = Converters::new(module, bind.at);
         let received = match &ends.result {
-            Some(ty) => self.changed(&mut made, ty, 0)?,
+            Some(ty) => self.changed(&mut made, ty, 0, Way::In)?,
             None => None,
         };
         let sent = match &ends.value {
@@ -229,23 +263,61 @@ impl Emitter<'_> {
             .map(|made| format!(", {}", made.unwrap_or_else(|| AS_IT_IS.into())))
             .collect();
         let name = services.name(program, served.instance);
-        let path = composed.path.as_deref().unwrap_or_default();
+        // SVC-3, CSVC-30: an empty path still names a distinct instance.
+        let path = composed
+            .path
+            .as_deref()
+            .map_or_else(|| "::std::nullopt".to_string(), names::string);
         // A failure names the channel as HGL writes it, its path beside it.
         let channel =
             program.instance_text(instance.interface, &instance.generics, &instance.type_packs);
         run.opening.append(&mut made.declared);
         let opened = names::temporary("channel", self.temporary());
+        let site = if self.position.is_some() {
+            format!(", {}", self.source_location(bind.at))
+        } else {
+            String::new()
+        };
         run.opening.push(format!(
             "[[maybe_unused]] const auto {opened} = {LIBRARY}::serve<{provider}, {types}>({WIRING}, adaptors_, {}, \
-             {provider}::options{{{}}}, {{.names = {{{}, {}, {}}}{}}}{crossings});",
+             {provider}::options{{{}}}, {{.names = {{{}, {}, {}{site}}}{}}}{crossings});",
             names::string(&name),
             options.join(", "),
             names::string(adaptor),
             names::string(&channel),
-            names::string(path),
-            settings.into_values().collect::<String>(),
+            path,
+            bounds,
         ));
         Some(opened)
+    }
+
+    /// Holds the bounds that `bind`, of a native adaptor, writes for its
+    /// queues in the options of `run` (SVC-20, SVC-44), each declared with
+    /// `constant`. Gives what sets them, `, .max_pending = ...`.
+    pub(super) fn native_bounds(
+        &mut self,
+        bind: &Bind,
+        written_in: &Body,
+        constant: &str,
+        run: &mut RunServices,
+    ) -> String {
+        let mut bounds = vec![
+            ("max_pending", &bind.max_pending),
+            ("max_status_pending", &bind.max_status_pending),
+        ];
+        bounds.sort_by_key(|(_, value)| value.as_ref().map(|value| value.at.span.start));
+        let mut settings = BTreeMap::new();
+        let mut scope = Scope::cold(self.program, written_in);
+        for (name, value) in bounds {
+            let Some(value) = value else { continue };
+            let written = self.expression(&mut scope, value);
+            let option = names::temporary("option", self.temporary());
+            let mut lines = std::mem::take(&mut scope.before);
+            lines.push(format!("{constant} ::hgraph::Int {option} = {written};"));
+            run.options.push((bind.at, lines.join("\n")));
+            settings.insert(name, format!(", .{name} = {option}"));
+        }
+        settings.into_values().collect()
     }
 
     /// What the graph `graph` of `plan` is given of each channel that its
@@ -263,16 +335,40 @@ impl Emitter<'_> {
             return Some(given);
         };
         for (place, call) in sites.channels.iter().enumerate() {
-            let mut sends = plan.sends.iter();
-            let send = sends.find(|send| send.graph == graph && send.call == place)?;
-            let channel = opened.get(&send.instance)?;
-            given.push(names::string(&services.name(self.program, send.instance)));
+            if call.composed == Composed::MemberOnly {
+                // SVC-13: no instance supplies these ports. Wiring rejects
+                // any actual read unless a different site was composed.
+                let silent =
+                    |ty: &str| format!("::hglrt::never<::hgraph::TS<::hglrt::{ty}>>({WIRING})");
+                given.push(names::string(""));
+                given.push(silent("i64"));
+                if sites.reads(call.channel, ServiceMember::Status) {
+                    given.push(silent("channel_status"));
+                }
+                if sites.reads(call.channel, ServiceMember::Error) {
+                    given.push(silent("error"));
+                }
+                continue;
+            }
+            let instance = plan
+                .sends
+                .iter()
+                .find(|send| send.graph == graph && send.call == place)?
+                .instance;
+            let channel = opened.get(&instance)?;
+            given.push(names::string(&services.name(self.program, instance)));
             given.push(format!("{channel}.wake"));
             for member in [ServiceMember::Status, ServiceMember::Error] {
                 if sites.reads(call.channel, member) {
                     given.push(format!("{channel}.{}", member.as_str()));
                 }
             }
+        }
+        for bound in &plan.graphs[graph].burst_checks {
+            let name = bound
+                .map(|id| services.name(self.program, id))
+                .unwrap_or_default();
+            given.push(names::string(&name));
         }
         Some(given)
     }
@@ -290,6 +386,9 @@ impl Emitter<'_> {
         let value = names::temporary("value", depth);
         let members =
             match ty {
+                // CSVC-20.7, TYPE-16a: a delta sent as a value crosses
+                // in the same shape as the underlying type's change.
+                Type::Delta(inner) => return self.changed(made, inner, depth, way),
                 Type::Atomic(inner) => return self.crossed(made, inner, depth, way),
                 Type::Nullable(inner)
                 | Type::List { element: inner, .. }
@@ -396,33 +495,38 @@ impl Emitter<'_> {
         Some(format!("{theirs}{{{}}}", fields.join(", ")))
     }
 
-    /// The function that makes the program's `delta<R>` of what a provider
-    /// offers of R, `ty` (TYPE-16, CSVC-20), or of a part of one. As
-    /// [`Emitter::crossed`] otherwise.
+    /// Convert a change in either direction (TYPE-16, CSVC-20.7).
+    /// As in [`Emitter::crossed`], shared C++ types need no converter.
     fn changed(
         &mut self,
         made: &mut Converters,
         ty: &Type,
         depth: usize,
+        way: Way,
     ) -> Option<Option<String>> {
         // What makes each member's delta, where the members differ.
         let members = match ty {
+            Type::RollingWindow { .. } => {
+                return self.crossed(made, &Type::delta(ty.clone()), depth, way);
+            }
             Type::Atomic(whole) => match &**whole {
                 // TYPE-16b: its delta is an optional of the whole payload.
-                Type::Nullable(payload) => self.crossed(made, payload, depth + 1, Way::In)?,
-                whole => return self.crossed(made, whole, depth, Way::In),
+                Type::Nullable(payload) => self.crossed(made, payload, depth + 1, way)?,
+                whole => return self.crossed(made, whole, depth, way),
             },
             // The `?` marks a field that may be left out (TYPE-16).
-            Type::Nullable(inner) if matches!(**inner, Type::Atomic(_)) => {
-                return self.changed(made, inner, depth);
+            Type::Nullable(inner)
+                if matches!(**inner, Type::Atomic(_) | Type::RollingWindow { .. }) =>
+            {
+                return self.changed(made, inner, depth, way);
             }
             Type::Nullable(inner) | Type::List { element: inner, .. } => {
-                self.changed(made, inner, depth + 1)?
+                self.changed(made, inner, depth + 1, way)?
             }
-            Type::Set(member) => self.crossed(made, member, depth + 1, Way::In)?,
+            Type::Set(member) => self.crossed(made, member, depth + 1, way)?,
             Type::Dict { key, value: held } => {
-                let key = self.crossed(made, key, depth + 1, Way::In)?;
-                both(key, self.changed(made, held, depth + 1)?)
+                let key = self.crossed(made, key, depth + 1, way)?;
+                both(key, self.changed(made, held, depth + 1, way)?)
             }
             // TYPE-16c: `updated` alone holds what differs.
             Type::Tuple(positions) => {
@@ -431,7 +535,7 @@ impl Emitter<'_> {
                 let mut parts = Vec::new();
                 for (position, ty) in positions.iter().enumerate() {
                     let part = format!("::std::get<{position}>({updated})");
-                    parts.push(match self.changed(made, ty, depth + 2)? {
+                    parts.push(match self.changed(made, ty, depth + 2, way)? {
                         Some(changed) => {
                             same = false;
                             format!("{LIBRARY}::within({part}, {changed})")
@@ -453,49 +557,66 @@ impl Emitter<'_> {
                 ..
             } => {
                 let of = (*owner, *declaration);
-                if let Some(name) = made.named.get(&(Crossed::Change, of)) {
+                if let Some(name) = made.named.get(&(Crossed::Change(way), of)) {
                     return Some(Some(name.clone()));
                 }
-                let body = self.changed_struct(made, ty, of)?;
-                return Some(Some(self.name(made, (Crossed::Change, of), &body)));
+                let body = self.changed_struct(made, ty, of, way)?;
+                return Some(Some(self.name(made, (Crossed::Change(way), of), &body)));
             }
-            other => return self.crossed(made, other, depth, Way::In),
+            other => return self.crossed(made, other, depth, way),
         };
         let Some(members) = members else {
             return Some(None);
         };
-        let delta = self.written_type(&Type::delta(ty.clone()), made.at)?;
+        let delta = self.change_target(made, ty, way)?;
         let value = names::temporary("value", depth);
+        self.piece.channels = true;
         let body = format!("{LIBRARY}::change<{delta}>({value}, {members})");
         Some(Some(convert(depth, &body)))
     }
 
-    /// The program's delta of the struct `of`, which `ty` is, for `value_00_`,
-    /// the provider's: that of each field, where it has one.
+    /// The receiving side's C++ type for a change of `ty`.
+    fn change_target(&mut self, made: &Converters, ty: &Type, way: Way) -> Option<String> {
+        match way {
+            Way::In => self.written_type(&Type::delta(ty.clone()), made.at),
+            Way::Out => super::provider::provider_delta(self.program, made.module, ty),
+        }
+    }
+
+    /// Convert each present field of a struct delta in the same direction.
     fn changed_struct(
         &mut self,
         made: &mut Converters,
         ty: &Type,
         of: (usize, usize),
+        way: Way,
     ) -> Option<String> {
         let declared = &self.program.modules[of.0];
         let Detail::Struct(read) = &declared.details[of.1] else {
             return None;
         };
-        let delta = self.written_type(&Type::delta(ty.clone()), made.at)?;
+        let delta = self.change_target(made, ty, way)?;
         let mut fields = Vec::new();
         for member in &read.members {
             let field = field(&member.name);
-            fields.push(match self.changed(made, &member.ty, 1)? {
-                Some(made) => format!("{LIBRARY}::within({field}, {made})"),
+            fields.push(match self.changed(made, &member.ty, 1, way)? {
+                Some(made) => {
+                    self.piece.channels = true;
+                    format!("{LIBRARY}::within({field}, {made})")
+                }
                 None => field,
             });
         }
         // TYPE-16i: the delta's last member names what lost its value.
-        fields.push(format!(
-            "{LIBRARY}::lost_fields<{delta}>({}.removed)",
-            names::temporary("value", 0)
-        ));
+        let value = names::temporary("value", 0);
+        fields.push(match way {
+            Way::In => {
+                // NATIVE-6: a property can need this helper without a channel.
+                self.piece.channels = true;
+                format!("{LIBRARY}::lost_fields<{delta}>({value}.removed)")
+            }
+            Way::Out => format!("{value}.removed_"),
+        });
         Some(format!("{delta}{{{}}}", fields.join(", ")))
     }
 
@@ -518,8 +639,8 @@ impl Emitter<'_> {
 enum Crossed {
     /// A whole value.
     Whole(Way),
-    /// The program's delta, of the provider's.
-    Change,
+    /// A delta going to the program or to the provider.
+    Change(Way),
 }
 
 /// The functions that convert between the program and one provider. Each struct

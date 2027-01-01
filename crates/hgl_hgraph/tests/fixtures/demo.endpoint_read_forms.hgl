@@ -8,14 +8,16 @@ module demo.endpoint_read_forms
 fn partial_pairs(step: i64) -> list<tuple<i64, i64>, 2> {
     when {
         let change: delta<tuple<i64, i64>> = if step == 0 { (3, null) } else { (null, 4) }
-        return delta<list<tuple<i64, i64>, 2>>(updated: [0: change])
+        return delta<list<tuple<i64, i64>, 2>>(updated: {0: change})
     }
 }
 
 fn read_pair(pairs: list<tuple<i64, i64>, 2>, position: i64) -> tuple<i64, i64> {
     when {
         let child = pairs[position]
-        return child # consuming read
+        # TIME-7, ERR-14: `return child` would pass the delta on and read no value.
+        var held = child # consuming read
+        return held
     }
 }
 
@@ -33,7 +35,7 @@ fn generic_child_is_null<T>(parts: list<T, 2>, index: i64) -> bool {
 }
 
 fn publish_nullable_child(index: i64) -> list<i64?, 2> {
-    when { return delta<list<i64?, 2>>(updated: [index: delta<i64?>()]) }
+    when { return delta<list<i64?, 2>>(updated: {index: delta<i64?>()}) }
 }
 
 fn compare_partial_nullable_child(index: i64, probe: i64) -> bool =>
@@ -46,7 +48,7 @@ test generic_nullable_child_still_raises_if_unset {
 # ERR-14 and ERR-15: a comparison with null takes the nullable form
 # of a runtime-checked child, directly or through its bound endpoint.
 fn publish_scalar_child(index: i64, value: i64) -> list<i64, 2> {
-    when { return delta<list<i64, 2>>(updated: [index: value]) }
+    when { return delta<list<i64, 2>>(updated: {index: value}) }
 }
 
 fn plain_scalar_child(parts: list<i64, 2>, index: i64) -> i64 {
@@ -72,7 +74,7 @@ fn bound_nested(values: dict<str, dict<str, dict<str, i64>>>) -> i64 {
 }
 
 test bound_nested_child_failure_points_to_the_read {
-    assert eval bound_nested(values: [["a": ["b": []]]]) == [1]
+    assert eval bound_nested(values: [{"a": {"b": {:}}}]) == [1]
 }
 
 fn bound_single(values: dict<str, dict<str, dict<str, i64>>>) -> i64 {
@@ -83,6 +85,6 @@ fn bound_single(values: dict<str, dict<str, dict<str, i64>>>) -> i64 {
 }
 
 test bound_single_child_failure_points_to_the_read {
-    assert eval bound_single(values: [["a": ["b": []]]]) == [1]
+    assert eval bound_single(values: [{"a": {"b": {:}}}]) == [1]
 }
 # eval-run: compiler, 5 tests: baseline 2026-12-06

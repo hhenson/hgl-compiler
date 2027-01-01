@@ -2,23 +2,30 @@
 //! A designation stays inside the producer. Its reader takes a connection
 //! of the selected type (FN-16, TIME-10).
 
+use std::collections::HashMap;
+
 use hgl_analyser::hir::{Expr, ExprKind, Raise, UnaryOperator, Value};
 use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 
 use super::calls::{Order, default_operand};
-use super::reads::{Read, ReadKind, property};
+use super::reads::property;
 use super::shape::IndexSource;
 use super::{Builder, Operand, Unwritten, Wired};
 use crate::calls::{applied_field_default, field_default, fields_of};
 use crate::reasons;
 use crate::selection::bind_expression;
 use crate::statement::{self, Ordinary};
-use crate::types::fixed_list_size;
+use crate::types::{fixed_list_size, has_members};
+use crate::work::{Work, note};
 
 /// EXPR-7, TIME-9: how a child is identified in its parent.
 #[derive(Debug, Clone)]
 pub enum Selector {
+    /// TYPE-9, TIME-9: the V of a `V?` whose V has parts or members.
+    /// V's children are the nullable's own, so this selects them and is no
+    /// evaluation: nothing is read, and a null leaves each of them invalid.
+    Payload,
     /// TYPE-9: a struct field or tuple position. An atomic parent publishes
     /// the whole value, so the selected type determines the field's output.
     Member {
@@ -47,6 +54,24 @@ pub enum Selector {
         /// The key's own source location.
         at: Location,
     },
+    /// TYPE-9, GEN-21b.2: an entry of the dictionary an atomic holds, or a
+    /// part of one. The entry has no endpoint to follow, so each publication
+    /// of the dictionary or the key reads it again, and a key that is not
+    /// there fails the read.
+    Entry {
+        /// The connection supplying the key, including an FN-3 constant.
+        key: Result<Operand, Unwritten>,
+        /// GEN-21a.2: the type of that connection. A key that is an ordinary
+        /// value is given whole, as an atomic.
+        key_ty: Box<Type>,
+        /// The key's own source location.
+        at: Location,
+        /// The fields and tuple positions read of the entry's value,
+        /// outermost first. Empty where the entry itself is read.
+        path: Vec<usize>,
+        /// Type of the entry or of the part read.
+        ty: Type,
+    },
 }
 
 /// What a followed child tracks (EXPR-7, GEN-21).
@@ -57,8 +82,9 @@ pub enum Follow {
     /// A growing list's end can move. Keep the ordinary index's type for
     /// the connection that supplies the offset.
     Offset(Type),
-    /// A dictionary entry can change even for a constant key.
-    Key,
+    /// A dictionary entry can change even for a constant key. GEN-21a.2: the
+    /// type of the connection that supplies the key, K or `atomic<K>`.
+    Key(Type),
 }
 
 /// The connections used to make a structural port.
@@ -110,10 +136,13 @@ pub enum Position {
     Indexed {
         /// The key or index evaluated before the right hand side.
         key: Box<Result<Operand, Unwritten>>,
+        /// GEN-21a.2: the type of the connection that supplies the key of a
+        /// dictionary of K, K or `atomic<K>`. That of the index for a list.
+        key_ty: Box<Type>,
+        /// Location of the selector, also used for the intermediate read.
+        at: Location,
         /// Which entries can receive the right hand side.
         source: IndexSource,
-        /// EXPR-7: where a nested write needs a live read of a growing list.
-        live_growing_index: Option<Location>,
     },
 }
 
@@ -232,6 +261,41 @@ fn member(value: &Expr) -> Option<(&Expr, usize)> {
     }
 }
 
+/// EXPR-7, TYPE-9: `value` as an entry of the dictionary an atomic holds, or
+/// as a plain part of that entry: the dictionary, the key and the path from
+/// the entry. An entry is an ordinary value, so one read of the dictionary
+/// gives the part, and the entry needs no connection of its own. A part that
+/// is an atomic or a nullable is a connection, and its own parts are read of it.
+fn atomic_entry(value: &Expr) -> Option<(&Expr, &Expr, Vec<usize>)> {
+    let mut part = value;
+    let mut path = Vec::new();
+    while let Some((base, index)) = member(part) {
+        if !matches!(
+            base.ty,
+            Type::Tuple(_)
+                | Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                }
+        ) {
+            return None;
+        }
+        path.push(index);
+        part = base;
+    }
+    let ExprKind::Index { base, index } = &part.kind else {
+        return None;
+    };
+    let Type::Atomic(payload) = base.ty.omission_removed() else {
+        return None;
+    };
+    if !base.is_connection() || !matches!(**payload, Type::Dict { .. }) {
+        return None;
+    }
+    path.reverse();
+    Some((base, index, path))
+}
+
 /// EXPR-3, GEN-21e: the parent of a place that an assignment can rebind, and
 /// for an element of a fixed list its ordinary index.
 fn level(value: &Expr, compound: bool) -> Option<(&Expr, Level<'_>)> {
@@ -273,23 +337,33 @@ fn null_is_left_out(ty: &Type) -> bool {
         if matches!(**payload, Type::Atomic(_) | Type::RollingWindow { .. } | Type::Signal))
 }
 
+/// The position that each constant met so far is, by its module and its
+/// place there. `None` for one that is no known position.
+pub(super) type Positions = HashMap<(usize, usize), Option<i64>>;
+
 /// EXPR-7, GEN-21: a known nonnegative position is independent of length.
-fn constant_index(program: &Program, value: &Expr) -> Option<i64> {
+fn constant_index(program: &Program, value: &Expr, known: &mut Positions) -> Option<i64> {
     match &value.kind {
         ExprKind::Literal(Value::Int(number)) => Some(*number),
         ExprKind::Constant {
             module,
             declaration,
         } => {
-            let constant = program.modules[*module]
-                .constants
-                .get(*declaration)?
-                .as_ref()?;
-            constant_index(program, &constant.value)
+            let constant = (*module, *declaration);
+            if let Some(&position) = known.get(&constant) {
+                return position;
+            }
+            note(Work::IndexConstant);
+            let declared = program.modules[*module].constants.get(*declaration);
+            let position = declared
+                .and_then(Option::as_ref)
+                .and_then(|constant| constant_index(program, &constant.value, known));
+            known.insert(constant, position);
+            position
         }
         _ => match value.kind.unary() {
             Some((UnaryOperator::Negate, operand)) => {
-                constant_index(program, operand)?.checked_neg()
+                constant_index(program, operand, known)?.checked_neg()
             }
             _ => None,
         },
@@ -298,11 +372,16 @@ fn constant_index(program: &Program, value: &Expr) -> Option<i64> {
 
 /// TIME-9a.1: a key can follow a changing entry even when the key
 /// itself is fixed. Only the latter determines the possible sources.
-fn index_source(program: &Program, parent: &Type, index: &Expr) -> IndexSource {
+fn index_source(
+    program: &Program,
+    parent: &Type,
+    index: &Expr,
+    known: &mut Positions,
+) -> IndexSource {
     if index.is_connection() {
         return IndexSource::Moving;
     }
-    let offset = constant_index(program, index);
+    let offset = constant_index(program, index, known);
     if !super::shape::moving_offset(parent.omission_removed(), offset) {
         IndexSource::Fixed
     } else if offset.is_some() {
@@ -312,12 +391,54 @@ fn index_source(program: &Program, parent: &Type, index: &Expr) -> IndexSource {
     }
 }
 
+/// GEN-21a.2: the type of the connection that `index` is given as to a
+/// dictionary with keys of the type `key`: an atomic of it where `index` is an
+/// atomic, which may hold a struct that inherits it, and `key` otherwise.
+fn key_form(key: &Type, index: &Expr) -> Type {
+    if matches!(index.ty.omission_removed(), Type::Atomic(_)) {
+        Type::atomic(key.clone())
+    } else {
+        key.clone()
+    }
+}
+
 impl Builder<'_, '_> {
+    /// GEN-21a.2: the connection that supplies `index`, a key given in the form
+    /// `form` ([`key_form`]). An atomic of a struct that inherits the key's is
+    /// converted to it.
+    fn key_connection(&mut self, index: &Expr, form: &Type) -> Result<Operand, Unwritten> {
+        let ty = if matches!(form, Type::Atomic(_)) {
+            form
+        } else {
+            &index.ty
+        };
+        self.connection(index, ty)
+    }
+
     /// EXPR-2: lower the parent before the index, including any bindings
     /// that the index can capture from it.
     pub(super) fn child(&mut self, value: &Expr) -> Option<Operand> {
         let mut order = Order::default();
-        let (base, of, by) = if let Some((base, index)) = member(value) {
+        let (base, of, by) = if let Some((base, index, path)) = atomic_entry(value) {
+            let of = self.member_parent(base);
+            if order.include(self.site, base) && of.is_ok() {
+                bind_expression(&mut self.bound, base);
+            }
+            order.include(self.site, index);
+            let key_ty = if self.is_connection_expr(index) {
+                index.ty.clone()
+            } else {
+                Type::atomic(index.ty.clone())
+            };
+            let by = Selector::Entry {
+                key: self.connection(index, &key_ty),
+                key_ty: Box::new(key_ty),
+                at: index.at,
+                path,
+                ty: value.ty.clone(),
+            };
+            (base, of, by)
+        } else if let Some((base, index)) = member(value) {
             let of = self.member_parent(base);
             // The binary call lowers the place first. Only its own reads
             // save parents, even if the RHS mentions the same variable.
@@ -335,9 +456,9 @@ impl Builder<'_, '_> {
             if !base.is_connection() {
                 return None;
             }
-            let source = index_source(self.site.program, &base.ty, index);
+            let source = index_source(self.site.program, &base.ty, index, &mut self.positions);
             let follow = match base.ty.omission_removed() {
-                Type::Dict { .. } => Some(Follow::Key),
+                Type::Dict { key, .. } => Some(Follow::Key(key_form(key, index))),
                 Type::List { .. } if index.is_connection() => Some(Follow::Position),
                 Type::List { .. } if source != IndexSource::Fixed => {
                     Some(Follow::Offset(index.ty.clone()))
@@ -352,18 +473,24 @@ impl Builder<'_, '_> {
                 }
                 _ => return None,
             };
-            let of = self.port(base);
-            if order.include(base) && of.is_ok() {
+            let of = self.member_parent(base);
+            if order.include(self.site, base) && of.is_ok() {
                 bind_expression(&mut self.bound, base);
             }
-            order.include(index);
+            order.include(self.site, index);
             let by = match follow {
-                Some(by) => Selector::Followed {
-                    source,
-                    by,
-                    key: self.connection(index, &index.ty),
-                    at: index.at,
-                },
+                Some(by) => {
+                    let key = match &by {
+                        Follow::Key(form) => self.key_connection(index, form),
+                        _ => self.connection(index, &index.ty),
+                    };
+                    Selector::Followed {
+                        source,
+                        by,
+                        key,
+                        at: index.at,
+                    }
+                }
                 None => Selector::At {
                     save_parent: self.save_parents.pop_if(|at| *at == value.at).is_some(),
                     index: Box::new(statement::ordinary(&self.here(), index)),
@@ -385,8 +512,9 @@ impl Builder<'_, '_> {
         ))
     }
 
-    /// TIME-9: forwarding a child of a nullable connection projects the
-    /// present payload. A null clears the children instead of raising.
+    /// TIME-9: a child of a nullable connection is an endpoint of that
+    /// connection. The null read the analyser records around the parent is of a
+    /// value, and makes no step here.
     fn member_parent(&mut self, base: &Expr) -> Result<Operand, Unwritten> {
         if let ExprKind::NullRead {
             value,
@@ -394,19 +522,33 @@ impl Builder<'_, '_> {
             ..
         } = &base.kind
             && value.is_connection()
-            && matches!(
-                base.ty,
-                Type::Tuple(_)
-                    | Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
-                    }
-            )
+            && has_members(&base.ty)
         {
-            let read = Read::new(base, value, ReadKind::Present);
-            return Ok(self.read_step(base, value, vec![read], None));
+            let of = self.port(value);
+            return Ok(self.payload(base.at, of, &value.ty, &base.ty));
         }
         self.port(base)
+    }
+
+    /// The V, of type `ty`, of the connection `of` of the type `parent`, a `V?`
+    /// whose V has parts ([`Selector::Payload`]).
+    pub(super) fn payload(
+        &mut self,
+        at: Location,
+        of: Result<Operand, Unwritten>,
+        parent: &Type,
+        ty: &Type,
+    ) -> Operand {
+        self.push(
+            at,
+            Wired::Child {
+                parent: parent.clone(),
+                of,
+                by: Box::new(Selector::Payload),
+            },
+            ty,
+            false,
+        )
     }
 
     /// TYPE-5, EXPR-8, EXPR-9: a struct, a tuple, a list or a dictionary
@@ -419,13 +561,16 @@ impl Builder<'_, '_> {
             (ExprKind::Construct { arguments, .. }, _) => {
                 let fields = fields_of(self.site.program, &value.ty)?;
                 let mut members = Vec::with_capacity(fields.len());
+                let mut written = vec![false; fields.len()];
                 for argument in arguments {
                     let index = argument.parameter.filter(|&index| index < fields.len())?;
                     let from = self.part(&argument.value, &fields[index].1, &mut order);
+                    written[index] = true;
                     members.push(Member { index, from });
                 }
                 for (index, (field, ty)) in fields.iter().enumerate() {
-                    if !members.iter().any(|member| member.index == index) {
+                    note(Work::FieldLookup);
+                    if !written[index] {
                         let from = self.left_out_field(value, field, index, ty, &mut order);
                         members.push(Member { index, from });
                     }
@@ -467,7 +612,7 @@ impl Builder<'_, '_> {
                     .iter()
                     .map(|(key, entry)| {
                         let from = self.ordinary(key);
-                        if order.include(key) {
+                        if order.include(self.site, key) {
                             bind_expression(&mut self.bound, key);
                         }
                         (from, self.part(entry, held, &mut order))
@@ -494,7 +639,7 @@ impl Builder<'_, '_> {
             return Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, ty, false));
         }
         let part = self.connection(value, ty);
-        if order.include(value) && part.is_ok() {
+        if order.include(self.site, value) && part.is_ok() {
             bind_expression(&mut self.bound, value);
         }
         part
@@ -519,16 +664,20 @@ impl Builder<'_, '_> {
             let default = applied_field_default(program, declared, &value.ty, ty)
                 .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_FIELD_DEFAULT))?
                 .of_field(ty);
-            order.include(&default);
+            order.include_default(&default);
             // FN-3, TYPE-9: that of an `atomic<V>?` is the constant of its
             // `atomic<V>`, which the field then takes (TYPE-14).
             let taken = match ty {
                 Type::Nullable(payload) if matches!(**payload, Type::Atomic(_)) => payload,
                 _ => ty,
             };
+            // TYPE-4, TYPE-5: a field that a null is a default of is optional,
+            // an `atomic<V?>` among them, and is then never valid.
+            let silent_null = matches!(default.ty, Type::Nullable(_));
             let constant = Wired::Constant {
                 value: default_operand(index, default),
                 ty: taken.clone(),
+                silent_null,
             };
             let of = self.push(at, constant, taken, false);
             if taken == ty {
@@ -567,8 +716,8 @@ impl Builder<'_, '_> {
                 base = parent;
             }
             if base.local_read().is_none() {
-                // Writes through a live index, an unsized list or a
-                // dictionary are unsupported.
+                // Compound writes through a live index, a growing list
+                // or a dictionary have no saved path yet.
                 self.save_parents.clear();
                 parents.clear();
             }
@@ -590,26 +739,38 @@ impl Builder<'_, '_> {
                 let position = match level {
                     Level::Member(index) => Position::Member(*index),
                     Level::Indexed(index) => {
-                        let source = index_source(self.site.program, &parent.ty, index);
+                        let source =
+                            index_source(self.site.program, &parent.ty, index, &mut self.positions);
+                        let key_ty = match &parent.ty {
+                            Type::Dict { key, .. } => key_form(key, index),
+                            _ => index.ty.clone(),
+                        };
                         let key = if index.is_connection() {
-                            self.port(index)
+                            self.key_connection(index, &key_ty)
                         } else {
                             Ok(self.ordinary(index))
                         };
-                        if Order::default().include(index) {
+                        if crate::calls::changes_in_scope(
+                            self.site.program,
+                            self.site.locals,
+                            index,
+                        ) {
                             bind_expression(&mut self.bound, index);
                         }
                         Position::Indexed {
                             key: Box::new(key),
+                            key_ty: Box::new(key_ty),
+                            at: index.at,
                             source,
-                            live_growing_index: (index.is_connection()
-                                && super::shape::moving_offset(parent.ty.omission_removed(), None))
-                            .then_some(index.at),
                         }
                     }
                     Level::At(index) => {
                         let ordinary = statement::ordinary(&self.here(), index);
-                        if Order::default().include(index) {
+                        if crate::calls::changes_in_scope(
+                            self.site.program,
+                            self.site.locals,
+                            index,
+                        ) {
                             bind_expression(&mut self.bound, index);
                         }
                         Position::At(Box::new(ordinary))

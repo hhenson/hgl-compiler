@@ -45,6 +45,8 @@
 //!
 //! No target knowledge is here.
 
+use std::collections::HashMap;
+
 use hgl_analyser::InterfaceReads;
 use hgl_analyser::ServiceInstances;
 use hgl_analyser::hir::{
@@ -60,6 +62,7 @@ use hgl_diagnostics::Location;
 use super::beside;
 use super::{ChannelCall, Id, Received, Sites};
 use crate::wire::Call;
+use crate::work::{Work, note, note_all};
 
 /// The types of an instance of an interface (SVC-9, SVC-42): what its
 /// clients and what serves it are declared with.
@@ -311,6 +314,9 @@ pub struct AdaptorBody {
     pub serves: Vec<ServedBody>,
     /// Each channel it calls, in the order of [`Sites::channels`].
     pub calls: Vec<CalledBody>,
+    /// SVC-16: the instance name parameter and limit of each skipped
+    /// burst, in the order of the graph's burst checks.
+    pub burst_checks: Vec<(LocalId, Expr)>,
     /// Each member it reads of a channel that it calls at several places.
     pub chosen: Vec<ChosenMember>,
 }
@@ -378,8 +384,13 @@ impl AdaptorBody {
         }
         let mut calls = Vec::new();
         let mut chosen: Vec<Choice> = Vec::new();
+        // How many of the calls are of each channel (SVC-13 item 2).
+        let mut counts: HashMap<Id, usize> = HashMap::new();
+        for call in &sites.channels {
+            *counts.entry(call.channel).or_default() += 1;
+        }
         for (place, call) in sites.channels.iter().enumerate() {
-            let several = !sites.alternatives(place).is_empty();
+            let several = counts[&call.channel] > 1;
             let channel = &program.modules[call.channel.0].declarations[call.channel.1].name;
             let name = options + given.len();
             for input in ChannelInput::ALL {
@@ -412,6 +423,15 @@ impl AdaptorBody {
                 received: call.received.clone(),
             });
         }
+        // SVC-16: a skipped call needs only a name for the bound check.
+        // No wake, status or receiving form is attached to it.
+        let mut burst_checks = Vec::new();
+        for call in &sites.skipped_bursts {
+            if let Received::Burst(Some(limit)) = &call.received {
+                burst_checks.push((options + given.len(), (**limit).clone()));
+                given.push(("burst_instance".into(), Type::Scalar(Scalar::Str), true));
+            }
+        }
         let mut signature = signature.clone();
         let mut body = body.clone();
         super::ordinary::select(program, &mut body);
@@ -423,7 +443,8 @@ impl AdaptorBody {
             })
             .collect();
         remap_locals(&mut body.statements, &slots);
-        for (position, (name, ty, constant)) in given.into_iter().enumerate() {
+        let mut added = Vec::with_capacity(given.len());
+        for (name, ty, constant) in given {
             signature
                 .parameters
                 .push(parameter(name.clone(), ty.clone(), constant, at));
@@ -431,17 +452,18 @@ impl AdaptorBody {
                 true => ValueCategory::Value,
                 false => ValueCategory::Connection,
             };
-            body.locals.insert(
-                options + position,
-                Local {
-                    name,
-                    at,
-                    kind: LocalKind::Parameter,
-                    ty,
-                    category,
-                },
-            );
+            added.push(Local {
+                name,
+                at,
+                kind: LocalKind::Parameter,
+                ty,
+                category,
+                holds: None,
+            });
         }
+        // In one go, so that each local after them moves once.
+        note_all(Work::MovedLocal, body.locals.len() - options);
+        body.locals.splice(options..options, added);
         let chosen = chosen
             .into_iter()
             .map(|Choice { member, ty, of }| {
@@ -454,12 +476,16 @@ impl AdaptorBody {
                     kind: LocalKind::Parameter,
                     ty: ty.clone(),
                     category: ValueCategory::Connection,
+                    holds: None,
                 });
                 members.push((member, local));
                 ChosenMember { local, of }
             })
             .collect();
+        bind_channel_captures(&mut body, &members);
         read_parameters(&mut body.statements, &members);
+        let mut named = HashMap::new();
+        let mut sending = Vec::new();
         for called in &calls {
             let call = &sites.channels[called.call];
             let (module, declaration) = call.channel;
@@ -468,12 +494,18 @@ impl AdaptorBody {
                 return None;
             };
             let inputs = signature.parameters.len();
-            name_instance(&mut body.statements, call, called.name, inputs);
+            let name = called.name;
+            named.insert(call.at, Instance { call, name, inputs });
             let sends = signature.parameters.first();
             if sends.is_some_and(|sent| !sent.configuration) {
-                beside::hoist(&mut body.statements, call, sites, inputs);
+                sending.push((call, inputs));
             }
         }
+        name_instances(&mut body.statements, &named);
+        for (call, inputs) in sending {
+            beside::hoist(&mut body.statements, call, sites, inputs);
+        }
+        let assigned = Assigned::of(&body.statements);
         let serves = serves
             .into_iter()
             .map(|(served, types, name, input)| {
@@ -483,15 +515,14 @@ impl AdaptorBody {
                         let given = (&served.generics[..], &served.type_packs[..]);
                         let ty = program.interface_output(interface, given)?;
                         let named = &program.modules[interface.0].declarations[interface.1].name;
-                        let bound = bind(&mut body, named.clone(), ty, |statement| {
-                            matches!(statement, Stmt::Output { interface: assigned, .. }
-                                if *assigned == interface)
-                        });
-                        Some(bound?)
+                        let statement = assigned.outputs.get(&interface).copied();
+                        Some(bind(&mut body, named.clone(), ty, statement?)?)
                     }
                     None => None,
                 };
-                let status = bind_status(program, &mut body, &served);
+                let statement = assigned.statuses.get(&interface).copied();
+                let status = statement
+                    .and_then(|statement| bind_status(program, &mut body, &served, statement));
                 Some(ServedBody {
                     types,
                     name,
@@ -506,6 +537,7 @@ impl AdaptorBody {
             body,
             serves,
             calls,
+            burst_checks,
             chosen,
         })
     }
@@ -527,19 +559,37 @@ fn parameter(name: String, ty: Type, constant: bool, at: Location) -> Parameter 
     }
 }
 
-/// Makes the one statement of `body` that `assigns` a binding `name` of type
+/// The statements of an adaptor's body that assign something for an
+/// interface, each by its place: SVC-38 has each in the body itself.
+#[derive(Default)]
+struct Assigned {
+    /// What is assigned to the interface.
+    outputs: HashMap<Id, usize>,
+    /// What is assigned to the status of a channel.
+    statuses: HashMap<Id, usize>,
+}
+
+impl Assigned {
+    fn of(statements: &[Stmt]) -> Self {
+        let mut assigned = Self::default();
+        for (place, statement) in statements.iter().enumerate() {
+            note(Work::AssignmentRead);
+            let (places, interface) = match statement {
+                Stmt::Output { interface, .. } => (&mut assigned.outputs, interface),
+                Stmt::ChannelStatus { interface, .. } => (&mut assigned.statuses, interface),
+                _ => continue,
+            };
+            places.entry(*interface).or_insert(place);
+        }
+        assigned
+    }
+}
+
+/// Makes the assignment at `statement` of `body` a binding `name` of type
 /// `ty`, which it gives.
-fn bind(
-    body: &mut Body,
-    name: String,
-    ty: Type,
-    assigns: impl Fn(&Stmt) -> bool,
-) -> Option<LocalId> {
+fn bind(body: &mut Body, name: String, ty: Type, statement: usize) -> Option<LocalId> {
     let bound = body.locals.len();
-    let assigned = body
-        .statements
-        .iter_mut()
-        .find(|statement| assigns(statement))?;
+    let assigned = &mut body.statements[statement];
     let (Stmt::Output { value, at, .. } | Stmt::ChannelStatus { value, at, .. }) = assigned else {
         return None;
     };
@@ -555,23 +605,21 @@ fn bind(
         kind: LocalKind::Let,
         ty,
         category: ValueCategory::Connection,
+        holds: None,
     });
     Some(bound)
 }
 
-/// Makes the assignment of the status of the channel `interface` a binding
-/// of `body`, where it has one: of a `result<channel_status, error>`
-/// (SVC-49 item 3).
+/// Makes the assignment at `statement` of `body`, that of the status of the
+/// channel `served`, a binding: of a `result<channel_status, error>` (SVC-49
+/// item 3).
 fn bind_status(
     program: &Program,
     body: &mut Body,
     served: &hgl_analyser::ServedInstance,
+    statement: usize,
 ) -> Option<LocalId> {
     let interface = served.interface;
-    let assigns = |statement: &Stmt| {
-        matches!(statement, Stmt::ChannelStatus { interface: assigned, .. }
-            if *assigned == interface)
-    };
     let status = program.interface_member(
         interface,
         (&served.generics, &served.type_packs),
@@ -582,7 +630,31 @@ fn bind_status(
         error: Box::new(Type::Error),
     };
     let named = &program.modules[interface.0].declarations[interface.1].name;
-    bind(body, format!("{named}_set_status"), ty, assigns)
+    bind(body, format!("{named}_set_status"), ty, statement)
+}
+
+/// SVC-13, FN-17: capture the member port directly. Evaluating the
+/// synthetic declaration would read it even on a path without the callback.
+fn bind_channel_captures(body: &mut Body, members: &[Member]) {
+    let mut slots = None;
+    body.statements.retain(|statement| {
+        if let Some((local, value)) = statement.channel_capture(&body.locals)
+            && let ExprKind::ServiceMember {
+                interface, member, ..
+            } = value.kind
+            && let Some((_, port)) = members
+                .iter()
+                .find(|(read, _)| *read == (interface, member))
+        {
+            let map = slots.get_or_insert_with(|| (0..body.locals.len()).collect::<Vec<_>>());
+            map[local] = *port;
+            return false;
+        }
+        true
+    });
+    if let Some(slots) = slots {
+        remap_locals(&mut body.statements, &slots);
+    }
 }
 
 /// Has each read of one of `members` in `statements` read its parameter. An
@@ -606,11 +678,19 @@ fn read_parameters(statements: &mut [Stmt], members: &[Member]) {
     });
 }
 
-/// Gives the channel call `call` in `statements` the name of its instance,
-/// the parameter `name`, and its wake, the one after it, as the parameters
-/// of the channel from `inputs` on. How it receives is the body's to say
-/// ([`CalledBody::received`]).
-fn name_instance(statements: &mut [Stmt], call: &ChannelCall, name: LocalId, inputs: usize) {
+/// What a channel call of the body is given for its instance.
+struct Instance<'s> {
+    call: &'s ChannelCall,
+    /// The parameter that is the instance's name. Its wake is the one after.
+    name: LocalId,
+    /// The first of the channel's parameters that take the two.
+    inputs: usize,
+}
+
+/// Gives each channel call in `statements` the name of its instance and its
+/// wake, as `named` has them by the place of the call. How it receives is the
+/// body's to say ([`CalledBody::received`]).
+fn name_instances(statements: &mut [Stmt], named: &HashMap<Location, Instance<'_>>) {
     walk_statement_nodes_mut(statements, &mut |node| {
         let NodeMut::Expression(expression) = node else {
             return;
@@ -620,10 +700,17 @@ fn name_instance(statements: &mut [Stmt], call: &ChannelCall, name: LocalId, inp
                 max_burst,
                 call: received,
                 ..
-            } if received.at == call.at => *max_burst = None,
+            } if named.contains_key(&received.at) => *max_burst = None,
             ExprKind::Call {
                 callee, arguments, ..
-            } if expression.at == call.at && callee.declaration() == Some(call.channel) => {
+            } => {
+                note(Work::NamedCall);
+                let Some(&Instance { call, name, inputs }) = named.get(&expression.at) else {
+                    return;
+                };
+                if callee.declaration() != Some(call.channel) {
+                    return;
+                }
                 for (place, input) in ChannelInput::ALL.into_iter().enumerate() {
                     let category = match input.constant() {
                         true => ValueCategory::Value,

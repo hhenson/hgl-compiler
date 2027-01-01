@@ -1,12 +1,14 @@
 //! The hand-wired Rust engine's dictionary. One Table owns membership,
 //! identity and the deltas of both planes. The slots hold
 //! ordinary 3a values, each published as a whole. A mapped member can
-//! live without a value (MAP-10). Nested endpoint writes belong to 3c.
+//! live without a value (MAP-10). An entry that is a composite is also written by
+//! its parts. Other nested endpoint writes belong to 3c.
 //! What a node of a graph sees of it is in [`endpoint`](super::endpoint).
 
 use super::{
     EntryId, Field, HELD, INVALIDATED, NEVER, Table, Time, VALID, WRITTEN, hash, record, set::Keys,
 };
+use crate::composite::{Edits, EntryParts, InPlace};
 use crate::memory::Stamped;
 use crate::stored::registered;
 use crate::types::{Str, Value};
@@ -176,10 +178,7 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     pub fn evaluate<R>(&mut self, now: Time, run: impl FnOnce(&mut Write<'_, K, V>) -> R) -> R {
         assert!(now <= FOREVER);
         self.begin(now);
-        run(&mut Write {
-            dict: self,
-            barred: false,
-        })
+        run(&mut Write { dict: self })
     }
 
     /// The start of an evaluation. [`finish`](Self::finish) ends it.
@@ -220,7 +219,15 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
         let (at, previous) = self.slot(key, true);
         let old = &self.table.slots[previous.unwrap_or(at)].entry;
         let write = crate::views::Write::Entry(self.table.revision().1);
-        let valid = value.prepare_write(old.place().map(Stamped::inside), self.table.open, write);
+        let old = old.place().map(Stamped::inside);
+        if self.table.again {
+            // CTRL-13. A whole write touches every leaf. Keep the first
+            // stamp of each, including those already written by part.
+            let visit = self.table.later.visits.entry(at).or_default();
+            let start = if previous.is_some() { None } else { old };
+            visit.parts = Edits::replacing(start, std::mem::take(&mut visit.parts)).before;
+        }
+        let valid = value.prepare_write(old, self.table.open, write);
         if valid {
             self.put(at, value);
         } else {
@@ -240,6 +247,23 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     pub(super) fn remove(&mut self, key: &K) -> bool {
         let at = self.table.find(key);
         at.inspect(|at| self.table.leave(*at)).is_some()
+    }
+
+    /// END-11, END-4. Invalidates one entry and bars a write of it. Gives whether
+    /// the key was there. Where it was not, nothing has changed but the bar.
+    pub(super) fn invalidate_entry(&mut self, key: K) -> bool {
+        let (at, _) = self.slot(key, false);
+        let table = &mut self.table;
+        let held = table.held(at);
+        if held {
+            table.invalidate(at);
+        } else {
+            let wrote = table.wrote;
+            table.mark(at, 0, INVALIDATED);
+            table.wrote = wrote;
+        }
+        table.barred = true;
+        held
     }
 
     /// MAP-10. Membership and its own publication time and delta.
@@ -321,11 +345,79 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
     }
 }
 
+impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
+    /// TIME-7, TYPE-16. Changes the parts of one entry in place. One that has no value
+    /// begins without any, so what it held before in this cycle is lost (TYPE-16i). A
+    /// change that does nothing makes no entry and marks none.
+    pub(super) fn change_parts(&mut self, key: K, change: P::Change) {
+        let now = self.table.open;
+        let gives = P::gives(&change);
+        let found = self.table.find(&key).filter(|&at| self.table.valid(at));
+        let mut edits = Edits::default();
+        let at = if let Some(at) = found {
+            // CTRL-13. A whole write already saved each leaf's initial stamp.
+            if self.table.again {
+                if let Some(visit) = self.table.later.visits.get_mut(&at) {
+                    edits.before = std::mem::take(&mut visit.parts);
+                }
+                edits.before.resize(P::LEAVES as usize, None);
+            }
+            let Payload::Full(entry) = &mut self.table.slots[at].entry.0 else {
+                unreachable!("a valid entry has a value");
+            };
+            if !entry.inside_mut().0.change(change, now, &mut edits) {
+                if let Some(visit) = self.table.later.visits.get_mut(&at) {
+                    visit.parts = edits.before;
+                }
+                return;
+            }
+            at
+        } else if gives {
+            let (at, previous) = self.slot(key, true);
+            let old = &self.table.slots[previous.unwrap_or(at)].entry;
+            let old = old.place().map(Stamped::inside);
+            let mut parts = P::emptied(old.map(|entry| &entry.0), now);
+            if self.table.again {
+                // A recreated entry replaces all leaves, including the ones
+                // that remain absent. Keep their history for later writes.
+                let visit = self.table.later.visits.entry(at).or_default();
+                let start = if previous.is_some() { None } else { old };
+                edits = Edits::replacing(start, std::mem::take(&mut visit.parts));
+            }
+            parts.change(change, now, &mut edits);
+            self.table.slots[at].entry.put(InPlace(parts));
+            at
+        } else {
+            return;
+        };
+        // END-5. Replace the previous mark even when the entry stays valid.
+        let mut state = HELD;
+        if edits.valid {
+            state |= VALID;
+            if edits.written {
+                state |= WRITTEN;
+            }
+        }
+        self.table.mark(at, VALID | WRITTEN, state);
+        if !edits.before.is_empty() {
+            // The cycle and this walk can disagree in either direction.
+            let later = &mut self.table.later;
+            let visit = later.visits.get_mut(&at).unwrap();
+            visit.parts = edits.before;
+            if !edits.valid {
+                return;
+            }
+            let old = visit.marks;
+            visit.marks = (old & !WRITTEN) | if edits.walk_written { WRITTEN } else { 0 };
+            later.net.replace(old, visit.marks);
+        }
+    }
+}
+
 /// Writes in one evaluation. Only the engine owns the guard, so a writer
 /// cannot forget to settle the stamps.
 pub struct Write<'a, K: Eq + Hash + Default, V> {
     dict: &'a mut Dict<K, V>,
-    barred: bool,
 }
 
 impl<K: Eq + Hash + Default, V> Drop for Write<'_, K, V> {
@@ -351,13 +443,8 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
 
     /// TIME-7. Publish one entry. A removal permits a later write.
     pub fn set(&mut self, key: K, value: V) -> Result<(), &'static str> {
-        self.dict.table.check_write()?;
         // Reject a barred write before moving a removed entry.
-        if self.barred
-            && let Some(at) = self.dict.table.locate(&key, hash(&key))
-        {
-            self.dict.table.check_entry(at)?;
-        }
+        self.dict.table.admit(std::iter::once(&key))?;
         self.dict.set(key, value);
         Ok(())
     }
@@ -369,7 +456,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
         let Some(at) = self.dict.table.resolve(id) else {
             return Ok(false);
         };
-        if self.barred {
+        if self.dict.table.barred {
             self.dict.table.check_entry(at)?;
         }
         self.dict.put(at, value);
@@ -384,16 +471,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
     /// END-11, END-4. Invalidate only this child. Remember the barrier
     /// even for an absent key, without publishing or adding that key.
     pub fn invalidate_entry(&mut self, key: K) {
-        let (at, _) = self.dict.slot(key, false);
-        let table = &mut self.dict.table;
-        if table.held(at) {
-            table.invalidate(at);
-        } else {
-            let wrote = table.wrote;
-            table.mark(at, 0, INVALIDATED);
-            table.wrote = wrote;
-        }
-        self.barred = true;
+        self.dict.invalidate_entry(key);
     }
 
     /// END-4. Clear both planes and bar writes to the whole or any part.
@@ -403,16 +481,7 @@ impl<K: Eq + Hash + Default + Clone, V: Value> Write<'_, K, V> {
 
     // Check the entire write before applying any of it (TIME-7).
     fn check(&self, updates: &[(K, V)]) -> Result<(), &'static str> {
-        let table = &self.dict.table;
-        table.check_write()?;
-        if self.barred {
-            for (key, _) in updates {
-                if let Some(at) = table.locate(key, hash(key)) {
-                    table.check_entry(at)?;
-                }
-            }
-        }
-        Ok(())
+        self.dict.table.admit(updates.iter().map(|(key, _)| key))
     }
 
     fn update(&mut self, updates: &[(K, V)]) -> Result<(), &'static str> {

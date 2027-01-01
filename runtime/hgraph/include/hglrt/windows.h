@@ -17,11 +17,12 @@
 // value] before the window is `all_valid` fails with `value.unset_read`, or
 // gives an `err` of an `error` with that code where its place takes a
 // `result<list<V>, error>`", where hgraph reads the values held whatever
-// the minimum. `window_value` and `window_value_checked` stand for that
+// the minimum. `checked_whole` stands for that
 // read, and `tests/hgraph_window_read.cpp` shows hgraph's own.
 #pragma once
 
 #include <hglrt/checked.h>
+#include <hglrt/collection_operations.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/values.h>
@@ -142,6 +143,7 @@ list<typename schema_of<E>::value_type> held(const E& window) {
     list<V> values;
     values.reserve(data.size());
     for (std::size_t index = 0; index < data.size(); ++index) {
+        count_copy();
         values.push_back(data.at(index).template checked_as<V>());
     }
     return values;
@@ -170,9 +172,17 @@ struct schema_value<S> {
 template <class S>
     requires detail::is_window<S>::value
 struct whole<S> {
+    static constexpr const char* read_error(const auto&) { return "a window that is not all valid is read"; }
+
+    /// TYPE-11: at the window's minimum.
+    template <class E>
+    static bool can_read(const E& window) {
+        return fn_all_valid(window);
+    }
+
     template <class E>
     static std::optional<schema_value_t<S>> read(const E& window) {
-        if (!fn_all_valid(window)) {
+        if (!can_read(window)) {
             return std::nullopt;
         }
         return detail::held(window);
@@ -182,24 +192,6 @@ struct whole<S> {
 /// The V of the window view `E`.
 template <window_view E>
 using window_value_t = typename schema_of<E>::value_type;
-
-/// `return value` or `out = value` to a window result (TIME-7: "A result of
-/// `rolling_window<V, Max, Min>` takes a V, which arrives, and nothing
-/// else"; END-9: "A node publishes a V to a window, which arrives"): `value`
-/// arrives at the window, which drops its oldest value where it is a full
-/// window of a tick count.
-template <window_view E>
-void window_push(const E& window, const window_value_t<E>& value) {
-    window.push(value);
-}
-
-/// TIME-7: "One of a nullable V takes its delta as well, `delta<f64?>(value:
-/// 1.0)` or `delta<f64?>()`, as the arrival it holds".
-template <window_view E, class W>
-    requires std::is_same_v<window_value_t<E>, std::optional<W>>
-void window_push(const E& window, const nullable_delta<W, W>& delta) {
-    window.push(delta.value);
-}
 
 namespace detail {
 /// hgraph's value of the window form `S` that holds `samples`, oldest first:
@@ -229,13 +221,13 @@ struct publisher<S> {
     template <class O>
     static void change(const O& window, const typename endpoint_read<S>::delta_type& delta,
                        std::source_location) {
-        window_push(window, delta);
+        window.push(detail::window_arrival<typename S::value_type>::value(delta));
     }
     /// A V written to a window that is a part of another value, where its
-    /// delta is another type: a T or a null for a `T?` (`publish_as_form`).
+    /// delta is another type: a T or a null for a `T?` (`publish`).
     template <class O>
     static void arrival(const O& window, const typename S::value_type& value) {
-        window_push(window, value);
+        window.push(value);
     }
 };
 
@@ -310,7 +302,7 @@ class WindowArrival {
             }
             hgraph::TSOutput detached{*source.output()};
             const E view{detached.view(now), now};
-            window_push(view, *held_);
+            hglrt::publish(view, *held_);
             preview_.emplace(std::move(detached));
         }
         return E{preview_->view(now), now};
@@ -353,7 +345,7 @@ class WindowArrival {
             const window_value_t<E> value = std::move(*held_);
             held_.reset();
             preview_.reset();
-            window_push(window_, value);
+            hglrt::publish(window_, value);
         }
     }
 
@@ -369,28 +361,90 @@ bool fn_valid(const WindowArrival<E>& arrival) {
     return arrival.pending().has_value() || fn_valid(arrival.published());
 }
 
-/// A read of a window's value in a hook or for a lifted helper (TYPE-11,
-/// END-9): "a `list<V>` of the values held, oldest first. Before the window
-/// is all valid that read fails with `value.unset_read`". hgraph reads the
-/// values held at any size, which this guards.
-template <window_view E>
-list<window_value_t<E>> window_value(const E& window,
-                                     std::source_location where = std::source_location::current()) {
-    if (!fn_all_valid(window)) {
-        unset_read("a window that is not all valid is read", where);
+/// FN-12, TYPE-11: a list borrowed for one synchronous value call.
+/// TSWDataView indexes live samples oldest first, across wraparound and
+/// duration expiry. Never retain the view in a publication.
+template <class V>
+class window_samples {
+  public:
+    explicit window_samples(hgraph::TSWDataView data) : data_(std::move(data)), size_(data_.size()) {}
+
+    std::size_t size() const { return size_; }
+    decltype(auto) operator[](std::size_t index) const {
+        return data_.at(index).template checked_as<V>();
     }
-    return detail::held(window);
+
+    struct iterator {
+        const window_samples* samples;
+        std::size_t index;
+
+        decltype(auto) operator*() const { return (*samples)[index]; }
+        iterator& operator++() {
+            ++index;
+            return *this;
+        }
+        bool operator==(const iterator&) const = default;
+    };
+
+    iterator begin() const { return {this, 0}; }
+    iterator end() const { return {this, size_}; }
+
+    /// FN-7, TYPE-11: an owning result takes the selected samples.
+    operator list<V>() const {
+        list<V> values;
+        values.reserve(size_);
+        for (const auto& value : *this) {
+            values.push_back(value);
+        }
+        return values;
+    }
+
+  private:
+    hgraph::TSWDataView data_;
+    std::size_t size_;
+};
+
+/// EXPR-2: an ordinary list may change during the next operand.
+template <class V>
+list<V> list_operand_snapshot(const list<V>& values) {
+    return values;
 }
 
-/// The same read where its place expects `result<list<V>, error>` (TYPE-11,
-/// ERR-14): `ok` of the values held, oldest first, or, before the window is
-/// all valid, "an `err` of an `error` with that code".
+/// A borrowed input window is stable throughout synchronous value code.
+template <class V>
+const window_samples<V>& list_operand_snapshot(const window_samples<V>& values) {
+    return values;
+}
+
+/// EXPR-7: use the ordinary list bounds and negative index rules.
+template <class V>
+decltype(auto) item(const window_samples<V>& samples, i64 index,
+                    std::source_location where = std::source_location::current()) {
+    return samples[detail::list_position(index, samples.size(), where)];
+}
+
+/// TYPE-11, EXPR-7: a direct index owns its result after the view expires.
+template <class V>
+V item(window_samples<V>&& samples, i64 index,
+       std::source_location where = std::source_location::current()) {
+    return item(samples, index, where);
+}
+
+/// COLL-1: a length read needs no member access.
+template <class V>
+i64 len_list_T_(const window_samples<V>& samples,
+                std::source_location where = std::source_location::current()) {
+    return detail::checked_length(samples.size(), where);
+}
+
+/// TYPE-11: the same minimum as an owning read, including in a hook.
 template <window_view E>
-result<list<window_value_t<E>>> window_value_checked(const E& window) {
+window_samples<window_value_t<E>> borrow_window(
+    const E& window, std::source_location where = std::source_location::current()) {
     if (!fn_all_valid(window)) {
-        return detail::unset_result("a window that is not all valid is read");
+        unset_read(whole<schema_of<E>>::read_error(window), where);
     }
-    return detail::held(window);
+    return window_samples<window_value_t<E>>{detail::viewed(window).data_view()};
 }
 
 /// `removed_value<V, Max, Min>(input: endpoint<rolling_window<V, Max, Min>>)`

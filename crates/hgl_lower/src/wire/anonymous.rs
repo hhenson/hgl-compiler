@@ -3,6 +3,8 @@
 use hgl_analyser::hir::{AnonymousFunction, Argument, Local, ValueCategory};
 use hgl_analyser::{Parameter, Signature};
 
+use crate::work::{Work, note, note_nodes};
+
 /// The helper's parameters are the explicit inputs followed by those
 /// supplied from the lexical scope. A graph's scalar capture is taken
 /// as a value and a temporal capture as its connection (FN-3, FN-14).
@@ -44,18 +46,26 @@ pub fn anonymous_arguments(
     function: &AnonymousFunction,
     arguments: &[Argument],
 ) -> Option<Vec<Argument>> {
+    let first = function.template.parameters.len();
+    let mut held = vec![false; function.captures.len()];
+    for argument in arguments {
+        note(Work::CaptureSlot);
+        let capture = argument.parameter.and_then(|slot| slot.checked_sub(first));
+        if let Some(held) = capture.and_then(|index| held.get_mut(index)) {
+            *held = true;
+        }
+    }
+    for argument in arguments {
+        note_nodes(Work::CopiedArgument, &argument.value);
+    }
     let mut bound = arguments.to_vec();
-    for (index, &capture) in function.captures.iter().enumerate() {
-        let parameter = Some(function.template.parameters.len() + index);
-        if arguments
-            .iter()
-            .any(|argument| argument.parameter == parameter)
-        {
+    for (index, (&capture, held)) in function.captures.iter().zip(held).enumerate() {
+        if held {
             continue;
         }
         let local = locals.get(capture)?;
         bound.push(Argument {
-            parameter,
+            parameter: Some(first + index),
             pack: None,
             value: function.capture_value(index, local, function.at),
         });

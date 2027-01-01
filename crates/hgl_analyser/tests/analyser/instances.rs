@@ -51,6 +51,24 @@ fn standalone_instantiation_deduplicates_grouped_type_queries() {
     }
 }
 
+/// GEN-5, GEN-6, GEN-8d: the candidate gives the nullable success,
+/// so its U is the payload's element type.
+#[test]
+fn a_nullable_success_binds_inside_the_requested_result() {
+    let checked = module(concat!(
+        "operator op<T>(x: T) -> result<T?, error>\n",
+        "impl const fn op<U>(x: U) -> U? => x\n",
+        "instantiate op<i64>\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let requests = &checked.modules()[0].instantiation_requests;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].generics,
+        [Argument::Type(Type::Scalar(Scalar::I64))]
+    );
+}
+
 /// Generic argument values in request order, retaining non-integer
 /// positions so that a later default cannot shift into one of them.
 fn requested_values(module: &hgl_analyser::Module) -> Vec<Vec<Option<i64>>> {
@@ -99,6 +117,12 @@ fn a_request_works_out_the_defaults_it_takes() {
         "operator op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a != b\n",
         "impl const fn op<const a: i64, const b: i64>(x: i64) -> i64 => x + b\n",
     );
+    // GEN-3c, GEN-8d, CTRL-10: the selected k supplies n before the
+    // implementation can use its own default size.
+    let conditional_size = concat!(
+        "operator op<const D: i64, const k: i64 = if D == 0 { 2 } else { 4 }, const n: i64>(x: i64) -> list<i64, n> requires n == k\n",
+        "impl const fn op<const D: i64, const n: i64 = 5>(x: i64) -> list<i64, n> => [for i in 0..<n: x]\n",
+    );
     let sized = concat!(
         "operator op<T, const size: i64 = 3>(x: T) -> list<T, size>\n",
         "impl const fn op<T, const size: i64>(x: T) -> list<T, size> => [for i in 0..<size: x]\n",
@@ -131,8 +155,19 @@ fn a_request_works_out_the_defaults_it_takes() {
         "operator op<T, const size: i64 = 3>(x: list<T, size>) -> list<T, size>\n",
         "impl const fn op<T, const size: i64 = 5>(x: list<T, size>) -> list<T, size> => x\n",
     );
+    // GEN-5, GEN-8d: a candidate giving the payload still binds
+    // the requested size before the open input can occupy its slot.
+    let wrapped = concat!(
+        "operator op<T, const size: i64 = 3>(x: list<T, size>) -> list<T, size>?\n",
+        "impl const fn op<T, const size: i64 = 5>(x: list<T, size>) -> list<T, size> => x\n",
+    );
+    let success = concat!(
+        "operator op<T, const size: i64 = 3>(x: list<T, size>) -> result<list<T, size>, error>\n",
+        "impl const fn op<T, const size: i64 = 5>(x: list<T, size>) -> list<T, size> => x\n",
+    );
+    // GEN-6b: both declarations agree on the nullable input.
     let nullable = concat!(
-        "operator op<T, const n: i64 = 3>(x: T, y: T) -> T?\n",
+        "operator op<T, const n: i64 = 3>(x: T, y: T?) -> T?\n",
         "impl const fn op<U, const n: i64>(x: U, y: U?) -> U requires U in {i64} => x\n",
     );
     // GEN-15: the operator's `requires` reads a parameter the candidate
@@ -162,6 +197,8 @@ fn a_request_works_out_the_defaults_it_takes() {
         ("public_bound_match", bound_public, "op<4>", one(&[4, 4])),
         ("public_bound_hole", bound_public, "op<4, _>", vec![]),
         ("own_bound_zero", bound_own, "op<0>", one(&[0, 0])),
+        ("wrapped_default", wrapped, "op<f64>", typed(3)),
+        ("success_default", success, "op<f64>", typed(3)),
         ("input_default", input, "op<f64>", typed(3)),
         ("input_explicit", input, "op<f64, 4>", typed(4)),
         ("input_hole", input, "op<f64, _>", vec![]),
@@ -180,6 +217,8 @@ fn a_request_works_out_the_defaults_it_takes() {
         ),
         ("inherited_default", inherited, "op<i64>", typed(5)),
         ("inherited_explicit", inherited, "op<i64, 5>", typed(2)),
+        ("conditional_true", conditional_size, "op<0>", one(&[0, 2])),
+        ("conditional_false", conditional_size, "op<1>", one(&[1, 4])),
         ("output_default", output, "op<f64>", typed(3)),
         ("output_explicit", output, "op<f64, 5>", typed(5)),
         ("output_hole", output, "op<f64, _>", vec![]),
@@ -268,9 +307,9 @@ fn a_concrete_request_requires_an_admissible_target() {
 fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
     let checked = module(concat!(
         "operator inspect_any<R>(value: any) -> i64\n",
-        "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+        "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
         "operator nested<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
-        "impl const fn nested<U>(values: list<list<U>>) -> i64 => 0\n",
+        "impl const fn nested<U>(values: list<list<U, 3>>) -> i64 => 0\n",
         "operator nullable<T, R>(value: T) -> R\n",
         "impl const fn nullable<U>(value: U) -> U? => null\n",
         "operator sized<T, R>(value: T) -> R\n",
@@ -278,7 +317,7 @@ fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
         "abstract struct Base { x: i64 }\n",
         "struct Child : Base { y: i64 }\n",
         "operator child_only<T>(value: T, other: T) -> i64\n",
-        "impl const fn child_only<U>(value: Child, other: U) -> i64 => 0\n",
+        "impl const fn child_only(value: Child, other: Child) -> i64 => 0\n",
         "instantiate inspect_any<i64>\n",
         "instantiate nested<i64, 2>\n",
         "instantiate nullable<i64, i64>\n",
@@ -658,15 +697,18 @@ fn computed_pack_passes_check_selected_calls_at_the_making_call() {
     }
 }
 
-/// FN-19: an ordinary const parameter remains a valid condition even
-/// when the current pass cannot read its value at compile time.
+/// FN-1, FN-19a: the instance supplies the ordinary const parameter
+/// that selects the entry or leaves the receiving default in place.
 #[test]
-fn computed_pack_passes_leave_unread_const_conditions_deferred() {
+fn computed_pack_passes_read_const_conditions_in_the_instance() {
     let checked = module(concat!(
         "const fn pick(value: i64 = 3) -> i64 => value\n",
         "const fn collect<...Ts>(const keep: bool, items: ...Ts) -> i64 =>\n",
         "    pick(...{for key in arg_keys(Ts): if keep { items[key] }})\n",
-        "test invoke { assert collect(true, 5) == 5 }\n",
+        "test invoke {\n",
+        "    assert collect(true, 5) == 5\n",
+        "    assert collect(false, \"unused\") == 3\n",
+        "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
@@ -682,7 +724,7 @@ fn a_computed_pack_entry_checks_its_nested_instance() {
              impl const fn items_of(value: i64) -> list<i64, 3> => [value, value + 1, value + 2]\n\
              operator marker<T, C>(value: T) -> C\n\
              impl const fn marker<T>(value: T) -> list<i64, 1> => [9]\n\
-             impl const fn marker(value: list<i64, {extent}>) -> set<i64> => [3]\n\
+             impl const fn marker(value: list<i64, {extent}>) -> set<i64> => {{3,}}\n\
              const fn first<T>(value: T) -> i64 => marker(value)[0]\n\
              const fn take_one(x: i64) -> i64 => x\n\
              const fn over<...A>(xs: ...A) -> i64 =>\n\
@@ -991,7 +1033,7 @@ fn an_instance_rejects_an_index_into_its_selected_set() {
     let checked = module(concat!(
         "operator items<T, C>(value: T) -> C\n",
         "impl const fn items<T>(value: T) -> list<i64, 2> => [1, 2]\n",
-        "impl const fn items(value: bool) -> set<i64> => [3]\n",
+        "impl const fn items(value: bool) -> set<i64> => {3,}\n",
         "const fn first<T>(value: T) -> i64 => items(value)[0]\n",
         "const fn concrete() -> i64 => first(true)\n",
     ));
@@ -1034,7 +1076,7 @@ fn an_instance_checks_the_consumer_of_its_selected_result() {
         "impl const fn items(value: i64) -> list<i64, 3> => [1, 2, 3]\n",
         "operator marker<T, C>(value: T) -> C\n",
         "impl const fn marker<T>(value: T) -> list<i64, 2> => [1, 2]\n",
-        "impl const fn marker(value: list<i64, 3>) -> set<i64> => [3]\n",
+        "impl const fn marker(value: list<i64, 3>) -> set<i64> => {3,}\n",
         "const fn first<T>(value: T) -> i64 => marker(value)[0]\n",
         "const fn outer<T>(value: T) -> i64 {\n",
         "    let values = items(value)\n",
@@ -1119,8 +1161,8 @@ fn an_indexed_type_parameter_reaches_its_instances() {
         "    let answer = fetch(value)\n",
         "    return answer\n",
         "}\n",
-        "const fn first<T>(value: T) -> i64 => checked(value[0])\n",
-        "const fn outer<T>(value: T) -> i64 => first([value])\n",
+        "const fn first<T>(value: T) -> i64 requires T in {list<i64>, list<str>} => checked(value[0])\n",
+        "const fn outer<T>(value: T) -> i64 requires T in {i64, str} => first([value])\n",
     );
     let accepted = module(&format!(
         "{definitions}test invoke {{ assert outer(\"text\") == 5 }}\n"
@@ -1148,7 +1190,7 @@ const PROVISIONAL_RESULTS: &str = concat!(
     "impl const fn items_of(value: i64) -> list<i64, 3> => [1, 2, 3]\n",
     "operator marker<T, C>(value: T) -> C\n",
     "impl const fn marker<T>(value: T) -> list<i64, 1> => [9]\n",
-    "impl const fn marker(value: list<i64, 2>) -> set<i64> => [3]\n",
+    "impl const fn marker(value: list<i64, 2>) -> set<i64> => {3,}\n",
     "const fn first<T>(value: T) -> i64 => marker(value)[0]\n",
 );
 
@@ -1251,9 +1293,10 @@ fn a_provisional_result_does_not_make_an_independent_instance() {
     );
     assert!(rejected.report.contains("`relay<[list<i64, 2>]>`"));
 
+    // GEN-7b, GEN-19: every admitted U must support extra[0].
     let indexed = format!(
         "{definitions}\
-         const fn with_index<T, U>(value: T, extra: U) -> i64 {{\n\
+         const fn with_index<T, U>(value: T, extra: U) -> i64 requires U == list<i64> {{\n\
              let unused = extra[0]\n\
              let items = items_of(value)\n\
              return first(items)\n\
@@ -1275,7 +1318,7 @@ fn a_provisional_result_does_not_make_an_independent_instance() {
 
     let node = format!(
         "{definitions}\
-         fn with_endpoint<T, U>(value: T, extra: U) -> i64 {{\n\
+         fn with_endpoint<T, U>(value: T, extra: U) -> i64 requires U == tuple<i64, i64> {{\n\
              when all_valid(extra) {{\n\
                  let read = extra\n\
                  let items = items_of(value)\n\
@@ -1396,11 +1439,13 @@ fn forwarding_through_a_non_generic_body_reports_only_its_making_site() {
 }
 
 /// GEN-7, ERR-9: the type error in this instance precedes the recursive
-/// call's admission and confines the error to the making site.
+/// call's admission and confines the error to the making site. The recursive
+/// call's own `list<T>` is not a type that the `requires` admits, which the
+/// declaration reports once.
 #[test]
 fn an_ill_typed_indexed_instance_does_not_make_a_recursive_call() {
     let checked = module(concat!(
-        "const fn repeat<T>(items: T, n: i64) -> i64 {\n",
+        "const fn repeat<T>(items: T, n: i64) -> i64 requires T in {list<i64>} {\n",
         "    if n <= 0 { return 0 }\n",
         "    return repeat([items, items[0]], n - 1)\n",
         "}\n",
@@ -1408,7 +1453,10 @@ fn an_ill_typed_indexed_instance_does_not_make_a_recursive_call() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:6:22 type/type.mismatch EXPR-5"],
+        [
+            "m.hgl:4:12 constraint/requires.unmet GEN-7",
+            "m.hgl:6:22 type/type.mismatch EXPR-5",
+        ],
         "{}",
         checked.report
     );
@@ -1543,7 +1591,7 @@ fn a_required_call_reads_configuration_as_its_selected_parameter() {
     // GEN-16, EXPR-5, ERR-5: the selected candidate reads the result's
     // value, and its failure is returned by the function doing the read.
     let checked = module(
-        "operator choose<T>{fallback: result<i64, error> = ok(0)}(value: T) -> i64
+        "operator choose<T, F>{fallback: F = 0}(value: T) -> i64
 impl const fn choose{fallback: i64}(value: bool) -> i64 => fallback
 const fn forward<T>(value: T, fallback: result<i64, error>) -> result<i64, error> requires choose(T) -> i64 {
     return ok(choose{fallback: fallback}(value))
@@ -2277,6 +2325,276 @@ const fn used(n: i64) -> i64 => fixed(a: n)
             ("type/type.mismatch", "xs[k] > 0"),
             ("type/type.mismatch", "pos(xs[k])")
         ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a, GEN-8b: only writable arguments count for admission,
+/// even when a missing argument has a default.
+#[test]
+fn requests_are_judged_by_the_arguments_written() {
+    let checked = module(
+        r#"const fn fn_op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a != b => x + b
+instantiate fn_op<3>
+const fn packed<T, ...Ts, const n: i64 = 3>(x: T, rest: ...Ts) -> T requires n != 3 => x
+instantiate packed<i64, str, bool>
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+    let checked = module(
+        r#"const fn named_first<...Fields, T>(named: ...{Fields}) -> str requires T == str => "s"
+const fn named_last<T, ...Fields>(x: T, named: ...{Fields}) -> T requires T == str => x
+instantiate named_first<i64>, named_last<i64>
+"#,
+    );
+    let summary = checked.summary();
+    assert_eq!(summary.len(), 2, "{}", checked.report);
+    assert!(
+        summary
+            .iter()
+            .all(|line| line.ends_with("constraint/requires.unmet GEN-8")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a, GEN-8b, GEN-2d: an open pack leaves the fixed divisor
+/// known. A mixed pack also fixes its length and its written entries.
+#[test]
+fn open_pack_keeps_the_fixed_bindings_for_defaults() {
+    let check = |pack: &str, suffix: &str| {
+        let generic = if pack == "Us" { ", ...Us" } else { "" };
+        module(&format!(
+            r#"operator bad_default<const D: i64, T, ...Ts>(x: T, rest: ...Ts) -> T
+impl const fn bad_default<const D: i64, U, const Bad: i64 = 1 // D{generic}>(x: U, rest: ...{pack}) -> U => x
+instantiate bad_default<0, str{suffix}>
+"#
+        ))
+    };
+    for (pack, suffix) in [
+        ("i64{1}", ""),
+        ("i64{1}", ", _"),
+        ("Us", ""),
+        ("Us", ", _"),
+        ("i64{2}", ", i64, _"),
+        ("i64{2}", ", _, i64"),
+    ] {
+        let checked = check(pack, suffix);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:13 type/generic.argument_constant GEN-8"],
+            "{pack}{suffix}: {}",
+            checked.report
+        );
+    }
+    // GEN-6: an incompatible entry or width excludes this candidate.
+    for suffix in [", str, _", ", i64, _, i64"] {
+        let checked = check("i64{2}", suffix);
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// GEN-6g, GEN-13, NUM-12: a concrete candidate takes public-only
+/// defaults but needs no standalone generic instance.
+#[test]
+fn concrete_candidates_check_public_defaults() {
+    let checked = module(
+        r#"operator fits<T, const b: T = 2>(x: T) -> T
+impl const fn fits(x: str) -> str => x
+operator initial<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T
+impl const fn initial(x: i64) -> i64 => x
+instantiate fits<str>, initial<i64>
+instantiate fits<str, "ok">, initial<i64, 3>
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:13 type/type.mismatch GEN-13",
+            "m.hgl:6:24 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+    assert!(checked.modules()[0].instantiation_requests.is_empty());
+}
+
+/// GEN-13, EXPR-6: the written operand still needs a valid comparison
+/// when evaluation of the public default skips it.
+#[test]
+fn a_request_checks_skipped_operators_with_the_written_types() {
+    let checked = module(
+        r#"operator choose<T, const x: T, const on: bool = true || 1 == x>(v: T) -> bool
+impl const fn choose<U, const x: U>(v: U) -> bool => true
+instantiate choose<i64, 2>, choose<str, "a", true>
+instantiate choose<str, "a">
+"#,
+    );
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+    assert!(
+        checked.findings[0].at.starts_with("m.hgl:5:13"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6g, GEN-8d: a candidate overrides the public default unless
+/// the operator needs that default to determine the requested result.
+#[test]
+fn a_request_checks_the_default_it_takes() {
+    let source = r#"operator op<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T
+impl const fn op<T, const N: T = 3>(x: T) -> T => N
+instantiate op<i64>
+"#;
+    let checked = module(source);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        requested_values(checked.modules()[0]),
+        [vec![None, Some(3)]]
+    );
+    // GEN-8d, EXPR-6: the output uses the comparison either directly
+    // or through another default or a GEN-3c equality. Supplying k stops the walk.
+    for (public, condition) in [
+        ("", ""),
+        (", const n: i64 = k", ""),
+        (", const n: i64", " requires n == k"),
+        (", const n: i64", " requires k == n"),
+    ] {
+        let candidate = if public.is_empty() {
+            ""
+        } else {
+            ", const n: i64 = 3"
+        };
+        let size = if public.is_empty() { "k" } else { "n" };
+        let checked = module(&format!(
+            r#"operator sized<T, const x: T, const k: i64 = if true || 1 == x {{ 2 }} else {{ 3 }}{public}>(v: T) -> list<T, {size}>{condition}
+impl const fn sized<T, const x: T, const k: i64 = 3{candidate}>(v: T) -> list<T, {size}> => [for i in 0..<{size}: v]
+instantiate sized<str, "a">
+instantiate sized<str, "a", 3>
+"#
+        ));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, "operator/operator.no_candidate");
+        assert!(
+            checked.findings[0].at.starts_with("m.hgl:4:13"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-10, GEN-2d, GEN-6g, GEN-8d: only the selected size reads k.
+/// The implementation supplies its own k independently of the public one.
+#[test]
+fn requested_size_follows_only_the_selected_arm() {
+    for (guard, yes, no, reads_k) in [
+        ("true", "2", "k", false),
+        ("false", "k", "2", false),
+        ("D == 0", "2", "k", false),
+        ("D == 0", "k", "2", true),
+        ("(if true { true } else { true })", "k", "2", true),
+        ("(if true { true } else { true })", "2", "k", false),
+    ] {
+        let checked = module(&format!(
+            r#"operator sized<const D: i64, const k: i64 = 1 // D, const n: i64 = if {guard} {{ {yes} }} else {{ {no} }}>(v: i64) -> list<i64, n>
+impl const fn sized<const D: i64, const k: i64 = 3, const n: i64 = 2>(v: i64) -> list<i64, n> => [for i in 0..<n: v]
+instantiate sized<0>
+"#
+        ));
+        if reads_k {
+            assert_eq!(
+                checked.summary(),
+                ["m.hgl:4:13 type/generic.argument_constant GEN-8"],
+                "{}",
+                checked.report
+            );
+        } else {
+            assert_eq!(checked.summary(), NONE, "{}", checked.report);
+        }
+    }
+}
+
+/// GEN-8, GEN-13, NUM-12: both function and operator requests check
+/// the integer division once their argument supplies the default's type.
+#[test]
+fn required_defaults_check_the_selected_operator() {
+    let checked = module(
+        r#"const fn f<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T => N
+const fn h<const A: i64, const N: i64 = 6 //{zero: .nan} A>() -> i64 => N
+operator op<T, const N: T = 6 //{zero: .nan} 2>(x: T) -> T
+impl const fn op<T, const N: T>(x: T) -> T => N
+instantiate f<i64>, h<2>, op<i64>
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:43 operator/operator.no_candidate OPS-1",
+            "m.hgl:6:13 operator/operator.no_candidate OPS-1",
+            "m.hgl:6:27 operator/operator.no_candidate OPS-1",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a.3, GEN-5 A4, GEN-6d.2: a result-only parameter may stand
+/// for no result until the request gives it a type.
+#[test]
+fn a_candidate_without_a_result_cannot_supply_a_requested_value() {
+    let checked = module(concat!(
+        "operator visit<R>(x: i64) -> R\n",
+        "impl const fn visit(x: i64) {}\n",
+        "operator record<T>(x: T)\n",
+        "impl const fn record(x: i64) {}\n",
+        "instantiate visit<_>, record<i64>\n",
+        "instantiate visit<i64>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:13 operator/operator.no_candidate GEN-8"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8a.3, GEN-8b: any fills a fixed slot or a pack entry for admission.
+#[test]
+fn written_any_requires_an_operator_candidate() {
+    let checked = module(concat!(
+        "operator pick<T>(x: T) -> i64\n",
+        "operator packed<...Ts>(xs: ...Ts) -> i64\n",
+        "instantiate pick<any>, packed<any>, pick<_>\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:4:13 operator/operator.no_candidate GEN-8",
+            "m.hgl:4:24 operator/operator.no_candidate GEN-8",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// FN-19, CTRL-16, TYPE-18: a concrete spread must check the selected arguments.
+#[test]
+fn a_direct_type_guard_does_not_hide_an_argument_mismatch() {
+    let checked = module(
+        r#"const fn pair(number: i64, text: str) -> i64 => number
+const fn through<...Ts>(items: ...Ts) -> i64 =>
+    pair(...{for k in arg_keys(Ts): if type(items[k]) == type("") { "ok" } else { "wrong" }})
+const fn run_bad() -> i64 => through(1, "x")
+"#,
+    );
+    assert!(
+        checked
+            .summary()
+            .iter()
+            .any(|line| line.contains("type/type.mismatch")),
         "{}",
         checked.report
     );

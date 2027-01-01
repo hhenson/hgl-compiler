@@ -16,6 +16,9 @@
 pub mod catalogue;
 pub mod render;
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use hgl_source::{FileId, Span};
 
 /// Whether a diagnostic rejects the source.
@@ -106,10 +109,10 @@ impl Category {
 
 /// The stable identifier of a diagnosed condition.
 ///
-/// The two variants keep the specification's codes apart from this
-/// compiler's own. Only a catalogued code may satisfy an `expect-error`
-/// annotation (TST-12: "Category/code must be catalogued").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The variants keep the codes an `expect-error` annotation can name, the
+/// catalogue's and the program's own, apart from this compiler's own, which
+/// none can (TST-12).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Code {
     /// A code from the specification's diagnostic catalog, for example
     /// `syntax.expected_token`.
@@ -118,24 +121,37 @@ pub enum Code {
     /// rejects but has not catalogued. It is stable for this compiler's own
     /// tests and may be replaced when the specification assigns a code.
     Local(&'static str),
+    /// An accepted code of a module (ERR-16) that an `expect` line lists,
+    /// where a call is rejected with it (FN-20): the program's text, kept
+    /// by [`Code::listed`].
+    Listed(Arc<str>),
 }
 
 impl Code {
     /// The code text, whichever kind it is.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Code::Catalogued(text) | Code::Local(text) => text,
+            Code::Listed(text) => text,
         }
     }
 
-    /// True for a specification code.
-    pub fn is_catalogued(self) -> bool {
-        matches!(self, Code::Catalogued(_))
+    /// The code `text` that an `expect` line lists (FN-20). The text is the
+    /// program's, and is let go with the last diagnostic that has it.
+    pub fn listed(text: &str) -> Code {
+        Code::Listed(text.into())
+    }
+
+    /// True for a code of the specification, or one the program lists under
+    /// it (FN-20): one an annotation can name. False for a local one.
+    pub fn is_catalogued(&self) -> bool {
+        !matches!(self, Code::Local(_))
     }
 }
 
 /// A place in the source: which file, and which bytes of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Eq)]
+#[cfg_attr(not(test), derive(PartialEq, Hash))]
 pub struct Location {
     /// The file.
     pub file: FileId,
@@ -177,6 +193,10 @@ pub struct Diagnostic {
     /// The unwritten form for a local target.unsupported diagnostic, before
     /// it is formatted for display.
     pub unsupported_form: Option<Box<str>>,
+    /// Whether the manifest that lacks an entry for a library is the project's
+    /// own (LIB-12). Advice for the project then applies. It is false where a
+    /// library's manifest lacks one.
+    pub project_lacks_entry: bool,
     /// The specification rule that requires the rejection, for example
     /// `LEX-2`. Shown as a note so a reader can look the rule up.
     pub rule: Option<&'static str>,
@@ -204,6 +224,7 @@ impl Diagnostic {
             primary,
             message: message.into(),
             unsupported_form: None,
+            project_lacks_entry: false,
             rule: None,
             notes: Vec::new(),
             related: Vec::new(),
@@ -258,6 +279,9 @@ impl Diagnostic {
 pub struct Diagnostics {
     items: Vec<Diagnostic>,
     pending_warnings: Vec<Diagnostic>,
+    // GEN-16i can defer a whole module's warnings together. Keep the
+    // vector for publication order and index only unpublished warnings.
+    pending_keys: HashSet<(Location, Code)>,
 }
 
 impl Diagnostics {
@@ -270,10 +294,9 @@ impl Diagnostics {
     /// decide whether a speculative reading fits. Publish it after checking.
     pub fn defer_warning(&mut self, warning: Diagnostic) {
         debug_assert_eq!(warning.severity, Severity::Warning);
-        if !self
-            .pending_warnings
-            .iter()
-            .any(|previous| previous.primary == warning.primary && previous.code == warning.code)
+        if self
+            .pending_keys
+            .insert((warning.primary, warning.code.clone()))
         {
             self.pending_warnings.push(warning);
         }
@@ -286,12 +309,23 @@ impl Diagnostics {
 
     /// Discard warnings from an uncommitted reading.
     pub fn restore_warnings(&mut self, mark: usize) {
-        self.pending_warnings.truncate(mark);
+        while self.pending_warnings.len() > mark {
+            let warning = self.pending_warnings.pop().expect("past the mark");
+            self.pending_keys.remove(&(warning.primary, warning.code));
+        }
+    }
+
+    /// Removes and returns the warnings deferred so far, for a stage that
+    /// reads into a sink of its own and keeps the reading.
+    pub fn take_warnings(&mut self) -> Vec<Diagnostic> {
+        self.pending_keys.clear();
+        std::mem::take(&mut self.pending_warnings)
     }
 
     /// Publish warnings belonging to committed readings.
     pub fn publish_warnings(&mut self) {
         self.items.append(&mut self.pending_warnings);
+        self.pending_keys.clear();
     }
 
     /// Appends a diagnostic.
@@ -351,6 +385,25 @@ mod tests {
     use super::*;
     use hgl_source::SourceMap;
 
+    // Count actual location comparisons in this test thread, including
+    // the ones a linear scan would make. Production derives both traits.
+    thread_local! {
+        static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    impl PartialEq for Location {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARISONS.set(COMPARISONS.get() + 1);
+            self.file == other.file && self.span == other.span
+        }
+    }
+
+    impl std::hash::Hash for Location {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            (self.file, self.span).hash(state);
+        }
+    }
+
     fn sample(file: FileId, start: u32, severity: Severity) -> Diagnostic {
         let mut diagnostic = Diagnostic::error(
             Category::Parse,
@@ -378,6 +431,17 @@ mod tests {
         );
     }
 
+    /// FN-20: a listed code is its text, however often it is asked for.
+    #[test]
+    fn a_listed_code_is_one_by_its_text() {
+        let text = String::from("order.floor");
+        let code = Code::listed(&text);
+        assert_eq!(code.as_str(), "order.floor");
+        assert_eq!(code, Code::listed("order.floor"));
+        assert_ne!(code, Code::listed("order.price"));
+        assert!(code.is_catalogued());
+    }
+
     #[test]
     fn only_errors_reject_the_source() {
         let mut sources = SourceMap::new();
@@ -389,6 +453,50 @@ mod tests {
         diagnostics.emit(sample(file, 1, Severity::Error));
         assert!(diagnostics.has_errors());
         assert_eq!(diagnostics.len(), 2);
+    }
+
+    #[test]
+    fn deferred_warnings_keep_the_first_per_location_and_code_until_publication() {
+        // GEN-16i: a generated module can have one unused requirement per function.
+        let mut sources = SourceMap::new();
+        let file = sources.add("generated.hgl", "x".repeat(2000)).unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let unused = |start| {
+            let mut warning = sample(file, start, Severity::Warning);
+            warning.code = Code::Catalogued("requires.unused");
+            warning
+        };
+        COMPARISONS.set(0);
+        for start in 0..2000 {
+            diagnostics.defer_warning(unused(start));
+        }
+        let mark = diagnostics.warning_mark();
+        assert_eq!(mark, 2000);
+        // Allow ample room for hash collisions. A scan compares 1,999,000 pairs.
+        let comparisons = COMPARISONS.get();
+        assert!(
+            comparisons < 32 * mark,
+            "{comparisons} location comparisons"
+        );
+        diagnostics.defer_warning(unused(0).with_note("duplicate"));
+        let mut other = unused(0);
+        other.code = Code::Catalogued("requires.excluded");
+        diagnostics.defer_warning(other.clone());
+        assert_eq!(diagnostics.warning_mark(), mark + 1);
+        diagnostics.restore_warnings(mark);
+        diagnostics.defer_warning(other.clone());
+        diagnostics.defer_warning(unused(0));
+        diagnostics.publish_warnings();
+        assert_eq!(diagnostics.len(), mark + 1);
+        assert_eq!(diagnostics.as_slice()[0], unused(0));
+        assert_eq!(diagnostics.as_slice()[mark], other);
+        diagnostics.defer_warning(unused(0));
+        assert_eq!(diagnostics.take_warnings(), [unused(0)]);
+        assert_eq!(diagnostics.warning_mark(), 0);
+        diagnostics.defer_warning(unused(0));
+        diagnostics.publish_warnings();
+        assert_eq!(diagnostics.len(), mark + 2);
+        assert_eq!(diagnostics.as_slice()[mark + 1], unused(0));
     }
 
     #[test]

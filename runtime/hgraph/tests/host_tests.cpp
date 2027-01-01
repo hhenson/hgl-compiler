@@ -152,6 +152,13 @@ std::pair<int, std::vector<std::string>> hosted(std::vector<std::string> names, 
 
 } // namespace
 
+TEST_CASE("TST-15: the host finds the test registered in a separate entry unit") {
+    const auto [status, lines] = hosted({"host.entry::passes"}, 2'000);
+    CHECK(status == 0);
+    const std::vector<std::string> expected{"start 0", "passed 0"};
+    CHECK(lines == expected);
+}
+
 TEST_CASE("the host runs the tests named and writes what became of each") {
     // In the directory the tests run in: their build's.
     const std::filesystem::path results = "hglrt-host-results.txt";

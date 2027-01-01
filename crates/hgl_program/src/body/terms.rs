@@ -113,6 +113,16 @@ pub enum Term {
 }
 
 impl Term {
+    /// The input of an application in the operand slot `slot`.
+    pub fn operand(&self, slot: Operand) -> Option<&Input> {
+        match self {
+            Term::Apply { inputs, .. } => inputs
+                .iter()
+                .find(|input| input.role == Role::Operand(slot)),
+            _ => None,
+        }
+    }
+
     /// The uses the term holds, its edges to other terms: inputs and a
     /// callable head, steps and tail, a binding's written type and
     /// initializer, a lambda's parameter types, result and body, a
@@ -219,6 +229,8 @@ pub enum Literal {
     /// The name of a member or field, as the key of a projection or an
     /// implied member (`.buy`).
     Member(Box<str>),
+    /// One TYPE-25 selector, either `type` or a dotted field path.
+    KeyPart(Box<str>, Vec<hgl_source::Span>),
     /// `_`: an entry or argument left out (TST-6, GEN-8). Distinct from
     /// zero, from `null` and from an omitted argument.
     Absent,
@@ -366,6 +378,8 @@ pub enum TypeConstructor {
     Delta,
     /// `T?`.
     Nullable,
+    /// TYPE-25: the operand with its selected key parts.
+    Keyed,
     /// `strip_null(T)` (GEN-3).
     StripNull,
     /// `Ps[arg]` in a type position (GEN-17).
@@ -431,6 +445,14 @@ pub struct Input {
     /// The input's own occurrence: an argument's, or the value's where
     /// the input has no written node of its own.
     pub at: OriginId,
+}
+
+impl Input {
+    /// Whether this is a type argument written as an expansion, `...Ts`
+    /// (GEN-10): only that has a site of its own around the type it gives.
+    pub fn is_expansion(&self) -> bool {
+        self.role == Role::Generic && self.at != self.value.at
+    }
 }
 
 /// What an input supplies.

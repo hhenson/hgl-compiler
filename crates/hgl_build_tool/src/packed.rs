@@ -1,11 +1,12 @@
-//! The plain SDK gate in a relocated test pack (#3791). Core, its
-//! documentation and the SDK harness share one compiler and runtime cache.
+//! The SDK gate in a relocated test pack (#3791). Groups in each
+//! selection share one compiler and runtime cache.
 //! Each command has its own working directory and its own result group.
 
 use std::env;
 use std::fs;
 use std::io::{self, Seek, Write};
 use std::path::Path;
+use std::process::Command;
 use std::time::Instant;
 
 use hgl_driver::case_outcome::Status;
@@ -15,8 +16,11 @@ use serde_json::{Value, json};
 
 use crate::Result;
 
+#[cfg(unix)]
+pub(super) mod objects;
+mod pool;
 pub(crate) mod programs;
-mod timing;
+pub(crate) mod timing;
 
 #[cfg(unix)]
 pub(crate) mod children;
@@ -44,12 +48,23 @@ pub(crate) mod children {
     }
 }
 
-/// Which ignored SDK cases to run from the test pack.
+/// Which groups to run from the test pack.
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Suite {
+    /// Run both halves of the gate together.
     Gate,
+    /// Run Core conformance and, on Linux, Core documentation.
+    GateCore,
+    /// Run the SDK cases named in gate.txt.
+    GateSdk,
+    /// Run Core and the full SDK selection for the build flags.
     Full,
+    /// Run Core and the plain SDK cases outside the serial integration list.
+    FullParallel,
+    /// Run the serial SDK integration list.
     Integration,
+    /// Run the isolated ordinary runtime build used for nightly and release runs.
+    ReleaseRuntime,
 }
 
 #[derive(Clone, Copy)]
@@ -69,10 +84,15 @@ impl Job {
     }
 }
 
-fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
+fn sdk_plan(suite: Suite, standalone: bool, split: bool) -> Vec<Job> {
     let mut plan = Vec::new();
-    if !standalone && !matches!(suite, Suite::Integration) {
-        if report_enabled {
+    if !standalone
+        && matches!(
+            suite,
+            Suite::Gate | Suite::GateCore | Suite::Full | Suite::FullParallel
+        )
+    {
+        if split {
             plan.extend(crate::core_gate::modules().map(|m| Job::Core(Some(m))));
         } else {
             plan.push(Job::Core(None));
@@ -82,35 +102,80 @@ fn sdk_plan(suite: Suite, standalone: bool, report_enabled: bool) -> Vec<Job> {
         }
     }
     match suite {
-        Suite::Gate if report_enabled => {
+        Suite::Gate | Suite::GateSdk if split => {
             plan.extend([Job::Harness("--gate-runtime"), Job::Harness("--gate-rest")]);
         }
-        Suite::Gate => plan.push(Job::Harness("--gate")),
+        Suite::Gate | Suite::GateSdk => plan.push(Job::Harness("--gate")),
+        Suite::GateCore => {}
         Suite::Full => plan.push(Job::Harness("--full")),
+        Suite::FullParallel => plan.push(Job::Harness("--full-parallel")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
+        Suite::ReleaseRuntime => plan.push(Job::Harness("--release-runtime")),
     }
     plan
 }
 
-/// A standalone SDK harness has the full grant. The plain steps first
-/// check Core and (on Linux) its documentation in the same relocated pack.
+/// The survey spans all jobs, including tests that replace the object store.
+struct GateFiles {
+    timings: tempfile::TempDir,
+    store: Option<tempfile::TempDir>,
+    survey: Option<tempfile::NamedTempFile>,
+}
+
+/// Run each group in the selected plan. A standalone SDK harness has the full grant.
 pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Result<u8> {
+    if standalone.is_some() && matches!(suite, Suite::GateCore) {
+        return Err("gate-core requires packed-sdk".into());
+    }
     let jobs = env::var("CMAKE_BUILD_PARALLEL_LEVEL")
         .unwrap_or_else(|_| "1".into())
         .parse::<std::num::NonZeroUsize>()?
         .get();
     let report = programs::Report::from_env()?;
-    let plan = sdk_plan(suite, standalone.is_some(), report.enabled);
+    let parallel = jobs > 1
+        && !report.is_retry()
+        && !matches!(suite, Suite::Integration | Suite::ReleaseRuntime);
+    let plan = sdk_plan(suite, standalone.is_some(), report.enabled || parallel);
     children::watch()?;
-    let timings = tempfile::tempdir()?;
+    // Full suites bypass sharing. Selective retries still share
+    // objects, but cannot supply a complete inventory for comparison.
+    let share = matches!(suite, Suite::Gate | Suite::GateCore | Suite::GateSdk) && shares_objects();
+    let survey = share && matches!(suite, Suite::GateCore | Suite::GateSdk) && !report.is_retry();
+    let files = GateFiles {
+        timings: tempfile::tempdir()?,
+        store: share.then(tempfile::tempdir).transpose()?,
+        survey: survey.then(tempfile::NamedTempFile::new).transpose()?,
+    };
     let clock = Instant::now();
     let start = timing::now();
-    let run = |job| run_job(job, jobs, root, standalone, &report, timings.path());
+    let step = Step {
+        root,
+        standalone,
+        report: &report,
+        files: &files,
+    };
+    let run = |job: Job| {
+        let code = step.run(job, jobs, Selection::Batch)?;
+        report.result(io::stdout().lock(), &job.id(), code == 0)?;
+        Ok(code)
+    };
     let result = report.run(
         io::stdout(),
         &plan,
         Job::id,
         || {
+            if parallel {
+                let before = timing::child_cpu();
+                let result = pool::run(&step, &plan, jobs);
+                // RUSAGE_CHILDREN counts all waits, including overlapping groups.
+                timing::job(
+                    "pool",
+                    clock.elapsed(),
+                    before.zip(timing::child_cpu()),
+                    io::stdout().lock(),
+                )?;
+                return result;
+            }
             let mut code = 0;
             for &job in &plan {
                 code = first_failure(code, run(job)?);
@@ -120,127 +185,184 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         run,
     );
     let wall = clock.elapsed();
-    timing::report(timings.path(), start, wall, io::stdout().lock())?;
+    #[cfg(unix)]
+    if let Some(survey) = &files.survey
+        && matches!(result, Ok(0))
+    {
+        objects::report(survey.path(), io::stdout().lock())?;
+    }
+    timing::report(files.timings.path(), start, wall, io::stdout().lock())?;
     result
+}
+
+/// Whether the step's programs may share compiled units. Custom flags,
+/// including sanitizers, bypass sharing.
+pub(crate) fn shares_objects() -> bool {
+    env::var_os("HGL_CPP_FLAGS").is_none_or(|flags| flags.is_empty())
+        && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0")
 }
 
 fn first_failure(first: u8, next: u8) -> u8 {
     if first == 0 { next } else { first }
 }
 
-fn run_job(
-    job: Job,
-    jobs: usize,
-    root: &Path,
-    standalone: Option<&Path>,
-    report: &programs::Report,
-    timings: &Path,
-) -> Result<u8> {
-    let hgl = root.join("target/debug/hgl");
-    let core = root.join("spec/hgl_core");
-    let work = tempfile::tempdir()?;
-    let cases = work.path().join("cases.json");
-    let cpu = work.path().join("cpu");
-    let timed = |program: &Path| timing::command(program, &cpu);
-    let mut command = match job {
-        Job::Harness(mode) => {
-            let harness = standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
-            let threads = if mode == "--integration" {
-                1
-            } else if cfg!(target_os = "macos") {
-                jobs
-            } else {
-                jobs.min(8)
-            };
-            let mut command = timed(&root.join("scripts/check-hgraph-sdk.sh"));
-            command
-                .current_dir(root)
-                .arg(jobs.to_string())
-                .arg(threads.to_string())
-                .args([mode, "--packed"])
-                .arg(harness);
-            command
-        }
-        Job::Core(module) => {
-            let mut command = timed(&root.join("target/debug/hgl_build_tool"));
-            command
-                .current_dir(work.path())
-                .arg("check-core")
-                .arg(&hgl)
-                .arg(&core);
-            if let Some(module) = module {
-                command.args(["--only-suite", module]);
+struct Step<'a> {
+    root: &'a Path,
+    standalone: Option<&'a Path>,
+    report: &'a programs::Report,
+    files: &'a GateFiles,
+}
+
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Batch,
+    Root,
+    Inventory(&'a Path),
+    Case(&'a str),
+}
+
+impl Step<'_> {
+    fn run(&self, job: Job, jobs: usize, selection: Selection<'_>) -> Result<u8> {
+        let Self {
+            root,
+            standalone,
+            report,
+            files,
+        } = *self;
+        let hgl = root.join("target/debug/hgl");
+        let core = root.join("spec/hgl_core");
+        let work = tempfile::tempdir()?;
+        let cases = work.path().join("cases.json");
+        let mut command = match job {
+            Job::Harness(mode) => {
+                let harness =
+                    standalone.unwrap_or(Path::new("target/debug/tests/hgl_cli-test-hgraph"));
+                let mut command = Command::new(root.join("scripts/check-hgraph-sdk.sh"));
+                command
+                    .current_dir(root)
+                    .arg(jobs.to_string())
+                    .args(["1", mode]);
+                match selection {
+                    Selection::Inventory(path) => {
+                        command.arg("--inventory").arg(path);
+                    }
+                    Selection::Case(name) => {
+                        command.args(["--case", name]);
+                    }
+                    Selection::Batch | Selection::Root => {}
+                }
+                command.arg("--packed").arg(harness);
+                command
             }
-            command
+            Job::Core(module) => {
+                let mut command = Command::new(root.join("target/debug/hgl_build_tool"));
+                command
+                    .current_dir(work.path())
+                    .arg("check-core")
+                    .arg(&hgl)
+                    .arg(&core);
+                if let Some(module) = module {
+                    command.args(["--only-suite", module]);
+                }
+                command
+            }
+            Job::Docs => {
+                let mut command = Command::new(&hgl);
+                command
+                    .current_dir(work.path())
+                    .arg("test")
+                    .arg(core.join("hgl"))
+                    .args(["--target", "hgraph", "--results-json"])
+                    .arg(&cases);
+                command
+            }
+        };
+        command
+            .env_remove("BASH_ENV")
+            .env_remove("MAKEFLAGS")
+            .env("CTEST_PARALLEL_LEVEL", jobs.to_string())
+            .env_remove("HGL_PACKED_CXX")
+            .env_remove("HGL_PACKED_OBJECTS")
+            .env_remove("HGL_PACKED_OBJECT_SURVEY");
+        if let Some(survey) = &files.survey {
+            command.env("HGL_PACKED_OBJECT_SURVEY", survey.path());
         }
-        Job::Docs => {
-            let mut command = timed(&hgl);
+        if let Some(store) = &files.store {
             command
-                .current_dir(work.path())
-                .arg("test")
-                .arg(core.join("hgl"))
-                .args(["--target", "hgraph", "--results-json"])
-                .arg(&cases);
-            command
+                .env("HGL_PACKED_CXX", env::current_exe()?)
+                .env("HGL_PACKED_OBJECTS", store.path());
         }
-    };
-    command
-        .env("HGL_PACKED_SDK_TIMING", timings)
-        .env("TMPDIR", work.path())
-        .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
-    let mut log = programs::Report::capture(&mut command)?;
-    let clock = Instant::now();
-    let child = if matches!(job, Job::Harness(_)) {
-        children::spawn_sdk(&mut command)?
-    } else {
-        children::spawn(&mut command)?
-    };
-    let status = children::wait(child);
-    let wall = clock.elapsed();
-    // Keep each Cargo group together and replay partial output on cancellation.
-    log.rewind()?;
-    let mut out = io::stdout().lock();
-    report.replay(io::BufReader::new(log), &mut out)?;
-    timing::job(&job.id(), wall, &cpu, &mut out)?;
-    let status = status?;
-    let mut passed = status.success();
-    if matches!(job, Job::Docs) {
-        // A failed command may leave no usable report. It still finished,
-        // so allow the tester to retry just the documentation.
-        let docs = || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
-        match docs().and_then(|results| report_docs(&core.join("hgl"), &results, &mut out)) {
-            Ok(ok) => passed &= ok,
-            Err(error) => {
-                writeln!(out, "error: Core documentation: {error}")?;
-                passed = false;
+        command
+            .env("HGL_TEST_ROOT", root)
+            .env("HGL_PACKED_SDK_TIMING", files.timings.path())
+            .env("TMPDIR", work.path())
+            .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string());
+        let mut log = programs::Report::capture(&mut command)?;
+        let clock = Instant::now();
+        let child = if matches!(job, Job::Harness(_)) {
+            children::spawn_sdk(&mut command)?
+        } else {
+            children::spawn(&mut command)?
+        };
+        let serial = matches!(selection, Selection::Batch);
+        let before = serial.then(timing::child_cpu).flatten();
+        let status = children::wait(child);
+        let cpu = before.zip(serial.then(timing::child_cpu).flatten());
+        let wall = clock.elapsed();
+        // Keep each Cargo group together and replay partial output on cancellation.
+        log.rewind()?;
+        let mut out = io::stdout().lock();
+        report.replay(io::BufReader::new(log), &mut out)?;
+        if serial {
+            timing::job(&job.id(), wall, cpu, &mut out)?;
+        }
+        let status = status?;
+        let mut passed = status.success();
+        if matches!(job, Job::Docs) {
+            // A failed command may leave no usable report. It still finished,
+            // so allow the tester to retry just the documentation.
+            let docs =
+                || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
+            match docs().and_then(|results| report_docs(&core.join("hgl"), &results, &mut out)) {
+                Ok(ok) => passed &= ok,
+                Err(error) => {
+                    writeln!(out, "error: Core documentation: {error}")?;
+                    passed = false;
+                }
             }
         }
+
+        // Standalone packed sdk previously exec'd the script directly. Keep
+        // its status even when the tester also requests a Boolean record.
+        #[cfg(unix)]
+        if standalone.is_some() {
+            return Ok(crate::test_pack::exit_code(status));
+        }
+        Ok(u8::from(!passed))
     }
-    report.result(out, &job.id(), passed)?;
-    // Standalone packed sdk previously exec'd the script directly. Keep
-    // its status even when the tester also requests a Boolean record.
-    #[cfg(unix)]
-    if standalone.is_some() {
-        return Ok(crate::test_pack::exit_code(status));
-    }
-    Ok(u8::from(!passed))
 }
 
 #[test]
-fn sdk_plan_runs_core_and_docs_before_the_harness() {
+fn sdk_plan_keeps_serial_retry_order() {
     let mut expected: Vec<_> = crate::core_gate::modules()
         .map(|module| format!("core:{module}"))
         .collect();
     if cfg!(target_os = "linux") {
         expected.push("core:docs".into());
     }
-    expected.extend(["sdk:gate-runtime".into(), "sdk:gate-rest".into()]);
     let ids = |suite, standalone, report| {
         sdk_plan(suite, standalone, report)
             .into_iter()
             .map(Job::id)
             .collect::<Vec<_>>()
     };
+    assert_eq!(ids(Suite::GateCore, false, true), expected);
+    assert_eq!(
+        ids(Suite::GateSdk, false, true),
+        ["sdk:gate-runtime", "sdk:gate-rest"]
+    );
+    assert_eq!(ids(Suite::GateSdk, false, false), ["sdk:gate"]);
+    expected.extend(["sdk:gate-runtime".into(), "sdk:gate-rest".into()]);
     assert_eq!(ids(Suite::Gate, false, true), expected);
     assert_eq!(
         ids(Suite::Gate, true, true),
@@ -248,8 +370,183 @@ fn sdk_plan_runs_core_and_docs_before_the_harness() {
     );
     assert_eq!(ids(Suite::Gate, true, false), ["sdk:gate"]);
     assert_eq!(ids(Suite::Full, true, true), ["sdk:full"]);
+    assert_eq!(ids(Suite::FullParallel, true, true), ["sdk:full-parallel"]);
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
+    assert_eq!(
+        ids(Suite::ReleaseRuntime, true, false),
+        ["sdk:release-runtime"]
+    );
+}
+
+/// The steps of `tests.toml`, for the tests of how the gate is split.
+#[cfg(test)]
+struct TesterSteps(Vec<toml::Value>);
+
+#[cfg(test)]
+impl TesterSteps {
+    fn read() -> Self {
+        let mut tests: toml::Table = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+        match tests.remove("step") {
+            Some(toml::Value::Array(steps)) => Self(steps),
+            _ => panic!("tests.toml has no steps"),
+        }
+    }
+
+    fn named(&self, name: &str) -> &toml::Value {
+        self.0
+            .iter()
+            .find(|step| step["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+    }
+}
+
+/// #4451: independent steps on each platform must cover the whole reported gate.
+#[test]
+fn split_steps_cover_the_packed_gate() {
+    use clap::ValueEnum;
+    use std::collections::HashSet;
+
+    let steps = TesterSteps::read();
+    let mut expected: Vec<_> = sdk_plan(Suite::Gate, false, true)
+        .into_iter()
+        .map(Job::id)
+        .collect();
+    expected.sort();
+    for (platform, prefix) in [("linux", ""), ("macos", "macos-")] {
+        let mut groups = Vec::new();
+        let mut cargo_groups = HashSet::new();
+        for (suffix, peer) in [("core", "sdk"), ("sdk", "core")] {
+            let name = format!("{prefix}gate-{suffix}");
+            let step = steps.named(&name);
+            let cargo_group = step["cargo_group"].as_str().unwrap();
+            assert!(
+                cargo_groups.insert(cargo_group),
+                "{name} shares cargo_group {cargo_group} with the other gate step"
+            );
+            // #4499: waiting for `test` made the split gate longer than the whole.
+            let needs = step["needs"].as_array().unwrap();
+            for other in [format!("step:{prefix}gate-{peer}"), "step:test".into()] {
+                assert!(
+                    !needs
+                        .iter()
+                        .any(|need| need.as_str() == Some(other.as_str())),
+                    "{name} depends on {other}"
+                );
+            }
+            let platforms = step["platforms"].as_array().unwrap();
+            assert_eq!(platforms.len(), 1, "{name} platforms");
+            assert_eq!(platforms[0].as_str(), Some(platform), "{name} platform");
+            let triggers = step["on"].as_array().unwrap();
+            for trigger in ["main", "workflow-dispatch"] {
+                assert!(
+                    triggers.iter().any(|on| on.as_str() == Some(trigger)),
+                    "{name} does not run on {trigger}"
+                );
+            }
+            let (_, selection) = step["run"]
+                .as_str()
+                .unwrap()
+                .rsplit_once(" packed-sdk ")
+                .unwrap_or_else(|| panic!("{name} must run packed-sdk"));
+            let suite = Suite::from_str(selection, false).unwrap();
+            groups.extend(sdk_plan(suite, false, true).into_iter().map(Job::id));
+        }
+        // Compare sorted lists so a duplicate group also fails the check.
+        groups.sort();
+        assert_eq!(groups, expected, "{platform} gate groups");
+    }
+}
+
+/// #4532: the integration programs run beside the end of the SDK half. They
+/// take the place of the Core half, so they wait for it and ask for no more.
+#[test]
+fn integration_waits_for_the_core_half_alone() {
+    let steps = TesterSteps::read();
+    for prefix in ["", "macos-"] {
+        let step = steps.named(&format!("{prefix}sdk-integration"));
+        let core = steps.named(&format!("{prefix}gate-core"));
+        let sdk = steps.named(&format!("{prefix}gate-sdk"));
+        let gates: Vec<_> = step["needs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|need| need.as_str())
+            .filter(|need| need.starts_with("step:") && *need != "step:check-lists")
+            .collect();
+        assert_eq!(gates, [format!("step:{prefix}gate-core")]);
+        // As for the two halves: steps of one cargo group are not side by side.
+        assert_ne!(
+            step["cargo_group"].as_str().unwrap(),
+            sdk["cargo_group"].as_str().unwrap(),
+            "{prefix}sdk-integration shares its cargo_group with the SDK half"
+        );
+        for grant in ["job_budget_mib", "memcap_gb"] {
+            assert!(
+                step[grant].as_integer().unwrap() <= core[grant].as_integer().unwrap(),
+                "{prefix}sdk-integration has a larger {grant} than the Core half"
+            );
+        }
+    }
+}
+
+/// #5109: nightly and release need both halves of the plain SDK list.
+#[test]
+fn full_sdk_requires_the_serial_integration_list() {
+    let plan: toml::Value = toml::from_str(include_str!("../../../tests.toml")).unwrap();
+    let release = plan["release"]["steps"].as_array().unwrap();
+    let steps = TesterSteps::read();
+    for prefix in ["", "macos-"] {
+        let serial_name = format!("{prefix}sdk-integration-full");
+        let parallel_name = format!("{prefix}sdk-full");
+        for (name, command) in [
+            (&parallel_name, " packed-sdk full-parallel"),
+            (&serial_name, " packed sdk integration"),
+        ] {
+            let step = steps.named(name);
+            assert_eq!(
+                step["on"].as_array().unwrap(),
+                &[toml::Value::from("nightly"), toml::Value::from("release")]
+            );
+            assert!(step["run"].as_str().unwrap().ends_with(command));
+            assert!(
+                release
+                    .iter()
+                    .any(|required| required.as_str() == Some(name.as_str()))
+            );
+        }
+        let serial = steps.named(&serial_name);
+        // The planner only accepts dependencies declared before their consumer.
+        let mut precedes_serial = steps.0.iter().take_while(|step| *step != serial);
+        assert!(precedes_serial.any(|step| step["name"].as_str() == Some(parallel_name.as_str())));
+        assert!(
+            serial["needs"]
+                .as_array()
+                .unwrap()
+                .contains(&toml::Value::from(format!("step:{parallel_name}")))
+        );
+    }
+}
+
+/// #4676: the tester runs one step of a cargo group at a time, so the
+/// workspace tests and the pins' check share theirs with no other step.
+#[test]
+fn the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own() {
+    let steps = TesterSteps::read();
+    for (group, members) in [
+        ("workspace-tests", &["test", "test-full"][..]),
+        ("pins", &["check-lists-pins"]),
+    ] {
+        let mut found: Vec<_> = steps
+            .0
+            .iter()
+            .filter(|step| step.get("cargo_group").and_then(toml::Value::as_str) == Some(group))
+            .filter_map(|step| step["name"].as_str())
+            .collect();
+        // Sorted, so the order in the file is free and a duplicate still fails.
+        found.sort_unstable();
+        assert_eq!(found, members, "{group}");
+    }
 }
 
 #[test]

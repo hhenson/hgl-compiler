@@ -6,6 +6,6 @@ use sheet.services as services
 inject run_config{length: 3s}
 
 bind
-services::office{prices: ["VOD.L": 71]} at "venue.b"
+services::office{prices: {"VOD.L": if run_config.start == null { 71 } else { 70 }}} at "venue.b"
 
 eval beats()

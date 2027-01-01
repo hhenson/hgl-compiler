@@ -2,11 +2,13 @@
 // bytes.cpp, as it makes a block of a `bytes`.
 #include "buffer_pool.h"
 
+#include <hglrt/continuation.h>
 #include <hglrt/failure.h>
 #include <hglrt/run_pools.h>
 
 #include <algorithm>
 #include <bit>
+#include <functional>
 #include <new>
 #include <stdexcept>
 #include <utility>
@@ -299,7 +301,7 @@ const BufferPool& run_pools::constant(const void* which, const std::function<Buf
         return found->second;
     }
     // It may be the name of another, which is then read here.
-    return known.emplace(which, make()).first->second;
+    return known.emplace(which, module_constant(std::cref(make))).first->second;
 }
 
 } // namespace hglrt

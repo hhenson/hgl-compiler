@@ -222,12 +222,12 @@ const fn f(flag: bool) -> i64 => S(b: 1).b + (if flag { return 10 } else { 2 })"
         (
             "a set of `any` (TYPE-1)",
             "const fn f(x: any, flag: bool) -> tuple<set<any>, i64> =>
-    ([x], if flag { return ([], 10) } else { 2 })",
+    ({x,}, if flag { return ({,}, 10) } else { 2 })",
         ),
         (
             "a dictionary keyed by `any` (TYPE-1)",
             "const fn f(x: any, flag: bool) -> tuple<dict<any, i64>, i64> =>
-    ([x: 1], if flag { return ([], 10) } else { 2 })",
+    ({x: 1}, if flag { return ({:}, 10) } else { 2 })",
         ),
         (
             "an `==` the program declares (OPS-2)",
@@ -302,12 +302,12 @@ fn an_arm_that_returns_is_not_evaluated_before_a_block_that_runs_statements() {
         (
             "wrong_failure",
             "errors { \"m.boom\" }
-const fn boom() -> i64
-    expect false raises \"m.boom\"
+const fn boom(fine: bool) -> i64
+    expect fine raises \"m.boom\"
 => 1
 const fn wrong_failure(flag: bool) -> i64 =>
     ({
-        let a = boom()
+        let a = boom(!flag)
         a
     }) + (if flag { return 10 } else { 1 })",
         ),
@@ -489,4 +489,123 @@ fn a_chain_whose_conditions_run_statements_is_null_after_the_last() {
     };
     assert!(at("return first_hgl;") < at("return second_hgl;"));
     assert!(at("return second_hgl;") < at("return ::std::nullopt;"));
+}
+
+/// The lines of the C++ for `function` that give the text `dead`, the
+/// unreachable tail of a block, to the place the block's value goes to.
+fn dead_tails_given(function: &str) -> Vec<String> {
+    dead_tails(&super::module(&format!("module m\n{function}\n")))
+}
+
+fn dead_tails(written: &str) -> Vec<String> {
+    written
+        .lines()
+        .filter(|line| line.contains("\"dead\""))
+        .filter(|line| line.contains(".emplace(") || line.contains("return "))
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+/// CTRL-5, CTRL-6, CTRL-10: a `switch` that returns for every value leaves
+/// the hook, so the tail after it is no value of the block (#4159).
+#[test]
+fn a_dead_tail_after_a_switch_in_a_hook_gives_no_value() {
+    let emitted = super::emit_with(
+        &[(
+            "demo.returning_values.hgl",
+            include_str!("../../../hgl_cli/tests/hgraph/fixtures/values/demo.returning_values.hgl"),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, [""; 0]);
+    let written = emitted.module_cpp("demo-returning_values");
+    assert!(written.contains("switch_or_null_with_dead_tail"));
+    assert_eq!(dead_tails(&written), [""; 0]);
+}
+
+/// CTRL-5, CTRL-6, CTRL-10: the same where the other branch gives the
+/// value that a `let` holds (#4159).
+#[test]
+fn a_dead_tail_after_a_switch_in_a_hook_is_not_bound() {
+    let given = dead_tails_given(
+        "fn f(flag: bool, n: i64) -> i64 {
+    when {
+        let kept = if flag {
+            switch flag {
+                case true: return 1
+                case false: return 2
+            }
+            \"dead\"
+        } else { n }
+        return kept
+    }
+}",
+    );
+    assert_eq!(given, [""; 0]);
+}
+
+/// CTRL-5, CTRL-6, CTRL-10: the same in a value function (#4159).
+#[test]
+fn a_dead_tail_after_a_switch_in_a_value_function_is_not_bound() {
+    let given = dead_tails_given(
+        "const fn f(flag: bool, n: i64) -> i64 {
+    let kept = if flag {
+        switch flag {
+            case true: return 1
+            case false: return 2
+        }
+        \"dead\"
+    } else { n }
+    return kept
+}",
+    );
+    assert_eq!(given, [""; 0]);
+}
+
+/// FN-16, CTRL-5, CTRL-6: the same where the `switch` returns designations
+/// of a `ref` result (#4159).
+#[test]
+fn a_dead_tail_after_a_switch_of_designations_is_not_bound() {
+    let given = dead_tails_given(
+        "fn pick(flag: bool, a: i64, b: i64) -> ref i64 {
+    when {
+        let kept = if flag {
+            switch flag {
+                case true: return a
+                case false: return b
+            }
+            \"dead\"
+        } else { 1 }
+        if kept == 1 { return a }
+        return b
+    }
+}",
+    );
+    assert_eq!(given, [""; 0]);
+}
+
+/// CTRL-5, CTRL-6, CTRL-10: the same inside a case of a `switch` statement
+/// of the hook (#4159).
+#[test]
+fn a_dead_tail_after_a_switch_in_a_case_is_not_bound() {
+    let given = dead_tails_given(
+        "fn f(flag: bool, n: i64) -> i64 {
+    when {
+        switch n {
+            case 0: {
+                let kept = if flag {
+                    switch flag {
+                        case true: return 1
+                        case false: return 2
+                    }
+                    \"dead\"
+                } else { n }
+                return kept
+            }
+            default: return 3
+        }
+    }
+}",
+    );
+    assert_eq!(given, [""; 0]);
 }

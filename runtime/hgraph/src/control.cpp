@@ -6,8 +6,10 @@
 #include <hgraph/runtime/nested_bindings.h>
 #include <hgraph/types/graph_wiring.h>
 #include <hgraph/types/metadata/type_registry.h>
+#include <hgraph/types/time_series/ts_input/target_link.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -65,13 +67,44 @@ bool is_made_in(hgraph::NodeView producer, const hgraph::NodePtr& selection) {
     return producer.valid();
 }
 
+/// `note_held` of `link` and of each link that follows it.
+///
+/// `producer_notified` is hgraph's own mark of a link that was there as its source
+/// changed. hgraph clears it as the link leaves the source.
+void note_link_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now) {
+    if (link.structural_transition_time() != now && link.last_sample_time != now) {
+        link.state_.producer_notified = true;
+    }
+    link.structural_ops().followers_list(link).for_each([now](hgraph::SlotObserver* follower) {
+        note_link_held(static_cast<hgraph::detail::TSInputTargetLinkFollower*>(follower)->owner, now);
+    });
+}
+
+/// Whether `output`, which forwards, left another source in this cycle for one that
+/// held no value yet, and is of a form whose delta names what its reader lost. hgraph
+/// keeps the source left, and counts the move as no sample.
+bool left_for_an_unset_source(const hgraph::TSOutputView& output) {
+    const auto* schema = output.schema();
+    const auto kind = schema->kind;
+    if (kind != hgraph::TSTypeKind::TSS && kind != hgraph::TSTypeKind::TSD && kind != hgraph::TSTypeKind::TSL &&
+        kind != hgraph::TSTypeKind::TSB) {
+        return false;
+    }
+    const auto* link = hgraph::detail::target_link_storage(output.data_view());
+    return link != nullptr && !schema->contains_window() &&
+           link->structural_transition_time() == output.evaluation_time() &&
+           link->previous_target_output().bound() && !link->sampled_structural_transition();
+}
+
 /// Sample every endpoint `output` forwards to that holds a value. The sample is
 /// whole, also where the endpoint publishes a part of itself in this cycle.
 ///
 /// CTRL-13: "What the branch's child graph publishes as it starts is such a
 /// publication". An endpoint made in the selected branch of `selection` has
 /// published all it holds in this cycle, and passes that as its own tick: a
-/// window has its arrival (TYPE-11).
+/// window has its arrival (TYPE-11). That tick does not tell what the reader held
+/// of the source before it (CTRL-13.2, CTRL-13.4). So a collection that holds no
+/// window is sampled there too, where the reader had such a source.
 void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection) {
     if (output.schema()->kind == hgraph::TSTypeKind::REF) {
         // TIME-10: a `ref` reader follows the designation, which a change of
@@ -81,8 +114,14 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
         return;
     }
     if (output.forwarding()) {
-        if (output.forwarding_bound() && output.forwarding_target().view(output.evaluation_time()).valid() &&
-            !is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
+        if (!output.forwarding_bound() || !output.forwarding_target().view(output.evaluation_time()).valid()) {
+            return;
+        }
+        if (!is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
+            note_held(output);
+            static_cast<void>(output.resample_forwarding_target());
+        } else if (left_for_an_unset_source(output)) {
+            // The record of the move is of this cycle, so the sample keeps it.
             static_cast<void>(output.resample_forwarding_target());
         }
         return;
@@ -188,6 +227,21 @@ struct SelectedResult {
     }
 };
 
+/// A round can return an input, a nested selection or a struct made of
+/// separate connections. Bind before the first cycle so the binding itself does
+/// not sample an arrival (CTRL-13).
+struct RoundWindow {
+    static void bind(const hgraph::NodeView& node, hgraph::DateTime now) {
+        static_cast<void>(hgraph::bind_forwarding_output_tree_to_input(
+            node.output(now), node.input(now).indexed_child_at(0), false,
+            hgraph::ForwardingSourceMode::PreserveEndpoint));
+    }
+
+    static void start(const hgraph::NodeView& node, hgraph::DateTime) {
+        bind(node, hgraph::MIN_DT);
+    }
+};
+
 /// The node of [`branch_result`], which only marks the port it is given.
 struct BranchResult {
     static void evaluate(const hgraph::NodeView&, hgraph::DateTime) {}
@@ -217,6 +271,34 @@ bool is_selected_result(const hgraph::WiringPortRef& port) {
 }
 
 } // namespace
+
+void note_held(const hgraph::TSOutputView& output) {
+    if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {
+        note_link_held(*link, output.evaluation_time());
+    }
+}
+
+hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source) {
+    auto& types = hgraph::TypeRegistry::instance();
+    // The window, or what has it inside.
+    const auto* window = types.dereference(source.schema);
+    const std::array inputs{hgraph::graph_wiring_detail::adapt_source_for_input(wiring, window, source)};
+    hgraph::NodeTypeMetaData schema;
+    schema.display_name = "hgl.round_window";
+    schema.node_kind = hgraph::NodeKind::Compute;
+    schema.input_schema = types.un_named_tsb({{"window", window}});
+    schema.output_schema = window;
+    schema.output_endpoint_schema = hgraph::forwarding_output_endpoint_schema(window);
+    schema.active_inputs = std::vector<std::size_t>{0};
+    schema.valid_inputs = std::vector<std::size_t>{};
+    hgraph::NodeTypeDescriptor descriptor;
+    descriptor.schema = std::move(schema);
+    descriptor.callbacks.start = &RoundWindow::start;
+    descriptor.callbacks.evaluate = &RoundWindow::bind;
+    return hgraph::graph_wiring_detail::add_concrete_node(
+        wiring, typeid(RoundWindow), hgraph::NodeBuilder::from_descriptor(std::move(descriptor)), inputs,
+        hgraph::Value{});
+}
 
 hgraph::WiringPortRef selected_result(hgraph::Wiring& wiring, hgraph::WiringPortRef selector,
                                       hgraph::WiringPortRef selection, hgraph::WiringPortRef result, i64 index) {
@@ -266,6 +348,21 @@ std::optional<hgraph::WiringPortRef> selected_child(hgraph::Wiring& wiring, cons
     result.schema = whole.schema;
     return selected_result(wiring, node.inputs[selector_input].source, node.inputs[selection_input].source,
                            child(std::move(result)), node.builder.scalars().view().checked_as<hgraph::Int>());
+}
+
+bool has_own_part(const hgraph::WiringPortRef& result) {
+    if (!result.is_structural_source()) {
+        return result.is_peered_source();
+    }
+    return std::ranges::any_of(result.structural_children(), &has_own_part);
+}
+
+bool has_own_ticks(const hgraph::WiringPortRef& port) {
+    if (!port.is_peered_source() || port.peered_output_kind() != hgraph::GraphEdgeSourceKind::Output) {
+        return true;
+    }
+    const auto* type = port.peered_node()->builder.type().schema();
+    return is_named(type, selected_result_name) || is_named(type, capture_result_name);
 }
 
 bool is_within_reference(const hgraph::WiringPortRef& result) {

@@ -42,8 +42,8 @@ struct PairProbe {
 
     static void eval(hgraph::In<"probe", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
                      hgraph::In<"pair", Pair, hgraph::InputValidity::Unchecked> pair) {
-        const hglrt::result<std::array<i64, 2>> whole = hglrt::checked_whole_result(pair);
-        const hglrt::result<i64> second = hglrt::checked_whole_result(hglrt::child(pair, 1));
+        const hglrt::result<std::array<i64, 2>> whole = hglrt::checked_whole<hglrt::read_as::result>(pair);
+        const hglrt::result<i64> second = hglrt::checked_whole<hglrt::read_as::result>(hglrt::child(pair, 1));
         pair_seen.push_back(
             PairSeen{hglrt::fn_valid(pair), hglrt::fn_all_valid(pair),
                      hglrt::fn_modified(pair) ? std::optional{hglrt::fn_delta_value(pair)} : std::nullopt,
@@ -207,7 +207,7 @@ std::vector<i64> spans;
 struct Span {
     static constexpr auto name = "test::span";
     static void eval(hgraph::In<"low", hgraph::TS<i64>> low, hgraph::In<"high", hgraph::TS<i64>> high) {
-        spans.push_back(hglrt::checked_value(high) - hglrt::checked_value(low));
+        spans.push_back(hglrt::checked_whole(high) - hglrt::checked_whole(low));
     }
 };
 
@@ -385,7 +385,7 @@ struct PositionReader {
     static void eval(hgraph::In<"position", hgraph::TS<i64>, hgraph::InputValidity::Unchecked> position,
                      hgraph::DateTime now) {
         if (hglrt::fn_modified(position)) {
-            positions_seen.emplace_back(now, hglrt::checked_value(position));
+            positions_seen.emplace_back(now, hglrt::checked_whole(position));
         }
     }
 };

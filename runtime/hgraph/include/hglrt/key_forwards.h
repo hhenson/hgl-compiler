@@ -86,19 +86,13 @@ struct PartsForward {
     }
 };
 
-/// The key ticks inside the values of `dictionary`, whose values are `V`.
-template <class V>
-hgraph::WiringPortRef row_key_ticks(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
-    return hgraph::compiled::map_(wiring, dictionary, {}, hgraph::compile_subgraph<key_ticks::RowKeyTicks<V>>(wiring));
-}
-
 /// A result of the child's own for the dictionary `source`.
 template <class K, class V>
 hgraph::Port<hgraph::TSD<K, V>> dictionary_result(hgraph::Wiring& wiring, hgraph::Port<hgraph::TSD<K, V>> source) {
     using Schema = hgraph::TSD<K, V>;
     const hgraph::Port<void> keys{wiring, key_sets_detail::dictionary_keys(source.erased())};
     if constexpr (key_ticks::KeyTicks<V>::any) {
-        const hgraph::Port<void> rows{wiring, row_key_ticks<V>(wiring, source.erased())};
+        const hgraph::Port<void> rows{wiring, key_ticks::row_key_ticks<V>(wiring, source.erased())};
         return hgraph::wire<RowsForward<K, V>>(wiring, source, keys, rows).template as<Schema>();
     } else {
         return hgraph::wire<DictionaryForward<K, V>>(wiring, source, keys).template as<Schema>();
@@ -119,7 +113,7 @@ template <class V>
 hgraph::WiringPortRef map_rows_split(hgraph::Wiring& wiring, const hgraph::WiringPortRef& dictionary) {
     if constexpr (key_ticks::KeyTicks<V>::any) {
         if (!key_sets_detail::owned_dictionary(dictionary)) {
-            return map_split(wiring, dictionary, keyed_detail::row_key_ticks<V>(wiring, dictionary));
+            return map_split(wiring, dictionary, key_ticks::row_key_ticks<V>(wiring, dictionary));
         }
     }
     return map_split(wiring, dictionary);

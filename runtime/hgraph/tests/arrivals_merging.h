@@ -190,6 +190,12 @@ using hgraph::TSS;
 
 using Int = TS<i64>;
 using PairTS = hgraph::NativeTSB<Pair>;
+using MaybePairTS = hglrt::null_or<PairTS>;
+/// The form of a struct with the fields `F`, one of them a nullable struct.
+template <class T, class... F>
+using PartedTS = hgraph::NominalTSB<hglrt::parted<T, F...>, F...>;
+using DeepTS = PartedTS<Deep, Field<"pair", PairTS>, Field<"maybe", MaybePairTS>, Field<"note", TS<Optional<i64>>>>;
+using SidesTS = PartedTS<Sides, Field<"left", MaybePairTS>, Field<"right", MaybePairTS>>;
 using PairD = t::d_::Pair;
 template <class C>
 using Growing = TSL<C, hgraph::unbounded_tsl_size>;
@@ -282,6 +288,8 @@ std::string held(const V& view) {
             ((all += (I == 0 ? "" : " ") + held(hglrt::child<I>(view))), ...);
         }(std::make_index_sequence<hglrt::detail::field_count<S>>{});
         return all + ")";
+    } else if constexpr (hglrt::detail::null_or_schema<S>::value) {
+        return hglrt::endpoint_read<S>::is_null(view) ? "null" : held(hglrt::held_view(view));
     } else if constexpr (requires { typename V::value_schema; }) {
         std::vector<std::string> parts;
         for (const auto& [key, child] : view.items()) {
@@ -294,21 +302,7 @@ std::string held(const V& view) {
         return "{" + joined(*hglrt::whole<S>::read(view), [](i64 member) { return text(member); }) + "}";
     } else if constexpr (hglrt::detail::nullable_schema<S>::value) {
         const auto value = hglrt::endpoint_read<S>::value(view);
-        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>, std::optional<t::Pair>>) {
-            return value.has_value() ? "(" + text(value->a) + " " + text(value->b) + ")" : "null";
-        } else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>, std::optional<t::Deep>>) {
-            return value.has_value() ? text(value->pair.a) + " " + text(value->pair.b) + " " +
-                                           (value->maybe ? text(value->maybe->a) + " " + text(value->maybe->b) : "null") +
-                                           " " + text(value->note)
-                                     : "null";
-        } else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(value)>, std::optional<t::Sides>>) {
-            const auto pair = [](const std::optional<t::Pair>& field) {
-                return field ? text(field->a) + " " + text(field->b) : "null";
-            };
-            return value ? pair(value->left) + " / " + pair(value->right) : "null";
-        } else {
-            return value.has_value() ? text(*value) : "null";
-        }
+        return value.has_value() ? text(*value) : "null";
     } else {
         return text(hglrt::endpoint_read<S>::delta(view));
     }
@@ -318,10 +312,6 @@ std::string held(const V& view) {
 
 struct Random {
     std::mt19937 bits;
-    /// Whether a delta is for a value held whole inside a nullable. The
-    /// generator does not track which payloads are present, so every such
-    /// delta must be able to initialize an absent payload (TYPE-16).
-    bool whole = false;
 
     i64 below(i64 bound) { return static_cast<i64>(bits() % static_cast<std::uint32_t>(bound)); }
     bool one_in(i64 count) { return below(count) == 0; }
@@ -355,10 +345,7 @@ struct Random {
         if constexpr (std::is_same_v<D, i64>) {
             return below(100);
         } else if constexpr (hglrt::detail::is_nullable_delta<D>::value) {
-            const bool outer = std::exchange(whole, true);
-            const D made = one_in(3) ? D{} : D{make<typename D::delta_type>()};
-            whole = outer;
-            return made;
+            return one_in(3) ? D{} : D{make<typename D::delta_type>()};
         } else if constexpr (requires(D change) { change.added; }) {
             D made;
             for (i64 member = 0; member < 4; ++member) {
@@ -395,7 +382,7 @@ struct Random {
             D made{};
             std::size_t at = 0;
             const auto part_of = [&]<class Part>(std::optional<Part>& part) {
-                if (whole || one_in(2)) {
+                if (one_in(2)) {
                     part = make<Part>();
                 } else if (one_in(3)) {
                     if constexpr (hglrt::detail::is_tuple_delta<D>::value) {
@@ -486,7 +473,7 @@ struct Publish {
         if (which.value() == 1 && !given.empty()) {
             hglrt::channels::publish_net(out, given, std::source_location::current());
         } else if (!given.empty()) {
-            hglrt::publish_as_form(out, given.front(), std::source_location::current());
+            hglrt::publish(out, given.front(), std::source_location::current());
         }
         side.held.push_back(held(out));
         side.changed.push_back(side.held.back() != before);

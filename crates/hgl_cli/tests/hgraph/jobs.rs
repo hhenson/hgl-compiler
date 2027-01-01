@@ -43,8 +43,12 @@ done
 exec "$HGL_TEST_REAL_TOOL" -j1 "$@"
 "#;
 
-/// Records the runtime library's build, and fails it.
+/// Checks the ordinary runtime build's environment, records its build, and fails it.
 const CMAKE: &str = r#"#!/bin/sh
+if [ "${CPATH+x}" = x ]; then
+    echo 'CMake inherited CPATH' >&2
+    exit 1
+fi
 if [ "$1" = --build ]; then
     printf '%s\n' "$*" >>"$HGL_TEST_JOBS_TRACE"
     exit 1
@@ -87,7 +91,7 @@ impl Traced {
 
     /// `hgl arguments`, with no number of jobs in its environment.
     fn hgl(&self, arguments: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_hgl"));
+        let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
         command
             .args(arguments)
             .env(super::common::PROGRESS, "off")
@@ -177,7 +181,7 @@ fn each_command_gives_ninja_the_number_of_jobs() {
 }
 
 /// The runtime library's build, made once for each toolchain, takes the
-/// number too. A cache of its own makes this run build it.
+/// number too. A fresh cache reaches the ordinary build without inheriting CPATH.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn the_runtime_librarys_build_is_given_the_number_of_jobs() {
@@ -188,6 +192,7 @@ fn the_runtime_librarys_build_is_given_the_number_of_jobs() {
     let output = traced
         .hgl(&["build", &traced.sources, "-j", "3"])
         .env(VARIABLE, "5")
+        .env("CPATH", &traced.root)
         .env("HGL_NATIVE_CACHE", traced.path("native-cache"))
         .env_remove("HGL_NATIVE_LIBRARIES")
         .output()
@@ -220,7 +225,16 @@ fn another_number_of_jobs_builds_nothing_again() {
     let second = succeeded(&[&build[..], &["-j", "3"]].concat());
     assert!(second.starts_with("reused "), "{second}");
     succeeded(&[
-        "test", sources, "--target", "hgraph", "--keep", &workspace, "-j", "1",
+        "test",
+        sources,
+        "--target",
+        "hgraph",
+        "--keep",
+        &workspace,
+        "--optimise",
+        "normal",
+        "-j",
+        "1",
     ]);
     succeeded(&["run", sources, "--keep", &workspace, "-j", "4"]);
     assert_eq!(traced.calls(), Vec::<String>::new());

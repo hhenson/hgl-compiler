@@ -192,8 +192,8 @@ test a_position_lost_at_entry {
 # lost. A reader that starts as the field is cleared never held it.
 fn left_removed(p: Pair) -> tuple<bool, bool> {
     when modified(p) && valid(p.right) {
-        let none: set<str> = []
-        let gone: set<str> = ["left"]
+        let none: set<str> = {,}
+        let gone: set<str> = {"left",}
         let change = delta_value(p)
         return (change.removed == none, change.removed == gone)
     }
@@ -252,8 +252,8 @@ test a_position_lost_at_entry_and_while_selected {
     assert eval list_removal(open: [false, true, _, _], a: [1, -1, 3, -1], b: [7]) ==
         [_, false, false, true]
     assert eval whole_removal(open: [false, true, _, _], p: [
-        Pair(left: 1, right: 7), delta<Pair>(removed: ["left"]),
-        delta<Pair>(left: 3), delta<Pair>(removed: ["left"])
+        Pair(left: 1, right: 7), delta<Pair>(removed: {"left",}),
+        delta<Pair>(left: 3), delta<Pair>(removed: {"left",})
     ]) == [_, (true, false), (true, false), (false, true)]
 }
 
@@ -261,8 +261,8 @@ test a_position_lost_at_entry_and_while_selected {
 # struct and in a list that one output holds.
 fn row_removed(rows: list<Pair, 2>) -> tuple<bool, bool> {
     when modified(rows[0]) && valid(rows[0].right) {
-        let none: set<str> = []
-        let gone: set<str> = ["left"]
+        let none: set<str> = {,}
+        let gone: set<str> = {"left",}
         let change = delta_value(rows[0])
         return (change.removed == none, change.removed == gone)
     }
@@ -270,8 +270,8 @@ fn row_removed(rows: list<Pair, 2>) -> tuple<bool, bool> {
 
 fn inner_removed(nest: Nest) -> tuple<bool, bool> {
     when modified(nest.pair) && valid(nest.pair.right) {
-        let none: set<str> = []
-        let gone: set<str> = ["left"]
+        let none: set<str> = {,}
+        let gone: set<str> = {"left",}
         let change = delta_value(nest.pair)
         return (change.removed == none, change.removed == gone)
     }
@@ -302,9 +302,9 @@ test a_field_of_a_child_lost_at_entry_and_while_selected {
         a: [1, -1, 3, -1]) == [_, (true, false), (true, false), (false, true)]
     assert eval whole_row_removal(open: [false, true, _, _], rows: [
         [Pair(left: 1, right: 7), Pair(left: 2, right: 8)],
-        delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: ["left"])}),
+        delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: {"left",})}),
         delta<list<Pair, 2>>(updated: {0: delta<Pair>(left: 3)}),
-        delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: ["left"])})
+        delta<list<Pair, 2>>(updated: {0: delta<Pair>(removed: {"left",})})
     ]) == [_, (true, false), (true, false), (false, true)]
 }
 
@@ -313,8 +313,8 @@ test a_field_of_a_child_lost_at_entry_and_while_selected {
 # that cycle. A reader whose first selection it is did not.
 fn live_row_removed(rows: list<Pair>) -> tuple<bool, bool> {
     when modified(rows) && valid(rows[0].right) && modified(rows[0]) {
-        let none: set<str> = []
-        let gone: set<str> = ["left"]
+        let none: set<str> = {,}
+        let gone: set<str> = {"left",}
         let change = delta_value(rows[0])
         return (change.removed == none, change.removed == gone)
     }
@@ -334,40 +334,40 @@ fn same_rows_in_a_branch(open: bool, side: bool, rows: list<Pair>) -> tuple<bool
 test a_field_lost_as_a_continuing_reader_is_sampled {
     assert eval same_rows(side: [true, false], rows: [
         [Pair(left: 1, right: 7)],
-        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
     ]) == [(true, false), (false, true)]
     # The loss is of its own cycle: a later sample does not repeat it.
     assert eval same_rows(side: [true, _, false], rows: [
         [Pair(left: 1, right: 7)],
-        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
     ]) == [(true, false), (false, true), (true, false)]
 }
 
 test a_field_lost_at_the_first_selection {
     assert eval same_rows(side: [_, true], rows: [
         [Pair(left: 1, right: 7)],
-        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
     ]) == [_, (true, false)]
     assert eval same_rows_in_a_branch(open: [false, true, _, _], side: [true, false, true, false],
         rows: [
             [Pair(left: 1, right: 7)],
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})}),
             delta<list<Pair>>(updated: {0: delta<Pair>(left: 3)}),
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
         ]) == [_, (true, false), (true, false), (false, true)]
 }
 
 test a_field_lost_as_the_source_moves {
     assert eval other_rows(side: [true, false], a: [[Pair(left: 2, right: 8)]], b: [
         [Pair(left: 1, right: 7)],
-        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
     ]) == [(true, false), (false, true)]
     # The source left behind held no such field.
     assert eval other_rows(side: [true, false],
         a: [delta<list<Pair>>(updated: {0: delta<Pair>(right: 8)})],
         b: [
             [Pair(left: 1, right: 7)],
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
         ]) == [(true, false), (true, false)]
 }
 
@@ -394,16 +394,16 @@ test a_field_published_as_the_source_moves {
     # Given and taken back in the cycle.
     assert eval from_assigned(side: [true, false], x: [1, 9], b: [
         [Pair(left: 1, right: 7)],
-        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
     ]) == [(true, false), (true, false)]
     assert eval from_assigned(side: [true, false], x: [1, 5], b: [
         [Pair(left: 1, right: 7)],
-        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
     ]) == [(true, false), (true, false)]
     assert eval from_assigned(side: [true, _, false], x: [1, 5, 6], b: [
         [Pair(left: 1, right: 7)],
         _,
-        delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+        delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
     ]) == [(true, false), (true, false), (false, true)]
     assert eval other_rows(side: [true, false],
         a: [
@@ -412,24 +412,24 @@ test a_field_published_as_the_source_moves {
         ],
         b: [
             [Pair(left: 1, right: 7)],
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
         ]) == [(true, false), (true, false)]
     assert eval other_rows(side: [true, false],
         a: [[Pair(left: 2, right: 8)], delta<list<Pair>>(updated: {0: delta<Pair>(left: 5)})],
         b: [
             [Pair(left: 1, right: 7)],
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
         ]) == [(true, false), (false, true)]
     assert eval other_rows(side: [true, _, false],
         a: [
             [Pair(left: 2, right: 8)],
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])}),
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})}),
             delta<list<Pair>>(updated: {0: delta<Pair>(left: 5)})
         ],
         b: [
             [Pair(left: 1, right: 7)],
             _,
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
         ]) == [(true, false), (false, true), (true, false)]
 }
 
@@ -442,15 +442,15 @@ fn from_made_list(side: bool, p: Pair, b: list<Pair>) -> tuple<bool, bool> {
 
 fn live_entry_removed(book: dict<str, Pair>) -> tuple<bool, bool> {
     when modified(book) && valid(book["k"]) && modified(book["k"]) {
-        let none: set<str> = []
-        let gone: set<str> = ["left"]
+        let none: set<str> = {,}
+        let gone: set<str> = {"left",}
         let change = delta_value(book["k"])
         return (change.removed == none, change.removed == gone)
     }
 }
 
 fn from_made_dictionary(side: bool, p: Pair, b: dict<str, Pair>) -> tuple<bool, bool> {
-    let a: dict<str, Pair> = ["k": p]
+    let a: dict<str, Pair> = {"k": p}
     return live_entry_removed(if side { a } else { b })
 }
 
@@ -459,29 +459,29 @@ test a_field_published_through_a_copy_as_the_source_moves {
         p: [delta<Pair>(right: 8), delta<Pair>(left: 5)],
         b: [
             [Pair(left: 1, right: 7)],
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
         ]) == [(true, false), (true, false)]
     assert eval from_made_list(side: [true, false],
         p: [Pair(left: 2, right: 8), delta<Pair>(left: 5)],
         b: [
             [Pair(left: 1, right: 7)],
-            delta<list<Pair>>(updated: {0: delta<Pair>(removed: ["left"])})
+            delta<list<Pair>>(updated: {0: delta<Pair>(removed: {"left",})})
         ]) == [(true, false), (false, true)]
     assert eval from_made_dictionary(side: [true, false],
         p: [delta<Pair>(right: 8), delta<Pair>(left: 5)],
         b: [
-            ["k": Pair(left: 1, right: 7)],
-            delta<dict<str, Pair>>(updated: {"k": delta<Pair>(removed: ["left"])})
+            {"k": Pair(left: 1, right: 7)},
+            delta<dict<str, Pair>>(updated: {"k": delta<Pair>(removed: {"left",})})
         ]) == [(true, false), (true, false)]
     assert eval from_made_dictionary(side: [true, false],
         p: [Pair(left: 2, right: 8), delta<Pair>(left: 5)],
         b: [
-            ["k": Pair(left: 1, right: 7)],
-            delta<dict<str, Pair>>(updated: {"k": delta<Pair>(removed: ["left"])})
+            {"k": Pair(left: 1, right: 7)},
+            delta<dict<str, Pair>>(updated: {"k": delta<Pair>(removed: {"left",})})
         ]) == [(true, false), (false, true)]
 }
 
-# FN-9, ERR-5: a branch composed as it is selected.
+# FN-3, ERR-5: a branch with an ordinary value, worked out before the run.
 fn scaled(v: list<i64, 2>, const by: i64) -> i64 {
     when modified(v) && valid(v[1]) { return v[1] * by }
 }
@@ -491,13 +491,23 @@ fn divided(open: bool, a: i64, b: i64, const by: i64) -> i64 {
     if open { scaled(v, 84 // by) }
 }
 
-test a_branch_composed_as_it_is_selected {
+# CTRL-5: what follows is in both branches, after what each has of its own.
+fn continued(b: bool, c: bool, a: i64, x: i64, const by: i64) -> i64 {
+    let v: list<i64, 2> = [a, x]
+    if b {
+        let first = 6 // by
+        if c { return scaled(v, first) }
+    } else { let second = 12 // by }
+    return scaled(v, 84 // by)
+}
+
+test a_branch_with_an_ordinary_value {
     assert eval divided(open: [false, true, false, _, true], a: [1], b: [7, _, _, 8, _], by: 42) ==
         [_, 14, _, _, 16]
-    assert eval divided(open: [false, _], a: [1], b: [7, 8], by: 0) == []
     assert raises("numeric.division_by_zero") {
-        eval divided(open: [false, true], a: [1], b: [7], by: 0)
+        eval divided(open: [false, _], a: [1], b: [7, 8], by: 0)
     }
+    assert eval continued(b: [true, _, false], c: [true, false], a: [1], x: [7], by: 2) == [21, 294, 294]
 }
 
 # CTRL-3, CAP-6: a branch with no result has the same inputs. The store is

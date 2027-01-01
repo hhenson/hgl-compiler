@@ -1,0 +1,30 @@
+# eval-run: compiler, 2 tests: GEN-39e.4-5 reads concrete and abstract arguments through a parent.
+module demo.dispatch_default
+
+abstract struct Instrument { id: str }
+struct Share : Instrument { last: f64 }
+
+dispatch name(what: atomic<Instrument>) -> str => what.id
+
+fn label(what: atomic<Share>) -> str => name(what)
+
+test plain_parent {
+    assert eval label([Share(id: "A", last: 3.0), Share(id: "B", last: 4.0)]) == ["A", "B"]
+}
+
+# GEN-39e.4, TYPE-3. A switched default can also take a wider type.
+abstract struct Derivative : Instrument { strike: f64 }
+struct Option : Derivative {}
+abstract struct Listed : Instrument { ticker: str }
+struct Future : Derivative, Listed {}
+
+# GEN-39e.4. The same concrete value can implement two abstract types.
+impl fn name(what: atomic<Listed>) -> str => what.ticker
+
+fn description(what: atomic<Derivative>) -> str => name(what)
+
+test abstract_parent {
+    let option = Option(id: "C", strike: 1.0)
+    let future = Future(id: "D", strike: 2.0, ticker: "F")
+    assert eval description([option, future]) == ["C", "F"]
+}

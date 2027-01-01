@@ -64,7 +64,7 @@ use crate::choice::{Arm, Block, Choice};
 use crate::each::{Each, Over};
 use crate::instances::Instances;
 use crate::runs::{CoreCall, Given, Mode, RunPlan, Trace};
-use crate::selection::{Branch, Built, Captures, Graph, Key, Output, Selection, Step};
+use crate::selection::{Branch, Captures, Graph, Key, Output, Selection, Step};
 use crate::services::{BodyId, Id};
 use crate::statement::{Inside, Ordinary, Statement};
 use crate::wire::{
@@ -203,12 +203,46 @@ pub fn lowered(lowered: &Lowered) -> String {
     }
     services::services(&mut out, lowered);
     meshes::meshes(&mut out, lowered);
+    for view in &lowered.other_applications {
+        out.push_str(&self::lowered(view));
+    }
     out
 }
 
 /// The body of each graph of `lowered`, whole, as text: by module,
 /// declaration and suffix, or those of the module at `only` (#1657).
 pub fn graphs(lowered: &Lowered, only: Option<usize>) -> String {
+    by_view(lowered, only, graph_dump)
+}
+
+/// UNIT-14: translate the caller's module index through its path before
+/// looking up any graph, node or function in an application's own tables.
+fn by_view(
+    lowered: &Lowered,
+    only: Option<usize>,
+    dump: impl Fn(&Lowered, Option<usize>) -> String,
+) -> String {
+    if lowered.other_applications.is_empty() {
+        return dump(lowered, only);
+    }
+    let path = only.map(|index| &lowered.inventory.modules[index].path);
+    let mut out = String::new();
+    for view in std::iter::once(lowered).chain(&lowered.other_applications) {
+        let selected = match path {
+            Some(path) => {
+                let Some(module) = view.program.module_index(path) else {
+                    continue;
+                };
+                Some(module)
+            }
+            None => None,
+        };
+        out.push_str(&dump(view, selected));
+    }
+    out
+}
+
+fn graph_dump(lowered: &Lowered, only: Option<usize>) -> String {
     let program = lowered.program;
     let mut found = Vec::new();
     for (id, body) in lowered.graphs.bodies() {
@@ -509,8 +543,13 @@ impl<'a> Printer<'a> {
         let mut line = Line::default();
         let from = self.taken(&mut line, block.from.as_ref());
         line.text = format!(
-            "{} = block{from} {}",
+            "{} = block{from}{} {}",
             self.outputs(block.gives.as_slice()),
+            if block.shared.is_some() {
+                " shared"
+            } else {
+                ""
+            },
             at(block.at)
         );
         self.flush(out, indent, line);
@@ -545,7 +584,7 @@ impl<'a> Printer<'a> {
     fn key(&self, line: &mut Line, key: &Key) -> String {
         match key {
             Key::Condition(value) => value.to_string(),
-            Key::Label(label) => format!("case {}", line.payload("label", label)),
+            Key::Label(label, _) => format!("case {}", line.payload("label", label)),
             Key::Default => "default".to_string(),
             Key::Unmatched => "unmatched".to_string(),
         }
@@ -650,12 +689,19 @@ impl<'a> Printer<'a> {
             Wired::Alias { of } => format!("alias {}", self.result(line, of)),
             Wired::Call { call } => format!("call {}", self.call(line, call)),
             Wired::Ask { ask } => self.ask(line, ask),
-            Wired::Constant { value, ty } => {
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+            } => {
                 let value = self.operand(line, value);
-                format!("constant {value}: {}", self.ty(ty))
+                let silent = if *silent_null { " silent if null" } else { "" };
+                format!("constant {value}: {}{silent}", self.ty(ty))
             }
             Wired::Silent { ty } => format!("silent {}", self.ty(ty)),
-            Wired::Struct { of, ty, operation } => {
+            Wired::Struct {
+                of, ty, operation, ..
+            } => {
                 let of = self.result(line, of);
                 format!("struct {operation:?} {of} as {}", self.ty(ty))
             }
@@ -750,9 +796,6 @@ impl<'a> Printer<'a> {
                     .map(|input| format!("p{}: {}", input.parameter, self.ty(&input.ty)))
                     .collect();
                 let _ = write!(text, " ({})", inputs.join(", "));
-                if arm.built.on_activation() || !arm.built.only.is_empty() {
-                    let _ = write!(text, " {}", built(&arm.built));
-                }
             }
             let structs: Vec<_> = plan
                 .structs
@@ -804,8 +847,10 @@ impl<'a> Printer<'a> {
         if let Some(fallback) = &admits.fallback {
             let _ = write!(text, " or {}", self.operand(line, fallback));
         }
+        // FN-11, FN-12: asked at each depth of what is valid. It is no
+        // `all_valid`: an invalid position of an unsized list passes.
         if admits.holds_back {
-            text.push_str(" all_valid");
+            text.push_str(" recursive_admission");
         }
         if let Some(entries) = &admits.entries {
             let _ = write!(text, " entries {}", self.ty(entries));
@@ -815,6 +860,7 @@ impl<'a> Printer<'a> {
 
     fn selector(&self, line: &mut Line, selector: &Selector) -> String {
         match selector {
+            Selector::Payload => "payload".to_string(),
             Selector::Member {
                 save_parent,
                 index,
@@ -835,9 +881,24 @@ impl<'a> Printer<'a> {
                 let by = match by {
                     Follow::Position => "position".to_string(),
                     Follow::Offset(ty) => format!("offset {}", self.ty(ty)),
-                    Follow::Key => "key".to_string(),
+                    Follow::Key(_) => "key".to_string(),
                 };
                 format!("followed {by} {} {}", self.result(line, key), at(*from))
+            }
+            Selector::Entry {
+                key,
+                at: from,
+                path,
+                ty,
+                ..
+            } => {
+                let path: String = path.iter().map(|index| format!(".{index}")).collect();
+                format!(
+                    "entry {}{path}: {} {}",
+                    self.result(line, key),
+                    self.ty(ty),
+                    at(*from)
+                )
             }
         }
     }
@@ -998,6 +1059,11 @@ impl<'a> Printer<'a> {
 
     fn reduction(&self, out: &mut String, indent: usize, reduction: &Reduction) {
         let mut line = Line::default();
+        let kind = match reduction.list.binding.ty.omission_removed() {
+            Type::Set(_) => "set",
+            Type::Dict { .. } => "dictionary",
+            _ => "list",
+        };
         let list = self.parent(&mut line, &reduction.list);
         let seed = reduction
             .seed
@@ -1010,7 +1076,7 @@ impl<'a> Printer<'a> {
             .map(|binding| self.binding(&mut line, binding))
             .collect();
         line.text = format!(
-            "{} = reduction list {list} seed {seed} member {} captures [{}] {}",
+            "{} = reduction {kind} {list} seed {seed} member {} captures [{}] {}",
             self.output(&reduction.gives),
             self.ty(&reduction.member),
             captures.join(", "),
@@ -1048,7 +1114,7 @@ impl<'a> Printer<'a> {
         let key = self.operand(&mut line, &selection.key);
         let gives = self.outputs(&selection.gives);
         line.text = format!(
-            "{gives} = selection {} {key}: {} {}{} {} {}",
+            "{gives} = selection {} {key}: {} {}{} {} {}{}",
             selection.form.keyword(),
             self.ty(&selection.key_ty),
             at(selection.key_at),
@@ -1058,7 +1124,19 @@ impl<'a> Printer<'a> {
                 ""
             },
             self.captures(&selection.captures, Names::Locals),
-            at(selection.at)
+            at(selection.at),
+            selection
+                .shared
+                .as_ref()
+                .map_or_else(String::new, |shared| {
+                    let rehearsed = if shared.rehearsed { " rehearsed" } else { "" };
+                    let settles: Vec<_> = shared.settles.iter().map(ToString::to_string).collect();
+                    let settles = match settles.as_slice() {
+                        [] => String::new(),
+                        _ => format!(" settles [{}]", settles.join(", ")),
+                    };
+                    format!(" shared{rehearsed}{settles} {}", at(shared.mark))
+                })
         );
         self.flush(out, indent, line);
         for branch in &selection.branches {
@@ -1080,10 +1158,9 @@ impl<'a> Printer<'a> {
             .map(|source| self.operand(&mut line, source))
             .collect();
         line.text = format!(
-            "branch {key} declares [{}] sources [{}] {}",
+            "branch {key} declares [{}] sources [{}]",
             declares.join(", "),
-            sources.join(", "),
-            built(&branch.built)
+            sources.join(", ")
         );
         self.flush(out, indent, line);
         self.graph_at(out, indent + INDENT, "body", &branch.body, Names::Locals);
@@ -1276,30 +1353,6 @@ impl Line {
             .push(hgl_analyser::dump_payload(&format!("{k} {label}"), value));
         k
     }
-}
-
-fn built(built: &Built) -> String {
-    let mut text = String::from("built");
-    if built.live_store {
-        text.push_str(" live_store");
-    }
-    if let Some(location) = built.fallible {
-        let _ = write!(text, " fallible {}", at(location));
-    }
-    for only in &built.only {
-        let (module, test) = only.program;
-        let _ = write!(text, " in {module}");
-        if let Some(test) = test {
-            let _ = write!(text, " test {test}");
-        }
-        if only.live_store {
-            text.push_str(" live_store");
-        }
-        if let Some(location) = only.fallible {
-            let _ = write!(text, " fallible {}", at(location));
-        }
-    }
-    text
 }
 
 fn unwritten(error: &Unwritten) -> String {

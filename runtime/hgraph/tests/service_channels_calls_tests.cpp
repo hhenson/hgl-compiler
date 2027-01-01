@@ -54,14 +54,14 @@ struct Lists {
             hglrt::endpoint_read<Integers>::delta_type partial;
             partial.size_modified = 2;
             partial.updated.emplace(0, 1);
-            hglrt::publish_as_form(out, partial, std::source_location::current());
+            hglrt::publish(out, partial, std::source_location::current());
             return;
         }
         hglrt::list<i64> whole;
         for (i64 entry = 1; entry <= value.value(); ++entry) {
             whole.push_back(entry);
         }
-        hglrt::publish_as_form(out, whole, std::source_location::current());
+        hglrt::publish(out, whole, std::source_location::current());
     }
 };
 
@@ -141,6 +141,11 @@ TEST_CASE("the call the compiler writes finds that an adaptor of HGL serves its 
     CHECK_THROWS_WITH((run<void, Integer>(stub({1}),
                                           [](Wiring&, const auto&) { channels::receives(wire, Form::burst, 0); })),
                       doctest::Contains("`max_burst` is more than zero, and this is 0"));
+}
+
+TEST_CASE("a burst limit in an empty loop is checked without opening a channel (SVC-16)") {
+    CHECK_NOTHROW(channels::check_burst("", 1));
+    CHECK_THROWS_WITH(channels::check_burst("", 0), doctest::Contains("`max_burst` is more than zero"));
 }
 
 // ---- The status --------------------------------------------------------------------------

@@ -17,7 +17,7 @@ fn emit_case(name: &str, body: &str, provider: Option<&str>) -> String {
         &format!("module probe\nconst BIG: bytes = convert<bytes>(\"{block}\")\n{body}"),
     );
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(&root)
             .args(args)
             .output()
@@ -52,8 +52,9 @@ test converted {
         None,
     );
     let wrapper = "::hglrt::constant_value<::hglrt::list<::hglrt::bytes>>";
-    assert!(unit.contains(&format!("node_hgl(wiring_, x_hgl, {wrapper}")));
-    assert!(unit.contains(&format!(" = {wrapper}")));
+    // ERR-17.3: both calls take a value held before their own location is set.
+    assert!(unit.contains("node_hgl(wiring_, x_hgl, argument_"));
+    assert_eq!(unit.matches(&format!(" = {wrapper}")).count(), 2);
     assert_eq!(unit.matches(wrapper).count(), 2);
 }
 
@@ -88,12 +89,10 @@ test callbacks {
             .unwrap()
             .1;
         let body = graph.split_once("}  // namespace n_::").unwrap().0;
-        let line = body
-            .lines()
-            .find(|s| s.contains("add__bytes_bytes"))
-            .unwrap();
+        // ERR-17: a call's source directive spans multiple lines.
+        let (before_add, _) = body.split_once("add__bytes_bytes").unwrap();
         assert_eq!(
-            line.contains("constant_value<::hglrt::bytes>"),
+            before_add.contains("constant_value<::hglrt::bytes>"),
             !matches!(name, "ordinary" | "whole"),
             "{name}"
         );
@@ -125,12 +124,24 @@ test defaults {
 "#,
         Some(provider),
     );
+    // ERR-17.3: each value is held before the call sets its own location.
     assert_eq!(
-        unit.matches("flag_hgl(wiring_, x_hgl, ::hglrt::constant_value<::hgraph::Bool>")
+        unit.matches("flag_hgl(wiring_, x_hgl, argument_").count(),
+        3
+    );
+    let held = "const ::hgraph::Bool argument_";
+    assert_eq!(
+        unit.lines()
+            .filter(|line| line.trim_start().starts_with(held))
+            .filter(|line| line.contains(" = ::hglrt::constant_value<::hgraph::Bool>("))
             .count(),
         2
     );
-    assert!(unit.contains("flag_hgl(wiring_, x_hgl, ::hgl_native::probe_hgl::n_::echo_hgl(true))"));
+    let (before_echo, _) = unit
+        .split_once("::hglrt::provided<&::hgl_native::probe_hgl::n_::echo_hgl>(true)")
+        .unwrap();
+    let (_, argument) = before_echo.rsplit_once(held).unwrap();
+    assert!(!argument.contains("constant_value"), "{argument}");
 }
 
 /// TYPE-24, conditions 3 and 5. Each side of BIG + BIG exceeds a block.

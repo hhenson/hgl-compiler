@@ -43,4 +43,4 @@ test two_dates {
     assert eval book(x: [_, [7], [9], _], day: [@2026-01-05, _, _, @2026-01-06]) ==
         [@2026-01-05, _, _, @2026-01-06]
 }
-test types { assert eval others(d: [["a": 1.0]], t: [(1, "x")], w: [1s], n: [null]) == [null] }
+test types { assert eval others(d: [{"a": 1.0}], t: [(1, "x")], w: [1s], n: [null]) == [null] }

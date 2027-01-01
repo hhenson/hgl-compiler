@@ -18,13 +18,15 @@ analyser: partial
 
 analyser: partial
 
-- An implementation completes one declaration of its name and role; duplicates rejected. A signature that matches no native declaration of its name and role is `native.signature`; an implementation with no such declaration is `native.missing_declaration` only where the name is free, and `name.duplicate` where a function of its role, a struct, a constant or an import has it.
-- A native implementation's known parameter and result types, parameter forms and order, `var` and `ref` marks, and generic kinds match one declaration of its name and role. For a native candidate, other candidates of that operator are alternatives.
-- Agreed readings (#517). Public parameter names match. Generic parameters match by position (GEN-8). Defaults belong to the declaration and are outside the comparison. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
-- A single equality or inequality between generic parameters matches in either operand order, including inside parentheses. A finite type membership compares the admitted types without regard to order (GEN-3, GEN-8). Omitting a restriction on either side or changing it reports `native.signature` where no other declaration matches.
-- Equality can bind an unresolved type, so `T == i64` and `T in {i64}` are distinct (GEN-3c). Self-equality adds no restriction for types or values of `i64`, `bool`, `str` and `duration`. For `const N: f64`, `N == N` excludes NaN (GEN-3c.4, UNIT-13). Other value domains await comparison.
-- Repeated candidate signatures with known equivalent constraints report `name.duplicate`. Once a body is confirmed to complete a unique candidate, a second body completing it in the same part reports the same code. Distinct parts may implement the same candidate.
-- Left: compound conditions, constant expressions, dependent type constructions, unresolved type arguments and reflected pack types (#4314). Provider selection remains open (NATIVE-4).
+- Compares what the rule names, where known, and reports its codes; known duplicates are `name.duplicate`.
+- Agreed readings (#517). Public parameter names match, generic parameters by position (GEN-8). Defaults are not compared. The complete written result type, including the error type of `result<T, E>`, carries the admitted failures.
+- Parameter and result types keep the same generic type and value positions through renaming, including list sizes (GEN-8).
+- Plain conjuncts match in any order and grouping, equalities and inequalities between generic parameters in either order, and finite memberships in any type order (GEN-3, GEN-8).
+- Closed equalities use the requirement's constant comparison. Constant operands are evaluated before box conversion; against an `any` constant, a parameter is boxed by its declared type (TYPE-8). Numbers compare exactly, in lists and tuples too; nothing equals NaN (NUM-2, NUM-5, UNIT-13).
+- Concrete equalities and singleton memberships settle the parameters of `strip_null`, `atomic` and `delta`. An equality between parameters carries the known type to both (GEN-3, #4477).
+- An equality that can bind a value must offer the same value: opposite zeros differ (UNIT-13). Self-equality does not restrict types, `i64`, `bool`, `str` and `duration` (GEN-3c.4). Other domains await comparison.
+- Dependent type operands compare by generic position where type identity is known. Repeated deferred conditions can match by written form and resolved references.
+- Left: equivalence of differently written deferred conditions and types, including unresolved reflected packs.
 
 ## NATIVE-3
 
@@ -104,9 +106,9 @@ analyser: done
 
 lowering: partial
 
-- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core.
+- Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core. Rows for providers that land first are marked `ahead`, as for `log_message` (#2359) and `_set_insert` (#4950).
 - Matches the listed type parameters of generic `get`, `put`, `len`, `has`, `remove`, `keys`, `reduce` and `eq_` candidates by position (GEN-8). The provider lookup test checks that renamed declarations keep their rows and runtime names.
-- Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`).
+- Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`), whatever provides it, and a form of core's `map` or `reduce` with none (`COLLECTION_CALL`, #370).
 
 hgraph: partial
 

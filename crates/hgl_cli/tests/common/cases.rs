@@ -18,7 +18,8 @@ pub enum Suite {
 }
 
 /// TST-12 to TST-15, TST-17: account for each selected case exactly once.
-pub fn check_results(root: &Path, report: &Path, suite: Suite) {
+/// `only` names the selected files, or is empty for the entire root.
+pub fn check_results(root: &Path, report: &Path, suite: Suite, only: &[&Path]) -> Vec<CaseResult> {
     // UNIT-1: don't let the CLI's directory walk determine what we expect.
     let files: Vec<_> = walkdir::WalkDir::new(root)
         .sort_by_file_name()
@@ -38,6 +39,16 @@ pub fn check_results(root: &Path, report: &Path, suite: Suite) {
     )
     .into_iter()
     .collect();
+    if !only.is_empty() {
+        let selected: HashSet<_> = only.iter().map(|path| path.to_string_lossy()).collect();
+        expected.retain(|(_, place)| selected.contains(place.file.as_str()));
+        for file in selected {
+            assert!(
+                expected.iter().any(|(_, place)| place.file == file),
+                "no cases in {file}"
+            );
+        }
+    }
     if matches!(suite, Suite::Rejections) {
         expected.retain(|(kind, _)| *kind == hgl_runner::CaseKind::Rejection);
         // Count these five fixtures independently of the runner's owner
@@ -52,8 +63,8 @@ pub fn check_results(root: &Path, report: &Path, suite: Suite) {
         assert_eq!(cases.len(), annotations, "rejections in {}", root.display());
     }
     assert!(!expected.is_empty(), "no cases in {}", root.display());
-    for case in cases {
-        let site = case.site;
+    for case in &cases {
+        let site = &case.site;
         assert_eq!(case.outcome, Status::Passed, "{site:?}: {:?}", case.reason);
         assert!(
             expected.remove(&(case.kind, site.place.clone())),
@@ -61,4 +72,5 @@ pub fn check_results(root: &Path, report: &Path, suite: Suite) {
         );
     }
     assert!(expected.is_empty(), "missing cases: {expected:?}");
+    cases
 }

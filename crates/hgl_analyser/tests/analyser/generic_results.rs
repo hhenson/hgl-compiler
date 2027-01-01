@@ -722,6 +722,24 @@ fn a_call_under_an_equality_has_the_result_its_candidate_gives() {
     );
 }
 
+/// GEN-2, GEN-3c, GEN-4: public evidence settles a fallible candidate's
+/// bare success before a nullable place can supply a provisional guess.
+#[test]
+fn a_public_equality_resolves_a_fallible_candidates_success() {
+    let checked = module(concat!(
+        "operator convert_value<O>(value: i64) -> result<O, error> requires O == i64\n",
+        "impl const fn convert_value<T>(value: i64) -> result<T, error> =>\n",
+        "    err(error(message: \"none\", code: \"sample.none\"))\n",
+        "const fn read() -> i64? => convert_value(1)\n",
+        "errors { \"sample.none\" }\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        called(&checked, body(&checked, "read")),
+        ["convert_value<i64>: result<i64, error>"]
+    );
+}
+
 /// GEN-2b, ERR-9: a tuple mismatch also suppresses the follow-on fit of
 /// the unresolved fallible result to a nullable place.
 #[test]
@@ -738,4 +756,165 @@ fn a_tuple_mismatch_in_a_nullable_result_place_reports_once() {
     };
     assert_eq!(finding.code, "type/type.mismatch");
     assert_eq!(finding.primary, "(true, 2, 3)");
+}
+
+/// The code and the primary text of each finding of a module that makes
+/// `call` of the functions below.
+fn open_delta_findings(call: &str) -> Vec<(String, String)> {
+    let checked = module(&format!(
+        "struct Box<T> {{ v: T }}\n\
+         struct Sized<const N: i64> {{ v: i64 }}\n\
+         const fn bare<T>(change: delta<T>) -> i64 => 1\n\
+         const fn opt<T>(change: delta<T>?) -> i64 => 1\n\
+         const fn inner<T>(change: delta<T?>) -> i64 => 1\n\
+         const fn each<T>(change: list<delta<T>>) -> i64 => 1\n\
+         const fn keyed<K, T>(change: dict<K, delta<T>>) -> i64 => 1\n\
+         const fn boxed<T>(change: Box<delta<T>>) -> i64 => 1\n\
+         const fn whole<T>(change: list<delta<atomic<T>>>) -> i64 => 1\n\
+         const fn twice<T>(change: delta<delta<T>>) -> i64 => 1\n\
+         const fn maybe_twice<T>(change: delta<delta<T>>?) -> i64 => 1\n\
+         const fn twices<T>(change: list<delta<delta<T>>>) -> i64 => 1\n\
+         const fn twice_boxed<T>(change: Box<delta<delta<T>>>) -> i64 => 1\n\
+         const fn own<T>(change: delta<list<T>>) -> i64 => 1\n\
+         const fn both<T>(change: list<delta<T>>, whole: T) -> i64 => 1\n\
+         const fn pair<U>(pair: tuple<i64, delta<U>>) -> i64 => 1\n\
+         const fn wide<U>(pair: tuple<f64, delta<U>?>) -> i64 => 1\n\
+         const fn sum<const N: i64, const M: i64>(pair: tuple<i64, list<i64, N + M>>) -> i64 => 1\n\
+         const fn sized<const N: i64, const M: i64>(pair: tuple<Sized<N>, Sized<N + M>>) -> i64 => 1\n\
+         const fn caller(n: i64, xs: list<i64>, ms: list<list<i64>?>, xss: list<list<i64>>, d: dict<str, i64>, b: Box<i64>,\n\
+             t: tuple<i64, list<i64, 3>>, w: tuple<i64, list<str, 3>>,\n\
+             s: tuple<Sized<1>, Sized<3>>, p: tuple<i64, i64>,\n\
+             u: tuple<i64?, i64?>, m: i64?) -> i64 => {call}\n"
+    ));
+    checked
+        .findings
+        .iter()
+        .map(|finding| (finding.code.clone(), finding.primary.clone()))
+        .collect()
+}
+
+/// GEN-2b, TYPE-16: an ordinary value fits a `delta<T>` at any depth of a
+/// parameter's type and does not say what T is, so T is what is reported.
+#[test]
+fn a_plain_value_leaves_a_nested_delta_parameter_unresolved() {
+    for (function, value) in [
+        ("bare", "n"),
+        ("opt", "n"),
+        ("opt", "m"),
+        ("inner", "n"),
+        ("twice", "n"),
+        // TYPE-16d: the `updated` of a `delta<tuple<i64, i64>>`.
+        ("twice", "u"),
+        ("twice", "(1, 2)"),
+        ("twice", "if n > 0 { (1, 2) } else { (3, 4) }"),
+        // CTRL-10: an `if` with no `else` is null where it does not hold.
+        ("maybe_twice", "if n > 0 { (1, 2) }"),
+        (
+            "maybe_twice",
+            "if n > 0 { (1, 2) } else if n < 0 { (3, 4) }",
+        ),
+        ("maybe_twice", "if n > 0 { u }"),
+        ("twices", "[(1, 2), (3, 4)]"),
+        ("twice_boxed", "Box(v: (1, 2))"),
+        ("twices", "xs"),
+        ("each", "xs"),
+        ("keyed", "d"),
+        ("boxed", "b"),
+        ("pair", "(1, 2)"),
+        ("pair", "p"),
+        ("wide", "(1, 2)"),
+        ("wide", "if n > 0 { (1, 2) } else { (3, 4) }"),
+        ("sum", "t"),
+        ("sized", "s"),
+    ] {
+        assert_eq!(
+            open_delta_findings(&format!("{function}({value})")),
+            [("type/generic.unresolved".to_string(), function.to_string())],
+            "{function}({value})"
+        );
+    }
+}
+
+/// GEN-2b, EXPR-5: the calls above are admitted once T is written or another
+/// argument gives it.
+#[test]
+fn a_nested_delta_parameter_takes_a_plain_value_once_resolved() {
+    for call in [
+        "opt<i64>(n)",
+        "opt<i64>(m)",
+        "inner<i64>(n)",
+        "twice<i64>(n)",
+        "twice<tuple<i64, i64>>(u)",
+        "twice<tuple<i64, i64>>((1, 2))",
+        "maybe_twice<tuple<i64, i64>>(if n > 0 { (1, 2) })",
+        "maybe_twice<tuple<i64, i64>>(if n > 0 { u })",
+        "twices<tuple<i64, i64>>([(1, 2), (3, 4)])",
+        "twice_boxed<tuple<i64, i64>>(Box(v: (1, 2)))",
+        "each<i64>(xs)",
+        "keyed<str, i64>(d)",
+        "boxed<i64>(b)",
+        "both(xs, 1)",
+        "whole(xs)",
+        "pair<i64>((1, 2))",
+        "wide<i64>((1, 2))",
+        "wide<i64>(if n > 0 { (1, 2) } else { (3, 4) })",
+        "sum<1, 2>(t)",
+    ] {
+        assert_eq!(open_delta_findings(call), [], "{call}");
+    }
+}
+
+/// GEN-2b, TYPE-16: a value that fits for no T is still the mismatch.
+#[test]
+fn a_value_that_fits_no_nested_delta_is_a_mismatch() {
+    for (function, value) in [
+        ("each", "n"),
+        ("each", "d"),
+        ("own", "n"),
+        ("whole", "ms"),
+        ("twice", "xs"),
+        ("twice", "p"),
+        ("twice", "[1, 2]"),
+        ("maybe_twice", "if n > 0 { p }"),
+        ("maybe_twice", "if n > 0 { (1, 2) } else { p }"),
+        ("twices", "[p]"),
+        ("twices", "[(1, 2), p]"),
+        ("twice_boxed", "Box(v: p)"),
+        ("twice_boxed", "Box<tuple<i64, i64>>(v: (1, 2))"),
+        ("twices", "xss"),
+        ("pair", "(\"a\", 2)"),
+        ("pair", "(1, 2, 3)"),
+        ("wide", "p"),
+        ("wide", "if n > 0 { (1, 2) } else { p }"),
+        ("sum", "w"),
+    ] {
+        assert_eq!(
+            open_delta_findings(&format!("{function}({value})")),
+            [("type/type.mismatch".to_string(), value.to_string())],
+            "{function}({value})"
+        );
+    }
+}
+
+/// GEN-2b, ERR-12, ERR-5: an empty list that the place gives a generic value
+/// parameter has the type of its slot, also under a `?` or a `result`.
+#[test]
+fn an_inferred_empty_list_has_the_type_of_its_slot() {
+    let head = "\
+struct Held<T, const n: T> { v: i64 }
+const fn made<T, const k: list<i64>>() -> Held<T, k> => Held<T, k>(v: 1)
+const fn tried<T, const k: list<i64>>() -> result<Held<T, k>, error> => ok(Held<T, k>(v: 1))
+";
+    for (result, call) in [
+        ("Held<list<GIVEN>, []>", "made()"),
+        ("Held<list<GIVEN>, []>?", "made()"),
+        ("result<Held<list<GIVEN>, []>, error>", "tried()"),
+    ] {
+        let source = format!("{head}const fn given() -> {result} => {call}\n");
+        let checked = module(&source.replace("GIVEN", "str"));
+        assert_eq!(checked.findings.len(), 1, "{result}\n{}", checked.report);
+        assert_eq!(checked.findings[0].code, "type/type.mismatch");
+        let checked = module(&source.replace("GIVEN", "i64"));
+        assert!(checked.findings.is_empty(), "{result}\n{}", checked.report);
+    }
 }

@@ -51,6 +51,7 @@ pub(crate) fn documentable(kind: SyntaxKind) -> bool {
     matches!(
         kind,
         SyntaxKind::ModuleDecl
+            | SyntaxKind::ApplicationDecl
             | SyntaxKind::FnDecl
             | SyntaxKind::NativeFnDecl
             | SyntaxKind::OperatorDecl
@@ -362,7 +363,8 @@ impl TreeBuilder<'_> {
     /// Reports each documentation comment that documents nothing (SDOC-1).
     fn report_documentation(&self, file: FileId, reports: &mut Vec<Diagnostic>) {
         for (raw, token) in self.input.raw_tokens().iter().enumerate() {
-            if token.kind != TokenKind::DocComment {
+            // LEX-2: an unclosed comment already has its lexer diagnostic.
+            if token.kind != TokenKind::DocComment || token.malformed {
                 continue;
             }
             let location = Location::new(file, token.span);
@@ -383,8 +385,8 @@ impl TreeBuilder<'_> {
                     "documentation comment documents no declaration",
                 )
                 .with_note(
-                    "`/** ... */` stands directly before a module, function, operator, constant, \
-                     struct, field, enum, enum member, native type, native property or test",
+                    "`/** ... */` stands directly before a module, application, function, operator, \
+                     constant, struct, field, enum, enum member, native type, native property or test",
                 ),
             };
             reports.push(diagnostic.with_rule("SDOC-1"));

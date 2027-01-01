@@ -745,6 +745,43 @@ fn a_struct_is_declared_once_for_two_adaptors() {
     assert!(!whole.contains("collections.h"), "{whole}");
 }
 
+/// CSVC-9.1, CSVC-20.7, SVC-41, TYPE-16a: a delta crosses whole in
+/// either direction. A window inside its argument publishes one sample.
+#[test]
+fn a_delta_value_crosses_once() {
+    let (found, reported) = provided(&[
+        (
+            "m.hgl",
+            "module m\n\
+             channel wire(send: delta<set<i64>>) -> delta<set<i64>>\n\
+             channel samples(send: delta<dict<i64, rolling_window<i64, 2>>>)\n\
+             native adaptor link serves wire\n\
+             native adaptor sink serves samples\n",
+        ),
+        (
+            "part.hgl",
+            "module m part provider\n\
+             native adaptor link serves wire { start; when; stop; }\n\
+             native adaptor sink serves samples { start; when; stop; }\n",
+        ),
+    ]);
+    assert_eq!(reported, [""; 0]);
+    let header = &found[0].text;
+    assert_eq!(marked(header.as_bytes()), Some(6));
+    let set = "::hglrt::set_delta<::hgraph::Int>";
+    let dict = "::hglrt::dict_delta<::hgraph::Int, ::hglrt::list<::hgraph::Int>, ::hgraph::Int>";
+    assert!(
+        header.contains(&format!("using connector = ::hglrt::connector<{set}>;")),
+        "{header}"
+    );
+    for ty in [set, dict] {
+        assert!(
+            header.contains(&format!("void on_input(const {ty}& value)")),
+            "{header}"
+        );
+    }
+}
+
 /// SVC-35: a type pack takes every type argument that is left, as it does where
 /// a run binds the adaptor.
 #[test]
@@ -1077,6 +1114,16 @@ fn a_header_of_format_1_leaves_a_later_adaptor_out() {
             left_out("it has no header: `hgl prepare` writes one")
         )
     );
+    // CSVC-20.7, NATIVE-7: format 5 omitted a delta-valued channel.
+    let delta = mixed.replace("dict<i64, str>", "delta<set<i64>>");
+    assert_eq!(
+        run(&delta, Committed::Format(5)),
+        (
+            vec![1],
+            left_out("its header has format 5, which leaves it out: `hgl prepare` writes it again")
+        )
+    );
+    assert_eq!(run(&delta, Committed::Format(6)), (vec![6], String::new()));
     // Each of the rest is held to all the module declares.
     for (source, committed) in [
         (mixed, Committed::Missing),
@@ -1298,10 +1345,12 @@ fn a_call_is_of_the_providers_function() {
     );
     assert!(unit.contains(&included), "{unit}");
     assert!(output.files.iter().all(|file| !file.path.contains("prov-")));
-    let call = "::hgl_native::demo_hgl::words_hgl::n_::trim_hgl(";
-    assert!(unit.matches(call).count() >= 2, "{unit}");
+    // FN-3: wiring that repeats a statement calls it once.
+    let function = "::hgl_native::demo_hgl::words_hgl::n_::trim_hgl";
+    let call = format!("::hglrt::provided<&{function}>(");
+    assert!(unit.matches(&call).count() >= 2, "{unit}");
     assert!(file(&native.check).contains(&included));
-    assert!(file(&native.check).contains(&format!("= &{};\n", call.trim_end_matches('('))));
+    assert!(file(&native.check).contains(&format!("= &{function};\n")));
     let linked: Vec<_> = output
         .executables
         .iter()
@@ -1335,7 +1384,7 @@ fn a_call_with_no_provider_says_why() {
          native const fn trim(value: str) -> str\n\
          native const fn flags(value: set<i64>) -> i64\n\
          test calls { assert trim(\"a\") == \"a\" }\n\
-         test other { assert flags([1]) == 1 }\n";
+         test other { assert flags({1,}) == 1 }\n";
     for (given, wanted) in [
         (
             true,
@@ -2005,9 +2054,9 @@ fn a_program_names_the_providers_type() {
     }
     let unit = file("modules/mod-demo-wires.cpp");
     for part in [
-        "::hgl::demo_hgl::wires_hgl::m_::p_::Wire_hgl::peer_hgl(one_hgl)",
-        "::hgl::demo_hgl::wires_hgl::m_::wire_hgl(",
-        "::hgl_native::demo_hgl::wires_hgl::n_::number_of_hgl(one_hgl)",
+        "::hglrt::provided<&::hgl::demo_hgl::wires_hgl::m_::p_::Wire_hgl::peer_hgl>(one_hgl, ",
+        "::hglrt::provided<&::hgl::demo_hgl::wires_hgl::m_::wire_hgl>(",
+        "::hglrt::provided<&::hgl_native::demo_hgl::wires_hgl::n_::number_of_hgl>(one_hgl)",
         "the native function `demo.wires::wire` gives no value",
     ] {
         assert!(unit.contains(part), "{part} in {unit}");
@@ -2062,6 +2111,43 @@ fn a_conversion_has_the_librarys_header() {
     );
     assert!(!plain.contains("::hglrt::channels::"), "{plain}");
     assert!(!plain.contains(library), "{plain}");
+}
+
+/// NATIVE-6, TYPE-16i: even a scalar-only struct needs the removal
+/// check when its delta comes from a property with no channel in the unit.
+#[test]
+fn a_delta_property_includes_the_removal_check() {
+    let read = unit(
+        "module demo.wires\nstruct Point { x: i64 }\n\
+         native type Wire { update: delta<Point> }\n\
+         native const fn wire() -> Wire\n\
+         const fn latest() -> delta<Point> => wire().update\n",
+    );
+    assert!(read.contains("::hglrt::channels::lost_fields<"), "{read}");
+    assert!(
+        read.contains("#include <hglrt/channel_calls.h>\n"),
+        "{read}"
+    );
+}
+
+/// NATIVE-7, TYPE-16: a function returning a native type can be the only
+/// declaration that needs the delta of a struct in its argument.
+#[test]
+fn a_native_result_keeps_the_argument_structs_delta() {
+    let (found, reported) = provided(&[(
+        "m.hgl",
+        "module demo.wires\nstruct Point { x: i64 }\n\
+         struct Packet { update: delta<Point> }\n\
+         native type Wire { id: i64 }\n\
+         native const fn make(packet: Packet) -> Wire\n",
+    )]);
+    assert_eq!(reported, [""; 0]);
+    let header = &found[0].text;
+    let (before, _) = header
+        .split_once("Point_hgl::delta update_hgl;")
+        .expect(header);
+    assert!(before.contains("struct delta\n"), "{header}");
+    assert!(header.contains("make_hgl("), "{header}");
 }
 
 /// NATIVE-6, NATIVE-7 (#2868): a header with no adaptor includes what defines
@@ -2121,13 +2207,23 @@ fn a_property_that_may_fail_is_read_in_order() {
     };
     for (name, property) in [("alone", "side"), ("inside", "side"), ("field", "peer")] {
         let body = body(name);
-        let read = body.find(&format!("::p_::Wire_hgl::{property}_hgl(w_hgl)"));
+        let read = body.find(&format!("::p_::Wire_hgl::{property}_hgl>(w_hgl, "));
         let item = body.find("::hglrt::item(");
         assert!(read.is_some() && read < item, "{body}");
         assert!(body.contains(" argument_00_ = "), "{body}");
         assert!(body.contains("(argument_00_, argument_01_)"), "{body}");
     }
-    assert!(!body("plain").contains("argument_00_"), "{text}");
+    // ERR-17: even the single fallible index precedes the call site.
+    // The plain field can still be borrowed.
+    let plain = body("plain");
+    assert!(
+        plain.contains("& argument_00_ = (p_hgl).side_hgl;"),
+        "{plain}"
+    );
+    assert!(
+        plain.find("::hglrt::item(").unwrap() < plain.find("CallSite call_site_").unwrap(),
+        "{plain}"
+    );
 }
 
 /// EXPR-2, FN-15, EXPR-18, NATIVE-6: a property that is a place's key is held
@@ -2139,23 +2235,23 @@ fn a_property_that_is_a_key_is_held_before_the_value() {
          native type Wire { side: Side }\n\
          const fn bump(var n: i64, by: i64) { n += by }\n\
          const fn given(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n bump(d[w.side], 1 // z)\n}\n\
+         var d: dict<Side, i64> = {:}\n bump(d[w.side], 1 // z)\n}\n\
          const fn assigned(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n d[w.side] = 1 // z\n}\n\
+         var d: dict<Side, i64> = {:}\n d[w.side] = 1 // z\n}\n\
          const fn compound(w: Wire, z: i64) {\n\
-         var d: dict<Side, i64> = []\n d[w.side] += 1 // z\n}\n",
+         var d: dict<Side, i64> = {:}\n d[w.side] += 1 // z\n}\n",
     );
     for name in ["given", "assigned", "compound"] {
         let start = text.find(&format!("\n// {name}("));
         let start = start.unwrap_or_else(|| panic!("{name} in {text}"));
         let body = &text[start..start + text[start..].find("\n}\n").expect("the body ends")];
         let key = body.find("key_00_ = ").expect("the key is held");
-        let read = body.find("::p_::Wire_hgl::side_hgl(w_hgl)");
+        let read = body.find("::p_::Wire_hgl::side_hgl>(w_hgl, ");
         let value = body.find("::hglrt::floordiv__i64_i64");
         assert!(Some(key) < read && read < value, "{body}");
-        assert!(body.contains("(d_hgl, key_00_)"), "{body}");
+        assert!(body.contains("(d_hgl, key_00_, [] {"), "{body}");
         if name != "assigned" {
-            let lookup = body.rfind("::hglrt::entry_at(d_hgl, key_00_)");
+            let lookup = body.rfind("::hglrt::entry_at(d_hgl, key_00_, [] {");
             assert!(value < lookup, "{body}");
         }
     }

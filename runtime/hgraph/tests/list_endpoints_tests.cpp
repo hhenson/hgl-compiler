@@ -17,6 +17,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -263,7 +264,7 @@ struct RestoreRemovedRow {
             hglrt::publish(out, Delta{.removed = {0}});
             CHECK_FALSE(hglrt::fn_valid(hglrt::child(out, 0)));
             CHECK_FALSE(hglrt::fn_all_valid(out));
-            CHECK_FALSE(hglrt::checked_whole_result(out).has_value());
+            CHECK_FALSE(hglrt::checked_whole<hglrt::read_as::result>(out).has_value());
         }
         if (step.value() == 4) {
             const std::array<list<i64>, 1> replacement{list<i64>{7}};
@@ -525,7 +526,16 @@ struct FixedRefused {
     }
 };
 
-/// TYPE-16: a fixed list keeps its size. A size change alone has no code.
+/// TYPE-16e.3, TYPE-16f.3,7, END-3: slot 1 is outside the resulting size.
+struct FixedContradiction {
+    static constexpr auto name = "test::fixed_contradiction";
+
+    static void eval(hgraph::In<"size", hgraph::TS<i64>> size, hgraph::Out<Pair> out_) {
+        hglrt::publish(out_, list_delta<std::array<i64, 2>>{.updated = {{1, 9}}, .size_modified = size.value()});
+    }
+};
+
+/// TYPE-16e, ERR-18: a fixed list keeps its size even with no positions named.
 struct FixedResize {
     static constexpr auto name = "test::fixed_resize";
 
@@ -559,6 +569,14 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
                   });
               }) == "value.index_out_of_range");
     }
+    for (const i64 written : {i64{1}, i64{-1}, i64{-3}}) {
+        CHECK(code_raised([&] {
+                  (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+                      const auto size = replayed(wiring, Dense<i64>{written});
+                      hgraph::wire<Sink<Pair>>(wiring, hgraph::wire<FixedContradiction>(wiring, size));
+                  });
+              }) == "value.index_out_of_range");
+    }
     try {
         (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
             hgraph::wire<Sink<Pair>>(
@@ -568,7 +586,7 @@ TEST_CASE("a delta a list cannot take fails its publication (TYPE-16, EXPR-3)") 
     } catch (const std::exception& failure) {
         const auto error = hglrt::carried_error(failure);
         REQUIRE(error.has_value());
-        CHECK_FALSE(error->code.has_value());
+        CHECK(error->code == "value.size_mismatch");
         CHECK(error->message == "a list of 2 keeps its size, which the delta moves");
     }
 }
@@ -846,15 +864,30 @@ TEST_CASE("a dropped dictionary position clears its entries and key set (TIME-10
 using ListBook = hgraph::TSD<i64, Growing>;
 using ListBooks = hgraph::TSL<ListBook>;
 
+/// What gives the book's entry `inner`: the list itself, or a list of tuples
+/// whose first tuple holds it.
+template <class Rows>
+typename hglrt::endpoint_read<Rows>::delta_type entry_change(const list_delta<list<i64>>& inner) {
+    if constexpr (std::is_same_v<Rows, Growing>) {
+        return inner;
+    } else {
+        return {.updated = {{0, {{inner}}}}};
+    }
+}
+
+template <class Rows>
 struct DropSilentBook {
     static constexpr auto name = "test::drop_silent_book";
+    using Books = hgraph::TSL<hgraph::TSD<i64, Rows>>;
 
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<ListBooks> out) {
-        using Delta = hglrt::endpoint_read<ListBooks>::delta_type;
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Books> out) {
+        using Delta = typename hglrt::endpoint_read<Books>::delta_type;
         if (step.value() == 0) {
-            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, {.updated = {{0, 7}}}}}}}}});
+            const auto full = entry_change<Rows>({.updated = {{0, 7}}});
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, full}}}}}});
         } else if (step.value() == 1) {
-            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, {.removed = {0}}}}}}}});
+            const auto emptied = entry_change<Rows>({.removed = {0}});
+            hglrt::publish(out, Delta{.updated = {{0, {.updated = {{1, emptied}}}}}});
             // The mapped dictionary loses its last value but keeps the key.
             hglrt::keyed_detail::withdraw_value(out[0].base());
         } else {
@@ -886,31 +919,49 @@ struct WatchSilentBook {
     }
 };
 
+template <class Rows>
 struct ReadVacantList {
     static constexpr auto name = "test::read_vacant_list";
     static inline std::vector<std::size_t> sizes;
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>>,
-                     hgraph::In<"xs", Growing, hgraph::InputValidity::Unchecked> xs) {
+                     hgraph::In<"xs", Rows, hgraph::InputValidity::Unchecked> xs) {
         sizes.push_back(xs.size());
     }
 };
 
+/// The sizes a saved entry of a silent book shows as the book empties and is
+/// dropped. `watch` wires what else reads the books.
+template <class Rows, class Watch>
+const std::vector<std::size_t>& sizes_as_book_drops(Watch watch) {
+    ReadVacantList<Rows>::sizes.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
+        const auto books = hgraph::wire<DropSilentBook<Rows>>(wiring, steps);
+        const auto once = replayed(wiring, Dense<i64>{1});
+        const auto saved = hgraph::wire<SaveEntry<Rows>>(wiring, once, books).template as<Rows>();
+        watch(wiring, once, books);
+        hgraph::wire<ReadVacantList<Rows>>(wiring, steps, saved);
+    });
+    return ReadVacantList<Rows>::sizes;
+}
+
 TEST_CASE("a saved list loses its vacant extent without waking its silent book "
           "(TIME-7, END-5, TIME-10, END-10, TYPE-16, EXPR-7)") {
-    ReadVacantList::sizes.clear();
     WatchSilentBook::seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2});
-        const auto books = hgraph::wire<DropSilentBook>(wiring, steps);
-        const auto once = replayed(wiring, Dense<i64>{1});
-        const auto saved = hgraph::wire<SaveEntry<Growing>>(wiring, once, books).as<Growing>();
-        const auto book = hgraph::wire<SaveBook<ListBook>>(wiring, once, books).as<ListBook>();
-        hgraph::wire<WatchSilentBook>(wiring, book);
-        hgraph::wire<ReadVacantList>(wiring, steps, saved);
-    });
-    CHECK(ReadVacantList::sizes == std::vector<std::size_t>{1, 1, 0});
+    const auto& sizes =
+        sizes_as_book_drops<Growing>([](hgraph::Wiring& wiring, const auto& once, const auto& books) {
+            const auto book = hgraph::wire<SaveBook<ListBook>>(wiring, once, books).template as<ListBook>();
+            hgraph::wire<WatchSilentBook>(wiring, book);
+        });
+    CHECK(sizes == std::vector<std::size_t>{1, 1, 0});
     CHECK(WatchSilentBook::seen == std::vector<bool>{true, false});
+}
+
+TEST_CASE("a saved list of tuples with no value loses its extent with its silent book "
+          "(TIME-7, END-7, TIME-10, END-10, TYPE-16, #4388)") {
+    const auto& sizes = sizes_as_book_drops<TupleRows>([](const auto&...) {});
+    CHECK(sizes == std::vector<std::size_t>{1, 1, 0});
 }
 
 using Warming = hgraph::TSW<i64, 3, 2>;
@@ -963,6 +1014,33 @@ TEST_CASE("a silent key loses retained warmup samples on removal (TIME-10, END-1
 using EmptyRow = hgraph::TSL<hgraph::TS<i64>, 0>;
 using EmptyRows = hgraph::TSL<EmptyRow>;
 using EmptyRowsDelta = hglrt::endpoint_read<EmptyRows>::delta_type;
+
+/// Drop the only position and restore its empty value in one evaluation.
+/// The final size alone cannot tell the reader that the list ticked (TIME-7).
+template <class S>
+struct RestoreOnlyRow {
+    static constexpr auto name = "test::restore_only_row";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<S> out) {
+        using RowsValue = hglrt::schema_value_t<S>;
+        if (step.value() == 1) {
+            hglrt::publish(out, RowsValue{});
+        }
+        hglrt::publish(out, RowsValue(1));
+    }
+};
+
+using EmptyTuples = hgraph::TSL<hgraph::UnNamedTSB<>>;
+
+TEST_CASE_TEMPLATE("restoring the only empty row ticks the list alone (TIME-7, END-5)", S,
+                   EmptyRows, GrowingRows, EmptyTuples, Groups, Books, ListBooks) {
+    const auto& changes = changes_of<S, RestoreOnlyRow<S>>(Dense<i64>{0, 1});
+    REQUIRE(changes.size() == 2);
+    CHECK(changes.front().updated.contains(0));
+    CHECK(changes.back().updated.empty());
+    CHECK(changes.back().removed.empty());
+    CHECK_FALSE(changes.back().size_modified.has_value());
+}
 
 std::vector<std::pair<datetime, EmptyRowsDelta>> empty_rows_deltas;
 std::vector<std::pair<datetime, bool>> empty_row0_direct;
@@ -1281,11 +1359,11 @@ struct RestoreNonemptyRow {
         hglrt::publish(out, list<list<i64>>{});
         hglrt::publish(out, list<list<i64>>{{7}});
         CHECK(hglrt::checked_whole(out) == list<list<i64>>{{7}});
-        CHECK(hglrt::fn_last_modified(out[0]) == start);
+        CHECK(hglrt::fn_last_modified(out[0]) == start + 1us);
     }
 };
 
-TEST_CASE("regrowing a non-empty row with its original value is quiet (TIME-7, END-5)") {
+TEST_CASE("a regrown row given an equal scalar ticks once and loses nothing (TIME-7, END-5)") {
     using Delta = hglrt::endpoint_read<GrowingRows>::delta_type;
     auto& changes = ObserveChanges<GrowingRows>::changes;
     changes.clear();
@@ -1296,10 +1374,13 @@ TEST_CASE("regrowing a non-empty row with its original value is quiet (TIME-7, E
         hgraph::wire<ReadingsSeen>(wiring, hglrt::element_port(rows, 0));
     });
     REQUIRE(changes.size() == 2);
-    CHECK(changes.back() == Delta{.removed = {1}, .size_modified = 1});
-    REQUIRE(list_seen.size() == 1);
+    // END-5: a write of a scalar ticks, also with an equal value. The row lost
+    // no value and kept its size, so its delta names that write alone.
+    const list_delta<list<i64>> repeated{.updated = {{0, 7}}};
+    CHECK(changes.back() == Delta{.updated = {{0, repeated}}, .removed = {1}, .size_modified = 1});
+    REQUIRE(list_seen.size() == 2);
     CHECK(list_seen.front().at == start);
-    CHECK(list_seen.front().valid);
+    CHECK(list_seen.back() == ListSeen{start + 1us, true, true, repeated});
 }
 
 } // namespace

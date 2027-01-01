@@ -59,12 +59,12 @@ fn node(piece: bytes) -> bytes {
     has(&unit, " target_hgl += more_hgl;", 1);
     has(
         &unit,
-        " waiting_hgl += ::hglrt::checked_value(piece_hgl);",
+        " waiting_hgl += ::hglrt::checked_whole(piece_hgl);",
         1,
     );
     has(
         &unit,
-        " seen_hgl.data_hgl += ::hglrt::checked_value(piece_hgl);",
+        " seen_hgl.data_hgl += ::hglrt::checked_whole(piece_hgl);",
         1,
     );
     // The sum that is a value of its own, and no other.
@@ -177,7 +177,12 @@ fn given(x: i64, const own: bytes) -> bool {
 }
 "#,
     );
-    let made = |ty: &str| format!("static const {ty} value_ = ::hglrt::constant_value<{ty}>(");
+    let made = |ty: &str| {
+        format!(
+            "static const {ty} value_ = ::hglrt::module_constant([&]() -> {ty} {{ \
+             return ::hglrt::constant_value<{ty}>("
+        )
+    };
     has(&unit, &made("::hglrt::bytes"), 2);
     has(&unit, &made("::hgraph::Bool"), 2);
     has(&unit, &made("::hglrt::list<::hglrt::bytes>"), 1);
@@ -187,6 +192,8 @@ fn given(x: i64, const own: bytes) -> bool {
         1,
     );
     has(&unit, "constant_value<", 6);
+    // UNIT-13, CTRL-5: each that is no literal keeps its calls to itself.
+    has(&unit, "value_ = ::hglrt::module_constant(", 8);
 }
 
 /// TYPE-24, condition 2, FN-6: the member is read of a value, and of what a
@@ -203,6 +210,6 @@ fn hook(x: bytes) -> bool {
 "#,
     );
     has(&unit, "return (x_hgl).is_contiguous();", 1);
-    has(&unit, "(::hglrt::checked_value(input_)).is_contiguous()", 1);
-    has(&unit, "(::hglrt::checked_value(x_hgl)).is_contiguous()", 1);
+    has(&unit, "(::hglrt::checked_whole(input_)).is_contiguous()", 1);
+    has(&unit, "(::hglrt::checked_whole(x_hgl)).is_contiguous()", 1);
 }

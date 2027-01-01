@@ -117,7 +117,6 @@ jobs:
       - name: Run workspace tests or prepare shards
         env:
           SHARDS: ${{ vars.HGL_TEST_SHARDS }}
-          CARGO_PROFILE_DEV_OPT_LEVEL: 1
         shell: bash
         run: |
           case "$SHARDS" in
@@ -221,10 +220,10 @@ jobs:
       HGL_CPP_FLAGS: ${{ matrix.mode == 'sanitize' && '-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined' || '' }}
       # What `hgl` builds and keeps, where the last step below shows its size.
       HGL_NATIVE_CACHE: ${{ github.workspace }}/target/hgl-native
-      # Compiles at once for core's sanitized cases: a precaution. That job
-      # lost its runner twice for an unknown cause (#4033), and four compiles
-      # of up to 2.8 GB each would nearly fill a runner's 16 GB.
-      SANITIZED_CORE_JOBS: ${{ vars.HGL_SANITIZED_CORE_JOBS || '3' }}
+      # Compiles and links at once for core's sanitized cases. The largest link
+      # needs between 4 and 6 GB with lld and up to 8.6 GB with GCC's own ld;
+      # three of those took 18 GB, and the job lost its runner of 16 GB (#4033).
+      SANITIZED_CORE_JOBS: ${{ vars.HGL_SANITIZED_CORE_JOBS || '2' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # `hgl`, which the hgraph target's steps below build, is built with
@@ -285,6 +284,13 @@ jobs:
       - if: matrix.part == 'runtime and core'
         run: ctest --test-dir build/hgraph-${{ matrix.mode }} --output-on-failure
       - run: cargo --version
+      # `hgl` links with `ld.lld` where it is on the PATH. The image has none;
+      # the Rust toolchain brings one. A link takes less time and memory with it.
+      - name: Link the generated programs with lld
+        run: |
+          lld="$(rustc --print sysroot)/lib/rustlib/$(rustc --print host-tuple)/bin/gcc-ld"
+          "$lld/ld.lld" --version
+          echo "$lld" >> "$GITHUB_PATH"
       # The hgraph target on the SDK: the tests that build and run what it
       # writes, with fixed test threads and native build jobs per case.
       - if: startsWith(matrix.part, 'sdk')

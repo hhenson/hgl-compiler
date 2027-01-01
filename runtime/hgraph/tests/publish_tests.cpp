@@ -60,7 +60,7 @@ struct Journal {
         for (const auto& id : delta.removed) {
             removed += " -" + std::to_string(id.number);
         }
-        said(now, "holds" + text(hglrt::keyed_value(events)) + ", delta" + text(delta.updated) + removed);
+        said(now, "holds" + text(hglrt::checked_whole(events)) + ", delta" + text(delta.updated) + removed);
     }
 };
 
@@ -98,6 +98,26 @@ Ran journal(bool fed_back, const std::function<void(Wiring&)>& clients) {
         clients(wiring);
         services::close(wiring, audit);
     });
+}
+
+TEST_CASE("a chosen feed output decides the feedback on a publish (SVC-53)") {
+    using Events = services::detail::DictionarySchema<TS<i64>>;
+    const auto selected = [](bool depends) {
+        return ran([=](Wiring& wiring) {
+            const auto events = services::open_wired_publish<TS<i64>>(wiring, audit, false);
+            services::open_feed<Events>("test::posted");
+            services::begin_adaptor({audit, "test::posted"});
+            hgraph::wire<Journal>(wiring, events);
+            services::serve_feed(wiring, "test::posted", depends ? events : hglrt::never<Events>(wiring));
+            services::end_adaptor(wiring);
+            services::Publish<TS<i64>>{audit}(wiring, replayed(wiring, Dense<i64>{10}));
+            services::check_cycles();
+            services::close(wiring, audit);
+            services::close(wiring, "test::posted");
+        });
+    };
+    CHECK(selected(false) == Ran{{"0: holds 1:10, delta 1:10"}, 1});
+    CHECK(selected(true) == Ran{{"0: holds, delta", "1: holds 1:10, delta 1:10"}, 2});
 }
 
 TEST_CASE("a join, a tick and a removal reach the adaptor at once, or a step later (SVC-53, CSVC-46, CSVC-44)") {
@@ -162,7 +182,7 @@ TEST_CASE("a child said to hold a channel's call before its graph says how it re
                           set->channels.try_emplace("test::wire",
                                                     services::detail::ChannelSite{typeid(i64), nullptr, nullptr});
                           const auto child = replayed(wiring, Dense<i64>{1});
-                          services::detail::composed_later({"test::wire"});
+                          services::detail::note_in_child("test::wire");
                           services::holding(wiring, child, {"test::wire"});
                       }),
                       doctest::Contains("before its graph says how it receives"));

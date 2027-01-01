@@ -2,7 +2,10 @@
 
 use std::fmt::{self, Display};
 
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::reasons::Reason;
+
+use crate::codes;
 
 // Declare each reason and put it in the test inventory in the same place.
 macro_rules! catalogue {
@@ -14,6 +17,7 @@ macro_rules! catalogue {
                 text: $text,
                 rule: $rule,
                 issue: $issue,
+                untracked: None,
             };
         )*
 
@@ -27,17 +31,15 @@ catalogue! {
     RESULT_NULLABLE = "a result connection taken as its `T?`", Some("ERR-15"), None;
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
-    STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     WHOLE_WINDOW = "a window given whole in a `{}` (give what changed instead, with `delta_value`)", Some("TIME-7"), Some(2417);
-    NULLABLE_TUPLE_DELTA = "a delta published to `{}`", Some("TYPE-16"), None;
-    NULLABLE_FIELD_LOSS = "a delta that removes a field, inside `{}`", Some("TYPE-16"), None;
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
+    ADAPTOR_INSTANCE = "an adaptor with these generic arguments", Some("GEN-2"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
+    DISPATCH_UNUSED = "a dispatch outside a running program", Some("GEN-39"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
-    LIVE_LIST_INDEX = "a child of a connection at a connection", Some("EXPR-7"), None;
     CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
     VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
     EXPECT_INSTANCE = "an `expect` line that does not read in its instance of a generic declaration", Some("FN-20"), None;
@@ -46,6 +48,7 @@ catalogue! {
     CONSTANT_FAILURE = "a constant whose value propagates a failure", Some("UNIT-13"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
     ANY_CONVERSION = "a conversion from `{}` to `{}`", Some("TYPE-8"), None;
+    COMPARED_BOXES = "a comparison of boxes in a compile-time argument with declared equality for `{}`", Some("TYPE-8"), None;
     BOXED_EQUALITY = "boxing `{}` into `any` with declared equality for `{}`", Some("TYPE-8"), None;
     ENUM_DECLARATION = "an enum", Some("TYPE-7"), None;
     ENUM_MEMBER_NUMBERS = "an enum with unresolved member numbers", Some("TYPE-7"), None;
@@ -54,7 +57,7 @@ catalogue! {
     TEMPORAL_READ = "a read of a temporal value of `{}`", Some("TIME-1"), None;
     TEMPORAL_PUBLICATION = "a publication of `{}`", Some("TIME-7"), None;
     TEMPORAL_DELTA = "the delta of `{}`", Some("END-3"), None;
-    CONSTANT_CONNECTION = "a constant connection of `{}`", Some("FN-3"), Some(449);
+    CONSTANT_CONNECTION = "a constant connection of `{}`", Some("FN-3"), None;
     TRACE_CELL = "a trace of `{}`", Some("TST-5"), None;
     ENUM_MEMBER = "this member", Some("TYPE-7"), None;
     VALUE_EXPRESSION = "this expression", None, None;
@@ -63,7 +66,6 @@ catalogue! {
     EMPTY_VALUE_BLOCK = "a block with no value", Some("EXPR-5"), None;
     ERROR_PART = "this part of an error", None, None;
     PLAIN_ABSTRACT = "this use of a connection that has a plain abstract struct in it", Some("TIME-9a"), None;
-    CAST_CONNECTION = "a cast of a plain connection anywhere but in a `let` or a null test", Some("EXPR-34"), None;
     STRUCT_TEST = "a test of the struct that a value holds", Some("EXPR-34"), None;
     TRACE_COMPARISON = "a comparison of traces", Some("TST-4"), None;
     TRACE_VALUE = "a trace", None, None;
@@ -88,11 +90,10 @@ catalogue! {
     UNRESOLVED_FUNCTION_ARGUMENT = "an unresolved function argument", Some("FN-17"), None;
     VALUE_CALL = "this call", None, None;
     VALUE_CALL_INSTANCE = "a call of an instance that is not written", Some("GEN-2"), None;
-    PART_EQUALITY = "a part compared by `{}`, which is generic or takes options", Some("OPS-2"), None;
+    PART_EQUALITY = "a part compared by `{}`, which takes options", Some("OPS-2"), None;
     UNSELECTED_PART_EQUALITY = "a part of `{}`, whose `==` selects no one candidate", Some("OPS-2"), None;
     RECURSIVE_EQUALITY = "`==` of `{}`, which holds itself, by a part's own `==`", Some("OPS-2"), None;
     NATIVE_FUNCTION = "the native function `{}`{}", Some("NATIVE-7"), Some(519);
-    ASSIGNING_CALL_EXPRESSION = "a call that assigns a place, inside an expression", Some("FN-15"), None;
     VALUE_PACK_ARGUMENT = "an argument given to a pack", Some("GEN-10"), None;
     VALUE_CALL_ENDPOINT_CAPTURE = "this captured endpoint", Some("FN-14"), None;
     VAR_ARGUMENT_PLACE = "this place given to a `var` parameter", Some("FN-15"), None;
@@ -120,7 +121,7 @@ catalogue! {
     ENUM_FROM_VALUE = "an enum's member made from a value", Some("TYPE-7"), None;
     STRUCT_CONSTRUCTION = "this construction", Some("TYPE-5"), None;
     UNKNOWN_STRUCT_ARGUMENT = "an argument given to no field", Some("TYPE-5"), None;
-    GENERIC_FIELD_DEFAULT = "a default of a generic struct's field", Some("TYPE-5"), Some(728);
+    GENERIC_FIELD_DEFAULT = "a default of a generic struct's field", Some("TYPE-5"), Some(2871);
     MISSING_STRUCT_ARGUMENT = "a construction that leaves out `{}`", Some("TYPE-5"), None;
     STRUCT_FIELD = "this field", Some("TYPE-3"), None;
     DELTA_PROPERTY = "this property of a delta", Some("TYPE-16"), None;
@@ -142,6 +143,14 @@ catalogue! {
 pub(super) struct Refusal<'a> {
     reason: &'a Reason,
     details: &'a [&'a dyn Display],
+}
+
+impl Refusal<'_> {
+    /// The report of this refusal at `at`.
+    pub(super) fn report(&self, at: Location) -> Diagnostic {
+        self.reason
+            .report("hgraph", codes::UNSUPPORTED, at, self.to_string())
+    }
 }
 
 impl<'a> From<&'a Reason> for Refusal<'a> {
@@ -188,6 +197,7 @@ mod tests {
             include_str!("expectations.rs"),
             include_str!("given.rs"),
             include_str!("graphs.rs"),
+            include_str!("dispatch.rs"),
             include_str!("graphs/children.rs"),
             include_str!("lifting.rs"),
             include_str!("mapping.rs"),
@@ -195,7 +205,6 @@ mod tests {
             include_str!("reduction.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
-            include_str!("losses.rs"),
             include_str!("expressions.rs"),
             include_str!("statements.rs"),
             include_str!("calls.rs"),
@@ -215,7 +224,24 @@ mod tests {
             include_str!("channels.rs"),
             include_str!("windows.rs"),
         ]);
-        check_sites(CATALOGUE, target);
+        check_sites(CATALOGUE, target.clone());
+        // A writer that refuses with a reason of lowering names it through an
+        // alias of that catalogue, `lowering::NAME`: it is one of lowering's.
+        let mut borrowed = BTreeSet::new();
+        for source in target {
+            references(
+                source.parse().expect("Rust source"),
+                &["lowering", "lower"],
+                &mut borrowed,
+            );
+        }
+        assert!(borrowed.contains("COLLECTION_CALL"));
+        let lowering: BTreeSet<_> = [WIRE, RUNS, SELECTION, EACH]
+            .into_iter()
+            .flatten()
+            .map(|reason| reason.name.to_string())
+            .collect();
+        assert!(borrowed.is_subset(&lowering), "{borrowed:?}");
         check_sites(
             WIRE,
             [
@@ -224,6 +250,7 @@ mod tests {
                 include_str!("../../../hgl_lower/src/wire.rs"),
                 include_str!("../../../hgl_lower/src/wire/calls.rs"),
                 include_str!("../../../hgl_lower/src/wire/comprehension.rs"),
+                include_str!("../../../hgl_lower/src/wire/dispatch.rs"),
                 include_str!("../../../hgl_lower/src/wire/mapping.rs"),
                 include_str!("../../../hgl_lower/src/wire/lifting.rs"),
                 include_str!("../../../hgl_lower/src/wire/capture.rs"),
@@ -251,14 +278,14 @@ mod tests {
         }
     }
 
-    /// Adds each `NAME` that the code of `stream` writes as `reasons::NAME`,
-    /// the arguments of macros included. A comment is no token, and a string
+    /// Adds each `NAME` that the code of `stream` writes as `MODULE::NAME`, with
+    /// a module of `modules`, the arguments of macros included. A comment is no token, and a string
     /// or a documentation comment is one literal, so neither counts.
-    fn references(stream: TokenStream, found: &mut BTreeSet<String>) {
+    fn references(stream: TokenStream, modules: &[&str], found: &mut BTreeSet<String>) {
         let tokens: Vec<_> = stream.into_iter().collect();
         for tree in &tokens {
             if let TokenTree::Group(group) = tree {
-                references(group.stream(), found);
+                references(group.stream(), modules, found);
             }
         }
         for path in tokens.windows(4) {
@@ -268,15 +295,16 @@ mod tests {
                 TokenTree::Punct(second),
                 TokenTree::Ident(name),
             ] = path
-                && module == "reasons"
+                && modules.contains(&module.to_string().trim_start_matches("r#"))
                 && first.as_char() == ':'
                 && first.spacing() == Spacing::Joint
                 && second.as_char() == ':'
             {
                 let name = name.to_string();
+                let name = name.trim_start_matches("r#");
                 // A constant's name: `reasons::with` is a function.
                 if !name.contains(|c: char| c.is_ascii_lowercase()) {
-                    found.insert(name);
+                    found.insert(name.to_owned());
                 }
             }
         }
@@ -294,20 +322,26 @@ mod tests {
                 let raw = r#"reasons::RAW"#;
                 refuse(reasons::with(&reasons::USED, &[]));
                 refuse!(at, emit::reasons::IN_A_MACRO_2);
+                refuse(&r#reasons::LOOP_SIZE);
+                refuse(&reasons::r#RAW_NAME);
             }
         "##;
         let mut found = BTreeSet::new();
-        references(source.parse().unwrap(), &mut found);
+        references(source.parse().unwrap(), &["reasons"], &mut found);
         assert_eq!(
             found.into_iter().collect::<Vec<_>>(),
-            ["IN_A_MACRO_2", "USED"]
+            ["IN_A_MACRO_2", "LOOP_SIZE", "RAW_NAME", "USED"]
         );
     }
 
     fn check_sites<'a>(catalogue: &[&Reason], sources: impl IntoIterator<Item = &'a str>) {
         let mut referenced = BTreeSet::new();
         for source in sources {
-            references(source.parse().expect("Rust source"), &mut referenced);
+            references(
+                source.parse().expect("Rust source"),
+                &["reasons"],
+                &mut referenced,
+            );
         }
         let names: BTreeSet<_> = catalogue
             .iter()

@@ -26,24 +26,13 @@ struct SiteOf {
     }
 };
 
-/// `Child`, composed before the run or as it is selected, which may hold each of
-/// `held`.
+/// `Child`, which is written with each of `held`.
 template <class Child, class Schema = typename services::detail::Received<Form::burst, Integer>::schema>
-auto holding_sites(Wiring& wiring, const Dense<i64>& on, bool later,
+auto holding_sites(Wiring& wiring, const Dense<i64>& on,
                    std::initializer_list<services::Held> held) {
     const auto key = replayed(wiring, on);
     std::vector<hgraph::SwitchBranchGraph> branches;
-    hgraph::SwitchBranchGraph branch;
-    if (later) {
-        branch.key = hgraph::Value{i64{1}};
-        branch.boundary = hgraph::boundary_of<Child>();
-        branch.compose = services::deferred_composer(
-            [](Wiring& live) { return hglrt::compile_deferred_subgraph<Child>("test::child", live); }, held);
-        branch.checkpoint_signature = "test.services.site";
-    } else {
-        branch = {hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)};
-    }
-    branches.push_back(std::move(branch));
+    branches.push_back({hgraph::Value{i64{1}}, hgraph::compile_subgraph<Child>(wiring)});
     branches.push_back({hgraph::Value{i64{0}}, hgraph::compile_subgraph<Nowhere<Schema>>(wiring)});
     const std::array<hgraph::WiringPortRef, 1> inputs{key.erased()};
     const Port<Schema> child{wiring,
@@ -52,23 +41,17 @@ auto holding_sites(Wiring& wiring, const Dense<i64>& on, bool later,
 }
 
 template <std::size_t place>
-Ran bounded(bool later, std::initializer_list<services::Held> held) {
+Ran bounded(std::initializer_list<services::Held> held) {
     return run<void, Integer>(stub({1, 2, 3}), [&](Wiring& wiring, const auto&) {
         const channels::CallSites sites{{wire, Form::burst, 2}, {wire, Form::burst, 1}};
-        say(wiring, "heard", holding_sites<SiteOf<place>>(wiring, {0, _, _, _, 1}, later, held));
+        say(wiring, "heard", holding_sites<SiteOf<place>>(wiring, {0, _, _, _, 1}, held));
     });
 }
 
 TEST_CASE("the bound is that of the site composed, whichever is written first (SVC-16, #2729)") {
-    CHECK(bounded<0>(false, {{wire, 0}, {wire, 1}}) == Ran{{"4: heard [1, 2]", "5: heard [3]"}, 5});
-    CHECK(bounded<1>(false, {{wire, 0}, {wire, 1}}) ==
+    CHECK(bounded<0>({{wire, 0}, {wire, 1}}) == Ran{{"4: heard [1, 2]", "5: heard [3]"}, 5});
+    CHECK(bounded<1>({{wire, 0}, {wire, 1}}) ==
           Ran{{"4: heard [1]", "5: heard [2]", "6: heard [3]"}, 6});
-}
-
-TEST_CASE("a child composed later may hold one site of an instance, and not two (SVC-40)") {
-    CHECK(bounded<1>(true, {{wire, 1}}) == Ran{{"4: heard [1]", "5: heard [2]", "6: heard [3]"}, 6});
-    CHECK_THROWS_WITH(bounded<1>(true, {{wire, 0}, {wire, 1}}),
-                      doctest::Contains("which of them it composes is not known before"));
 }
 
 /// How many arrivals each of `test::a` and `test::b` holds after a run.
@@ -100,6 +83,15 @@ Left left_of_two(i64 arrivals, const std::function<void(Wiring&)>& calls, bool n
     return {books[0]->held(), books[1]->held()};
 }
 
+TEST_CASE("a skipped member slot does not register a caller (SVC-13, SVC-17)") {
+    left_of_two(1, [](Wiring&) {
+        const channels::CallSites sites{{.name = "test::a", .form = Form::plain, .member_only = true},
+                                       {"test::b", Form::plain}};
+        CHECK(services::detail::site_of("test::a", 0) == nullptr);
+        CHECK(services::detail::site_of("test::b", 1) != nullptr);
+    });
+}
+
 /// A child that composes the site `place`, which is of `test::a` or of `test::b`.
 template <Form F, std::size_t place, bool of_b>
 struct SiteOfTwo {
@@ -113,8 +105,8 @@ struct SiteOfTwo {
 /// Such a child, which is never selected, so that its call takes nothing and
 /// its instance holds what its form keeps.
 template <Form F, std::size_t place, bool of_b>
-void in_child(Wiring& wiring, bool later = false) {
-    holding_sites<SiteOfTwo<F, place, of_b>, Integer>(wiring, {0}, later,
+void in_child(Wiring& wiring) {
+    holding_sites<SiteOfTwo<F, place, of_b>, Integer>(wiring, {0},
                                                       {{of_b ? "test::b" : "test::a", place}});
 }
 
@@ -148,13 +140,6 @@ void leaves_out(i64 arrivals) {
     CHECK(left([&](Wiring&) { of_switch(); }) == Left{0, 0});
     // No adaptor of the run has a call.
     CHECK(left_of_two(arrivals, [](Wiring&) {}, false) == Left{0, 0});
-    // A child composed later may hold it, until another site is the call.
-    CHECK(left([&](Wiring& wiring) { of_if(), in_child<F, 1, true>(wiring, true); }) == Left{0, all});
-    CHECK(left([&](Wiring& wiring) {
-              of_if();
-              in_child<F, 1, true>(wiring, true);
-              in_child<F, 0, false>(wiring);
-          }) == Left{all, 0});
 }
 
 TEST_CASE("an instance that no composed call uses holds nothing (CSVC-39, SVC-13, SVC-16, CTRL-15, #2749)") {
@@ -171,7 +156,6 @@ TEST_CASE("an instance that no composed call uses holds nothing (CSVC-39, SVC-13
 TEST_CASE("an instance receives as its composed site alone says (SVC-16, CSVC-11, #2749)") {
     CHECK(left_of_two(5, [](Wiring& wiring) {
               const channels::CallSites both{{"test::a", Form::plain}, {"test::a", Form::conflate}};
-              in_child<Form::plain, 0, false>(wiring, true);
               in_child<Form::conflate, 1, false>(wiring);
           }) == Left{2, 0});
 }

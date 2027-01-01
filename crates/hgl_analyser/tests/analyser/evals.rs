@@ -76,7 +76,7 @@ test publications {
     let basket = Basket(legs: legs, row: row)
     assert eval seen(what: [basket]) == ["a"]
     assert eval seen(what: [Basket(legs: {"x": Share(id: "a")}, row: [Share(id: "a")])]) == ["a"]
-    assert eval seen(what: [Basket(legs: ["x": share], row: [share])]) == ["a"]
+    assert eval seen(what: [Basket(legs: {"x": share}, row: [share])]) == ["a"]
     assert eval seen(what: [Basket(legs: legs, row: row)]) == ["a"]
     assert eval structural(what: [Basket(legs: legs, row: row)]) == ["a"]
 }
@@ -94,10 +94,10 @@ fn trace_constructors_infer_generic_collection_fields() {
 struct Basket<K> { legs: dict<K, atomic<Share>> }
 fn seen(what: atomic<Basket<str>>) -> str => "a"
 test publications {
-    let basket = Basket(legs: ["x": Share(id: "a")])
+    let basket = Basket(legs: {"x": Share(id: "a")})
     assert eval seen(what: [basket]) == ["a"]
-    assert eval seen(what: [Basket(legs: ["x": Share(id: "a")])]) == ["a"]
-    assert eval seen(what: [Basket<str>(legs: ["x": Share(id: "a")])]) == ["a"]
+    assert eval seen(what: [Basket(legs: {"x": Share(id: "a")})]) == ["a"]
+    assert eval seen(what: [Basket<str>(legs: {"x": Share(id: "a")})]) == ["a"]
 }
 "#,
     );
@@ -185,8 +185,8 @@ fn an_eval_is_the_call_of_its_target_with_traces() {
         "    eval sink(value: [7, _, 9])\n",
         "    (eval sink(value: []))\n",
         // A structural input and result: each cell is its delta.
-        "    assert eval relay(enabled: [true, _], members: [_, delta<set<i64>>(added: [1])])\n",
-        "        == [_, delta<set<i64>>(added: [1])]\n",
+        "    assert eval relay(enabled: [true, _], members: [_, delta<set<i64>>(added: {1,})])\n",
+        "        == [_, delta<set<i64>>(added: {1,})]\n",
         // A generic target: its cells say what T is.
         "    let sums = eval same(lhs: [1, 2], rhs: [3, 4])\n",
         "    assert sums == [4, 6]\n",
@@ -814,7 +814,7 @@ fn a_const_fn_is_given_a_trace_as_the_list_of_its_publications() {
         "    let one: i64 = first(seen, 1)\n",
         // A structural result is given as its deltas; a nullable
         // scalar's as the optional that holds what was published.
-        "    let members = eval relay(enabled: [true], members: [delta<set<i64>>(added: [1])])\n",
+        "    let members = eval relay(enabled: [true], members: [delta<set<i64>>(added: {1,})])\n",
         "    assert changes(members) == 0\n",
         "    assert nulls(eval maybe(value: [1, null])) == 0\n",
         // Rejected: a parameter of another type; and a trace of `i64`
@@ -1126,17 +1126,17 @@ fn an_atomic_struct_is_no_payload_but_its_own_lifted_helpers() {
 fn a_malformed_delta_is_reported_once() {
     let checked = module(concat!(
         "fn kept_set(values: set<i64>) -> set<i64> {\n",
-        "    when { return delta<set<i64>>(added: [1], removed: [1]) }\n",
+        "    when { return delta<set<i64>>(added: {1,}, removed: {1,}) }\n",
         "}\n",
         "test overlapping {\n",
-        "    assert eval kept_set(values: [delta<set<i64>>(added: [2], removed: [2])]) == [[2]]\n",
+        "    assert eval kept_set(values: [delta<set<i64>>(added: {2,}, removed: {2,})]) == [{2,}]\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:32:57 type/delta.overlap TYPE-16",
-            "m.hgl:35:73 type/delta.overlap TYPE-16",
+            "m.hgl:32:58 type/delta.overlap TYPE-16",
+            "m.hgl:35:74 type/delta.overlap TYPE-16",
         ]
     );
 }
@@ -1346,9 +1346,9 @@ fn a_dictionary_cell_supplies_a_generic_argument() {
     let checked = module(concat!(
         "fn take_dict<V>(values: dict<str, V>) -> dict<str, V> => values\n",
         "test record_dictionary {\n",
-        "    assert eval take_dict([[\"row\": 7]]) == [[\"row\": 7]]\n",
-        "    assert eval take_dict<i64>([[\"row\": 7]]) == [[\"row\": 7]]\n",
-        "    let written = eval take_dict<i64>([[\"row\": 7]])\n",
+        "    assert eval take_dict([{\"row\": 7}]) == [{\"row\": 7}]\n",
+        "    assert eval take_dict<i64>([{\"row\": 7}]) == [{\"row\": 7}]\n",
+        "    let written = eval take_dict<i64>([{\"row\": 7}])\n",
         "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -1401,9 +1401,9 @@ fn an_empty_dictionary_cell_does_not_hide_the_member_type() {
     let checked = module(concat!(
         "fn take_dict<V>(values: dict<str, V>) -> dict<str, V> => values\n",
         "test record_dictionary {\n",
-        "    assert eval take_dict([[], [\"row\": 7]]) == [[], [\"row\": 7]]\n",
-        "    assert eval take_dict([[\"row\": 7], []]) == [[\"row\": 7], []]\n",
-        "    let empty_first = eval take_dict([[], [\"row\": 7]])\n",
+        "    assert eval take_dict([{:}, {\"row\": 7}]) == [{:}, {\"row\": 7}]\n",
+        "    assert eval take_dict([{\"row\": 7}, {:}]) == [{\"row\": 7}, {:}]\n",
+        "    let empty_first = eval take_dict([{:}, {\"row\": 7}])\n",
         "}\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -1437,8 +1437,8 @@ test placements {
     const TEST_RUN: i64 = run pass(value: [7])
     const fn helper_eval() -> i64 => eval pass(value: [7])
     const fn helper_run() -> i64 => run pass(value: [7])
-    let anonymous_eval = fn() -> i64 => eval pass(value: [7])
-    let anonymous_run = fn() -> i64 => run pass(value: [7])
+    let anonymous_eval = (fn() -> i64 => eval pass(value: [7]))()
+    let anonymous_run = (fn() -> i64 => run pass(value: [7]))()
     assert true
 }
 "#,
@@ -1458,8 +1458,8 @@ test placements {
             "m.hgl:14:27 phase/run.position RUN-3",
             "m.hgl:15:38 phase/run.position RUN-3",
             "m.hgl:16:37 phase/run.position RUN-3",
-            "m.hgl:17:41 phase/run.position RUN-3",
-            "m.hgl:18:40 phase/run.position RUN-3",
+            "m.hgl:17:42 phase/run.position RUN-3",
+            "m.hgl:18:41 phase/run.position RUN-3",
         ],
         "{}",
         checked.report
@@ -1780,6 +1780,165 @@ test stored {
     );
 }
 
+/// TST-3, CTRL-10, TYPE-8: an explicit or inferred box cannot hide a
+/// recording. Report once at the stored expression, including list entries.
+#[test]
+fn a_trace_cannot_escape_through_a_conditional() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+test stored {
+    let seen = eval pass([1])
+    let fallback: any = 0
+    let boxed: any = if true { seen } else { 1 }
+    let xs: list<any> = [if true { seen } else { 1 }]
+    let nested: any = if true { 1 } else { if false { 2 } else { seen } }
+    let inferred = if true { fallback } else { seen }
+    let entries = [if false { seen } else { fallback }]
+    let outer: any = [if true { seen } else { 1 }]
+    var box: any = 0
+    box = if true { seen } else { 1 }
+    box = seen
+    let maybe: any? = if true { seen } else { 1 }
+    let outcome: result<any, str> = ok(if true { seen } else { 1 })
+    let kept = Holder(value: if true { 1 } else { seen })
+}
+struct Holder { value: any }
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:6:22 type/trace.escape TST-3",
+            "m.hgl:7:26 type/trace.escape TST-3",
+            "m.hgl:8:23 type/trace.escape TST-3",
+            "m.hgl:9:20 type/trace.escape TST-3",
+            "m.hgl:10:20 type/trace.escape TST-3",
+            "m.hgl:11:23 type/trace.escape TST-3",
+            "m.hgl:13:11 type/trace.escape TST-3",
+            "m.hgl:14:11 type/trace.escape TST-3",
+            "m.hgl:15:23 type/trace.escape TST-3",
+            "m.hgl:16:40 type/trace.escape TST-3",
+            "m.hgl:17:30 type/trace.escape TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-3, CTRL-10, ERR-12: neither the optional trace nor a checked
+/// read of a conditional box can be stored as ordinary data.
+#[test]
+fn omitted_else_does_not_hide_a_trace_escape() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+test stored {
+    let seen = eval pass([1])
+    let boxed: any = { if true { seen } }
+    let nested: any = if false { 1 } else { if true { seen } }
+    let maybe: any? = if true { seen }
+    let xs = [if true { seen }]
+    let saved = if true { seen }
+    let held: any = saved
+    let items: list<any> = [{ if true { seen } }]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:22 type/trace.escape TST-3",
+            "m.hgl:6:23 type/trace.escape TST-3",
+            "m.hgl:7:23 type/trace.escape TST-3",
+            "m.hgl:8:15 type/trace.escape TST-3",
+            "m.hgl:10:21 type/trace.escape TST-3",
+            "m.hgl:11:29 type/trace.escape TST-3",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TST-16, ERR-12: a checked box contains the publication read in its
+/// selected arm. An optional recording itself must be read first.
+#[test]
+fn a_missing_trace_arm_keeps_its_checked_read() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+const fn accept(x: any) -> bool => true
+test selected {
+    let seen = eval pass([1])
+    let saved = if true { seen }
+    let direct = accept({ if true { seen } })
+    let nested = accept(if false { 1 } else { if true { seen } })
+    let bound = accept(saved)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").unwrap();
+    let body = module.test_bodies[0].as_ref().unwrap();
+    let reads = |index: usize| {
+        let Stmt::Declare {
+            value: Some(value), ..
+        } = &body.statements[index]
+        else {
+            panic!("expected a call binding");
+        };
+        let mut order = Vec::new();
+        value.walk(&mut |expr| match expr.kind {
+            ExprKind::NullRead { .. } => order.push("checked"),
+            ExprKind::Publications(_) => order.push("listed"),
+            _ => {}
+        });
+        order
+    };
+    // The walk visits the outer operation first.
+    assert_eq!(reads(2), ["checked", "listed"]);
+    assert_eq!(reads(3), ["checked", "listed"]);
+    assert_eq!(reads(4), ["listed", "checked"]);
+}
+
+/// TST-16, CTRL-10: convert both trace arms before boxing. An earlier
+/// trace binding in a block does not make its ordinary result a trace.
+#[test]
+fn a_value_call_lists_each_selected_trace() {
+    let checked = common::module(
+        r#"fn pass(x: i64) -> i64 => x
+const fn accept(x: any) -> bool => true
+test selected {
+    let seen = eval pass([1])
+    let other = eval pass([2])
+    let accepted = accept(if true { seen } else { other })
+    let ordinary: any = if true {
+        let alias = seen
+        1
+    } else { 2 }
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let module = checked.program.module("m").unwrap();
+    let body = module.test_bodies[0].as_ref().unwrap();
+    let Stmt::Declare {
+        value: Some(value), ..
+    } = &body.statements[2]
+    else {
+        panic!("expected the call binding");
+    };
+    let ExprKind::Call { arguments, .. } = &value.kind else {
+        panic!("expected the value call");
+    };
+    let given = &arguments[0].value;
+    assert_eq!(given.ty.to_string(), "any");
+    let arms = given.kind.branch_values().unwrap();
+    assert_eq!(arms.len(), 2);
+    for arm in arms {
+        let tail = arm.kind.branch_values().unwrap()[0];
+        assert!(matches!(tail.kind, ExprKind::Publications(_)));
+        assert_eq!(arm.ty.to_string(), "list<tuple<datetime, i64>>");
+    }
+}
+
 /// TST-4: a candidate's option names never extend a trace comparison.
 #[test]
 fn trace_comparison_options_ignore_candidates() {
@@ -1915,6 +2074,71 @@ test options {
     );
 }
 
+/// TST-4, CTRL-10: an `if` gives the trace that its branches give, on either
+/// side and in a block or not. CTRL-16: a condition on a type leaves one
+/// branch, and the other, a trace, makes no trace of the `if`.
+#[test]
+fn conditional_traces_compare_as_traces() {
+    let checked = common::module(
+        r#"abstract struct Shape { id: i64 }
+struct Round : Shape { radius: i64 }
+fn pass(x: i64) -> i64 => x
+test chosen {
+    let seen = eval pass([1, _])
+    let other = eval pass([2, _])
+    let first = true
+    assert (if first { seen } else { other }) == [1, _]
+    assert [1, _] == (if first { seen } else { other })
+    assert ({ if first { seen } else { other } }) == [1, _]
+    assert (if first {
+        let kept = seen
+        kept
+    } else if !first { other } else { eval pass([3]) }) != [2, _]
+    assert (if Round is Shape { 3 } else { seen }) == 3
+    assert (if first { seen } else { other }) == ["wrong", _]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:17:51 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-9, TYPE-14: a recorded `atomic<V>` replays at no input that takes no
+/// connection of one, `V?` as V. A recorded V replays at both.
+#[test]
+fn a_recorded_atomic_is_no_trace_of_its_payload() {
+    let checked = common::module(
+        r#"fn whole(x: i64) -> atomic<list<i64>> { when { return [x] } }
+fn parts(x: i64) -> list<i64> { when { return [x] } }
+fn wants(xs: list<i64>) -> i64 { when { return 1 } }
+fn takes(xs: list<i64>?) -> i64 { when { return 1 } }
+fn wants_whole(xs: atomic<list<i64>>) -> i64 { when { return 1 } }
+test recorded {
+    let atomic_trace = eval whole([1])
+    let list_trace = eval parts([1])
+    assert eval wants(atomic_trace) == [1]
+    assert eval takes(atomic_trace) == [1]
+    assert eval wants_whole(atomic_trace) == [1]
+    assert eval wants(list_trace) == [1]
+    assert eval takes(list_trace) == [1]
+}
+"#,
+    );
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:10:23 type/type.mismatch EXPR-5",
+            "m.hgl:11:23 type/type.mismatch EXPR-5",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TST-4, EXPR-13: the pending tolerance does not mask errors in the eval
 /// target, option expression, or comparison operand.
 #[test]
@@ -2023,5 +2247,72 @@ test options {
         ],
         "{}",
         checked.report
+    );
+}
+
+/// TYPE-9, TST-3, TST-5.
+#[test]
+fn explicit_atomic_types_in_trace_cells_are_ordinary() {
+    let checked = common::module(
+        r#"struct Share { id: str }
+struct Crate<T> { legs: dict<str, T> }
+struct Basket { legs: dict<str, atomic<Share>>
+    row: list<atomic<Share>> }
+fn structural(what: Crate<atomic<Share>>) -> str {
+    when { return "ok" }
+}
+fn seen(what: Basket) -> str {
+    when { return "ok" }
+}
+test eval_input_trace_ordinary_places {
+    assert eval structural(what: [Crate(legs: {"x": Share(id: "a")})]) == ["ok"]
+    assert eval structural(what: [Crate<atomic<Share>>(legs: {"x": Share(id: "a")})]) == ["ok"]
+    assert eval seen(what: [{
+        let legs: dict<str, atomic<Share>> = {"x": Share(id: "a")}
+        Basket(legs: legs, row: [])
+    }]) == ["ok"]
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TST-3, TST-4, TST-7: notation belongs to one run and its written expectation.
+#[test]
+fn independent_runs_can_use_different_trace_styles() {
+    let checked = module(
+        "test styles {
+    assert eval pass([7]) == eval pass([0s: 7])
+    let timed_run = eval pass([0s: 7])
+    assert timed_run == { eval pass([7]) }
+    assert eval pass([7]) == { [0s: 7] }
+}",
+    );
+    assert_eq!(checked.summary(), ["m.hgl:35:32 type/trace.style TST-7"]);
+}
+
+/// TST-5, CTRL-10: only the input can give a whole abstract value.
+#[test]
+fn abstract_expectations_check_block_tails_and_both_arms() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m
+abstract struct Shape { x: i64 }
+struct Round : Shape {}
+fn pass(s: Shape) -> Shape => s
+test t {
+    let r = Round(x: 1)
+    assert eval pass([r]) == { [r] }
+    assert eval pass([r]) == if true { [r] } else { [r] }
+    assert eval pass([r]) == { [delta<Shape>(x: 1)] }
+}",
+    )]);
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:7:33 type/type.mismatch TST-5",
+            "m.hgl:8:41 type/type.mismatch TST-5",
+            "m.hgl:8:54 type/type.mismatch TST-5",
+        ]
     );
 }

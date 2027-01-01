@@ -1,0 +1,144 @@
+module review.moved_readers
+
+# eval-run: compiler, 10 tests: what hgraph's links say a reader held before it moved #3021 #4161
+# CTRL-13.2, TIME-10, END-3, TYPE-16i: a delta removes what the reader held before
+# the cycle and does not hold after it, whatever each source did in the cycle.
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn copied(quote: Quote) -> Quote {
+    when modified(quote) { return delta_value(quote) }
+}
+
+fn read_ask(quote: Quote) -> i64 {
+    when modified(quote) {
+        if valid(quote.ask) { return quote.ask }
+        return -1
+    }
+}
+
+fn ask_gone(quote: Quote) -> bool {
+    when modified(quote) {
+        let gone: set<str> = {"ask",}
+        return delta_value(quote).removed == gone
+    }
+}
+
+fn copy_reads(side: bool, a: Quote, b: Quote) -> i64 =>
+    read_ask(copied(if side { a } else { b }))
+
+test a_copy_drops_the_ask_of_the_quote_left_behind {
+    assert eval copy_reads(side: [true, false], a: [Quote(bid: 1, ask: 9)],
+        b: [delta<Quote>(bid: 2)]) == [9, -1]
+}
+
+fn selected(side: bool, a: Quote, b: Quote) -> bool => ask_gone(if side { a } else { b })
+
+fn row(at: i64, rows: list<Quote>) -> bool => ask_gone(rows[at])
+
+test first_selection {
+    assert eval selected(side: [_, true],
+        a: [Quote(bid: 1, ask: 9), delta<Quote>(removed: {"ask",})], b: [_]) == [_, false]
+}
+
+test source_without_the_field {
+    assert eval selected(side: [true, false], a: [delta<Quote>(bid: 1)],
+        b: [Quote(bid: 2, ask: 9), delta<Quote>(removed: {"ask",})]) == [false, false]
+}
+
+test row_without_the_field {
+    assert eval row(at: [0, 1], rows: [
+        delta<list<Quote>>(updated: {0: delta<Quote>(bid: 1, ask: 9), 1: delta<Quote>(bid: 2)},
+            size_modified: 2),
+    ]) == [false, true]
+    # The row lost its ask in an earlier cycle.
+    assert eval row(at: [0, _, 1], rows: [
+        [Quote(bid: 1, ask: 9), Quote(bid: 2, ask: 8)],
+        delta<list<Quote>>(updated: {1: delta<Quote>(removed: {"ask",})}),
+    ]) == [false, _, true]
+}
+
+# The controls: the reader stays, and its own source loses the field. A later
+# selection does not report the loss again.
+test a_continuing_reader_loses_the_field {
+    assert eval selected(side: [true, _, false],
+        a: [Quote(bid: 1, ask: 9), delta<Quote>(removed: {"ask",})],
+        b: [delta<Quote>(bid: 2)]) == [false, true, false]
+    assert eval selected(side: [true, true],
+        a: [Quote(bid: 1, ask: 9), delta<Quote>(removed: {"ask",})], b: [_]) == [false, true]
+}
+
+# Both sources lose the ask as the reader moves: it held the first one's.
+test both_sources_lose_the_field_in_the_cycle {
+    assert eval selected(side: [true, false],
+        a: [Quote(bid: 1, ask: 9), delta<Quote>(removed: {"ask",})],
+        b: [Quote(bid: 2, ask: 8), delta<Quote>(removed: {"ask",})]) == [false, true]
+}
+
+fn second_gone(pair: tuple<i64, i64>) -> bool {
+    when modified(pair) {
+        let gone: set<i64> = {1,}
+        return delta_value(pair).removed == gone
+    }
+}
+
+fn pairs(side: bool, a: tuple<i64, i64>, b: tuple<i64, i64>) -> bool =>
+    second_gone(if side { a } else { b })
+
+test a_tuple_loses_a_position {
+    assert eval pairs(side: [true, false], a: [(1, 9)],
+        b: [delta<tuple<i64, i64>>(updated: (2, null))]) == [false, true]
+    assert eval pairs(side: [true, false], a: [delta<tuple<i64, i64>>(updated: (1, null))],
+        b: [(2, 9), delta<tuple<i64, i64>>(removed: {1,})]) == [false, false]
+}
+
+# CTRL-13.4: the size is news only where it differs from the size held before.
+fn size_change(sizes: list<i64>) -> i64? {
+    when modified(sizes) { return delta_value(sizes).size_modified }
+}
+
+fn sizes(side: bool, a: list<i64>, b: list<i64>) -> i64? => size_change(if side { a } else { b })
+
+test a_list_of_the_same_size_changes_no_size {
+    assert eval sizes(side: [true, false], a: [[1, 9]], b: [[2, 9]]) == [2, null]
+    assert eval sizes(side: [true, false], a: [[1, 9]], b: [[2, 9, 7]]) == [2, 3]
+}
+
+fn copied_sizes(sizes: list<i64>) -> list<i64> {
+    when modified(sizes) { return delta_value(sizes) }
+}
+
+fn lists(side: bool, a: list<i64>, b: list<i64>) -> list<i64> =>
+    copied_sizes(if side { a } else { b })
+
+fn no_row_removed(rows: list<Quote>) -> bool {
+    when modified(rows) {
+        let none: set<i64> = {,}
+        return delta_value(rows).removed == none
+    }
+}
+
+fn row_lists(side: bool, a: list<Quote>, b: list<Quote>) -> bool =>
+    no_row_removed(if side { a } else { b })
+
+# CTRL-13.6: the position gets its first value in the cycle in which the reader leaves.
+test a_position_first_given_as_the_reader_leaves_was_not_held {
+    let one = delta<list<i64>>(updated: {0: 1}, size_modified: 2)
+    let two = delta<list<i64>>(updated: {0: 2}, size_modified: 2)
+    assert eval lists(side: [true, false], a: [one, delta<list<i64>>(updated: {1: 9})], b: [two]) ==
+        [one, delta<list<i64>>(updated: {0: 2})]
+    let first = delta<list<Quote>>(updated: {0: delta<Quote>(bid: 1)}, size_modified: 2)
+    let other = delta<list<Quote>>(updated: {0: delta<Quote>(bid: 2)}, size_modified: 2)
+    assert eval row_lists(side: [true, false],
+        a: [first, delta<list<Quote>>(updated: {1: delta<Quote>(bid: 3)})], b: [other]) == [true, true]
+}
+
+# The control: a held position that its list writes again in that cycle.
+test a_held_position_written_as_the_reader_leaves_is_removed {
+    let two = delta<list<i64>>(updated: {0: 2}, size_modified: 2)
+    assert eval lists(side: [true, false], a: [[1, 8], delta<list<i64>>(updated: {1: 9})], b: [two]) ==
+        [[1, 8], delta<list<i64>>(updated: {0: 2}, removed: {1,})]
+}

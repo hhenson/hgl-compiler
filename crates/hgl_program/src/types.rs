@@ -291,6 +291,15 @@ impl StructWidths {
     }
 }
 
+/// GEN-10d: the parameter that takes the argument at `index` of a split.
+pub(crate) fn slot_of(widths: &[usize], index: usize) -> Option<usize> {
+    let mut end = 0;
+    widths.iter().position(|width| {
+        end += *width;
+        index < end
+    })
+}
+
 /// What a written type means.
 ///
 /// `Box<Type>` is a `Type` stored elsewhere and pointed to: a type that
@@ -433,6 +442,9 @@ pub enum Type {
     /// judges the condition. `values::requirements::strip_null` reads
     /// it; outside a `requires` the read pass reports `type.not_a_type`.
     StripNull(Box<Type>),
+    /// TYPE-25: a struct in a key and the sorted parts selecting its
+    /// identity. A field starts with a dot, unlike the actual `type`.
+    Keyed(Box<Type>, Vec<String>),
     /// Not known. The name is left for the prelude, or the type has been
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
@@ -441,14 +453,18 @@ pub enum Type {
 /// GEN-13: each requirement can wrap the previous instance's type in
 /// another list. Copy the whole run with one stack frame while the
 /// requirement tests themselves are still on the stack.
-fn clone_lists(mut ty: &Type) -> Type {
+fn clone_lists(mut ty: &Type, plain: bool) -> Type {
     let mut sizes = Vec::new();
     while let Type::List { element, size } = ty {
         sizes.push(size);
         ty = element;
     }
     // TYPE-10: rebuild from the inside out with each list's own size.
-    let mut copy = ty.clone();
+    let mut copy = if plain {
+        ty.without_key_parts()
+    } else {
+        ty.clone()
+    };
     for size in sizes.into_iter().rev() {
         copy = Type::List {
             element: Box::new(copy),
@@ -501,7 +517,7 @@ impl Clone for Type {
                 pattern: pattern.clone(),
             },
             Self::List { element, .. } if matches!(**element, Self::List { .. }) => {
-                clone_lists(self)
+                clone_lists(self, false)
             }
             Self::List { element, size } => Self::List {
                 element: element.clone(),
@@ -537,6 +553,7 @@ impl Clone for Type {
             },
             Self::Function(function) => Self::Function(function.clone()),
             Self::Nullable(inner) => Self::Nullable(inner.clone()),
+            Self::Keyed(inner, parts) => Self::Keyed(inner.clone(), parts.clone()),
             Self::StripNull(inner) => Self::StripNull(inner.clone()),
             Self::Unknown => Self::Unknown,
         }
@@ -657,6 +674,27 @@ impl Type {
         }
     }
 
+    /// TIME-7: True where an input of this type is passed on as the delta it
+    /// received: one that has children, membership or arrivals, or the
+    /// nullable of such a type (TYPE-9, TYPE-11). Any other publishes whole.
+    pub fn passes_delta(&self) -> bool {
+        let held = match self {
+            Type::Nullable(held) => held,
+            ty => ty,
+        };
+        matches!(
+            held,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } | Type::Tuple(_)
+                | Type::List { .. }
+                | Type::Dict { .. }
+                | Type::Set(_)
+                | Type::RollingWindow { .. }
+        )
+    }
+
     /// True when `test` holds of this type or of a type inside it, at
     /// any depth: an element, a key, a value, a cell, a generic
     /// argument. `constant` is asked of each constant inside it: a
@@ -668,6 +706,37 @@ impl Type {
         constant: &dyn Fn(&Constant) -> bool,
     ) -> bool {
         self.any_part_within(test, constant, &|_| true)
+    }
+
+    /// TYPE-8, TYPE-11, TYPE-16b: a delta keeps the window bounds in
+    /// its identity even when nested inside another value.
+    pub fn contains_window_delta(&self) -> bool {
+        let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. });
+        // The inner search already visits every type inside a delta.
+        self.any_part_within(
+            &|ty| matches!(ty, Type::Delta(of) if of.any_part(&window, &|_| false)),
+            &|_| false,
+            &|ty| !matches!(ty, Type::Delta(_)),
+        )
+    }
+
+    /// True when `test` holds of a declaration, by its module and position, that
+    /// this type names at any depth: a struct's or an enum's, in a type argument
+    /// or a constant that is a type too, and the enum of a constant member.
+    pub fn names_declaration(&self, test: &dyn Fn((usize, usize)) -> bool) -> bool {
+        self.any_part(
+            &|part| {
+                matches!(part, Type::Named { module, declaration, .. }
+                    if test((*module, *declaration)))
+            },
+            &|constant| match &constant.value {
+                ConstantValue::Type(ty) => ty.names_declaration(test),
+                ConstantValue::Member(member) => {
+                    member.of.as_ref().is_some_and(|of| test(of.declared))
+                }
+                _ => false,
+            },
+        )
     }
 
     /// [`Type::any_part`] that looks inside a part only where `enter`
@@ -699,7 +768,9 @@ impl Type {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner) => part(inner),
-            Type::StripNull(inner) | Type::Expansion { pattern: inner, .. } => part(inner),
+            Type::Keyed(inner, _)
+            | Type::StripNull(inner)
+            | Type::Expansion { pattern: inner, .. } => part(inner),
             Type::Dict { key, value } => part(key) || part(value),
             Type::RollingWindow {
                 value,
@@ -726,6 +797,38 @@ impl Type {
         match payload {
             nullable @ Type::Nullable(_) => nullable,
             other => Type::Nullable(Box::new(other)),
+        }
+    }
+
+    /// TYPE-25.7: a value taken out of a key loses the parts at each
+    /// position except those of collections which remain keys themselves.
+    pub fn without_key_parts(&self) -> Type {
+        match self {
+            Self::Keyed(inner, _) => inner.without_key_parts(),
+            Self::Tuple(items) => Self::Tuple(items.iter().map(Self::without_key_parts).collect()),
+            Self::List { .. } => clone_lists(self, true),
+            Self::Nullable(inner) => Self::nullable(inner.without_key_parts()),
+            Self::Dict { key, value } => Self::Dict {
+                key: key.clone(),
+                value: Box::new(value.without_key_parts()),
+            },
+            Self::Result { value, error } => Self::Result {
+                value: Box::new(value.without_key_parts()),
+                error: Box::new(error.without_key_parts()),
+            },
+            _ => self.clone(),
+        }
+    }
+
+    /// The type that a parameter has in its body and for its callers. The
+    /// parts of a `subscribe`'s or a mesh's key belong to the declaration
+    /// alone (TYPE-25.7, SVC-42, GEN-40). A `result` is its own atomic, so
+    /// its arms can have parts with no `atomic` around it (TYPE-9). The keys
+    /// of a collection keep theirs.
+    pub fn without_declared_key(&self) -> Type {
+        match self {
+            Self::Atomic(payload) => Self::atomic(payload.without_key_parts()),
+            _ => self.without_key_parts(),
         }
     }
 
@@ -825,11 +928,14 @@ impl Type {
             // for a published null"; where V is none, "the `?` marks an
             // argument or a field that may be left out, and is no part
             // of what is published".
-            Type::Nullable(inner) => match *inner {
-                inner @ (Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal) => {
-                    Type::delta(inner)
+            // An `atomic<T>` waits for its T, which can make it an ordinary
+            // value (TYPE-9). A wrapper deeper in V is not looked for here: an
+            // input's own delta asks the analyser (`values::omission_removed`).
+            Type::Nullable(ref inner) => match of.omission_removed() {
+                published @ (Type::RollingWindow { .. } | Type::Atomic(_) | Type::Signal) => {
+                    Type::delta(published.clone())
                 }
-                inner => Type::Delta(Box::new(Type::Nullable(Box::new(inner)))),
+                _ => Type::Delta(Box::new(Type::Nullable(inner.clone()))),
             },
             // A type of its own; one not yet known; and one that has no
             // delta, a `signal`, which is reported where it is written
@@ -850,6 +956,7 @@ impl Type {
             | Type::Endpoint(_)
             | Type::Trace { .. }
             | Type::Function(_)
+            | Type::Keyed(_, _)
             | Type::StripNull(_)
             | Type::Expansion { .. }
             | Type::Unknown => Type::Delta(Box::new(of)),
@@ -879,7 +986,9 @@ fn is_settled_own_delta(of: &Type) -> bool {
     match of {
         Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => false,
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
-        Type::RollingWindow { .. } => false,
+        // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
+        // whose delta is its payload. Keep outer delta and atomic until then.
+        Type::StripNull(_) | Type::RollingWindow { .. } => false,
         _ => true,
     }
 }
@@ -940,6 +1049,35 @@ impl PartialEq for Constant {
 
 impl Eq for Constant {}
 
+/// EXPR-7, TYPE-8, TYPE-14: facts about a deferred field or entry
+/// before its enclosing expression supplies a wider type.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectionType {
+    /// The source can be absent.
+    pub nullable: bool,
+    /// The source already holds a box (`any` or `any?`).
+    pub boxed: bool,
+    /// EXPR-7: the typed path to a dictionary for a lookup still unresolved
+    /// at execution. The entry itself keeps the contents for substitution.
+    pub dictionary: Option<Box<ConstantValue>>,
+}
+
+/// EXPR-9: the origin of a set member or dictionary key stays with it
+/// when the collection is sorted and generic arguments are substituted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EntryOrigin {
+    /// The source position determines which dictionary value is last.
+    pub at: Location,
+    /// A local or ordinary parameter read is never a written constant.
+    pub local: bool,
+}
+
+impl From<Location> for EntryOrigin {
+    fn from(at: Location) -> Self {
+        Self { at, local: false }
+    }
+}
+
 /// What a compile-time constant comes to (GEN-8, UNIT-13): a value of
 /// the type its place gives it, held as that value and not as it is
 /// written. `1.0` and `1.00`, `"\u{61}"` and `"a"`, `60s` and `1m`,
@@ -950,6 +1088,15 @@ impl Eq for Constant {}
 /// that `f64`), and compares two ([`ConstantValue::same`]).
 #[derive(Debug, Clone)]
 pub enum ConstantValue {
+    /// TYPE-8, GEN-5k: a present box holds the exact source type, even
+    /// when its value is null. An absent optional box is simply Null.
+    /// The last field records a pending lift from T? to any? (TYPE-14).
+    /// Its payload type is T, just as for a whole box of a T.
+    Boxed(Box<Type>, Box<ConstantValue>, bool),
+    /// TYPE-8, ERR-12: a deferred read of an existing box. True for a
+    /// required read (`any`), false for `any?`. A required read survives
+    /// forwarding to an optional parameter before use or comparison.
+    BoxRead(bool, Box<ConstantValue>),
     /// A type's identity, fixed at compilation (TYPE-18, GEN-13).
     Type(Box<Type>),
     /// A cold query whose operand selects its result only after
@@ -988,6 +1135,9 @@ pub enum ConstantValue {
     /// however it is written (TYPE-7): `.nan`, `Zero.nan`, `(Zero.nan)`,
     /// `Zero("nan")` and `Zero(2)` may all come to `nan` of `Zero`.
     Member(MemberOf),
+    /// TYPE-5, GEN-8: an inline struct, with its applied type and
+    /// each field in declaration order, independent of argument order.
+    Struct(Box<Type>, Vec<(String, ConstantValue)>),
     /// A `list<T>`, its elements in order.
     List(Vec<ConstantValue>),
     /// A resolved `set<str>`, including a set of names for FN-8. The
@@ -995,6 +1145,13 @@ pub enum ConstantValue {
     StringSet(BTreeSet<String>),
     /// A `tuple<...>`, its elements in order.
     Tuple(Vec<ConstantValue>),
+    /// A `set<T>` that is no resolved `set<str>`, its members in the order
+    /// [`ConstantValue::set`] gives them, and where each is written.
+    Set(Vec<ConstantValue>, Vec<EntryOrigin>),
+    /// A `dict<K, V>`: each entry a tuple of its key and its value, in the
+    /// order [`ConstantValue::dictionary`] gives them, and where each is
+    /// written.
+    Dict(Vec<ConstantValue>, Vec<EntryOrigin>),
     /// `unbounded`, the size sentinel of a list (TYPE-10).
     Unbounded,
     /// A generic value parameter of the declaration it is written in:
@@ -1005,10 +1162,21 @@ pub enum ConstantValue {
         /// Where it is declared.
         at: Location,
     },
+    /// A GEN-17 key test whose pack or key is still open.
+    PackKeyMembership {
+        /// The lexical declaration of the type pack.
+        pack: Location,
+        /// The key being tested.
+        key: Box<ConstantValue>,
+        /// GEN-10d, GEN-17a: what a struct application gives `pack`, where
+        /// the packs passed on in it, or the key, leave the answer open.
+        /// `None` where `pack` itself is to be asked. Boxed, since its wide
+        /// count would raise the size and alignment of every constant and type.
+        sequence: Option<Box<PackPositions>>,
+    },
     /// A constant of a module (UNIT-13) whose value this compiler does
-    /// not work out: one its expression computes by calling a `const
-    /// fn`, or one at the end of a chain of constants longer than is
-    /// followed. It is the same as itself, and not known beside any
+    /// not work out: a struct or a dictionary, or what its expression
+    /// computes by a call that is not followed. It is the same as itself, and not known beside any
     /// other.
     Named {
         /// The position of its module in `Program::modules`.
@@ -1019,6 +1187,17 @@ pub enum ConstantValue {
         /// written without its offset. LEX-12: it is then no compile-time
         /// constant, though a part of it may be one.
         offset_left_out: bool,
+        /// TYPE-10: collection nesting and lengths retained when struct
+        /// payloads are held by name. Used only for checking list sizes.
+        shape: Option<std::sync::Arc<ConstantValue>>,
+        /// TYPE-14: whether a lift can observe absence. Substitution
+        /// may need this fact without access to the declaration.
+        nullable: bool,
+        /// GEN-8, EXPR-5: the constant written as a generic argument, by its
+        /// module and declaration, where its value is this one: `M` of
+        /// `const M: Base? = CHILD`. The argument is held to the type `M` is
+        /// declared with. It is no part of which constant this is.
+        alias: Option<Box<(usize, usize)>>,
     },
     /// A member of an enum constructed from what names a generic value
     /// parameter: `Side(N)` (TYPE-7). Which member it is is known once
@@ -1044,14 +1223,19 @@ pub enum ConstantValue {
         Box<ConstantValue>,
         Box<ConstantValue>,
     ),
+    /// An `if` whose guard names a generic value parameter: the guard, the
+    /// value where it holds and the value where it does not. An instance
+    /// gives the guard its value and takes the one that selects (GEN-7,
+    /// GEN-8c); what the other comes to is not evaluated (CTRL-10).
+    Choice(Box<[ConstantValue; 3]>),
     /// A field of a struct that has no value here: of a generic value
     /// parameter, `N.width`, or of a constant that a call computes
     /// (FN-1). It is one constant with the same field of the same.
-    Field(Box<ConstantValue>, String),
+    Field(Box<ConstantValue>, String, ProjectionType),
     /// An entry at a constant index or key, `N[0]`, of what has no value
     /// here or at one that has none (FN-1). It is worked out once a
     /// parameter in it is given a value.
-    Entry(Box<ConstantValue>, Box<ConstantValue>),
+    Entry(Box<ConstantValue>, Box<ConstantValue>, ProjectionType),
     /// A `bytes` whose octets are worked out: no literal writes one, so it
     /// is held as what names it, a constant or a part of one, with its
     /// octets beside it. An entry of it is known (EXPR-7), and everything
@@ -1168,10 +1352,10 @@ impl Argument {
     ) -> fmt::Result {
         match self {
             Argument::Type(argument) => argument.fmt_with_aliases(f, alias),
-            Argument::Constant(Constant {
-                value: ConstantValue::Type(ty),
-                ..
-            }) if alias.is_some() => ty.fmt_with_aliases(f, alias),
+            // With `alias` this is source for a file with those module
+            // aliases (UNIT-2): an enum is qualified by them, and a `Type`
+            // value is a `type(...)` expression. Without it, this is the
+            // display text.
             // TYPE-18, FMT-5: a constant argument of a type is written
             // by its canonical value, the spelling a Type's conversion
             // gives (`Type::canonical_spelling`), not by the expression
@@ -1179,7 +1363,7 @@ impl Argument {
             // `W<5m>`. The source text remains the fallback
             // where no value is known (UNIT-13).
             Argument::Constant(argument) => {
-                f.write_str(&crate::type_facts::constant_spelling(argument))
+                f.write_str(&crate::type_facts::constant_spelling_with(argument, alias))
             }
             Argument::NoResult => write!(f, "none"),
         }
@@ -1187,7 +1371,7 @@ impl Argument {
 }
 
 // The absence of a source scope selects the ordinary diagnostic spelling.
-type TypeAlias<'a> = Option<&'a dyn Fn(usize, &str) -> Option<&'a str>>;
+pub(crate) type TypeAlias<'a> = Option<&'a dyn Fn(usize, &str) -> Option<&'a str>>;
 
 /// A type as HGL writes it: `list<Quote, 3>`. A named type is written by
 /// its declared name alone, whatever alias the source used.
@@ -1274,7 +1458,21 @@ impl Type {
             },
             Type::Endpoint(target) => write!(f, "endpoint<{}>", target.with_aliases(alias)),
             Type::Signal => f.write_str("signal"),
-            Type::Atomic(payload) => write!(f, "atomic<{}>", payload.with_aliases(alias)),
+            Type::Atomic(payload) => match payload.as_ref() {
+                Type::Keyed(base, parts) => write!(
+                    f,
+                    "atomic<{}> with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                Type::Nullable(inner) if let Type::Keyed(base, parts) = inner.as_ref() => write!(
+                    f,
+                    "atomic<{}?> with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                _ => write!(f, "atomic<{}>", payload.with_aliases(alias)),
+            },
             Type::Result { value, error } => write!(
                 f,
                 "result<{}, {}>",
@@ -1325,13 +1523,27 @@ impl Type {
                 }
                 Ok(())
             }
-            Type::Nullable(inner) => write!(f, "{}?", inner.with_aliases(alias)),
+            Type::Nullable(inner) => match inner.as_ref() {
+                Type::Keyed(base, parts) => write!(
+                    f,
+                    "{}? with key {{{}}}",
+                    base.with_aliases(alias),
+                    parts.join(", ")
+                ),
+                _ => write!(f, "{}?", inner.with_aliases(alias)),
+            },
+            Type::Keyed(inner, parts) => write!(
+                f,
+                "{} with key {{{}}}",
+                inner.with_aliases(alias),
+                parts.join(", ")
+            ),
             Type::StripNull(inner) => write!(f, "strip_null({})", inner.with_aliases(alias)),
             Type::Expansion { pattern, .. } => write!(f, "...{}", pattern.with_aliases(alias)),
             Type::Unknown => f.write_str("_"),
         }
     }
-    fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
+    pub(crate) fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
         fmt::from_fn(move |f| self.fmt_with_aliases(f, alias))
     }
 }
@@ -1363,6 +1575,8 @@ pub struct DeltaInput {
 /// A `set<E>` or `dict<K, V>` key position written in source (TYPE-1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyTypeInput {
+    /// A generic argument may be nullable until used as a collection key.
+    pub generic: bool,
     /// TYPE-1: the operand in its enclosing declaration.
     pub key: crate::body::TermKey,
     /// Where the element or key type is written.
@@ -1517,9 +1731,9 @@ impl Signature {
             .collect()
     }
 
-    /// This signature as the source writes it: without the `path` that every
-    /// mesh has (MESH-9), which no candidate declares.
-    pub fn as_written(&self) -> Cow<'_, Signature> {
+    /// This signature as its candidates write it: without the `path` that
+    /// every mesh has (MESH-9), and without the parts of its key (GEN-40).
+    pub fn for_candidates(&self) -> Cow<'_, Signature> {
         if !self.parameters.iter().any(Parameter::unwritten) {
             return Cow::Borrowed(self);
         }
@@ -1527,6 +1741,9 @@ impl Signature {
         written
             .parameters
             .retain(|parameter| !parameter.unwritten());
+        for parameter in &mut written.parameters {
+            parameter.ty = parameter.ty.without_declared_key();
+        }
         Cow::Owned(written)
     }
 
@@ -1699,6 +1916,145 @@ pub struct FieldAgreement {
     pub fields: [(Location, Type); 2],
 }
 
+/// TYPE-4: a type that a parent gives a field, in the parameters of the struct
+/// that inherits it, where the struct has the field with another type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldVersion {
+    /// The field's name.
+    pub name: String,
+    /// The type, not known where a pack passed on leaves it open (GEN-10d).
+    pub ty: Type,
+}
+
+/// How many types a struct application gives a pack, each under its position
+/// (GEN-10d, GEN-17a). Their order says nothing of which positions there are,
+/// so a pack passed on many times is held once, with how often.
+#[derive(Debug, Clone)]
+pub struct PackPositions {
+    /// The types written out, less those that the struct's other parameters
+    /// take from the packs passed on. So it can be below zero. It is wider
+    /// than a key and a cardinality (GEN-10), so that no sum of them wraps or
+    /// stops at a count that a key can still reach.
+    fixed: i128,
+    /// Each pack passed on, and how many times.
+    passed_on: Vec<(Location, usize)>,
+}
+
+/// Two are equal that give as many types whatever the packs hold, in whichever
+/// order the packs are passed on.
+impl PartialEq for PackPositions {
+    fn eq(&self, other: &Self) -> bool {
+        // Each pack is listed once, so one list as long that holds every
+        // entry of the other has the same entries.
+        self.fixed == other.fixed
+            && self.passed_on.len() == other.passed_on.len()
+            && (self.passed_on.iter()).all(|each| other.passed_on.contains(each))
+    }
+}
+
+impl Eq for PackPositions {}
+
+impl PackPositions {
+    /// `count` types and no pack passed on.
+    pub fn known(count: usize) -> Self {
+        Self {
+            fixed: Self::wide(count),
+            passed_on: Vec::new(),
+        }
+    }
+
+    fn wide(count: usize) -> i128 {
+        i128::try_from(count).unwrap_or(i128::MAX)
+    }
+
+    /// The positions of `types`, where a pack passed on stands as its
+    /// expansion.
+    pub fn of(types: &[Type]) -> Self {
+        let mut positions = Self::known(0);
+        for ty in types {
+            match ty {
+                Type::Expansion { pack, .. } => positions.pass_on(*pack, 1),
+                _ => positions.fixed = positions.fixed.saturating_add(1),
+            }
+        }
+        positions
+    }
+
+    /// These without the `count` types that other parameters take (GEN-10d).
+    #[must_use]
+    pub fn less(mut self, count: usize) -> Self {
+        self.fixed = self.fixed.saturating_sub(Self::wide(count));
+        self
+    }
+
+    fn pass_on(&mut self, pack: Location, times: usize) {
+        match self.passed_on.iter_mut().find(|(at, _)| *at == pack) {
+            Some((_, held)) => *held = held.saturating_add(times),
+            None => self.passed_on.push((pack, times)),
+        }
+    }
+
+    /// The one pack passed on, once, and how many types there are beside it.
+    pub fn single(&self) -> Option<(Location, i128)> {
+        match self.passed_on[..] {
+            [(pack, 1)] => Some((pack, self.fixed)),
+            _ => None,
+        }
+    }
+
+    /// Whether one of the packs passed on is one that `named` holds of.
+    pub fn names_where(&self, named: &dyn Fn(Location) -> bool) -> bool {
+        self.passed_on.iter().any(|(pack, _)| named(*pack))
+    }
+
+    /// These with what `taken` says of each pack passed on in its place.
+    pub fn placed(&self, taken: &dyn Fn(Location) -> Option<Self>) -> Self {
+        let mut placed = Self {
+            fixed: self.fixed,
+            passed_on: Vec::new(),
+        };
+        for &(pack, times) in &self.passed_on {
+            let Some(given) = taken(pack) else {
+                placed.pass_on(pack, times);
+                continue;
+            };
+            let fixed = given.fixed.saturating_mul(Self::wide(times));
+            placed.fixed = placed.fixed.saturating_add(fixed);
+            for (source, each) in given.passed_on {
+                placed.pass_on(source, each.saturating_mul(times));
+            }
+        }
+        placed
+    }
+
+    /// GEN-17c: whether `key` is one of the positions, where that is told.
+    pub fn has(&self, key: &ConstantValue) -> Option<bool> {
+        match key {
+            ConstantValue::Str(_) => Some(false),
+            ConstantValue::Int(position) if *position < 0 => Some(false),
+            ConstantValue::Int(position) if i128::from(*position) < self.fixed => Some(true),
+            ConstantValue::Int(_) => self.passed_on.is_empty().then_some(false),
+            _ => None,
+        }
+    }
+}
+
+impl ConstantValue {
+    /// GEN-17c: whether `key` is one of the `positions` that a struct
+    /// application gives `pack`: a `bool` where that is told, and otherwise
+    /// the test with what is known of it.
+    pub fn in_positions(pack: Location, key: ConstantValue, positions: PackPositions) -> Self {
+        match positions.has(&key) {
+            Some(has) => ConstantValue::Bool(has),
+            None => ConstantValue::PackKeyMembership {
+                pack,
+                key: Box::new(key),
+                sequence: Some(Box::new(positions)),
+            },
+        }
+    }
+}
+
 /// The generic parameters, parents and fields of a struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructType {
@@ -1713,6 +2069,10 @@ pub struct StructType {
     /// what a constructor is given and a member access reads. It is
     /// filled in once the structs have been read against one another.
     pub members: Vec<Member>,
+    /// The other types that the paths of inheritance give those members, each
+    /// once: a member has the type of the last. Without those that no
+    /// argument can change.
+    pub versions: Vec<FieldVersion>,
     /// Agreements that the deduplicated member slots cannot represent.
     pub field_agreements: Vec<FieldAgreement>,
 }
@@ -1797,11 +2157,7 @@ impl StructType {
     /// GEN-10d: locate an argument even when adjacent packs are empty.
     pub fn slot_in(&self, index: usize, count: usize, widths: Option<&[usize]>) -> Option<usize> {
         if let Some(widths) = widths {
-            let mut end = 0;
-            return widths.iter().position(|width| {
-                end += *width;
-                index < end
-            });
+            return slot_of(widths, index);
         }
         (0..self.generics.len()).find(|&slot| self.taken(slot, count).contains(&index))
     }
@@ -1907,7 +2263,7 @@ pub struct Member {
 
 /// A field a struct writes, by where it is: one of the struct's own
 /// `fields`, a `name = value` among them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FieldRef {
     /// The position of the struct's module in `Program::modules`.
     pub module: usize,

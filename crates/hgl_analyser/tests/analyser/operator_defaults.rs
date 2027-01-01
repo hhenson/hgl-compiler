@@ -21,7 +21,7 @@ const fn cold<T>() -> list<T> { return [] }
 operator tell<...Ps>{tag: Type = type(cold<Ps[WHOM]>())}(f: const fn(...{Ps}) -> bool) -> Type
 impl const fn tell<...Qs>{tag: Type}(f: const fn(...{Qs}) -> bool) -> Type => tag
 operator suffix<...Ps>{tag: Type = type(cold<Ps[WHOM]>())}(f: const fn(i64, ...{Ps}) -> bool) -> Type
-impl const fn suffix<...Qs>{tag: Type}(f: const fn(...{Qs}) -> bool) -> Type => tag
+impl const fn suffix<...Qs>{tag: Type}(f: const fn(i64, ...{Qs}) -> bool) -> Type => tag
 const fn first() -> Type => tell(cb)
 const fn second() -> Type => tell(other)
 const fn prefix() -> Type => suffix(cb)"#,
@@ -77,8 +77,11 @@ const fn prefix() -> Type => suffix(cb)"#,
         let placed = checked.program.specialize_operator_default(
             default,
             *operator,
-            operator_generics,
-            operator_type_packs,
+            hgl_analyser::DefaultInputs {
+                generics: operator_generics,
+                type_packs: operator_type_packs,
+                ..Default::default()
+            },
             &candidate.parameters[0],
             &mut diagnostics,
         );
@@ -104,7 +107,7 @@ const fn bad() -> bool => pick(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:32 type/type.mismatch EXPR-5"],
+        ["m.hgl:4:27 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -137,7 +140,10 @@ const fn invalid() -> bool => forward(false)",
     );
     assert_eq!(
         checked.judged(),
-        ["m.hgl:2:32 type/type.mismatch EXPR-5"],
+        [
+            "m.hgl:8:32 constraint/requires.unmet GEN-3",
+            "m.hgl:9:31 constraint/requires.unmet GEN-3"
+        ],
         "{}",
         checked.report
     );
@@ -145,11 +151,11 @@ const fn invalid() -> bool => forward(false)",
 
 #[test]
 fn required_configuration_is_held_to_the_selected_parameter() {
-    // FN-18, GEN-16: the public bool and a selected candidate's
-    // parameter are both checked when configuration is supplied. GEN-7b,
-    // condition 5: a type whose candidate takes another has none with it.
+    // GEN-6g, GEN-16: the requirement omits fallback. The bool candidate
+    // cannot take the inherited false at i64, so the requirement already
+    // fails before the body can supply its explicit true.
     let checked = module(
-        "operator pick<T>{fallback: bool = false}(value: T) -> i64
+        "operator pick<T, F>{fallback: F = false}(value: T) -> i64
 impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback
 impl const fn pick{fallback: bool}(value: i64) -> i64 => if fallback { 1 } else { value }
 const fn forward<T>(value: T) -> i64 requires pick(T) -> i64 => pick{fallback: true}(value)
@@ -158,7 +164,7 @@ const fn rejected() -> i64 => forward(false)",
     );
     assert_eq!(
         checked.judged(),
-        ["m.hgl:7:31 operator/operator.no_candidate GEN-5"],
+        ["m.hgl:7:31 constraint/requires.unmet GEN-3"],
         "{}",
         checked.report
     );
@@ -170,7 +176,7 @@ fn an_inherited_default_reports_its_required_calls_configuration_error() {
     // selects its candidate with the configuration it gives, at each call
     // that omits the default.
     let checked = module(
-        "operator make<T>{flag: bool = false}() -> T
+        "operator make<T, F>{flag: F = false}() -> T
 impl const fn make{flag: i64}() -> i64 => flag
 operator pick<T>{fallback: T = make<T>{flag: true}()}(input: T) -> T requires make() -> T
 impl const fn pick{fallback: i64}(input: i64) -> i64 => fallback
@@ -243,8 +249,8 @@ const fn rejected() -> i64 => pick(1)",
 
 #[test]
 fn a_specialized_inherited_default_checks_nested_omitted_defaults() {
-    // GEN-16, UNIT-8: the specializer selects the inner bool candidate,
-    // which must check its selected configuration's inherited default.
+    // GEN-16, UNIT-8: the inner bool candidate cannot inherit 1,
+    // so the requirement fails even for an explicit outer argument.
     let checked = module(
         "operator make<T>{fallback: T = 1}() -> T
 impl const fn make{fallback: i64}() -> i64 => fallback
@@ -259,7 +265,11 @@ const fn second_rejected() -> bool => pick(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:32 type/type.mismatch EXPR-5"],
+        [
+            "m.hgl:9:32 operator/operator.no_candidate GEN-5",
+            "m.hgl:10:38 operator/operator.no_candidate GEN-5",
+            "m.hgl:11:39 operator/operator.no_candidate GEN-5"
+        ],
         "{}",
         checked.report
     );
@@ -311,8 +321,8 @@ const fn accepted() -> bool => pick(false)",
 
 #[test]
 fn a_helper_in_an_inherited_default_checks_its_own_omitted_default() {
-    // GEN-16 forwards the outer evidence to the helper. As a concrete
-    // instance, it checks the selected inner parameter's default (UNIT-8).
+    // GEN-6g, GEN-16: the helper needs evidence that inner() can
+    // supply bool, which its incompatible inherited default prevents.
     let checked = module(
         "operator inner<T>{fallback: T = 1}() -> T
 impl const fn inner{fallback: bool}() -> bool => fallback
@@ -327,7 +337,10 @@ const fn rejected() -> bool => outer(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:33 type/type.mismatch EXPR-5"],
+        [
+            "m.hgl:10:32 operator/operator.no_candidate GEN-5",
+            "m.hgl:11:32 operator/operator.no_candidate GEN-5"
+        ],
         "{}",
         checked.report
     );
@@ -406,8 +419,11 @@ const fn use_default() -> bool => pick(false)",
     let specialized = checked.program.specialize_operator_default(
         default,
         *operator,
-        operator_generics,
-        operator_type_packs,
+        hgl_analyser::DefaultInputs {
+            generics: operator_generics,
+            type_packs: operator_type_packs,
+            ..Default::default()
+        },
         &signature.parameters[0],
         &mut diagnostics,
     );
@@ -427,7 +443,7 @@ fn a_required_configuration_literal_can_widen_but_a_binding_cannot() {
     // integer binding is never implicitly converted to a float. GEN-7b,
     // condition 5: the instance has no candidate with that option.
     let checked = module(
-        "operator choose<T>{fallback: i64 = 0}(value: T) -> f64
+        "operator choose<T, F>{fallback: F = 0}(value: T) -> f64
 impl const fn choose{fallback: f64}(value: bool) -> f64 => fallback
 const fn literal<T>(value: T) -> f64 requires choose(T) -> f64 => choose{fallback: 3}(value)
 const fn binding<T>(value: T, fallback: i64) -> f64 requires choose(T) -> f64 => choose{fallback: fallback}(value)
@@ -443,11 +459,11 @@ const fn rejected() -> f64 => binding(false, 3)",
 }
 
 #[test]
-fn public_literal_widening_does_not_preempt_the_selected_parameter() {
-    // EXPR-5: the same written literal fits the public float place and
-    // the selected candidate's integer place.
+fn a_generic_public_place_does_not_preempt_the_selected_parameter() {
+    // EXPR-5: a generic public place leaves the literal to the selected
+    // candidate's integer place.
     let checked = module(
-        "operator pick<T>{fallback: f64 = 0}(value: T) -> i64
+        "operator pick<T, F>{fallback: F = 0}(value: T) -> i64
 impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback
 const fn forward<T>(value: T) -> i64 requires pick(T) -> i64 => pick{fallback: 3}(value)
 const fn accepted() -> i64 => forward(false)",
@@ -468,25 +484,25 @@ const fn invalid() -> bool => forward(false)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:32 type/type.mismatch EXPR-5"],
+        ["m.hgl:6:31 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
 }
 
 #[test]
-fn a_fixed_public_default_is_also_checked_against_the_candidate() {
-    // UNIT-8: the public annotation accepting the default does not
+fn a_public_default_is_also_checked_against_the_candidate() {
+    // UNIT-8: an operator that takes its default as any type does not
     // make that value fit a different type at the selected slot.
     let checked = module(
-        "operator pick{fallback: i64 = 1}(value: bool) -> bool
+        "operator pick<F>{fallback: F = 1}(value: bool) -> bool
 impl const fn pick{fallback: bool}(value: bool) -> bool => fallback
 const fn bad() -> bool => pick(false)
 const fn given() -> bool => pick{fallback: false}(true)",
     );
     assert_eq!(
         checked.summary(),
-        ["m.hgl:2:31 type/type.mismatch EXPR-5"],
+        ["m.hgl:4:27 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report
     );
@@ -642,4 +658,147 @@ const fn written() -> i64 => pick{{cfg: null}}(1)"
         "{}",
         checked.report
     );
+}
+
+/// GEN-6g, EXPR-5: an omitted argument needs an admissible default
+/// before ranking. Supplying that argument bypasses the inherited value.
+#[test]
+fn a_narrowed_input_must_admit_the_inherited_value() {
+    for default in ["1.5", "X", "\"text\""] {
+        let source = format!(
+            "const X: f64 = 1.5
+operator f<T>(v: T, z: T? = {default}) -> i64
+impl const fn f(v: i64, z: i64) -> i64 => z
+const fn given() -> i64 => f(2, 3)
+const fn omitted() -> i64 => f(2)"
+        );
+        let checked = module(&source);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:6:30 operator/operator.no_candidate GEN-5"],
+            "{}",
+            checked.report
+        );
+        let checked = module(&format!(
+            "{source}\nimpl const fn f<T>(v: T, z: T? = null) -> i64 => 2"
+        ));
+        assert!(!checked.rejected, "{}", checked.report);
+    }
+}
+
+/// GEN-6f, GEN-6g: the omitted value must be admissible before a more
+/// specific implementation can win. A written nullable can use null.
+#[test]
+fn an_incompatible_default_leaves_a_fallback_candidate() {
+    let checked = module(
+        "operator scaled<T, R>(value: T, by: T? = 1.5) -> R
+impl const fn scaled(value: i64, by: i64) -> i64 => by
+impl const fn scaled<T>(value: T, by: T? = null) -> str => \"any\"
+const fn use_it() -> str {
+    let r = scaled(2)
+    return r
+}
+operator optional<T>(x: T, y: T? = 1.5) -> i64?
+impl const fn optional(x: i64, y: i64?) -> i64? => y
+const fn omitted() -> i64? => optional(1)",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-6b, GEN-6g, TYPE-7: boxing retains the public enum context.
+#[test]
+fn an_inherited_enum_member_can_be_boxed() {
+    let checked = module(
+        "enum Side { buy = 1 }
+operator f(x: Side = .buy) -> i64
+impl const fn f(x: any) -> i64 => 1
+const fn use_it() -> i64 => f()",
+    );
+    assert_eq!(
+        checked.summary(),
+        Vec::<String>::new(),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-6f, GEN-6g: a known call result excludes the narrow candidate before ranking.
+#[test]
+fn a_call_default_leaves_a_fallback_candidate() {
+    let checked = module(
+        "const fn half() -> f64 => 1.5
+operator scaled<T, R>(value: T, by: T? = half()) -> R
+impl const fn scaled(value: i64, by: i64) -> i64 => by
+impl const fn scaled<T>(value: T, by: T? = null) -> str => \"fallback\"
+const fn use_it() -> str {
+    let r = scaled(2)
+    return r
+}",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// GEN-6g, TYPE-8, TYPE-14: a named null at a public any? is absent, and no value of an any.
+#[test]
+fn a_named_null_default_requires_a_nullable_candidate() {
+    let text = "const NONE: i64? = null
+operator pick<T>{cfg: any? = NONE}(x: T) -> T
+impl const fn pick{cfg: any}(x: i64) -> i64 => x
+const fn omitted() -> i64 => pick(1)";
+    let checked = module(text);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:30 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
+    let checked = module(&text.replace("cfg: any}", "cfg: any?}"));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-6g, TYPE-8, UNIT-8: a null of a nullable type other than `any?` is
+/// boxed whole, so a candidate that takes the input as `any` inherits it,
+/// whatever the operator calls the type. A literal `null` and an absent
+/// `any?` have no such type.
+#[test]
+fn a_named_null_default_is_boxed_with_its_type() {
+    let text = |generic: &str, input: &str, default: &str| {
+        module(&format!(
+            "const NONE: i64? = null
+const EMPTY: any? = null
+operator show{generic}(x: {input} = {default}) -> any
+impl const fn show(x: any) -> any => x
+const fn inherited() -> any => show()"
+        ))
+    };
+    for (generic, input) in [("", "i64?"), ("", "any"), ("<T>", "T")] {
+        let checked = text(generic, input, "NONE");
+        assert!(checked.findings.is_empty(), "{input}: {}", checked.report);
+    }
+    for (input, default) in [
+        ("i64?", "null"),
+        ("any?", "null"),
+        ("any?", "NONE"),
+        ("any?", "EMPTY"),
+    ] {
+        let checked = text("", input, default);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:6:32 operator/operator.no_candidate GEN-5"],
+            "{input} = {default}: {}",
+            checked.report
+        );
+    }
+}
+
+/// UNIT-8, TYPE-11, GEN-6g: a window default can publish a null arrival.
+#[test]
+fn a_window_inherits_a_call_returning_an_arrival_delta() {
+    let checked = module(
+        "const fn empty() -> delta<i64?> => delta<i64?>()
+operator seen(x: rolling_window<i64?, 5> = empty()) -> bool
+impl fn seen(x: rolling_window<i64?, 5>) -> bool { when { return valid(x) } }
+fn omitted() -> bool => seen()",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
 }

@@ -1,0 +1,95 @@
+module given.casts
+
+# EXPR-34.9: a cast of a plain connection used as a connection of `S?`: the
+# connection itself where its struct is an S, and else one that holds a null.
+
+use given.shapes::{Shape, Round, Square}
+
+fn as_round(shape: Shape) -> Round? => shape as Round
+
+fn told(round: Round?) -> str {
+    when {
+        if round == null { return "none" }
+        if valid(round.name) { return round.name }
+    }
+}
+
+const fn size(round: Round?) -> f64 => if round == null { -1.0 } else { round.radius }
+
+# returned
+fn returned(a: Round) -> Round? => as_round(a)
+
+fn returned_other(b: Square) -> Round? => as_round(b)
+
+# given to a node, and to a lifted function
+fn given_on(shape: Shape) -> str => told(shape as Round)
+
+fn by_node(a: Round) -> str => given_on(a)
+
+fn by_node_other(b: Square) -> str => given_on(b)
+
+fn lifted(a: Round) -> f64 => size(as_round(a))
+
+fn lifted_other(b: Square) -> f64 => size(as_round(b))
+
+test the_cast_as_a_connection {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Square(name: "b", side: 3.0)
+    assert eval returned(a: [_, a]) == [_, a]
+    assert eval returned_other(b: [b, b]) == [null, _]
+    assert eval by_node(a: [a, delta<Round>(name: "z")]) == ["a", "z"]
+    assert eval by_node_other(b: [_, b]) == ["none", _]
+    assert eval lifted(a: [a, delta<Round>(radius: 4.0)]) == [2.0, 4.0]
+    assert eval lifted_other(b: [b]) == [-1.0]
+    # TYPE-9: valid with some of its fields alone
+    assert eval returned(a: [delta<Round>(name: "a"), delta<Round>(radius: 2.0)]) == [delta<Round>(name: "a"), delta<Round>(radius: 2.0)]
+    assert eval by_node(a: [delta<Round>(name: "a")]) == ["a"]
+    assert raises("struct.unknown") { eval given_on(shape: [a]) }
+}
+
+# held by a `let` that no test proves, and by a `var`
+fn by_let(a: Round) -> str {
+    let shape: Shape = a
+    let round = shape as Round
+    return told(round)
+}
+
+fn by_var(side: bool, a: Round, b: Square) -> str {
+    let first: Shape = a
+    let second: Shape = b
+    var round = first as Round
+    if side { round = second as Round }
+    return told(round)
+}
+
+fn var_is_null(b: Square) -> bool {
+    let shape: Shape = b
+    var round = shape as Round
+    return round == null
+}
+
+test the_cast_held_by_a_name {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Square(name: "b", side: 3.0)
+    assert eval by_let(a: [a]) == ["a"]
+    assert eval by_var(side: [false, true, false], a: [a], b: [b]) == ["a", "none", "a"]
+    assert eval var_is_null(b: [b]) == [true]
+}
+
+# EXPR-34.3: a generic graph can name a type that is no struct.
+fn probe<S>(x: Round) -> S? => x as S
+
+fn as_number(a: Round) -> i64? => probe<i64>(a)
+
+fn as_nullable(a: Round) -> i64? => probe<i64?>(a)
+
+fn as_itself(a: Round) -> Round? => probe<Round>(a)
+
+test a_target_that_is_no_struct {
+    let a = Round(name: "a", radius: 2.0)
+    assert eval as_number(a: [a, a]) == [null, _]
+    assert eval as_nullable(a: [a]) == [null]
+    assert eval as_itself(a: [a]) == [a]
+}
+
+# eval-run: compiler, 3 tests: a cast wired as the struct's own fields beside a null mark, or as a null, chosen as the graph is built #4055

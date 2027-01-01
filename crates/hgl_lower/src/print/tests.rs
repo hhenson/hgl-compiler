@@ -51,6 +51,10 @@ impl Printer<'_> {
                     continue;
                 }
                 TestStatement::Raises { code, .. } => format!("raises {code:?}"),
+                TestStatement::Configure { local, .. } => {
+                    format!("configure {}", self.local(*local))
+                }
+                TestStatement::Code(_) => "other value statement".to_string(),
                 TestStatement::Other(reason) => match reason {
                     Other::Bind => "other bind",
                     Other::Value(_) => "other value statement",

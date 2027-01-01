@@ -6,10 +6,14 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <expected>
+#include <functional>
 #include <limits>
 #include <optional>
+#include <source_location>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -139,14 +143,13 @@ hglrt::str signs_after(std::vector<T> before, const T& value) {
     return std::get<1>(entries[0]);
 }
 
-/// Configured directly with `hglrt::error` (`hgraph::CanonicalError`, FN-1,
-/// ERR-4, hgraph#1880).
+/// The configuration distinguishes provenance (FN-1, ERR-4).
 struct ErrorLabel {
     static constexpr auto name = "test::error_label";
 
-    static void eval(hgraph::In<"x", hgraph::TS<i64>>, hgraph::Scalar<"failure", hglrt::error> failure,
+    static void eval(hgraph::In<"x", hgraph::TS<i64>>, hgraph::Scalar<"failure", hglrt::identified<hglrt::error>> failure,
                      hgraph::Out<hgraph::TS<hglrt::str>> out) {
-        const hglrt::error& err = failure.value();
+        const hglrt::error& err = failure.value().held;
         hglrt::str text = err.code.has_value() ? *err.code + ":" + err.message : err.message;
         if (err.context.has_value()) {
             text += "@" + err.context->node;
@@ -203,7 +206,7 @@ TEST_CASE("hgraph tells the four zero-sign combinations of a native pair and arr
     CHECK(signs_after<std::optional<pair>>({pair{0.0, 0.0}}, std::nullopt) == "_");
 }
 
-TEST_CASE("a native pair and array constant is interned and keeps its zero signs (NUM-2, FN-3)") {
+TEST_CASE("native and opaque constants share by value and keep zero signs (NUM-2, FN-3)") {
     using pair = std::tuple<hglrt::f64, hglrt::f64>;
     using fixed = std::array<hglrt::f64, 2>;
     static_assert(hglrt::detail::native_constant<pair>);
@@ -211,7 +214,7 @@ TEST_CASE("a native pair and array constant is interned and keeps its zero signs
     static_assert(hglrt::detail::native_constant<std::tuple<i64, std::optional<pair>>>);
     static_assert(std::is_same_v<hglrt::Constant<pair>::Storage, pair>);
     static_assert(std::is_same_v<hglrt::Constant<fixed, hgraph::TSL<hgraph::TS<hglrt::f64>, 2>>::Storage, fixed>);
-    // Opaque parts and empty values stay held whole, and wired on their own.
+    // Opaque parts and empty values stay held whole.
     static_assert(!hglrt::detail::native_constant<std::tuple<>>);
     static_assert(!hglrt::detail::native_constant<std::array<i64, 0>>);
     static_assert(!hglrt::detail::native_constant<std::tuple<hglrt::list<hglrt::f64>>>);
@@ -233,10 +236,13 @@ TEST_CASE("a native pair and array constant is interned and keeps its zero signs
                 CHECK(list.erased().peered_node() != hglrt::constant<fixed>(wiring, earlier).erased().peered_node());
             }
         }
-        // A list can hide a zero's sign, so its constants are two nodes.
+        // FN-3 compares list elements even when the SDK holds the list whole.
         using opaque = hglrt::list<hglrt::f64>;
-        CHECK(hglrt::constant<opaque>(wiring, opaque{0.0}).erased().peered_node() !=
-              hglrt::constant<opaque>(wiring, opaque{0.0}).erased().peered_node());
+        const auto positive = hglrt::constant<opaque>(wiring, opaque{0.0});
+        const auto repeated = hglrt::constant<opaque>(wiring, opaque{0.0});
+        const auto negative = hglrt::constant<opaque>(wiring, opaque{-0.0});
+        CHECK(positive.erased().peered_node() == repeated.erased().peered_node());
+        CHECK(positive.erased().peered_node() != negative.erased().peered_node());
     });
 }
 
@@ -386,20 +392,166 @@ TEST_CASE("a configuration hgraph has no scalar of its own for is held whole (FN
           hglrt::hash_of(Pair{1, 2}));
 }
 
-TEST_CASE("an error configuration is held directly as hgraph::Scalar (FN-1, ERR-4)") {
+namespace hglrt_sources_bundle {
+struct Report {
+    std::optional<hglrt::error> failure;
+    hglrt::f64 weight;
+    friend bool operator==(const Report&, const Report&) = default;
+};
+} // namespace hglrt_sources_bundle
+
+template <>
+struct hglrt::fields<hglrt_sources_bundle::Report> {
+    static constexpr auto members =
+        std::tuple{&hglrt_sources_bundle::Report::failure, &hglrt_sources_bundle::Report::weight};
+};
+
+namespace {
+/// Gives `x`, configured with a nullable error.
+struct Marked {
+    static constexpr auto name = "test::marked";
+
+    static void eval(hgraph::In<"x", hgraph::TS<i64>> x,
+                     hgraph::Scalar<"failure", hglrt::identified<std::optional<hglrt::error>>>,
+                     hgraph::Out<hgraph::TS<i64>> out) {
+        out.set(x.value());
+    }
+};
+
+/// Whether `make` of an error is one configuration with itself, and another
+/// with that of an equal error of another context or place.
+template <class Make>
+void tells_provenance(Make make) {
+    hglrt::error plain = hglrt::make_error("bad", "a");
+    hglrt::error placed = plain;
+    placed.context = hgraph::ErrorContext{"m::f@1", "evaluate", start};
+    hglrt::error elsewhere = placed;
+    elsewhere.context->node = "m::g@1";
+    hglrt::error raised = plain;
+    raised.place.where = std::source_location::current();
+    hglrt::error guarded = raised;
+    guarded.place.expectation = std::source_location::current();
+    using Held = hglrt::identified<decltype(make(plain))>;
+    const std::array<hglrt::error, 5> errors{plain, placed, elsewhere, raised, guarded};
+    for (std::size_t a = 0; a < errors.size(); ++a) {
+        for (std::size_t b = 0; b < errors.size(); ++b) {
+            const Held one{make(errors.at(a))};
+            const Held other{make(errors.at(b))};
+            CHECK((one.held == other.held));
+            CHECK(std::hash<Held>{}(one) == std::hash<Held>{}(other));
+            CHECK((one == other) == (a == b));
+            CHECK((hglrt::detail::Binding(one) == hglrt::detail::Binding(other)) == (a == b));
+        }
+    }
+}
+} // namespace
+
+TEST_CASE("an error's provenance is part of a configuration at any depth (FN-3, ERR-4)") {
+    using hglrt::error;
+    tells_provenance([](const error& of) { return std::optional<error>{of}; });
+    tells_provenance([](const error& of) { return hglrt::list<error>{of}; });
+    tells_provenance([](const error& of) { return std::array<error, 1>{of}; });
+    tells_provenance([](const error& of) { return std::tuple<i64, hglrt::list<std::optional<error>>>{1, {of}}; });
+    tells_provenance([](const error& of) { return hglrt::set<error>{of}; });
+    tells_provenance([](const error& of) { return hglrt::dict<i64, error>{{1, of}}; });
+    tells_provenance([](const error& of) { return hglrt::dict<error, i64>{{of, 1}}; });
+    tells_provenance([](const error& of) { return hglrt::result<i64>{std::unexpected{of}}; });
+    tells_provenance([](const error& of) { return hglrt_sources_bundle::Report{of, 1.0}; });
+
+    using Weighed = hglrt::identified<hglrt_sources_bundle::Report>;
+    CHECK(Weighed{{std::nullopt, 0.0}} == Weighed{{std::nullopt, 0.0}});
+    CHECK_FALSE(Weighed{{std::nullopt, 0.0}} == Weighed{{std::nullopt, -0.0}});
+
+    // Any two NaNs match, in a key too, where `find` finds none.
+    const auto nans_match = [](auto make) {
+        const hglrt::f64 nan = std::numeric_limits<hglrt::f64>::quiet_NaN();
+        using Held = hglrt::identified<decltype(make(nan))>;
+        const Held one{make(nan)};
+        const Held other{make(-nan)};
+        CHECK((one == other));
+        CHECK(std::hash<Held>{}(one) == std::hash<Held>{}(other));
+        CHECK_FALSE((one == Held{make(1.0)}));
+    };
+    using Part = std::tuple<std::optional<error>, hglrt::f64>;
+    nans_match([](hglrt::f64 of) { return Part{std::nullopt, of}; });
+    nans_match([](hglrt::f64 of) { return hglrt::list<Part>{Part{std::nullopt, of}}; });
+    nans_match([](hglrt::f64 of) { return hglrt::set<Part>{Part{std::nullopt, of}}; });
+    nans_match([](hglrt::f64 of) { return hglrt::dict<Part, i64>{{Part{std::nullopt, of}, 1}}; });
+    nans_match([](hglrt::f64 of) { return hglrt_sources_bundle::Report{std::nullopt, of}; });
+}
+
+TEST_CASE("the caller site alone does not distinguish equal calls (FN-3, ERR-17)") {
+    const hglrt::detail::Binding first{hglrt::Caller{std::source_location::current()}};
+    const hglrt::detail::Binding second{hglrt::Caller{std::source_location::current()}};
+    CHECK(first == second);
+    CHECK(first.hash == second.hash);
+}
+
+TEST_CASE("calls share a node where their errors have one provenance (FN-3, ERR-4)") {
+    using Held = hglrt::identified<std::optional<hglrt::error>>;
+    hglrt::error placed = hglrt::make_error("bad");
+    placed.context = hgraph::ErrorContext{"m::f@1", "evaluate", start};
+    hglrt::error elsewhere = placed;
+    elsewhere.context->node = "m::g@1";
+    const hglrt::testing::Entry entry = [&](hgraph::Wiring& wiring, datetime) {
+        auto value = hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::Recorded<i64>{{start, 1}});
+        const auto node = [&](std::optional<hglrt::error> failure) {
+            return hgraph::wire<Marked>(wiring, value, Held{std::move(failure)}).erased().peered_node();
+        };
+        CHECK(node(std::nullopt) == node(std::nullopt));
+        CHECK(node(placed) == node(placed));
+        CHECK(node(placed) != node(elsewhere));
+        CHECK(node(placed) != node(std::nullopt));
+        hgraph::wire<hglrt_test::Record>(wiring, value, hglrt::str{hglrt::testing::run_output});
+    };
+    CHECK(hglrt::testing::evaluate<i64>(entry).entries == hglrt::testing::Recorded<i64>{{start, 1}});
+}
+
+TEST_CASE("constants share a node only when error provenance also matches (FN-3, ERR-4)") {
+    using Pair = std::tuple<hglrt::error, i64>;
+    using Schema = hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TS<hglrt::error>>,
+                                      hgraph::Field<"1", hgraph::TS<i64>>>;
+    hglrt::error placed = hglrt::make_error("bad");
+    placed.context = hgraph::ErrorContext{"m::f@1", "evaluate", start};
+    placed.place.where = std::source_location::current();
+    auto other_context = placed;
+    other_context.context->node = "m::g@1";
+    auto other_place = placed;
+    other_place.place.where = std::source_location::current();
+    CHECK(placed == other_context);
+    CHECK(placed == other_place);
+
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto node = [&](const hglrt::error& failure, i64 tag) {
+            return hglrt::constant<Pair, Schema>(wiring, Pair{failure, tag}).erased().peered_node();
+        };
+        const auto first = node(placed, 1);
+        CHECK(first == node(placed, 1));
+        CHECK(first != node(placed, 2));
+        CHECK(first != node(other_context, 1));
+        CHECK(first != node(other_place, 1));
+    });
+}
+
+TEST_CASE("error configurations retain provenance (FN-1, ERR-4)") {
     const hglrt::error first = hglrt::make_error("bad", "a");
     const hglrt::error second = hglrt::make_error("bad", "b");
     hglrt::error placed = first;
     placed.context = hgraph::ErrorContext{"m::f@1", "evaluate", start};
     const hglrt::testing::Entry entry = [&](hgraph::Wiring& wiring, datetime) {
         auto value = hgraph::wire<hglrt_test::Replay>(wiring, hglrt::testing::Recorded<i64>{{start, 1}});
-        auto a = hgraph::wire<ErrorLabel>(wiring, value, first);
-        auto b = hgraph::wire<ErrorLabel>(wiring, value, second);
-        auto exact = hgraph::wire<ErrorLabel>(wiring, value, first);
-        auto with_context = hgraph::wire<ErrorLabel>(wiring, value, placed);
+        auto a = hgraph::wire<ErrorLabel>(wiring, value, hglrt::identified<hglrt::error>{first});
+        auto b = hgraph::wire<ErrorLabel>(wiring, value, hglrt::identified<hglrt::error>{second});
+        auto exact = hgraph::wire<ErrorLabel>(wiring, value, hglrt::identified<hglrt::error>{first});
+        auto with_context = hgraph::wire<ErrorLabel>(wiring, value, hglrt::identified<hglrt::error>{placed});
         CHECK(a.erased().peered_node() == exact.erased().peered_node());
         CHECK(a.erased().peered_node() != b.erased().peered_node());
         CHECK(a.erased().peered_node() != with_context.erased().peered_node());
+        auto raised = placed;
+        raised.place.where = std::source_location::current();
+        CHECK(raised == placed);
+        auto elsewhere = hgraph::wire<ErrorLabel>(wiring, value, hglrt::identified<hglrt::error>{raised});
+        CHECK(elsewhere.erased().peered_node() != with_context.erased().peered_node());
         auto combined = hgraph::wire<Joined>(wiring, hgraph::wire<Joined>(wiring, a, b), with_context);
         hgraph::wire<hglrt_test::RecordOf<hglrt::str>>(wiring, combined,
                                                        hglrt::str{hglrt::testing::run_output});

@@ -9,13 +9,14 @@
 //! | `rolling_window<i64, 3, 2>`; `rolling_window<i64, 3us, 1us>`; `rolling_window<Side, 2>` of an enum, `rolling_window<Quote, 2>` of a struct TYPE-9 holds as a bundle | `::hgraph::TSW<::hgraph::Int, 3, 2>`; `::hgraph::TSWDuration<::hgraph::Int, 3, 1>`, its bounds in microseconds |
 //! | `rolling_window<f64?, 3>` of a nullable enum or scalar other than `timezone?` and `zoned_time?`; `rolling_window<set<i64>, 3>` of a collection or a tuple | `::hgraph::TSW<::std::optional<::hgraph::Float>, 3, 3>`; `::hgraph::TSW<::hglrt::set<::hgraph::Int>, 3, 3>`: each value held whole, as an `atomic<V>` holds it (`wholes`). A null is a value that arrives (TYPE-11) |
 //! | `return value`, `out = value` to a window result in a node's `when` (TIME-7, END-5) | `arrival_.hold(value);`: the node's `eval` runs its handlers in `::hglrt::WindowArrival::run`, which holds the last value written in the evaluation and then pushes it, the cycle's one arrival (TYPE-11) |
-//! | A source's `yield` to a window (TIME-7) | `::hglrt::window_push(view, value);`: the V arrives |
-//! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::window_value(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::window_value_checked(view)` |
-//! | `readings[0]`, an index of a window's value read in a hook (TYPE-11, ERR-14) | `::hglrt::item(::hglrt::window_value(view), 0)`: the ordinary `list<V>` the read gives, indexed as any ordinary list's is; the lists' family declines it, and the ordinary element read asks this family's read of the base |
+//! | A source's `yield` to a window (TIME-7) | `::hglrt::publish(view, value);`: the V arrives |
+//! | A read of a window's value in a hook or a lifted call's node (TYPE-11) | `::hglrt::checked_whole(view)`, a `list<V>` oldest first, which fails with `value.unset_read` before the window is all valid; where its place takes a `result` ([`ExprKind::CheckedWindow`]), `::hglrt::checked_whole<::hglrt::read_as::result>(view)` |
+//! | `readings[0]`, an index of a window's value read in a hook (TYPE-11, ERR-14) | `::hglrt::item(::hglrt::borrow_window(view), 0)` for a direct input, owning just the selected sample |
 //! | `invalidate(out)` (END-4) | discard its pending arrival and retained samples, then withdraw the window |
 //! | `all_valid(window)` (END-9) | `::hglrt::fn_all_valid(view)` |
 //! | `delta_value(window)` (END-3, END-9, ERR-14) | `::hglrt::fn_delta_value(view)`, or `fn_delta_value_checked` where its place takes a `result`: the value that arrived |
 //! | `removed_value(window)`, read only where its place takes a `result` (END-9, ERR-14) | `::hglrt::fn_removed_value_checked(view)` |
+//! | A direct window input to a list reader (FN-12, TYPE-11) | `borrow_window(view)` supplies the live samples for iteration, indexing and length, including through other such readers |
 //! | A window given to a lifted call (FN-11, FN-12) | the helper given the window's `list<V>` (`hgl_lower::wire::lifted`), and not called where the window is valid and not all valid (`lifting`) |
 //! | A trace of a window, a source of one (TST-16, TIME-7) | a trace of its V, each cell the V that arrives; the trace of a V whose own delta is by parts, a struct's, a collection's or a tuple's, is of `::hglrt::atomic_trace<V>`, whose delta is the whole V; a source's payload a V |
 //!
@@ -24,15 +25,17 @@
 //! END-9). What it publishes in the cycle is not read (TIME-9).
 //! The target reports windows of `timezone?` and `zoned_time?`, of nullable
 //! composites and native types, of `any` and of unbundled
-//! structs, a struct field that holds a window of a nullable, a collection or a
-//! tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
-//! select on their own window result, a native call borrowing that window in a
+//! structs, a tuple, a list or a dictionary in a struct's field that holds a window
+//! of a nullable, a collection or a tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
+//! need their own window's pending arrival in a guard, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Publication, Stmt};
 use hgl_analyser::{ConstantValue, DeclarationKind, NamedKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Endpoint, Pass};
+use hgl_lower::code::{Call, Endpoint, FunctionId, Instance, Pass, Source};
 use hgl_lower::types::fixed_list_size;
 
 use hgl_lower::nodes::When;
@@ -79,8 +82,8 @@ struct Window {
 /// did. hgraph replaces the samples of a window it is given whole, all at
 /// the present time: no arrival is in its delta, and a window of a duration
 /// is not all valid after it. What changed, `delta_value(book)`, is
-/// published as the arrival it is. Passing an input on will be that change
-/// (hgl-compiler#2417). An instance of core's `replay` is not reported: the
+/// published as the arrival it is. A direct input of the result type passes
+/// on that change (#5171). An instance of core's `replay` is not reported: the
 /// library gives it the change that each cell of a trace makes (TST-9).
 pub(super) fn refuses_whole(emitter: &mut Emitter, given: &Expr) -> bool {
     refuse_window(
@@ -120,7 +123,7 @@ fn refuse_window(
 /// True where the value `given` is whole and holds a window. A delta is a
 /// type of its own and holds none, and a window's samples come only from
 /// reading an endpoint: nothing constructs a window. So what a literal, a
-/// constructor or a branch is made of answers for it: `["a": {:}]` holds
+/// constructor or a branch is made of answers for it: `{"a": {:}}` holds
 /// none, whatever type its place gives it.
 fn gives_window(program: &Program, given: &Expr) -> bool {
     let gives = |part: &Expr| gives_window(program, part);
@@ -139,7 +142,9 @@ fn gives_window(program: &Program, given: &Expr) -> bool {
     }
 }
 
-fn holds_window(program: &Program, ty: &Type) -> bool {
+/// True where a temporal value of `ty` has a window in it, at any depth
+/// ([`holds_part`], TYPE-11).
+pub(super) fn holds_window(program: &Program, ty: &Type) -> bool {
     holds_part(
         program,
         ty,
@@ -150,31 +155,40 @@ fn holds_window(program: &Program, ty: &Type) -> bool {
 
 /// True where `value`, the V of a window, is a nullable, a collection or a
 /// tuple: what hgraph holds as a value of the library's own C++ type.
-fn whole_element(value: &Type) -> bool {
+pub(super) fn whole_element(value: &Type) -> bool {
     matches!(
         value,
         Type::Nullable(_) | Type::List { .. } | Type::Set(_) | Type::Dict { .. } | Type::Tuple(_)
     )
 }
 
-/// TYPE-9, TYPE-11: true where `field`, a field of a struct, is or holds a
-/// window of a nullable, a collection or a tuple. The struct's bundle has
-/// the samples as hgraph's own `Optional`s, lists and sets
-/// (`structs::bundle_field`), where the window holds the library's value of
-/// each, and one struct cannot name both.
-pub(super) fn held_apart(program: &Program, field: &Type) -> bool {
-    holds_part(
-        program,
-        field,
-        &|part| matches!(part, Type::RollingWindow { value, .. } if whole_element(value)),
-        &mut Vec::new(),
-    )
+/// TYPE-9, TYPE-11: true where a window of a nullable, a collection or a
+/// tuple stands inside `field`, a field of a struct, in a tuple, a list or a
+/// dictionary. The struct's bundle has those samples as hgraph's own
+/// `Optional`s, lists and sets (`structs::bundle_field`), where the window
+/// holds the library's value of each, and one struct cannot name both. A field
+/// `declared` as such a window is in the bundle as the window holds it
+/// (`hglrt::window_value`); one that a type argument makes a window is not
+/// told from a list in the struct's template. A struct inside `field` answers
+/// for its own fields.
+pub(super) fn held_apart(declared: &Type, field: &Type) -> bool {
+    fn within(part: &Type) -> bool {
+        match part {
+            Type::RollingWindow { value, .. } => whole_element(value),
+            Type::Nullable(inner) => within(inner),
+            Type::List { element, .. } => within(element),
+            Type::Dict { value, .. } => within(value),
+            Type::Tuple(positions) => positions.iter().any(within),
+            _ => false,
+        }
+    }
+    !matches!(declared, Type::RollingWindow { .. }) && within(field)
 }
 
 /// True where hgraph maps every part of `value`, a tuple or a fixed list,
 /// which it holds natively and not as one opaque value: no part is an
-/// `any`, or a struct whose TYPE-9 bundle is declined.
-fn mapped(program: &Program, value: &Type) -> bool {
+/// `any`, or a struct that is not `held` as a TYPE-9 bundle.
+fn mapped(program: &Program, value: &Type, held: &dyn Fn(&Type) -> bool) -> bool {
     !holds_part(
         program,
         value,
@@ -183,11 +197,55 @@ fn mapped(program: &Program, value: &Type) -> bool {
             Type::Named {
                 kind: NamedKind::Struct,
                 ..
-            } => bundled(program, part).is_none(),
+            } => !held(part),
             _ => false,
         },
         &mut Vec::new(),
     )
+}
+
+/// The C++ type of `value`, the V of a window, where this family writes a
+/// window of it, alone or as a struct's field (`structs::member_field`).
+/// `held` says whether hgraph holds a struct as a bundle: a caller that is
+/// itself part of that check keeps its bound of the depth (TYPE-6).
+///
+/// Each V is held whole as hgraph's value of its C++ type, as the `TS` of a
+/// scalar or of an `atomic<V>` holds it (TYPE-9). A struct whose TYPE-9
+/// bundle is declined (an atomic tuple position, for example) is not
+/// written, nor is a nullable of a composite.
+pub(super) fn sample(
+    program: &Program,
+    value: &Type,
+    held: &dyn Fn(&Type) -> bool,
+) -> Option<String> {
+    let written = match value {
+        Type::Scalar(scalar) => !matches!(scalar, Scalar::Any),
+        _ if is_native_value(program, value) => true,
+        Type::Named {
+            kind: NamedKind::Enum,
+            ..
+        } => enumeration(program, value),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => held(value),
+        // TYPE-11: "It holds what arrived, a null among them": the
+        // optional, whose null is a value of the window as any other is.
+        Type::Nullable(inner) => {
+            matches!(
+                **inner,
+                Type::Scalar(scalar)
+                    if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
+            ) || enumeration(program, inner)
+        }
+        Type::Set(_) | Type::Dict { .. } => true,
+        // TYPE-10: a growing list is one opaque value, and a fixed one is
+        // mapped as a tuple is.
+        Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none() => true,
+        Type::List { .. } | Type::Tuple(_) => mapped(program, value, held),
+        _ => false,
+    };
+    written.then(|| cpp_type(program, value)).flatten()
 }
 
 /// `ty` as a window this family writes, where it is one: a window of a
@@ -205,44 +263,8 @@ fn window(emitter: &Emitter, ty: &Type) -> Option<Window> {
     else {
         return None;
     };
-    // Each V is held whole as hgraph's value of its C++ type, as the `TS`
-    // of a scalar or of an `atomic<V>` holds it (TYPE-9). A struct whose
-    // TYPE-9 bundle is declined (an atomic tuple position, for example) is
-    // not written, nor is a nullable of a composite.
-    let element = match value.as_ref() {
-        Type::Scalar(Scalar::Any) => return None,
-        Type::Scalar(_) => cpp_type(emitter.program, value)?,
-        _ if is_native_value(emitter.program, value) => cpp_type(emitter.program, value)?,
-        Type::Named {
-            kind: NamedKind::Enum,
-            ..
-        } if enumeration(emitter.program, value) => cpp_type(emitter.program, value)?,
-        Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        } if bundled(emitter.program, value).is_some() => cpp_type(emitter.program, value)?,
-        // TYPE-11: "It holds what arrived, a null among them": the
-        // optional, whose null is a value of the window as any other is.
-        Type::Nullable(inner)
-            if matches!(
-                **inner,
-                Type::Scalar(scalar)
-                    if !matches!(scalar, Scalar::Timezone | Scalar::ZonedTime | Scalar::Any)
-            ) || enumeration(emitter.program, inner) =>
-        {
-            cpp_type(emitter.program, value)?
-        }
-        Type::Set(_) | Type::Dict { .. } => cpp_type(emitter.program, value)?,
-        // TYPE-10: a growing list is one opaque value, and a fixed one is
-        // mapped as a tuple is.
-        Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none() => {
-            cpp_type(emitter.program, value)?
-        }
-        Type::List { .. } | Type::Tuple(_) if mapped(emitter.program, value) => {
-            cpp_type(emitter.program, value)?
-        }
-        _ => return None,
-    };
+    let program = emitter.program;
+    let element = sample(program, value, &|part| bundled(program, part).is_some())?;
     let minimum = minimum.as_ref().unwrap_or(maximum);
     let bounds = match (&maximum.value, &minimum.value) {
         // TYPE-11: "Tick sizes are positive".
@@ -280,6 +302,185 @@ fn window_type(
     matches!(ty, Type::RollingWindow { .. }).then_some(ty)
 }
 
+/// FN-12: declarations and concrete instances reached by a borrowed list.
+pub(super) type Readers = BTreeSet<(FunctionId, Vec<usize>)>;
+
+/// Write only requested overloads. A caller can follow its callee or be
+/// in another module, so the set is complete only after all calls are written.
+pub(crate) fn add_window_overloads(modules: &mut [super::Written]) {
+    let readers: Readers = modules
+        .iter_mut()
+        .flat_map(|module| std::mem::take(&mut module.window_readers))
+        .collect();
+    for (id, slots) in readers {
+        let (module, index) = id.declaration;
+        let module = &mut modules[module];
+        let piece = match id.instance {
+            None => &mut module.declarations[index],
+            Some(suffix) => {
+                let Some((_, _, piece)) = module
+                    .instances
+                    .iter_mut()
+                    .find(|(id, name, _)| *id == index && *name == suffix)
+                else {
+                    continue;
+                };
+                piece
+            }
+        };
+        if let Some(overload) = &piece.window_overload {
+            let (prototype, definition) = overload.render(&slots);
+            piece.declaration.push_str(&prototype);
+            piece.text.push('\n');
+            piece.text.push_str(&definition);
+        }
+    }
+}
+
+impl Emitter<'_> {
+    /// TYPE-11, EXPR-7: direct inputs are stable through index evaluation.
+    /// Other operands, including writable outputs, retain ordinary reads.
+    pub(super) fn index_operand(
+        &mut self,
+        scope: &mut Scope,
+        base: &hgl_lower::code::Value,
+    ) -> String {
+        let locals = &scope.body.locals;
+        if reads_endpoints(self.kind())
+            && let Some(local) = base.local()
+            && self.role(local) == Role::Input
+            && self.input_reader(local).is_none()
+            && let Some(ty) = window_type(self, locals, local)
+            && window(self, &ty).is_some()
+            && let Some(view) = self.observation_view(locals, local)
+        {
+            scope.read = true;
+            scope.acted = true;
+            return format!("{}({view})", library("borrow_window"));
+        }
+        self.code_value(scope, base)
+    }
+
+    /// FN-12, TYPE-11: plan direct inputs by parameter. The call printer
+    /// still binds and sequences each argument in the usual order.
+    pub(super) fn borrowed_arguments(
+        &mut self,
+        scope: &Scope,
+        call: &Call,
+    ) -> BTreeMap<usize, String> {
+        let mut views = BTreeMap::new();
+        let Some(declaration) = call.declaration else {
+            return views;
+        };
+        if !reads_endpoints(self.kind()) || call.stop.is_some() {
+            return views;
+        }
+        let instance = match call.instance {
+            Instance::Single => None,
+            Instance::Made(position) => self.instances.at(position).map(|i| i.suffix.clone()),
+            Instance::Missing(_) => return views,
+        };
+        let root = FunctionId {
+            declaration,
+            instance,
+        };
+        let locals = &scope.body.locals;
+        for arg in &call.arguments {
+            if matches!(arg.source, Source::Written)
+                && matches!(arg.pass, Pass::Value | Pass::Refer)
+                && let Some(local) = arg.value.local()
+                && self.role(local) == Role::Input
+                && self.input_reader(local).is_none()
+                && let Some(ty) = window_type(self, locals, local)
+                && window(self, &ty).is_some()
+                && let Type::RollingWindow { value, .. } = ty
+                && self.reads_samples(&root, arg.parameter, &value)
+                && let Some(view) = self.observation_view(locals, local)
+            {
+                let read = format!("{}({view})", library("borrow_window"));
+                views.insert(arg.parameter, read);
+            }
+        }
+        if !views.is_empty() {
+            let Some(readers) = self.plan_readers(root, views.keys().copied().collect()) else {
+                return BTreeMap::new();
+            };
+            self.window_readers.extend(readers);
+        }
+        views
+    }
+
+    /// COLL-1: core's length operation takes the view directly.
+    fn list_length(&self, id: &FunctionId) -> bool {
+        let (module, index) = id.declaration;
+        Some(module) == self.program.core()
+            && names::provider(self.program, self.operations, module, index)
+                .is_some_and(|(name, _)| name == "len_list_T_")
+    }
+
+    /// FN-12: an escaping parameter does not prevent borrowing another.
+    fn reads_samples(&self, root: &FunctionId, parameter: usize, value: &Type) -> bool {
+        let mut pending = vec![(root, parameter)];
+        let mut seen = BTreeSet::new();
+        while let Some((id, slot)) = pending.pop() {
+            if !seen.insert((id, slot)) || self.list_length(id) {
+                continue;
+            }
+            let suffix = id.instance.as_deref();
+            let Some(function) = self.functions.get(id.declaration, suffix) else {
+                return false;
+            };
+            let Some(Some(calls)) = function.list_calls.get(slot) else {
+                return false;
+            };
+            let Type::List { element, .. } = &function.locals[slot].ty else {
+                return false;
+            };
+            if element.as_ref() != value {
+                return false;
+            }
+            pending.extend(calls.iter().map(|call| (&call.function, call.parameter)));
+        }
+        true
+    }
+
+    /// A recursive call can rotate and replace slots, reaching every subset
+    /// of borrowed parameters. Bound the complete plan for each root before
+    /// publishing any overloads. Counting even previously requested readers
+    /// makes the fallback independent of the order in which callers are seen.
+    fn plan_readers(&self, root: FunctionId, slots: Vec<usize>) -> Option<Readers> {
+        const MAX_OVERLOADS_PER_CALL: usize = 64;
+        let mut readers = Readers::new();
+        let mut pending = vec![(root, slots)];
+        while let Some((id, mut slots)) = pending.pop() {
+            slots.sort_unstable();
+            slots.dedup();
+            let reader = (id.clone(), slots.clone());
+            if self.list_length(&id) || !readers.insert(reader) {
+                continue;
+            }
+            if readers.len() > MAX_OVERLOADS_PER_CALL {
+                return None;
+            }
+            let function = self
+                .functions
+                .get(id.declaration, id.instance.as_deref())
+                .expect("checked list reader");
+            let mut forwarded: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+            for slot in slots {
+                for call in function.list_calls[slot].iter().flatten() {
+                    let key = (call.site, call.function.clone());
+                    forwarded.entry(key).or_default().push(call.parameter);
+                }
+            }
+            for ((_, callee), parameters) in forwarded {
+                pending.push((callee, parameters));
+            }
+        }
+        Some(readers)
+    }
+}
+
 /// True where `kind` reads endpoints: a node's hook, or a lifted call's
 /// node.
 fn reads_endpoints(kind: Option<Kind>) -> bool {
@@ -290,6 +491,18 @@ fn reads_endpoints(kind: Option<Kind>) -> bool {
 /// window result `out` are held until its evaluation ends (END-5).
 fn holding(emitter: &Emitter, view: &str) -> bool {
     emitter.kind() == Some(Kind::Hook(Hook::When)) && view == OUT
+}
+
+/// END-5, TYPE-11: a window result takes one arrival at the end of
+/// evaluation. A pending write replaces the previous one.
+pub(super) fn pending_arrival(
+    emitter: &Emitter,
+    ty: &Type,
+    view: &str,
+    value: &str,
+) -> Option<String> {
+    (holding(emitter, view) && matches!(ty, Type::RollingWindow { .. }))
+        .then(|| format!("{ARRIVAL}.hold({value});"))
 }
 
 /// True where `local` is the current node's staged window result.
@@ -353,8 +566,8 @@ impl Emitter<'_> {
     }
 }
 
-/// True where the header of `handler` names `out`, the local of the
-/// node's result: it requires it or tests it.
+/// END-6, END-9: true where the header needs the window's current state.
+/// `last_modified(out)` uses the timestamp from before the evaluation.
 fn selects(handler: &When, out: usize) -> bool {
     if handler.header.required().any(|id| id == out) {
         return true;
@@ -364,7 +577,11 @@ fn selects(handler: &When, out: usize) -> bool {
         .iter()
         .map(|condition| Stmt::Expr((*condition).clone()))
         .collect();
-    super::nodes::reads_out(&tested, |id| id == out)
+    super::nodes::reads_out(
+        &tested,
+        |id| id == out,
+        |operation| operation != EndpointOperation::LastModified,
+    )
 }
 
 /// True where the delta of `ty`, the V of a window, is by parts and no whole
@@ -403,35 +620,6 @@ impl Family for Windows {
                 format!("::hgraph::TSWDuration<{element}, {most}, {least}>")
             }
         })
-    }
-
-    // TYPE-11: "A window's value, read in a hook or given to a lifted
-    // helper (FN-12), is a `list<V>` of the values held, oldest first. A
-    // read of it before the window is `all_valid` fails with
-    // `value.unset_read`".
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        window(emitter, ty)?;
-        Some(format!("{}({view})", library("window_value")))
-    }
-
-    // TIME-7: "A result of `rolling_window<V, Max, Min>` takes a V, which
-    // arrives, and nothing else (TYPE-11)".
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        window(emitter, ty)?;
-        // END-5: "Further writes to the already modified endpoint in the
-        // same evaluation update its publication"; TYPE-11: "A window
-        // takes at most one value a cycle". A node's `when` holds the
-        // value, which arrives once its evaluation ends.
-        if holding(emitter, view) {
-            return Some(format!("{ARRIVAL}.hold({value});"));
-        }
-        Some(format!("{}({view}, {value});", library("window_push")))
     }
 
     // END-5, TYPE-11: the handlers of a node whose result is a window run
@@ -640,7 +828,10 @@ impl Family for Windows {
                 };
                 scope.read = true;
                 scope.acted = true;
-                Some(format!("{}({view})", library("window_value_checked")))
+                Some(format!(
+                    "{}({view})",
+                    library("checked_whole<::hglrt::read_as::result>")
+                ))
             }
             // END-9: "`removed_value(x)` ... is read only where its place
             // expects a `result<V, error>`, and gives `ok` of that value,
@@ -675,7 +866,9 @@ impl Family for Windows {
                         }
                         emitter.observation_view(locals, *local)?
                     }
-                    ExprKind::ChildEndpointOf(child) => emitter.read_endpoint_view(scope, child)?,
+                    ExprKind::ChildEndpointOf(child) => {
+                        emitter.asked_endpoint_view(scope, child)?
+                    }
                     _ => return Some(emitter.missing(value.at, "this `removed_value`")),
                 };
                 scope.acted = true;

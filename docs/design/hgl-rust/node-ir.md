@@ -468,8 +468,8 @@ designation", `hgl_lower` nodes.rs:214); the second port of a connection on two 
 which a call takes a result [S]; holding operands in lambdas; the copy of a `list<bool>` element given to a `var`;
 `KeyedEvaluation` and when writes are staged (keyed.rs:478-578), derived from `Output.writes` and `read`; the invalidation
 mark, from `clears` and `writes`; dated wakes and the dropped-wake log; the coroutine of a source; `#line`; names.
-Until their own changes land: the watch for a failing read of a `T?` connection, which empties `required` in those variants
-(nodes.rs:581, :726; goes with #2157), and the branch built on selection (`Built::on_activation`; goes with #2429).
+Until its own change lands: the watch for a failing read of a `T?` connection, which empties `required` in those variants
+(nodes.rs:581, :726; goes with #2157).
 
 ## 10. Slices
 Every slice: the C++ goldens are not edited, `compare-emit.sh` exits 0, temporary numbers included, refusals keep their text
@@ -506,6 +506,12 @@ since the target reports it. `Call.text` comes with slice 2.
 `body`. A check's condition numbers its locals apart, in `checked`. `propagates` is stored, since the C++ reads it for the
 function's catch. `captures` and `reports` wait for their readers. Left in 2a: `Set`, `Do`, `Var`, `For`, `While`, `Switch`,
 `Target::Anonymous` as a `Function`, and the checks of nodes, sources and graphs.
+
+**2a, second part (#4426).** Value functions lower whole-local writes, calls for effect, loops and switches.
+`Var` and `Set` index the typed locals. `Do` carries the call value and its effect (no result, discard, or store
+after a compound call). `Append` keeps the TYPE-1 in-place plan. Each case label is a lowered constant expression,
+so a target can print it as written. `Switch.reserve` declares the locals shared beyond the cases (UNIT-12).
+Partial writes, standalone blocks and anonymous bodies still use the typed fallback.
 
 **So that no slice rebuilds an earlier one:**
 1. N1 computes `required` once, as the rule's aggregate with references in (section 2). hgraph's own cases are no part of

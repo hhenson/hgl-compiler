@@ -59,6 +59,7 @@
 // channels an adaptor of HGL serves stand on it too (service_channels.h).
 #pragma once
 
+#include <hglrt/calls.h>
 #include <hglrt/capture.h>
 #include <hglrt/collections.h>
 #include <hglrt/control.h>
@@ -116,6 +117,11 @@ struct Feedbacks {
 };
 
 namespace detail {
+
+#ifdef HGLRT_COUNT_WITHDRAWALS
+/// Addition keys compared by withdrawals on this test thread.
+[[nodiscard]] std::size_t withdrawal_comparisons();
+#endif
 
 /// A node to schedule from another, and the graph it is in.
 class Wake {
@@ -178,6 +184,9 @@ class RequestBook {
     };
 
     RequestBook(std::shared_ptr<Ids> ids, Feedbacks feedbacks);
+
+    /// Set once at the end of adaptor composition (SVC-24).
+    void timing(Feedbacks feedbacks) { feedbacks_ = feedbacks; }
 
     /// The instance's nodes in the root graph, as they start.
     void clock_started(Wake clock);
@@ -264,6 +273,9 @@ class RequestBook {
 template <class K>
 class KeyBook {
   public:
+    /// Set before any client joins (SVC-23).
+    void timing(bool fed_back) { fed_back_ = fed_back; }
+
     KeyBook(std::shared_ptr<Ids> ids, bool fed_back) : ids_(std::move(ids)), fed_back_(fed_back) {}
 
     void entries_started(Wake entries) { entries_ = entries; }
@@ -274,6 +286,10 @@ class KeyBook {
 
     /// `client` holds `key` from this cycle on, or none (CSVC-29).
     void hold(requestor_id client, const std::optional<K>& key, datetime now) {
+        // SVC-42: validate before comparing keys or changing membership.
+        if (key.has_value()) {
+            ::hglrt::detail::check_stable_key(*key, std::source_location::current());
+        }
         const auto held = held_.find(client.number);
         if (held != held_.end()) {
             if (key.has_value() && held->second == *key) {
@@ -374,8 +390,8 @@ class PublishBook {
     /// on. A key with no value comes and goes with no tick of the argument
     /// (SET-1), so this wakes what copies the entries.
     void rekey(requestor_id client, datetime now);
-    /// The clients of [`rekey`] in this cycle, which it forgets.
-    [[nodiscard]] std::vector<requestor_id> rekeyed();
+    /// Copied and Cross both read the clients of [`rekey`] in this cycle (SET-1).
+    [[nodiscard]] const std::set<std::uint64_t>& rekeyed(datetime now);
 
     /// What `far` changes by to hold what `near` does is delivered one
     /// smallest step later (CSVC-5, CSVC-46). Nothing where it changes by
@@ -390,6 +406,7 @@ class PublishBook {
     Wake copied_{};
     Wake cross_{};
     Wake crossed_{};
+    datetime rekeyed_at_ = hgraph::MIN_DT;
     std::set<std::uint64_t> rekeyed_{};
     std::map<std::uint64_t, hgraph::TimeSeriesReference> held_{};
     std::set<std::uint64_t> touched_{};
@@ -429,6 +446,8 @@ struct Shared {
     friend bool operator==(const Shared&, const Shared&) = default;
 };
 
+struct Chosen;
+
 /// The kinds of service (SVC-4 to SVC-6, SVC-50), and a channel that an adaptor
 /// of HGL serves (SVC-12).
 enum class Kind { feed, subscribe, request, publish, channel };
@@ -444,7 +463,14 @@ struct Instance {
     /// The C++ types it was opened with.
     std::type_index types;
     Feedbacks feedbacks{};
+    /// SVC-23: the input port to trace and how to finish opening it.
+    const hgraph::WiringInstance* trace = nullptr;
+    std::function<void(hgraph::Wiring&, Instance&, Feedbacks)> choose{};
+    std::size_t adaptor = 0;
     hglrt::detail::CaptureWiring::Watch watch_feed{};
+    /// The same of a call that may turn out to be in no graph that the part can
+    /// start. The part watches the feed where `Chosen` says so as the run starts.
+    std::function<hglrt::detail::CaptureWiring::Watch(std::shared_ptr<Chosen>)> watch_chosen{};
     std::shared_ptr<RequestBook> requests{};
     /// The `KeyBook` of its key type.
     std::shared_ptr<void> keys{};
@@ -489,8 +515,8 @@ struct ChannelSite {
     /// beside it, one for each site it holds (SVC-25).
     const hgraph::WiringInstance* child = nullptr;
     std::vector<const hgraph::WiringInstance*> beside{};
-    /// The composition (`Set::compositions`) that last composed the call.
-    std::size_t composed_in = 0;
+    /// Whether the call is composed.
+    bool composed = false;
 };
 
 /// Whether a site is the call that its graph has. It is settled before the run
@@ -510,9 +536,6 @@ struct CallSite {
     std::optional<i64> max_burst{};
     std::shared_ptr<Chosen> chosen = std::make_shared<Chosen>();
     bool composed = false;
-    /// It stands in a child that is composed while the run is under way, so
-    /// that whether it is composed is not known before.
-    bool later = false;
 };
 
 /// The places where one adaptor's graph calls one channel, in the order written.
@@ -533,12 +556,19 @@ struct Set {
     std::map<std::pair<std::string, std::size_t>, std::shared_ptr<CallSites>> sites{};
     /// The instances whose client, or whose channel call, stands in a child
     /// composed since the root graph last named one, or since the innermost
-    /// `Children` began, or may stand in one composed later. An ordinary value may
-    /// leave the others that a child is written with out of it (CTRL-15).
+    /// `Children` began. An ordinary value may leave the others that a child is
+    /// written with out of it (CTRL-15).
     std::set<std::string, std::less<>> in_children{};
-    /// How often graphs of the run began to be composed: once before it, and
-    /// once for each child composed while it is under way.
-    std::size_t compositions = 0;
+    /// SVC-39: one group per adaptor. The entry belongs to none.
+    std::size_t adaptor_count = 0;
+    std::vector<Instance*> group{};
+    std::optional<std::size_t> building{};
+    std::map<std::size_t, std::set<Instance*>> calls{};
+    /// SVC-40 item 6: sends placed beside children, by potential call
+    /// site until the enclosing adaptor has composed its choices.
+    std::map<std::pair<std::string, std::size_t>, const hgraph::WiringInstance*> sent_beside{};
+    /// Timing alone follows request arguments and the sends of a child.
+    std::map<const hgraph::WiringInstance*, std::vector<const hgraph::WiringInstance*>> arguments{};
 };
 
 /// The set of the run being composed on this thread; none outside one.
@@ -548,8 +578,8 @@ struct Set {
 /// one composition builds, by the graph's wiring (SVC-13, item 2).
 using Counts = std::map<std::tuple<const hgraph::Wiring*, std::string, std::size_t>, std::size_t>;
 
-/// Has `set` be the thread's while it lives: one composition, of the run or of
-/// a child of it that is composed later.
+/// Has `set` be the thread's while it lives: the one composition of a run, its
+/// children with it.
 class Within {
   public:
     explicit Within(std::shared_ptr<Set> set) noexcept;
@@ -572,6 +602,8 @@ void count_call(const hgraph::Wiring& wiring, std::string_view name, std::size_t
 /// The site `site` of the graph that calls the instance `name`; null where that
 /// graph calls the channel at one place.
 [[nodiscard]] CallSite* site_of(std::string_view name, std::size_t site);
+/// Record the argument for timing when the child holding this site is named.
+void note_beside(std::string_view name, std::size_t site, const hgraph::WiringInstance* send);
 /// The same, whose call is composed: it is the graph's call. Fails the
 /// construction where another site's is composed too (SVC-13, item 2; RUN-4).
 CallSite* composed_site(std::string_view name, std::size_t site);
@@ -586,7 +618,7 @@ Instance& opened(std::string_view name, Kind kind, std::type_index types);
 /// The instance `name` of the thread's set, which was opened so.
 Instance& found(std::string_view name, Kind kind, std::type_index types);
 /// Notes that `wiring` composes a client of `instance`: whether in a child.
-bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance);
+bool in_child(const hgraph::Wiring& wiring, std::string_view name, Instance& instance, bool client = true);
 
 /// Notes that a child composes a client of `name`, or its call.
 void note_in_child(std::string_view name);
@@ -599,40 +631,8 @@ void check_timeout(duration timeout);
 void served(std::string_view name, Instance& instance, hgraph::WiringPortRef output,
             const hgraph::WiringInstance* reads);
 
-/// Adds `builder` with its input endpoint built from `inputs`, without
-/// interning it against another node (CSVC-14, SVC-51, EXPR-9). Defined in
-/// `services.cpp` so this header does not bring in hgraph's full wiring front
-/// end (`graph_wiring.h`).
-hgraph::WiringPortRef add_unique(hgraph::Wiring& wiring, std::type_index type, hgraph::NodeBuilder builder,
-                                 std::span<const hgraph::WiringPortRef> inputs, hgraph::Value scalars);
-
-/// Adds the node `N`, one that hgraph interns with no other: two equal calls
-/// are two clients (CSVC-14). `arguments` are its hook's, in order.
-template <class N, class... Arguments>
-hgraph::WiringPortRef add(hgraph::Wiring& wiring, const Arguments&... arguments) {
-    using signature = hgraph::StaticNodeSignature<N>;
-    using parameters = typename signature::wire_param_types;
-    std::array<hgraph::WiringPortRef, signature::input_count()> inputs;
-    // A node with no scalar has no schema of them.
-    const auto* schema = signature::scalar_schema();
-    hgraph::Value scalars =
-        schema == nullptr ? hgraph::Value{} : hgraph::graph_wiring_detail::make_concrete_scalars(wiring, schema);
-    [[maybe_unused]] std::size_t next = 0;
-    const auto assign = [&]<class Parameter>(const auto& argument) {
-        if constexpr (hgraph::static_node_detail::is_input_selector<Parameter>::value) {
-            inputs[next++] = hgraph::graph_wiring_detail::adapt_source_for_input(
-                wiring, hgraph::static_node_detail::input_selector_traits<Parameter>::ts_meta(),
-                argument.erased());
-        } else {
-            scalars.as_bundle().begin_mutation()[Parameter::field_name.sv()].set(argument);
-        }
-    };
-    [&]<std::size_t... I>(std::index_sequence<I...>) {
-        (assign.template operator()<std::tuple_element_t<I, parameters>>(arguments), ...);
-    }(std::index_sequence_for<Arguments...>{});
-    return add_unique(wiring, typeid(N), hgraph::graph_wiring_detail::build_node_builder<N>(),
-                      std::span<const hgraph::WiringPortRef>{inputs}, std::move(scalars));
-}
+// SVC-3: a service call always creates a fresh client.
+using ::hglrt::detail::add;
 
 } // namespace detail
 } // namespace hglrt::services
@@ -703,7 +703,7 @@ struct RequestEntries {
             delta.removed.insert(key);
         }
         if (!out.valid() || !delta.updated.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -746,7 +746,7 @@ struct KeyEntries {
     static void eval(InstanceOf<KeyBook<K>> instance, hgraph::Out<hgraph::TSS<K>> out) {
         const set_delta<K> delta = instance.value().book->entries();
         if (!out.valid() || !delta.added.empty() || !delta.removed.empty()) {
-            keyed_publish(out, delta);
+            hglrt::publish(out, delta);
         }
     }
 };
@@ -830,12 +830,11 @@ struct Receive {
             return;
         }
         const auto here = std::source_location::current();
-        hglrt::detail::publish_part(child<0>(out), *static_cast<const Req*>(response->request.get()), here);
-        hglrt::detail::publish_part(child<1>(out),
-                                    response->outcome
-                                        ? *static_cast<const result<Resp>*>(response->outcome.get())
-                                        : result<Resp>{std::unexpected(timed_out())},
-                                    here);
+        hglrt::publish(child<0>(out), *static_cast<const Req*>(response->request.get()), here);
+        hglrt::publish(child<1>(out),
+                       response->outcome ? *static_cast<const result<Resp>*>(response->outcome.get())
+                                         : result<Resp>{std::unexpected(timed_out())},
+                       here);
     }
 };
 
@@ -956,7 +955,7 @@ bool holds_collection(const hgraph::TSValueTypeMetaData& schema);
 /// Changes `own` as `entries` changed in this cycle. The entries of `rekeyed`
 /// have a dictionary whose keys did, with or without a tick (SET-1).
 void copy_entries(const hgraph::TSOutputView& own, const hgraph::TSInputView& entries,
-                  const std::vector<requestor_id>& rekeyed);
+                  const std::set<std::uint64_t>& rekeyed);
 
 /// The dictionary of a type with a set, a list or a dictionary in it, as storage
 /// of its own. Where an entry is a reference that is new, or another one,
@@ -972,7 +971,7 @@ struct Copied {
     }
     static void eval(InstanceOf<PublishBook> instance, hgraph::In<"entries", DictionarySchema<S>> entries,
                      hgraph::Out<DictionarySchema<S>> out) {
-        copy_entries(out.base(), entries.base(), instance.value().book->rekeyed());
+        copy_entries(out.base(), entries.base(), instance.value().book->rekeyed(entries.base().evaluation_time()));
     }
 };
 
@@ -1040,6 +1039,31 @@ struct Follow {
     }
 };
 
+/// [`Follow`] where the run chose a graph that reads the output, and otherwise a
+/// connection that never has a value. It is no client: the graph chosen has that.
+template <class S>
+struct FollowChosen {
+    static constexpr auto name = "hgl.service.follow_chosen";
+    static constexpr bool schedule_on_start = true;
+
+    static void start(InstanceOf<OutputBook> instance, hgraph::Scalar<"chosen", Shared<Chosen>> chosen,
+                      hgraph::State<requestor_id> id, hgraph::NodeView node, hgraph::Out<hgraph::REF<S>> out) {
+        if (chosen.value().book->call) {
+            Follow<S>::start(instance, std::move(id), std::move(node), std::move(out));
+        } else {
+            // No follower has this id.
+            id.set(requestor_id{});
+        }
+    }
+    static void eval(InstanceOf<OutputBook> instance, hgraph::Scalar<"chosen", Shared<Chosen>>,
+                     hgraph::State<requestor_id> id, hgraph::Out<hgraph::REF<S>> out) {
+        Follow<S>::eval(instance, std::move(id), std::move(out));
+    }
+    static void stop(InstanceOf<OutputBook> instance, hgraph::State<requestor_id> id) {
+        Follow<S>::stop(instance, std::move(id));
+    }
+};
+
 /// The object of the `keys` of `instance`.
 template <class K>
 Shared<KeyBook<K>> keys_of(const Instance& instance) {
@@ -1079,6 +1103,80 @@ class Composing {
     detail::Within within_;
 };
 
+/// CTRL-1, SVC-23, SVC-39: branches share a boundary large enough for
+/// every ordinary choice. Only ports read in the composed branches
+/// connect the host to the surrounding graph (TIME-2).
+class SelectionReads {
+  public:
+    explicit SelectionReads(bool members = false) : previous_(std::exchange(current_, this)) {
+        if (const auto set = detail::composing()) {
+            // Only inspected plans call begin_adaptor. The entry composes
+            // after the last end_adaptor, when the current group is empty.
+            // SVC-40: conditional member reads also need tracing when
+            // service ordering itself requires no inspection.
+            tracing_ = members || set->adaptor_count != 0 || (previous_ && previous_->tracing_);
+        }
+    }
+    ~SelectionReads() { current_ = previous_; }
+    SelectionReads(const SelectionReads&) = delete;
+    SelectionReads& operator=(const SelectionReads&) = delete;
+
+    /// CTRL-14: each branch starts with fresh bindings but contributes
+    /// to the same set of reads. Boundary ports need not have a producer
+    /// node, so track assignment to the binding itself.
+    static void incoming() {
+        if (current_) {
+            current_->replaced_.clear();
+        }
+    }
+
+    static void replace(std::size_t local) {
+        if (current_ && current_->tracing_) {
+            current_->replaced_.insert(local);
+        }
+    }
+
+    template <class S>
+    static const hgraph::Port<S>& read(std::size_t local, const hgraph::Port<S>& port) {
+        if (current_) {
+            current_->observe(local);
+            // CTRL-7, TIME-2: a composed read takes the whole input,
+            // even if a helper uses only the declared fields or none.
+            if constexpr (requires { port.own(); }) {
+                static_cast<void>(port.own());
+            }
+        }
+        return port;
+    }
+
+    /// Keep the shaped source when used. Otherwise the caller substitutes
+    /// a silent port of the same type after composing the branches.
+    bool input(std::size_t local, bool inherited = false) const {
+        if (tracing_ && !used_.contains(local)) {
+            return false;
+        }
+        // Only a capture of the enclosing selection in the same body
+        // shares a local number with its source.
+        if (inherited && previous_) {
+            previous_->observe(local);
+        }
+        return true;
+    }
+
+  private:
+    void observe(std::size_t local) {
+        if (tracing_ && !replaced_.contains(local)) {
+            used_.insert(local);
+        }
+    }
+
+    inline static thread_local SelectionReads* current_ = nullptr;
+    SelectionReads* previous_;
+    bool tracing_ = false;
+    std::set<std::size_t> replaced_{};
+    std::set<std::size_t> used_{};
+};
+
 /// The children of one `if` or `switch`, from before they are composed until
 /// `holding` has named their node: it finds what they hold, and nothing that the
 /// graphs around them composed before.
@@ -1106,12 +1204,8 @@ struct Held {
 };
 
 namespace detail {
-/// Notes that a child composed while the run is under way may hold each of
-/// `held`: which of them it composes is not known before.
-void composed_later(std::initializer_list<Held> held);
-
-/// ERR-8, SVC-4: a feed in a deferred child is an input even before
-/// the child composer runs. Keep its reader outside every enclosing part.
+/// ERR-8, SVC-4: a feed in a child is an input of the part around it, also
+/// before the child starts. Keep its reader outside every enclosing part.
 inline void watch_feed(const Instance& instance) {
     if (instance.watch_feed) {
         for (auto* scope = hglrt::detail::CaptureWiring::current; scope; scope = scope->outer) {
@@ -1121,20 +1215,6 @@ inline void watch_feed(const Instance& instance) {
 }
 } // namespace detail
 
-/// [`hglrt::deferred_composer`] of a child that holds a client: the child,
-/// composed while the run is under way, finds the run's set. `held` are the
-/// clients and the channel calls written in it.
-template <class Compose>
-std::function<hgraph::CompiledSubGraph(hgraph::Wiring&)>
-deferred_composer(Compose&& compose, std::initializer_list<Held> held) {
-    detail::composed_later(held);
-    return hglrt::deferred_composer(
-        [set = detail::composing(), compose = std::forward<Compose>(compose)](hgraph::Wiring& live) mutable {
-            const detail::Within resumed(set);
-            return compose(live);
-        });
-}
-
 // ---- Opening an instance -----------------------------------------------------
 
 /// Opens the instance `name` of a `feed` of `S` (SVC-4).
@@ -1143,8 +1223,18 @@ void open_feed(std::string_view name) {
     auto& instance = detail::opened(name, detail::Kind::feed, typeid(S));
     instance.watch_feed = [&instance, id = std::string{name}](
                               hgraph::Wiring& parent, hglrt::detail::CaptureWiring::Pulse ticks) {
-        auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance));
+        auto source = detail::follow<S>(parent, instance, detail::in_child(parent, id, instance, false));
         return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source);
+    };
+    instance.watch_chosen = [&instance](std::shared_ptr<detail::Chosen> chosen) {
+        return [&instance, chosen = std::move(chosen)](hgraph::Wiring& parent,
+                                                       hglrt::detail::CaptureWiring::Pulse ticks) {
+            const hgraph::Port<hgraph::REF<S>> source{
+                parent,
+                detail::add<detail::FollowChosen<S>>(parent, detail::Shared<detail::OutputBook>{instance.output},
+                                                     detail::Shared<detail::Chosen>{chosen})};
+            return hgraph::wire<hglrt::detail::CaptureTick<S>>(parent, ticks, source.template as<S>());
+        };
     };
 }
 
@@ -1180,6 +1270,19 @@ hgraph::Port<detail::RequestsSchema<Req>> open_request(hgraph::Wiring& wiring, s
     return hgraph::Port<detail::RequestsSchema<Req>>{wiring, requests};
 }
 
+/// Add the feedback of a publish only when selected (SVC-53).
+template <class S>
+auto cross_publish(hgraph::Wiring& wiring, detail::Instance& instance,
+                   detail::Shared<detail::PublishBook> shared,
+                   const hgraph::Port<detail::DictionarySchema<S>>& near) {
+    const hgraph::Port<detail::DictionarySchema<S>> crossed{wiring, detail::add<detail::Crossed<S>>(wiring, shared)};
+    // As the clock of the instance it is before its clients, and `Cross` is
+    // after them: it has taken what is due before the next is written.
+    instance.clock = crossed.erased().peered_node();
+    instance.close = detail::add<detail::Cross<S>>(wiring, shared, near, crossed).peered_node();
+    return crossed;
+}
+
 /// Opens the instance `name` of a `publish` of `S` (SVC-50), and gives its
 /// dictionary (SVC-52), through a feedback where `fed_back` (SVC-53).
 template <class S>
@@ -1198,12 +1301,66 @@ hgraph::Port<detail::DictionarySchema<S>> open_publish(hgraph::Wiring& wiring, s
     if (!fed_back) {
         return near;
     }
-    const hgraph::Port<detail::DictionarySchema<S>> crossed{wiring, detail::add<detail::Crossed<S>>(wiring, shared)};
-    // As the clock of the instance it is before its clients, and `Cross` is
-    // after them: it has taken what is due before the next is written.
-    instance.clock = crossed.erased().peered_node();
-    instance.close = detail::add<detail::Cross<S>>(wiring, shared, near, crossed).peered_node();
-    return crossed;
+    return cross_publish<S>(wiring, instance, shared, near);
+}
+
+/// SVC-23, SVC-39: delimit the calls and assignments of one adaptor.
+void begin_adaptor(std::initializer_list<std::string_view> names);
+/// Choose feedbacks after the adaptor has assigned every output.
+void end_adaptor(hgraph::Wiring& wiring);
+/// Reject cycles in the chosen graph before closing its instances.
+void check_cycles();
+
+/// SVC-23: choose before scheduling the first change of keys.
+template <class K, class S>
+auto open_wired_subscribe(hgraph::Wiring& wiring, std::string_view name, bool) {
+    auto keys = open_subscribe<K, S>(wiring, name, false);
+    auto& opened = detail::found(name, detail::Kind::subscribe, typeid(detail::Types<K, S>));
+    opened.trace = opened.entries;
+    opened.choose = [](hgraph::Wiring& root, detail::Instance& instance, Feedbacks timing) {
+        instance.feedbacks = timing;
+        const auto shared = detail::keys_of<K>(instance);
+        shared.book->timing(timing.request);
+        if (timing.request) {
+            instance.close = detail::add<detail::KeyClose<K>>(root, shared).peered_node();
+        }
+    };
+    return keys;
+}
+
+/// SVC-24: a different service output may already require the first feedback.
+template <class Req, class Resp>
+auto open_wired_request(hgraph::Wiring& wiring, std::string_view name, Feedbacks known) {
+    auto requests = open_request<Req, Resp>(wiring, name, known);
+    auto& opened = detail::found(name, detail::Kind::request, typeid(detail::Types<Req, Resp>));
+    opened.trace = opened.entries;
+    opened.choose = [](hgraph::Wiring&, detail::Instance& instance, Feedbacks timing) {
+        instance.feedbacks = timing;
+        instance.requests->timing(timing);
+    };
+    return requests;
+}
+
+/// SVC-53: give the adaptor a reference, then designate either the
+/// published dictionary or its far side. Clients always precede the near side.
+template <class S>
+auto open_wired_publish(hgraph::Wiring& wiring, std::string_view name, bool) {
+    using Dictionary = detail::DictionarySchema<S>;
+    auto near = open_publish<S>(wiring, name, false);
+    auto& opened = detail::found(name, detail::Kind::publish, typeid(S));
+    // This reference is internal. It must not consume a client id.
+    opened.output = std::make_shared<detail::OutputBook>(std::make_shared<detail::Ids>());
+    const auto port = detail::add<detail::Follow<Dictionary>>(
+        wiring, detail::Shared<detail::OutputBook>{opened.output});
+    opened.trace = port.peered_node();
+    opened.choose = [near](hgraph::Wiring& root, detail::Instance& instance, Feedbacks timing) {
+        const detail::Shared<detail::PublishBook> shared{instance.published};
+        const auto selected = timing.request ? cross_publish<S>(root, instance, shared, near) : near;
+        const auto* reads = detail::add<detail::Designate<Dictionary>>(
+            root, detail::Shared<detail::OutputBook>{instance.output}, selected).peered_node();
+        instance.reads = reads;
+    };
+    return hgraph::Port<hgraph::REF<Dictionary>>{wiring, port}.template as<Dictionary>();
 }
 
 // ---- Serving it --------------------------------------------------------------
@@ -1279,6 +1436,9 @@ hgraph::Port<R> request(hgraph::Wiring& wiring, std::string_view name,
         instance.senders.push_back(client.node());
         instance.senders.push_back(send.peered_node());
         instance.receivers.push_back(received.node());
+        if (detail::composing()->building) {
+            detail::composing()->arguments[received.node()].push_back(send.peered_node());
+        }
     }
     return received;
 }
@@ -1346,7 +1506,7 @@ struct Publish {
 
 /// Names `child`, a node of the root graph, as the outermost child that is
 /// written with a client of each of `names`, at any depth, or the call of a
-/// channel. It holds those that it composed, or that it may compose later: one
+/// channel. It holds those that it composed: one
 /// that an ordinary value left out ranks nothing and is no call (CTRL-15). So it
 /// is named once it is composed, and before another is.
 void holds(hgraph::Wiring& wiring, const hgraph::WiringInstance* child, std::initializer_list<Held> names);

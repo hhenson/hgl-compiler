@@ -1,6 +1,6 @@
 [package]
 name = "hgl_analyser"
-description = "Stage 3: checks what a parsed HGL program means. So far: modules, declarations, imports, names and written types."
+description = "Stage 3: checks what a parsed HGL program means. Modules, declarations, imports, names, written types, typed bodies, and the instances of generic declarations."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,8 @@ publish.workspace = true
 repository.workspace = true
 
 [features]
+# Expose comparison counts to the lowering tests.
+test_hooks = ["hgl_program/test_hooks"]
 # Include the extended test suite in cargo test.
 nightly = []
 
@@ -23,6 +25,7 @@ petgraph.workspace = true
 stacker.workspace = true
 
 [dev-dependencies]
+hgl_test_paths.workspace = true
 hgl_program = { workspace = true, features = ["test_hooks"] }
 # Use the same bundled input as compiler commands.
 hgl_driver.workspace = true

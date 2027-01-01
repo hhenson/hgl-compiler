@@ -17,7 +17,7 @@ use super::fit::{not_null, open, whole};
 use crate::declared::substitute_within;
 use crate::hir::{Expr, ExprKind, Node};
 
-use crate::program::OperatorRef;
+use crate::program::{OperatorRef, Role};
 use crate::types::{Detail, NamedKind, Type};
 
 /// A brace literal's reading with nothing expected of it, for a candidate
@@ -75,6 +75,7 @@ impl Typer<'_> {
         }
         let mut common = None;
         let wanted = Wanted {
+            named_spread: None,
             said: None,
             place: result,
             among: None,
@@ -82,13 +83,15 @@ impl Typer<'_> {
             lifted: None,
             callback: None,
         };
-        for candidate_info @ (_, _, candidate) in self.value_candidates(operator) {
+        for candidate_info @ (module, index, candidate) in self.value_candidates(operator) {
             let Some(places) = bound(candidate, public, given.iter(), None) else {
                 continue;
             };
             let Some(needed) = places[target].parameter() else {
                 continue;
             };
+            let declaration = &self.env.program.modules[module].declarations[index];
+            let value_candidate = declaration.kind.role() == Some(Role::Value);
             // GEN-2b: infer from known arguments in declaration order.
             let mut evidence: Vec<_> = given
                 .iter()
@@ -96,16 +99,18 @@ impl Typer<'_> {
                 .enumerate()
                 .filter_map(|(at, (argument, place))| match place {
                     Place::Parameter(slot) if at != target && settled(argument) => {
-                        Some((*slot, argument))
+                        let held = self.held_candidate_input(argument, value_candidate);
+                        Some((*slot, argument, held))
                     }
                     _ => None,
                 })
                 .collect();
-            evidence.sort_by_key(|(slot, _)| *slot);
+            evidence.sort_by_key(|(slot, ..)| *slot);
             let mut found = vec![None; candidate.generics.len()];
-            for (slot, argument) in &evidence {
+            for (slot, argument, held) in &evidence {
                 let pattern = &candidate.parameters[*slot].ty;
-                super::unification::infer(pattern, argument.ty(), &candidate.generics, &mut found);
+                let actual = held.as_ref().unwrap_or(argument.ty());
+                super::unification::infer(pattern, actual, &candidate.generics, &mut found);
             }
             let bindings: Vec<_> = candidate
                 .generics
@@ -115,12 +120,18 @@ impl Typer<'_> {
                 .collect();
             let in_place =
                 |slot: usize| substitute_within(&candidate.parameters[slot].ty, &bindings);
-            if evidence.iter().any(|(slot, argument)| {
-                !argument.by_place && !self.admits(&in_place(*slot), argument.ty())
+            if evidence.iter().any(|(slot, argument, held)| {
+                let actual = held.as_ref().unwrap_or(argument.ty());
+                !argument.by_place && !self.admits(&in_place(*slot), actual)
             }) {
                 continue;
             }
             let ty = in_place(needed);
+            // EXPR-9, TYPE-5: reject incompatible brackets before a concrete
+            // place can compete or a generic one can spend a read (EXPR-5).
+            if !super::candidates::form_admits(given[target].node.as_ref()?, &ty) {
+                continue;
+            }
             let missing: Vec<_> = candidate
                 .generics
                 .iter()

@@ -1,0 +1,48 @@
+module audit.unselected_ordinary_failures
+
+# FN-3, RUN-4 (#2070, #2429): ordinary work of an arm that is never selected fails
+# the run at startup. The failures with no catalogued code, of a zone and of a boxed
+# value with no equality, are in `graph_control.rs`.
+enum Mode { on, off }
+fn scaled(value: i64, const by: i64) -> i64 { when { return value + by } }
+fn moded(value: i64, const mode: Mode) -> i64 { when { return value } }
+fn held(value: i64, const keys: set<any>) -> i64 { when { return value } }
+fn keyed(value: i64, const keys: dict<any, i64>) -> i64 { when { return value } }
+
+fn null_read(open: bool, n: i64, const opt: i64?) -> i64 {
+    if open { return scaled(n, opt) }
+    return n
+}
+fn raised(open: bool, n: i64, const text: str) -> i64 {
+    if open { return scaled(n, convert<i64>(text)) }
+    return n
+}
+fn enum_from(open: bool, n: i64, const number: i64) -> i64 {
+    if open { return moded(n, Mode(number)) }
+    return n
+}
+fn any_set(open: bool, n: i64, const key: any) -> i64 {
+    if open { return held(n, {key,}) }
+    return n
+}
+fn any_dict(open: bool, n: i64, const key: any) -> i64 {
+    if open { return keyed(n, {key: 1}) }
+    return n
+}
+
+test each_fails_at_startup {
+    assert raises("value.null") { eval null_read([false], [1], null) }
+    assert raises("convert.invalid") { eval raised([false], [1], "no number") }
+    assert raises("enum.no_member") { eval enum_from([false], [1], 9) }
+    assert raises("key.unstable") { eval any_set([false], [1], 1.5) }
+    assert raises("key.unstable") { eval any_dict([false], [1], 1.5) }
+}
+
+test each_that_succeeds_is_the_same_at_every_start {
+    assert eval null_read([false, true], [1], 2) == [1, 3]
+    assert eval raised([false, true], [1], "2") == [1, 3]
+    assert eval enum_from([false, true], [1], 0) == [1, 1]
+    assert eval any_set([false, true], [1], "a") == [1, 1]
+    assert eval any_dict([false, true], [1], "a") == [1, 1]
+}
+# eval-run: compiler, 2 tests: Fallible ordinary values of an unselected arm, evaluated in wiring #2070, #2429

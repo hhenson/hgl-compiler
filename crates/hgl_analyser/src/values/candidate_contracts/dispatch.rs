@@ -6,7 +6,7 @@ use super::in_scope;
 use crate::body::Slot;
 use crate::body::terms::{Literal, Operand, Predicate, Term};
 use crate::constant::{self, Constants, Scope};
-use crate::declared::{names_parameter, same_type, substitute_within};
+use crate::declared::{names_parameter, parents_above, same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
@@ -14,18 +14,19 @@ use crate::types::{
 };
 use crate::values::candidates::ParameterTypes;
 use crate::values::dependent_packs::covers_widths;
-use crate::values::fit::{known_same, parents_above, whole};
+use crate::values::fit::{known_same, whole};
 use crate::values::inference::{pack_bounds, unsaid};
 use crate::values::operands::{DeclarationOperands, SourceOperands};
 use crate::values::requirements::{
     abstract_struct, asks_as_graph, conjoined_terms, declared_condition, matching_condition,
     matching_requirement,
 };
-use crate::values::unification::infer;
+use crate::values::unification::{infer, infer_candidate_result};
 use crate::values::written::same_operand;
 use crate::values::{SourceUse, law_calls};
-use crate::{codes, error, laws};
+use crate::{codes, error, laws, warning};
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use std::collections::BTreeMap;
 
 /// FN-18: configuration slots precede the parameters in parentheses.
 fn selector(signature: &Signature) -> Option<&Parameter> {
@@ -134,6 +135,61 @@ pub(super) fn selectors(program: &Program, diagnostics: &mut Diagnostics) {
                 "GEN-39a",
             ));
         }
+    }
+}
+
+/// GEN-40: the meshes whose key names parts without `type`, each with its
+/// candidates for a struct below the key's. One member serves every struct
+/// that shares the parts, and the first to ask chooses for all.
+#[derive(Default)]
+pub(super) struct KeyStructs(BTreeMap<(usize, usize), Vec<Location>>);
+
+impl KeyStructs {
+    /// Takes a `candidate` whose struct is known to be below the key's.
+    pub(super) fn record(&mut self, program: &Program, mesh: OperatorRef, candidate: Location) {
+        let id = (mesh.module, mesh.declaration);
+        if let Some(Type::Atomic(value)) = mesh_key(program, id).map(|key| &key.ty)
+            && let Type::Keyed(_, parts) = value.as_ref()
+            && !parts.iter().any(|part| part == "type")
+        {
+            self.0.entry(id).or_default().push(candidate);
+        }
+    }
+
+    pub(super) fn warn(self, program: &Program, diagnostics: &mut Diagnostics) {
+        for (id, candidates) in self.0 {
+            let mesh = &program.modules[id.0].declarations[id.1];
+            let Some(key) = mesh_key(program, id) else {
+                continue;
+            };
+            let mut report = warning(
+                Category::Operator,
+                codes::MESH_KEY_STRUCT,
+                key.at,
+                format!(
+                    "the key of `{}` has no `type`, so structs with equal parts share one \
+                     member, and the first to ask chooses its implementation",
+                    mesh.name
+                ),
+                "GEN-40",
+            );
+            for at in candidates {
+                report = report.with_related(at, "a candidate for a struct below the key's");
+            }
+            diagnostics.emit(report);
+        }
+    }
+}
+
+/// The key as the mesh `id` declares it, with its parts.
+fn mesh_key(program: &Program, id: (usize, usize)) -> Option<&Parameter> {
+    match program.modules[id.0].details.get(id.1)? {
+        Detail::Callable(signature)
+            if program.modules[id.0].declarations[id.1].kind == DeclarationKind::Mesh =>
+        {
+            selector(signature)
+        }
+        _ => None,
     }
 }
 
@@ -412,7 +468,7 @@ pub(super) fn replaces_block(
     }
     if let (Some(pattern), Some(own)) = (&public.result, &signature.result) {
         let mut reading = vec![None; public.generics.len()];
-        infer_result(pattern, own, public, &mut reading);
+        infer_candidate_result(pattern, own, public, &mut reading);
         readings.push(reading);
     }
     for (slot, next) in readings
@@ -488,20 +544,6 @@ pub(super) fn replaces_block(
         ),
         choice.rule,
     ))
-}
-
-/// GEN-6: a candidate can give the plain value of a fallible or nullable
-/// result. Read what it binds of the public result through those.
-fn infer_result(pattern: &Type, own: &Type, public: &Signature, given: &mut [Option<Argument>]) {
-    match (pattern, own) {
-        (Type::Result { .. }, Type::Result { .. }) | (Type::Nullable(_), Type::Nullable(_)) => {
-            infer(pattern, own, &public.generics, given);
-        }
-        (Type::Result { value: inner, .. } | Type::Nullable(inner), _) => {
-            infer_result(inner, own, public, given);
-        }
-        _ => infer(pattern, own, &public.generics, given),
-    }
 }
 
 /// Whether `own` is `expected` with the candidate's parameters in place, or
@@ -606,7 +648,15 @@ impl<'a> Sets<'a> {
         let value = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Value(_));
         let pair = |(generic, given): (&GenericParameter, &Option<Argument>)| {
             signature.generics.iter().position(|own| match given {
-                Some(Argument::Type(Type::Parameter { at, .. })) => own.at == *at,
+                // GEN-8: a size inferred from the key or result has a
+                // declaration just as an inferred type does.
+                Some(
+                    Argument::Type(Type::Parameter { at, .. })
+                    | Argument::Constant(Constant {
+                        value: ConstantValue::Parameter { at, .. },
+                        ..
+                    }),
+                ) => own.at == *at,
                 _ => own.name == generic.name && value(own) && value(generic),
             })
         };
@@ -816,10 +866,18 @@ impl<'a> Sets<'a> {
             (self.own, self.signature)
         };
         let (program, constants) = (self.program, self.constants);
-        in_scope(program, owner, signature, arguments, constants, |scope| {
-            let told = |node: &SourceUse| declared_condition(scope, owner, arguments, node);
-            fixed_answer(program, signature, &told, &claim.node)
-        })
+        in_scope(
+            program,
+            owner,
+            signature,
+            (arguments, &[]),
+            constants,
+            |scope| {
+                let told =
+                    |node: &SourceUse| declared_condition(scope, owner, (arguments, &[]), node);
+                fixed_answer(program, signature, &told, &claim.node)
+            },
+        )
     }
 
     fn in_mesh<T>(&self, arguments: &[Argument], read: impl FnOnce(&Scope<'_>) -> T) -> T {
@@ -827,7 +885,7 @@ impl<'a> Sets<'a> {
             self.program,
             self.mesh,
             self.public,
-            arguments,
+            (arguments, &[]),
             self.constants,
             read,
         )
@@ -922,6 +980,16 @@ fn listed_choices(
                 return None;
             };
             Some(vec![choice(&other)?])
+        }
+        // GEN-3e.3: only an abstract struct can have descendants.
+        Predicate::Is => {
+            let (left, right) = node.predicate_pair()?;
+            let Argument::Type(ty) = choice(&right)? else {
+                return None;
+            };
+            let ty = crate::substitution::strip_null_where_resolved(ty);
+            (named(&left) && abstract_struct(program, &ty) == Some(false))
+                .then_some(vec![Argument::Type(ty)])
         }
         Predicate::Membership => {
             let (element, domain) = node.predicate_pair()?;
@@ -1159,16 +1227,38 @@ fn parameter_types(
     bindings: &[(Location, &Argument)],
     parameters: &ParameterTypes<'_>,
 ) -> Option<Diagnostic> {
+    // GEN-40: a size can be determined solely by the result.
+    let mut result = vec![None; public.generics.len()];
+    if choice.mesh
+        && let (Some(pattern), Some(own)) = (&public.result, &signature.result)
+    {
+        infer_candidate_result(pattern, own, public, &mut result);
+    }
     for option in &signature.generics {
         let GenericKind::Value(ty) = &option.kind else {
             continue;
         };
-        let matches = public.generics.iter().any(|parameter| {
-            let GenericKind::Value(expected) = &parameter.kind else {
-                return false;
-            };
-            parameter.name == option.name && accepts(&substitute_within(expected, bindings), ty)
-        });
+        let matches = public.generics.iter().zip(bindings).zip(&result).any(
+            |((parameter, (_, input)), output)| {
+                let GenericKind::Value(expected) = &parameter.kind else {
+                    return false;
+                };
+                // GEN-40: the mesh key can bind a size under a new name.
+                // An independent option still needs its declared name (GEN-39b).
+                let inferred = match input {
+                    Argument::Type(Type::Unknown) => output.as_ref(),
+                    argument => Some(*argument),
+                };
+                let paired = match inferred {
+                    Some(Argument::Constant(Constant {
+                        value: ConstantValue::Parameter { at, .. },
+                        ..
+                    })) if choice.mesh => *at == option.at,
+                    _ => parameter.name == option.name,
+                };
+                paired && accepts(&substitute_within(expected, bindings), ty)
+            },
+        );
         if !matches {
             return Some(choice.parameter_error(
                 option.at,

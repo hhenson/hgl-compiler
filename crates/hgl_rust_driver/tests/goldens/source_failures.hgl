@@ -1,0 +1,15 @@
+# What fails inside a source is named at its own line (ERR-17, SOURCE-2, SOURCE-3).
+module demo.source_failures
+
+fn late(const d: i64) -> i64 {
+    yield 1us: 1
+    yield 1us: 6 // d
+}
+fn twice() -> i64 {
+    yield 1us: 1
+    yield 0s: 2
+}
+test payload { eval late(0) }
+test order { eval twice() }
+
+# eval-run: compiler, 2 tests: the line of a failure inside a source, the same on both targets

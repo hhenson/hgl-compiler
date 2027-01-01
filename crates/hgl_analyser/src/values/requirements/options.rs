@@ -240,6 +240,7 @@ pub(super) fn check_options(
                 parameter: &parameter,
                 arguments: &[],
                 type_packs: &[],
+                present: &[],
                 constants: &crate::constant::Constants::default(),
             };
             let mut fault = None;
@@ -339,8 +340,8 @@ impl Typer<'_> {
         }
         let mut found = vec![None; signature.generics.len()];
         // GEN-2b: the requested output binds before the inputs.
-        crate::values::requests::from_place(signature, arrow, &mut found);
         let inputs = requirement_inputs(signature, operands, &[]);
+        crate::values::requests::from_place(signature, arrow, &inputs, &mut found);
         self.infer_operator_inputs(signature, &mut found, &inputs);
         // GEN-12: earlier declared options bind first, even if the
         // requirement writes them in reverse order.

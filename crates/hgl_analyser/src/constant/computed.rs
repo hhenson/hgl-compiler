@@ -1,0 +1,1650 @@
+//! What a call of a value function, or an `if`, comes to in a constant
+//! expression (part of the constant reader, layer 5).
+//!
+//! UNIT-13 lets a constant be computed by a value function, and the owner's
+//! ruling on hgl-compiler#2233 (answer O1) lets the same expression stand
+//! where a call needs a constant, `sized<f64, double(K)>(1.0)`, "so long as
+//! it can be computed using a const function". [`computed`] reads such an
+//! argument, and [`of_constant`] the expression a constant is declared with,
+//! so a constant and what it is computed by are one value. GEN-8c also
+//! allows the computation in a struct's generic value argument.
+//!
+//! It follows non-generic functions without `requires` or `expect`,
+//! binding configuration and ordinary arguments before reading the body.
+//! What it does not follow, a loop or a native function among them, is a
+//! constant whose value this compiler does not work out. An `if` whose guard
+//! waits for a generic value parameter is held with both its values
+//! ([`ConstantValue::Choice`]) until an instance gives that (GEN-7).
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use hgl_diagnostics::Location;
+
+use super::operator_calls::named;
+use super::{
+    At, Constants, Fault, Scope, Typed, body_of, bound, fails_to_evaluate, fit, names_constant_of,
+    parts, value, worked_out, written_type,
+};
+use crate::body::terms::{
+    Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
+};
+use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
+use crate::constant_terms::default_of;
+use crate::hir::{BinaryOperator, UnaryOperator};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
+use crate::type_facts::symbolic;
+use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
+use hgl_source::FileId;
+
+/// How many calls, and choices an instance makes, one expression is
+/// followed through.
+pub(super) const STEPS: usize = 4096;
+
+/// How many written nodes the functions being followed inside one another
+/// have together. The reader calls itself for what is nested, and the
+/// analyser's stack allows a tree of this depth beside the argument's own.
+const NODES: usize = 400;
+
+/// How many nodes a call counts for beside those of the function's body:
+/// one that is little more than a call of itself nests deeper than it reads.
+const CALL: usize = 10;
+
+/// How many values, and octets of text, reading names may copy in all. What
+/// waits for a generic value parameter is held as an expression, which each
+/// read of a name copies: `x + x` of one of n parts has 2n.
+const COPIED: usize = 1 << 16;
+
+/// What following calls for one expression has used.
+#[derive(Default)]
+pub(super) struct Calls {
+    /// GEN-13, GEN-8c: the owner whose operators the typer checks separately.
+    pub(super) checked_owner: Option<OwnerId>,
+    /// CTRL-10, EXPR-6: expressions skipped while checking a generic argument.
+    skipped: Option<Rc<RefCell<Vec<Location>>>>,
+    steps: Cell<usize>,
+    nodes: Cell<usize>,
+    copied: Cell<usize>,
+    /// The defaults being evaluated, so that one that leads back to itself,
+    /// which is reported as that (UNIT-8), ends here.
+    defaults: RefCell<Vec<(OwnerId, Use)>>,
+}
+
+impl Calls {
+    /// Record a skipped subtree in the argument, excluding called bodies.
+    pub(super) fn skip(&self, at: At, file: FileId) {
+        if self.checked_owner == Some(at.owner)
+            && let Some(skipped) = &self.skipped
+        {
+            skipped.borrow_mut().push(at.location(file));
+        }
+    }
+
+    /// Adds `count` to `used`, or ends the reading past `limit`.
+    fn spend(used: &Cell<usize>, count: usize, limit: usize) -> Result<(), Fault> {
+        let total = used.get().saturating_add(count);
+        if total > limit {
+            return Err(Fault::NotConstant);
+        }
+        used.set(total);
+        Ok(())
+    }
+}
+
+/// Counts a copy of `value`, which a name stands for, where `scope` follows
+/// calls. It is asked before the copy is made.
+pub(super) fn copies(value: &ConstantValue, scope: &Scope) -> Result<(), Fault> {
+    let Some(calls) = &scope.constants.followed else {
+        return Ok(());
+    };
+    for value in copied_parts(value) {
+        let own = match value {
+            ConstantValue::Str(text) => 1 + text.len(),
+            _ => 1,
+        };
+        Calls::spend(&calls.copied, own, COPIED)?;
+    }
+    Ok(())
+}
+
+/// The payloads copied with a constant, including the outer value.
+/// The iterator keeps the pending children between calls to `next`.
+pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    let mut waiting = vec![value];
+    std::iter::from_fn(move || {
+        let value = waiting.pop()?;
+        match value {
+            ConstantValue::Unary(_, of)
+            | ConstantValue::Boxed(_, of, _)
+            | ConstantValue::BoxRead(_, of)
+            | ConstantValue::Field(of, _, _)
+            | ConstantValue::Octets { read: of, .. }
+            | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
+            ConstantValue::Binary(_, left, right)
+            | ConstantValue::Entry(left, right, _)
+            | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
+            ConstantValue::Choice(parts) => waiting.extend(parts.iter()),
+            ConstantValue::Struct(_, fields) => {
+                waiting.extend(fields.iter().map(|(_, value)| value))
+            }
+            ConstantValue::List(values)
+            | ConstantValue::Tuple(values)
+            | ConstantValue::Set(values, _)
+            | ConstantValue::Dict(values, _) => waiting.extend(values),
+            _ => {}
+        }
+        Some(value)
+    })
+}
+
+/// What the constant expression `used` comes to, as [`super::typed`] reads
+/// it, with the value functions it calls evaluated. [`Fault::NotConstant`]
+/// where it names what is known only when the program runs, in a part that is
+/// not evaluated too (GEN-8c).
+pub(crate) fn computed(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<Typed, Fault> {
+    compute(used, expected, scope, None, false)
+}
+
+/// EXPR-9, GEN-10: the generic slot identifies dictionary braces, but
+/// its pack has yet to supply the types of the entries.
+pub(crate) fn computed_dictionary(used: (OwnerId, Use), scope: &Scope) -> Result<Typed, Fault> {
+    compute(used, None, scope, None, true)
+}
+
+/// GEN-2d, EXPR-6: compute only the value of a generic default or its guard.
+/// The typer checks operators in skipped operands on the original source.
+pub(crate) fn computed_default(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<Typed, Fault> {
+    compute(used, expected, scope, Some(used.0), false)
+}
+
+fn compute(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+    default_owner: Option<OwnerId>,
+    dictionary: bool,
+) -> Result<Typed, Fault> {
+    Ok(follow_calls(
+        used,
+        expected,
+        scope,
+        Calls {
+            checked_owner: default_owner,
+            ..Calls::default()
+        },
+        dictionary,
+    )?
+    .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
+}
+
+/// EXPR-9: look inside calls too, even if the callee discards the argument.
+pub(crate) fn contains_braces(body: &OwnerBody, root: Use) -> bool {
+    super::contains_aggregate(body, root, super::Aggregate::Braces)
+}
+
+/// GEN-8c, CTRL-10, EXPR-6: follow the whole argument so guards see
+/// preceding lets. Only explicit decisions exclude a subtree, even if
+/// evaluation stops later at an error or an unknown value.
+pub(crate) fn skipped_in_argument(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Vec<Location> {
+    // Only braces need this second reading alongside the type check.
+    let body = scope.program.body_tree.owner(used.0);
+    if !contains_braces(body, used.1) {
+        return Vec::new();
+    }
+    let skipped = Rc::new(RefCell::new(Vec::new()));
+    let calls = Calls {
+        checked_owner: Some(used.0),
+        skipped: Some(skipped.clone()),
+        ..Calls::default()
+    };
+    let _ = follow_calls(used, expected, scope, calls, false);
+    skipped.take()
+}
+
+/// CTRL-10, LEX-12: distinguish a reading that reached the selected
+/// expression but could not fold it from one we could not follow at all.
+/// Only the latter needs a conservative search for zone dependencies.
+fn follow_calls(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+    calls: Calls,
+    dictionary: bool,
+) -> Result<Option<Typed>, Fault> {
+    let at = super::at(scope.program, used)?;
+    let root = at.location(scope.file);
+    if names(at, |name| runtime_name(name, scope, root)) {
+        return Err(Fault::NotConstant);
+    }
+    // What a part comes to with calls followed is not what an ordinary
+    // reading holds it as, so this reading keeps its own.
+    let constants = Constants {
+        defer_type_queries: scope.constants.defer_type_queries,
+        folded_structs: scope.constants.folded_structs.clone(),
+        defer_comparisons: scope.constants.defer_comparisons,
+        left_out: RefCell::new(super::Followed::in_view(
+            scope.constants.left_out.borrow().view(),
+        )),
+        followed: Some(calls),
+        settled: scope.constants.settled.clone(),
+        ..Constants::default()
+    };
+    let calling = Scope {
+        constants: &constants,
+        ..*scope
+    };
+    let read = if dictionary {
+        super::braced(at.own(), super::Keyed::Key, None, &calling)
+    } else {
+        super::typed(used, expected, &calling)
+    };
+    match read {
+        Err(Fault::NotConstant) => Ok(None),
+        // A constant that fails is reported where it is declared, and says
+        // nothing more here (ERR-9).
+        Err(Fault::Failed)
+            if !names(at, |at| {
+                names_constant_of(at, scope).is_some_and(|key| fails_to_evaluate(scope, key))
+            }) =>
+        {
+            Ok(Some(failure(expected)))
+        }
+        read => read.map(Some),
+    }
+}
+
+/// The value of the constant `key` of a module, where value functions compute
+/// the expression `at` it is declared with, as a value of its type `ty`
+/// (UNIT-13). If evaluation finishes without a concrete value, `hold`
+/// retains its offset dependency. Pass `None` if we could not follow it.
+pub(super) fn of_constant(
+    key: (usize, usize),
+    at: At,
+    ty: Option<&Type>,
+    scope: &Scope,
+    hold: impl FnOnce(Option<bool>) -> Typed,
+) -> Result<Typed, Fault> {
+    let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
+        return Ok(hold(None));
+    };
+    let Ok(Some(read)) = follow_calls(
+        (at.owner, at.used),
+        Some(ty),
+        scope,
+        Calls::default(),
+        false,
+    ) else {
+        return Ok(hold(None));
+    };
+    if read.failed {
+        return Err(Fault::Failed);
+    }
+    let needs_offset = read.needs_offset;
+    let Some(read) = settled(read, ty, scope) else {
+        return Ok(hold(Some(needs_offset)));
+    };
+    let mut kept = scope.constants.settled.borrow_mut();
+    kept.insert(key, read.clone());
+    Ok(read)
+}
+
+/// `read` as a value of `ty` that nothing is left to say of, a constant held
+/// by its name included. `None` for any other.
+pub(super) fn settled(read: Typed, ty: &Type, scope: &Scope) -> Option<Typed> {
+    let read = placed(read, ty, scope).ok()?;
+    (worked_out(&read.value) && !crate::type_facts::contains_unresolved_leaf(&read.value))
+        .then_some(read)
+}
+
+/// `read` as a value of `ty`, with the type its box holds (TYPE-8).
+pub(super) fn placed(read: Typed, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
+    let needs_offset = read.needs_offset;
+    let value = fit(read, Some(ty), scope.program)?;
+    Ok(Typed {
+        needs_offset,
+        ..Typed::of(value, Some(ty.clone()))
+    })
+}
+
+/// Whether evaluating `used`, given to a place of the type `expected`, fails
+/// whatever the names in it that a run gives come to (ERR-9). It looks into
+/// what a call or a constructor evaluates, `Settings(width: 4 // 0)`, though
+/// the whole is no value this reader holds. What it evaluates that names a
+/// generic value parameter is added to `waiting`: an instance decides
+/// whether that fails (GEN-7l).
+pub(crate) fn fails_in_part(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+    waiting: &mut Vec<ConstantValue>,
+) -> bool {
+    let Ok(at) = super::at(scope.program, used) else {
+        return false;
+    };
+    // EXPR-1, ERR-9: grouping preserves the context of a constructor.
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    // ERR-2, ERR-9: constructing either tag evaluates its payload, even
+    // where only an instance will supply the value of a generic parameter.
+    if let Some(Type::Result { value, error }) = expected.map(super::non_null)
+        && let Some(success) = crate::constant_terms::result_tag(at.body, at.used)
+        && let Term::Apply { inputs, .. } = at.term()
+        && let [input] = inputs.as_slice()
+        && input.role == Role::Positional
+    {
+        let side = if success { value } else { error };
+        return fails_in_part((at.owner, input.value), Some(side), scope, waiting);
+    }
+    match computed(used, expected, scope) {
+        Ok(read) if read.failed => return true,
+        Ok(read) if !matches!(read.value, ConstantValue::Unevaluated) => {
+            if symbolic(&read.value) {
+                waiting.push(read.value);
+            }
+            return false;
+        }
+        _ => {}
+    }
+    // EXPR-6: unary operands are mandatory. LEX-7 keeps the magnitude
+    // of the least i64 with its minus, as in the whole-expression reader.
+    if let Term::Apply {
+        head: Head::Identity(CoreName::Unary(operator)),
+        ..
+    } = at.term()
+        && let Some(input) = super::operand(at, Operand::Sole)
+    {
+        if *operator == UnaryOperator::Negate
+            && !walk::configured(at.body, at.used)
+            && walk::is_least_magnitude(at.body, input.value)
+        {
+            return false;
+        }
+        return fails_in_part(
+            (at.owner, input.value),
+            super::numeric_hint(expected),
+            scope,
+            waiting,
+        );
+    }
+    // EXPR-6: an unknown operand can prevent evaluation of the whole
+    // expression. Only inspect operands that must be evaluated.
+    if let Ok((left, right, op)) = super::operands(at) {
+        // GEN-5h, NUM-2: use the same per-operand types as constant folding.
+        let [left_hint, right_hint] = super::operand_hints(op, expected, left, right, scope)
+            .map(super::NumericHint::expected);
+        if fails_in_part((left.owner, left.used), left_hint.as_ref(), scope, waiting) {
+            return true;
+        }
+        if let Some(skip) = super::skipping(op)
+            && !matches!(computed((left.owner, left.used), left_hint.as_ref(), scope),
+                Ok(Typed { value: ConstantValue::Bool(b), .. }) if b != skip)
+        {
+            return false;
+        }
+        return fails_in_part(
+            (right.owner, right.used),
+            right_hint.as_ref(),
+            scope,
+            waiting,
+        );
+    }
+    let at = parts::constructor(at);
+    if let Term::Select {
+        subject: None,
+        arms,
+    } = at.term()
+    {
+        let boolean = Type::Scalar(Scalar::Bool);
+        for arm in arms {
+            let guard = match &arm.test {
+                Match::Boolean(guard) => {
+                    let read = computed((at.owner, *guard), Some(&boolean), scope);
+                    let Ok(read) = read else { return false };
+                    if read.failed {
+                        return true;
+                    }
+                    read.value
+                }
+                _ => ConstantValue::Bool(true),
+            };
+            match guard {
+                ConstantValue::Bool(true) => {
+                    let taken = at.to(arm.body).own();
+                    let given = match taken.term() {
+                        // CTRL-1: an `else if` is the arm itself, in no block.
+                        Term::Select { subject: None, .. } => taken.used,
+                        Term::Region {
+                            steps,
+                            tail: Some(tail),
+                        } if steps.is_empty() => tail_expression(at, *tail),
+                        _ => return false,
+                    };
+                    return fails_in_part((at.owner, given), expected, scope, waiting);
+                }
+                ConstantValue::Bool(false) => {}
+                guard => {
+                    if symbolic(&guard) {
+                        waiting.push(guard);
+                    }
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+    let inside = parts::constructed_fields(at, expected, scope)
+        .or_else(|| parts::elements(at, expected))
+        .or_else(|| given_to_a_call(at, scope));
+    // One whose type is not known here is not judged: a literal's value
+    // follows from it (EXPR-5).
+    inside.into_iter().flatten().any(|(part, ty)| {
+        ty.is_some_and(|ty| fails_in_part((part.owner, part.used), Some(&ty), scope, waiting))
+    })
+}
+
+/// What the call `at` of a function that is followed gives its parameters,
+/// each with the parameter's type.
+fn given_to_a_call<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<parts::Inside<'s>> {
+    let (function, inputs) = Function::called(at, scope)?;
+    let given = function.given(inputs).ok()?;
+    Some(
+        given
+            .filter_map(|(parameter, given)| {
+                Some((at.to(given?), function.type_of(parameter.annotation, scope)))
+            })
+            .collect(),
+    )
+}
+
+/// Whether `test` holds of a name written in the expression `at`.
+fn names(at: At, test: impl Fn(At) -> bool) -> bool {
+    walk::references(at.body, at.used).any(|used| test(at.to(used)))
+}
+
+/// Whether `at` names a parameter or a local whose value is known only when
+/// the program runs. A generic parameter's is an instance's, and `scope`
+/// knows that of a pass over fields or pack keys (CTRL-12, CTRL-16).
+fn runtime_name(at: At, scope: &Scope, root: Location) -> bool {
+    match bound(at, scope) {
+        Some((_, Binding::Local { at, kind })) => {
+            // CTRL-10: the evaluator binds each let inside this expression
+            // as it reaches it. An enclosing let remains a runtime read.
+            if *kind == LocalKind::Let
+                && root.file == at.file
+                && root.span.start <= at.span.start
+                && at.span.end <= root.span.end
+            {
+                return false;
+            }
+            *kind != LocalKind::GenericParameter
+                && !scope.arguments.iter().any(|(given, _)| given == at)
+                && (scope.parameter)(*at).is_none()
+        }
+        _ => false,
+    }
+}
+
+/// A constant of the type `expected` whose evaluation fails (ERR-9).
+fn failure(expected: Option<&Type>) -> Typed {
+    Typed {
+        failed: true,
+        ..Typed::unevaluated(expected.cloned())
+    }
+}
+
+/// Where the statements of a region end.
+enum End {
+    /// With a `return`, and the value it gives.
+    Return(Typed),
+    /// After the last, with the value of the region.
+    Tail(Typed),
+    /// After the last of a region with no value. It holds `true`, as an
+    /// expression that fails where what was evaluated does ([`owing`]).
+    Done(ConstantValue),
+    /// With an evaluation that fails.
+    Fails,
+}
+
+/// Whether evaluating `value`, which waits for a generic value parameter, may
+/// fail. To compare what cannot fail cannot either. The arm of a choice that
+/// does fail is held as [`failing`], which waits for nothing.
+fn may_fail(value: &ConstantValue) -> bool {
+    match value {
+        _ if is_failure(value) => true,
+        ConstantValue::Binary(operator, left, right) => {
+            !gives_a_bool(*operator) || may_fail(left) || may_fail(right)
+        }
+        // TYPE-8: the mark of a comparison of two `any` checks nothing.
+        ConstantValue::BoxRead(true, _) => value.marked_box().is_none_or(may_fail),
+        ConstantValue::Unary(UnaryOperator::Not, of)
+        | ConstantValue::Boxed(_, of, _)
+        | ConstantValue::BoxRead(false, of)
+        | ConstantValue::Field(of, _, _) => may_fail(of),
+        ConstantValue::Unary(..)
+        | ConstantValue::Entry(..)
+        | ConstantValue::Constructed { .. }
+        | ConstantValue::Octets { .. }
+        | ConstantValue::RangeLength(..) => symbolic(value),
+        ConstantValue::Choice(parts) => parts.iter().any(may_fail),
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| may_fail(value)),
+        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(may_fail),
+        // EXPR-9: an instance may make two members or two keys the same.
+        ConstantValue::Set(..) | ConstantValue::Dict(..) => symbolic(value),
+        _ => false,
+    }
+}
+
+/// Whether `operator` compares or connects, and gives a `bool`.
+fn gives_a_bool(operator: BinaryOperator) -> bool {
+    use BinaryOperator as Op;
+    matches!(
+        operator,
+        Op::Equal
+            | Op::NotEqual
+            | Op::Less
+            | Op::LessEqual
+            | Op::Greater
+            | Op::GreaterEqual
+            | Op::And
+            | Op::Or
+    )
+}
+
+/// Whether evaluating `value` always evaluates `part`: what an `&&`, an `||`
+/// or a choice may skip does not count (EXPR-6, CTRL-10).
+fn evaluates(value: &ConstantValue, part: &ConstantValue) -> bool {
+    if value.same(part) == Some(true) {
+        return true;
+    }
+    match value {
+        ConstantValue::Unary(_, of)
+        | ConstantValue::Boxed(_, of, _)
+        | ConstantValue::BoxRead(_, of)
+        | ConstantValue::Field(of, _, _)
+        | ConstantValue::Octets { read: of, .. }
+        | ConstantValue::Constructed { from: of, .. } => evaluates(of, part),
+        ConstantValue::Binary(BinaryOperator::And | BinaryOperator::Or, left, _) => {
+            evaluates(left, part)
+        }
+        ConstantValue::Binary(_, left, right)
+        | ConstantValue::Entry(left, right, _)
+        | ConstantValue::RangeLength(left, right) => {
+            evaluates(left, part) || evaluates(right, part)
+        }
+        ConstantValue::Choice(parts) => {
+            let [guard, then, otherwise] = &**parts;
+            evaluates(guard, part) || evaluates(then, part) && evaluates(otherwise, part)
+        }
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(|value| evaluates(value, part)),
+        _ => false,
+    }
+}
+
+/// `value`, which is given after `owed` was evaluated. EXPR-2 evaluates each
+/// argument and a `let` its initializer, read or not, so where an instance
+/// makes `owed` fail this fails too (ERR-9, GEN-7l). A choice says so whose
+/// guard evaluates `owed` and whose two values are both `value`.
+fn owing(
+    owed: &ConstantValue,
+    value: ConstantValue,
+    scope: &Scope,
+) -> Result<ConstantValue, Fault> {
+    if let ConstantValue::List(values) | ConstantValue::Tuple(values) = owed {
+        return values
+            .iter()
+            .try_fold(value, |value, owed| owing(owed, value, scope));
+    }
+    if !may_fail(owed) || matches!(value, ConstantValue::Unevaluated) || evaluates(&value, owed) {
+        return Ok(value);
+    }
+    copies(&value, scope)?;
+    copies(owed, scope)?;
+    let guard = match owed {
+        ConstantValue::Binary(operator, ..) if gives_a_bool(*operator) => owed.clone(),
+        _ => {
+            copies(owed, scope)?;
+            let owed = Box::new(owed.clone());
+            ConstantValue::Binary(BinaryOperator::Equal, owed.clone(), owed)
+        }
+    };
+    Ok(ConstantValue::Choice(Box::new([
+        guard,
+        value.clone(),
+        value,
+    ])))
+}
+
+/// `end`, which is come to after `owed` was evaluated ([`owing`]). The types
+/// are those of the region's own value and of what the function gives.
+fn after(
+    owed: &ConstantValue,
+    end: End,
+    (expected, result): (Option<&Type>, Option<&Type>),
+    scope: &Scope,
+) -> Result<End, Fault> {
+    let held = |read: Typed, ty: Option<&Type>| {
+        let uncomputed = matches!(owed, ConstantValue::Unevaluated);
+        if read.failed || (!uncomputed && !may_fail(owed)) {
+            return Ok(read);
+        }
+        // CTRL-10, ERR-12: check the selected return place before losing
+        // the value so a required read of a null box still fails.
+        let mut read = fitted(read, ty, scope)?;
+        if uncomputed || read.failed {
+            read.value = ConstantValue::Unevaluated;
+            return Ok(read);
+        }
+        Ok(Typed {
+            needs_offset: read.needs_offset,
+            ..Typed::of(owing(owed, read.value, scope)?, read.ty)
+        })
+    };
+    Ok(match end {
+        End::Return(read) => End::Return(held(read, result)?),
+        End::Tail(read) => End::Tail(held(read, expected)?),
+        End::Done(value) => End::Done(owing(owed, value, scope)?),
+        End::Fails => End::Fails,
+    })
+}
+
+/// What fails where it is evaluated, as an entry of an empty list does, and
+/// only there (`parts::read_out`).
+pub(super) fn failing() -> ConstantValue {
+    ConstantValue::Entry(
+        Box::new(ConstantValue::List(Vec::new())),
+        Box::new(ConstantValue::Int(0)),
+        Default::default(),
+    )
+}
+
+/// The failure kept by [`failing`] has no value for any instance.
+pub(super) fn is_failure(value: &ConstantValue) -> bool {
+    matches!(value, ConstantValue::Entry(of, _, _)
+        if matches!(&**of, ConstantValue::List(items) if items.is_empty()))
+}
+
+/// What a statement that ends so owes, its own value dropped: `true`, or an
+/// expression that fails where the statement does ([`End::Done`]).
+fn dropped(end: End, scope: &Scope) -> Result<ConstantValue, Fault> {
+    match end {
+        End::Done(owed) => Ok(owed),
+        End::Tail(read) if read.failed => Ok(failing()),
+        End::Tail(read) if !matches!(read.value, ConstantValue::Unevaluated) => {
+            owing(&read.value, ConstantValue::Bool(true), scope)
+        }
+        End::Fails => Ok(failing()),
+        End::Tail(_) | End::Return(_) => Err(Fault::NotConstant),
+    }
+}
+
+/// A call bound to one declaration, before deciding whether to read its body.
+struct NamedCall<'b> {
+    id: (usize, usize),
+    callee: At<'b>,
+    inputs: &'b [Input],
+}
+
+/// Resolve a named call for both evaluation and signature inspection.
+fn named_call<'b>(at: At<'b>, scope: &Scope) -> Option<NamedCall<'b>> {
+    let Term::Apply {
+        head: Head::Callable(callee),
+        inputs,
+    } = at.term()
+    else {
+        return None;
+    };
+    let callee = at.to(*callee).own();
+    let (
+        _,
+        Binding::Declarations {
+            module,
+            declarations,
+        },
+    ) = bound(callee, scope)?
+    else {
+        return None;
+    };
+    let [declaration] = declarations.as_slice() else {
+        return None;
+    };
+    Some(NamedCall {
+        id: (*module, *declaration),
+        callee,
+        inputs,
+    })
+}
+
+/// A function or operator whose signature the constant reader can inspect.
+struct Function<'b> {
+    interface: (OwnerId, &'b OwnerBody),
+    owner: OwnerId,
+    body: &'b OwnerBody,
+    file: FileId,
+}
+
+impl<'b> Function<'b> {
+    /// The signature and source file of one declaration.
+    fn of(scope: &Scope<'b>, (module, index): (usize, usize)) -> Option<Self> {
+        let unit = &scope.program.modules[module];
+        let declared = &unit.declarations[index];
+        let owner = declared.owner?;
+        let body = body_of(scope.program, owner)?;
+        Some(Self {
+            owner,
+            interface: (owner, body),
+            body,
+            file: unit.files[declared.file].file,
+        })
+    }
+
+    /// The value function whose body the constant reader can follow.
+    fn called(at: At<'b>, scope: &Scope<'b>) -> Option<(Self, &'b [Input])> {
+        let call = named_call(at, scope)?;
+        let (module, index) = call.id;
+        let declared = &scope.program.modules[module].declarations[index];
+        let target = match declared.kind {
+            DeclarationKind::Function(FunctionRole::Value) => call.id,
+            // GEN-5, UNIT-13, UNIT-14: before signatures are complete a
+            // size can already need this application's implementation.
+            // Follow only an unambiguous value body. The typing pass still
+            // checks admission and the operator's public contract.
+            DeclarationKind::Operator => {
+                let candidates = scope.constants.left_out.borrow();
+                let choices = super::operator_calls::selectable(
+                    scope.program,
+                    (at.owner, at.used),
+                    call.id,
+                    candidates.candidates(),
+                );
+                let [only] = choices.as_slice() else {
+                    return None;
+                };
+                if !matches!(
+                    scope.program.modules[only.0].declarations[only.1].kind,
+                    DeclarationKind::Implementation(FunctionRole::Value, _)
+                ) {
+                    return None;
+                }
+                *only
+            }
+            _ => return None,
+        };
+        let mut function = Self::of(scope, target)?;
+        if target != call.id {
+            // GEN-4: callers use the operator's labels, even when the
+            // implementation gives its parameters different names.
+            function.interface = Self::of(scope, call.id)?.interface;
+        }
+        let body = function.body;
+        let conditional =
+            |(slot, _): &(Slot, Use)| matches!(slot, Slot::Requires | Slot::Expect(_));
+        let followed = body.declaration.generics.is_empty()
+            && body.declaration.recovered_configuration.is_empty()
+            && !body.roots.iter().any(conditional);
+        followed.then_some((function, call.inputs))
+    }
+
+    /// The type written at `written` of the declaration.
+    fn type_of(&self, written: Option<Use>, scope: &Scope) -> Option<Type> {
+        written_type(
+            (self.owner, self.body, written?),
+            scope.program,
+            self.file,
+            scope.constants,
+        )
+    }
+
+    /// GEN-6g: prefer the candidate's default, retaining the owner of
+    /// an inherited expression. GEN-6a matches options by name even if
+    /// the candidate adds options or declares them in another order.
+    fn default_at(&self, slot: usize, parameter: &Binder) -> Option<At<'b>> {
+        let (owner, body) = self.interface;
+        if let Some(used) = default_of(self.body, parameter) {
+            return Some(At {
+                owner: self.owner,
+                body: self.body,
+                used,
+            });
+        }
+        if owner == self.owner {
+            return None;
+        }
+        let public = &body.declaration;
+        let inherited = if parameter.policy == Policy::Configuration {
+            named(&public.configuration, &parameter.parameter_name()?.text)?.1
+        } else {
+            public
+                .parameters
+                .get(slot - self.body.declaration.configuration.len())?
+        };
+        let used = default_of(body, inherited)?;
+        Some(At { owner, body, used })
+    }
+
+    /// EXPR-2, FN-18: configuration entries bind by name in braces.
+    /// GEN-4: ordinary labels belong to the public signature, but the
+    /// values initialize the selected body's own parameters.
+    fn given(
+        &self,
+        inputs: &[Input],
+    ) -> Result<impl Iterator<Item = (&'b Binder, Option<Use>)>, Fault> {
+        let configuration = &self.body.declaration.configuration;
+        let parameters = &self.interface.1.declaration.parameters;
+        let own = &self.body.declaration.parameters;
+        if parameters.len() != own.len() {
+            return Err(Fault::NotConstant);
+        }
+        let mut given = vec![None; configuration.len() + parameters.len()];
+        let mut positional = configuration.len()..given.len();
+        for input in inputs {
+            let slot = match &input.role {
+                Role::Configuration(label) => {
+                    named(configuration, &label.text).map(|(index, _)| index)
+                }
+                Role::Labelled(label) => {
+                    named(parameters, &label.text).map(|(index, _)| configuration.len() + index)
+                }
+                Role::Positional => positional.next(),
+                _ => None,
+            };
+            let place = slot.and_then(|index| given.get_mut(index));
+            let Some(place) = place.filter(|place| place.is_none()) else {
+                return Err(Fault::NotConstant);
+            };
+            *place = Some(input.value);
+        }
+        Ok(configuration.iter().chain(own).zip(given))
+    }
+}
+
+/// EXPR-6, LEX-12: prove the type of a call that a guard may skip even
+/// where we cannot compute its argument or follow its body. For an operator
+/// require a single visible implementation with a matching signature.
+pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
+    // EXPR-6: each plain `!` takes and returns bool. Only the type
+    // matters here, so no negation needs the value of the skipped call.
+    let mut at = at.to(walk::ungrouped(at.body, at.used));
+    while let Term::Apply {
+        head: Head::Identity(super::CoreName::Unary(UnaryOperator::Not)),
+        inputs,
+    } = at.term()
+    {
+        let [input] = inputs.as_slice() else {
+            return false;
+        };
+        if input.role != Role::Operand(super::Operand::Sole) || walk::configured(at.body, at.used) {
+            return false;
+        }
+        at = at.to(walk::ungrouped(at.body, input.value));
+    }
+    let Some(NamedCall {
+        id,
+        callee,
+        inputs: [input],
+    }) = named_call(at, scope)
+    else {
+        return false;
+    };
+    if input.role != Role::Positional || !matches!(callee.term(), Term::Ref(_)) {
+        return false;
+    }
+    let Some(argument) = temporal_argument(at.to(input.value)) else {
+        return false;
+    };
+    let program = scope.program;
+    let accepts = |id| {
+        let Some(function) = Function::of(scope, id) else {
+            return false;
+        };
+        let body = function.body;
+        let [parameter] = body.declaration.parameters.as_slice() else {
+            return false;
+        };
+        if parameter.policy != Policy::Parameter
+            || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
+            || !body.declaration.configuration.is_empty()
+            || body.root(Slot::Requires).is_some()
+            || function.type_of(body.root(Slot::Result), scope) != Some(Type::Scalar(Scalar::Bool))
+        {
+            return false;
+        }
+        // GEN-8: a lone type parameter is fixed by this argument.
+        match (
+            body.declaration.generics.as_slice(),
+            function.type_of(parameter.annotation, scope),
+        ) {
+            ([], Some(Type::Scalar(ty))) => ty == argument,
+            ([generic], Some(Type::Parameter { .. })) => generic.policy == Policy::GenericType,
+            _ => false,
+        }
+    };
+    match program.modules[id.0].declarations[id.1].kind {
+        DeclarationKind::Function(FunctionRole::Value) => accepts(id),
+        DeclarationKind::Operator if accepts(id) => {
+            let candidates = scope.constants.left_out.borrow();
+            let choices = super::operator_calls::selectable(
+                program,
+                (at.owner, at.used),
+                id,
+                candidates.candidates(),
+            );
+            matches!(choices.as_slice(), [only] if accepts(*only))
+        }
+        _ => false,
+    }
+}
+
+/// TYPE-2: a date or clock property has type i64 even where the literal
+/// has no compile-time value. Check the property on its actual scalar.
+pub(super) fn temporal_argument(at: At) -> Option<Scalar> {
+    let at = at.to(walk::ungrouped(at.body, at.used));
+    let (base, member) = match at.term() {
+        Term::Apply {
+            head: Head::Identity(super::CoreName::GetAttr),
+            ..
+        } => {
+            let base = super::operand(at, super::Operand::Base)?;
+            let key = super::operand(at, super::Operand::Key)?;
+            let Term::Atom(super::Literal::Member(name)) = at.to(key.value).term() else {
+                return None;
+            };
+            (at.to(base.value), Some(name))
+        }
+        _ => (at, None),
+    };
+    let Term::Atom(super::Literal::Temporal(text)) = base.term() else {
+        return None;
+    };
+    let (parts, scalar) = super::temporal(text)?;
+    if !parts.leaves_out_offset() {
+        return None;
+    }
+    if let Some(name) = member {
+        scalar.property(name)?;
+        return Some(Scalar::I64);
+    }
+    Some(scalar)
+}
+
+/// CTRL-10, EXPR-3: inspect a block in its lexical scope, extending
+/// the parameter types with the types of its lets. Do not evaluate an
+/// initializer just to determine the type of an unselected arm.
+pub(super) fn arm_type(at: At, scope: &Scope) -> super::OperandType {
+    let Term::Region { steps, tail } = at.term() else {
+        return super::arm_expression(at, scope);
+    };
+    let Some(tail) = tail else {
+        return super::OperandType::settled(None);
+    };
+    let mut locals = std::collections::HashMap::new();
+    for step in steps {
+        let Term::Bind { binder } = at.to(*step).own().term() else {
+            continue;
+        };
+        let Some(name) = binder.parameter_name() else {
+            continue;
+        };
+        let ty = match binder.annotation {
+            Some(written) => written_type(
+                (at.owner, at.body, written),
+                scope.program,
+                scope.file,
+                scope.constants,
+            ),
+            None => default_of(at.body, binder).and_then(|initial| {
+                let inner = Scope {
+                    parameter: &|key| locals.get(&key).cloned().or_else(|| (scope.parameter)(key)),
+                    ..*scope
+                };
+                super::arm_expression(at.to(initial), &inner).ty
+            }),
+        };
+        if let Some(ty) = ty {
+            locals.insert(Location::new(scope.file, name.span), ty);
+        }
+    }
+    let inner = Scope {
+        parameter: &|key| locals.get(&key).cloned().or_else(|| (scope.parameter)(key)),
+        ..*scope
+    };
+    super::arm_expression(at.to(tail_expression(at, *tail)), &inner)
+}
+
+/// CTRL-10, GEN-5h: the type of a name or call without reading its value.
+/// The scope keeps the declared types of parameters and preceding lets.
+pub(super) fn declared_operand_type(at: At, scope: &Scope) -> Option<Type> {
+    if let Term::Ref(_) = at.term() {
+        if let Binding::Local { at, .. } = bound(at, scope)?.1 {
+            return (scope.parameter)(*at);
+        }
+        let key = names_constant_of(at, scope)?;
+        let declaration = Function::of(scope, key)?;
+        return declaration.type_of(
+            crate::constant_terms::constant_type(declaration.body),
+            scope,
+        );
+    }
+    let (function, _) = Function::called(at, scope)?;
+    function.type_of(function.body.root(Slot::Result), scope)
+}
+
+/// A parameter's value, by where it is declared.
+type Local = (Location, Typed);
+
+/// A parameter whose default is still to be evaluated in its declaring body.
+type Omitted<'a> = (Location, Type, At<'a>);
+
+/// What the call `at` of a value function comes to, where `scope` follows
+/// calls. [`Fault::NotConstant`] for any other.
+pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    let (function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
+    let result = function
+        .type_of(function.body.root(Slot::Result), scope)
+        .ok_or(Fault::NotConstant)?;
+    let mut given = function.given(inputs)?;
+    invoke(&function, &result, scope, |_, parameter| {
+        let ty = function
+            .type_of(parameter.annotation, scope)
+            .ok_or(Fault::NotConstant)?;
+        let read = given
+            .next()
+            .ok_or(Fault::NotConstant)?
+            .1
+            .map(|used| held(at.to(used), Some(&ty), scope))
+            .transpose()?;
+        Ok((ty, read))
+    })
+}
+
+/// Bind the explicit and omitted parameters and charge the same budget
+/// whether the call receives written expressions or preselected operands.
+fn invoke(
+    function: &Function<'_>,
+    result: &Type,
+    scope: &Scope<'_>,
+    mut argument: impl FnMut(usize, &Binder) -> Result<(Type, Option<Typed>), Fault>,
+) -> Result<Typed, Fault> {
+    let calls = scope
+        .constants
+        .followed
+        .as_ref()
+        .ok_or(Fault::NotConstant)?;
+    Calls::spend(&calls.steps, 1, STEPS)?;
+    let body = function.body;
+    let root = At {
+        owner: function.owner,
+        body,
+        used: body.root(Slot::Body).ok_or(Fault::NotConstant)?,
+    };
+    // EXPR-2, LEX-12: even unused arguments and lets evaluate every
+    // element, including a zone whose offset only the run can supply.
+    let mut locals: Vec<Local> = Vec::new();
+    let mut left_out = Vec::new();
+    for (slot, parameter) in body
+        .declaration
+        .configuration
+        .iter()
+        .chain(&body.declaration.parameters)
+        .enumerate()
+    {
+        if !matches!(parameter.policy, Policy::Parameter | Policy::Configuration)
+            || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
+        {
+            return Err(Fault::NotConstant);
+        }
+        let name = parameter.parameter_name().ok_or(Fault::NotConstant)?;
+        let declared = Location::new(function.file, name.span);
+        let (ty, given) = argument(slot, parameter)?;
+        match given {
+            Some(read) => {
+                if read.failed || read.needs_offset {
+                    return Ok(passed_on(&read, result));
+                }
+                locals.push((declared, read));
+            }
+            None => match function.default_at(slot, parameter) {
+                Some(default) => left_out.push((declared, ty, default)),
+                // UNIT-8: a nullable parameter that is left out is null.
+                None if matches!(ty, Type::Nullable(_)) => {
+                    locals.push((declared, Typed::of(ConstantValue::Null, Some(ty))));
+                }
+                None => return Err(Fault::NotConstant),
+            },
+        }
+    }
+
+    // What is read of the function itself, its defaults among it, is read
+    // inside the call, and is counted before it is.
+    let nodes = left_out
+        .iter()
+        .map(|(_, _, default)| *default)
+        .chain([root])
+        .map(|at| at.body.origin(at.used.at).written_node_count as usize)
+        .sum::<usize>()
+        + CALL;
+    let outer = calls.nodes.get();
+    Calls::spend(&calls.nodes, nodes, NODES)?;
+    let read = evaluated(root, function.file, (locals, left_out), result, scope);
+    calls.nodes.set(outer);
+    read
+}
+
+/// OPS-12: follow an already selected concrete comparison before typed
+/// bodies and defaults have been published. Use the ordinary call budget.
+pub(crate) fn selected_comparison(
+    program: &Program,
+    view: Option<crate::TestCandidateScope>,
+    candidate: (usize, usize),
+    operator: (usize, usize),
+    ty: &Type,
+    operands: [&ConstantValue; 2],
+) -> Result<ConstantValue, Fault> {
+    let constants = Constants {
+        followed: Some(Calls::default()),
+        ..Constants::default()
+    };
+    constants.see(view);
+    let mut scope = Scope {
+        program,
+        file: program.modules[candidate.0].files
+            [program.modules[candidate.0].declarations[candidate.1].file]
+            .file,
+        parameter: &|_| None,
+        arguments: &[],
+        type_packs: &[],
+        present: &[],
+        constants: &constants,
+    };
+    let mut function = Function::of(&scope, candidate).ok_or(Fault::NotConstant)?;
+    function.interface = Function::of(&scope, operator)
+        .ok_or(Fault::NotConstant)?
+        .interface;
+    scope.file = function.file;
+    let Detail::Callable(signature) = &program.modules[candidate.0].details[candidate.1] else {
+        return Err(Fault::NotConstant);
+    };
+    let result = signature.result.as_ref().ok_or(Fault::NotConstant)?;
+    // FN-20: the typed evaluator checks expectations. The early reader
+    // cannot run this body before those expectations are available.
+    if function
+        .body
+        .roots
+        .iter()
+        .any(|(slot, _)| matches!(slot, Slot::Expect(_)))
+    {
+        return Err(Fault::NotConstant);
+    }
+    let mut operands = operands.into_iter();
+    let read = invoke(&function, result, &scope, |slot, _| {
+        let parameter = signature.parameters.get(slot).ok_or(Fault::NotConstant)?;
+        let value = if !parameter.configuration && !parameter.has_default {
+            let value = operands.next().ok_or(Fault::NotConstant)?;
+            Some(Typed::of(value.clone(), Some(ty.clone())))
+        } else {
+            None
+        };
+        Ok((parameter.ty.clone(), value))
+    })?;
+    if read.failed {
+        return Err(Fault::Failed);
+    }
+    Ok(read.value)
+}
+
+/// EXPR-2, LEX-12: a call can propagate a failure or an offset lookup
+/// immediately. An uncomputed argument alone tells us neither, so read
+/// the remaining arguments, defaults and selected body before using this.
+fn passed_on(read: &Typed, result: &Type) -> Typed {
+    Typed {
+        needs_offset: read.needs_offset,
+        failed: read.failed,
+        ..Typed::unevaluated(Some(result.clone()))
+    }
+}
+
+/// Evaluates the body at `root` of a function that gives `result`, with the
+/// parameters the call gives and the defaults of those it leaves out.
+fn evaluated(
+    root: At,
+    file: FileId,
+    (mut locals, left_out): (Vec<Local>, Vec<Omitted<'_>>),
+    result: &Type,
+    scope: &Scope,
+) -> Result<Typed, Fault> {
+    let inside = Scope {
+        file,
+        parameter: &|_| None,
+        arguments: &[],
+        type_packs: &[],
+        ..*scope
+    };
+    // UNIT-8: a default is read where the function is declared.
+    for (declared, ty, default) in left_out {
+        let declaring = Scope {
+            file: scope.program.body_tree.files[default.body.key.file as usize].file,
+            ..inside
+        };
+        let read = match defaulted(default, &ty, &declaring) {
+            // GEN-6g: only a type mismatch leaves a nullable parameter
+            // its implicit null. An evaluation failure still propagates.
+            Err(Fault::Mismatch(_))
+                if default.owner != root.owner && matches!(ty, Type::Nullable(_)) =>
+            {
+                Typed::of(ConstantValue::Null, Some(ty))
+            }
+            read => read.map_err(unfit)?,
+        };
+        if read.failed || read.needs_offset {
+            return Ok(passed_on(&read, result));
+        }
+        locals.push((declared, read));
+    }
+    let given: Vec<(Location, Argument)> = (locals.iter())
+        .map(|(at, read)| (*at, constant(read.value.clone())))
+        .collect();
+    let arguments: Vec<(Location, &Argument)> =
+        given.iter().map(|(at, value)| (*at, value)).collect();
+    let parameter = |at: Location| {
+        locals
+            .iter()
+            .find(|(declared, _)| *declared == at)
+            .and_then(|(_, read)| read.ty.clone())
+    };
+    let scope = Scope {
+        parameter: &parameter,
+        arguments: &arguments,
+        ..inside
+    };
+    let types = (Some(result), Some(result));
+    let mut end = region(root, types.0, types.1, &scope)?;
+    for (_, given) in &locals {
+        end = after(&given.value, end, types, &scope)?;
+    }
+    match end {
+        End::Return(read) | End::Tail(read) => fitted(read, Some(result), &scope),
+        End::Done(_) => Err(Fault::NotConstant),
+        End::Fails => Ok(failure(Some(result))),
+    }
+}
+
+/// The default `at` of a parameter of the type `ty`.
+fn defaulted(at: At, ty: &Type, scope: &Scope) -> Result<Typed, Fault> {
+    let Some(calls) = &scope.constants.followed else {
+        return Err(Fault::NotConstant);
+    };
+    let key = (at.owner, at.used);
+    if calls.defaults.borrow().contains(&key) {
+        return Err(Fault::Reported);
+    }
+    calls.defaults.borrow_mut().push(key);
+    let read = held_with_fault(at, Some(ty), scope);
+    calls.defaults.borrow_mut().pop();
+    read
+}
+
+/// What an `if` read for its value, whose `arms` are at `at`, comes to where
+/// `scope` follows calls: the one its guards select. The others are not read
+/// here: the typing pass holds each to the type of the place (CTRL-10).
+pub(super) fn conditional(
+    at: At,
+    arms: &[Arm],
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Result<Typed, Fault> {
+    if scope.constants.followed.is_none() {
+        return Err(Fault::NotConstant);
+    }
+    // CTRL-10, NUM-1: even without an outer hint (notably for /),
+    // a floating arm gives an integer literal in its sibling that type.
+    let float = Type::Scalar(Scalar::F64);
+    let expected = expected
+        .or_else(|| (super::operand_type(at, scope).ty.as_ref() == Some(&float)).then_some(&float));
+    let end = decided(at, arms, (expected, None), scope, &mut |arm| {
+        let body = arm.ok_or(Fault::NotConstant)?;
+        let end = region(at.to(body), expected, None, scope)?;
+        if let End::Tail(read) = &end {
+            admitted(read, expected, scope)?;
+        }
+        Ok(end)
+    })?;
+    match end {
+        End::Tail(read) => Ok(read),
+        End::Fails => Ok(failure(expected)),
+        End::Done(_) | End::Return(_) => Err(Fault::NotConstant),
+    }
+}
+
+/// Whether `read` is a value of `expected`, or the fault that it is none.
+fn admitted(read: &Typed, expected: Option<&Type>, scope: &Scope) -> Result<(), Fault> {
+    if read.invalid_operands {
+        return Err(Fault::NotConstant);
+    }
+    copies(&read.value, scope)?;
+    fit(read.clone(), expected, scope.program).map(|_| ())
+}
+
+/// Follows an `if` whose `arms` are at `at`: `follow` is given the arm its
+/// guards select, or `None` where they select none. Where a guard waits for
+/// a generic value parameter it is asked for each way that may go, and what
+/// they come to is held as a choice between them.
+fn decided(
+    at: At,
+    arms: &[Arm],
+    types: (Option<&Type>, Option<&Type>),
+    scope: &Scope,
+    follow: &mut dyn FnMut(Option<Use>) -> Result<End, Fault>,
+) -> Result<End, Fault> {
+    let boolean = Type::Scalar(Scalar::Bool);
+    let mut arms = arms.iter();
+    while let Some(arm) = arms.next() {
+        let guard = match &arm.test {
+            Match::Boolean(guard) => held(at.to(*guard), Some(&boolean), scope)?,
+            Match::Default => return follow(Some(arm.body)),
+            _ => return Err(Fault::NotConstant),
+        };
+        if guard.failed {
+            return Ok(End::Fails);
+        }
+        match guard.value {
+            ConstantValue::Bool(true) => {
+                if let Some(calls) = &scope.constants.followed {
+                    for other in arms {
+                        if let Match::Boolean(test) = &other.test {
+                            calls.skip(at.to(*test), scope.file);
+                        }
+                        calls.skip(at.to(other.body), scope.file);
+                    }
+                }
+                return follow(Some(arm.body));
+            }
+            ConstantValue::Bool(false) => {
+                if let Some(calls) = &scope.constants.followed {
+                    calls.skip(at.to(arm.body), scope.file);
+                }
+            }
+            guard if symbolic(&guard) && worked_out(&guard) => {
+                if let Some(calls) = &scope.constants.followed {
+                    Calls::spend(&calls.steps, 1, STEPS)?;
+                }
+                let then = follow(Some(arm.body))?;
+                let otherwise = decided(at, arms.as_slice(), types, scope, follow)?;
+                return joined(guard, (then, otherwise), types, scope);
+            }
+            _ => return Err(Fault::NotConstant),
+        }
+    }
+    follow(None)
+}
+
+/// The two ways an `if` whose `guard` waits for an instance may end, as one.
+/// `expected` is the type of the region's own value, and `result` what the
+/// function gives, both known where a value the region ends with is the
+/// function's.
+fn joined(
+    guard: ConstantValue,
+    ends: (End, End),
+    (expected, result): (Option<&Type>, Option<&Type>),
+    scope: &Scope,
+) -> Result<End, Fault> {
+    let falls = |end: &End| matches!(end, End::Tail(_) | End::Done(_));
+    let returned = expected.is_some() && result.is_some() || !falls(&ends.0) && !falls(&ends.1);
+    if matches!(ends, (End::Fails, End::Fails)) {
+        // The guard may fail too, and nothing else it says is read.
+        return Ok(End::Fails);
+    }
+    if !returned && matches!(ends, (End::Return(_), _) | (_, End::Return(_))) {
+        return Err(Fault::NotConstant);
+    }
+    if expected.is_none() && result.is_some() && !returned {
+        // A statement's own value is dropped, and what it evaluates is not.
+        let (then, otherwise) = (dropped(ends.0, scope)?, dropped(ends.1, scope)?);
+        let nothing = |owed: &ConstantValue| matches!(owed, ConstantValue::Bool(true));
+        return Ok(End::Done(if nothing(&then) && nothing(&otherwise) {
+            owing(&guard, then, scope)?
+        } else {
+            ConstantValue::Choice(Box::new([guard, then, otherwise]))
+        }));
+    }
+    let ty = if returned { result } else { expected };
+    let read = |end: End| match end {
+        End::Return(read) | End::Tail(read) => fitted(read, ty, scope).map(Some),
+        End::Done(_) => Err(Fault::NotConstant),
+        End::Fails => Ok(None),
+    };
+    let (then, otherwise) = (read(ends.0)?, read(ends.1)?);
+    let own = |read: &Option<Typed>| read.as_ref().and_then(|read| read.ty.clone());
+    let (left, right) = (own(&then), own(&otherwise));
+    let ty = match (left, right) {
+        (Some(left), Some(right)) if left == right => left,
+        (Some(ty), None) if otherwise.is_none() => ty,
+        (None, Some(ty)) if then.is_none() => ty,
+        _ => return Err(Fault::NotConstant),
+    };
+    let needs_offset = then.iter().chain(&otherwise).any(|read| read.needs_offset);
+    let kept = |read: Option<Typed>| match read {
+        Some(read) if !read.failed => match read.value {
+            ConstantValue::Unevaluated => Err(Fault::NotConstant),
+            value => copies(&value, scope).map(|()| value),
+        },
+        _ => Ok(failing()),
+    };
+    let choice = ConstantValue::Choice(Box::new([guard, kept(then)?, kept(otherwise)?]));
+    let read = Typed {
+        needs_offset,
+        ..Typed::of(choice, Some(ty))
+    };
+    Ok(if returned {
+        End::Return(read)
+    } else {
+        End::Tail(read)
+    })
+}
+
+/// Follows the region at `at`, whose own value has the type `expected`.
+/// `result` is the type the enclosing function gives, and `None` where a
+/// `return` leaves no function that is followed.
+fn region(
+    at: At,
+    expected: Option<&Type>,
+    result: Option<&Type>,
+    scope: &Scope,
+) -> Result<End, Fault> {
+    let at = at.own();
+    match at.term() {
+        Term::Region { steps, tail } => statements(at, steps, *tail, (expected, result), scope),
+        _ => last(at, expected, result, scope),
+    }
+}
+
+/// Follows `steps` of the region `at` in order, and then its `tail`.
+fn statements(
+    at: At,
+    steps: &[Use],
+    tail: Option<Use>,
+    (expected, result): (Option<&Type>, Option<&Type>),
+    scope: &Scope,
+) -> Result<End, Fault> {
+    if let [step, rest @ ..] = steps {
+        let step = at.to(*step).own();
+        match step.term() {
+            Term::Bind { binder } if binder.policy == Policy::Let => {
+                let name = binder.parameter_name().ok_or(Fault::NotConstant)?;
+                let initial = default_of(at.body, binder).ok_or(Fault::NotConstant)?;
+                let written = match binder.annotation {
+                    Some(written) => Some(
+                        written_type(
+                            (at.owner, at.body, written),
+                            scope.program,
+                            scope.file,
+                            scope.constants,
+                        )
+                        .ok_or(Fault::NotConstant)?,
+                    ),
+                    None => None,
+                };
+                let read = held(at.to(initial), written.as_ref(), scope)?;
+                if read.failed {
+                    return Ok(End::Fails);
+                }
+                if read.needs_offset {
+                    return Err(Fault::NotConstant);
+                }
+                let declared = Location::new(scope.file, name.span);
+                let ty = read.ty;
+                let owed = read.value.clone();
+                let local = constant(read.value);
+                let mut arguments = scope.arguments.to_vec();
+                arguments.push((declared, &local));
+                let parameter = |at: Location| {
+                    if at == declared {
+                        ty.clone()
+                    } else {
+                        (scope.parameter)(at)
+                    }
+                };
+                let inner = Scope {
+                    parameter: &parameter,
+                    arguments: &arguments,
+                    ..*scope
+                };
+                let end = statements(at, rest, tail, (expected, result), &inner)?;
+                return after(&owed, end, (expected, result), scope);
+            }
+            Term::Leave { .. } => return last(step, None, result, scope),
+            Term::Select {
+                subject: None,
+                arms,
+            } => {
+                return decided(step, arms, (expected, result), scope, &mut |arm| {
+                    let mut owed = ConstantValue::Bool(true);
+                    if let Some(body) = arm {
+                        match region(at.to(body), None, result, scope)? {
+                            End::Tail(read) if read.failed => return Ok(End::Fails),
+                            end @ (End::Tail(_) | End::Done(_)) => owed = dropped(end, scope)?,
+                            end => return Ok(end),
+                        }
+                    }
+                    let end = statements(at, rest, tail, (expected, result), scope)?;
+                    after(&owed, end, (expected, result), scope)
+                });
+            }
+            _ => return Err(Fault::NotConstant),
+        }
+    }
+    match tail {
+        Some(tail) => last(at.to(tail_expression(at, tail)), expected, result, scope),
+        None => Ok(End::Done(ConstantValue::Bool(true))),
+    }
+}
+
+/// The expression of the `tail` of a region at `at`: a block's last one is
+/// written as a statement.
+pub(super) fn tail_expression(at: At, tail: Use) -> Use {
+    Use {
+        at: at.body.term_site(tail.term),
+        ..tail
+    }
+}
+
+/// Follows the last part of a region: a `return`, an `if` that may hold one,
+/// or the region's value.
+fn last(
+    at: At,
+    expected: Option<&Type>,
+    result: Option<&Type>,
+    scope: &Scope,
+) -> Result<End, Fault> {
+    match at.own().term() {
+        Term::Leave {
+            target: ReturnScope::Owner,
+            value: Some(given),
+        } if result.is_some() => Ok(End::Return(given_by(at.to(*given), result, scope)?)),
+        Term::Leave { .. } => Err(Fault::NotConstant),
+        Term::Select {
+            subject: None,
+            arms,
+        } if result.is_some() => {
+            decided(at, arms, (expected, result), scope, &mut |arm| match arm {
+                Some(body) => region(at.to(body), expected, result, scope),
+                None => Ok(End::Done(ConstantValue::Bool(true))),
+            })
+        }
+        _ => Ok(End::Tail(given_by(at, expected, scope)?)),
+    }
+}
+
+/// The value at `at` that a region ends with. EXPR-9: in a function that is
+/// followed, braces that repeat a member or a key with what this call gives
+/// fail (ERR-9). The function itself is right, and is not reported.
+fn given_by(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let calls = scope.constants.followed.as_ref();
+    match value(at, expected, scope) {
+        Err(Fault::Duplicate { .. }) if calls.is_some_and(|calls| calls.nodes.get() > 0) => {
+            Ok(failure(expected))
+        }
+        read => read,
+    }
+}
+
+/// The expression `at` as a value of `expected`, its place's type. Braces
+/// that repeat a member or a key fail ([`given_by`]).
+fn held(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    held_with_fault(at, expected, scope).map_err(unfit)
+}
+
+/// GEN-6g: keep a mismatch distinct until a caller has decided whether
+/// the operator's default applies.
+fn held_with_fault(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let read = match value(at, expected, scope) {
+        Err(Fault::Duplicate { .. }) => failure(expected),
+        read => read?,
+    };
+    fit_with_fault(read, expected, scope)
+}
+
+/// `read` as a value of `expected`, which it keeps as its type (EXPR-5).
+fn fitted(read: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    fit_with_fault(read, expected, scope).map_err(unfit)
+}
+
+fn fit_with_fault(read: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let read = read.read_at(expected);
+    if read.failed {
+        return Ok(failure(expected));
+    }
+    match expected {
+        Some(expected) => placed(read, expected, scope),
+        None => Ok(read),
+    }
+}
+
+/// A value of another type than its place's makes this no constant that is
+/// followed. What the program reports itself stays that.
+fn unfit(fault: Fault) -> Fault {
+    match fault {
+        Fault::Reported | Fault::Failed => fault,
+        _ => Fault::NotConstant,
+    }
+}
+
+/// `value` as the generic argument a scope gives a name.
+fn constant(value: ConstantValue) -> Argument {
+    Argument::Constant(Constant {
+        text: String::new(),
+        value,
+    })
+}

@@ -258,14 +258,30 @@ fn arguments_written_out_for_a_callers_pack_take_its_types() {
 fn a_call_keeps_the_pack_it_writes_for_a_callers_pack() {
     // GEN-29a (proposed): the call's pack is the written `...Us`, not one
     // entry for each argument written out for it.
-    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
     let checked = common::module(&format!(
         "{DECLARATIONS}const fn f<...Us{{2}}>(xs: tuple<...Us>) -> i64 => count<...Us>(xs[0], xs[1])
 test t {{ assert f((1, \"a\")) == 0 }}"
     ));
     assert!(!checked.rejected, "{}", checked.report);
+    assert_eq!(call_packs(&checked, "f"), [["Us"]]);
+}
+
+/// GEN-31.1–2: only the expected result supplies the pattern's element types.
+#[test]
+fn a_result_alone_binds_a_patterned_pack() {
+    let checked = common::module(
+        "const fn rows<...Ts>() -> list<tuple<...list<Ts>>> => []
+const fn use_rows() -> list<tuple<list<i64>, list<str>>> => rows()",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(call_packs(&checked, "use_rows"), [["i64", "str"]]);
+}
+
+/// The type packs retained on function calls in the given body.
+fn call_packs(checked: &common::Checked, name: &str) -> Vec<Vec<String>> {
+    use hgl_analyser::hir::{Callee, ExprKind, walk_statements};
     let mut packs = Vec::new();
-    walk_statements(&common::body(&checked, "f").statements, &mut |value| {
+    walk_statements(&common::body(checked, name).statements, &mut |value| {
         if let ExprKind::Call {
             callee: Callee::Function { type_packs, .. },
             ..
@@ -281,7 +297,7 @@ test t {{ assert f((1, \"a\")) == 0 }}"
             }
         }
     });
-    assert_eq!(packs, [["Us"]]);
+    packs
 }
 
 #[test]
@@ -484,6 +500,195 @@ impl const fn op_defaulted<...Ks>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bo
         &format!("{declared}test t {{ assert op_defaulted((0, \"\"), length: 2, side: \"bid\") }}"),
         "operator/operator.no_candidate",
     );
+}
+
+/// GEN-32, GEN-17c, FN-19. The candidate sees the keys of a named
+/// argument, a positional argument and a caller's whole named spread.
+#[test]
+fn operator_tuple_entries_retain_their_keys() {
+    let declared = r#"operator op_defaults<...Ks{1}>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+impl const fn op_defaults<...Ks{1}>(defaults: tuple<...Ks>, kwargs: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks) => true
+"#;
+    accepts(&format!(
+        r#"{declared}const fn forward<...Us{{1}}>(xs: tuple<...Us>) -> bool =>
+    op_defaults(xs, side: xs[0])
+const fn relay<...Us{{1}}>(xs: tuple<...Us>, named: ...{{Us}}) -> bool
+    requires "side" in arg_keys(Us) => op_defaults(xs, ...named)
+test named {{
+    assert forward((10,))
+    assert relay((10,), side: 20)
+}}"#
+    ));
+    accepts(&format!(
+        "{}test positional {{ assert op_defaults((10,), 20) }}",
+        declared.replace("\"side\"", "0")
+    ));
+    // The declaration must still prove the candidate's key requirement
+    // before an instance can supply the spread.
+    rejects_with(
+        &format!(
+            r#"{declared}const fn relay<...Us{{1}}>(xs: tuple<...Us>, named: ...{{Us}}) -> bool
+    requires "other" in arg_keys(Us) => op_defaults(xs, ...named)"#
+        ),
+        "operator/operator.no_candidate",
+    );
+    rejects_with(
+        &format!(
+            "{declared}const fn bad<...Us{{1}}>(xs: tuple<...Us>) -> bool => op_defaults(xs, other: xs[0])"
+        ),
+        "operator/operator.no_candidate",
+    );
+}
+
+/// GEN-8b, GEN-32. A fixed generic prefix leaves the named pack to
+/// the tuple. The public requirement sees the candidate's forwarded keys.
+#[test]
+fn a_public_operator_requirement_reads_a_whole_spread() {
+    let source = r#"operator keyed<T, ...Ks{1}>(tag: T, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks)
+impl const fn keyed<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "KEY" in arg_keys(Us) => keyedPREFIX(0, xs, ...named)
+"#;
+    for prefix in ["", "<i64>"] {
+        let relay = source.replace("PREFIX", prefix);
+        let valid = relay.replace("KEY", "side");
+        accepts(&format!(
+            "{valid}test t {{ assert relay((10,), side: 20) }}"
+        ));
+        rejects_with(
+            &relay.replace("KEY", "other"),
+            "operator/operator.no_candidate",
+        );
+        let too_few = valid.replace("Ks{1}", "Ks{2}");
+        rejects_with(&too_few, "type/pack.cardinality");
+    }
+}
+
+/// GEN-7c, GEN-8. The public operator or another candidate can claim
+/// a name before the candidate taking the tuple receives the spread.
+#[test]
+fn a_whole_spread_must_avoid_all_operator_selectors() {
+    let public = r#"operator keyed<const side: i64 = 0, ...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks)
+impl const fn keyed<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => keyed<0>(0, xs, ...named)
+"#;
+    rejects_with(public, "type/generic.argument_constant");
+    accepts(&public.replace("const side:", "const mode:"));
+    let braced = public.replace("keyed<0>", "keyed{side: 0}");
+    rejects_with(&braced, "type/generic.argument_constant");
+    accepts(&braced.replace("side:", "mode:"));
+
+    let candidate = public
+        .replace(
+            "impl const fn keyed<",
+            "impl const fn keyed<const mode: i64 = 0, ",
+        )
+        .replace("keyed<0>", "keyed{mode: 0}");
+    rejects_with(&candidate, "type/generic.argument_constant");
+    accepts(&candidate.replace("const side:", "const limit:"));
+
+    let sibling = r#"operator route<T, ...Ks{1}>(tag: T, xs: tuple<...Ks>, entries: ...{Ks}) -> bool
+impl const fn route<...Ks{1}>(tag: i64, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => true
+impl const fn route<const side: i64 = 0, ...Ks{1}>(tag: str, xs: tuple<...Ks>, entries: ...{Ks}) -> bool => false
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => route(0, xs, ...named)
+"#;
+    rejects_with(sibling, "type/generic.argument_constant");
+    accepts(&sibling.replace("const side:", "const mode:"));
+}
+
+/// FN-8, FN-18. After the callback, side belongs to its dependent pack.
+#[test]
+fn a_dependent_spread_can_name_an_operator_selector() {
+    let source = r#"operator route<const side: i64 = 0, ...Ps, ...As>(xs: tuple<...As>, f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool
+impl const fn route<...Ps, ...As>(xs: tuple<...As>, f: const fn(...{Ps}) -> bool, args: ...{As for f}) -> bool => true
+const fn g(side: i64) -> bool => side == 7
+const fn relay<...Us{1}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) => route(xs, g, ...named)
+test t { assert relay((1,), side: 7) }
+"#;
+    accepts(source);
+    let candidate = "impl const fn route<const side: i64 = 0, ";
+    accepts(&source.replace("impl const fn route<", candidate));
+}
+
+/// GEN-10, GEN-17c, GEN-32. Two distinct keys settle a range of one
+/// to two entries for both function calls and operator admission.
+#[test]
+fn required_keys_settle_a_whole_spreads_width() {
+    let signature = "pair_values<...Ks{2}>(xs: tuple<...Ks>, entries: ...{Ks}) -> bool";
+    let relay = r#"const fn relay<...Us{1:2}>(xs: tuple<...Us>, named: ...{Us}) -> bool
+    requires "side" in arg_keys(Us) && "size" in arg_keys(Us) => pair_values(xs, ...named)
+"#;
+    for receiver in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        let source = format!("{receiver}\n{relay}");
+        accepts(&format!(
+            r#"{source}test t {{ assert relay(("bid", 1), side: "ask", size: 2) }}"#
+        ));
+        let one = source.replace(r#" && "size" in arg_keys(Us)"#, "");
+        rejects_with(&one, "type/pack.cardinality");
+        let repeated = source.replace("\"size\"", "\"side\"");
+        rejects_with(&repeated, "type/pack.cardinality");
+    }
+}
+
+/// GEN-17a, GEN-32. A forwarding callback determines the candidate's names.
+#[test]
+fn operator_tuple_entries_do_not_override_callback_names() {
+    let source = r#"operator op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwargs: ...{Ks}) -> bool
+impl const fn op_both<...Ks>(xs: tuple<...Ks>, f: const fn(...{Ks}) -> i64, kwargs: ...{Ks}) -> bool
+    requires "side" in arg_keys(Ks) => true
+const fn relay<...Us{1}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> bool
+    CONDITION => op_both(xs, f, side: xs[0])
+"#;
+    let named = source.replace("CONDITION", r#"requires "side" in arg_keys(Us)"#);
+    accepts(&named);
+    // GEN-17a: a tuple equality supplies types and keeps the callback's keys.
+    let stated = named
+        .replace(", kwargs: ...{Ks}", "")
+        .replace(", side: xs[0]", "")
+        .replace("=> op_both", "&& tuple<...Us> == tuple<i64> => op_both");
+    accepts(&stated);
+    // GEN-17a, EXPR-7: the same naming source survives reconstruction.
+    let rebuilt = stated.replace("op_both(xs, f)", "op_both((xs[0],), f)");
+    accepts(&rebuilt);
+    accepts(&rebuilt.replace(" && tuple<...Us> == tuple<i64>", ""));
+    rejects_with(
+        &rebuilt.replace(r#""side" in arg_keys(Us) && "#, ""),
+        "operator/operator.no_candidate",
+    );
+    rejects_with(
+        &stated.replace(r#""side" in arg_keys(Us) && "#, ""),
+        "operator/operator.no_candidate",
+    );
+    rejects_with(
+        &source.replace("CONDITION", ""),
+        "operator/operator.no_candidate",
+    );
+    // GEN-7a.1, EXPR-7: the key proves no type. Only the corresponding
+    // member of the forwarded pack is known to fit each input.
+    let other = named
+        .replace("...Us{1}>", "...Us{1}, ...Vs{1}>")
+        .replace("(xs: tuple<...Us>", "(ys: tuple<...Vs>, xs: tuple<...Us>")
+        .replace("side: xs[0]", "side: ys[0]");
+    let pair = named
+        .replace("...Us{1}", "...Us{2}")
+        .replace("side: xs[0]", "side: xs[0], size: xs[1]");
+    accepts(&pair);
+    for wrong in [
+        named.replace("side: xs[0]", "side: 1"),
+        other,
+        pair.replace("size: xs[1]", "size: xs[0]"),
+    ] {
+        rejects_with(&wrong, "operator/operator.no_candidate");
+    }
 }
 
 #[test]
@@ -1235,12 +1440,50 @@ fn a_key_uses_only_the_pack_in_its_field() {
             a: list<tuple<...As, ...Ps>>
         }
         const fn direct() -> bool {
-            let s = S(left: [(true,): 1], a: [(true, [1], 1.5)])
+            let s = S(left: {(true,): 1}, a: [(true, [1], 1.5)])
             let keys: dict<tuple<bool>, i64> = s.left
             return true
         }\n",
     );
     assert!(!checked.rejected, "{}", checked.report);
+}
+
+/// TYPE-25.8, GEN-10d: each argument keeps a key's parts only where its own
+/// pack is used in a key, by the inferred split and not by its position.
+#[test]
+fn an_inferred_split_keeps_key_parts_in_the_pack_that_uses_them() {
+    use hgl_analyser::{Argument, Type};
+    let checked = common::module(
+        "struct Bond { id: str }
+        struct S<...As, ...Ps> {
+            left: tuple<...As>
+            right: set<tuple<...Ps>>
+        }
+        const fn f(b: Bond, held: set<tuple<Bond with key {.id}, Bond with key {.id}>>) -> bool {
+            let s = S(left: (b,), right: held)
+            let one: tuple<Bond> = s.left
+            let back: set<tuple<Bond with key {.id}, Bond with key {.id}>> = s.right
+            return true
+        }\n",
+    );
+    assert!(!checked.rejected, "{}", checked.report);
+    let local = common::body(&checked, "f")
+        .locals
+        .iter()
+        .find(|local| local.name == "s")
+        .unwrap();
+    let Type::Named {
+        arguments, widths, ..
+    } = &local.ty
+    else {
+        panic!("expected the inferred struct")
+    };
+    assert_eq!(widths.as_deref(), Some(&[1, 2][..]));
+    let keyed: Vec<_> = arguments
+        .iter()
+        .map(|argument| matches!(argument, Argument::Type(Type::Keyed(..))))
+        .collect();
+    assert_eq!(keyed, [false, true, true]);
 }
 
 /// UNIT-7, TYPE-5, GEN-10d: a default inherited through an ordinary
@@ -2135,11 +2378,11 @@ fn an_operator_given_with_written_arguments_is_tested_with_them() {
         &[
             (
                 "const fn f() -> i64 => call(e<str>)\n",
-                "type/type.mismatch e<str>",
+                "operator/operator.no_candidate e<str>",
             ),
             (
                 "const fn f() -> i64 => call(g<str>)\n",
-                "type/type.mismatch g<str>",
+                "operator/operator.no_candidate g<str>",
             ),
             (
                 "const fn f() -> i64 => call(h<str>)\n",
@@ -2169,6 +2412,67 @@ fn the_help_for_a_result_counts_no_named_pack() {
         "{}",
         checked.report
     );
+}
+#[test]
+fn an_equality_binds_a_pack() {
+    // GEN-3c condition 1, GEN-31 (proposed): the match of an equality's
+    // known side binds a pack that nothing has resolved.
+    for (declaration, call) in [
+        (
+            "const fn f<...Ts>() -> list<tuple<...Ts>> requires tuple<...Ts> == tuple<i64, str> => []",
+            "f()",
+        ),
+        (
+            "const fn f<...Ts>() -> list<tuple<...Ts>> requires tuple<i64, str> == tuple<...Ts> => []",
+            "f()",
+        ),
+        (
+            "const fn f<...Ts>() -> list<tuple<...Ts>>
+    requires tuple<...list<Ts>> == tuple<list<i64>, list<str>> => []",
+            "f()",
+        ),
+        (
+            "const fn f<...Ts>() -> list<tuple<...Ts>> requires Row<...Ts> == Row<i64, str> => []",
+            "f()",
+        ),
+        (
+            "const fn f<T, ...Ts>(x: T) -> list<tuple<...Ts>> requires T == tuple<...Ts> => []",
+            "f((1, \"a\"))",
+        ),
+        (
+            "operator f<T, R>(x: T) -> R
+impl const fn f<T, ...Ts>(x: T) -> list<tuple<...Ts>> requires T == tuple<...Ts> => []",
+            "f((1, \"a\"))",
+        ),
+        (
+            "const fn f<...As, ...Ts>(xs: ...As) -> list<tuple<...Ts>>
+    requires any X in types(As) { X == tuple<...Ts> } => []",
+            "f(1, (1, \"a\"))",
+        ),
+        // A pack one conjunct binds is known to the next.
+        (
+            "const fn f<T, U, ...Ts>(x: T) -> list<U>
+    requires U == tuple<...Ts> && T == list<tuple<...Ts>> => []",
+            "f([(1, \"a\")])",
+        ),
+    ] {
+        accepts(&format!(
+            "{declaration}\ntest t {{\n    let r = {call}\n    let typed: list<tuple<i64, str>> = r\n}}"
+        ));
+    }
+    // Two unresolved packs in one list bind neither (GEN-31, condition 3),
+    // `!` and `||` bind nothing (GEN-3c, condition 2), and a pack takes
+    // only a length its cardinality admits (GEN-10c).
+    for declaration in [
+        "const fn f<...As, ...Bs>() -> i64 requires tuple<...As, ...Bs> == tuple<i64, str> => 1",
+        "const fn f<...Ts>() -> i64 requires !(tuple<...Ts> == tuple<i64, str>) => 1",
+        "const fn f<...Ts>() -> i64
+    requires tuple<...Ts> == tuple<i64, str> || tuple<...Ts> == tuple<str> => 1",
+        "const fn f<...Ts{3}>() -> i64 requires tuple<...Ts> == tuple<i64, str> => 1",
+    ] {
+        let source = format!("{declaration}\nconst fn t() -> i64 => f()");
+        assert_eq!(codes(&source), ["type/generic.unresolved"], "{source}");
+    }
 }
 
 #[test]

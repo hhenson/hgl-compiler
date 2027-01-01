@@ -1,8 +1,8 @@
 module demo.deferred_arms
 
-# A branch composed as it is selected (FN-9) gives what a selection in it
-# gives, beside a branch that computes its result (CTRL-13, #2683). Each
-# expectation is the language's.
+# A branch with ordinary work of its own, evaluated in wiring (FN-3), gives what
+# a selection in it gives, beside a branch that computes its result (CTRL-13,
+# #2683). Each expectation is the language's.
 
 const fn checked(n: i64) -> result<i64, error> {
     if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }
@@ -166,8 +166,8 @@ test a_dictionary {
     ) == [
         {"a": 2},
         {"a": 1},
-        delta<dict<str, i64>>(updated: {"b": 2}, removed: ["a"]),
-        delta<dict<str, i64>>(updated: {"a": 2}, removed: ["b"]),
+        delta<dict<str, i64>>(updated: {"b": 2}, removed: {"a",}),
+        delta<dict<str, i64>>(updated: {"a": 2}, removed: {"b",}),
     ]
 }
 
@@ -178,4 +178,4 @@ test in_the_child_of_a_map {
     assert eval per_key([false, true, _, false], [true, _, false, _], [{"a": 7, "b": 9}], 1) ==
         [{"a": 8, "b": 10}, {"a": 7, "b": 9}, {"a": 7, "b": 9}, {"a": 8, "b": 10}]
 }
-# eval-run: compiler, 9 tests: Hgraph boundaries of deferred branches whose terminal forwards what an inner selection gives #2683
+# eval-run: compiler, 9 tests: Hgraph boundaries of branches with ordinary work whose terminal forwards what an inner selection gives #2683

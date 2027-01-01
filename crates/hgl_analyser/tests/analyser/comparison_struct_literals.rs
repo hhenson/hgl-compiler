@@ -147,7 +147,7 @@ fn a_literal_that_cannot_take_the_payloads_shape_keeps_its_rejection() {
             "type/null.context_type",
         ),
         (
-            "let t: tuple<dict<str, i64>, i64>? = ([\"a\": 1], 4)\n    assert t == ([null], 4)",
+            "let t: tuple<dict<str, i64>, i64>? = ({\"a\": 1}, 4)\n    assert t == ([null], 4)",
             "type/sequence.context_type",
         ),
         (
@@ -192,7 +192,8 @@ const fn keyed_named(rows: dict<i64, i64>) -> dict<i64, i64> => mod_(rows, {:})
 const fn keyed(rows: dict<i64, i64>) -> dict<i64, i64> => rows % {:}
 "#,
     );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let brackets = "m.hgl:11:59 local:warning/sequence.braces_expected EXPR-9";
+    assert_eq!(checked.summary(), [brackets], "{}", checked.report);
 }
 
 /// EXPR-19, EXPR-9: the module of #3666 as it was reported, beside the set
@@ -219,7 +220,14 @@ fn the_reported_overloads_take_a_brace_operand_in_either_order() {
                  {operator}(groups, {{{{1,}},}})\n",
                 overloads.replace("add_", operator)
             ));
-            assert_eq!(checked.summary(), NONE, "{overloads}: {}", checked.report);
+            let line = 3 + overloads.lines().count();
+            let brackets = format!("m.hgl:{line}:59 local:warning/sequence.braces_expected EXPR-9");
+            assert_eq!(
+                checked.summary(),
+                [brackets],
+                "{overloads}: {}",
+                checked.report
+            );
         }
     }
 }
@@ -310,6 +318,47 @@ const fn members() -> bool => joined(rhs: {p: 1}, lhs: {1, 2})
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// EXPR-19, TYPE-5, EXPR-9: a braced collection can supply the other
+/// operand's schema without taking a struct candidate's field names.
+#[test]
+fn symbols_and_named_calls_agree_on_two_braced_operands() {
+    let checked = module(
+        r#"struct Pair { p: i64 }
+impl const fn add_(lhs: Pair, rhs: dict<str, i64>) -> i64 => lhs.p
+impl const fn add_(lhs: Pair, rhs: set<i64>) -> i64 => lhs.p
+const fn dictionary() -> i64 => ({p: 1}) + ({"x": 1})
+const fn named_dictionary() -> i64 => add_({p: 1}, {"x": 1})
+const fn members() -> i64 => ({p: 1}) + ({1, 2})
+const fn named_members() -> i64 => add_({p: 1}, {1, 2})
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+
+    let checked = module(
+        r#"struct Pair { p: i64 }
+impl const fn add_(lhs: Pair, rhs: Pair) -> i64 => lhs.p + rhs.p
+impl const fn add_<V>(lhs: Pair, rhs: dict<str, V>) -> i64 => lhs.p
+const fn symbol(a: Pair) -> i64 => a + ({"p": "ok"})
+const fn named(a: Pair) -> i64 => add_(a, {"p": "ok"})
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-5d, FN-12, TYPE-9, TYPE-11: a lifted comparison takes the schema
+/// from the value held by the connection, on either side.
+#[test]
+fn lifted_operands_supply_their_held_struct_schema() {
+    let checked = module(
+        r#"struct Pair { p: i64 }
+fn direct(a: atomic<Pair>) -> bool => a == ({p: 1})
+fn reversed(a: atomic<Pair>) -> bool => ({p: 1}) == a
+fn window(w: rolling_window<Pair, 3>) -> bool => eq_(w, [{p: 1}])
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// FN-3, FN-12, TYPE-5: the other operand's block keeps its locals while the
 /// candidates of a brace literal are asked. Its atomic connection gives `T`
 /// the payload that `requires` names, as the connection's own name does. A
@@ -383,4 +432,85 @@ const fn kind(name: str, size: i64) -> str {{
     }
     let after = checked("", &format!("mul_(rhs: {block}, lhs: {{name: count}})"));
     assert_eq!(after.summary(), NONE, "{}", after.report);
+}
+
+/// EXPR-13, EXPR-3, TYPE-5: the right operand supplies its declared type
+/// before the left block is read. Only the read after the block checks
+/// whether the block assigned the local.
+#[test]
+fn a_left_field_literal_can_assign_the_right_operand() {
+    let check = |assignment: &str| {
+        module(&format!(
+            r#"struct Pair {{ p: i64 }}
+impl const fn add_(lhs: Pair, rhs: i64) -> i64 => lhs.p + rhs
+const fn sum() -> i64 {{
+    var n: i64
+    return ({{
+        {assignment}
+        ({{p: 2}})
+    }}) + n
+}}
+"#
+        ))
+    };
+    let assigned = check("n = 1");
+    assert_eq!(assigned.summary(), NONE, "{}", assigned.report);
+
+    let unassigned = check("");
+    let codes: Vec<_> = unassigned
+        .findings
+        .iter()
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(codes, ["name/binding.unassigned"], "{}", unassigned.report);
+}
+
+/// TYPE-5, EXPR-9, EXPR-10, EXPR-19: a parameter that cannot take
+/// field entries contributes no competing schema, even after inference.
+#[test]
+fn incompatible_places_leave_the_struct_schema() {
+    let checked = module(
+        r#"
+struct Pair { p: i64 }
+struct Holder<T> { item: T }
+impl const fn mul_(lhs: Pair, rhs: i64) -> Pair => lhs
+impl const fn mul_(lhs: Pair, rhs: set<i64>) -> Pair => lhs
+impl const fn mul_(lhs: Pair, rhs: Pair) -> Pair => rhs
+impl const fn mul_(lhs: Pair, rhs: list<i64>) -> Pair => lhs
+impl const fn div_<T>(lhs: Holder<T>, rhs: set<T>) -> Holder<T> => lhs
+impl const fn div_<T>(lhs: Holder<T>, rhs: Pair) -> Holder<T> => lhs
+const fn fields(a: Pair) -> Pair => a * ({p: 1})
+const fn named(a: Pair) -> Pair => mul_(a, {p: 1})
+const fn bound(h: Holder<i64>) -> Holder<i64> => h / ({p: 1})
+const fn bound_named(h: Holder<i64>) -> Holder<i64> => div_(h, {p: 1})
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-2, EXPR-3, EXPR-13, EXPR-19: a field initializer can assign
+/// a local before the next argument reads it in either spelling.
+#[test]
+fn a_field_assignment_reaches_the_next_argument() {
+    let checked = module(
+        r#"
+struct Left { field_only: i64 }
+impl const fn mod_(lhs: Left, rhs: i64) -> i64 => lhs.field_only + rhs
+const fn symbol() -> i64 {
+    var x: i64
+    return ({field_only: {
+        x = 5
+        1
+    }}) % x
+}
+const fn named() -> i64 {
+    var x: i64
+    return mod_({field_only: {
+        x = 5
+        1
+    }}, x)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

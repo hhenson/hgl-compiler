@@ -79,6 +79,7 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Delta(inner)
             | Type::Trace { cell: inner, .. }
             | Type::Nullable(inner)
+            | Type::Keyed(inner, _)
             | Type::StripNull(inner)
             | Type::Expansion { pattern: inner, .. }
             | Type::RollingWindow { value: inner, .. } => inside(inner),
@@ -367,7 +368,7 @@ pub fn walk_nested_calls(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(
 /// complete canonical arguments. Until the analyser compares types
 /// structurally (hgl-compiler#1041) a whole type is its canonical text
 /// ([`canonical`]). A type that is not whole, one that names a generic
-/// parameter, a function type or an unknown type, is its written-out
+/// parameter or an unknown type, is its written-out
 /// structure with each constant held by its value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeKey {
@@ -375,6 +376,11 @@ pub enum TypeKey {
     Whole(String),
     /// The structure of a type that is not whole.
     Open(String),
+    /// FN-17: a pack's entry that is a function given whole: the canonical
+    /// text of its type, and which function it is.
+    Function(String, Box<FunctionKey>),
+    /// MAP-7, FN-1: a pack entry passed as an ordinary callback input.
+    Ordinary(Box<TypeKey>, Option<String>),
 }
 
 impl TypeKey {
@@ -392,11 +398,40 @@ impl TypeKey {
         TypeKey::of(program, ty.trace_payload().as_ref().unwrap_or(ty))
     }
 
+    /// The key of an entry that a call gives a pack parameter (FN-8). A type
+    /// alone does not say which function an entry of function type is.
+    fn of_entry(program: &Program, entry: &PackInput) -> TypeKey {
+        match (TypeKey::of(program, &entry.ty), &entry.function) {
+            (TypeKey::Whole(text), Some(function)) => {
+                TypeKey::Function(text, Box::new(FunctionKey::of(program, function)))
+            }
+            (TypeKey::Whole(text), None) if matches!(entry.ty, Type::Function(_)) => {
+                TypeKey::Open(text)
+            }
+            (key, _) if entry.ordinary => TypeKey::Ordinary(
+                Box::new(key),
+                entry.constant.as_ref().map(|constant| constant.0.clone()),
+            ),
+            (key, _) => key,
+        }
+    }
+
     /// The canonical text of a whole type.
     pub fn whole(&self) -> Option<&str> {
         match self {
-            TypeKey::Whole(text) => Some(text),
+            TypeKey::Whole(text) | TypeKey::Function(text, _) => Some(text),
             TypeKey::Open(_) => None,
+            TypeKey::Ordinary(key, _) => key.whole(),
+        }
+    }
+
+    /// Whether a target can write what it stands for.
+    fn is_whole(&self) -> bool {
+        match self {
+            TypeKey::Whole(_) => true,
+            TypeKey::Open(_) => false,
+            TypeKey::Function(_, function) => function.is_whole(),
+            TypeKey::Ordinary(key, _) => key.is_whole(),
         }
     }
 }
@@ -422,6 +457,103 @@ impl ConstKey {
     }
 }
 
+impl ConstantValue {
+    /// TYPE-8, EXPR-7: the projection supplies its own box even when
+    /// there is no conversion or required null read to mark it.
+    pub fn is_box_projection(&self) -> bool {
+        match self {
+            Self::Field(_, _, source) | Self::Entry(_, _, source) => source.boxed,
+            _ => false,
+        }
+    }
+
+    /// TYPE-8, TYPE-14: whether this box is known to be present before its
+    /// contents are evaluated, so that a required read of it checks nothing.
+    pub fn is_present_box(&self) -> bool {
+        match self {
+            Self::Named { nullable, .. } => !nullable,
+            Self::Entry(_, _, source) | Self::Field(_, _, source) => {
+                source.boxed && !source.nullable
+            }
+            Self::Boxed(_, _, lifted) => !lifted,
+            _ => false,
+        }
+    }
+
+    /// TYPE-8, OPS-2: this deferred comparison, marked as one of two `any`.
+    /// A value does not say whether a present box was declared `any` or
+    /// `any?`, and the equality a program declares may be for one alone. The
+    /// mark is a further required read around each operand, which the
+    /// analyser's `box_read` never leaves around a present box or another
+    /// read. A comparison without it is of two `any?`. Any other value is
+    /// unchanged.
+    pub fn with_required_boxes(self) -> Self {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let takes_mark =
+            |value: &Self| matches!(value, Self::BoxRead(true, _)) || value.is_present_box();
+        match self {
+            Self::Binary(op @ (Equal | NotEqual), left, right)
+                if takes_mark(&left) && takes_mark(&right) =>
+            {
+                Self::Binary(
+                    op,
+                    Box::new(Self::BoxRead(true, left)),
+                    Box::new(Self::BoxRead(true, right)),
+                )
+            }
+            value => value,
+        }
+    }
+
+    /// What the mark of [`Self::with_required_boxes`] is around.
+    pub fn marked_box(&self) -> Option<&Self> {
+        match self {
+            Self::BoxRead(true, inner)
+                if matches!(**inner, Self::BoxRead(..)) || inner.is_present_box() =>
+            {
+                Some(inner)
+            }
+            _ => None,
+        }
+    }
+
+    /// The operands of a comparison that [`Self::with_required_boxes`]
+    /// marked, without their marks.
+    pub fn required_boxes(&self) -> Option<(&Self, &Self)> {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let Self::Binary(Equal | NotEqual, left, right) = self else {
+            return None;
+        };
+        left.marked_box().zip(right.marked_box())
+    }
+
+    /// TYPE-8, TYPE-14: a comparison whose boxes depend on a declaration
+    /// can be named and evaluated even though its Boolean is still unknown.
+    pub fn boxed_comparison(
+        &self,
+        program: &Program,
+    ) -> Option<(hir::BinaryOperator, &Self, &Self)> {
+        use hir::BinaryOperator::{Equal, NotEqual};
+        let Self::Binary(op @ (Equal | NotEqual), left, right) = self else {
+            return None;
+        };
+        let operand = |value: &Self| match value {
+            Self::Boxed(..) | Self::BoxRead(..) | Self::Null => true,
+            value if value.is_box_projection() => true,
+            Self::Named {
+                module,
+                declaration,
+                ..
+            } => matches!(
+                program.modules[*module].details.get(*declaration),
+                Some(Detail::Constant(ty)) if ty.is_any_box()
+            ),
+            _ => false,
+        };
+        (operand(left) && operand(right)).then_some((*op, left, right))
+    }
+}
+
 /// The text of a constant in an instance's key. One held by its name, a
 /// struct or what a call computes (UNIT-13), or a field or an entry of one,
 /// is the declaration it is read from: "The constant has that one value wherever
@@ -430,36 +562,91 @@ impl ConstKey {
 /// it would of one (GEN-2). The instances of a service are not so: what
 /// serves each is chosen by its value (SVC-3b), so who compares those asks
 /// the analyser's `Program::arguments_may_be_one` too.
-fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
+pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<String> {
     let all = |values: &[ConstantValue]| {
-        values
+        let mut texts = values
             .iter()
             .map(|value| declared_text(program, value))
-            .collect::<Option<Vec<String>>>()
-            .map(|texts| texts.join(", "))
+            .collect::<Option<Vec<String>>>()?;
+        // UNIT-13: names can tie before qualification. Sort whole entries
+        // so each dictionary key stays with its value.
+        if matches!(value, ConstantValue::Set(..) | ConstantValue::Dict(..)) {
+            texts.sort_unstable();
+        }
+        Some(texts.join(", "))
     };
     match value {
+        ConstantValue::BoxRead(required, value) => {
+            let read = if *required { "any" } else { "any?" };
+            Some(format!("{read}({})", declared_text(program, value)?))
+        }
+        // EXPR-6, GEN-8: keep each Boolean negation around the deferred
+        // comparison in the instance key.
+        ConstantValue::Unary(hir::UnaryOperator::Not, operand) => {
+            Some(format!("not({})", declared_text(program, operand)?))
+        }
+        // EXPR-6, GEN-8, GEN-13: and each connective and comparison of boxes,
+        // its operands in the order they are evaluated.
+        ConstantValue::Binary(operator, left, right) => {
+            use hir::BinaryOperator as Op;
+            let compares_boxes = || value.boxed_comparison(program).is_some();
+            let operation = match operator {
+                Op::And => "and",
+                Op::Or => "or",
+                Op::Equal if compares_boxes() => "eq",
+                Op::NotEqual if compares_boxes() => "ne",
+                _ => return None,
+            };
+            Some(format!(
+                "{operation}({}, {})",
+                declared_text(program, left)?,
+                declared_text(program, right)?
+            ))
+        }
         // LEX-12: one with its offset left out is no compile-time constant.
         ConstantValue::Named {
             module,
             declaration,
             offset_left_out: false,
+            ..
         } => {
             let owner = &program.modules[*module];
             let declared = &owner.declarations[*declaration];
             // Two tests may each declare the name (TST-1).
             Some(owner.qualified_declaration_name(&declared.name, declared.test_owner))
         }
+        ConstantValue::Boxed(ty, value, _) => Some(format!(
+            "any<{}>({})",
+            canonical(program, ty)?,
+            declared_text(program, value)?
+        )),
         ConstantValue::Octets { read, .. } => declared_text(program, read),
-        ConstantValue::Field(of, name) => Some(format!("{}.{name}", declared_text(program, of)?)),
-        ConstantValue::Entry(of, key) => Some(format!(
+        ConstantValue::Field(of, name, _) => {
+            Some(format!("{}.{name}", declared_text(program, of)?))
+        }
+        ConstantValue::Entry(of, key, _) => Some(format!(
             "{}[{}]",
             declared_text(program, of)?,
             declared_text(program, key)?
         )),
+        // GEN-13, UNIT-13: a field can name a module constant, just
+        // like a collection element. Qualify both the type and the names.
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, field)| Some(format!("{name}: {}", declared_text(program, field)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "{}({})",
+                canonical(program, ty)?,
+                entries.join(", ")
+            ))
+        }
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
+        ConstantValue::Set(values, _) => Some(format!("set[{}]", all(values)?)),
+        ConstantValue::Dict(values, _) => Some(format!("dict[{}]", all(values)?)),
         value => value.key(),
     }
 }
@@ -932,7 +1119,15 @@ fn anonymous_key(
             .specialization
             .pack_inputs
             .iter()
-            .map(|entry| Some((entry.parameter, &entry.key, canonical(program, &entry.ty)?)))
+            .map(|entry| {
+                Some((
+                    entry.parameter,
+                    &entry.key,
+                    canonical(program, &entry.ty)?,
+                    entry.ordinary,
+                    entry.constant.as_ref().map(|constant| &constant.0),
+                ))
+            })
             .collect::<Option<Vec<_>>>()?;
         // The same source lambda may close over different static
         // functions when its enclosing function is specialized.
@@ -1192,7 +1387,7 @@ impl Request<'_> {
                     (
                         entry.parameter,
                         entry.key.clone(),
-                        TypeKey::of(program, &entry.ty),
+                        TypeKey::of_entry(program, entry),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1226,11 +1421,9 @@ impl Request<'_> {
                         .any(|(given, key)| *given == slot && key.is_whole())
                 })
         });
-        let entries_whole = pack_entries.as_ref().is_none_or(|entries| {
-            entries
-                .iter()
-                .all(|(_, _, ty)| matches!(ty, TypeKey::Whole(_)))
-        });
+        let entries_whole = pack_entries
+            .as_ref()
+            .is_none_or(|entries| entries.iter().all(|(_, _, entry)| entry.is_whole()));
         let whole = arity
             && generics.iter().all(GenericArg::is_whole)
             && functions_given
@@ -1396,6 +1589,19 @@ impl InstanceSet {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Takes back what was entered for `key`, the last one entered.
+    pub(crate) fn forget(&mut self, declaration: (usize, usize), key: &InstanceKey) {
+        if let Some(Some(id)) = self.by_key.remove(key) {
+            self.instances.truncate(id.0);
+            if let Some(made) = self.by_declaration.get_mut(&declaration) {
+                made.pop();
+                if made.is_empty() {
+                    self.by_declaration.remove(&declaration);
+                }
+            }
+        }
+    }
+
     /// Whether analysis made `id`. One made later was made by the
     /// monomorphisation pass for a target (`monomorphise`).
     pub fn analysed(&self, id: InstanceId) -> bool {
@@ -1440,10 +1646,11 @@ impl Program {
         key: InstanceKey,
         made: Option<(CheckedInstance, Faults)>,
     ) -> Option<InstanceId> {
-        let mut set = self.instance_set.borrow_mut();
-        if let Some(found) = set.by_key.get(&key) {
-            return *found;
+        if let Some(found) = self.asked_instance(&key) {
+            return found;
         }
+        self.note_instance(declaration, &key);
+        let mut set = self.instance_set.borrow_mut();
         let id = made.map(|(checked, faults)| {
             let id = InstanceId(set.instances.len());
             set.instances.push(Arc::new(Instance {
@@ -1472,7 +1679,11 @@ impl Program {
     /// Marks the end of analysis in the table ([`InstanceSet::analysed`]).
     pub fn close_instances(&self) {
         let mut set = self.instance_set.borrow_mut();
-        set.analysed = Some(set.instances.len());
+        let made = set.instances.len();
+        let before = set.analysed.replace(made);
+        self.note_undo(|| {
+            move |program: &Program| program.instance_set.borrow_mut().analysed = before
+        });
     }
 
     /// The inputs that decide an instance: pack entries count only for a
@@ -1546,6 +1757,7 @@ pub(crate) fn by_value(ty: &Type) -> Type {
         Type::Atomic(inner) => Type::Atomic(part(inner)),
         Type::Delta(inner) => Type::Delta(part(inner)),
         Type::Nullable(inner) => Type::Nullable(part(inner)),
+        Type::Keyed(inner, parts) => Type::Keyed(part(inner), parts.clone()),
         Type::Trace { cell, style } => Type::Trace {
             cell: part(cell),
             style: *style,
@@ -1610,7 +1822,8 @@ impl CheckedInstance {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnswerKey, GenericArg, TypeKey};
+    use super::{AnswerKey, GenericArg, TypeKey, bounded_instance_key};
+    use crate::types::{Argument, Constant, ConstantValue, Type};
 
     fn candidate(requirements: Vec<AnswerKey>) -> AnswerKey {
         AnswerKey::Candidate {
@@ -1646,5 +1859,28 @@ mod tests {
         let open = candidate(vec![candidate(vec![AnswerKey::Stated(0)])]);
         assert!(!open.is_whole());
         assert_eq!(open.text(), None);
+    }
+
+    /// TYPE-25.6 preserves selector identity. GEN-13 and UNIT-13 compare
+    /// constant arguments by value across equivalent spellings.
+    #[test]
+    fn instance_keys_keep_selectors_and_compare_inner_arguments_by_value() {
+        let key = |text: &str, selector: &str| {
+            let tag = Type::Named {
+                widths: None,
+                name: "Tag".to_string(),
+                module: 0,
+                declaration: 1,
+                arguments: vec![Argument::Constant(Constant {
+                    text: text.to_string(),
+                    value: ConstantValue::Int(2),
+                })],
+                kind: crate::types::NamedKind::Struct,
+            };
+            let argument = Type::Keyed(Box::new(tag), vec![selector.to_string()]);
+            bounded_instance_key((0, 2), &[Argument::Type(argument)], &[], &[]).unwrap()
+        };
+        assert_eq!(key("2", ".id"), key("1 + 1", ".id"));
+        assert_ne!(key("2", ".id"), key("2", "type"));
     }
 }

@@ -19,7 +19,7 @@ fn buffer_pools_run_on_the_sdk() {
     write(&root, "hgl.toml", "source = ['src']\n");
     write(&root, "src/pools.hgl", SOURCE);
     let hgl = |arguments: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
             .current_dir(&root)
             .env(super::common::PROGRESS, "off")
             .args(arguments)

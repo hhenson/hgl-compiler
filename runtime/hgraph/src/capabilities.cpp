@@ -3,6 +3,7 @@
 
 #include <hgraph/runtime/diagnostic_path.h>
 #include <hgraph/runtime/node_scheduler.h>
+#include <hgraph/types/graph_wiring.h>
 #include <hglrt/capabilities.h>
 #include <hglrt/temporal.h>
 
@@ -11,10 +12,14 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace hglrt {
 
 namespace {
+
+/// The wiring of the root graph being wired on this thread; none outside one.
+thread_local hgraph::Wiring* root_wiring = nullptr;
 
 /// hgraph's levels, on spdlog's scale, of core's `LogLevel` members, in
 /// core's order.
@@ -63,6 +68,17 @@ hgraph::LoggerView logger_of(const hgraph::NodeView& node) {
 }
 
 } // namespace
+
+GlobalState run_store(hgraph::Wiring& wiring) {
+    return GlobalState{(root_wiring != nullptr ? *root_wiring : wiring).global_state()};
+}
+
+detail::RootWiring::RootWiring(hgraph::Wiring& root) noexcept
+    : before_(std::exchange(root_wiring, &root)) {}
+
+detail::RootWiring::~RootWiring() {
+    root_wiring = before_;
+}
 
 // ---- The logger ----------------------------------------------------------------
 
@@ -123,12 +139,8 @@ void DroppedWakeLog::finish() const noexcept {
 Scheduler::Scheduler(hgraph::NodeScheduler view, Hook hook, DroppedWakeLog drop_log)
     : view_(view), hook_(hook), drop_log_(drop_log) {}
 
-bool Scheduler::record_drop(datetime at, bool on_wall_clock) const {
-    if (on_wall_clock && (drop_log_.node == nullptr || drop_log_.node->evaluation_clock().supports_wall_clock())) {
-        return false; // Let hgraph handle real-time requests or an unbound view.
-    }
+void Scheduler::record_drop(datetime at) const {
     drop_log_.record(at);
-    return true;
 }
 
 std::optional<datetime> Scheduler::next_scheduled_time() const noexcept {
@@ -148,7 +160,8 @@ void schedule_Scheduler_duration_str__bool(const Scheduler& capability, duration
 
 void schedule_Scheduler_datetime_str__bool(const Scheduler& capability, datetime at,
                                            const std::optional<str>& tag, bool on_wall_clock) {
-    if (dropped(at, capability.view().now(), capability.hook()) && capability.record_drop(at, on_wall_clock)) {
+    if (dropped(at, capability.view().now(), capability.hook())) {
+        capability.record_drop(at);
         return;
     }
     capability.view().schedule(at, engine_tag(tag), on_wall_clock);
@@ -241,7 +254,7 @@ void require_store_key(std::string_view key, std::source_location where) {
 }
 
 bool has_GlobalState_str(const GlobalState& store, std::string_view key) {
-    return store.view().contains(key);
+    return detail::wired_call(WiredCall::has, key, [&] { return store.view().contains(key); });
 }
 
 error detail::store_missing(std::string_view key) {

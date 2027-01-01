@@ -267,6 +267,7 @@ impl DescriptorUse {
         match ty {
             // GEN-3d, TYPE-9, TYPE-16a: follow the operand.
             Type::Nullable(inner)
+            | Type::Keyed(inner, _)
             | Type::StripNull(inner)
             | Type::Atomic(inner)
             | Type::Delta(inner) => self.admits(inner),
@@ -331,6 +332,15 @@ impl Reader<'_> {
         self.reading_struct = false;
         self.value_function = false;
         self.read.clear();
+        let test = self.module.tests.iter().any(|test| test.owner == owner);
+        self.see_candidates(test);
+    }
+
+    /// Reads constants as what is `test` code of the module, or ordinary
+    /// code of it, sees the program's candidates (TST-1, UNIT-14).
+    fn see_candidates(&mut self, test: bool) {
+        let view = crate::TestCandidateScope::of(self.program, self.module, test);
+        self.constants.see(view);
     }
 
     pub(super) fn declaration(&mut self, declaration: &Declaration) -> Detail {
@@ -350,6 +360,7 @@ impl Reader<'_> {
             return Detail::Plain;
         };
         self.enter(self.module.files[declaration.file].file, owner);
+        self.see_candidates(declaration.test_only);
         let body = self.body();
         self.in_signature = true;
         self.reading_struct = declaration.kind == DeclarationKind::Struct;
@@ -959,6 +970,7 @@ impl Reader<'_> {
             parents,
             fields,
             members: Vec::new(),
+            versions: Vec::new(),
             field_agreements: Vec::new(),
         }
     }
@@ -996,8 +1008,26 @@ impl Reader<'_> {
     /// signature, a size or a default, is used as a value.
     pub(super) fn note_values_in(&mut self, expression: Use) {
         let body = self.body();
-        let named: Vec<(Location, Location)> = walk::written(body, [expression])
+        let written = walk::written(body, [expression]);
+        // EXPR-34: `T is S` asks of a type or of a value, so the name before
+        // `is` says nothing of its own kind.
+        let tested: std::collections::HashSet<TermId> = written
+            .iter()
+            .filter(|used| {
+                matches!(
+                    body.term(used.term),
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                        ..
+                    }
+                )
+            })
+            .filter_map(|used| super::first_operand(body, used.term))
+            .map(|left| walk::ungrouped(body, left).term)
+            .collect();
+        let named: Vec<(Location, Location)> = written
             .into_iter()
+            .filter(|used| !tested.contains(&used.term))
             .filter(|used| body.origin(used.site).form == WrittenForm::Name)
             .filter_map(|used| {
                 let reference = Use {
@@ -1091,9 +1121,17 @@ impl Reader<'_> {
     /// constraints.
     fn constrained(&mut self) {
         let body = self.body();
-        let Some(clause) = body.root(Slot::Requires) else {
-            return;
-        };
+        for clause in [Slot::Requires, Slot::OrderCondition]
+            .into_iter()
+            .filter_map(|slot| body.root(slot))
+        {
+            self.read_constraint_kinds(clause);
+        }
+    }
+
+    /// Read only kind evidence from a condition, including an order condition.
+    fn read_constraint_kinds(&mut self, clause: Use) {
+        let body = self.body();
         let written = walk::written(body, [clause]);
         // GEN-3 and GEN-13: read category operands before kinds settle.
         // This also follows a named type's argument kinds in Box<T>.

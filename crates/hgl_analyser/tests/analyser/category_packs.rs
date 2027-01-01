@@ -519,7 +519,7 @@ impl const fn typed(value: i64) -> i64 => 2
             [
                 ("warning/operator.candidates_tie", "GEN-6"),
                 ("operator/operator.no_candidate", "GEN-5"),
-                ("type/type.mismatch", "FN-17"),
+                ("operator/operator.ambiguous", "FN-17"),
                 ("warning/operator.candidates_tie", "GEN-6"),
             ],
             "{}",
@@ -550,13 +550,13 @@ fn a_more_specific_nonbinding_alternative_does_not_supply_a_callback_type() {
     // result may still determine identity's input type (GEN-2, FN-17).
     let declarations = r#"module m
 fn identity<T>(value: T) -> T => value
-fn fixed<const N: i64 = 0>(value: i64) -> i64 => N
+fn fixed<const N: i64>(value: i64) -> i64 => N
 fn select<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], i64} } => 3
 fn select_i64<...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], i64} } => 3
 fn result_known(value: i64) -> i64 => select_i64(identity, value)
-fn input_known(value: i64) -> i64 => select(fixed, value)
+fn input_known(value: i64) -> i64 => select(fixed<0>, value)
 "#;
     accepts(declarations);
     rejects(
@@ -1128,10 +1128,15 @@ fn existential_category_facts_need_a_guaranteed_element() {
 
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
-fn forwarded_value_pack_existence_is_checked_in_the_instance() {
-    // GEN-7: a forwarded FN-19 pack is checked in its concrete instance.
-    let packed = "module m\nstruct Label { text: str }\nconst fn inner<...Ts>(args: ...Ts) -> bool requires any T in types(Ts) { T in struct } => true\nconst fn outer<...Us>(args: ...Us) -> bool requires each U in types(Us) { U in struct } => inner(...args)\n";
+fn forwarded_value_pack_existence_is_stated_where_the_pack_is_given_on() {
+    // GEN-7c, GEN-10a: an `each` also holds for no argument, so it does not
+    // state the `any` (#2367). The call of `outer` is held to what it states.
+    let packed = "module m\nstruct Label { text: str }\nconst fn inner<...Ts>(args: ...Ts) -> bool requires any T in types(Ts) { T in struct } => true\nconst fn outer<...Us>(args: ...Us) -> bool requires any U in types(Us) { U in struct } => inner(...args)\n";
     accepts(packed);
+    rejects(
+        &packed.replace("requires any U", "requires each U"),
+        "constraint/requires.unmet",
+    );
     accepts(&format!(
         "{packed}test checks {{ assert outer(Label(text: \"a\")) }}"
     ));
@@ -1385,7 +1390,7 @@ fn nested_tuple_evidence_is_revisited_inside_the_named_containers() {
     // GEN-3: retain equations, without rereading values or guessing partitions.
     for (ty, value) in [
         ("list<tuple<...As, ...Bs>>", "[(1, \"a\")]"),
-        ("dict<str, tuple<...As, ...Bs>>", "[\"k\": (1, \"a\")]"),
+        ("dict<str, tuple<...As, ...Bs>>", "{\"k\": (1, \"a\")}"),
         ("tuple<...As, ...Bs>?", "(1, \"a\")"),
         ("tuple<tuple<...As, ...Bs>>", "((1, \"a\"),)"),
     ] {

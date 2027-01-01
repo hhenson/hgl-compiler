@@ -4,7 +4,6 @@
 //! short.
 
 use hgl_analyser::ServiceInstances;
-use std::path::PathBuf;
 
 use hgl_analyser::hir::{Expr, ExprKind, ServiceMember, walk_statements};
 use hgl_analyser::{Detail, Program};
@@ -113,7 +112,8 @@ fn golden(name: &str, files: &[(&str, &str)]) {
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let printed = printed(&sources, &lowered);
-    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let printed = super::golden::name_core_declarations(&program, &printed);
+    let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens")
         .join(format!("services_{name}.lowered"));
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
@@ -215,6 +215,9 @@ fn an_instance_called_and_not_bound_fails() {
 #[test]
 fn an_ordinary_choice_only_requires_the_selected_service() {
     for body in [
+        "if LIVE { return quotes{path: \"a\"}() }\n        return quotes{path: \"b\"}()",
+        "switch ROUTE { case 1: return quotes{path: \"a\"}() }\n        return quotes{path: \"b\"}()",
+        "let chosen = if LIVE { let pick = true\n            pick } else { false }\n        return if chosen { quotes{path: \"a\"}() } else { quotes{path: \"b\"}() }",
         "let chosen = LIVE\n        return if chosen { quotes{path: \"a\"}() } else { quotes{path: \"b\"}() }",
         "let chosen = ROUTE\n        switch chosen { case 1: return quotes{path: \"a\"}()
                          default: return quotes{path: \"b\"}() }",
@@ -281,14 +284,11 @@ fn a_test_with_no_bind_fails() {
     );
 }
 
-/// A module whose `VENUE` is a constant (UNIT-13) that a branch of a helper
-/// gives, which lowering does not work out.
+/// A module whose `VENUE` is a constant (UNIT-13) that a generic helper
+/// gives, which the constant reader does not follow.
 const UNREAD: &str = r#"module m
-const fn pick(prod: bool) -> str {
-    if prod { return "venue.a" }
-    return "venue.b"
-}
-const VENUE: str = pick(true)
+const fn same<T>(value: T) -> T => value
+const VENUE: str = same("venue.a")
 subscribe quotes(symbol: str) -> f64
 channel wire(send: i64) -> i64
 fn all(keys: set<str>) -> dict<str, f64> { when { } }
@@ -357,6 +357,106 @@ fn a_channel_call_whose_path_is_not_worked_out_fails() {
     assert_eq!(unread(both, "quotes(s)"), [PATH_UNREAD]);
 }
 
+/// SVC-16 items 2 and 3, SVC-3 item 2: checking positivity does not
+/// require a path. A skipped site supplies no member (SVC-13).
+#[test]
+fn a_skipped_call_with_an_unread_path_keeps_its_obligations() {
+    let check = |most: i64, read: &str| {
+        let text = format!(
+            r#"{UNREAD}
+fn entry(s: str) -> f64 => quotes(s)
+adaptor idle{{most: i64}} serves quotes {{
+    for i in 0..<0 {{ let skipped = burst{{max_burst: most}}(wire{{path: VENUE}}(1)) }}
+    {read}
+    quotes = all(quotes.keys)
+}}
+test t {{
+    bind idle{{most: {most}}}
+    let seen = eval entry(["x"])
+}}
+"#
+        );
+        failures(&[("m.hgl", &text)])
+    };
+    assert_eq!(
+        check(0, ""),
+        ["channel.receiving SVC-16 `most`: `max_burst` is more than zero, and this is 0"]
+    );
+    assert!(check(1, "").is_empty());
+    assert!(check(1, "if most > 2 { let state_of_link = wire.status }").is_empty());
+}
+
+/// SVC-13, SVC-17: the skipped site has no instance and takes no caller slot.
+#[test]
+fn a_member_input_is_not_a_second_caller() {
+    let text = r#"module m
+channel wire(send: i64) -> i64
+feed heard() -> i64
+feed other() -> i64
+adaptor idle{enabled: bool} serves heard {
+    for i in 0..<0 { let skipped = wire{path: "a"}(i) }
+    if enabled { for j in 0..<1 { let possible = wire{path: "b"}(j) } }
+    let status = wire.status
+    heard = 5
+}
+adaptor sender serves other { other = wire{path: "a"}(2) }
+adaptor echo serves wire { wire = wire.send }
+test t {
+    bind idle{enabled: true}
+    bind sender
+    bind echo at "a"
+    bind echo at "b"
+    let seen = eval heard()
+}
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let plan = only(lowered);
+        let names = instances(lowered);
+        let sent: Vec<_> = plan
+            .sends
+            .iter()
+            .map(|s| names[s.instance].as_str())
+            .collect();
+        assert_eq!(sent, ["wire at b", "wire at a"]);
+    });
+}
+
+/// CTRL-15, SVC-11 item 7, SVC-13: a guaranteed pass supplies the
+/// member even though construction still counts repeated calls.
+#[test]
+fn a_guaranteed_pass_needs_only_its_own_server() {
+    let text = r#"module m
+channel sink(send: i64)
+feed link() -> channel_status
+adaptor reader serves link {
+    for i in 0..<0 { sink{path: "a"}(i) }
+    for j in 0..<1 { sink{path: "b"}(j) }
+    link = sink.status
+}
+adaptor drains serves sink { }
+test t {
+    bind reader
+    bind drains at "b"
+    let seen = eval link()
+}
+"#;
+    for body in [
+        text.to_owned(),
+        text.replace("for j in 0..<1", "let end = 1\n    for j in 0..<end"),
+    ] {
+        planned(&[("m.hgl", &body)], |lowered| {
+            let plan = only(lowered);
+            assert_eq!(plan.sends.len(), 1);
+            assert_eq!(instances(lowered)[plan.sends[0].instance], "sink at b");
+            let sites = lowered
+                .services
+                .sites(declared(lowered.program, "m", "reader"))
+                .unwrap();
+            assert_eq!(sites.channels[0].composed, Composed::CountedAtConstruction);
+        });
+    }
+}
+
 /// A path that is not worked out fails only a run that reaches it.
 #[test]
 fn a_path_not_worked_out_and_not_reached_is_admitted() {
@@ -366,13 +466,10 @@ fn a_path_not_worked_out_and_not_reached_is_admitted() {
 /// A module whose `N` and `M` are constants that lowering does not work out.
 /// A graph or an adaptor called with `N` has an instance, which reads it, and
 /// one called with `N + 1` has none (GEN-2, UNIT-13).
-const UNMADE: &str = r#"module m
-const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
-const M: i64 = two(false)
+pub(super) const UNMADE: &str = r#"module m
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
+const M: i64 = same(3)
 subscribe quotes(symbol: str) -> f64
 subscribe lots<const K: i64>(symbol: str) -> f64
 subscribe second<const K: i64>(symbol: str) -> f64
@@ -397,6 +494,10 @@ fn sum<T>(a: T, b: T) -> T {
 }
 const LIVE: bool = false
 fn optional<const K: i64>(s: str) -> f64 => if LIVE { quotes(s) } else { 1.0 * K }
+fn early<const K: i64>(s: str) -> f64 {
+    if !LIVE { return 1.0 * K }
+    return quotes(s)
+}
 fn times<const K: i64>(s: str) -> f64 => quotes(s) * K
 fn outer<const K: i64>(s: str) -> f64 => times<K>(s)
 fn plain<const K: i64>(s: str) -> f64 => 1.0 * K
@@ -650,6 +751,8 @@ fn a_bound_adaptor_with_no_instance_fails() {
 #[test]
 fn an_unmade_graph_skips_its_dead_service_call() {
     assert!(unmade("", "optional<N + 1>(s)").is_empty());
+    // CTRL-5, SVC-11: the selected return excludes the fallback service.
+    assert!(unmade("", "early<N + 1>(s)").is_empty());
 }
 
 /// GEN-7: a symbol that a declared body leaves to its instances is taken to be
@@ -685,7 +788,7 @@ fn a_child_that_is_not_asked_for_is_admitted() {
         );
         failures(&[("m.hgl", &text)])
     };
-    let dict = ("dict<str, f64>", "[\"a\": 1.0]");
+    let dict = ("dict<str, f64>", "{\"a\": 1.0}");
     let row = ("list<f64, 2>", "[1.0, 2.0]");
     for (body, (input, given)) in [
         ("map(send<f64>, xs)\n    1.0", row),
@@ -828,6 +931,41 @@ fn a_burst_above_what_may_be_pending_fails() {
         failed,
         ["channel.receiving SVC-16 `most`: `max_burst` is more than zero, and this is 0"]
     );
+}
+
+/// SVC-16 item 4: the skipped call still checks a written queue limit
+/// even when the live call of the same channel has no burst limit.
+#[test]
+fn a_skipped_burst_checks_the_bound_servers_limit() {
+    let market = with(
+        MARKET,
+        "    let msgs = burst(",
+        "    while false { let unused = burst{max_burst: 20_000}(fix_channel(outbound(place.requests, quotes.keys))) }\n    let msgs = burst(",
+    );
+    let failed = failures(&[(market.0, &market.1), LIVE]);
+    assert_eq!(failed.len(), 1, "{failed:#?}");
+    assert!(
+        failed[0].starts_with("admission.max_burst SVC-16 `20_000`"),
+        "{failed:#?}"
+    );
+}
+
+/// SVC-3 item 2, SVC-16 item 4: a written queue limit makes an
+/// otherwise skipped path necessary for comparison.
+#[test]
+fn a_skipped_burst_must_resolve_which_queue_limit_applies() {
+    let market = with(
+        MARKET,
+        "export adaptor fix serves ticks, quotes, place {",
+        r#"const fn same<T>(value: T) -> T => value
+const UNKNOWN: str = same("venue.a")
+export adaptor fix serves ticks, quotes, place {
+    while false {
+        let skipped = burst{max_burst: 2}(fix_channel{path: UNKNOWN}(outbound(place.requests, quotes.keys)))
+    }"#,
+    );
+    let failed = failures(&[(market.0, &market.1), LIVE]);
+    assert_eq!(failed, [PATH_UNREAD.replace("VENUE", "UNKNOWN")]);
 }
 
 /// SVC-13 item 4: "An instance of a channel has at most one caller", two
@@ -1053,6 +1191,96 @@ fn first() -> i64 => latest<i64>()",
         assert!(
             failed[0].starts_with("generic.instance_limit GEN-13 `bind store`"),
             "{failed:#?}"
+        );
+    }
+}
+
+/// SVC-11 item 7, SVC-13 item 2, CTRL-15: only the source of a
+/// zero-pass loop is composed. No call here needs a server.
+#[test]
+fn empty_loops_need_no_channel_binding() {
+    let text = r#"module m
+channel wire(send: i64) -> i64
+feed heard() -> i64
+adaptor idle serves heard {
+    let off = false
+    while off { let skipped = wire(1) }
+    for i in 3..<2 { let skipped = wire(i) }
+    let empty = [for i in 0..<0: wire(i)]
+    heard = 5
+}
+test t {
+    bind idle
+    let seen = eval heard()
+}
+"#;
+    planned(&[("m.hgl", text)], |lowered| {
+        let body = declared(lowered.program, "m", "idle");
+        assert!(lowered.services.sites(body).unwrap().channels.is_empty());
+    });
+}
+
+/// CTRL-10, CTRL-15, SVC-11 item 7: a false guard may still call a
+/// channel. Its body needs no binding.
+#[test]
+fn a_false_guard_keeps_its_own_channel_call() {
+    let text = r#"module m
+channel wire(send: i64) -> i64
+channel sink(send: i64)
+feed heard() -> i64
+adaptor idle serves heard {
+    while ({
+        let first = wire(1)
+        false
+    }) { sink(1) }
+    heard = 5
+}
+adaptor echo serves wire { wire = wire.send }
+test t {
+    bind idle
+    bind echo
+    let seen = eval heard()
+}
+"#;
+    let negated = text
+        .replace("while ({", "while !({")
+        .replace("        false", "        true");
+    for source in [text, &negated] {
+        planned(&[("m.hgl", source)], |lowered| {
+            let plan = only(lowered);
+            assert_eq!(plan.sends.len(), 1);
+            assert_eq!(instances(lowered)[plan.sends[0].instance], "wire");
+        });
+    }
+}
+
+/// SVC-16 items 2 and 3: an option must give a positive bound even
+/// when no pass of the loop calls the channel.
+#[test]
+fn skipped_calls_still_check_the_written_burst_bound() {
+    for skipped in [
+        "while false { let unused = TAKE }",
+        "for i in 0..<0 { let unused = TAKE }",
+        "let unused = [for i in 0..<0: TAKE]",
+    ] {
+        let text = r#"module m
+channel ticks() -> i64
+feed heard() -> i64
+adaptor idle{most: i64} serves heard {
+    SKIPPED
+    heard = 5
+}
+test t {
+    bind idle{most: 0}
+    let seen = eval heard()
+}
+"#
+        .replace("SKIPPED", skipped)
+        .replace("TAKE", "burst{max_burst: most}(ticks())");
+        assert_eq!(
+            failures(&[("m.hgl", &text)]),
+            ["channel.receiving SVC-16 `most`: `max_burst` is more than zero, and this is 0"],
+            "{skipped}"
         );
     }
 }
@@ -1290,11 +1518,8 @@ fn an_unmade_bound_adaptor_checks_gen7_body_and_channel_sites() {
     let gen7 = |header: &str, ty: &str, arg: &str, body_call: &str, footer: &str| {
         format!(
             r#"{header}
-const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 feed numbers<T, const K: i64>() -> T
 fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
 const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
@@ -1343,11 +1568,8 @@ fn entry() -> {ty} => numbers<{ty}, {arg}>()
     let channels = |bind: &str, arg: &str| {
         format!(
             r#"module m
-const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 feed heard<const K: i64, const M: i64>() -> i64
 channel wire(send: i64) -> i64
 adaptor repeated<const K: i64, const M: i64> serves heard<K, M> {{
@@ -1433,6 +1655,97 @@ fn row(items: dict<str, i64>) { map(told<i64>, items) }
         );
         assert_eq!(failed("    bind journal\n"), Vec::<String>::new(), "{call}");
     }
+}
+
+/// The printed services of `text`, a module `m` that lowers.
+fn dumped(text: &str) -> String {
+    let (sources, program) = analysed(&[("m.hgl", text)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    printed(&sources, &lowered)
+}
+
+/// The lines of `dump` for the body `name` of module `m`, where it has any.
+fn section<'d>(dump: &'d str, name: &str) -> Option<&'d str> {
+    let (_, after) = dump.split_once(&format!("--- body m::{name}\n"))?;
+    after.split("--- ").next()
+}
+
+/// SVC-9, #1997: an adaptor that no run binds is printed, in a program that
+/// names no instance.
+#[test]
+fn an_adaptor_with_no_instance_named_is_printed() {
+    let dump = dumped(
+        "module m
+subscribe quotes(symbol: str) -> f64
+fn all(keys: set<str>) -> dict<str, f64> { when { } }
+adaptor fix serves quotes { quotes = all(quotes.keys) }
+",
+    );
+    assert!(dump.starts_with("=== services 0\n"), "{dump}");
+    let fix = section(&dump, "fix").unwrap_or_else(|| panic!("the body of fix: {dump}"));
+    assert!(
+        fix.contains("  reads m::quotes.keys `quotes.keys`"),
+        "{fix}"
+    );
+    assert!(fix.contains("  assigns Service m::quotes "), "{fix}");
+}
+
+/// SVC-3 item 2, UNIT-13: a body whose one call names no instance that is
+/// known is printed with what is not known, and so is a call of it.
+#[test]
+fn a_call_that_names_no_known_instance_is_printed() {
+    let run = "fn entry(s: str) -> f64 => quotes(s)
+test t {
+    bind fix
+    let seen = eval entry([\"x\"])
+}
+";
+    let dump = dumped(&format!(
+        "{UNREAD}fn mixed(s: str) -> f64 => quotes(s) + deep(s)\n{run}"
+    ));
+    let deep = section(&dump, "deep").unwrap_or_else(|| panic!("the body of deep: {dump}"));
+    assert!(deep.contains("  path not known `VENUE`"), "{deep}");
+    let mixed = section(&dump, "mixed").unwrap_or_else(|| panic!("the body of mixed: {dump}"));
+    assert!(mixed.contains("  client of #"), "{mixed}");
+    assert_eq!(mixed.matches("  composes m::deep `deep(s)`").count(), 1);
+    // A helper that reaches no service has nothing to print.
+    assert!(section(&dump, "once").is_none(), "{dump}");
+
+    let dump = dumped(&format!("{UNMADE}{run}"));
+    let picked = section(&dump, "picked").unwrap_or_else(|| panic!("the body of picked: {dump}"));
+    assert!(
+        picked.contains("  no instance of m::times (Argument) `times<N + 1>(s)`"),
+        "{picked}"
+    );
+}
+
+/// GEN-39c, GEN-40: what each run chooses for a mesh or a dispatch is no
+/// unknown of a body. One with no more than such a call is not printed among
+/// the services, and a program with no more has none to print.
+#[test]
+fn a_choice_of_each_run_is_not_printed_as_unknown() {
+    let choices = "mesh price(id: str) -> result<f64, error> => ok(1.0)
+fn read(o: result<f64, error>) -> f64 { when valid(o) { return 1.0 } }
+fn asks(s: str) -> f64 => read(price(s))
+abstract struct Shape { id: str }
+struct Round : Shape {}
+dispatch worth(what: atomic<Shape>) -> f64
+impl fn worth(what: atomic<Round>) -> f64 => 1.0
+fn weighs(what: atomic<Shape>) -> f64 => worth(what)
+";
+    let dump = dumped(&format!("{UNREAD}{choices}"));
+    assert!(section(&dump, "deep").is_some(), "{dump}");
+    for name in ["asks", "weighs"] {
+        assert!(section(&dump, name).is_none(), "{name}: {dump}");
+    }
+
+    let text = format!("module m\n{choices}");
+    planned(&[("m.hgl", &text)], |lowered| {
+        let printed = crate::print::lowered(lowered);
+        assert!(!printed.contains("=== services"), "{printed}");
+    });
 }
 
 /// MESH-8 item 3, SVC-11 item 7. An instance that cannot be made
@@ -1530,4 +1843,23 @@ test t {{
         );
         assert_eq!(check("    bind journal\n"), Vec::<String>::new());
     }
+}
+
+/// TST-5, SVC-11, CTRL-1: an entry callback can select an ordinary arm.
+#[test]
+fn an_eval_entry_only_requires_the_selected_service() {
+    let text = r#"module m
+const LIVE: bool = true
+feed quotes() -> i64
+adaptor prices serves quotes { quotes = 7 }
+fn apply(f: fn(i64) -> i64, x: i64) -> i64 => f(x)
+test t {
+    bind prices at "a"
+    let seen = eval apply(fn(v) => if LIVE { quotes{path: "a"}() + v } else { quotes{path: "b"}() + v }, [1])
+}
+"#;
+    let failed = failures(&[("m.hgl", text)]);
+    assert!(failed.is_empty(), "{failed:#?}");
+    let other = text.replace("= true", "= false");
+    assert_eq!(failures(&[("m.hgl", &other)]).len(), 1);
 }

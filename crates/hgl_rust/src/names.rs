@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_analyser::{DeclarationKind, Role};
+use hgl_analyser::{Declaration, DeclarationKind, Role};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
 
@@ -33,6 +33,7 @@ const WRITTEN: &[&str] = &[
     "FILE",
     "Failures",
     "Fault",
+    "HELD",
     "In",
     "NodeDesc",
     "None",
@@ -45,8 +46,19 @@ const WRITTEN: &[&str] = &[
     "TestResult",
     "Wire",
     "Wiring",
+    "_activity",
+    "_called",
+    "_graph",
+    "_input_woke",
+    "_run",
+    "_timer_woke",
     "at",
+    "cases",
+    "cycle_now",
     "failed",
+    "given_results",
+    "settings_value",
+    "settings_key",
     "stored",
     "test",
     "tests",
@@ -84,24 +96,63 @@ impl Names {
 
 /// Whether Rust or the generated code has a use for `name`.
 fn kept(name: &str) -> bool {
-    let temporary = name.strip_prefix(TEMPORARY).is_some_and(|number| {
-        !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+    let numbered = [
+        TEMPORARY,
+        INPUT,
+        MEMBER,
+        ANONYMOUS,
+        "default_arg_",
+        "positions_",
+        PASSES,
+    ]
+    .iter()
+    .any(|prefix| {
+        name.strip_prefix(*prefix).is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
     });
-    temporary || KEYWORDS.contains(&name) || WRITTEN.contains(&name)
+    numbered || KEYWORDS.contains(&name) || WRITTEN.contains(&name)
 }
 
 /// What the name of a temporary begins with. Its number follows.
 const TEMPORARY: &str = "temp";
+
+/// What the name of an argument of an `eval` begins with. Its number follows.
+const INPUT: &str = "input";
 
 /// The name of the connection that step `number` of a statement makes.
 pub(crate) fn temporary(number: u32) -> String {
     format!("{TEMPORARY}{number}")
 }
 
+/// What the name of the parts that the passes of a comprehension give begins with.
+const PASSES: &str = "passes_";
+
+/// The name of those of comprehension `number` of a function.
+pub(crate) fn passes(number: usize) -> String {
+    format!("{PASSES}{number}")
+}
+
+/// What the name of an input of a `map` begins with.
+const MEMBER: &str = "member";
+
+/// The name of input `number` of the `map`s of a function: what the graph around gives,
+/// and in the member what that has of it.
+pub(crate) fn member(number: usize) -> String {
+    format!("{MEMBER}{number}")
+}
+
+/// What the name of the Rust function of an anonymous one begins with.
+const ANONYMOUS: &str = "anonymous";
+
+/// The name of the Rust function of the anonymous function `number` in another.
+pub(crate) fn anonymous(number: usize) -> String {
+    format!("{ANONYMOUS}{number}")
+}
+
 /// The name of the connection of the trace that is argument `number` of an `eval`.
-/// No name of HGL stands beside it: such a test has no local.
 pub(crate) fn input(number: usize) -> String {
-    format!("input{number}")
+    format!("{INPUT}{number}")
 }
 
 /// The name of each local of a body, by its place there. Two locals with one
@@ -111,7 +162,12 @@ pub(crate) fn locals<'a>(written: impl Iterator<Item = &'a str>) -> Vec<String> 
     let mut given: HashMap<&str, String> = HashMap::new();
     written
         .map(|name| {
-            let rust = given.entry(name).or_insert_with(|| names.give(name));
+            // LEX-1. Lowering's pack and field-loop locals start with '$'.
+            // Keep the original key so a user binding with the same stem
+            // gets a distinct Rust name in either declaration order.
+            let rust = given
+                .entry(name)
+                .or_insert_with(|| names.give(name.strip_prefix('$').unwrap_or(name)));
             rust.clone()
         })
         .collect()
@@ -129,13 +185,27 @@ pub(crate) fn type_name(name: &str) -> String {
         .collect()
 }
 
+/// FMT-6, DBG-2. Whether `declared`, of `module`, is a candidate by which core writes a
+/// `format` or a `debug_print` of a graph. They are the candidates with a graph's or a
+/// node's body that are written so far.
+pub(crate) fn writes_text(core: Option<usize>, module: usize, declared: &Declaration) -> bool {
+    core == Some(module)
+        && matches!(
+            declared.kind,
+            DeclarationKind::Implementation(Role::Temporal, _)
+        )
+        && matches!(declared.name.as_str(), "format" | "debug_print")
+}
+
 /// The names that one crate has and another may use.
 #[derive(Debug)]
 pub(crate) struct ProgramNames {
+    /// UNIT-11. Resolve core once for every dependency of this program.
+    pub(crate) core: Option<usize>,
     /// The crate of each module.
     pub(crate) crates: Vec<String>,
-    /// The function of each temporal function, by its module and its place
-    /// there. Empty for any other declaration.
+    /// The function of each function and of each constant, by its module and its
+    /// place there. Empty for any other declaration.
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
     instances: HashMap<usize, String>,
@@ -144,6 +214,7 @@ pub(crate) struct ProgramNames {
 impl ProgramNames {
     pub(crate) fn of(lowered: &Lowered) -> Self {
         let program = lowered.program;
+        let core = program.core();
         let mut instances = HashMap::new();
         let functions = program
             .modules
@@ -155,7 +226,13 @@ impl ProgramNames {
                     .declarations
                     .iter()
                     .map(|declared| {
-                        match declared.kind == DeclarationKind::Function(Role::Temporal) {
+                        match matches!(
+                            declared.kind,
+                            DeclarationKind::Function(_)
+                                | DeclarationKind::Implementation(Role::Value, _)
+                                | DeclarationKind::Constant
+                        ) || writes_text(core, index, declared)
+                        {
                             true => names.give(&declared.name),
                             false => String::new(),
                         }
@@ -174,10 +251,26 @@ impl ProgramNames {
             })
             .collect();
         Self {
+            core,
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
             functions,
             instances,
         }
+    }
+
+    /// UNIT-12. Qualify calls even inside the generated tests module.
+    pub(crate) fn path(
+        &self,
+        caller: usize,
+        id: (usize, usize),
+        instance: Option<&Instance>,
+    ) -> String {
+        let root = if caller == id.0 {
+            "crate".into()
+        } else {
+            format!("::{}", self.crates[id.0])
+        };
+        format!("{root}::{}", self.function(id, instance))
     }
 
     /// The wiring function of a declaration or its concrete instance.

@@ -53,7 +53,7 @@ struct Observe {
             return;
         }
         const auto change = hglrt::fn_delta_value(entries);
-        const auto held = hglrt::window_value(entries[1]);
+        const auto held = hglrt::checked_whole(entries[1]);
         REQUIRE_FALSE(held.empty());
         CHECK(change.updated == hglrt::dict<i64, i64>{{1, held.back()}});
         snapshots.push_back(held);
@@ -350,8 +350,8 @@ struct ObserveFixed {
     static constexpr auto name = "test::observe_fixed_windows";
 
     static void eval(hgraph::In<"values", Fixed> values) {
-        snapshots.push_back(hglrt::window_value(values[0]));
-        snapshots.push_back(hglrt::window_value(values[1]));
+        snapshots.push_back(hglrt::checked_whole(values[0]));
+        snapshots.push_back(hglrt::checked_whole(values[1]));
     }
 };
 
@@ -394,7 +394,7 @@ struct ObserveRows {
         const auto row = rows[1];
         REQUIRE(row[1].valid());
         if (row[0].valid()) {
-            snapshots.push_back(hglrt::window_value(row[0]));
+            snapshots.push_back(hglrt::checked_whole(row[0]));
             REQUIRE_FALSE(snapshots.back().empty());
             CHECK(hglrt::fn_delta_value(row[0]) == snapshots.back().back());
         } else {
@@ -446,7 +446,7 @@ struct ObservePositions {
             snapshots.emplace_back();
             return;
         }
-        snapshots.push_back(hglrt::window_value(values[0]));
+        snapshots.push_back(hglrt::checked_whole(values[0]));
         CHECK(hglrt::has_delta(values[0]) == (snapshots.size() == 3));
     }
 };
@@ -640,7 +640,7 @@ struct ObserveMixed {
         if (hglrt::has_delta(outside)) {
             arrival = hglrt::fn_delta_value(outside);
         }
-        observed.push_back({outside.valid() ? hglrt::window_value(outside) : list<i64>{}, arrival, own});
+        observed.push_back({outside.valid() ? hglrt::checked_whole(outside) : list<i64>{}, arrival, own});
     }
 };
 

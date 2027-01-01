@@ -4,7 +4,8 @@
 // code reads of one and how it publishes to one are here; its delta is
 // endpoints.h's (`endpoint_read<TS<Optional<T>>>`), a nullable's
 // `delta<T?>`, `nullable_delta`, which holds the optional of what was
-// published (TYPE-16).
+// published (TYPE-16). A nullable of a struct or a tuple has V's own form and a
+// null mark (`null_or`), which structs.h reads and publishes.
 #pragma once
 
 #include <hglrt/checked.h>
@@ -25,6 +26,11 @@
 
 namespace hglrt {
 
+/// Whether a lifted call takes what `endpoint` holds (FN-11). It is defined in
+/// admitted.h, which includes this header.
+template <class E>
+bool fn_admitted(const E& endpoint);
+
 /// TYPE-9, TYPE-14 and TYPE-15: compare each publication of a nullable
 /// connection with null. An input that is not valid reads as null, as a
 /// lifted call's parameter does (FN-11), so one that loses its value gives
@@ -38,7 +44,10 @@ struct CompareNull {
                      hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
         bool present = false;
         if (fn_valid(input)) {
-            if constexpr (detail::nullable_schema<S>::value) {
+            if constexpr (detail::null_or_schema<S>::value) {
+                // The mark alone: a V that is partly valid is no null.
+                present = !endpoint_read<S>::is_null(input);
+            } else if constexpr (detail::nullable_schema<S>::value) {
                 present = input.value().as_optional().has_value();
             } else {
                 // TYPE-9: atomic<T?> stores a std::optional<T> as one value.
@@ -49,39 +58,34 @@ struct CompareNull {
     }
 };
 
-/// The payload of the nullable endpoint `input`, read in
-/// a hook (TIME-1): the `std::optional<T>` it holds, which holds nothing for
-/// a published null (TYPE-15: "A present null is ordinary data, distinct
-/// from an invalid temporal input or silence"). The read is checked when it
-/// runs: one of an endpoint that is not valid fails with `value.unset_read`.
-template <class E>
-std::optional<typename endpoint_delta_t<E>::payload_type>
-nullable_value(const E& input, std::source_location where = std::source_location::current()) {
-    if (!input.valid()) {
-        unset_read("the nullable read is not valid", where);
-    }
-    return endpoint_read<schema_of<E>>::value(input);
-}
-
 /// TYPE-14, TYPE-15 and OPS-2: compare two nullable scalar connections
 /// whole on each publication of either, the lifted `eq_<T>` and `ne_<T>`
 /// (FN-6): two nullables are equal where both hold nothing or both hold
 /// equal values, and a null raises nothing (ERR-15). An input that is not
 /// valid reads as null, as a lifted call's parameter does (FN-11), so the
-/// node runs while only one of them publishes. `Same`, where it is given,
+/// node runs while only one of them publishes. One whose V is partly valid
+/// holds the comparison back (LIFT-11). `Same`, where it is given,
 /// is the payload's equality the program selects (OPS-2: "A field, a
 /// position, and a value is equal as `==` of its own type has it"): its
 /// static `same(lhs, rhs)` compares the two optionals in place of C++'s `==`.
 template <class S, bool Equal, class Same = void>
 struct CompareNullable {
+    // FN-3: two generated comparator structs can select the same equality.
+    using comparison = CompareNullable<S, Equal>;
+    using predicate = Same;
     static constexpr auto name = "hgl.compare_nullable";
 
     static void eval(hgraph::In<"lhs", S, hgraph::InputValidity::Unchecked> lhs,
                      hgraph::In<"rhs", S, hgraph::InputValidity::Unchecked> rhs,
                      hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
         using value_t = schema_value_t<S>;
-        const value_t left = fn_valid(lhs) ? value_t{nullable_value(lhs)} : value_t{};
-        const value_t right = fn_valid(rhs) ? value_t{nullable_value(rhs)} : value_t{};
+        if constexpr (detail::null_or_schema<S>::value) {
+            if ((fn_valid(lhs) && !fn_admitted(lhs)) || (fn_valid(rhs) && !fn_admitted(rhs))) {
+                return;
+            }
+        }
+        const value_t left = fn_valid(lhs) ? value_t{checked_whole(lhs)} : value_t{};
+        const value_t right = fn_valid(rhs) ? value_t{checked_whole(rhs)} : value_t{};
         bool same = false;
         if constexpr (std::is_void_v<Same>) {
             same = left == right;
@@ -94,9 +98,8 @@ struct CompareNullable {
 
 /// ERR-12: project the payload of a connection the analyser has refined
 /// in a graph. The original port may lose its value as the branch changes.
-/// The payload is published as its form takes a whole value: a scalar's
-/// set, a tuple's position by position, or an atomic's whole value
-/// (TYPE-9, `publisher`).
+/// The payload is one that publishes whole, a scalar or an atomic. That of a
+/// `V?` with parts is selected with no node (`held_port`, structs.h).
 template <class Input, class Output>
 struct ProjectNullablePayload {
     static constexpr auto name = "hgl.project_nullable_payload";
@@ -104,8 +107,8 @@ struct ProjectNullablePayload {
     static void eval(hgraph::In<"value", Input, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<Output> out) {
         if (input.valid()) {
-            if (auto payload = nullable_value(input)) {
-                publish_as_form(out, *std::move(payload), std::source_location::current());
+            if (auto payload = checked_whole(input)) {
+                publish(out, *std::move(payload), std::source_location::current());
                 return;
             }
         }
@@ -122,52 +125,35 @@ struct ProjectNullablePayload {
 template <class E>
 auto nullable_payload(const E& input, std::source_location where = std::source_location::current()) ->
     typename endpoint_delta_t<E>::payload_type {
-    std::optional<typename endpoint_delta_t<E>::payload_type> held = nullable_value(input, where);
+    // TYPE-6: the nullable itself, a `recursive` of a struct that holds itself.
+    auto held = checked_whole(input, where);
     if (!held.has_value()) {
         fail_uncoded("a null is read where a test proved a value", where);
     }
     return *std::move(held);
 }
 
-/// `return value` and `out = value` of a nullable result (TIME-7): "`return
-/// null` for an `i64?` result a null, as `return delta<i64?>()` does". The
-/// value, a T, the nullable or its delta (`nullable_delta`), ticks the
-/// output as a nullable publishes (`publisher`, endpoints.h): a held T as
-/// that T, and one that holds nothing as hgraph's published null.
-template <class E, class V>
-void publish_nullable(const E& out, const V& value, std::source_location where = std::source_location::current()) {
-    using S = schema_of<E>;
-    using Payload = typename schema_value_t<S>::value_type;
-    // TYPE-16b: a nullable delta can itself be the ordinary payload.
-    if constexpr (detail::is_nullable_delta<V>::value && !std::is_same_v<V, Payload>) {
-        publisher<S>::change(out, value, where);
-    } else if constexpr (!std::is_same_v<delta_t<Payload>, Payload> && std::is_same_v<V, delta_t<Payload>>) {
-        // TYPE-16: "A `delta<V>` is a value where a `delta<V?>` is expected":
-        // a payload's own delta, a struct's, is the nullable's that holds it.
-        publisher<S>::change(out, delta_t<schema_value_t<S>>(value), where);
-    } else {
-        publisher<S>::whole(out, schema_value_t<S>(value), where);
-    }
-}
-
 // ---- An atomic of a nullable composite, `atomic<Quote?>` (TYPE-9, TYPE-16) --
 //
 // One endpoint of the whole optional, `TS<std::optional<V>>`: a value of
 // hgraph's that `scalar_descriptor` below registers. `Quote?` has another
-// schema, `TS<Optional<Quote>>`, as its delta is `delta<Quote>`'s, field by
+// form, `null_or`, as its delta is `delta<Quote>`'s, field by
 // field, where this one's holds the whole V: "`atomic<W?>`: ... an optional,
 // with the property `value`, a `W?`".
 
-template <class T>
-struct endpoint_read<hgraph::TS<std::optional<T>>> {
-    using delta_type = nullable_delta<T, T>;
+// Of a struct that holds itself (TYPE-6) the optional is a `recursive<V>`.
+
+template <detail::whole_optional N>
+struct endpoint_read<hgraph::TS<N>> {
+    using payload_type = typename N::value_type;
+    using delta_type = nullable_delta<payload_type, payload_type>;
 
     template <class E>
-    static std::optional<T> value(const E& endpoint) {
-        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(endpoint.value())>, std::optional<T>>) {
+    static N value(const E& endpoint) {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(endpoint.value())>, N>) {
             return endpoint.value();
         } else {
-            return endpoint.value().template checked_as<std::optional<T>>();
+            return endpoint.value().template checked_as<N>();
         }
     }
 
@@ -177,25 +163,30 @@ struct endpoint_read<hgraph::TS<std::optional<T>>> {
     }
 };
 
-template <class T>
-struct whole<hgraph::TS<std::optional<T>>> {
+template <detail::whole_optional N>
+struct whole<hgraph::TS<N>> {
+    static constexpr const char* read_error(const auto&) { return "the nullable read is not valid"; }
+
+    static bool can_read(const auto& endpoint) { return endpoint.valid(); }
+
     template <class E>
-    static std::optional<std::optional<T>> read(const E& endpoint) {
+    static std::optional<N> read(const E& endpoint) {
         if (!endpoint.valid()) {
             return std::nullopt;
         }
-        return std::optional<std::optional<T>>{std::in_place, endpoint_read<hgraph::TS<std::optional<T>>>::value(endpoint)};
+        return std::optional<N>{std::in_place, endpoint_read<hgraph::TS<N>>::value(endpoint)};
     }
 };
 
-template <class T>
-struct publisher<hgraph::TS<std::optional<T>>> {
+template <detail::whole_optional N>
+struct publisher<hgraph::TS<N>> {
     template <class O>
-    static void whole(const O& out, const std::optional<T>& value, std::source_location) {
+    static void whole(const O& out, const N& value, std::source_location) {
         out.set(value);
     }
     template <class O>
-    static void change(const O& out, const nullable_delta<T, T>& delta, std::source_location where) {
+    static void change(const O& out, const typename endpoint_read<hgraph::TS<N>>::delta_type& delta,
+                       std::source_location where) {
         whole(out, delta.value, where);
     }
 };

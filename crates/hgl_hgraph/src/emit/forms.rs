@@ -11,7 +11,7 @@
 //!
 //! | Lookup | What it answers |
 //! | --- | --- |
-//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::read`], a hook's read of its payload; [`Family::publish`], a publication of a value of it; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
+//! | a type's temporal form | [`Family::schema`], hgraph's schema of a temporal value of the type; [`Family::delta`], its `delta_value`; [`Family::constant`], a value of it wired as a connection (FN-3); [`Family::payload`], the C++ type a publication of it takes and a trace of it holds; [`Family::evaluation`], a node's `eval` that holds what it publishes until it ends |
 //! | a type's trace cell | [`Family::cell`], one cell of a trace written out (TST-5) |
 //! | a statement | [`Family::statement`], a statement of a hook, a source's body or a graph |
 //! | an expression | [`Family::expression`], an expression of a hook, a source's body, a test or value code |
@@ -36,7 +36,7 @@ use std::sync::Arc;
 use crate::runtime;
 use hgl_analyser::TypeValues;
 use hgl_analyser::hir::{Expr, Publication, Stmt};
-use hgl_analyser::{NamedKind, Type};
+use hgl_analyser::{NamedKind, Type, omission_removed};
 use hgl_diagnostics::Location;
 use hgl_lower::nodes::When;
 use hgl_lower::pieces::Used;
@@ -56,24 +56,6 @@ pub(super) trait Family: Sync {
     /// hgraph's schema of a temporal value of `ty`, qualified from the
     /// global namespace: `::hgraph::TS<::hgraph::Int>` for an `i64`.
     fn schema(&self, _emitter: &mut Emitter<'_>, _ty: &Type) -> Option<String> {
-        None
-    }
-
-    /// The read of the payload of the endpoint `view`, a temporal value of
-    /// `ty`, in a hook (TIME-1): checked when it runs.
-    fn read(&self, _emitter: &mut Emitter<'_>, _ty: &Type, _view: &str) -> Option<String> {
-        None
-    }
-
-    /// The statement that publishes `value`, the C++ of a value of `ty`
-    /// or of a `delta<T>` of it, to the output view `view` (TIME-7).
-    fn publish(
-        &self,
-        _emitter: &mut Emitter<'_>,
-        _ty: &Type,
-        _view: &str,
-        _value: &str,
-    ) -> Option<String> {
         None
     }
 
@@ -112,7 +94,8 @@ pub(super) trait Family: Sync {
     /// result's form holds what the evaluation publishes and publishes it
     /// once the evaluation ends (END-5: "Further writes to the already
     /// modified endpoint in the same evaluation update its publication"):
-    /// a window, which takes at most one value a cycle (TYPE-11). `None`
+    /// a whole or keyed result with repeated writes (TIME-7), or a
+    /// window, which takes at most one value a cycle (TYPE-11). `None`
     /// where each write publishes as it is made.
     fn evaluation(
         &self,
@@ -175,6 +158,7 @@ static FAMILIES: &[&dyn Family] = &[
     &super::activity::Activity,
     &super::lifting::Lifting,
     &super::lists::Lists,
+    &super::parts::Parts,
     &super::scalars::Scalars,
     &super::tests::Tests,
     &super::sources::Sources,
@@ -186,6 +170,8 @@ static FAMILIES: &[&dyn Family] = &[
 /// TYPE-9: the spelling and all dependencies of a completed struct schema.
 /// Assembly can discard the declaration that first asked for it.
 pub(super) struct StructSchema {
+    // A held projection and the ordinary schema can name the same parent.
+    held_parent: bool,
     text: Option<String>,
     notes: SchemaNotes,
 }
@@ -193,7 +179,7 @@ pub(super) struct StructSchema {
 /// The records made by naming a schema's types, including those of
 /// substituted fields and held parents (TYPE-3, TYPE-9, TYPE-14).
 #[derive(Default)]
-struct SchemaNotes {
+pub(super) struct SchemaNotes {
     uses: BTreeSet<Used>,
     types: BTreeSet<(usize, usize)>,
     applied_parents: BTreeMap<String, Type>,
@@ -204,7 +190,7 @@ struct SchemaNotes {
 impl SchemaNotes {
     /// Start with empty records so a dependency already noted by the caller
     /// is still captured. Nested schemas contribute to the enclosing one.
-    fn replace(piece: &mut Piece, previous: Self) -> Self {
+    pub(super) fn replace(piece: &mut Piece, previous: Self) -> Self {
         Self {
             uses: std::mem::replace(&mut piece.reach.uses, previous.uses),
             types: std::mem::replace(&mut piece.types, previous.types),
@@ -217,7 +203,7 @@ impl SchemaNotes {
     }
 
     /// Record the same dependencies on each piece that uses the schema.
-    fn replay(&self, piece: &mut Piece) {
+    pub(super) fn replay(&self, piece: &mut Piece) {
         piece.reach.uses.extend(self.uses.iter().cloned());
         piece.types.extend(self.types.iter().copied());
         piece.applied_parents.extend(self.applied_parents.clone());
@@ -232,8 +218,9 @@ impl Emitter<'_> {
         if self.refuses_native(ty, at) {
             return None;
         }
-        // TYPE-14: a `?` that says an input may be left out is no part of it.
-        let found = self.temporal_schema_of(ty.omission_removed());
+        // TYPE-12, TYPE-14: a window in a named element's fields can make
+        // the outer `?` mark omission. Dispatch on the published type.
+        let found = self.temporal_schema_of(omission_removed(self.program, ty));
         if found.is_none() {
             self.refuse(at, reasons::with(&reasons::TEMPORAL_SCHEMA, &[&ty]));
         }
@@ -251,24 +238,40 @@ impl Emitter<'_> {
                 ..
             }
         );
-        if is_struct
-            && let Some((_, schema)) = self.struct_schemas.iter().find(|(known, _)| known == ty)
+        if is_struct {
+            return self.cached_schema(ty, false, |emitter| emitter.family_schema(ty));
+        }
+        self.family_schema(ty)
+    }
+
+    fn family_schema(&mut self, ty: &Type) -> Option<String> {
+        if self.program.holds_type_value(ty).ok()? {
+            return None;
+        }
+        FAMILIES.iter().find_map(|family| family.schema(self, ty))
+    }
+
+    /// TYPE-9: cache each applied parent before a sibling can visit it again.
+    pub(super) fn cached_schema(
+        &mut self,
+        ty: &Type,
+        held_parent: bool,
+        build: impl FnOnce(&mut Self) -> Option<String>,
+    ) -> Option<String> {
+        if let Some((_, schema)) = self
+            .struct_schemas
+            .iter()
+            .find(|(known, schema)| schema.held_parent == held_parent && known == ty)
         {
             schema.notes.replay(&mut self.piece);
             return schema.text.clone();
         }
-        if self.program.holds_type_value(ty).ok()? {
-            return None;
-        }
-        if !is_struct {
-            return FAMILIES.iter().find_map(|family| family.schema(self, ty));
-        }
         let outer = SchemaNotes::replace(&mut self.piece, SchemaNotes::default());
-        let mut text = FAMILIES.iter().find_map(|family| family.schema(self, ty));
+        let mut text = build(self);
         // TYPE-9: keep short names inline. Bound the size of a child that
         // a nominal parent may repeat, even through many shared levels.
         if let Some(schema) = &mut text
-            && schema.len() > 2048
+            && (held_parent || schema.len() > 2048)
             && schema.starts_with("::hgraph::NominalTSB<")
         {
             // Children finish first, so their aliases have smaller indices.
@@ -282,6 +285,7 @@ impl Emitter<'_> {
         self.struct_schemas.push((
             ty.clone(),
             StructSchema {
+                held_parent,
                 text: text.clone(),
                 notes,
             },
@@ -289,20 +293,19 @@ impl Emitter<'_> {
         text
     }
 
-    /// The read of the payload of `view`, of `ty`, in a hook
-    /// ([`Family::read`]); one no family writes is reported at `at`.
+    /// TIME-1: the runtime checks the read using the view's schema.
     pub(super) fn temporal_read(&mut self, ty: &Type, view: &str, at: Location) -> String {
-        match FAMILIES
-            .iter()
-            .find_map(|family| family.read(self, ty.omission_removed(), view))
+        if self
+            .temporal_schema_of(omission_removed(self.program, ty))
+            .is_none()
         {
-            Some(read) => read,
-            None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_READ, &[&ty])),
+            return self.missing_reason(at, reasons::with(&reasons::TEMPORAL_READ, &[&ty]));
         }
+        format!("::{}::checked_whole({view})", runtime::NAMESPACE)
     }
 
-    /// The publication of `value` to `view`, of `ty` ([`Family::publish`]);
-    /// one no family writes is reported at `at`.
+    /// TIME-7: the runtime publishes a whole value or a delta according
+    /// to the view's schema. A pending window arrival is held until commit.
     pub(super) fn temporal_publish(
         &mut self,
         ty: &Type,
@@ -310,16 +313,14 @@ impl Emitter<'_> {
         value: &str,
         at: Location,
     ) -> String {
-        match FAMILIES
-            .iter()
-            .find_map(|family| family.publish(self, ty, view, value))
-        {
-            Some(publish) => publish,
-            None => {
-                self.refuse(at, reasons::with(&reasons::TEMPORAL_PUBLICATION, &[&ty]));
-                String::new()
-            }
+        if self.temporal_schema_of(ty).is_none() {
+            self.refuse(at, reasons::with(&reasons::TEMPORAL_PUBLICATION, &[&ty]));
+            return String::new();
         }
+        if let Some(held) = super::windows::pending_arrival(self, ty, view, value) {
+            return held;
+        }
+        format!("::{}::publish({view}, {value});", runtime::NAMESPACE)
     }
 
     /// `delta_value` of `view`, of `ty` ([`Family::delta`]); one no
@@ -331,9 +332,10 @@ impl Emitter<'_> {
         checked: bool,
         at: Location,
     ) -> String {
+        let published = omission_removed(self.program, ty);
         match FAMILIES
             .iter()
-            .find_map(|family| family.delta(self, ty.omission_removed(), view, checked))
+            .find_map(|family| family.delta(self, published, view, checked))
         {
             Some(delta) => delta,
             None => self.missing_reason(at, reasons::with(&reasons::TEMPORAL_DELTA, &[&ty])),
@@ -343,19 +345,28 @@ impl Emitter<'_> {
     /// `value` of `ty` wired as a constant connection
     /// ([`Family::constant`]); one no family writes is reported at `at`.
     pub(super) fn temporal_constant(&mut self, ty: &Type, value: &str, at: Location) -> String {
+        let published = omission_removed(self.program, ty);
+        if self.keeps_given(published)
+            && !self.plain_abstract(published)
+            && !matches!(published, Type::Nullable(_))
+            && let Some(port) = self.composite_constant(published, value)
+        {
+            return port;
+        }
         match FAMILIES
             .iter()
-            .find_map(|family| family.constant(self, ty, value))
+            .find_map(|family| family.constant(self, published, value))
         {
             Some(constant) => constant,
             None => self.missing_reason(at, reasons::with(&reasons::CONSTANT_CONNECTION, &[&ty])),
         }
     }
 
-    /// The connection of what is left out (UNIT-8, TYPE-5): `value`, the
-    /// default, of type `held`, as a constant of `ty`. A default of null
-    /// that no literal shows, a function's result among them, is known when
-    /// the graph is built, and gives a connection that is never valid.
+    /// The connection of an optional input or field left out (UNIT-8, TYPE-5):
+    /// `value`, the default, of the nullable type `held`, as a constant of
+    /// `ty`. A default of null that no literal shows, a function's result among
+    /// them, is known when the graph is built, and gives a connection that is
+    /// never valid.
     pub(super) fn default_constant(
         &mut self,
         ty: &Type,
@@ -363,17 +374,19 @@ impl Emitter<'_> {
         value: &str,
         at: Location,
     ) -> String {
-        if !matches!(held, Type::Nullable(_)) {
-            return self.temporal_constant(ty, value, at);
-        }
         let (Some(schema), Some(written)) =
             (self.temporal_schema(ty, at), self.written_type(held, at))
         else {
             return "0".into();
         };
         let known = names::temporary("default", self.temporary());
-        // TYPE-14: that of an `atomic<V>?` is held to the V.
-        let given = if matches!(ty, Type::Nullable(_)) {
+        // TYPE-14: that of an `atomic<V>?` is held to the V, and that of an
+        // `atomic<V?>` to the `V?`.
+        let nullable = match ty {
+            Type::Atomic(payload) => payload,
+            _ => ty,
+        };
+        let given = if matches!(nullable, Type::Nullable(_)) {
             known.clone()
         } else {
             format!("*{known}")
@@ -430,18 +443,6 @@ impl Emitter<'_> {
         value: &Expr,
         publication: Publication,
     ) -> String {
-        // TYPE-16: a nullable tuple, alone or inside another value, takes a
-        // whole value or a null alone (`nullables::tuple_delta`); a null
-        // cell is the null it publishes.
-        if super::nullables::published_tuple_delta(self.program, ty, publication) {
-            return self.missing_reason(
-                value.at,
-                reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),
-            );
-        }
-        if super::losses::refuses_lost_field(self, ty, value) {
-            return "0".to_string();
-        }
         match FAMILIES
             .iter()
             .find_map(|family| family.cell(self, scope, ty, value, publication))

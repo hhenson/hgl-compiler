@@ -4,9 +4,11 @@
 //! unwrapped a payload (TYPE-9, TYPE-11).
 
 use hgl_analyser::LayoutChecks;
-use hgl_analyser::hir::{Expr, ExprKind, Local, LocalId, Value};
+use hgl_analyser::hir::{Expr, ExprKind, Local, LocalId, Raise, Value};
 use hgl_analyser::{NamedKind, Program, Type};
 use hgl_diagnostics::Location;
+
+use crate::types::has_members;
 
 /// Where a path starts, before checking a local's role (TIME-1, END-8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +21,15 @@ pub enum Root {
 
 /// The bound endpoint from which `value` descends, if any (END-8, FN-14).
 pub fn bound_local(value: &Expr) -> Option<LocalId> {
-    match value.place_root().kind {
+    let mut root = value.place_root();
+    // ERR-12, TYPE-9: a part of a binding proved not null is one of its V.
+    while !std::ptr::eq(root, value)
+        && let ExprKind::PresentChild(inner) = &root.kind
+        && has_members(&root.ty)
+    {
+        root = inner.place_root();
+    }
+    match root.kind {
         ExprKind::BoundChild(local) => Some(local),
         _ => None,
     }
@@ -32,6 +42,11 @@ pub enum Selector<'a> {
     Field(usize),
     /// Original tuple position, list index or dictionary key.
     Index(&'a Expr),
+    /// TYPE-9, TIME-9: from a `V?` to its V, whose children are the nullable's
+    /// own. A read of a value through it raises on a null as told here, and
+    /// not at all where a test has proved there is none (ERR-12). An endpoint
+    /// operation on the child reads no value, and asks nothing.
+    Payload(Option<Raise>),
 }
 
 /// One projection with its original operands and source site (EXPR-2, ERR-14).
@@ -55,6 +70,22 @@ pub struct Path<'a> {
     pub steps: Vec<Step<'a>>,
 }
 
+impl<'a> Path<'a> {
+    /// The steps that name a place: a nullable has the places of its V.
+    pub fn places(self) -> impl Iterator<Item = Step<'a>> {
+        self.steps
+            .into_iter()
+            .filter(|step| !matches!(step.selector, Selector::Payload(_)))
+    }
+
+    /// Whether the path goes through a nullable with children (TYPE-9).
+    pub fn through_nullable(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step.selector, Selector::Payload(_)))
+    }
+}
+
 /// EXPR-2, IDX-2: a named `getitem_` key written before its container
 /// is evaluated before the parent's selectors, including at a binding.
 pub fn key_before_parent(base: &Expr, index: &Expr) -> bool {
@@ -66,6 +97,22 @@ pub fn path(mut value: &Expr) -> Option<Path<'_>> {
     let mut steps = Vec::new();
     let root = loop {
         let (base, selector) = match &value.kind {
+            // TYPE-9: only a nullable with children is passed through.
+            ExprKind::NullRead {
+                value: base, raise, ..
+            } if has_members(&value.ty) => (base, Selector::Payload(Some(*raise))),
+            // ERR-12: a proved binding is read as its V.
+            ExprKind::Narrowed(local) if !steps.is_empty() && has_members(&value.ty) => {
+                steps.push(Step {
+                    base: value,
+                    selector: Selector::Payload(None),
+                    at: value.at,
+                });
+                break Root::Local(*local);
+            }
+            ExprKind::PresentChild(base) if !steps.is_empty() && has_members(&value.ty) => {
+                (base, Selector::Payload(None))
+            }
             ExprKind::Field { base, member } => (base, Selector::Field(*member)),
             ExprKind::Index { base, index } => (base, Selector::Index(index)),
             ExprKind::BoundChild(local) => break Root::Bound(*local),
@@ -94,6 +141,50 @@ pub fn read_path(value: &Expr) -> Option<Path<'_>> {
     Some(path)
 }
 
+/// TIME-7: whether an endpoint declared `from` is passed on to a place declared
+/// `place`, as the delta it received ([`Type::passes_delta`]). The place has its
+/// type or the nullable of it.
+pub fn passes_to(from: &Type, place: &Type) -> bool {
+    from.passes_delta()
+        && (place == from || matches!(place, Type::Nullable(inner) if **inner == *from))
+}
+
+/// What `value` names, where it is the read of an endpoint: the read without
+/// its check (ERR-14), without the proof that it is not null (ERR-12), and
+/// without the nullable that its place makes of it (TYPE-14). An input passed on
+/// (TIME-7) reads no value, and needs none of these.
+pub fn named(mut value: &Expr) -> &Expr {
+    loop {
+        value = match &value.kind {
+            ExprKind::CheckedChild {
+                read: inner,
+                result: false,
+                ..
+            }
+            | ExprKind::PresentChild(inner)
+            | ExprKind::NullableValue(inner) => inner,
+            ExprKind::OrNull { result, .. } => match read_or_null(result) {
+                Some(inner) => inner,
+                None => return value,
+            },
+            _ => return value,
+        };
+    }
+}
+
+/// The endpoint that `result` reads, where it is the checked read that a
+/// nullable place takes as null where it fails (ERR-14, ERR-15). `None` for a
+/// result that is a value of the program.
+pub fn read_or_null(result: &Expr) -> Option<&Expr> {
+    match &result.kind {
+        ExprKind::CheckedWhole(read)
+        | ExprKind::CheckedChild {
+            read, result: true, ..
+        } => Some(read),
+        _ => None,
+    }
+}
+
 /// What the typed parent selects in a child read (TIME-1, TIME-9).
 #[derive(Debug)]
 pub enum Read<'a> {
@@ -105,6 +196,8 @@ pub enum Read<'a> {
     Position(&'a Expr),
     /// Dictionary key (END-8).
     Key(&'a Expr),
+    /// The V of a nullable ([`Selector::Payload`]).
+    Payload(Option<Raise>),
 }
 
 fn literal(index: &Expr) -> Option<i64> {
@@ -118,6 +211,7 @@ impl<'a> Step<'a> {
     /// The selection supported by the base expression's type (TIME-1).
     pub fn read(self) -> Option<Read<'a>> {
         Some(match (&self.base.ty, self.selector) {
+            (_, Selector::Payload(raise)) => Read::Payload(raise),
             (
                 Type::Named {
                     kind: NamedKind::Struct,
@@ -133,7 +227,8 @@ impl<'a> Step<'a> {
     }
 
     /// An invalidation step (END-11). Even a tuple position keeps its
-    /// expression here. A dictionary entry has no such position.
+    /// expression here. A dictionary entry has no such position. A nullable's
+    /// V has none of its own ([`Path::places`]).
     pub fn part(self) -> Option<Selector<'a>> {
         match self.selector {
             Selector::Field(_) => Some(self.selector),
@@ -148,15 +243,11 @@ impl<'a> Step<'a> {
 /// Fields and literal tuple positions from a local to a written part
 /// (TIME-7, END-11). A list position needs its own admission check.
 pub fn constant_path(place: &Expr) -> Option<Vec<usize>> {
-    let Path {
-        root: Root::Local(_),
-        steps,
-    } = path(place)?
-    else {
+    let path = path(place)?;
+    let Root::Local(_) = path.root else {
         return None;
     };
-    steps
-        .into_iter()
+    path.places()
         .map(|step| match step.selector {
             Selector::Field(member) => Some(member),
             Selector::Index(index) if matches!(step.base.ty, Type::Tuple(_)) => {
@@ -172,7 +263,8 @@ pub fn constant_path(place: &Expr) -> Option<Vec<usize>> {
 pub enum Declared {
     /// A temporal endpoint with this declared type.
     Endpoint(Type),
-    /// Part of the value read from an atomic or window (TYPE-9, TYPE-11).
+    /// Part of the value read from an atomic, a window or the nullable of an
+    /// abstract struct (TYPE-9, TYPE-11, TIME-9a).
     Payload,
 }
 
@@ -192,11 +284,18 @@ pub fn declared(
             let Type::Endpoint(held) = &locals[local].ty else {
                 return None;
             };
-            held.omission_removed().clone()
+            // TYPE-14: the binding of an `atomic<V>?` reads as a `V?`. A part of
+            // it is one of what the V's endpoint holds.
+            if steps.is_empty() {
+                (**held).clone()
+            } else {
+                held.omission_removed().clone()
+            }
         }
     };
     for step in steps {
         ty = match (ty, step.selector) {
+            (Type::Nullable(held), Selector::Payload(_)) => *held,
             (Type::Atomic(_) | Type::RollingWindow { .. }, _) => return Some(Declared::Payload),
             (parent, Selector::Field(member)) => program.field_types(&parent)?.get(member)?.clone(),
             (Type::List { element, .. }, Selector::Index(_)) => *element,
@@ -210,14 +309,27 @@ pub fn declared(
     Some(Declared::Endpoint(ty))
 }
 
-/// Whether an admitted but invalid child reads as null (TIME-9, TYPE-4).
-/// The marks on signals and windows only allow omission (TYPE-14).
+/// Whether an admitted but invalid child reads as null by its type (TIME-9,
+/// TYPE-4). The marks on signals and windows only allow omission (TYPE-14): for a
+/// window's see [`omitted_payload`].
 pub fn optional_child(ty: &Type) -> bool {
     match ty {
         Type::Nullable(held) => !matches!(**held, Type::Signal | Type::RollingWindow { .. }),
         Type::Atomic(held) => matches!(**held, Type::Nullable(_)),
         _ => false,
     }
+}
+
+/// Whether the `?` of a child's type says only that it may be left out: of an
+/// `atomic<V>?`, V no nullable, or of a window. Its endpoint is that of what is
+/// under the mark, and its value is a nullable of what that holds (TYPE-14). The
+/// null of an `atomic<W?>?` is its W's.
+pub fn omitted_payload(ty: &Type) -> bool {
+    matches!(ty, Type::Nullable(marked) if match &**marked {
+        Type::Atomic(held) => !matches!(**held, Type::Nullable(_)),
+        Type::RollingWindow { .. } => true,
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -364,6 +476,48 @@ fn f(rows: list<Wire, 2>) -> i64 { when all_valid(rows) { return rows[0].number 
         assert!(read_path(value).is_none());
     }
 
+    /// ERR-12, TIME-9: a part of a binding proved not null is a child of the
+    /// bound endpoint, and not one of a value read whole.
+    #[test]
+    fn a_part_of_a_proved_binding_is_an_endpoint() {
+        let program = program(&[(
+            "m.hgl",
+            r#"module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Book {
+    entry: Quote?
+    size: i64
+}
+fn f(book: Book) -> bool {
+    when all_valid(book) {
+        let q = book.entry
+        if q == null { return false }
+        return valid(q.bid)
+    }
+}
+"#,
+        )]);
+        let f = body(&program, "m", "f");
+        let value = returned(f);
+        let local = bound_local(value).unwrap();
+        assert_eq!(f.locals[local].name, "q");
+        let path = path(value).unwrap();
+        assert_eq!(path.root, Root::Bound(local));
+        assert!(path.through_nullable());
+        let [payload, field] = path.steps.as_slice() else {
+            panic!("the payload and its field")
+        };
+        assert!(matches!(payload.read(), Some(Read::Payload(None))));
+        assert!(matches!(field.read(), Some(Read::Field(0))));
+        assert_eq!(
+            declared(&program, &f.locals, value, |_| panic!("bound root")),
+            Some(Declared::Endpoint(Type::Scalar(Scalar::I64)))
+        );
+    }
+
     /// TIME-9, TYPE-14: only a nullable payload can supply an admitted null.
     #[test]
     fn admitted_null_and_omission() {
@@ -385,6 +539,40 @@ fn f(b: atomic<list<i64>?>, a: i64?, c: signal?, d: rolling_window<i64, 2>?, e: 
         );
         assert!(!optional_child(&locals[2].ty));
         assert!(!optional_child(&locals[3].ty));
+        assert_eq!(
+            locals[..5]
+                .iter()
+                .map(|local| omitted_payload(&local.ty))
+                .collect::<Vec<_>>(),
+            [false, false, false, true, true]
+        );
+    }
+
+    /// TYPE-14, END-8: a binding of an `atomic<V>?` child keeps the mark by which
+    /// it reads as a `V?`, and a part of it is of what the V's endpoint holds.
+    #[test]
+    fn a_binding_keeps_the_mark_of_omission() {
+        let program = program(&[(
+            "m.hgl",
+            r#"module m
+struct Row { xs: atomic<list<i64>>? }
+fn f(row: Row) -> bool {
+    when {
+        let xs = row.xs
+        return valid(xs)
+    }
+}
+"#,
+        )]);
+        let f = body(&program, "m", "f");
+        let value = returned(f);
+        assert!(bound_local(value).is_some());
+        let Some(Declared::Endpoint(ty)) =
+            declared(&program, &f.locals, value, |_| panic!("bound root"))
+        else {
+            panic!("an endpoint")
+        };
+        assert!(omitted_payload(&ty), "{ty:?}");
     }
 
     /// IDX-2, EXPR-2, TIME-9: the named key precedes the parent even

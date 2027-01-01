@@ -95,16 +95,17 @@ fn a_child_that_holds_a_client_is_named() {
         "fn drop(x: i64) {{ when {{ }} }}\nfn read(x: bool) -> i64 {{\n    if x {{ drop(market::ticks()) }}\n    return 1\n}}\n{bind}"
     ));
     assert!(text.contains("::hglrt::services::holding_sink<"), "{text}");
-    // One composed while the run is under way says what it may hold (FN-9).
+    // One with ordinary work of its own is wired as any other (FN-3).
     let text = written(&format!(
         "fn read(x: bool, const by: i64 = 2) -> i64 {{\n    if x {{ return if 6 / by > 2 {{ market::ticks() }} else {{ 1 }} }}\n    return 1\n}}\n{bind}"
     ));
     in_order(
         &text,
         &[
-            "::hglrt::services::deferred_composer([",
-            "; }, {\"market::ticks\"})",
+            "branches_.push_back(",
+            "::hglrt::compile_branch<",
             "::hglrt::services::holding(wiring_, ",
+            "{\"market::ticks\"})",
         ],
     );
     // A child with none is as it was.
@@ -136,6 +137,50 @@ fn a_run_composes_its_adaptors() {
             "::hglrt::services::close(wiring_, \"market::placed\");",
         ],
     );
+}
+
+/// A generic feed and its adaptor, whose options a `bind` leaves open.
+const OPEN: &str = "const fn seven() -> i64 => 7
+const fn eight() -> i64 => 8
+const fn nine<T>() -> i64 => 9
+feed latest<T>() -> T
+fn silent<T>() -> T { when { } }
+adaptor open<T>{level: i64, seed: T? = null, more: i64 = eight(), own: i64 = nine<T>()} serves latest<T> { latest = silent<T>() }
+fn plain(x: i64) -> i64 => x
+";
+
+/// SVC-11 item 4: the options of a generic binding that nothing uses are
+/// evaluated once before the run, in order, which then composes nothing.
+/// One whose type or default names a generic parameter has a value only in an
+/// instantiation, and nothing makes one (SVC-11 item 10).
+#[test]
+fn an_unused_generic_binding_has_its_options_evaluated() {
+    let text = written(&format!(
+        "{OPEN}test t {{\n    bind open{{level: seven()}}\n    assert eval plain([1]) == [1]\n}}\n"
+    ));
+    let held = "[[maybe_unused]] const ::hgraph::Int option_";
+    in_order(&text, &[held, "seven_hgl(", held, "eight_hgl("]);
+    assert_eq!(text.matches(held).count(), 2, "{text}");
+    assert!(!text.contains("::hglrt::services::Composing"), "{text}");
+}
+
+/// SVC-11 item 4, SVC-3b item 5: two graphs of one generic binding share its
+/// options, each evaluated once. One whose default names the generic parameter
+/// is held for each.
+#[test]
+fn the_graphs_of_a_generic_binding_share_its_options() {
+    let text = written(&format!(
+        "{OPEN}fn both() -> f64 => convert<f64>(latest<i64>()) + latest<f64>()
+test t {{\n    bind open{{level: seven()}}\n    assert eval both() == []\n}}\n"
+    ));
+    let options = |callee: &str| {
+        let lines = text.lines().filter(|line| line.contains(" option_"));
+        lines.filter(|line| line.contains(callee)).count()
+    };
+    assert_eq!(text.matches("::hglrt::services::open_feed<").count(), 2);
+    assert_eq!(options("seven_hgl("), 1, "{text}");
+    assert_eq!(options("eight_hgl("), 1, "{text}");
+    assert_eq!(options("nine"), 2, "{text}");
 }
 
 /// SVC-23, SVC-24: what crosses a feedback is what the plan says, for a key
@@ -186,11 +231,10 @@ test t {{
     }
 }
 
-/// SVC-23: a run whose feedbacks only wiring decides is not written yet
-/// (#2592), and says so. The others of the program are.
+/// SVC-23: decide the feedback in the composed graph (#2592).
 #[test]
-fn a_run_that_is_not_timed_is_left_out() {
-    let emitted = emit(
+fn wiring_decides_the_feedback() {
+    let text = written(
         "subscribe held(key: i64) -> i64
 fn table(n: i64) -> dict<i64, i64> { when { } }
 fn size(keys: set<i64>) -> i64 { when { } }
@@ -215,12 +259,174 @@ test settled {
 }
 ",
     );
-    let [told] = &emitted.reported[..] else {
-        panic!("{:?}", emitted.reported);
-    };
-    assert!(told.contains("#2592"), "{told}");
-    assert_eq!(emitted.blocked("unsettled").as_deref(), Some(told.as_str()));
-    assert_eq!(emitted.blocked("settled"), None);
+    in_order(
+        &text,
+        &[
+            "open_wired_subscribe",
+            "begin_adaptor",
+            "end_adaptor",
+            "check_cycles",
+        ],
+    );
+    assert!(text.contains("open_subscribe"));
+}
+
+/// What the target writes of an adaptor with `body`, in which the wiring-time
+/// value `on` chooses what the output reads of the subscribed keys (SVC-23).
+/// `functions` are those that only this body calls.
+fn chosen_count(functions: &str, body: &str) -> String {
+    written(&format!(
+        "subscribe held(key: i64) -> i64
+feed observed_count() -> i64
+fn table() -> dict<i64, i64> {{ when {{ }} }}
+fn size(keys: set<i64>) -> i64 {{ when {{ }} }}
+fn enabled() -> bool {{ when {{ return true }} }}
+fn one() -> i64 {{ when {{ return 1 }} }}
+const fn deep(n: i64) -> bool {{
+    var i = 0
+    while i < n {{ i += 1 }}
+    return i > 2
+}}
+{functions}adaptor maybe{{on: bool}} serves held, observed_count {{
+{body}
+}}
+test selected {{
+    bind maybe{{on: deep(3)}}
+    assert eval observed_count() == [1]
+}}
+"
+    ))
+}
+
+/// CTRL-1, SVC-23: the ordinary arm alone reads the capture. Register
+/// it while composing the branch, before wiring the shared inputs.
+#[test]
+fn wiring_tracks_captures_used_by_an_ordinary_choice() {
+    let text = chosen_count(
+        "",
+        "    let n = size(held.keys)
+    held = table()
+    observed_count = if enabled() { if on { n } else { one() } } else { one() }",
+    );
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            "SelectionReads reads_",
+            "branch_inputs(inputs_)",
+            "compile_branch<",
+            "reads_.input(",
+            "shaped_.sources[",
+        ],
+    );
+}
+
+/// FN-3, CTRL-5, SVC-23: reads count from the rehearsal of a branch on, as
+/// one that returns is not wired again. The sources are filtered after the
+/// branches that go on are wired with what follows.
+#[test]
+fn wiring_tracks_captures_of_rehearsed_branches() {
+    let text = chosen_count(
+        "fn early(open: bool, n: i64, other: i64, const on: bool, const by: i64) -> i64 {
+    if open {
+        if on { return n }
+    } else { let checked = 12 // by }
+    return if 6 // by > 2 { other } else { n }
+}
+",
+        "    let n = size(held.keys)
+    held = table()
+    observed_count = early(enabled(), n, one(), on, 2)",
+    );
+    assert_eq!(text.matches("continued_.rehearse(").count(), 2, "{text}");
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            "SelectionReads reads_",
+            "continued_.rehearse(",
+            "continued_.branch(0, ",
+            "continued_.branch(1, ",
+            "reads_.input(",
+            "shaped_.sources[",
+        ],
+    );
+}
+
+/// ERR-7, SVC-23: a branch takes the connection it reads of a capture, and
+/// records that read as it does the read of any other input.
+#[test]
+fn wiring_tracks_a_captured_result_used_by_an_ordinary_choice() {
+    let text = chosen_count(
+        "",
+        "    let seen = capture(size, held.keys)
+    held = table()
+    observed_count = if enabled() { if on { seen.value } else { one() } } else { one() }",
+    );
+    in_order(
+        &text,
+        &[
+            "SelectionReads::read(",
+            ", field_",
+            "SelectionReads reads_",
+            "compile_branch<",
+            "reads_.input(",
+            "shaped_.sources[0] = ::hglrt::never<",
+        ],
+    );
+}
+
+/// SVC-39, CTRL-14: even a plan with only feeds can need a wiring
+/// check. Track rebinding in the entry even when another capture needs
+/// the concrete type of a plain abstract struct (TIME-9a.1).
+#[test]
+fn a_cycle_check_alone_enables_entry_capture_tracking() {
+    let text = written(
+        "feed level() -> i64
+fn enabled() -> bool { yield 0s: true }
+fn one() -> i64 { yield 0s: 1 }
+const fn choose(n: i64) -> bool {
+    var i = 0
+    while i < n { i += 1 }
+    return i > 2
+}
+adaptor guarded{on: bool} serves level {
+    level = if on { level() } else { one() }
+}
+abstract struct Shape { name: str }
+struct Round : Shape { radius: i64 }
+fn note(s: Shape, n: i64) -> i64 { when modified(n) { return n } }
+fn client(s: Shape, y: i64) -> i64 {
+    var x = level()
+    let use_x = choose(2)
+    if enabled() {
+        if !use_x { x = y }
+    } else {
+        x = note(s, y)
+    }
+    return x
+}
+fn round_client(s: Round, y: i64) -> i64 => client(s, y)
+test selected {
+    bind guarded{on: choose(2)}
+    assert eval round_client(s: [Round(name: \"r\", radius: 1)], y: [1]) == [1]
+}
+",
+    );
+    assert!(text.contains("check_cycles()"));
+    in_order(
+        &text,
+        &[
+            "SelectionReads::incoming(",
+            "SelectionReads::read(",
+            "SelectionReads::replace(",
+            "GivenBranches<",
+            "branches_.add<",
+            "reads_.input(",
+            "branches_.replace_source(",
+            "branches_.if_(",
+        ],
+    );
 }
 
 /// RUN-2, SVC-11 items 7 and 8, SVC-39: a test whose run fails admission is
@@ -398,6 +604,26 @@ test t {{
     }
 }
 
+/// SVC-16 items 2 to 4: check an option at startup even without a server.
+/// An empty loop selects no receiving form.
+#[test]
+fn an_empty_loop_checks_the_limit_without_receiving() {
+    let text = written(&format!(
+        "{CHANNELS}channel spare(send: i64) -> i64
+adaptor calls{{most: i64}} serves market::heard {{
+    for i in 0..<0 {{ let skipped = burst{{max_burst: most}}(spare(i)) }}
+    market::heard = 5
+}}
+test t {{
+    bind calls{{most: 1}}
+    assert eval read() == [5]
+}}
+"
+    ));
+    assert!(text.contains("::hglrt::channels::check_burst("));
+    assert!(!text.contains("::hglrt::channels::receives(spare_called_hgl"));
+}
+
 /// SVC-14 to SVC-16, SVC-47: an absent end has no schema. Only the
 /// call given a reset has a reset input.
 #[test]
@@ -487,6 +713,40 @@ fn plain() -> i64 => market::ticks()
     );
 }
 
+/// CTRL-1, FN-3, SVC-40: a branch whose own work can fail is wired before the
+/// run as any other is. The host holds the channel whichever branch calls it.
+#[test]
+fn the_host_holds_the_channel_of_a_branch_that_can_fail() {
+    for (first, second) in [("market::wire(x)", "x"), ("x", "market::wire(x)")] {
+        let text = written(&format!(
+            "{CHANNELS}adaptor mixed{{on: bool, by: i64 = 2}} serves market::heard {{
+    let x = market::ticks()
+    market::heard = if opened() {{
+        if on {{ {first} }} else {{ 1 }}
+    }} else {{
+        if 6 / by > 2 {{ {second} }} else {{ 1 }}
+    }}
+}}
+test t {{
+    bind market::steady{{level: 1}}
+    bind mixed{{on: false}}
+    bind echo
+    bind opens
+    assert eval read() == []
+}}"
+        ));
+        in_order(
+            &text,
+            &[
+                "::hglrt::compile_branch<branch_00_>",
+                "::hglrt::compile_branch<branch_01_>",
+                "::hglrt::services::holding(wiring_, ",
+                "{wire_called_hgl});",
+            ],
+        );
+    }
+}
+
 /// SVC-12: one graph may call two instances of a channel, in branches that
 /// the build chooses between: it is given each.
 #[test]
@@ -562,6 +822,38 @@ test t {{
         &text,
         &["::hglrt::services::holding(wiring_, ", ", 0}, {", ", 1}});"],
     );
+}
+
+/// SVC-13, SVC-40: a skipped site occupies a slot. A read requires a
+/// composed call, checked after the conditional call has been wired.
+#[test]
+fn a_conditional_site_is_checked_after_the_member_read() {
+    let text = written(&format!(
+        r#"{CHANNELS}fn sees(status: channel_status) -> i64 {{ when {{ return 1 }} }}
+adaptor optional{{on: bool}} serves market::heard {{
+    while false {{ let unused = market::wire{{path: "a"}}(1) }}
+    if on {{ let possible = market::wire{{path: "b"}}(2) }}
+    market::heard = sees(market::wire.status)
+}}
+test t {{
+    bind optional{{on: false}}
+    bind echo at "a"
+    bind echo at "b"
+    assert eval read() == [1]
+}}
+"#
+    ));
+    in_order(
+        &text,
+        &[
+            "const ::hglrt::channels::CallSites sites_",
+            ".member_only = true",
+            ".member(wiring_, ",
+            ".read(",
+            ".check_members();",
+        ],
+    );
+    assert!(text.contains("true, false>{1}(wiring_, "));
 }
 
 /// SVC-50 to SVC-53: a call of a `publish` is a client that gives nothing. The
@@ -706,10 +998,56 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
             " = 5;",
             "const ::hglrt::services::Composing services_;",
             "::hglrt::channels::serve<::hgl_native::market_hgl::n_::socket_hgl, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>(wiring_, adaptors_, \"market::wire\", ",
-            "{.names = {\"socket\", \"wire\", \"\"}, .max_pending = ",
+            "{.names = {\"socket\", \"wire\", ::std::nullopt, [] {",
+            "return ::std::source_location::current();",
+            "}()}, .max_pending = ",
             ".max_status_pending = ",
             "::linked_hgl(wiring_, \"market::heard\", \"market::wire\", channel_",
             ".wake, [] {",
+        ],
+    );
+}
+
+/// SVC-11 item 4, SVC-20, SVC-44: an open binding of a native adaptor that
+/// nothing uses has its bounds evaluated, one that can fail among them, and
+/// opens nothing. One that is used is not written yet (#3145).
+#[test]
+fn an_unused_generic_native_binding_has_its_bounds_evaluated() {
+    let wires = "module wires
+export channel batches<T>() -> dict<str, T>
+export native adaptor typed<T> serves batches<T>
+export const fn nothing() -> i64 => 0
+";
+    let live = "application live
+use wires as wires
+fn strategy() -> i64 => 1
+bind{max_status_pending: 6, max_pending: 10 // wires::nothing()} wires::typed
+run strategy()
+";
+    let files = [("wires.hgl", wires), ("m.hgl", live)];
+    let (told, output) = with_providers(&files, &hgl_hgraph::provider::no_provider);
+    assert_eq!(told, [""; 0]);
+    assert!(output.applications[0].blocked.is_none());
+    let files: Vec<&str> = output.files.iter().map(|file| file.text.as_str()).collect();
+    let text = files.join("\n");
+    let held = "[[maybe_unused]] const ::hgraph::Int option_";
+    in_order(&text, &[held, " = 6;", "nothing_hgl("]);
+    assert_eq!(text.matches(held).count(), 2, "{text}");
+    assert!(!text.contains("adaptors_;"), "{text}");
+}
+
+/// SVC-3, CSVC-30: the runtime can distinguish these two failure contexts.
+#[test]
+fn native_names_preserve_an_explicit_empty_path() {
+    let (told, text) = application("bind market::socket\nbind market::socket at \"\"", &|_| {
+        Ok("native/hgraph".to_string())
+    });
+    assert_eq!(told, [""; 0]);
+    in_order(
+        &text,
+        &[
+            r#"{.names = {"socket", "wire", ::std::nullopt,"#,
+            r#"{.names = {"socket", "wire", "","#,
         ],
     );
 }
@@ -835,10 +1173,10 @@ struct Commands {{ asked: list<Asked> }}
 struct Event {{ asked: atomic<Asked> }}
 fn listed(all: atomic<list<Asked>>) -> atomic<Commands> {{ when {{ return Commands(asked: all) }} }}
 fn event(one: atomic<Asked>) -> dict<i64, Event> {{
-    when {{ return delta<dict<i64, Event>>(updated: [1: delta<Event>(asked: one)]) }}
+    when {{ return delta<dict<i64, Event>>(updated: {{1: delta<Event>(asked: one)}}) }}
 }}
 fn parts(one: atomic<Asked>) -> Asked {{ when {{ return one }} }}
-fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return [1: one] }} }}
+fn entry(one: atomic<Asked>) -> dict<i64, Asked> {{ when {{ return {{1: one}} }} }}
 "
         )
     };
@@ -871,7 +1209,11 @@ fn a_nullable_struct_holds_a_required_service_key_or_id() {
     ] {
         let text = written(&seen(key));
         assert!(
-            text.contains("::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Asked_hgl>>"),
+            // A pair is a tuple, whose field the plain bundle cannot hold.
+            text.contains("::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Asked_hgl>>")
+                || text.contains(
+                    "::hglrt::null_or<::hgraph::NominalTSB<::hgl::m_hgl::m_::Asked_hgl, "
+                ),
             "{key}"
         );
     }
@@ -914,6 +1256,96 @@ fn a_nullable_request_key_round_trip_is_emitted() {
         .find(|file| file.path == hgl_hgraph::unit_path("demo.service_keys"))
         .unwrap()
         .text;
-    assert!(unit.contains("::hglrt::publish_nullable("), "{unit}");
-    assert!(unit.contains("::hglrt::nullable_payload("), "{unit}");
+    assert!(
+        unit.contains(
+            "::hglrt::publish(out_, ::hgl::demo_hgl::service_keys_hgl::m_::d_::Asked_hgl{"
+        ),
+        "{unit}"
+    );
+    assert!(
+        unit.contains("::hglrt::child<0>(::hglrt::held_view(one_hgl))"),
+        "{unit}"
+    );
+}
+
+/// GEN-39e, SVC-13: the switch holds the selected client's service.
+#[test]
+fn dispatch_holds_its_clients() {
+    let text = written(
+        r#"
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+dispatch fee(what: atomic<Instrument>) -> i64 => market::ticks()
+fn charged(what: atomic<Instrument>) -> i64 => fee(what)
+test priced {
+    bind market::steady{level: 7}
+    assert eval charged([Share(id: "a")]) == [7]
+}
+"#,
+    );
+    in_order(
+        &text,
+        &[
+            "::Children children_",
+            "::holding(wiring_",
+            "::hglrt::switch_<",
+        ],
+    );
+}
+
+/// GEN-39g, SVC-11, SVC-13: a layout holds its client as any child does, and each
+/// call that chooses one names it (#4513).
+#[test]
+fn a_client_on_a_round_is_held() {
+    let text = written(
+        r#"
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+struct Lent : Instrument { on: atomic<Instrument?> = null }
+dispatch fee(what: atomic<Instrument>) -> i64 => market::ticks()
+impl fn fee(what: atomic<Lent>) -> i64 => fee(not_null(what.on))
+fn charged(what: atomic<Instrument>) -> i64 => fee(what)
+test parts {
+    bind market::steady{level: 7}
+    assert eval charged([Lent(id: "b", on: Share(id: "a"))]) == [7]
+}
+"#,
+    );
+    assert_eq!(text.matches("::hglrt::Round::into(").count(), 1, "{text}");
+    assert_eq!(text.matches("::hglrt::Round::on()").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("round_.reads({\"market::ticks\"});").count(),
+        1,
+        "{text}"
+    );
+    let held = text.matches("::hglrt::services::holding(wiring_").count();
+    assert_eq!(held, 2, "{text}");
+}
+
+/// SVC-13, GEN-39e.7: an `if` around a dispatch holds the clients of what the
+/// program chooses in it, where the dispatch stands in it or in a graph called there.
+#[test]
+fn a_branch_holds_the_clients_of_a_dispatch_in_it() {
+    let charged = "fn charged(what: atomic<Instrument>) -> i64 => fee(what)";
+    for (helper, call) in [("", "fee(what)"), (charged, "charged(what)")] {
+        let text = written(&format!(
+            r#"
+abstract struct Instrument {{ id: str }}
+struct Share : Instrument {{}}
+dispatch fee(what: atomic<Instrument>) -> i64 => market::ticks()
+{helper}
+fn opened(open: bool, what: atomic<Instrument>) -> i64 {{
+    if open {{ return {call} }}
+    return 0
+}}
+test priced {{
+    bind market::steady{{level: 7}}
+    assert eval opened([true], [Share(id: "a")]) == [7]
+}}
+"#
+        ));
+        // The switch of the dispatch, and the `if` around it.
+        let held = text.matches("::hglrt::services::holding(wiring_").count();
+        assert_eq!(held, 2, "{text}");
+    }
 }

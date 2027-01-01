@@ -1,6 +1,6 @@
 module demo.whole_reads_in_a_function
 
-# eval-run: compiler, 38 tests: routing whole-value reads through captures
+# eval-run: compiler, 44 tests: routing whole-value reads through captures
 # ERR-14, TIME-1, TIME-9
 # FN-14: an anonymous function reads a list, a dictionary or a window whole
 # beside `null` as its hook does, complete or not, with its other reads of
@@ -52,9 +52,9 @@ test t_given_gap { assert eval given_after(x: [0, 5]) == [false, true] }
 test t_twice_gap { assert eval twice_after(x: [0, 5]) == [false, true] }
 test t_generic_gap { assert eval generic_after(x: [0, 5]) == [false, true] }
 test t_packed_gap { assert eval packed_after(x: [0, 5]) == [false, true] }
-test t_dictionary { assert eval dictionary(d: [["a": Pair(left: 1, right: 2)]]) == [false] }
+test t_dictionary { assert eval dictionary(d: [{"a": Pair(left: 1, right: 2)}]) == [false] }
 test t_dictionary_partial { assert eval dictionary(d: [delta<dict<str, Pair>>(updated: {"a": delta<Pair>(left: 1)}), delta<dict<str, Pair>>(updated: {"a": delta<Pair>(right: 2)})]) == [true, false] }
-test t_dictionary_given { assert eval dictionary_given(d: [["a": Pair(left: 1, right: 2)]]) == [false] }
+test t_dictionary_given { assert eval dictionary_given(d: [{"a": Pair(left: 1, right: 2)}]) == [false] }
 test t_window { assert eval window_after(x: [1, 2]) == [true, false] }
 test t_window_given { assert eval window_given_after(x: [1, 2]) == [true, false] }
 
@@ -187,8 +187,8 @@ test t_iterate { assert eval iterate(v: [[1, 2]]) == [3] }
 test t_passed { assert eval passed(v: [[1, 2]]) == [3] }
 test t_nested { assert eval nested(v: [[1, 2]]) == [3] }
 test t_sibling { assert eval sibling(v: [[1, 2]]) == [3] }
-test t_iterate_dict { assert eval iterate_dict(d: [["a": 1, "b": 2]]) == [3] }
-test t_read_dict { assert eval read_dict(d: [["a": 1, "b": 2]]) == [1] }
+test t_iterate_dict { assert eval iterate_dict(d: [{"a": 1, "b": 2}]) == [3] }
+test t_read_dict { assert eval read_dict(d: [{"a": 1, "b": 2}]) == [1] }
 test t_index_window { assert eval index_window_after(x: [1, 2]) == [1, 1] }
 test t_index_window_runtime { assert eval index_window_runtime_after(x: [1, 2], i: [0]) == [1, 1] }
 test t_iterate_window { assert eval iterate_window_after(x: [1, 2]) == [1, 3] }
@@ -211,7 +211,41 @@ fn bound_after(d: dict<str, i64>) -> i64 => bound(map(recent, d))
 fn bound_called_after(d: dict<str, i64>) -> i64 => bound_called(map(recent, d))
 fn bound_given_after(d: dict<str, i64>, i: i64) -> i64 => bound_given(map(recent, d), i)
 fn packed_window_after(x: i64) -> i64 => packed_window(recent(x))
-test t_bound { assert eval bound_after(d: [["a": 5]]) == [5] }
-test t_bound_called { assert eval bound_called_after(d: [["a": 5]]) == [5] }
-test t_bound_given { assert eval bound_given_after(d: [["a": 5]], i: [0]) == [5] }
+test t_bound { assert eval bound_after(d: [{"a": 5}]) == [5] }
+test t_bound_called { assert eval bound_called_after(d: [{"a": 5}]) == [5] }
+test t_bound_given { assert eval bound_given_after(d: [{"a": 5}], i: [0]) == [5] }
 test t_packed_window { assert eval packed_window_after(x: [5, 6]) == [5, 5] }
+
+# TIME-1, FN-14 (#4425): a callback, and a direct call on a packed input, read
+# the one child the hook admits while another of its parent has no value.
+const fn worded(f: const fn() -> str) -> str => f()
+fn callback_len(h: Lists) -> i64 {
+    when valid(h.parts) { return applied(fn() -> i64 => len(h.parts)) }
+}
+fn callback_name(h: Lists) -> str {
+    when valid(h.name) { return worded(fn() -> str => h.name) }
+}
+fn callback_nested(h: Lists) -> i64 {
+    when valid(h.parts) { return applied(fn() -> i64 => applied(fn() -> i64 => len(h.parts))) }
+}
+fn callback_position(p: tuple<i64, str>) -> i64 {
+    when valid(p[0]) { return applied(fn() -> i64 => p[0]) }
+}
+fn packed_name(hs: ...Lists) -> str {
+    when valid(hs[0].name) { return (fn() -> str => hs[0].name)() }
+}
+fn packed_name_of(h: Lists) -> str => packed_name(h)
+fn packed_callback(hs: ...Lists) -> str {
+    when valid(hs[0].name) { return worded(fn() -> str => hs[0].name) }
+}
+fn packed_callback_of(h: Lists) -> str => packed_callback(h)
+test t_callback_len {
+    assert eval callback_len(h: [delta<Lists>(parts: delta<list<i64>>(updated: {0: 1, 1: 2}))]) == [2]
+}
+test t_callback_name { assert eval callback_name(h: [delta<Lists>(name: "a")]) == ["a"] }
+test t_callback_nested {
+    assert eval callback_nested(h: [delta<Lists>(parts: delta<list<i64>>(updated: {0: 1, 1: 2}))]) == [2]
+}
+test t_callback_position { assert eval callback_position(p: [(4, null)]) == [4] }
+test t_packed_name { assert eval packed_name_of(h: [delta<Lists>(name: "a")]) == ["a"] }
+test t_packed_callback { assert eval packed_callback_of(h: [delta<Lists>(name: "a")]) == ["a"] }

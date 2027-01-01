@@ -24,6 +24,13 @@ pub enum Level {
     Error,
 }
 
+impl Level {
+    /// The level at `place` in the order of core. Panics at any other place.
+    pub fn of(place: usize) -> Self {
+        [Level::Debug, Level::Info, Level::Warning, Level::Error][place]
+    }
+}
+
 /// One record. It lives as long as the call that it is given to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogRecord<'a> {

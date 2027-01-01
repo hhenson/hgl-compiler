@@ -5,15 +5,13 @@
 //! a row fails here and shows which.
 
 use std::fs;
-use std::path::Path;
 
 use hgl_diagnostics::{Category, catalogue};
 
 /// The pinned `errors-and-diagnostics.md`.
 fn chapter() -> String {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    // The workspace root is two levels above the crate.
+    let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../../spec/hgl_spec/spec/language/errors-and-diagnostics.md");
     fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
@@ -74,8 +72,8 @@ fn the_categories_are_the_chapters_list() {
 }
 
 /// TST-12: "Category/code must be catalogued." The crate's list is the
-/// chapter's source rows, including GEN-42's operator codes and MESH-10's
-/// `mesh.result`, in order.
+/// chapter's source rows in order, including the operator codes of GEN-46
+/// and GEN-50 and the fixed list diagnostic of ERR-18.
 #[test]
 fn the_source_codes_are_the_chapters_rows() {
     let chapter = chapter();
@@ -130,8 +128,7 @@ fn only_listed_execution_codes_are_source_codes() {
         })
         .collect();
     assert!(!execution.is_empty());
-    // The chapter's execution rows in order, including GEN-42's two codes
-    // and MESH-10's `mesh.circle`.
+    // ERR-18 and ERR-19 add execution codes for size changes and early inputs.
     assert_eq!(catalogue::EXECUTION_CODES, execution);
     let both = ["store.key_type", "store.reserved_key", "key.unstable"];
     for code in execution {

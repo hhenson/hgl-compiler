@@ -1,5 +1,5 @@
 module demo.constant_connections
-# eval-run: compiler, 4 tests: The hgraph constant connection written for each temporal form (#449, #818)
+# eval-run: compiler, 7 tests: Constant connections and error provenance (#449, #818, #4454)
 
 # FN-3: an ordinary value of each temporal form is wired as a constant, one
 # publication when the graph starts (#449, #818).
@@ -50,9 +50,77 @@ test a_struct {
 }
 
 fn whole_pair() -> atomic<tuple<i64, str>> => (1, "a")
-fn book() -> dict<str, Quote> => ["a": Quote(bid: 1.0, ask: 2.0)]
+fn book() -> dict<str, Quote> => {"a": Quote(bid: 1.0, ask: 2.0)}
 
 test other_forms {
     assert eval whole_pair() == [(1, "a")]
-    assert eval book() == [["a": Quote(bid: 1.0, ask: 2.0)]]
+    assert eval book() == [{"a": Quote(bid: 1.0, ask: 2.0)}]
+}
+
+# FN-3, ERR-4: equal errors can have different provenance. Putting them in
+# constant connections must preserve what the consuming hooks read.
+fn fail_a(x: i64) -> i64 { when { return 1 // x } }
+fn fail_b(x: i64) -> i64 { when { return 1 // x } }
+
+fn captured_a(x: i64) -> error => capture(fail_a, x).error
+fn captured_b(x: i64) -> error => capture(fail_b, x).error
+
+const fn first_error(items: list<tuple<datetime, error>>) -> error => items[0][1]
+const fn origin(e: error) -> str {
+    let c = e.context
+    return if c != null { c.node } else { "none" }
+}
+
+fn tuple_origin(pair: tuple<error, i64>) -> str {
+    when all_valid(pair) { return origin(pair[0]) }
+}
+
+fn tuple_origins(const first: error, const second: error) -> tuple<str, str> {
+    let a: tuple<error, i64> = (first, 1)
+    let b: tuple<error, i64> = (second, 1)
+    return (tuple_origin(a), tuple_origin(b))
+}
+
+test a_tuple_preserves_error_provenance {
+    let first = first_error(eval captured_a(x: [0]))
+    let second = first_error(eval captured_b(x: [0]))
+    assert first == second
+    assert origin(first) != origin(second)
+    assert eval tuple_origins(first, second) == [(origin(first), origin(second))]
+}
+
+fn list_origin(items: list<error, 2>) -> str {
+    when all_valid(items) { return origin(items[0]) }
+}
+
+fn list_origins(const first: error, const second: error) -> tuple<str, str> {
+    let a: list<error, 2> = [first, first]
+    let b: list<error, 2> = [second, first]
+    return (list_origin(a), list_origin(b))
+}
+
+test a_fixed_list_preserves_error_provenance {
+    let first = first_error(eval captured_a(x: [0]))
+    let second = first_error(eval captured_b(x: [0]))
+    assert eval list_origins(first, second) == [(origin(first), origin(second))]
+}
+
+struct Report {
+    failure: error
+}
+
+fn report_origin(pair: tuple<Report, i64>) -> str {
+    when valid(pair[0].failure) { return origin(pair[0].failure) }
+}
+
+fn report_origins(const first: error, const second: error) -> tuple<str, str> {
+    let a: tuple<Report, i64> = (Report(failure: first), 1)
+    let b: tuple<Report, i64> = (Report(failure: second), 1)
+    return (report_origin(a), report_origin(b))
+}
+
+test a_nested_struct_preserves_error_provenance {
+    let first = first_error(eval captured_a(x: [0]))
+    let second = first_error(eval captured_b(x: [0]))
+    assert eval report_origins(first, second) == [(origin(first), origin(second))]
 }

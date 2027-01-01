@@ -1330,3 +1330,108 @@ fn field_comprehensions_check_the_entries_of_each_pass() {
         );
     }
 }
+
+/// CTRL-15, GEN-7: a generic graph statement waits for its layout.
+#[test]
+fn graph_field_statement_accepts_a_struct_requirement() {
+    let checked = module(
+        "export fn touch<S>(q: S) -> S requires S in struct {\n    for name in q {}\n    return q\n}\n",
+    );
+    assert!(checked.judged().is_empty(), "{}", checked.report);
+}
+
+/// GEN-7, GEN-19b, EXPR-7: both spellings project the symbolic field
+/// from the atomic receiver before checking the declaration.
+#[test]
+fn atomic_field_reads_check_the_projected_type() {
+    for (names, read) in [("name", "getattr_(row, name)"), ("name, value", "value")] {
+        let lists = "each F in field_types(S) { F is list<i64> }";
+        for (bounds, expected, accepts) in [
+            ("S in struct", "bool", false),
+            (lists, "atomic<list<i64>>", true),
+            (lists, "list<i64>", false),
+        ] {
+            let checked = module(&format!(
+                "fn inspect<S>(row: atomic<S>) -> i64 requires {bounds} {{
+    for {names} in row {{ let projected: {expected} = {read} }}
+    return 0
+}}
+"
+            ));
+            let reports = checked.summary();
+            assert_eq!(reports.len(), usize::from(!accepts), "{}", checked.report);
+            assert!(
+                accepts || reports[0].contains("type.mismatch"),
+                "{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// EXPR-17, TYPE-10, GEN-7: even before counting fields, the result is fixed.
+#[test]
+fn graph_field_list_requires_a_sized_result() {
+    let declaration =
+        "export fn names<S>(q: S) -> list<str> requires S in struct => [for name in q: name]\n";
+    let mismatch = "m.hgl:2:63 type/type.mismatch EXPR-5";
+    assert_eq!(module(declaration).judged(), [mismatch]);
+
+    // GEN-7 I6: the concrete pass still checks the instance at the call.
+    let called = module(&format!(
+        "{declaration}struct Quote {{ bid: i64 }}\nfn use_names(q: Quote) -> list<str> => names(q)\n"
+    ));
+    assert_eq!(
+        called.judged(),
+        [mismatch, "m.hgl:4:40 type/type.mismatch EXPR-5"]
+    );
+}
+
+/// EXPR-9, EXPR-17: any supplies no element type for zero passes.
+#[test]
+fn empty_field_list_needs_an_element_type() {
+    for entry in ["[]", "[for name in q: name]"] {
+        let checked = module(&format!(
+            "struct Empty {{}}\nconst fn empty(q: Empty) -> any => {entry}\n"
+        ));
+        assert!(
+            matches!(checked.summary().as_slice(), [error] if error.contains("sequence.context_type")),
+            "{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-7c, GEN-10h: the inner each ranges over the current field's type.
+#[test]
+fn nested_field_test_proves_a_helper_requirement() {
+    let source = "const fn inspect<U>(x: U) -> bool requires each V in field_types(U) { V != str } => true\n\
+         const fn walk<S>(q: S) requires S in struct && each T in field_types(S) { each F in field_types(T) { F != str } } {\n\
+         \x20   for name, value in q { let inspected = inspect(value) }\n}\n";
+    let checked = module(source);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let different = module(&source.replace("F != str", "F != bool"));
+    assert!(
+        matches!(different.summary().as_slice(), [error] if error.contains("requires.unmet")),
+        "{}",
+        different.report
+    );
+}
+
+/// GEN-7 I6, EXPR-17: an ordinary iterable gives an ordinary list.
+/// The connected form checks the actual field count in the instance.
+#[test]
+fn graph_field_count_is_decided_by_the_layout() {
+    let source = "struct Quote { bid: i64 }\n\
+        fn ordinary<S>(const q: S) -> list<str> requires S in struct => [for name in q: name]\n\
+        fn names<S>(q: S) -> list<str, 1> requires S in struct => [for name in q: name]\n\
+        fn labels(q: Quote) -> list<str, 1> => names(q)\n";
+    let checked = module(source);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let wrong = module(&source.replace("bid: i64", "bid: i64\n    ask: i64"));
+    assert!(
+        matches!(wrong.summary().as_slice(), [error] if error.contains("type.mismatch")),
+        "{}",
+        wrong.report
+    );
+}

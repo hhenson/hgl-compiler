@@ -48,10 +48,7 @@ impl Candidate {
     /// The entries of a dictionary.
     fn entries<K: Key, T: Stored>(node: u32) -> Self {
         let keyed = KeyedBy {
-            port: |inner, dict| {
-                let dict = Wire::<Dict<K, T>>::of_node(dict);
-                inner.outer_dict(dict).node.index
-            },
+            port: Wiring::reference_dict::<K, T>,
             next: |from| {
                 let entries: Box<dyn Entries<T>> = Box::new(from.next::<Dict<K, T>>());
                 Box::new(entries)

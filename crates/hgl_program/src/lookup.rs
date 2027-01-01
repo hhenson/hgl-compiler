@@ -2,17 +2,19 @@
 //! The publication vectors keep diagnostic and dump order. Their keys
 //! travel with the records through sorting and trial rollback (#1442).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::{FileId, Span};
 
-use crate::body::{BodyStore, OwnerBody, OwnerId, Site, TermId, TermKey, Use, walk};
+use crate::body::terms::{Head, Input, Operand, Primitive, Term, TypeConstructor};
+use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, TermId, TermKey, Use, walk};
 use crate::program::{
     Binding, Decision, Declaration, DeclarationKind, HiddenDeclaration, Module, NameUse,
     PairedDefaultName, PatternKey, PendingPattern, Phase, PreludeName, Program, Test,
 };
-use crate::types::{Argument, WrittenType};
+use crate::program_tables::{ChangingSlots, Demands};
+use crate::types::{Argument, ConstantValue, Type, WrittenType};
 
 /// The results of declaration, GEN-4 binding, UNIT-10 resolution, GEN-14
 /// decisions and FN-2 classification for a single import-free core.
@@ -230,6 +232,138 @@ thread_local! {
     pub static LEXICAL_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Some arguments of an application of a declaration (TYPE-25.8): those that
+/// one parameter takes at the places from `start` to before `end`, of which a
+/// pack takes several (GEN-10). The order puts the most arguments last.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Application {
+    /// How many arguments the application has.
+    count: usize,
+    /// The module of the declaration, and its place in it.
+    declared: (usize, usize),
+    slot: usize,
+    start: usize,
+    end: usize,
+    /// What is known of all its arguments.
+    given: Given,
+}
+
+/// What each parameter of a declaration is given.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Given {
+    /// How many arguments it takes.
+    widths: Vec<usize>,
+    /// The integer it is, where that is known: `Ts[k]` selects by it (GEN-17).
+    integers: Vec<Option<i64>>,
+    /// Whether a pack has yet to be expanded among the arguments. How many
+    /// entries a pack here holds, and which, is then not known.
+    open: bool,
+}
+
+/// One argument of an application.
+#[derive(Clone, Copy)]
+struct Entry {
+    /// The integer it is, where that is known.
+    integer: Option<i64>,
+    /// Whether it is of a pack yet to be expanded, which can give any number
+    /// of arguments (GEN-10).
+    open: bool,
+}
+
+impl Given {
+    /// What parameters that take `widths` of `entries` are given.
+    fn new(widths: Vec<usize>, entries: &[Entry]) -> Self {
+        let mut start = 0;
+        let own = widths.iter().map(|&width| {
+            let first = entries.get(start).and_then(|entry| entry.integer);
+            start += width;
+            first.filter(|_| width == 1)
+        });
+        let integers = own.collect();
+        Self {
+            widths,
+            integers,
+            open: entries.iter().any(|entry| entry.open),
+        }
+    }
+}
+
+/// The arguments of an application of `declared` at `places`, by the
+/// parameters that take them.
+fn applied(
+    declared: (usize, usize),
+    given: &Given,
+    places: std::ops::Range<usize>,
+) -> Vec<Application> {
+    let mut before = 0;
+    let mut found = Vec::new();
+    for (slot, &width) in given.widths.iter().enumerate() {
+        let start = places.start.max(before);
+        let end = places.end.min(before + width);
+        if start < end {
+            found.push(Application {
+                count: given.widths.iter().sum(),
+                declared,
+                slot,
+                start: start - before,
+                end: end - before,
+                given: given.clone(),
+            });
+        }
+        before += width;
+    }
+    found
+}
+
+/// GEN-10c: which of `count` parameters, the pack among them at `pack`, can
+/// take the entry at `index` of `entries`, some of which are open: such an
+/// entry stands for any number of arguments, none among them.
+fn takers(count: usize, pack: Option<usize>, entries: &[Entry], index: usize) -> Vec<usize> {
+    let Some(entry) = entries.get(index) else {
+        return Vec::new();
+    };
+    let (before, after) = (&entries[..index], &entries[index + 1..]);
+    // The fewest arguments on a side, and whether that is how many there are.
+    let side = |side: &[Entry]| {
+        let fewest = side.iter().filter(|entry| !entry.open).count();
+        (fewest, !entry.open && fewest == side.len())
+    };
+    let ((front, front_known), (back, back_known)) = (side(before), side(after));
+    let (leading, trailing) = match pack {
+        Some(pack) => (pack, count - 1 - pack),
+        None => (count, count),
+    };
+    let slots = if front_known && front < leading {
+        front..front + 1
+    } else if back_known && back < trailing {
+        (count - 1 - back)..(count - back)
+    } else {
+        front.min(leading)..count.saturating_sub(back.min(trailing))
+    };
+    slots.collect()
+}
+
+/// The integer that a generic argument is, if it is a known one.
+fn integer_of(argument: &Argument) -> Option<i64> {
+    match argument {
+        Argument::Constant(constant) => match constant.value {
+            ConstantValue::Int(value) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `binder` declares a type pack, `...Ts` (GEN-10).
+fn is_type_pack(binder: &crate::body::terms::Binder) -> bool {
+    binder.policy == crate::body::Policy::GenericPack
+}
+
+/// Whether a part of `ty` names the parts of its key (TYPE-25).
+fn holds_key_parts(ty: &Type) -> bool {
+    ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false)
+}
+
 impl Program {
     /// UNIT-1: an owner's file header identifies its assembled module,
     /// including when a constant leads a reader across module boundaries.
@@ -243,6 +377,448 @@ impl Program {
     pub fn binding_of(&self, owner: OwnerId, used: Use) -> Option<&Binding> {
         let key = reference_key(&self.body_tree, owner, used);
         self.module_of(owner)?.bindings.get(&key)
+    }
+
+    /// GEN-14: whether the comparison at `used` is an application that the
+    /// resolver has rejected as malformed.
+    pub fn is_rejected_application(&self, owner: OwnerId, used: Use) -> bool {
+        self.module_of(owner).is_some_and(|module| {
+            let binding = |used| module.binding_of(owner, used);
+            let term = used.term;
+            let (store, modules) = (&self.body_tree, &self.modules);
+            crate::resolve::malformed_application(store, modules, binding, owner, term).is_some()
+        })
+    }
+
+    /// TYPE-25.8: use the same argument identity for written types,
+    /// inferred constructors and forwarded specializations.
+    pub fn normalize_key_arguments(
+        &self,
+        module: usize,
+        declaration: usize,
+        arguments: &mut [Argument],
+        widths: Option<&[usize]>,
+    ) {
+        if !arguments
+            .iter()
+            .any(|argument| matches!(argument, Argument::Type(ty) if holds_key_parts(ty)))
+        {
+            return;
+        }
+        let declared = (module, declaration);
+        let entries = self.entries(arguments);
+        for (index, argument) in arguments.iter_mut().enumerate() {
+            if let Argument::Type(ty) = argument
+                && holds_key_parts(ty)
+                && !self.any_in_key(self.taken(declared, &entries, index..index + 1, widths))
+            {
+                *ty = ty.without_key_parts();
+            }
+        }
+    }
+
+    /// TYPE-25.8: whether the argument at `index`, of the `arguments` of an
+    /// application, stands in a key of the declaration that takes it.
+    pub fn argument_in_key(
+        &self,
+        declared: (usize, usize),
+        (index, arguments): (usize, &[Argument]),
+        widths: Option<&[usize]>,
+    ) -> bool {
+        let entries = self.entries(arguments);
+        self.any_in_key(self.taken(declared, &entries, index..index + 1, widths))
+    }
+
+    /// What is known of each of `arguments`.
+    fn entries(&self, arguments: &[Argument]) -> Vec<Entry> {
+        let entry = |argument| Entry {
+            integer: integer_of(argument),
+            open: matches!(argument, Argument::Type(ty) if self.is_unexpanded(ty)),
+        };
+        arguments.iter().map(entry).collect()
+    }
+
+    /// Whether `ty`, among type arguments, stands for the entries of a pack:
+    /// `...list<Ts>`, or `...Ts`, which is held as the pack's parameter.
+    fn is_unexpanded(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Expansion { .. } => true,
+            Type::Parameter { at, .. } => self.modules.iter().any(|module| {
+                module.declarations.iter().any(|declared| {
+                    module.files[declared.file].file == at.file
+                        && declared.owner.is_some_and(|owner| {
+                            let generics = &self.body_tree.owner(owner).declaration.generics;
+                            generics.iter().any(|binder| {
+                                is_type_pack(binder)
+                                    && (binder.parameter_name())
+                                        .is_some_and(|name| name.span == at.span)
+                            })
+                        })
+                })
+            }),
+            _ => false,
+        }
+    }
+
+    /// The applications of `declared` to `entries` that take those at
+    /// `places`. GEN-10d: `widths`, an inferred split, names the parameter of
+    /// each argument.
+    fn taken(
+        &self,
+        declared: (usize, usize),
+        entries: &[Entry],
+        places: std::ops::Range<usize>,
+        widths: Option<&[usize]>,
+    ) -> Vec<Application> {
+        if let Some(widths) = widths {
+            return applied(declared, &Given::new(widths.to_vec(), entries), places);
+        }
+        let Some(owner) = self.modules[declared.0].declarations[declared.1].owner else {
+            return Vec::new();
+        };
+        let generics = &self.body_tree.owner(owner).declaration.generics;
+        let pack = generics.iter().position(is_type_pack);
+        // GEN-10c: a pack takes the arguments that the others leave.
+        let mut widths = vec![1; generics.len()];
+        if let Some(pack) = pack {
+            widths[pack] = (entries.len() + 1).saturating_sub(generics.len());
+        }
+        let mut given = Given::new(widths, entries);
+        if !given.open {
+            return applied(declared, &given, places);
+        }
+        // Until each pack is expanded, only an argument with none before it,
+        // or none after it, has a known place.
+        if let Some(pack) = pack {
+            given.widths[pack] = given.widths[pack].max(1);
+        }
+        given.integers = vec![None; generics.len()];
+        for (index, entry) in entries.iter().enumerate() {
+            if entry.integer.is_some()
+                && let [slot] = takers(generics.len(), pack, entries, index).as_slice()
+            {
+                given.integers[*slot] = entry.integer;
+            }
+        }
+        // The entries at `places` are of one argument.
+        takers(generics.len(), pack, entries, places.start)
+            .into_iter()
+            .map(|slot| Application {
+                count: given.widths.iter().sum(),
+                declared,
+                slot,
+                start: 0,
+                end: given.widths[slot],
+                given: given.clone(),
+            })
+            .collect()
+    }
+
+    /// TYPE-25.8: a service instance uses the same binder rule for a
+    /// separately stored type pack as for its fixed arguments.
+    pub fn normalize_service_arguments(
+        &self,
+        declared: (usize, usize),
+        arguments: &mut [Argument],
+        packs: &mut [crate::hir::TypePackArgument],
+    ) {
+        // A pack's own argument is a placeholder: its types are in `packs`.
+        let mut widths = vec![1; arguments.len()];
+        for pack in packs.iter() {
+            if let Some(width) = widths.get_mut(pack.parameter) {
+                *width = pack.types.len();
+            }
+        }
+        let given = Given {
+            widths,
+            integers: arguments.iter().map(integer_of).collect(),
+            open: packs.iter().any(|pack| {
+                pack.forwarded_from.is_some() || pack.types.iter().any(|ty| self.is_unexpanded(ty))
+            }),
+        };
+        let normalize = |ty: &mut Type, slot, offset| {
+            if holds_key_parts(ty)
+                && !self.any_in_key([Application {
+                    count: given.widths.iter().sum(),
+                    declared,
+                    slot,
+                    start: offset,
+                    end: offset + 1,
+                    given: given.clone(),
+                }])
+            {
+                *ty = ty.without_key_parts();
+            }
+        };
+        for (slot, argument) in arguments.iter_mut().enumerate() {
+            if let Argument::Type(ty) = argument {
+                normalize(ty, slot, 0);
+            }
+        }
+        for pack in packs {
+            for (offset, ty) in pack.types.iter_mut().enumerate() {
+                normalize(ty, pack.parameter, offset);
+            }
+        }
+    }
+
+    /// TYPE-25.8: follow arguments through field and base types until one
+    /// reaches a key position. An explicit selector overrides the binder.
+    /// Use the resolved body because field tables may still be incomplete.
+    fn any_in_key(&self, applications: impl IntoIterator<Item = Application>) -> bool {
+        // The widest goes first: a declaration that applies itself to an ever
+        // longer pack then comes straight to the bound below, with no more
+        // waiting than each step on the way there adds.
+        let mut pending: BinaryHeap<_> = applications.into_iter().collect();
+        let mut seen = HashSet::new();
+        while let Some(application) = pending.pop() {
+            // GEN-13: no type has as many arguments, and what would is
+            // reported where it is made. Its keys are not dropped here.
+            if application.count > crate::WEIGHT {
+                return true;
+            }
+            if !seen.insert(application.clone()) {
+                continue;
+            }
+            let (module, declaration) = application.declared;
+            let Some(owner) = self.modules[module].declarations[declaration].owner else {
+                continue;
+            };
+            let body = self.body_tree.owner(owner);
+            for (root, used) in &body.roots {
+                if !matches!(
+                    root,
+                    Slot::MemberType(_) | Slot::Base(_) | Slot::ParamType(_) | Slot::Result
+                ) {
+                    continue;
+                }
+                for reference in walk::references(body, *used) {
+                    if self.named_parameter(owner, reference) != Some(application.slot) {
+                        continue;
+                    }
+                    let mut child = reference.term;
+                    // Whether each entry of an expansion around this has the
+                    // same of the pack: all, `...tuple<...Ts>`, or `Ts[k]`.
+                    let mut whole = false;
+                    while let Some((parent, edge)) = body.parents.parent(child) {
+                        let term = body.term(parent.term);
+                        let Term::Apply {
+                            head: Head::Primitive(head),
+                            inputs,
+                        } = term
+                        else {
+                            break;
+                        };
+                        match head {
+                            Primitive::Type(TypeConstructor::Keyed) => break,
+                            Primitive::Type(TypeConstructor::PackMember) => {
+                                if !self.selects(owner, &application, term) {
+                                    break;
+                                }
+                                whole = true;
+                                child = parent.term;
+                            }
+                            Primitive::Type(TypeConstructor::Set | TypeConstructor::Dict)
+                                if edge == walk::Edge::Input(0) =>
+                            {
+                                return true;
+                            }
+                            Primitive::Specialize => {
+                                // The callee is input 0.
+                                if let walk::Edge::Input(index) = edge
+                                    && let Some(argument) = index.checked_sub(1)
+                                    && let Some(Binding::Declarations {
+                                        module,
+                                        declarations,
+                                    }) = self.binding_of(owner, parent)
+                                {
+                                    let targets = declarations.iter().map(|&at| (*module, at));
+                                    pending.extend(self.passed_on(
+                                        owner,
+                                        &application,
+                                        &inputs[1..],
+                                        (argument, whole),
+                                        targets,
+                                    ));
+                                }
+                                break;
+                            }
+                            _ => {
+                                whole |= matches!(edge, walk::Edge::Input(index)
+                                    if inputs[index].is_expansion());
+                                child = parent.term;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// GEN-17: whether `member`, a `Ts[k]` written in the body of `owner`, can
+    /// be one of the entries that `application` follows. It can be any where
+    /// `k` is not known, and until each pack given is expanded.
+    fn selects(&self, owner: OwnerId, application: &Application, member: &Term) -> bool {
+        if application.given.open {
+            return true;
+        }
+        let key = member.operand(Operand::Key);
+        let Some(index) =
+            key.and_then(|key| self.known_integer(owner, key.value, &application.given))
+        else {
+            return true;
+        };
+        let width = application.given.widths.get(application.slot).copied();
+        crate::hir::resolve_index(index, width.unwrap_or_default())
+            .is_some_and(|at| (application.start..application.end).contains(&at))
+    }
+
+    /// The integer that `used`, in the body of `owner`, is by its form alone:
+    /// one written out, a parameter that is `given` one, a constant whose value
+    /// is so, or the minus of one. The evaluator reads each of these by the
+    /// same rules of [`walk`]. It needs types, which may still be incomplete
+    /// here, so what it alone works out is not known.
+    fn known_integer(&self, owner: OwnerId, used: Use, given: &Given) -> Option<i64> {
+        let (mut owner, mut used, mut given) = (owner, used, Some(given));
+        let mut minuses = 0;
+        let mut constants = HashSet::new();
+        let value = loop {
+            let body = self.body_tree.owner(owner);
+            if let Some(operand) = walk::negated(body, used) {
+                if walk::is_least_magnitude(body, operand) {
+                    break i64::MIN;
+                }
+                minuses += 1;
+                used = operand;
+                continue;
+            }
+            used = walk::own(body, used);
+            match body.term(used.term) {
+                Term::Atom(atom) => break walk::integer(atom)?,
+                Term::Ref(_) => {}
+                _ => return None,
+            }
+            if let Some(slot) = self.named_parameter(owner, used) {
+                break (*given?.integers.get(slot)?)?;
+            }
+            let Some(Binding::Declarations {
+                module,
+                declarations,
+            }) = self.binding_of(owner, used)
+            else {
+                return None;
+            };
+            let &[declaration] = declarations.as_slice() else {
+                return None;
+            };
+            let declared = &self.modules[*module].declarations[declaration];
+            // A constant that comes back to itself is rejected.
+            if declared.kind != DeclarationKind::Constant
+                || !constants.insert((*module, declaration))
+            {
+                return None;
+            }
+            owner = declared.owner?;
+            let roots = &self.body_tree.owner(owner).roots;
+            used = roots.iter().find(|(slot, _)| *slot == Slot::Value)?.1;
+            given = None;
+        };
+        match minuses {
+            0 => Some(value),
+            // NUM-2: the negation of the least `i64` is no `i64`.
+            _ if value == i64::MIN => None,
+            _ if minuses % 2 == 0 => Some(value),
+            _ => Some(-value),
+        }
+    }
+
+    /// The generic parameter of `owner` that `reference` in its body names.
+    fn named_parameter(&self, owner: OwnerId, reference: Use) -> Option<usize> {
+        let Some(Binding::Local { at, .. }) = self.binding_of(owner, reference) else {
+            return None;
+        };
+        let generics = &self.body_tree.owner(owner).declaration.generics;
+        generics
+            .iter()
+            .position(|binder| (binder.parameter_name()).is_some_and(|name| name.span == at.span))
+    }
+
+    /// GEN-10: the applications of `targets` to `inputs`, written in the body
+    /// of `owner`, that take the entries which `application` follows.
+    /// `inputs[argument]` names their parameter. `whole` says that each entry
+    /// of an expansion there has the same of the pack. An expansion, `...Ts`,
+    /// gives one argument for each entry of its pack.
+    fn passed_on(
+        &self,
+        owner: OwnerId,
+        application: &Application,
+        inputs: &[Input],
+        (argument, whole): (usize, bool),
+        targets: impl Iterator<Item = (usize, usize)>,
+    ) -> Vec<Application> {
+        let body = self.body_tree.owner(owner);
+        let generics = &body.declaration.generics;
+        // The pack that an expansion is of (GEN-30).
+        let expanded = |input: &Input| {
+            walk::pattern_pack(body, input.value, |used| {
+                self.named_parameter(owner, used)
+                    .filter(|slot| is_type_pack(&generics[*slot]))
+            })
+        };
+        let width = |input: &Input| {
+            if !input.is_expansion() {
+                return 1;
+            }
+            expanded(input)
+                .and_then(|slot| application.given.widths.get(slot).copied())
+                .unwrap_or(1)
+        };
+        // A pack given many times over soon counts past any number.
+        let sum = |inputs: &[Input]| inputs.iter().map(width).fold(0, usize::saturating_add);
+        let count = sum(inputs);
+        let before = sum(&inputs[..argument]);
+        let input = &inputs[argument];
+        let within = if !whole && input.is_expansion() && expanded(input) == Some(application.slot)
+        {
+            application.start..application.end
+        } else {
+            // A plain parameter in the pattern stands in every entry, and so
+            // does what the pattern gives the same in each.
+            0..width(input)
+        };
+        let places = before.saturating_add(within.start)..before.saturating_add(within.end);
+        if count > crate::WEIGHT {
+            // Past the bound the arguments are not told apart.
+            let past = |declared| Application {
+                count,
+                declared,
+                slot: 0,
+                start: 0,
+                end: 0,
+                given: Given::new(Vec::new(), &[]),
+            };
+            return targets.map(past).collect();
+        }
+        let entries: Vec<_> = (inputs.iter())
+            .flat_map(|input| {
+                let entry = if input.is_expansion() {
+                    Entry {
+                        integer: None,
+                        open: application.given.open && expanded(input).is_some(),
+                    }
+                } else {
+                    Entry {
+                        integer: self.known_integer(owner, input.value, &application.given),
+                        open: false,
+                    }
+                };
+                std::iter::repeat_n(entry, width(input))
+            })
+            .collect();
+        targets
+            .flat_map(|declared| self.taken(declared, &entries, places.clone(), None))
+            .collect()
     }
 
     /// GEN-14, TYPE-5: saved ordinary-name lookup reports for a contextual
@@ -355,10 +931,22 @@ impl Program {
         })
     }
 
-    /// TIME-12: publish runtime store key terms and clear any cached owner index.
-    pub fn set_runtime_store_keys(&mut self, keys: HashSet<TermKey>) {
-        self.runtime_store_keys = keys;
+    /// FN-1, TIME-12: publish the const demands and store facts from the same
+    /// analysis, clearing the cached owner index for runtime store keys.
+    pub fn set_const_demands(
+        &mut self,
+        demands: Demands,
+        runtime_store_keys: HashSet<TermKey>,
+        generic_store_bodies: HashSet<(usize, usize)>,
+        generic_payload_bodies: HashSet<(usize, usize)>,
+        changing_store_slots: ChangingSlots,
+    ) {
+        self.const_demands = demands;
+        self.runtime_store_keys = runtime_store_keys;
         self.runtime_store_key_owners = std::sync::OnceLock::new();
+        self.generic_store_bodies = generic_store_bodies;
+        self.generic_payload_bodies = generic_payload_bodies;
+        self.changing_store_slots = changing_store_slots;
     }
 
     /// TIME-12: whether the store key expression at `at` (inside `owner`, when

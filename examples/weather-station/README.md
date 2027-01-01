@@ -97,11 +97,11 @@ test the_newest_is_shown_to_who_comes_back {
 
 ```console
 $ hgl test . --target hgraph
+...
 passed   executable  examples.weather_station::each_reading_is_shown
+...
 passed   executable  examples.weather_station::the_newest_is_shown_to_who_comes_back
-passed   executable  examples.weather_station::a_broken_sensor
-rejection cases: 0 passed, 0 failed
-executable cases: 3 passed, 0 failed, 0 not run
+...
 ```
 
 The application plays seven readings, a second apart. The visitor leaves after

@@ -46,7 +46,7 @@ impl ServedArguments {
     /// The arguments `served` writes for the interface `signature` is of;
     /// `None` where they do not match its parameters, which is reported
     /// where the adaptor is declared (SVC-35).
-    pub(crate) fn of(served: &Served, signature: &Signature) -> Option<Self> {
+    pub(crate) fn of(program: &Program, served: &Served, signature: &Signature) -> Option<Self> {
         let given = || served.arguments.iter().map(|(_, argument)| argument);
         let pack = signature
             .generics
@@ -69,6 +69,7 @@ impl ServedArguments {
             generics.push(Argument::Type(Type::Unknown));
             type_packs.push(TypePackArgument::positional(pack, types));
         }
+        program.normalize_service_arguments(served.interface?, &mut generics, &mut type_packs);
         (generics.len() == signature.generics.len()).then_some(Self {
             generics,
             type_packs,
@@ -339,7 +340,7 @@ impl<'a> Typer<'a> {
             let Some(signature) = signature_of(program, interface) else {
                 continue;
             };
-            let Some(given) = ServedArguments::of(served, signature) else {
+            let Some(given) = ServedArguments::of(program, served, signature) else {
                 continue;
             };
             let at = bound.unwrap_or(served.at);
@@ -419,12 +420,12 @@ impl<'a> Typer<'a> {
             program,
             (at, name),
             signature,
-            (own, given),
+            (own, given, type_packs),
             self.results.diagnostics,
         );
         crate::key_types::call_keys(
             program,
-            (at, name),
+            (at, name, self.modes.graph()),
             signature,
             (own, given, type_packs),
             arguments,
@@ -522,7 +523,7 @@ impl<'a> Typer<'a> {
         let signature = signature_of(program, interface)?;
         // What does not match is reported where it is declared (SVC-35).
         let sent = served.map(|served| {
-            ServedArguments::of(served, signature)
+            ServedArguments::of(program, served, signature)
                 .map_or(Type::Unknown, |given| given.sent(signature))
         });
         let read = if kind == InterfaceKind::Channel {
@@ -615,7 +616,7 @@ impl<'a> Typer<'a> {
             .find(|served| served.interface == Some(interface))?;
         let signature = signature_of(program, interface)?;
         let kind = kind_of(program, interface)?;
-        let ty = match ServedArguments::of(served, signature) {
+        let ty = match ServedArguments::of(program, served, signature) {
             Some(given) => {
                 let result = signature.result.as_ref();
                 let result = result.map_or(Type::Unknown, |ty| given.project(signature, ty));
@@ -704,6 +705,42 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// SVC-42: check a subscription argument's own type against its key place.
+    pub(super) fn check_subscription_key(
+        &mut self,
+        id: Id,
+        arguments: &[crate::hir::Argument],
+        generics: &[Argument],
+    ) {
+        let program = self.env.program;
+        if kind_of(program, id) != Some(InterfaceKind::Subscribe) {
+            return;
+        }
+        let Some(signature) = signature_of(program, id) else {
+            return;
+        };
+        let Some((argument, parameter)) = arguments.iter().find_map(|argument| {
+            let parameter = signature.parameters.get(argument.parameter?)?;
+            (!parameter.configuration).then_some((argument, parameter))
+        }) else {
+            return;
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        let expected = crate::declared::substitute_within(&parameter.ty, &map);
+        crate::key_types::check_key_value(
+            program,
+            &expected,
+            &argument.value,
+            "SVC-42",
+            self.results.diagnostics,
+        );
+    }
+
     /// [`Typer::omitted_timeout`] for a call given `arguments`.
     pub(super) fn call_timeout(
         &mut self,
@@ -746,8 +783,13 @@ impl<'a> Typer<'a> {
             return;
         };
         let read = |generics: &[Argument]| {
-            self.instance_default_value(default, &timeout.ty, (&signature.generics, generics))
-                .ok()
+            self.instance_default_value(
+                crate::values::part_equalities::compare_constants,
+                default,
+                &timeout.ty,
+                (&signature.generics, generics),
+            )
+            .ok()
         };
         if read(&[]).is_some_and(|value| services::short_timeout(&value, at).is_some()) {
             return;

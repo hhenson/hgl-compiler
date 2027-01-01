@@ -1,0 +1,26 @@
+# eval-run: compiler, 1 test: GEN-39e selects a typed child on the original atomic input.
+module demo.dispatch
+abstract struct Instrument {
+    id: str
+}
+struct Share: Instrument {
+    last: f64
+}
+struct Bond: Instrument {
+    face: f64
+}
+
+dispatch price(what: atomic<Instrument>) -> f64
+
+impl fn price(what: atomic<Share>) -> f64 {
+    when { return what.last }
+}
+impl fn price(what: atomic<Bond>) -> f64 {
+    when { return what.face * 2.0 }
+}
+
+fn desk(what: atomic<Instrument>) -> f64 => price(what)
+
+test switches {
+    assert eval desk([Share(id: "A", last: 3.0), Bond(id: "B", face: 5.0)]) == [3.0, 10.0]
+}

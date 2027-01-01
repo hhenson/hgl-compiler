@@ -3,7 +3,8 @@
 `meshes.md`
 
 The Rust engine's [hand-wired mesh](../design/hgl-rust/mesh.md) exercises
-member ordering, handovers and circles (#3857). Generated meshes await #3905.
+member ordering, handovers and circles (#3857), asks from outside, members as
+clients of services, and `capture` (#3904). Generated meshes await #3905.
 
 ## MESH-1
 
@@ -24,9 +25,10 @@ lowering: partial
 - `hgl_lower::meshes` has each implementation that a key can take as one graph, with the parameter that is the key, for each set of generic arguments in use in an application or a test (conditions 2 and 4). A block and a candidate with generic parameters are made for the arguments that take them.
 - Left: one member per instance and key, which the host makes (#3903, #3905).
 
-hgl-rust: planned
+hgl-rust: partial
 
-- Build each member as a graph with its own lifecycle (#3903, #3905).
+- A hand-wired member keeps its initial payload when a later reader supplies the same key with different non-key fields (condition 2, TYPE-25.4).
+- Left: generate member graphs from HGL (#3905).
 
 ## MESH-3
 
@@ -76,7 +78,7 @@ lowering: done
 - Condition 2: `ServicePlan::composition` includes hosts. Direct service reads lead to the host and its sends and publications lead to their readers. Feedback breaks these dependencies.
 - Conditions 3 and 4: every implementation laid out must have its services bound. The group calls them as one adaptor. An outside ask counts as a call of a subscribe for cycle detection. Tests in `meshes`, `flow` and `service_timing`.
 - Condition 3: admission checks a selected implementation even when it has no instance. A default block that the choice replaced contributes no calls (GEN-40, SVC-11).
-- A dispatch target ruled out by the selector contributes neither asks nor service calls (GEN-39e.7). The run still checks every implementation laid out for a mesh.
+- Service timing and cycle checks follow each program's dispatch choices. An abstract selector or a call on a round gates the reachable bodies as a temporal switch. A concrete call entering a round stays plain. References to a layout preserve its asks and sends (GEN-39e, GEN-39g.4, GEN-39g.6, SVC-23, SVC-39). The run still checks every implementation laid out for a mesh. Tests in `meshes` and `service_timing`.
 
 ## MESH-9
 
@@ -105,5 +107,5 @@ diagnostics: partial
 
 lowering: done
 
-- `mesh.no_ask` is told at the function that a run statement takes, by `hgl check` and by a build, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known: below a graph or an adaptor with no instance, or where the run fails admission. `@suppress_warning` before that function acknowledges it (ERR-10).
+- `mesh.no_ask` is told at the function that a run statement takes, by `hgl check`, `emit`, `build`, `run` and `test`, for each mesh that it calls through the graphs below it. None is told where the run may ask more than is known: below a graph or an adaptor with no instance, or where the run fails admission. `@suppress_warning` before that function acknowledges it (ERR-10).
 - An admitted run keeps this warning when a target cannot write the graph, for example when a cycle appears only with a temporal child treated as one node.

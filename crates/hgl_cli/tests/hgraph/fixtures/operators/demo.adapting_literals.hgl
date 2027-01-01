@@ -1,0 +1,61 @@
+module demo.adapting_literals
+
+# Candidates that differ in how a literal inside a tuple, a constructor or a
+# call has to adapt.
+
+struct Box<T> {
+    value: T
+}
+
+const fn make_box<T>(value: T) -> Box<T> => Box(value: value)
+
+operator combine<R, B>(r: R, b: B) -> str
+impl const fn combine(r: i64, b: Box<i64>) -> str => "unwrapped-int"
+impl const fn combine(r: result<i64, error>, b: Box<f64>) -> str => "whole-float"
+
+operator pair<R, B>(r: R, b: B) -> str
+impl const fn pair(r: i64, b: tuple<i64>) -> str => "unwrapped-int"
+impl const fn pair(r: result<i64, error>, b: tuple<f64>) -> str => "whole-float"
+
+# ERR-15, GEN-5h.2. Keeping the result whole precedes keeping the integer.
+test by_tuple {
+    let r: result<i64, error> = ok(5)
+    assert pair(r, (1,)) == "whole-float"
+}
+
+test by_constructor {
+    let r: result<i64, error> = ok(5)
+    assert combine(r, Box(value: 1)) == "whole-float"
+}
+
+test by_call {
+    let r: result<i64, error> = ok(5)
+    assert combine(r, make_box(1)) == "whole-float"
+}
+
+test failure_stays_whole {
+    let r: result<i64, error> = err(error(message: "unread"))
+    assert combine(r, Box(value: 1)) == "whole-float"
+    assert combine(r, make_box(1)) == "whole-float"
+}
+
+struct Bounds<A, B> {
+    opening: A
+    closing: B
+}
+
+const fn make_bounds<A, B>(opening: A, closing: B) -> Bounds<A, B> => Bounds(opening: opening, closing: closing)
+
+operator span<B>(b: B) -> f64
+impl const fn span(b: Bounds<f64, i64>) -> f64 => b.opening + convert<f64>(b.closing)
+impl const fn span(b: Bounds<i64, f64>) -> f64 => convert<f64>(b.opening) + b.closing
+impl const fn span(b: Bounds<f64, f64>) -> f64 => b.opening + b.closing
+
+# GEN-5h.4. Only the last candidate widens both differing literals.
+test constructor_tie {
+    assert span(Bounds(opening: 1, closing: 2)) == 3.0
+}
+
+test call_tie_break {
+    assert span(make_bounds(1, 2)) == 3.0
+}

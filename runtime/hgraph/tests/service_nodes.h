@@ -85,7 +85,7 @@ struct ReadRequests {
 
     static void eval(hgraph::In<"requests", Requests> requests, hgraph::DateTime now) {
         std::map<std::uint64_t, i64> entries;
-        for (const auto& [key, request] : hglrt::keyed_value(requests)) {
+        for (const auto& [key, request] : hglrt::checked_whole(requests)) {
             entries.emplace(std::get<1>(key).number, request);
         }
         std::string text;

@@ -134,7 +134,7 @@ fn a_hook_rejects_what_its_phase_has_not() {
         // SOURCE-1 rejects the anonymous function's `yield`. It cannot
         // classify the enclosing node as a source (FN-2, FN-14).
         "    when {\n",
-        "        let helper = fn() { yield 0s: 1 }\n",
+        "        (fn() { yield 0s: 1 })()\n",
         "        return doubled(value)\n",
         "    }\n",
         "    stop {\n",
@@ -155,7 +155,7 @@ fn a_hook_rejects_what_its_phase_has_not() {
             "m.hgl:12:32 phase/endpoint.argument TIME-9",
             "m.hgl:13:34 phase/endpoint.argument TIME-9",
             "m.hgl:14:16 type/type.mismatch EXPR-5",
-            "m.hgl:17:29 phase/yield.outside_source SOURCE-1",
+            "m.hgl:17:17 phase/yield.outside_source SOURCE-1",
             "m.hgl:18:16 function-kind/call.role FN-3",
             "m.hgl:21:9 phase/out.lifecycle TIME-7",
             "m.hgl:22:9 phase/out.lifecycle TIME-7",
@@ -492,9 +492,9 @@ fn a_dormant_node_is_warned_of() {
         "        return a\n",
         "    }\n",
         "}\n",
-        // Dormant by design: the chapter's `null_sink`.
+        // Dormant by design: as core's `null_sink` is.
         "@suppress_warning(\"node.no_activation\")\n",
-        "fn null_sink(a: f64) {\n",
+        "fn discarded(a: f64) {\n",
         "    when modified([]) { }\n",
         "}\n",
         // Another warning's name acknowledges nothing of this one.
@@ -658,7 +658,8 @@ fn a_nested_function_cannot_capture_an_enclosing_capability_alias() {
     assert_eq!(
         checked.summary(),
         [
-            // FN-17: a function is no result.
+            // FN-17: a function is no local and no result.
+            "m.hgl:6:22 type/function.value FN-17",
             "m.hgl:6:30 type/function.value FN-17",
             // EXPR-10: core's `and_` declares no option.
             "m.hgl:6:46 name/argument.unknown EXPR-10",
@@ -693,7 +694,7 @@ fn a_capability_is_used_and_not_retained() {
         // `state`, and what is published.
         "        let pair = (scheduler, value)\n",
         "        let listed = [clock]\n",
-        "        let keyed: dict<str, i64> = [\"at\": (clock)]\n",
+        "        let keyed: dict<str, i64> = {\"at\": (clock)}\n",
         "        let entry = Kept(value: logger)\n",
         "        held = clock\n",
         "        out = scheduler\n",
@@ -705,7 +706,7 @@ fn a_capability_is_used_and_not_retained() {
         "        let moved = (moving, 1)\n",
         // FN-14 lets an anonymous function use a `let` around it: one
         // a capability is bound to is a capture of the capability.
-        "        let reader = fn() => again\n",
+        "        let reader = (fn() => again)()\n",
         "        return clock\n",
         "    }\n",
         "}\n",
@@ -731,7 +732,7 @@ fn a_capability_is_used_and_not_retained() {
             "m.hgl:19:15 injectable/capability.as_value TIME-8",
             "m.hgl:21:23 injectable/capability.as_value TIME-8",
             "m.hgl:23:22 injectable/capability.as_value TIME-8",
-            "m.hgl:24:30 injectable/capability.as_value TIME-8",
+            "m.hgl:24:31 injectable/capability.as_value TIME-8",
             "m.hgl:25:16 injectable/capability.as_value TIME-8",
             "m.hgl:29:23 injectable/inject.alarm_and_scheduler TIME-8",
         ]
@@ -1342,15 +1343,15 @@ fn field_comprehensions_in_hooks_use_the_statement_guards() {
     );
 }
 
-/// TIME-3: default admission appends each temporal input once and
-/// keeps the explicitly required output.
+/// TIME-3, EXPR-6: only validity selectors precede the ordered guards.
 #[test]
-fn default_admission_keeps_the_output_and_unique_inputs() {
+fn output_validity_keeps_its_place_in_the_condition() {
     let checked = module(
         "fn total(a: i64, const fixed: i64, b: i64, c: i64) -> i64 {
     inject out
     when { return a + b + c + fixed }
-    when valid(out) && valid(out) { return out + a + b + c }
+    when 12 // a > 0 && valid(out) && valid(out) { return out + a + b + c }
+    when valid(out, a) { return a }
 }
 ",
     );
@@ -1363,14 +1364,14 @@ fn default_admission_keeps_the_output_and_unique_inputs() {
             _ => None,
         })
         .collect();
-    assert_eq!(headers.len(), 2);
+    assert_eq!(headers.len(), 3);
     assert_eq!(headers[0].required, [0, 2, 3]);
-    let ([out, inputs @ ..], false) = (headers[1].required.as_slice(), headers[1].asks_valid)
-    else {
-        panic!("expected default admission beside out");
-    };
-    assert_eq!(inputs, headers[0].required.as_slice());
-    assert!(!inputs.contains(out));
+    assert_eq!(headers[1].required, headers[0].required);
+    assert!(!headers[1].asks_valid);
+    assert_eq!(headers[1].conditions, [0, 1, 2]);
+    assert!(headers[2].asks_valid);
+    assert_eq!(headers[2].required, [4, 0]);
+    assert!(headers[2].conditions.is_empty());
 }
 
 /// GEN-7 D1, TIME-1: a whole value argument needs all_valid where the
@@ -1443,4 +1444,28 @@ fn a_second_field_binding_requires_the_whole_generic_child() {
         "{errors:?}"
     );
     assert_eq!(read("all_valid(rows[0])"), NONE);
+}
+
+/// TIME-3, TIME-4, TIME-9: a pulse admits a validity probe even when
+/// the selected row from a map has no valid children.
+#[test]
+fn a_row_validity_probe_requires_only_its_pulse() {
+    let checked = module(
+        "fn row_valid(xs: list<i64>, pulse: i64) -> bool {
+    when modified(pulse) && valid(pulse) { return valid(xs) }
+}
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let [
+        Stmt::Hook {
+            header: Some(header),
+            ..
+        },
+    ] = body(&checked, "row_valid").statements.as_slice()
+    else {
+        panic!("expected one when handler");
+    };
+    assert_eq!(header.subscribed, [1]);
+    assert_eq!(header.required, [1]);
 }

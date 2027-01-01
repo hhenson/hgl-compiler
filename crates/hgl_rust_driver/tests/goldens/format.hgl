@@ -1,0 +1,193 @@
+module desk.text
+
+const fn worth(price: f64, shares: i64) -> f64 => price * shares
+
+const fn alarm(price: f64, average: f64) -> str =>
+    if price - average > 3.0 { "ALARM" } else { "quiet" }
+
+const fn screen(value: f64, alert: str) -> str => format("{} {}", value, alert)
+
+# The desk of the videos, with its average as an input until windows are written.
+fn desk(price: f64, shares: i64, average: f64) -> str {
+    let value = worth(price, shares)
+    let alert = alarm(price, average)
+    return screen(value, alert)
+}
+
+test the_desk_follows {
+    assert eval desk(
+        price:   [50.0, 52.0, 57.0, _],
+        shares:  [100, _, _, 120],
+        average: [48.0, 50.0, 53.0, _],
+    ) == ["5000.0 quiet", "5200.0 quiet", "5700.0 ALARM", "6840.0 ALARM"]
+}
+
+fn stamped(day: date) -> str => format("{:%d/%m/%Y}", day)
+fn month_and_year(day: date) -> str => format("{:%m}", day) + format("{:%Y}", day)
+fn tagged(span: duration, const tag: str) -> str => format("{tag}: {}", span, tag: tag)
+
+test a_lifted_format_writes_on_each_tick {
+    assert eval stamped([@2026-05-02, _, @2026-05-02]) == ["02/05/2026", _, "02/05/2026"]
+    assert eval month_and_year([@2026-05-02]) == ["052026"]
+    assert eval tagged([90s, _, 250us], "took") == ["took: 1m30s", _, "took: 250us"]
+}
+
+fn noted(count: i64) -> str {
+    when { return format("{count:>3} of {{10}}", count: count) }
+}
+
+const fn listed(n: i64) -> str {
+    var text = ""
+    for i in 0..<n { text += format("{i}{}", ";", i: i) }
+    return text
+}
+
+const fn shown(value: i64?) -> str => format("<{}>", value)
+const fn both(first: i64, second: i64) -> str => format("{}/{}", 10 // first, 10 // second)
+
+test a_format_in_other_code {
+    assert eval noted([7, _, 12]) == ["  7 of {10}", _, " 12 of {10}"]
+    assert listed(3) == "0;1;2;"
+    assert shown(5) == "<5>"
+    assert shown(null) == "<null>"
+    assert both(2, 5) == "5/2"
+    assert raises("numeric.division_by_zero") { assert both(1, 0) == "" }
+}
+
+# FMT-2, FN-3: the same connections in the other places are another text.
+fn crossed(a: date, b: date) -> str =>
+    format("{x:%d}-{y:%d} ", x: a, y: b) + format("{x:%d}-{y:%d} ", y: a, x: b)
+
+test a_name_and_not_its_order_fills_a_place {
+    assert eval crossed([@2026-05-01], [@2026-05-02]) == ["01-02 02-01 "]
+}
+
+# FN-3, FMT-6: constants of two types make two calls, also where their bits are the same.
+fn ones(span: duration) -> str {
+    let truth = format("{} {}", span, true)
+    let whole = format("{} {}", span, 1)
+    let micro = format("{} {}", span, 1us)
+    return truth + " / " + whole + " / " + micro
+}
+
+fn zeros(span: duration) -> str {
+    let whole = format("{} {}", span, 0)
+    let real = format("{} {}", span, 0.0)
+    let truth = format("{} {}", span, false)
+    return whole + " / " + real + " / " + truth
+}
+
+test the_type_of_a_constant_tells_two_calls_apart {
+    assert eval ones([90s]) == ["1m30s true / 1m30s 1 / 1m30s 1us"]
+    assert eval zeros([90s]) == ["1m30s 0 / 1m30s 0.0 / 1m30s false"]
+}
+
+# FMT-5, OPS-4: a value of more than one part, each part by the text of its own type.
+enum Side { buy, sell }
+
+struct Lot {
+    size: i64
+    side: Side
+}
+
+impl const fn convert(value: Lot) -> str => format("{} {}", value.side, value.size)
+
+const fn lots() -> list<Lot> => [Lot(size: 2, side: .buy), Lot(size: 1, side: .sell)]
+const fn sides() -> tuple<Side, str, f64?> => (.sell, "a\"b", null)
+const fn book() -> dict<str, list<f64>> => {"x": [1.0, 2.5], "y": []}
+const fn nothing() -> dict<str, i64> => {:}
+const fn ones() -> set<i64> => {7,}
+const fn days() -> list<date?> => [@2026-05-02, null]
+
+test a_value_of_parts_has_the_text_of_each {
+    assert format("{}", Side.buy) == "buy"
+    assert convert<str>(Side.sell) == "sell"
+    assert format("{} and {}", lots(), lots()[0]) == "[buy 2, sell 1] and buy 2"
+    assert convert<str>(lots()) == "[buy 2, sell 1]"
+    assert format("{}", sides()) == "(sell, \"a\\\"b\", null)"
+    assert format("{}", book()) == "{\"x\": [1.0, 2.5], \"y\": []}"
+    assert format("{} {}", nothing(), ones()) == "{:} {7,}"
+    assert convert<str>(days()) == "[2026-05-02, null]"
+    assert format("{}", (90s,)) == "(1m30s,)"
+}
+
+# FMT-7, FMT-9: a value that may be none, with the texts of the call for it.
+const fn marked(ticked: bool, value: f64?) -> str =>
+    format{not_valid: "none", ticked: "!"}("{*x:.1f}", x: Marked<f64>(value: value, ticked: ticked))
+
+test a_marked_value_says_whether_it_ticked {
+    assert marked(true, 1.25) == "!1.2"
+    assert marked(false, 1.25) == "1.2"
+    assert marked(true, null) == "!none"
+    assert format("{wall_time:%%}") == "%"
+}
+
+# OPS-6 to OPS-8: text read as a number, and the failure where it is none.
+const fn read(text: str) -> i64 => convert<i64>(text)
+const fn either(text: str) -> f64 {
+    let found: result<f64, error> = convert<f64>(text)
+    if is_ok(found) { return found.value }
+    return -1.0
+}
+
+test text_is_read_as_a_number {
+    assert read("-42") == -42
+    assert either("2.5") == 2.5
+    assert either("two") == -1.0
+    assert raises("convert.invalid") { assert read("4 2") == 0 }
+    assert raises("convert.invalid") { assert convert<bool>{invalid: .fail}("yes") }
+}
+
+# OUT-1, DBG-1, DBG-3: a line of the process changes nothing of the trace.
+fn said(value: i64) -> i64 {
+    when {
+        debug_print("value {} of {}", value, [value, 1])
+        write("no line end", .err)
+        return value
+    }
+}
+
+test a_line_is_no_part_of_a_trace {
+    write("a line\n", flush: true)
+    assert eval said([3, _, 4]) == [3, _, 4]
+}
+
+# FMT-6, FMT-8, DBG-2: in a graph, over scalars.
+fn quoted{const both: bool}(bid: f64, ask: f64) -> str =>
+    format{require_valid: both, not_valid: "missing"}("{engine_time:%S.6} {*:.2f} {ask}", bid, ask: ask)
+fn every_second(value: i64) -> str => format{sample: 2}("{}", value)
+fn at_no_tick(value: i64) -> str => format{sample: 0}("{}", value)
+fn printed(value: i64) -> i64 {
+    debug_print("value {*}", value)
+    return value
+}
+
+test a_graph_makes_a_text_of_its_inputs {
+    assert eval quoted{both: false}(bid: [1.5, _, 2.5], ask: [_, 3.5, _]) == [
+        "00.000001 *1.50 missing", "00.000002 1.50 3.5", "00.000003 *2.50 3.5"]
+    assert eval quoted{both: true}(bid: [1.5, _, 2.5], ask: [_, 3.5, _]) == [
+        _, "00.000002 1.50 3.5", "00.000003 *2.50 3.5"]
+    assert eval every_second([1, 2, 3, 4]) == [_, "2", _, "4"]
+    assert raises("numeric.out_of_range") { eval at_no_tick([1]) }
+    assert eval printed([1, _, 2]) == [1, _, 2]
+}
+
+# FMT-6, FN-11, FN-12: and over a value of parts, whole in each cycle.
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+impl const fn convert(value: Quote) -> str => format("{}/{}", value.bid, value.ask)
+
+fn shown_set(names: set<str>, at: date) -> str => format("{at} {}", names, at: at)
+fn shown_quote(quote: Quote) -> str => format("{}", quote)
+fn shown_pair(pair: tuple<i64, bool>) -> str => format("{}", pair)
+
+test a_graph_makes_a_text_of_a_value_of_parts {
+    assert eval shown_set([{"a",}, _], at: [_, @2026-05-02]) == [_, "2026-05-02 {\"a\",}"]
+    assert eval shown_quote([Quote(bid: 1.0, ask: 2.0)]) == ["1.0/2.0"]
+    assert eval shown_pair([(1, true), _, (2, false)]) == ["(1, true)", _, "(2, false)"]
+}
+
+# eval-run: compiler, 11 tests: calls of format in each kind of code, by one record for both targets

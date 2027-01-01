@@ -4,6 +4,105 @@ fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
     when modified(price) && valid(price, open) { if open { return price + adjustment } }
 }
 
+# FN-1, FN-6. Use the same rule for a single price and a price trace.
+const fn tick_label(price: i64) -> str =>
+    if price > 100 { "high" } else { "regular" }
+
+# CTRL-10, EXPR-5, TYPE-14. Closed markets quote no fee.
+const fn fee_bps(open: bool, preferred: bool) -> f64? {
+    let rate = if open && preferred { 1.5 } else if open { 2 } else { null }
+    return rate
+}
+
 test only_open_market_prices_publish {
+    assert fee_bps(false, false) == null
+    assert fee_bps(true, true) == 1.5
+    assert fee_bps(true, false) == 2.0
+    assert tick_label(100) == "regular"
+    assert eval tick_label([100, 102]) == ["regular", "high"]
     assert eval approved_tick([100, _, 102, _, 104], [_, true, _, false], 1) == [_, _, 103]
+}
+
+# TIME-7, END-4. A rejected tick withdraws the previous quote once.
+fn checked_tick(price: i64, const adjustment: i64) -> i64 {
+    inject out
+    when {
+        out = price + adjustment
+        if out <= 0 { invalidate(out) }
+    }
+}
+
+fn available(price: i64) -> bool {
+    when valid([]) { return valid(price) }
+}
+fn has_quote(price: i64) -> bool => available(checked_tick(price, -1))
+
+test a_rejected_tick_withdraws_a_quote_once {
+    assert eval has_quote([1, 101, 1, 1, 102]) == [_, true, false, _, true]
+}
+
+# TIME-7, END-11. A bid stays available when the venue withdraws its offer.
+struct Market {
+    bid: i64
+    ask: i64
+}
+fn market(price: i64, offering: bool) -> Market {
+    inject out
+    when {
+        out.bid = price
+        if offering { out.ask = out.bid + 1 } else { invalidate(out.ask) }
+    }
+}
+fn offer_available(price: i64, offering: bool) -> bool {
+    let quote = market(price, offering)
+    return available(quote.ask)
+}
+
+# TIME-1, TIME-7. Each venue's quote, no wider than 2. The quote just written is
+# read back whole, and its readers see one change.
+fn narrow_markets(venue: str, bid: i64, ask: i64) -> dict<str, Market> {
+    inject out
+    when {
+        out[venue] = Market(bid: bid, ask: ask)
+        if all_valid(out[venue]) {
+            let quote = out[venue]
+            if quote.ask - quote.bid > 2 { out[venue].ask = quote.bid + 2 }
+        }
+    }
+}
+
+test a_wide_quote_is_narrowed_in_one_change {
+    assert eval narrow_markets(["north", "south"], [100, 101], [109, 102]) == [
+        {"north": Market(bid: 100, ask: 102)},
+        delta<dict<str, Market>>(updated: {"south": delta<Market>(bid: 101, ask: 102)}),
+    ]
+}
+
+# TYPE-9, TIME-9, ERR-12. A venue may answer with one side of a quote, or with
+# no quote at all. The side it left out is not valid, and never reads as zero.
+fn answered(bid: i64, closed: bool) -> Market? {
+    when modified(bid, closed) && valid(bid, closed) {
+        if closed { return null }
+        return delta<Market>(bid: bid)
+    }
+}
+fn best_bid(quote: Market?) -> i64 {
+    when valid(quote.bid) { return quote.bid }
+}
+fn best_ask(quote: Market?) -> i64 {
+    when valid(quote.ask) { return quote.ask }
+}
+fn quoted(quote: Market?) -> bool {
+    when { return quote != null }
+}
+
+test one_side_of_a_quote_is_no_whole_quote {
+    let answers = eval answered(bid: [100, 101, _, 102], closed: [false, _, true, false])
+    assert eval best_bid(answers) == [100, 101, _, 102]
+    assert eval best_ask(answers) == [_]
+    assert eval quoted(answers) == [true, true, false, true]
+}
+
+test a_bid_alone_does_not_wake_the_offer_reader {
+    assert eval offer_available([100, 101, 102, 103], [true, false, false, true]) == [true, false, _, true]
 }

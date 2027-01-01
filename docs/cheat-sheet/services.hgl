@@ -3,7 +3,8 @@ module sheet.services
 export feed
 fee() -> i64
 export subscribe price(symbol: str) -> i64
-export request approve{timeout: duration = 1s}(cost: i64) -> response<i64, i64>
+const fn approval_limit() -> duration => 1s
+export request approve{timeout: duration = approval_limit()}(cost: i64) -> response<i64, i64>
 channel wire(command: str) -> i64
 
 # SVC-41, TYPE-9. The i64 instance sends a nullable value.
@@ -20,9 +21,10 @@ const fn checked(cost: i64, limit: i64) -> result<i64, error> {
     return ok(limit - cost)
 }
 
-export adaptor office{prices: dict<str, i64>, limit: i64 = 100} serves fee, price, approve {
+export adaptor office{prices: dict<str, i64>, limit: i64 = 100, on_demand: bool = true} serves fee, price, approve {
     fee = 5
-    price = quoted(price.keys, prices)
+    # SVC-23. Only the first branch reads the keys.
+    price = if on_demand { quoted(price.keys, prices) } else { prices }
     approve = map(fn(cost: i64) => checked(cost, limit), approve.requests)
 }
 
@@ -42,8 +44,8 @@ fn order(symbol: str) -> i64 {
 fn at_b(symbol: str) -> i64 => price{path: "venue.b"}(symbol)
 
 test an_office {
-    bind office{prices: ["VOD.L": 70]}
-    bind office{prices: ["VOD.L": 71]} at "venue.b"
+    bind office{prices: {"VOD.L": 70}}
+    bind office{prices: {"VOD.L": 71}} at "venue.b"
     assert eval order(symbol: ["VOD.L"]) == [_, _, _, 25]
     assert eval at_b(symbol: ["VOD.L"]) == [_, 71]
 }
@@ -52,6 +54,31 @@ test a_desk {
     bind desk{rate: 7}
     # TST-5, SVC-3: evaluate the bound feed directly.
     assert eval fee() == [7]
+}
+
+const fn members(symbols: set<str>) -> i64 {
+    var number = 0
+    for symbol in symbols { number += 1 }
+    return number
+}
+const fn applied(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+
+# SVC-9, FN-6. The function reads the keys, so the call it is given to is
+# a connection, and so is the `let` that holds it.
+adaptor busy{prices: dict<str, i64>} serves fee, price {
+    let number = applied(fn(base: i64) => base + members(price.keys), 10)
+    fee = number
+    price = prices
+}
+fn fee_beside(symbol: str) -> i64 {
+    let cost = price(symbol)
+    return fee()
+}
+
+test a_function_that_reads_the_keys {
+    bind busy{prices: {"VOD.L": 70}}
+    # SVC-23. The fee reads the keys one step after the client joins.
+    assert eval fee_beside(symbol: [_, "VOD.L"]) == [10, _, 11]
 }
 
 struct Event {
@@ -98,15 +125,23 @@ const fn size(arrivals: list<delta<i64>>) -> i64 {
 # SVC-13, CTRL-1. Call wire in the adaptor body itself. The ordinary
 # option chooses one call as the graph is built.
 adaptor chosen{fast: bool} serves seen {
+    # CTRL-15, SVC-13. No pass calls wire here.
+    while false { let skipped = wire("skip") }
     seen = if fast { wire("go") } else { wire("slow") }
 }
 # SVC-40. Both arms of a temporal choice count. Only one may call wire.
 adaptor each serves seen { seen = if later() { wire("go") } }
 adaptor newest serves seen { seen = if later() { conflate(wire("go")) } }
 adaptor all serves seen { seen = if later() { size(burst(wire("go"))) } }
-adaptor two serves seen { seen = if later() { size(burst{max_burst: 2}(wire("go"))) } }
+# SVC-16, SVC-43. Only wire is called as a channel.
+channel burst() -> i64
+adaptor two{burst: i64 = 2} serves seen {
+    seen = if later() { size(burst{max_burst: burst}(wire("go"))) }
+}
 adaptor watcher serves seen, link {
     seen = wire("go")
+    # SVC-13, SVC-40 take both members from the composed call.
+    let failure = wire.error
     link = wire.status
 }
 

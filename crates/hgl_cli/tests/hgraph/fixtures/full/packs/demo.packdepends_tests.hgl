@@ -28,7 +28,7 @@ test fixed_and_positional_callback_keys {
 }
 
 test member_types_in_a_constraint {
-    let prices: dict<str, f64> = ["a": 2.0]
+    let prices: dict<str, f64> = {"a": 2.0}
     assert packs::membership<str>(packs::scaled, prices, factor: 3.0) == 25
     assert packs::membership<str>(packs::scaled, price: 2.0, factor: 3.0) == 25
 }
@@ -48,11 +48,11 @@ test operator_dependent_arguments {
 }
 
 test configuration_and_callback_names_are_separate {
-    let wanted: set<str> = ["wanted"]
-    let allowed: set<str> = ["allowed"]
+    let wanted: set<str> = {"wanted",}
+    let allowed: set<str> = {"allowed",}
     assert packs::each_wanted{keys: wanted}(packs::found, 2.0, keys: allowed) == 52
     assert packs::each_wanted{keys: wanted, strict: false}(packs::found, 2.0, keys: allowed) == 53
-    assert packs::each_given{given: ["key"]}(packs::placed, 3, 2.0) == 23
+    assert packs::each_given{given: {"key",}}(packs::placed, 3, 2.0) == 23
 }
 
 test candidate_conditions_and_temporal_inputs {

@@ -7,18 +7,29 @@ use crate::types::{Argument, ConstantValue, Type};
 /// Whether `value` is worked out, and names no parameter.
 pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Member(member) => member.of.is_some(),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().all(resolved_default_constant)
+        ConstantValue::Struct(ty, fields) => {
+            known_type(ty)
+                && fields
+                    .iter()
+                    .all(|(_, value)| resolved_default_constant(value))
         }
+        ConstantValue::Boxed(ty, value, _) => known_type(ty) && resolved_default_constant(value),
+        ConstantValue::Member(member) => member.of.is_some(),
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().all(resolved_default_constant),
         ConstantValue::Parameter { .. }
+        | ConstantValue::PackKeyMembership { .. }
         | ConstantValue::Named { .. }
         | ConstantValue::Octets { .. }
         | ConstantValue::Constructed { .. }
         | ConstantValue::Field(..)
         | ConstantValue::Entry(..)
+        | ConstantValue::BoxRead(..)
         | ConstantValue::Unary(..)
         | ConstantValue::Binary(..)
+        | ConstantValue::Choice(..)
         | ConstantValue::Unevaluated
         | ConstantValue::Unknown => false,
         _ => true,
@@ -75,10 +86,15 @@ fn known_type(ty: &Type) -> bool {
 /// ([`all_known`]).
 pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Type(ty) => known_type(ty),
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => {
-            values.iter().all(known_constant)
+        ConstantValue::Struct(ty, fields) => {
+            known_type(ty) && fields.iter().all(|(_, value)| known_constant(value))
         }
+        ConstantValue::Boxed(ty, value, _) => known_type(ty) && known_constant(value),
+        ConstantValue::Type(ty) => known_type(ty),
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().all(known_constant),
         ConstantValue::RangeLength(from, to) => known_constant(from) && known_constant(to),
         ConstantValue::DeferredTypeQuery(_)
         | ConstantValue::DeferredDefaultQuery(_)
@@ -93,15 +109,22 @@ pub(in crate::values) fn known_constant(value: &ConstantValue) -> bool {
 /// where the call that gives it is read.
 pub(super) fn unworked(value: &ConstantValue) -> bool {
     match value {
+        ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| unworked(value)),
         ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
-        ConstantValue::Unary(_, operand)
-        | ConstantValue::Field(operand, _)
+        ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Boxed(_, operand, _)
+        | ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
         | ConstantValue::Constructed { from: operand, .. } => unworked(operand),
-        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right) => {
+        ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             unworked(left) || unworked(right)
         }
-        ConstantValue::List(values) | ConstantValue::Tuple(values) => values.iter().any(unworked),
+        ConstantValue::Choice(parts) => parts.iter().any(unworked),
+        ConstantValue::List(values)
+        | ConstantValue::Tuple(values)
+        | ConstantValue::Set(values, _)
+        | ConstantValue::Dict(values, _) => values.iter().any(unworked),
         _ => false,
     }
 }

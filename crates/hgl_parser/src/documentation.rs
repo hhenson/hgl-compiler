@@ -3,7 +3,9 @@
 
 use std::ops::{Range, RangeInclusive};
 
-use hgl_source::{SourceFile, Span, line_break_length};
+use hgl_diagnostics::Diagnostics;
+use hgl_lexer::{TokenKind, lex};
+use hgl_source::{SourceFile, SourceMap, Span, line_break_length};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
 
 use crate::ast::{AstNode, Item, SourceFile as AstSourceFile};
@@ -275,21 +277,8 @@ impl<'a> Comment<'a> {
         let mut position = 0;
         let mut examples = Vec::new();
         for section in &self.sections {
-            let in_examples = section.heading == Some("Examples:");
-            read_examples(
-                &section.markdown_lines(),
-                in_examples,
-                &mut position,
-                &mut examples,
-            );
-            for entry in section.entries() {
-                // SDOC-7 renders an entry description with its key removed.
-                // A fence can begin right after that key.
-                read_examples(&entry.markdown_lines(), false, &mut position, &mut examples);
-            }
+            section.read_examples(&mut position, &mut examples);
         }
-        examples.sort_by_key(|example| example.fence.start);
-        examples.dedup_by_key(|example| example.fence.start);
         examples
     }
 }
@@ -301,15 +290,7 @@ fn read_examples(
     ordinal: &mut usize,
     examples: &mut Vec<Example>,
 ) {
-    let mut offset = 0;
-    let starts: Vec<_> = lines
-        .iter()
-        .map(|line| {
-            let start = offset;
-            offset += line.text.len() + 1;
-            start
-        })
-        .collect();
+    let starts: Vec<_> = joined_starts(lines).collect();
     let text = joined(lines, |line| line.text);
     let mut markdown = Parser::new_ext(&text, Options::ENABLE_TABLES).into_offset_iter();
     while let Some((event, fence)) = markdown.next() {
@@ -374,6 +355,30 @@ pub struct Section<'a> {
 }
 
 impl<'a> Section<'a> {
+    /// SDOC-7, SDOC-9: fences in this section and its entry descriptions,
+    /// ordered by source site. Positions start at one within this section.
+    pub fn examples(&self) -> Vec<Example> {
+        let mut examples = Vec::new();
+        self.read_examples(&mut 0, &mut examples);
+        examples
+    }
+
+    fn read_examples(&self, position: &mut usize, examples: &mut Vec<Example>) {
+        let start = examples.len();
+        read_examples(
+            &self.markdown_lines(),
+            self.heading == Some("Examples:"),
+            position,
+            examples,
+        );
+        for entry in self.entries() {
+            // A fence can begin right after the key (SDOC-7).
+            read_examples(&entry.markdown_lines(), false, position, examples);
+        }
+        examples[start..].sort_by_key(|example| example.fence.start);
+        examples.dedup_by_key(|example| example.fence.start);
+    }
+
     /// The section's heading, including its colon. Unheaded prose has none.
     pub fn heading(&self) -> Option<&'static str> {
         self.heading
@@ -405,19 +410,19 @@ impl<'a> Section<'a> {
     }
 
     /// Keys whose spelling SDOC-3 defines, with their original source spans.
-    /// The spelling of requirements and property keys is still unspecified.
     pub fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
         self.entry_lines().map(|(_, entry)| entry)
     }
 
     /// The Markdown outside parameter entries. The HTML renderer shows
     /// entries in a table while retaining the section's surrounding prose.
-    pub fn prose(&self) -> String {
+    pub fn prose(&self) -> Prose {
         let entries = self
             .entry_lines()
             .map(|(line, entry)| line..line + 1 + entry.continuation_length());
         let mut entries = entries.peekable();
-        self.lines
+        let lines: Vec<_> = self
+            .lines
             .iter()
             .enumerate()
             .filter_map(|(index, line)| {
@@ -425,40 +430,72 @@ impl<'a> Section<'a> {
                     entries.next();
                 }
                 (!entries.peek().is_some_and(|entry| entry.contains(&index)))
-                    .then_some(without_margin(line.text))
+                    .then_some(line.without_margin())
             })
-            .collect::<Vec<_>>()
-            .join("\n")
-            .trim_matches('\n')
-            .to_owned()
+            .collect();
+        let lines = trim_blank(&lines);
+        Prose {
+            text: joined(lines, |line| line.text),
+            starts: joined_starts(lines)
+                .zip(lines.iter().map(|line| line.start))
+                .collect(),
+        }
     }
 
     fn entry_lines(&self) -> impl Iterator<Item = (usize, Entry<'_>)> {
-        let mut literal = Vec::new();
-        if matches!(self.heading, Some("Args:" | "Type Args:")) {
+        let mut excluded = Vec::new();
+        if matches!(
+            self.heading,
+            Some("Args:" | "Type Args:" | "Requires:" | "Properties:")
+        ) {
             // The four spaces that delimit the section are outside its
             // Markdown. Use their original lines to recover key spans.
             let normalized = joined(&self.lines, |line| without_margin(line.text));
-            literal.extend(fenced_lines(&normalized));
+            excluded.extend(fenced_lines(&normalized));
+            if self.heading == Some("Requires:") && normalized.contains("]:") {
+                // SDOC-7: definitions, including duplicates, leave gaps in
+                // Markdown content. Container and closing events span their
+                // entire block, including any definitions inside it.
+                let mut events = Parser::new_ext(&normalized, Options::ENABLE_TABLES)
+                    .into_offset_iter()
+                    .filter(|(event, _)| {
+                        !matches!(
+                            event,
+                            Event::Start(Tag::BlockQuote(_) | Tag::List(_) | Tag::Item)
+                                | Event::End(_)
+                        )
+                    })
+                    .peekable();
+                let mut start = 0;
+                for (line, skip) in normalized.split('\n').zip(&mut excluded) {
+                    while events.peek().is_some_and(|(_, span)| span.end <= start) {
+                        events.next();
+                    }
+                    *skip |= events.peek().is_none_or(|(_, span)| span.start > start);
+                    start += line.len() + 1;
+                }
+            }
         }
         self.lines
             .iter()
             .enumerate()
-            .zip(literal)
-            .filter_map(|((index, line), fenced)| {
-                if fenced || indent(line.text) != 4 {
+            .zip(excluded)
+            .filter_map(|((index, line), skip)| {
+                if skip || indent(line.text) != 4 {
                     return None;
                 }
                 let content = &line.text[4..];
-                let length = content
-                    .find(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
-                    .unwrap_or(content.len());
-                let named = content
-                    .chars()
-                    .next()
-                    .is_some_and(|first| first.is_alphabetic() || first == '_');
+                let length = if self.heading == Some("Requires:") {
+                    requirement_separator(content)?
+                } else {
+                    let first = content.chars().next()?;
+                    if !(first.is_alphabetic() || first == '_') {
+                        return None;
+                    }
+                    content.find(|letter: char| !(letter.is_alphanumeric() || letter == '_'))?
+                };
                 let value = content[length..].strip_prefix(':')?;
-                named.then_some((
+                Some((
                     index,
                     Entry {
                         name: &content[..length],
@@ -468,6 +505,51 @@ impl<'a> Section<'a> {
                     },
                 ))
             })
+    }
+}
+
+/// SDOC-3: only a top-level colon separates a requirement from its text.
+/// The lexer keeps qualified names, strings and clock or offset colons
+/// distinct from that separator (LEX-11, LEX-12). Discard diagnostics
+/// because the description after the key is Markdown.
+fn requirement_separator(content: &str) -> Option<usize> {
+    let mut sources = SourceMap::new();
+    let file = sources.add("<documentation requirement>", content).ok()?;
+    // SourceMap removes a leading byte order mark. Keep the comment offset.
+    let prefix = content.len() - sources.file(file).text().len();
+    let mut depth = 0_usize;
+    for token in lex(&sources, file, &mut Diagnostics::new()) {
+        match token.kind {
+            // GEN-16h: constraint options can contain named arguments.
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                depth = depth.saturating_sub(1);
+            }
+            TokenKind::Colon if depth == 0 => {
+                let index = prefix + token.span.start as usize;
+                return (index > 0).then_some(index);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The Markdown of a section outside its entries (SDOC-3). Lines of it can
+/// stand apart in the file, with entries between them.
+pub struct Prose {
+    /// The lines, joined.
+    pub text: String,
+    /// Where each line starts, in `text` and in the source file.
+    starts: Vec<(usize, u32)>,
+}
+
+impl Prose {
+    /// The byte in the source file where the line that holds a byte of
+    /// `text` starts.
+    pub fn line_start(&self, offset: usize) -> u32 {
+        let after = self.starts.partition_point(|&(start, _)| start <= offset);
+        after.checked_sub(1).map_or(0, |line| self.starts[line].1)
     }
 }
 
@@ -529,9 +611,9 @@ fn code_source<'a>(
     synthetic.into_iter().chain(written)
 }
 
-/// A named entry of `Args:` or `Type Args:`, with its description.
+/// A structured key (SDOC-3) and its description.
 pub struct Entry<'a> {
-    /// The name before the colon (LEX-9).
+    /// The name or written requirement before the colon.
     pub name: &'a str,
     /// The original byte span of the name in the source file.
     pub span: Span,
@@ -694,4 +776,14 @@ fn trim_blank<'a, 'text>(lines: &'a [Line<'text>]) -> &'a [Line<'text>] {
 
 fn joined<'text>(lines: &[Line<'text>], text: impl Fn(&Line<'text>) -> &'text str) -> String {
     lines.iter().map(text).collect::<Vec<_>>().join("\n")
+}
+
+/// Where each line starts in the text that [`joined`] makes of the lines'
+/// own text, with one byte for the line feed between two.
+fn joined_starts(lines: &[Line<'_>]) -> impl Iterator<Item = usize> {
+    lines.iter().scan(0, |next, line| {
+        let start = *next;
+        *next += line.text.len() + 1;
+        Some(start)
+    })
 }

@@ -90,6 +90,79 @@ fn check_accepts_a_tree_whose_cases_all_match() {
     );
 }
 
+/// EXPR-9, TST-13: brackets read as a set warn inside a rejection case too,
+/// once each and beside its expected errors, for an owner and for a file
+/// that owns one. The case passes: a warning is no error (ERR-1, #4062).
+#[test]
+fn check_warns_of_brackets_inside_a_case() {
+    let cases = concat!(
+        "module demo.cases\n",
+        "const fn kept() -> set<i64> => [1, 2]\n",
+        "const fn mixed() -> i64 {\n",
+        "    let held: set<i64> = [3]\n",
+        "    # expect-error(type, \"type.mismatch\")\n",
+        "    return \"text\"\n",
+        "}\n",
+        "# expect-error(type, \"type.mismatch\")\n",
+        "const fn plain() -> i64 => \"text\"\n",
+    );
+    let (root, file) = tree("check_brackets", cases);
+    let owner = write(
+        &root,
+        "owner.hgl",
+        "# expect-error(module, \"module.duplicate_unnamed\")\n\
+         module demo.ticks\n\
+         export const HELD: set<i64> = []\n",
+    );
+    let (status, report) = json(&root);
+    let warnings: Vec<_> = (report["diagnostics"].as_array().unwrap().iter())
+        .filter(|entry| entry["severity"] == "warning")
+        .map(|entry| {
+            assert_eq!(entry["code"], "sequence.braces_expected", "{entry}");
+            assert_eq!(entry["expected"], false, "{entry}");
+            let at = &entry["primary"];
+            (
+                at["file"].as_str().unwrap().to_string(),
+                at["start"]["line"].as_u64().unwrap() + 1,
+            )
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [(file.clone(), 2), (file, 4), (owner, 3)],
+        "{report}"
+    );
+    assert_eq!(status, Some(0), "{report}");
+}
+
+/// EXPR-9, TST-13: a default that only the calls of rejection cases make a
+/// set warns once, where it is written, outside the cases (#4062).
+#[test]
+fn check_warns_once_of_a_default_that_only_cases_make_a_set() {
+    let cases = concat!(
+        "module demo.cases\n",
+        "const fn plain<T, const S: T = [\"a\"]>(like: T) -> i64 => 1\n",
+        "const fn first() -> i64 {\n",
+        "    let held = plain({\"k\",})\n",
+        "    # expect-error(type, \"type.mismatch\")\n",
+        "    return \"text\"\n",
+        "}\n",
+        "const fn second() -> i64 {\n",
+        "    let held = plain({\"k\",})\n",
+        "    # expect-error(type, \"type.mismatch\")\n",
+        "    return \"text\"\n",
+        "}\n",
+    );
+    let (root, _) = tree("check_brackets_default", cases);
+    let (status, report) = json(&root);
+    let lines: Vec<_> = (report["diagnostics"].as_array().unwrap().iter())
+        .filter(|entry| entry["code"] == "sequence.braces_expected")
+        .map(|entry| entry["primary"]["start"]["line"].as_u64().unwrap() + 1)
+        .collect();
+    assert_eq!(lines, [2], "{report}");
+    assert_eq!(status, Some(0), "{report}");
+}
+
 /// TST-13: an expected error is in `--json` with `expected` true and the
 /// identity of its case (TST-15); every other entry has `expected` false
 /// and `case` null. The plugin reads both (hgl_jetbrains_plugin#256).
@@ -344,7 +417,7 @@ fn doc_and_emit_leave_owners_out() {
 /// as its build: here no SDK, status 2.
 #[test]
 fn an_example_application_runs_beside_the_examples_rejection_case() {
-    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let examples = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples");
     let missing = argument(&scratch("examples_run").join("no-such-sdk"));
     let output = hgl_with(
         &[
@@ -702,7 +775,7 @@ fn a_case_meets_another_modules_example_candidate() {
 /// so it meets what core imports too (TST-13).
 #[test]
 fn a_case_meets_what_core_imports() {
-    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     assert!(
         core.is_dir(),
         "no core sources; run `git submodule update --init`"
@@ -863,7 +936,7 @@ fn a_case_meets_a_store_use_through_a_parameter() {
 /// it is ambiguous only with another module's candidate (UNIT-11, GEN-6).
 #[test]
 fn a_case_of_core_meets_every_module() {
-    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     assert!(
         core.is_dir(),
         "no core sources; run `git submodule update --init`"

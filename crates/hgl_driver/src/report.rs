@@ -7,7 +7,8 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
-use hgl_diagnostics::{Diagnostic, Diagnostics, render};
+use hgl_analyser::{CallableLimits, Program};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Severity, render};
 use hgl_runner::{CaseKind, Problem, Report};
 use hgl_source::SourceMap;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,17 @@ pub fn report(sources: &SourceMap, mut diagnostics: Diagnostics) -> ExitCode {
 pub struct Warnings {
     count: usize,
     text: String,
+    // Each rendered warning's file, source position and byte range in text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    positions: Vec<WarningPosition>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct WarningPosition {
+    file: usize,
+    source: u32,
+    start: usize,
+    end: usize,
 }
 
 impl Warnings {
@@ -77,10 +89,85 @@ impl Warnings {
         let mut diagnostics = diagnostics.clone();
         debug_assert!(!diagnostics.has_errors());
         diagnostics.sort_by_location();
+        let mut text = String::new();
+        let positions = diagnostics
+            .as_slice()
+            .iter()
+            .map(|diagnostic| {
+                let start = text.len();
+                render::append(sources, diagnostic, &mut text);
+                WarningPosition {
+                    file: diagnostic.primary.file.index(),
+                    source: diagnostic.primary.span.start,
+                    start,
+                    end: text.len(),
+                }
+            })
+            .collect();
         Self {
             count: diagnostics.len(),
-            text: render::to_string(sources, &diagnostics),
+            text,
+            positions,
         }
+    }
+
+    /// Captures the warnings of a lowered program: the analyser's and
+    /// lowering's own (ERR-10, MESH-10). An error of lowering is not shown
+    /// here: the test or the application that it blocks reports it (RUN-2).
+    pub fn lowered(sources: &SourceMap, diagnostics: &Diagnostics) -> Self {
+        let mut warnings = Diagnostics::new();
+        for diagnostic in diagnostics.as_slice() {
+            if diagnostic.severity == Severity::Warning {
+                warnings.emit(diagnostic.clone());
+            }
+        }
+        Self::new(sources, &warnings)
+    }
+
+    /// Captures the warnings of a program that no target goes on to write.
+    /// `analysed` is what its check reported; lowering is asked for its own
+    /// under a target's `limits` (FN-17) and `passes` (CTRL-5).
+    pub fn checked(
+        sources: &SourceMap,
+        program: &Program,
+        analysed: &Diagnostics,
+        limits: CallableLimits,
+        passes: usize,
+    ) -> Self {
+        let mut diagnostics = analysed.clone();
+        hgl_lower::check_program(program, limits, passes, &mut diagnostics);
+        Self::lowered(sources, &diagnostics)
+    }
+
+    /// Reports these warnings and restored-owner warnings in source order.
+    pub fn show_with(&self, owners: &Self) -> Result<(), ExitCode> {
+        if owners.count == 0 {
+            return self.show();
+        }
+        let mut ordered: Vec<_> = [(self, &self.positions), (owners, &owners.positions)]
+            .into_iter()
+            .flat_map(|(warnings, positions)| {
+                positions.iter().filter_map(move |position| {
+                    warnings
+                        .text
+                        .get(position.start..position.end)
+                        .map(|text| ((position.file, position.source), text))
+                })
+            })
+            .collect();
+        if ordered.len() != self.count + owners.count {
+            // Older stamps recorded only the rendered text.
+            self.show()?;
+            return owners.show();
+        }
+        ordered.sort_by_key(|&(position, _)| position);
+        let text: String = ordered.into_iter().map(|(_, text)| text).collect();
+        Self {
+            count: self.count + owners.count,
+            text,
+            positions: Vec::new(),
+        }
+        .show()
     }
 
     /// Reports captured warnings to stderr and adds them to the summary.
@@ -142,14 +229,18 @@ pub fn print_test_prevention(sources: &SourceMap, report: &Report, summary: bool
     ExitCode::from(EXIT_REJECTED)
 }
 
-/// TST-14, TST-15: after prepare_all validated the selectors, a selection
+/// TST-14, TST-15: after the runner validated the selectors, a selection
 /// with no executable needs only the rejection outcomes already computed.
 /// Leave the complete inventory intact when a target still needs it.
+/// `warn` shows the program's warnings before the outcomes, given what the
+/// analyser reported. It is called only where the selection ends here: a
+/// target that goes on shows them once it has lowered the program.
 pub fn checked_selection(
     sources: &SourceMap,
     report: &mut Report,
     selection: &hgl_runner::Selection,
     json: Option<&Path>,
+    warn: impl FnOnce(&Diagnostics) -> Result<(), ExitCode>,
 ) -> Option<ExitCode> {
     if report.prevented() {
         return Some(print_report(sources, report, None));
@@ -168,6 +259,9 @@ pub fn checked_selection(
         .any(|case| case.kind == CaseKind::Executable && selected(case))
     {
         return None;
+    }
+    if let Err(status) = warn(&report.surviving) {
+        return Some(status);
     }
     report.cases.retain(selected);
     Some(if report.cases.is_empty() {
@@ -329,18 +423,47 @@ mod tests {
         let mut selection = Selection::default();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("report.json");
-        assert!(checked_selection(&sources, &mut report, &selection, Some(&path)).is_none());
+        // The target shows the warnings of a run that goes on.
+        let unasked = |_: &Diagnostics| -> Result<(), ExitCode> { panic!("the run goes on") };
+        assert!(
+            checked_selection(&sources, &mut report, &selection, Some(&path), unasked).is_none()
+        );
         assert_eq!(report.cases.len(), 2);
         assert!(!path.exists());
         selection.rejections_only = true;
+        let mut warned = false;
+        let warn = |_: &Diagnostics| {
+            warned = true;
+            Ok(())
+        };
         assert_eq!(
-            checked_selection(&sources, &mut report, &selection, Some(&path)),
+            checked_selection(&sources, &mut report, &selection, Some(&path), warn),
             Some(ExitCode::SUCCESS)
         );
+        assert!(warned);
         let rows: Vec<crate::case_results::CaseResult> =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].kind, CaseKind::Rejection);
+    }
+
+    /// ERR-1, ERR-10: a lowered program's warnings are kept, and an error of
+    /// lowering is left to what it blocks.
+    #[test]
+    fn lowered_warnings_leave_the_errors_out() {
+        use hgl_diagnostics::{Category, Code, Location};
+        use hgl_source::Span;
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "module m").unwrap();
+        let at = Location::new(file, Span::empty(0));
+        let code = || Code::Local("test.code");
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.emit(Diagnostic::error(Category::Build, code(), at, "blocked"));
+        diagnostics.emit(Diagnostic::warning(Category::Type, code(), at, "dropped"));
+        let warnings = Warnings::lowered(&sources, &diagnostics);
+        assert_eq!(warnings.count, 1);
+        assert!(warnings.text.contains("dropped"), "{}", warnings.text);
+        assert!(!warnings.text.contains("blocked"), "{}", warnings.text);
     }
 
     /// TST-14 and TST-15: mixed outcomes keep the reason with each case.

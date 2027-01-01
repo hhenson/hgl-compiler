@@ -71,31 +71,31 @@ fn packed<...As>(values: ...As) -> f64 {
 fn packed_once(d: dict<str, f64>) -> f64 => packed(d)
 
 test a_nullable_place_gives_null {
-    assert eval entry(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
+    assert eval entry(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
     assert eval position(xs: [[1.0]]) == [null]
-    assert eval bound(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
-    assert eval typed(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
-    assert eval is_absent(d: [["b": 1.0], ["a": 2.0]]) == [true, false]
+    assert eval bound(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
+    assert eval typed(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
+    assert eval is_absent(d: [{"b": 1.0}, {"a": 2.0}]) == [true, false]
 }
 test a_generic_hook {
-    assert eval generic(d: [["b": 1], ["a": 3]]) == [null, 3]
-    assert eval generic(d: [["b": "x"]]) == [null]
+    assert eval generic(d: [{"b": 1}, {"a": 3}]) == [null, 3]
+    assert eval generic(d: [{"b": "x"}]) == [null]
 }
 test a_result_place_gives_the_error {
-    assert eval failure(d: [["b": 1.0], ["a": 2.0]]) == ["value.unset_read", "held"]
-    assert eval nullable_result(d: [["b": 1.0, "a": 2.0]], key: ["missing", "a"]) == ["value.unset_read", "held"]
+    assert eval failure(d: [{"b": 1.0}, {"a": 2.0}]) == ["value.unset_read", "held"]
+    assert eval nullable_result(d: [{"b": 1.0, "a": 2.0}], key: ["missing", "a"]) == ["value.unset_read", "held"]
 }
 test a_held_or_guarded_child {
-    assert eval plain(d: [["a": 1.0]]) == [1.0]
-    assert eval guarded(d: [["b": 1.0], ["a": 2.0]]) == [_, 2.0]
-    assert eval called(d: [["a": 1.0]]) == [2.0]
+    assert eval plain(d: [{"a": 1.0}]) == [1.0]
+    assert eval guarded(d: [{"b": 1.0}, {"a": 2.0}]) == [_, 2.0]
+    assert eval called(d: [{"a": 1.0}]) == [2.0]
 }
 test a_function_given_to_another {
-    assert eval given(d: [["a": 1.0]]) == [2.0]
+    assert eval given(d: [{"a": 1.0}]) == [2.0]
     assert eval given_position(xs: [[1.0]]) == [1.0]
-    assert eval given_nullable(d: [["b": 1.0], ["a": 2.0]]) == [null, 2.0]
-    assert eval given_key(d: [["b": 1.0], ["a": 2.0]], key: ["a"]) == [null, 2.0]
-    assert eval packed_once(d: [["a": 1.0]]) == [1.0]
+    assert eval given_nullable(d: [{"b": 1.0}, {"a": 2.0}]) == [null, 2.0]
+    assert eval given_key(d: [{"b": 1.0}, {"a": 2.0}], key: ["a"]) == [null, 2.0]
+    assert eval packed_once(d: [{"a": 1.0}]) == [1.0]
 }
 
 struct Quote {
@@ -147,21 +147,21 @@ fn proved_here(d: dict<str, f64>) -> f64 {
 
 test nested_parents {
     assert eval list_in_field(h: [Lists(parts: [1.0], name: "a"), Lists(parts: [1.0, 2.0, 3.0], name: "b")]) == [null, 3.0]
-    assert eval entry_of_entry(d: [["x": ["b": 1.0]], ["x": ["a": 2.0]]]) == [null, 2.0]
-    assert eval position_of_entry(d: [["x": [1.0]]]) == [null]
-    assert eval entry_of_position(xs: [[["b": 1.0]], [["a": 2.0]]]) == [null, 2.0]
-    assert eval whole_entry(d: [["y": ["b": 1.0]], ["x": ["b": 1.0]]]) == [true, false]
+    assert eval entry_of_entry(d: [{"x": {"b": 1.0}}, {"x": {"a": 2.0}}]) == [null, 2.0]
+    assert eval position_of_entry(d: [{"x": [1.0]}]) == [null]
+    assert eval entry_of_position(xs: [[{"b": 1.0}], [{"a": 2.0}]]) == [null, 2.0]
+    assert eval whole_entry(d: [{"y": {"b": 1.0}}, {"x": {"b": 1.0}}]) == [true, false]
 }
 test an_atomic_or_a_window_entry {
-    assert eval atomic_entry_after(d: [["b": 1.0], ["a": 3.0]]) == [null, 3.0]
-    assert eval atomic_member_after(d: [["a": 3.0]]) == [3.0]
-    assert eval window_member_after(d: [["a": 3.0], ["a": 4.0]]) == [null, 3.0]
+    assert eval atomic_entry_after(d: [{"b": 1.0}, {"a": 3.0}]) == [null, 3.0]
+    assert eval atomic_member_after(d: [{"a": 3.0}]) == [3.0]
+    assert eval window_member_after(d: [{"a": 3.0}, {"a": 4.0}]) == [null, 3.0]
 }
 test a_null_test_proves_the_child {
-    assert eval proved(d: [["b": 1.0], ["a": 2.0]]) == [-1.0, 3.0]
-    assert eval proved_here(d: [["b": 1.0], ["a": 2.0]]) == [-1.0, 3.0]
+    assert eval proved(d: [{"b": 1.0}, {"a": 2.0}]) == [-1.0, 3.0]
+    assert eval proved_here(d: [{"b": 1.0}, {"a": 2.0}]) == [-1.0, 3.0]
 }
 test an_absent_child_read_for_its_value {
-    assert raises("value.unset_read") { eval plain(d: [["b": 1.0]]) }
-    assert raises("value.unset_read") { eval atomic_member_after(d: [["b": 3.0]]) }
+    assert raises("value.unset_read") { eval plain(d: [{"b": 1.0}]) }
+    assert raises("value.unset_read") { eval atomic_member_after(d: [{"b": 3.0}]) }
 }

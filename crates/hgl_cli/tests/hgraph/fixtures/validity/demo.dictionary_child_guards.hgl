@@ -1,0 +1,222 @@
+module demo.dictionary_child_guards
+
+# eval-run: compiler, 23 tests: Hgraph endpoint paths of a guarded child below a dictionary's entry, and where a path stops at a held value #2920
+# TIME-1, TYPE-9: a guard of one child below an entry admits a read of that child
+# alone. A sibling field, another position and another entry may have no value.
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Sided {
+    sides: Quote
+    tag: i64
+}
+struct Book {
+    quotes: dict<str, Quote>
+    tag: i64
+}
+struct Depth {
+    bids: list<i64>
+    asks: list<i64>
+}
+struct Rows { rows: dict<str, list<i64>> }
+struct Noted {
+    amount: i64
+    note: i64?
+}
+struct Held {
+    whole: atomic<Quote>
+    tag: i64
+}
+struct Warm { rows: dict<str, rolling_window<i64, 3, 2>> }
+
+# ---- A field of an entry --------------------------------------------------------------
+
+fn from_dict(d: dict<str, Quote>) -> i64 { when valid(d["a"].bid) { return d["a"].bid } }
+fn from_live_key(k: str, d: dict<str, Quote>) -> i64 { when valid(d[k].bid) { return d[k].bid } }
+fn bound(d: dict<str, Quote>) -> i64 {
+    when valid(d["a"].bid) {
+        let bid = d["a"].bid
+        return bid
+    }
+}
+test a_field_of_an_entry {
+    assert eval from_dict(d: [delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)})]) == [1]
+    assert eval bound(d: [delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)})]) == [1]
+}
+test a_field_at_a_live_key {
+    assert eval from_live_key(k: ["a"], d: [delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)})]) == [1]
+}
+
+# ---- Two levels ------------------------------------------------------------------------
+
+fn side(d: dict<str, Sided>) -> i64 { when valid(d["a"].sides.bid) { return d["a"].sides.bid } }
+fn side_of_whole(d: dict<str, Sided>) -> i64 { when all_valid(d["a"].sides) { return d["a"].sides.bid } }
+fn sides(d: dict<str, Sided>) -> Quote { when all_valid(d["a"].sides) { return d["a"].sides } }
+test a_field_of_a_field {
+    assert eval side(d: [delta<dict<str, Sided>>(updated: {"a": delta<Sided>(sides: delta<Quote>(bid: 1))})]) == [1]
+}
+test a_whole_field_beside_an_unset_one {
+    assert eval side_of_whole(d: [delta<dict<str, Sided>>(updated: {"a": delta<Sided>(sides: delta<Quote>(bid: 1, ask: 2))})]) == [1]
+    assert eval sides(d: [delta<dict<str, Sided>>(updated: {"a": delta<Sided>(sides: delta<Quote>(bid: 1, ask: 2))})]) == [Quote(bid: 1, ask: 2)]
+}
+
+# ---- A position of an entry -------------------------------------------------------------
+
+fn position(d: dict<str, list<i64, 2>>) -> i64 { when valid(d["a"][0]) { return d["a"][0] } }
+fn row(d: dict<str, list<Quote, 2>>) -> Quote { when all_valid(d["a"][0]) { return d["a"][0] } }
+fn row_bid(d: dict<str, list<Quote, 2>>) -> i64 { when valid(d["a"][0].bid) { return d["a"][0].bid } }
+test a_position_of_an_entry {
+    assert eval position(d: [delta<dict<str, list<i64, 2>>>(updated: {"a": delta<list<i64, 2>>(updated: {0: 1})})]) == [1]
+    assert eval row_bid(d: [delta<dict<str, list<Quote, 2>>>(updated: {"a": delta<list<Quote, 2>>(updated: {0: delta<Quote>(bid: 1)})})]) == [1]
+}
+test a_whole_position_of_an_entry {
+    assert eval row(d: [delta<dict<str, list<Quote, 2>>>(updated: {"a": delta<list<Quote, 2>>(updated: {0: delta<Quote>(bid: 1, ask: 2)})})]) == [Quote(bid: 1, ask: 2)]
+}
+
+# ---- A list of dictionaries -------------------------------------------------------------
+
+fn listed(books: list<dict<str, Quote>, 2>) -> i64 { when valid(books[0]["a"].bid) { return books[0]["a"].bid } }
+fn listed_whole(books: list<dict<str, Quote>, 2>) -> Quote { when all_valid(books[0]["a"]) { return books[0]["a"] } }
+test a_dictionary_in_a_list {
+    assert eval listed(books: [delta<list<dict<str, Quote>, 2>>(updated: {0: delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)})})]) == [1]
+    assert eval listed_whole(books: [delta<list<dict<str, Quote>, 2>>(updated: {0: delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1, ask: 2), "b": delta<Quote>(bid: 5)})})]) == [Quote(bid: 1, ask: 2)]
+}
+
+# ---- A collection as the field: `asks` has an empty position ----------------------------
+
+fn bids_held(d: dict<str, Depth>) -> i64 { when valid(d["a"].bids) { return len(d["a"].bids) } }
+fn bids_whole(d: dict<str, Depth>) -> i64 { when all_valid(d["a"].bids) { return len(d["a"].bids) } }
+test a_collection_beside_one_with_a_gap {
+    assert eval bids_held(d: [delta<dict<str, Depth>>(updated: {"a": delta<Depth>(bids: delta<list<i64>>(updated: {0: 1, 1: 2}), asks: delta<list<i64>>(updated: {1: 3}))})]) == [2]
+    assert eval bids_whole(d: [delta<dict<str, Depth>>(updated: {"a": delta<Depth>(bids: delta<list<i64>>(updated: {0: 1, 1: 2}), asks: delta<list<i64>>(updated: {1: 3}))})]) == [2]
+}
+
+# ---- Both guards of one endpoint: TIME-9 gives `all_valid` to a collection, not to a scalar
+
+struct Deep {
+    sides: Depth
+    tag: i64
+}
+fn deep_valid(d: dict<str, Deep>) -> list<i64> { when valid(d["a"].sides.bids) { return d["a"].sides.bids } }
+fn deep_all(d: dict<str, Deep>) -> list<i64> { when all_valid(d["a"].sides.bids) { return d["a"].sides.bids } }
+fn spot_valid(d: dict<str, list<list<i64>, 2>>) -> list<i64> { when valid(d["a"][0]) { return d["a"][0] } }
+fn spot_all(d: dict<str, list<list<i64>, 2>>) -> list<i64> { when all_valid(d["a"][0]) { return d["a"][0] } }
+fn listed_valid(books: list<dict<str, Depth>, 2>) -> list<i64> { when valid(books[0]["a"].bids) { return books[0]["a"].bids } }
+fn listed_all(books: list<dict<str, Depth>, 2>) -> list<i64> { when all_valid(books[0]["a"].bids) { return books[0]["a"].bids } }
+test both_guards_two_levels_down {
+    assert eval deep_valid(d: [delta<dict<str, Deep>>(updated: {"a": delta<Deep>(sides: delta<Depth>(bids: delta<list<i64>>(updated: {0: 1, 1: 2}), asks: delta<list<i64>>(updated: {1: 3})))})]) == [[1, 2]]
+    assert eval deep_all(d: [delta<dict<str, Deep>>(updated: {"a": delta<Deep>(sides: delta<Depth>(bids: delta<list<i64>>(updated: {0: 1, 1: 2}), asks: delta<list<i64>>(updated: {1: 3})))})]) == [[1, 2]]
+}
+test both_guards_at_a_position {
+    assert eval spot_valid(d: [delta<dict<str, list<list<i64>, 2>>>(updated: {"a": delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(updated: {0: 1, 1: 2})})})]) == [[1, 2]]
+    assert eval spot_all(d: [delta<dict<str, list<list<i64>, 2>>>(updated: {"a": delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(updated: {0: 1, 1: 2})})})]) == [[1, 2]]
+}
+test both_guards_below_a_list {
+    assert eval listed_valid(books: [delta<list<dict<str, Depth>, 2>>(updated: {0: delta<dict<str, Depth>>(updated: {"a": delta<Depth>(bids: delta<list<i64>>(updated: {0: 1, 1: 2}), asks: delta<list<i64>>(updated: {1: 3}))})})]) == [[1, 2]]
+    assert eval listed_all(books: [delta<list<dict<str, Depth>, 2>>(updated: {0: delta<dict<str, Depth>>(updated: {"a": delta<Depth>(bids: delta<list<i64>>(updated: {0: 1, 1: 2}), asks: delta<list<i64>>(updated: {1: 3}))})})]) == [[1, 2]]
+}
+
+# ---- A dictionary that is a field -------------------------------------------------------
+
+fn field_bid(b: Book) -> i64 { when valid(b.quotes["a"].bid) { return b.quotes["a"].bid } }
+fn field_entry(b: Book) -> Quote { when all_valid(b.quotes["a"]) { return b.quotes["a"] } }
+fn field_position(r: Rows) -> i64 { when valid(r.rows["a"][1]) { return r.rows["a"][1] } }
+test a_field_of_an_entry_of_a_field {
+    assert eval field_bid(b: [delta<Book>(quotes: delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)}))]) == [1]
+}
+test an_entry_beside_a_partial_one {
+    assert eval field_entry(b: [delta<Book>(quotes: delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1, ask: 2), "b": delta<Quote>(bid: 5)}))]) == [Quote(bid: 1, ask: 2)]
+}
+test a_position_after_a_gap {
+    assert eval field_position(r: [delta<Rows>(rows: delta<dict<str, list<i64>>>(updated: {"a": delta<list<i64>>(updated: {1: 7})}))]) == [7]
+}
+
+# TYPE-11: the window of "b" is still short of its minimum.
+fn warm(step: i64) -> Warm {
+    when {
+        if step == 1 { return delta<Warm>(rows: delta<dict<str, rolling_window<i64, 3, 2>>>(updated: {"b": step})) }
+        return delta<Warm>(rows: delta<dict<str, rolling_window<i64, 3, 2>>>(updated: {"a": step}))
+    }
+}
+fn warmed(w: Warm) -> list<i64> { when all_valid(w.rows["a"]) { return w.rows["a"] } }
+fn warmed_after(step: i64) -> list<i64> => warmed(warm(step))
+test a_window_beside_a_short_one {
+    assert eval warmed_after(step: [1, 2, 3]) == [_, _, [2, 3]]
+}
+
+# ---- An optional field, and what a value holds ------------------------------------------
+
+# TIME-9: an optional field that is not valid is null where its parent is all valid.
+fn noted(d: dict<str, Noted>) -> i64? { when all_valid(d["a"]) { return d["a"].note } }
+test an_optional_field_of_an_entry {
+    assert eval noted(d: [delta<dict<str, Noted>>(updated: {"a": delta<Noted>(amount: 1)})]) == [null]
+}
+
+fn held_bid(d: dict<str, Held>) -> i64 { when valid(d["a"].whole) { return d["a"].whole.bid } }
+test a_part_of_an_atomic_field {
+    assert eval held_bid(d: [delta<dict<str, Held>>(updated: {"a": delta<Held>(whole: Quote(bid: 1, ask: 2))})]) == [1]
+}
+
+fn collect(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+fn oldest(d: dict<str, rolling_window<i64, 3, 1>>) -> i64 { when all_valid(d["a"]) { return d["a"][0] } }
+fn oldest_after(d: dict<str, i64>) -> i64 => oldest(map(collect, d))
+test an_element_of_a_window_entry {
+    assert eval oldest_after(d: [{"a": 5}, {"a": 6}]) == [5, 5]
+}
+
+# COLL-1 to COLL-3, COLL-6, SET-1, TIME-1: a question about the size, a key or the
+# keys of an input is answered as the value read whole answers it (#5348).
+fn asked_sizes(prices: dict<str, i64>, days: set<str>) -> i64 {
+    when { return len(prices) * 10 + len(days) }
+}
+fn asked_key(prices: dict<str, i64>, days: set<str>, key: str) -> bool {
+    when { return has(prices, key) && key in prices && has(days, key) && key in days }
+}
+fn asked_quotes(quotes: dict<str, Quote>) -> i64 {
+    when { return if has(quotes, "a") { len(quotes) } else { -1 } }
+}
+fn asked_price(price: i64) -> i64 {
+    inject out
+    when {
+        if price < 0 { invalidate(out) }
+        else { return price }
+    }
+}
+fn asked_held(prices: dict<str, i64>) -> i64 {
+    when { return len(prices) * 10 + len(keys(prices)) }
+}
+fn asked_cleared(prices: dict<str, i64>) -> i64 => asked_held(map(asked_price, prices))
+
+test asked_of_scalars {
+    assert eval asked_sizes(
+        prices: [{"a": 1, "b": 2}, delta<dict<str, i64>>(updated: {"c": 3}, removed: {"a",})],
+        days: [{"a",}, _]
+    ) == [21, 21]
+    assert eval asked_key(prices: [{"a": 1, "b": 2}, _], days: [{"a",}, _], key: ["a", "b"]) == [true, false]
+}
+test asked_of_structs {
+    assert eval asked_quotes(quotes: [{"a": Quote(bid: 1, ask: 2), "b": Quote(bid: 3, ask: 4)}]) == [2]
+}
+# TYPE-11: an entry that is a list or a window is asked as a read of it whole asks it.
+fn asked_rows(rows: dict<str, list<i64>>) -> i64 {
+    when { return if has(rows, "a") { len(rows) } else { -1 } }
+}
+fn asked_windows(windows: dict<str, rolling_window<i64, 3, 1>>) -> i64 {
+    when { return if "a" in windows { len(windows) } else { -1 } }
+}
+fn asked_collected(prices: dict<str, i64>) -> i64 => asked_windows(map(collect, prices))
+test asked_of_lists {
+    assert eval asked_rows(rows: [{"a": [1, 2], "b": [3]}, {"b": [3]}]) == [2, -1]
+}
+test asked_of_windows {
+    assert eval asked_collected(prices: [{"a": 5, "b": 6}, {"a": 7, "b": 8}]) == [2, 2]
+}
+# A key whose entry has no value is no part of the value read whole.
+test asked_without_a_cleared_entry {
+    assert eval asked_cleared(prices: [
+        {"a": 100, "b": 101},
+        delta<dict<str, i64>>(updated: {"b": -1})
+    ]) == [22, 11]
+}

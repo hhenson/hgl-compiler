@@ -11,10 +11,10 @@
 use std::process::Command;
 
 use super::checked::{
-    Document, cheat_sheet, checked_document, checked_documents, run_commands, run_sources,
+    Checked, Document, cheat_sheet, checked_document, checked_documents, run_commands, run_sources,
     unregistered,
 };
-use super::{scratch, sdk_named};
+use super::{scratch, sdk_named, write};
 
 /// Runs the commands of the checked document named `document`, a path
 /// relative to the workspace, in a copy of its sources, and fails with
@@ -62,6 +62,9 @@ sdk_tests! {
     the_order_side_replay_example_runs_as_shown: "examples/order-side-replay/README.md";
     the_order_lifecycle_example_runs_as_shown: "examples/order-lifecycle/README.md";
     the_generic_stats_example_runs_as_shown: "examples/generic-stats/README.md";
+    the_audit_records_example_runs_as_shown: "examples/audit-records/README.md";
+    the_trades_and_quotes_example_runs_as_shown: "examples/trades-and-quotes/README.md";
+    the_sized_batches_example_runs_as_shown: "examples/sized-batches/README.md";
     the_native_symbols_example_runs_as_shown: "examples/native-symbols/README.md";
     the_backtest_and_live_example_runs_as_shown: "examples/backtest-and-live/README.md";
     the_trading_desk_example_runs_as_shown: "examples/trading-desk/README.md";
@@ -90,10 +93,63 @@ sdk_tests! {
     the_cheat_sheet_runs_as_shown: "docs/cheat-sheet.md";
 }
 
+/// An abbreviated test run still checks its shown case and exit status.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn abbreviated_test_output_checks_shown_lines_and_exit_status() {
+    if !sdk_named() {
+        return;
+    }
+    let sources = scratch("documents/abbreviated-sources");
+    let shown = "```console
+$ hgl test . --target hgraph
+...
+passed   executable  demo::holds
+...
+passed   executable  demo::works
+...
+```
+";
+    let source = "module demo
+test holds { assert true }
+test works { assert true }
+";
+    let check = |source: &str, shown: &str| {
+        write(&sources, "demo.hgl", source);
+        write(&sources, "README.md", shown);
+        run_commands(
+            &Document::read(&Checked::example(&sources)),
+            &scratch("documents/abbreviated-run"),
+        )
+    };
+
+    let problems = check(source, shown);
+    assert!(problems.is_empty(), "{problems:?}");
+    let added = "module demo
+test before { assert true }
+test holds { assert true }
+test more { assert true }
+test works { assert true }
+test yet_another { assert true }
+";
+    let problems = check(added, shown);
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let problems = check(added, &shown.replace("demo::holds", "demo::missing"));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("printed other output"), "{problems:?}");
+
+    let failed = added.replace("more { assert true }", "more { assert false }");
+    let problems = check(&failed, shown);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("exited with status"), "{problems:?}");
+}
+
 /// The listed SDK cases that are compiled on Unix alone.
 const UNIX_SDK_TESTS: &[&str] = &[
-    "an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
+    "applications::an_interrupt_of_hgl_alone_stops_a_run_in_real_time",
     "build_reuse::writes_ninjas_compilation_database_without_rebuilding",
+    "build_reuse::packed_objects_match_uncached_builds",
     "build_reuse::named_tests_extend_partial_builds",
     "build_reuse::runs_extend_the_application_inventory",
     "build_reuse::build_debug_reports_the_application_launch",

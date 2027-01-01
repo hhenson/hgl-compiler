@@ -33,6 +33,17 @@ fn node(result: &str, body: &str) -> String {
     )
 }
 
+/// TIME-7. Read the bid before the ask has ever been written.
+#[test]
+fn a_read_between_field_writes_uses_the_output_child() {
+    let cpp = unit(&node("Quote", "out.bid = 1.0\nout.ask = out.bid + 1.0"));
+    assert!(
+        cpp.contains("::hglrt::checked_whole(::hglrt::child<0>(out_))"),
+        "{cpp}"
+    );
+    assert!(!cpp.contains("checked_whole(out_)"), "{cpp}");
+}
+
 /// TIME-7, END-11: a write is held against what was invalidated by its own
 /// path, a fixed-list position known here among it: one written out, by a
 /// constant's name, or from the end (EXPR-7).
@@ -143,22 +154,42 @@ fn an_entry_is_admitted_at_its_dictionary_before_it_is_added() {
     }
 }
 
-/// END-11: a position that only the run gives, an index from the end of a list
-/// that grows among them, is looked at once the write is made.
+/// TIME-7, END-11: a position that only the run gives, an index from the end of
+/// a list that grows among them, is looked at before the write, so a refused one
+/// publishes nothing and extends no list (#3160).
 #[test]
-fn a_position_of_the_run_is_looked_at_once_written() {
-    for (result, taken, place, value) in [
-        ("list<i64, 2>", "out[0]", "out[i]", "5"),
-        ("list<i64>", "out[0]", "out[-1]", "5"),
-        ("list<Quote, 2>", "out[0].ask", "out[i].ask", "5.0"),
-        ("Wide", "out.ask", "out.books[i][\"a\"]", "5"),
+fn a_position_of_the_run_is_admitted_before_the_write() {
+    // The number of positions that the run gives, and what follows the last.
+    for (result, taken, place, value, run, rest) in [
+        ("list<i64, 2>", "out[0]", "out[i]", "5", 1, "}"),
+        ("list<i64>", "out[0]", "out[i]", "5", 1, "}"),
+        ("list<i64>", "out[0]", "out[-1]", "5", 1, "}"),
+        (
+            "list<Quote, 2>",
+            "out[0].ask",
+            "out[i].ask",
+            "5.0",
+            1,
+            ", 1}",
+        ),
+        ("list<list<i64>>", "out[0]", "out[i][-1]", "5", 2, "}"),
+        ("Wide", "out.ask", "out.rows[i]", "5", 1, "}"),
+        // An entry is held against its dictionary.
+        ("Wide", "out.ask", "out.books[i][\"a\"]", "5", 1, "}"),
     ] {
         let body = format!("        invalidate({taken})\n        {place} = {value}");
         let unit = unit(&node(result, &body));
-        let lent = unit.find("invalidated_.lend(out_, [&] {");
+        let admitted = unit.find("invalidated_.admit(::hglrt::child");
         let placed = unit.find("auto place_");
-        assert!(lent.is_some() && lent < placed, "{place}:\n{unit}");
-        assert!(!unit.contains("invalidated_.admit"), "{unit}");
+        assert!(admitted.is_some() && admitted < placed, "{place}:\n{unit}");
+        // The whole check, which a location may spread over several lines.
+        let check = &unit[admitted.expect("the check")..placed.expect("the place")];
+        assert_eq!(check.matches("::hglrt::list_place(").count(), run, "{unit}");
+        let end = format!("){rest}, given_");
+        assert!(check.contains(&end), "{place}:\n{unit}");
+        assert!(!check.contains("out_position("), "{place}:\n{unit}");
+        assert_eq!(unit.matches("invalidated_.admit").count(), 1, "{unit}");
+        assert!(!unit.contains("invalidated_.lend("), "{unit}");
     }
 }
 
@@ -176,27 +207,27 @@ fn a_node_that_invalidates_nothing_asks_nothing() {
     }
 }
 
-/// TIME-7, TYPE-16i, TYPE-16c: a delta that takes a field from a nullable
-/// struct, or gives some positions of a nullable tuple, is reported where a part
-/// of `out` is given it, as where all of `out` is (`losses`).
+/// TIME-7, TYPE-16i, TYPE-16c (#1605): a delta that takes a field from a nullable
+/// struct, or gives some positions of a nullable tuple, is written where a part
+/// of `out` is given it, as where all of `out` is.
 ///
 /// The analyser takes no delta at such a place yet (EXPR-5), so the program
 /// gives each place a whole value, and the test exchanges it for the delta that
 /// the node before it returns.
 #[test]
-fn a_delta_that_the_target_does_not_write_is_reported_at_a_part_of_out() {
+fn a_delta_of_a_nullable_is_written_at_a_part_of_out() {
     let source = "module m\n\
         struct Pair { a: i64 = 1\n    b: i64 = 2 }\n\
         struct Own { note: Pair?\n    plain: Pair }\n\
-        fn lost(x: i64) -> Pair? { when { return delta<Pair>(removed: [\"a\"]) } }\n\
+        fn lost(x: i64) -> Pair? { when { return delta<Pair>(removed: {\"a\",}) } }\n\
         fn field(x: i64) -> Own { inject out\n    when { out.note = Pair() } }\n\
-        fn inside(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: [\"b\"])) } }\n\
+        fn inside(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: {\"b\",})) } }\n\
         fn index(x: i64) -> list<Own, 1> { inject out\n    when { out[0] = Own(note: null, plain: Pair()) } }\n\
-        fn again(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: [\"b\"])) } }\n\
+        fn again(x: i64) -> Own { when { return delta<Own>(note: delta<Pair>(removed: {\"b\",})) } }\n\
         fn key(x: i64) -> dict<str, Own> { inject out\n    when { out[\"k\"] = Own(note: null, plain: Pair()) } }\n\
         fn some(x: i64) -> tuple<i64, i64>? { when { return delta<tuple<i64, i64>>(updated: (1, null)) } }\n\
         fn position(x: i64) -> tuple<tuple<i64, i64>?, i64> { inject out\n    when { out[0] = (1, 2) } }\n\
-        fn kept(x: i64) -> Pair { when { return delta<Pair>(removed: [\"a\"]) } }\n\
+        fn kept(x: i64) -> Pair { when { return delta<Pair>(removed: {\"a\",}) } }\n\
         fn own(x: i64) -> Own { inject out\n    when { out.plain = Pair() } }\n";
     let (sources, mut program, mut diagnostics) = analysed(&[("m.hgl", source)]);
     let module = program.modules.iter_mut().find(|module| module.path == "m");
@@ -244,13 +275,45 @@ fn a_delta_that_the_target_does_not_write_is_reported_at_a_part_of_out() {
             format!("{line} {}", diagnostic.message)
         })
         .collect();
-    assert_eq!(
-        reported,
-        [
-            "6 the hgraph target does not write a delta that removes a field, inside `Pair?` yet",
-            "9 the hgraph target does not write a delta that removes a field, inside `Own` yet",
-            "12 the hgraph target does not write a delta that removes a field, inside `Own` yet",
-            "15 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
-        ]
-    );
+    assert!(reported.is_empty(), "{reported:?}");
+}
+
+/// TYPE-14, TIME-7 (#5278): a null for a field whose `?` only marks omission
+/// takes the field's value, by its path from `out` or from a dictionary's
+/// entry. A nullable scalar field publishes its null.
+#[test]
+fn a_null_leaves_an_optional_atomic_field_out() {
+    for (result, place, value, from) in [
+        ("Trade", "out.tags", "v", Some("out_, {1}")),
+        ("Trade", "out.tags", "null", Some("out_, {1}")),
+        ("list<Trade>", "out[2].tags", "v", Some("out_, {2, 1}")),
+        (
+            "dict<i64, Trade>",
+            "out[7].tags",
+            "v",
+            Some("::hglrt::out_entry(out_, 7), {1}"),
+        ),
+        ("Trade", "out.note", "null", None),
+    ] {
+        let unit = unit(&format!(
+            "module m\n\
+             struct Trade {{ id: i64\n    tags: atomic<list<i64>>?\n    note: str? }}\n\
+             fn f(v: list<i64>?) -> {result} {{\n    inject out\n    \
+             when {{ {place} = {value} }}\n}}\n"
+        ));
+        assert_eq!(
+            unit.contains("::hglrt::give_or_withdraw("),
+            from.is_some(),
+            "{place} = {value}:\n{unit}"
+        );
+        if let Some(from) = from {
+            let withdrawn = format!("::hglrt::withdraw_part({from}, ");
+            assert!(unit.contains(&withdrawn), "{place} = {value}:\n{unit}");
+            // END-4: only a field with a value is reached.
+            assert!(
+                unit.contains("[&] { if (::hglrt::fn_valid("),
+                "{place} = {value}:\n{unit}"
+            );
+        }
+    }
 }

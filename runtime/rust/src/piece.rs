@@ -19,10 +19,9 @@ use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
 use crate::sched::InstanceId;
 use crate::store::Store;
 use crate::stored::registered;
-use crate::table::endpoint::Key;
 use crate::views::News;
 use crate::wakes::Timer;
-use crate::wants::{Want, Wants};
+use crate::wants::{Want, Wantable, Wants};
 use crate::wiring::{Edges, Sources, Wire};
 
 /// A place in the HGL source.
@@ -40,18 +39,50 @@ registered! {
 
 /// The failure of one operation in a node. The engine adds the node and what
 /// it was doing: see [`Failure`](crate::Failure).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     /// The execution code.
     pub code: &'static str,
+    /// FN-20. The failed expectation as written, when there is one.
+    pub message: Option<&'static &'static str>,
     /// The operation that failed (ERR-17).
     pub at: Place,
+    /// FN-20, ERR-17.3. The line of the failed expectation, once the call it is checked
+    /// of has given its own place.
+    pub expected: Option<Place>,
+    /// ERR-5. The `error` that the program raised here, where it is one that the program
+    /// made or that failed before. Then `code` does not say all of it: see
+    /// [`reported_code`](Self::reported_code).
+    pub raised: Option<Box<crate::CapturedError>>,
 }
 
 impl Fault {
     /// The failure `code` of the operation at `at`.
     pub const fn new(code: &'static str, at: Place) -> Self {
-        Fault { code, at }
+        Fault {
+            code,
+            at,
+            message: None,
+            expected: None,
+            raised: None,
+        }
+    }
+
+    /// ERR-17.3. A false expectation fails at the call it is checked of, which is at
+    /// `at`. Any other failure, and one that has its call, stays as it is.
+    pub fn called_at(mut self, at: Place) -> Self {
+        if self.message.is_some() && self.expected.is_none() {
+            self.expected = Some(self.at);
+            self.at = at;
+        }
+        self
+    }
+
+    /// FN-20. Include the condition in the failure report. A reference to
+    /// the static string slice keeps the extra field to one machine word.
+    pub fn with_message(mut self, message: &'static &'static str) -> Self {
+        self.message = Some(message);
+        self
     }
 }
 
@@ -104,6 +135,8 @@ pub struct Cx<'r> {
     run: Option<(InstanceId, HintQueue<'r>)>,
     /// The walk at this time, also passed to stop hooks after failure.
     pub(crate) walk: u64,
+    /// TIME-7. A piece editing a fixed output reports which leaves changed.
+    pub(crate) parts: Option<crate::composite::Touched>,
     /// Present only on a further walk at this time.
     pub(crate) publications: Option<&'r mut Publications>,
     /// The member that the graph is of its host, and the wants of all of these.
@@ -165,6 +198,7 @@ impl<'r> Cx<'r> {
             in_cycle: false,
             run: None,
             walk: 0,
+            parts: None,
             publications: None,
             host: None,
             of: None,
@@ -190,6 +224,23 @@ impl<'r> Cx<'r> {
         if let Some(all) = &mut self.publications {
             let slot = self.host.as_ref().map_or(0, |host| host.0);
             all.record(slot, link, news);
+            let mut index = 0;
+            T::parts(link, &mut |offset, _| {
+                if self.parts.as_ref().is_none_or(|parts| parts.has(index)) {
+                    all.part(slot, offset, news);
+                }
+                index += 1;
+            });
+        }
+    }
+
+    /// The same for an output whose parts change apart: for those at `offsets` alone.
+    pub(crate) fn record_parts(&mut self, offsets: &[u32]) {
+        if let Some(all) = &mut self.publications {
+            let slot = self.host.as_ref().map_or(0, |host| host.0);
+            for &offset in offsets {
+                all.part(slot, offset, News::Value);
+            }
         }
     }
 
@@ -201,7 +252,7 @@ impl<'r> Cx<'r> {
     /// From now on the node whose body runs hears of `key`, in the dictionary that
     /// has the number `dict` in its host, and of no other key that it asked for
     /// with `want`: the host makes it due.
-    pub(crate) fn want<K: Key>(&mut self, want: &mut Want, dict: u32, key: &K) {
+    pub(crate) fn want<K: Wantable>(&mut self, want: &mut Want, dict: u32, key: &K) {
         let node = self.node;
         let (member, wants) = self.host.as_mut().expect("a member runs in its host");
         wants.set((*member, node), want, dict, key);
@@ -266,6 +317,20 @@ impl<'r> Cx<'r> {
     /// `global_state`: the store of the run.
     pub fn global_state(&self) -> &'r Store {
         &self.given().store
+    }
+
+    /// The same run for the same node, for what only asks it: its times, its log and a
+    /// wake. A body that edits an output in parts lends its own `Cx` to that, and has this
+    /// one beside it.
+    pub fn aside(&self) -> Cx<'r> {
+        Cx {
+            node: self.node,
+            says: self.says,
+            in_cycle: self.in_cycle,
+            walk: self.walk,
+            of: self.of,
+            ..Cx::ending(self.now)
+        }
     }
 
     /// The node asks for a wake with `at`, which can be dropped.
@@ -387,7 +452,8 @@ pub trait Piece: Stored + Sized {
 pub struct Parts<T, const N: usize>(PhantomData<fn(T) -> T>);
 
 /// The inputs of a [`Piece`]: a tuple of 0 to 12 types, each [`Stored`],
-/// [`Parts`], [`Named`] or [`Keyed`]. No other type can implement it.
+/// [`Parts`], [`Group`](crate::composite::Group), [`Named`] or [`Keyed`]. No
+/// other type can implement it.
 pub trait Inputs: sealed::Sealed {
     /// One bit per input position, starting at the lowest bit.
     #[doc(hidden)]
@@ -441,26 +507,50 @@ impl<'a, 'c> Reader<'a, 'c> {
         Reader { lower, now, report }
     }
 
-    fn woke<T: Stored>(self, link: Link<T>, view: In<'_, T>) -> bool {
+    pub(crate) fn woke<T: Stored>(self, link: Link<T>, view: In<'_, T>) -> bool {
         match self.report {
             Some(report) => self.lower.publication(link, report) == News::Value,
             None => view.modified() || view.lost(),
         }
     }
 
-    fn view<T: Stored>(self, link: Link<T>) -> In<'c, T> {
+    /// The same for an input that hears also of keys without a value (MAP-10).
+    pub(crate) fn heard<T: Stored>(self, link: Link<T>, view: In<'_, T>) -> bool {
+        let news = match self.report {
+            Some(report) => self.lower.publication(link, report),
+            None => view.news(),
+        };
+        news != News::None
+    }
+
+    pub(crate) fn view<T: Stored>(self, link: Link<T>) -> In<'c, T> {
         self.lower.input(link, self.now)
     }
 }
+
+/// A `T` as the type of one input that wakes the node also where only keys without a
+/// value came or went (MAP-10), for a node that gives a collection on. There is no value
+/// of this type.
+pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
+
+/// The entry of a member as the type of one input, seen beside the leaves of it that a
+/// later walk edited (CTRL-13). There is no value of this type.
+pub(crate) struct ByLeaf<P>(PhantomData<fn(P) -> P>);
+
+/// The parts of a composite as the type of one input, seen as what this walk did to each:
+/// for a node that gives them on (TIME-3). There is no value of this type.
+pub(crate) struct Published<P>(PhantomData<fn(P) -> P>);
 
 /// What keeps other crates from implementing [`Inputs`]: they cannot name the
 /// traits of this module.
 mod sealed {
     use super::{
-        Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
-        Stored, Wire,
+        ByLeaf, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Published,
+        Reader, Sources, Stored, Wire, WithKeys,
     };
+    use crate::composite::{EntryParts, Group, InPlace, Placed};
     use crate::table::endpoint::{Dict, Key};
+    use crate::views::Edited;
 
     pub trait Sealed {}
 
@@ -478,25 +568,58 @@ mod sealed {
         fn woke(links: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool;
     }
 
-    impl<T: Stored> Input for T {
-        type View<'c> = In<'c, T>;
-        type Wire = Wire<T>;
-        type Links = Link<T>;
+    /// Writes [`Input`] for a type that is seen as the `T` of one connection: how that is
+    /// wired, and which news there wakes the node.
+    macro_rules! single {
+        ($input:ty, $wire:ident, $woke:ident) => {
+            impl<T: Stored> Input for $input {
+                type View<'c> = In<'c, T>;
+                type Wire = Wire<T>;
+                type Links = Link<T>;
 
-        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+                fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+                    to.$wire(wire);
+                }
+
+                fn link(from: &mut Sources<'_>) -> Link<T> {
+                    from.next()
+                }
+
+                fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> In<'c, T> {
+                    reader.view(*link)
+                }
+
+                fn woke(link: &Link<T>, view: &In<'_, T>, reader: Reader<'_, '_>) -> bool {
+                    reader.$woke(*link, *view)
+                }
+            }
+        };
+    }
+    single!(T, add, woke);
+    single!(WithKeys<T>, add_with_keys, heard);
+
+    impl<P: Placed> Input for ByLeaf<P> {
+        type View<'c> = (In<'c, InPlace<P>>, Edited<'c>);
+        type Wire = Wire<InPlace<P>>;
+        type Links = Link<InPlace<P>>;
+
+        fn wire(wire: Self::Wire, to: &mut Edges<'_>) {
             to.add(wire);
         }
 
-        fn link(from: &mut Sources<'_>) -> Link<T> {
+        fn link(from: &mut Sources<'_>) -> Self::Links {
             from.next()
         }
 
-        fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> In<'c, T> {
-            reader.view(*link)
+        fn view<'c>(link: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            // CTRL-2. Without a report this is the first walk, or all of the entry is new
+            // to the reader.
+            let edited = reader.report.and_then(|_| reader.lower.edited(*link));
+            (reader.view(*link), edited)
         }
 
-        fn woke(link: &Link<T>, view: &In<'_, T>, reader: Reader<'_, '_>) -> bool {
-            reader.woke(*link, *view)
+        fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+            reader.woke(*link, view.0)
         }
     }
 
@@ -524,6 +647,49 @@ mod sealed {
                 .iter()
                 .zip(views)
                 .any(|(link, view)| reader.woke(*link, *view))
+        }
+    }
+
+    /// Writes how an [`Input`] is wired that takes the parts of a composite `P`, each from
+    /// its own connection. What a node sees of them is up to the input.
+    macro_rules! parts_wired {
+        () => {
+            type Wire = P::Wires;
+            type Links = P::Links;
+
+            fn wire(wires: P::Wires, to: &mut Edges<'_>) {
+                P::wire(wires, to);
+            }
+
+            fn link(from: &mut Sources<'_>) -> P::Links {
+                P::link(from)
+            }
+        };
+    }
+
+    impl<P: Placed> Input for Group<P> {
+        type View<'c> = P::Views<'c>;
+        parts_wired!();
+
+        fn view<'c>(links: &P::Links, reader: Reader<'_, 'c>) -> P::Views<'c> {
+            P::view(links, reader)
+        }
+
+        fn woke(links: &P::Links, views: &P::Views<'_>, reader: Reader<'_, '_>) -> bool {
+            P::woke(links, views, reader)
+        }
+    }
+
+    impl<P: EntryParts> Input for Published<P> {
+        type View<'c> = P::Change;
+        parts_wired!();
+
+        fn view<'c>(links: &P::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            P::published(links, &P::view(links, reader), reader)
+        }
+
+        fn woke(links: &P::Links, _: &P::Change, reader: Reader<'_, '_>) -> bool {
+            P::woke(links, &P::view(links, reader), reader)
         }
     }
 

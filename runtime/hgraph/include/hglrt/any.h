@@ -22,7 +22,9 @@
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <expected>
@@ -77,6 +79,90 @@ template <class T>
 struct is_hgl_dict : std::false_type {};
 template <class K, class V>
 struct is_hgl_dict<dict<K, V>> : std::true_type {};
+
+// FN-3 compares the complete value independently of ordinary equality (ERR-4).
+template <class T>
+bool identical(const T& a, const T& b) {
+    if constexpr (std::is_floating_point_v<T>) {
+        return (std::isnan(a) && std::isnan(b)) || (a == b && std::signbit(a) == std::signbit(b));
+    } else if constexpr (std::same_as<T, error>) {
+        if (a.code != b.code || a.message != b.message || bool(a.context) != bool(b.context)) return false;
+        const auto same_site = [](const std::source_location& x, const std::source_location& y) {
+            return x.line() == y.line() && x.column() == y.column() &&
+                   std::string_view{x.file_name()} == y.file_name();
+        };
+        if (!same_site(a.place.where, b.place.where) || !same_site(a.place.expectation, b.place.expectation)) {
+            return false;
+        }
+        return !a.context || (a.context->node == b.context->node && a.context->phase == b.context->phase &&
+                              a.context->evaluation_time == b.context->evaluation_time);
+    } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
+        return a.has_value() == b.has_value() && (!a.has_value() || identical(*a, *b));
+    } else if constexpr (is_expected<T>::value) {
+        if (a.has_value() != b.has_value()) return false;
+        if (!a) return identical(a.error(), b.error());
+        if constexpr (std::is_void_v<typename T::value_type>) return true;
+        else return identical(*a, *b);
+    } else if constexpr (is_nullable_delta<T>::value) {
+        return identical(a.value, b.value);
+    } else if constexpr (is_tuple_delta<T>::value || is_list_delta<T>::value) {
+        if constexpr (is_list_delta<T>::value) {
+            if (a.size_modified != b.size_modified) return false;
+        }
+        return a.removed == b.removed && identical(a.updated, b.updated);
+    } else if constexpr (is_tuple<T>::value) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return (identical(std::get<I>(a), std::get<I>(b)) && ...);
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (!identical<typename T::value_type>(a[i], b[i])) return false;
+        }
+        return true;
+    } else if constexpr (is_hgl_dict<T>::value || is_hgl_set<T>::value) {
+        // Ordinary key lookup cannot even find a NaN in its own set.
+        // Count each matching entry once, including repeated NaN keys.
+        if (a.size() != b.size()) return false;
+        const auto same = [](const auto& x, const auto& y) {
+            if constexpr (is_hgl_dict<T>::value) {
+                return identical(x.first, y.first) && identical(x.second, y.second);
+            } else {
+                return identical(x, y);
+            }
+        };
+        for (const auto& entry : a) {
+            const auto other = [&] {
+                if constexpr (is_hgl_dict<T>::value) return b.find(entry.first);
+                else return b.find(entry);
+            }();
+            if (other == b.end()) return std::is_permutation(a.begin(), a.end(), b.begin(), b.end(), same);
+            if (!same(entry, *other)) return false;
+        }
+        return true;
+    } else if constexpr (requires { typename T::mapped_type; }) {
+        // A list delta stores updates by integer position in an ordered map.
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& x, const auto& y) {
+            return x.first == y.first && identical(x.second, y.second);
+        });
+    } else if constexpr (requires { fields<T>::members; }) {
+        if constexpr (requires { a.removed_; }) {
+            if (a.removed_ != b.removed_) return false;
+        }
+        return std::apply([&](auto... member) { return (identical(a.*member, b.*member) && ...); },
+                          fields<T>::members);
+    } else if constexpr (requires { a.held_->identical_(*b.held_); }) {
+        return a.held_ && b.held_ ? a.held_->identical_(*b.held_) : !a.held_ && !b.held_;
+    } else if constexpr (std::same_as<T, any>) {
+        return a.identical_to(b);
+    } else if constexpr (requires { a.held; }) {
+        return identical(a.held, b.held);
+    } else if constexpr (requires { a == b; }) {
+        return a == b;
+    } else {
+        return false;
+    }
+}
 
 template <class T>
 consteval std::string_view trait_type_id() {
@@ -497,6 +583,82 @@ struct trait_base<eq_tag, set_delta<K>> : can_hash<K> {};
 template <class K, class V, class D>
 struct trait_base<eq_tag, dict_delta<K, V, D>> : can_hash<K> {};
 
+// FN-3, NUM-2: hash with the same recursion as identical. In particular
+// NaN payloads do not distinguish calls, and dictionary order is immaterial.
+template <class T>
+std::size_t identity_hash(const T& value) {
+    if constexpr (std::is_floating_point_v<T>) {
+        if (std::isnan(value)) return 0;
+        return combined(std::hash<T>{}(value), std::signbit(value));
+    } else if constexpr (std::same_as<T, error>) {
+        auto seed = combined(identity_hash(value.code), identity_hash(value.message));
+        for (const auto& site : {value.place.where, value.place.expectation}) {
+            seed = combined(seed, std::hash<std::string_view>{}(site.file_name()));
+            seed = combined(combined(seed, site.line()), site.column());
+        }
+        if (value.context) {
+            seed = combined(seed, identity_hash(value.context->node));
+            seed = combined(seed, identity_hash(value.context->phase));
+            seed = combined(seed, identity_hash(value.context->evaluation_time));
+        }
+        return seed;
+    } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
+        return value.has_value() ? combined(1, identity_hash(*value)) : 0;
+    } else if constexpr (is_expected<T>::value) {
+        if (!value) return combined(0, identity_hash(value.error()));
+        if constexpr (std::is_void_v<typename T::value_type>) return 1;
+        else return combined(1, identity_hash(*value));
+    } else if constexpr (is_nullable_delta<T>::value) {
+        return identity_hash(value.value);
+    } else if constexpr (is_tuple_delta<T>::value || is_list_delta<T>::value) {
+        auto seed = identity_hash(value.updated);
+        for (const auto position : value.removed) seed = combined(seed, identity_hash(position));
+        if constexpr (is_list_delta<T>::value) seed = combined(seed, identity_hash(value.size_modified));
+        return seed;
+    } else if constexpr (is_tuple<T>::value) {
+        std::size_t seed = std::tuple_size_v<T>;
+        std::apply([&](const auto&... part) { ((seed = combined(seed, identity_hash(part))), ...); }, value);
+        return seed;
+    } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
+        auto seed = value.size();
+        for (const typename T::value_type& part : value) seed = combined(seed, identity_hash(part));
+        return seed;
+    } else if constexpr (is_hgl_dict<T>::value || is_hgl_set<T>::value) {
+        auto seed = value.size();
+        for (const auto& entry : value) {
+            if constexpr (is_hgl_dict<T>::value) {
+                seed += combined(identity_hash(entry.first), identity_hash(entry.second));
+            } else {
+                seed += identity_hash(entry);
+            }
+        }
+        return seed;
+    } else if constexpr (requires { typename T::mapped_type; }) {
+        auto seed = value.size();
+        for (const auto& [index, part] : value) {
+            seed = combined(combined(seed, identity_hash(index)), identity_hash(part));
+        }
+        return seed;
+    } else if constexpr (requires { fields<T>::members; }) {
+        std::size_t seed = 0;
+        if constexpr (requires { value.removed_; }) seed = combined(seed, identity_hash(value.removed_));
+        std::apply([&](auto... field) { ((seed = combined(seed, identity_hash(value.*field))), ...); },
+                   fields<T>::members);
+        return seed;
+    } else if constexpr (requires { value.held_->identity_hash_(); }) {
+        return value.held_ ? value.held_->identity_hash_() : 0;
+    } else if constexpr (std::same_as<T, any>) {
+        return value.identity_hash();
+    } else if constexpr (requires { value.held; }) {
+        return identity_hash(value.held);
+    } else if constexpr (can_hash<T>::value) {
+        return ::hglrt::hash_of(value);
+    } else {
+        // Opaque SDK leaves can still be compared within their type.
+        return 0;
+    }
+}
+
 /// TYPE-3, TYPE-6: whether type_name can spell T and its type arguments.
 template <class T>
 struct has_hgl_name
@@ -560,11 +722,11 @@ concept boxable = !std::same_as<U, any> && !is_optional<U>::value && !is_recursi
 template <class T>
 bool value_holds_f64(const T& value);
 
-/// True when `value` contains an `any` whose held value contains an `f64` at
-/// any depth (TYPE-1: `key.unstable` on set elements and dictionary keys).
-/// Direct `f64` values outside an `any` are not flagged here.
+/// Finds an `f64` held by an `any` or abstract struct in a key (TYPE-1).
+/// When the abstract struct's concrete type determines the failure, `field`
+/// names that struct and its first field that holds an `f64`.
 template <class T>
-bool has_unstable_any(const T& value);
+bool has_unstable_key(const T& value, std::string& field);
 
 } // namespace detail
 
@@ -590,6 +752,22 @@ class any final {
                           std::constructible_from<stored_t, T>,
                       "hglrt::any requires a copy- and move-constructible value");
         held_ = std::make_unique<model<stored_t>>(static_cast<stored_t>(std::forward<T>(value)));
+    }
+
+    /// TYPE-8, TYPE-11, TYPE-16b: a window's sample list loses its bounds
+    /// in C++. The generated identity literal has static storage duration.
+    template <hgraph::fixed_string Identity, class T>
+    static any box_typed(T value) {
+        any boxed;
+        boxed.held_ = std::make_unique<model<T>>(std::move(value), Identity.sv());
+        return boxed;
+    }
+
+    /// TYPE-8, TYPE-14: T? to any? keeps absence and the identity of T.
+    template <hgraph::fixed_string Identity, class T>
+    static std::optional<any> box_present(const T& value) {
+        if (!value.has_value()) return std::nullopt;
+        return box_typed<Identity>(*value);
     }
 
     /// GEN-5k, TYPE-8: a nullable taken whole has its own exact type.
@@ -641,6 +819,14 @@ class any final {
     /// The text of the held value, or `"any()"` when empty.
     [[nodiscard]] std::string text() const { return held_ ? held_->text() : std::string{"any()"}; }
 
+    /// FN-3 keeps the exact type and configuration of a boxed value.
+    std::size_t identity_hash() const { return held_ ? held_->identity_hash() : 0; }
+
+    bool identical_to(const any& other) const {
+        if (!held_ || !other.held_) return !held_ && !other.held_;
+        return held_->identical_to(*other.held_);
+    }
+
     /// Equality: two empty boxes are equal; empty and populated boxes are
     /// distinct; different contained types are false (TYPE-8).
     friend bool operator==(const any& lhs, const any& rhs) {
@@ -652,12 +838,26 @@ class any final {
 
   private:
     struct holder {
-        holder() = default;
+        explicit holder(std::string_view identity) : identity_(identity) {}
+
+        std::string_view identity_;
+
+        std::size_t type_hash() const {
+            const auto seed = type().hash_code();
+            return identity_.empty() ? seed : detail::combined(seed, std::hash<std::string_view>{}(identity_));
+        }
+
+        bool same_type(const holder& other) const {
+            return type() == other.type() && identity_ == other.identity_;
+        }
+
         holder(const holder&) = delete;
         holder& operator=(const holder&) = delete;
         virtual ~holder() = default;
 
         [[nodiscard]] virtual const std::type_info& type() const noexcept = 0;
+        virtual std::size_t identity_hash() const = 0;
+        virtual bool identical_to(const holder& other) const = 0;
         [[nodiscard]] virtual bool equals(const holder& other) const = 0;
         [[nodiscard]] virtual std::size_t hash() const = 0;
         [[nodiscard]] virtual std::string text() const = 0;
@@ -667,14 +867,26 @@ class any final {
 
     template <class T>
     struct model final : holder {
-        explicit model(T value) : value_(std::move(value)) {}
+        explicit model(T value, std::string_view identity = {})
+            : holder(identity), value_(std::move(value)) {}
 
         T value_;
 
         [[nodiscard]] const std::type_info& type() const noexcept override { return typeid(T); }
 
+        std::size_t identity_hash() const override {
+            return detail::combined(type_hash(), detail::identity_hash(value_));
+        }
+
+        bool identical_to(const holder& other) const override {
+            if constexpr (detail::can_equal<T>::value) {
+                return same_type(other) && detail::identical(value_, static_cast<const model<T>&>(other).value_);
+            }
+            return false;
+        }
+
         [[nodiscard]] bool equals(const holder& other) const override {
-            if (type() != other.type()) {
+            if (!same_type(other)) {
                 return false;
             }
             if constexpr (detail::can_equal<T>::value) {
@@ -686,7 +898,7 @@ class any final {
 
         [[nodiscard]] std::size_t hash() const override {
             if constexpr (detail::can_hash<T>::value) {
-                return detail::combined(typeid(T).hash_code(), ::hglrt::hash_of(value_));
+                return detail::combined(type_hash(), ::hglrt::hash_of(value_));
             } else {
                 fail_uncoded("the value held by `any` has no hash");
             }
@@ -701,7 +913,7 @@ class any final {
         }
 
         [[nodiscard]] std::unique_ptr<holder> clone() const override {
-            return std::make_unique<model<T>>(value_);
+            return std::make_unique<model<T>>(value_, identity_);
         }
 
         [[nodiscard]] bool holds_f64() const override { return detail::value_holds_f64(value_); }
@@ -788,20 +1000,20 @@ bool value_holds_f64(const T& value) {
 }
 
 template <class T>
-bool has_unstable_any(const T& value) {
+bool has_unstable_key(const T& value, std::string& field) {
     if constexpr (std::same_as<T, any>) {
         return value.holds_f64();
     } else if constexpr (is_tuple<T>::value) {
-        return std::apply([](const auto&... part) { return (has_unstable_any(part) || ...); }, value);
+        return std::apply([&](const auto&... part) { return (has_unstable_key(part, field) || ...); }, value);
     } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
-        return value.has_value() && has_unstable_any(*value);
+        return value.has_value() && has_unstable_key(*value, field);
     } else if constexpr (is_nullable_delta<T>::value) {
-        return value.value.has_value() && has_unstable_any(*value.value);
+        return value.value.has_value() && has_unstable_key(*value.value, field);
     } else if constexpr (is_tuple_delta<T>::value) {
-        return has_unstable_any(value.updated);
+        return has_unstable_key(value.updated, field);
     } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
         for (const typename T::value_type& element : value) {
-            if (has_unstable_any(element)) {
+            if (has_unstable_key(element, field)) {
                 return true;
             }
         }
@@ -809,21 +1021,21 @@ bool has_unstable_any(const T& value) {
     } else if constexpr (is_list_delta<T>::value) {
         for (const auto& [position, change] : value.updated) {
             static_cast<void>(position);
-            if (has_unstable_any(change)) {
+            if (has_unstable_key(change, field)) {
                 return true;
             }
         }
         return false;
     } else if constexpr (is_hgl_set<T>::value) {
         for (const auto& member : value) {
-            if (has_unstable_any(member)) {
+            if (has_unstable_key(member, field)) {
                 return true;
             }
         }
         return false;
     } else if constexpr (is_hgl_dict<T>::value) {
         for (const auto& [key, entry] : value) {
-            if (has_unstable_any(key) || has_unstable_any(entry)) {
+            if (has_unstable_key(key, field) || has_unstable_key(entry, field)) {
                 return true;
             }
         }
@@ -833,15 +1045,15 @@ bool has_unstable_any(const T& value) {
             if constexpr (std::is_void_v<typename T::value_type>) {
                 return false;
             } else {
-                return has_unstable_any(*value);
+                return has_unstable_key(*value, field);
             }
         }
-        return has_unstable_any(value.error());
-    } else if constexpr (requires { value.held_->holds_unstable_any_(); }) {
-        return value.held_ != nullptr && value.held_->holds_unstable_any_();
+        return has_unstable_key(value.error(), field);
+    } else if constexpr (requires { value.held_->has_unstable_key_(field); }) {
+        return value.held_ != nullptr && value.held_->has_unstable_key_(field);
     } else if constexpr (requires { fields<T>::members; }) {
         return std::apply(
-            [&](const auto... member) { return (has_unstable_any(value.*member) || ...); },
+            [&](const auto... member) { return (has_unstable_key(value.*member, field) || ...); },
             fields<T>::members);
     } else {
         return false;

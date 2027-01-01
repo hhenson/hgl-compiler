@@ -13,7 +13,7 @@ struct Rows {
 fn row(x: i64) -> list<rolling_window<i64, 3, 1>> {
     when {
         if x == 0 { return [] }
-        return delta<list<rolling_window<i64, 3, 1>>>(updated: [0: x])
+        return delta<list<rolling_window<i64, 3, 1>>>(updated: {0: x})
     }
 }
 fn growing(x: i64) -> list<rolling_window<i64, 3, 1>> {
@@ -22,7 +22,7 @@ fn growing(x: i64) -> list<rolling_window<i64, 3, 1>> {
 fn timed(x: i64) -> list<rolling_window<i64, 2us, 0s>> {
     when {
         if x == 0 { return [] }
-        return delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: x])
+        return delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: x})
     }
 }
 fn fixed(x: i64) -> list<rolling_window<i64, 3, 1>, 0> {
@@ -47,8 +47,8 @@ fn plain(x: i64) -> list<list<i64>> {
 }
 
 test empty_and_full {
-    let a = delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1)
-    let b = delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0)
+    let a = delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1)
+    let b = delta<list<rolling_window<i64, 3, 1>>>(removed: {0,}, size_modified: 0)
     assert eval row([0, 0, 7, 0, 0, 7]) == [[], _, a, b, _, a]
 }
 test growing_empty {
@@ -56,15 +56,15 @@ test growing_empty {
 }
 # The removed window's pending expiry does not tick.
 test timed_empty {
-    let a = delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: 7], size_modified: 1)
-    let b = delta<list<rolling_window<i64, 2us, 0s>>>(removed: [0], size_modified: 0)
+    let a = delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: 7}, size_modified: 1)
+    let b = delta<list<rolling_window<i64, 2us, 0s>>>(removed: {0,}, size_modified: 0)
     assert eval timed([7, 0, _, 0]) == [a, b, _, _]
 }
 test fixed_empty {
     assert eval fixed([1, 1]) == [[], _]
 }
 test nested_empty {
-    let a = delta<list<list<rolling_window<i64, 3, 1>>>>(updated: [0: delta<list<rolling_window<i64, 3, 1>>>()], size_modified: 1)
+    let a = delta<list<list<rolling_window<i64, 3, 1>>>>(updated: {0: delta<list<rolling_window<i64, 3, 1>>>()}, size_modified: 1)
     assert eval nested([1, 1]) == [a, _]
 }
 test regrown {
@@ -75,13 +75,13 @@ test empty_in_a_struct {
 }
 # The control: a list of ordinary lists publishes its members whole.
 test ordinary_members {
-    let a = delta<list<i64>>(updated: [0: 7, 1: 8], size_modified: 2)
-    let b = delta<list<i64>>(updated: [0: 7, 1: 8])
+    let a = delta<list<i64>>(updated: {0: 7, 1: 8}, size_modified: 2)
+    let b = delta<list<i64>>(updated: {0: 7, 1: 8})
     assert eval plain([7, 7, 0, 0, 7]) == [
-        delta<list<list<i64>>>(updated: [0: a], size_modified: 1),
-        delta<list<list<i64>>>(updated: [0: b]),
-        delta<list<list<i64>>>(removed: [0], size_modified: 0),
+        delta<list<list<i64>>>(updated: {0: a}, size_modified: 1),
+        delta<list<list<i64>>>(updated: {0: b}),
+        delta<list<list<i64>>>(removed: {0,}, size_modified: 0),
         _,
-        delta<list<list<i64>>>(updated: [0: a], size_modified: 1),
+        delta<list<list<i64>>>(updated: {0: a}, size_modified: 1),
     ]
 }

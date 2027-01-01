@@ -7,8 +7,8 @@ ended
 passed
 test demo.recorded::a_lost_key
 eval 43
-cell 0 delta<dict<str, i64>>(updated: ["a": 2, "b": 1], removed: []), holding ["a": 2, "b": 1]
-cell 1 delta<dict<str, i64>>(updated: ["c": 3], removed: ["b"]), holding ["a": 2, "c": 3]
+cell 0 delta<dict<str, i64>>(updated: {"a": 2, "b": 1}), holding {"a": 2, "b": 1}
+cell 1 delta<dict<str, i64>>(updated: {"c": 3}, removed: {"b",}), holding {"a": 2, "c": 3}
 ended
 passed
 test demo.recorded::a_broken_run

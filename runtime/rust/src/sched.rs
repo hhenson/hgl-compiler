@@ -15,7 +15,7 @@ use crate::given::Given;
 use crate::hints::{Hint, RunHints};
 use crate::instance::Instance;
 use crate::plan::Plan;
-use crate::views::{NEVER, Time};
+use crate::views::Time;
 use crate::wakes::Found;
 
 static IDENTITIES: AtomicU64 = AtomicU64::new(0);
@@ -147,8 +147,10 @@ impl Sched {
 
     /// The same for a run that is given something else.
     pub fn with(start: Time, end: Time, given: Given) -> Self {
-        assert!(NEVER < start, "a graph starts at a time above 0");
-        assert!(start < FOREVER, "a graph starts before `forever`");
+        assert!(
+            crate::config::valid_start(start),
+            "a graph starts at a time above 0"
+        );
         assert!(end <= FOREVER, "a run ends before `forever`");
         let identity = IDENTITIES
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))

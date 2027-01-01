@@ -38,8 +38,8 @@ fn written_generic_types_constrain_call_arguments() {
         [
             "m.hgl:9:45 type/type.mismatch EXPR-5",
             "m.hgl:10:50 type/type.mismatch EXPR-5",
-            "m.hgl:11:45 type/type.mismatch EXPR-5",
-            "m.hgl:12:55 type/type.mismatch EXPR-5",
+            "m.hgl:11:24 operator/operator.no_candidate GEN-5",
+            "m.hgl:12:24 operator/operator.no_candidate GEN-5",
         ]
     );
 }
@@ -62,8 +62,8 @@ fn written_generics_constrain_a_size_and_a_function_template() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:4:59 type/type.mismatch EXPR-5",
-            "m.hgl:9:41 type/type.mismatch FN-17",
+            "m.hgl:4:50 operator/operator.no_candidate GEN-5",
+            "m.hgl:9:29 operator/operator.no_candidate GEN-5",
         ]
     );
 }
@@ -79,7 +79,10 @@ fn a_written_generic_checks_a_contextual_argument() {
         "const fn bad() -> i64 => pick<i64>([\"a\"])\n",
         "const fn good() -> i64 => pick<f64>([1])\n",
     ));
-    assert_eq!(checked.summary(), ["m.hgl:5:37 type/type.mismatch EXPR-5"]);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:5:26 operator/operator.no_candidate GEN-5"]
+    );
 }
 
 /// TYPE-10: a public unsized list takes a fixed list of the same
@@ -88,30 +91,30 @@ fn a_written_generic_checks_a_contextual_argument() {
 fn a_written_list_element_type_keeps_fixed_list_admission() {
     let checked = module(concat!(
         "operator pick<T>(items: list<T>) -> i64\n",
-        "impl const fn pick(items: list<i64, 2>) -> i64 => 1\n",
-        "impl const fn pick(items: list<str, 2>) -> i64 => 2\n",
+        "impl const fn pick(items: list<i64>) -> i64 => 1\n",
+        "impl const fn pick(items: list<str>) -> i64 => 2\n",
         "const fn good(items: list<i64, 2>) -> i64 => pick<i64>(items)\n",
         "const fn bad(items: list<str, 2>) -> i64 => pick<i64>(items)\n",
         "fn lifted(items: list<i64, 2>) -> i64 => pick<i64>(items)\n",
-        "const fn read_nullable(items: list<i64, 2>?) -> i64 => pick<i64>(items)\n",
-        "const fn read_result(items: result<list<i64, 2>, error>) -> i64 => pick<i64>(items)\n",
+        "const fn read_nullable(items: list<i64>?) -> i64 => pick<i64>(items)\n",
+        "const fn read_result(items: result<list<i64>, error>) -> i64 => pick<i64>(items)\n",
         "operator optional<T>(items: list<T>?) -> i64\n",
-        "impl const fn optional(items: list<i64, 2>) -> i64 => 3\n",
+        "impl const fn optional(items: list<i64>) -> i64 => 3\n",
         "const fn pass_fixed(items: list<i64, 2>) -> i64 => optional<i64>(items)\n",
         "operator nest<T>(rows: list<list<T>>) -> i64\n",
-        "impl const fn nest(rows: list<list<i64, 2>, 2>) -> i64 => 4\n",
-        "impl const fn nest(rows: list<list<str, 2>, 2>) -> i64 => 5\n",
-        "const fn nested(rows: list<list<i64, 2>, 2>) -> i64 => nest<i64>(rows)\n",
-        "const fn wrong_nested(rows: list<list<str, 2>, 2>) -> i64 => nest<i64>(rows)\n",
-        "operator full_result<T>(items: result<list<T>, error>) -> i64\n",
+        "impl const fn nest(rows: list<list<i64>>) -> i64 => 4\n",
+        "impl const fn nest(rows: list<list<str>>) -> i64 => 5\n",
+        "const fn nested(rows: list<list<i64>, 2>) -> i64 => nest<i64>(rows)\n",
+        "const fn wrong_nested(rows: list<list<str>, 2>) -> i64 => nest<i64>(rows)\n",
+        "operator full_result<T, const N: i64>(items: result<list<T, N>, error>) -> i64\n",
         "impl const fn full_result(items: result<list<i64, 2>, error>) -> i64 => 6\n",
-        "const fn pass_result(items: result<list<i64, 2>, error>) -> i64 => full_result<i64>(items)\n",
+        "const fn pass_result(items: result<list<i64, 2>, error>) -> i64 => full_result<i64, 2>(items)\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:6:55 type/type.mismatch EXPR-5",
-            "m.hgl:17:72 type/type.mismatch EXPR-5",
+            "m.hgl:6:45 operator/operator.no_candidate GEN-5",
+            "m.hgl:17:59 operator/operator.no_candidate GEN-5",
         ]
     );
 }
@@ -122,46 +125,46 @@ fn a_written_list_element_type_keeps_fixed_list_admission() {
 #[test]
 fn written_operator_inputs_keep_extents_inside_literals() {
     let checked = module(concat!(
-        "operator list_take<T>(items: list<list<T>>) -> i64\n",
+        "operator list_take<T, const N: i64, const M: i64>(items: list<list<T, N>, M>) -> i64\n",
         "impl const fn list_take(items: list<list<i64, 2>, 2>) -> i64 => 1\n",
-        "operator tuple_take<T>(item: tuple<list<T>, bool>) -> i64\n",
+        "operator tuple_take<T, const N: i64>(item: tuple<list<T, N>, bool>) -> i64\n",
         "impl const fn tuple_take(item: tuple<list<i64, 2>, bool>) -> i64 => 2\n",
-        "operator dict_take<T>(items: dict<str, list<T>>) -> i64\n",
+        "operator dict_take<T, const N: i64>(items: dict<str, list<T, N>>) -> i64\n",
         "impl const fn dict_take(items: dict<str, list<i64, 2>>) -> i64 => 3\n",
         "operator sized<T, const N: i64>(item: tuple<list<T, N>, bool>) -> i64\n",
         "impl const fn sized(item: tuple<list<i64, 2>, bool>) -> i64 => 4\n",
         "const fn good(row: list<i64, 2>) {\n",
-        "    let a = list_take<i64>([row, row])\n",
+        "    let a = list_take<i64, 2, 2>([row, row])\n",
         "    let b = list_take([row, row])\n",
-        "    let c = tuple_take<i64>((row, true))\n",
+        "    let c = tuple_take<i64, 2>((row, true))\n",
         "    let d = tuple_take((row, true))\n",
-        "    let e = dict_take<i64>([\"row\": row])\n",
-        "    let f = dict_take([\"row\": row])\n",
+        "    let e = dict_take<i64, 2>({\"row\": row})\n",
+        "    let f = dict_take({\"row\": row})\n",
         "    let g = sized<i64, 2>((row, true))\n",
-        "    let h = list_take<i64>([[13, 29], [13, 29]])\n",
-        "    let i = list_take<i64>({ [row, row] })\n",
-        "    let j = list_take<i64>([{ row }, { row }])\n",
-        "    let k = tuple_take<i64>(if true { (row, true) } else { (row, false) })\n",
+        "    let h = list_take<i64, 2, 2>([[13, 29], [13, 29]])\n",
+        "    let i = list_take<i64, 2, 2>({ [row, row] })\n",
+        "    let j = list_take<i64, 2, 2>([{ row }, { row }])\n",
+        "    let k = tuple_take<i64, 2>(if true { (row, true) } else { (row, false) })\n",
         "}\n",
-        "const fn wrong_item(row: list<str, 2>) -> i64 => dict_take<i64>([\"row\": row])\n",
+        "const fn wrong_item(row: list<str, 2>) -> i64 => dict_take<i64, 2>({\"row\": row})\n",
         "const fn wrong_size(row: list<i64, 3>) -> i64 => sized<i64, 2>((row, true))\n",
-        "const fn wrong_candidate_size(row: list<i64, 3>) -> i64 => tuple_take<i64>((row, true))\n",
+        "const fn wrong_candidate_size(row: list<i64, 3>) -> i64 => tuple_take<i64, 2>((row, true))\n",
         "const fn nullable_row(row: list<i64, 2>?) {\n",
-        "    let a = list_take<i64>([row, row])\n",
-        "    let b = tuple_take<i64>((row, true))\n",
-        "    let c = dict_take<i64>([\"row\": row])\n",
+        "    let a = list_take<i64, 2, 2>([row, row])\n",
+        "    let b = tuple_take<i64, 2>((row, true))\n",
+        "    let c = dict_take<i64, 2>({\"row\": row})\n",
         "}\n",
         "const fn result_row(row: result<list<i64, 2>, error>) {\n",
-        "    let a = list_take<i64>([row, row])\n",
-        "    let b = tuple_take<i64>((row, true))\n",
-        "    let c = dict_take<i64>([\"row\": row])\n",
+        "    let a = list_take<i64, 2, 2>([row, row])\n",
+        "    let b = tuple_take<i64, 2>((row, true))\n",
+        "    let c = dict_take<i64, 2>({\"row\": row})\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:23:73 type/type.mismatch EXPR-5",
-            "m.hgl:24:65 type/type.mismatch EXPR-5",
+            "m.hgl:23:50 operator/operator.no_candidate GEN-5",
+            "m.hgl:24:50 operator/operator.no_candidate GEN-5",
             "m.hgl:25:60 operator/operator.no_candidate GEN-5",
         ],
         "{}",
@@ -175,21 +178,21 @@ fn written_operator_inputs_keep_extents_inside_literals() {
 #[test]
 fn written_operator_inputs_keep_extents_inside_result_tags() {
     let checked = module(concat!(
-        "operator success<T>(value: result<list<T>, error>) -> i64\n",
+        "operator success<T, const N: i64>(value: result<list<T, N>, error>) -> i64\n",
         "impl const fn success(value: result<list<i64, 2>, error>) -> i64 => 1\n",
-        "operator failure<T>(value: result<bool, list<T>>) -> i64\n",
+        "operator failure<T, const N: i64>(value: result<bool, list<T, N>>) -> i64\n",
         "impl const fn failure(value: result<bool, list<i64, 2>>) -> i64 => 2\n",
-        "operator nested<T>(value: tuple<str, result<list<T>, error>>) -> i64\n",
+        "operator nested<T, const N: i64>(value: tuple<str, result<list<T, N>, error>>) -> i64\n",
         "impl const fn nested(value: tuple<str, result<list<i64, 2>, error>>) -> i64 => 3\n",
         "const fn good(row: list<i64, 2>) {\n",
-        "    let a = success<i64>(ok(row))\n",
-        "    let b = failure<i64>(err(row))\n",
-        "    let c = nested<i64>((\"slot\", ok(row)))\n",
+        "    let a = success<i64, 2>(ok(row))\n",
+        "    let b = failure<i64, 2>(err(row))\n",
+        "    let c = nested<i64, 2>((\"slot\", ok(row)))\n",
         "    let d = success(ok(row))\n",
         "    let e = failure(err(row))\n",
         "}\n",
-        "const fn wrong_element(row: list<str, 2>) -> i64 => success<i64>(ok(row))\n",
-        "const fn wrong_candidate_size(row: list<i64, 3>) -> i64 => failure<i64>(err(row))\n",
+        "const fn wrong_element(row: list<str, 2>) -> i64 => success<i64, 2>(ok(row))\n",
+        "const fn wrong_candidate_size(row: list<i64, 3>) -> i64 => failure<i64, 2>(err(row))\n",
         "const fn ordinary(row: list<i64, 2>) -> result<list<i64>, error> => ok(row)\n",
     ));
     assert_eq!(
@@ -199,7 +202,7 @@ fn written_operator_inputs_keep_extents_inside_result_tags() {
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
         [
-            "type/type.mismatch",
+            "operator/operator.no_candidate",
             "operator/operator.no_candidate",
             "type/type.mismatch",
         ],
@@ -213,33 +216,33 @@ fn written_operator_inputs_keep_extents_inside_result_tags() {
 #[test]
 fn written_operator_inputs_keep_checked_child_result_extents() {
     let checked = module(concat!(
-        "operator pick<T>(row: result<list<T>, error>) -> i64\n",
+        "operator pick<T, const N: i64>(row: result<list<T, N>, error>) -> i64\n",
         "impl const fn pick(row: result<list<i64, 2>, error>) -> i64 => 1\n",
         "fn direct(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
-        "    when { return pick<i64>(rows[index]) }\n",
+        "    when { return pick<i64, 2>(rows[index]) }\n",
         "}\n",
         "fn aliased(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
         "    when {\n",
         "        let row = rows[index]\n",
-        "        return pick<i64>(row)\n",
+        "        return pick<i64, 2>(row)\n",
         "    }\n",
         "}\n",
         "fn annotated(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
         "    when {\n",
         "        let row: result<list<i64, 2>, error> = rows[index]\n",
-        "        return pick<i64>(row)\n",
+        "        return pick<i64, 2>(row)\n",
         "    }\n",
         "}\n",
         "fn inferred(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
         "    when { return pick(rows[index]) }\n",
         "}\n",
         "fn wrong(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
-        "    when { return pick<str>(rows[index]) }\n",
+        "    when { return pick<str, 2>(rows[index]) }\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:23:29 type/type.mismatch EXPR-5"],
+        ["m.hgl:23:19 operator/operator.no_candidate GEN-5"],
         "{}",
         checked.report,
     );
@@ -250,27 +253,27 @@ fn written_operator_inputs_keep_checked_child_result_extents() {
 #[test]
 fn written_operator_inputs_keep_compound_checked_child_results() {
     let checked = module(concat!(
-        "operator pair<T>(v: tuple<i64, result<list<T>, error>>) -> i64\n",
+        "operator pair<T, const N: i64>(v: tuple<i64, result<list<T, N>, error>>) -> i64\n",
         "impl const fn pair(v: tuple<i64, result<list<i64, 3>, error>>) -> i64 => 1\n",
-        "operator sequence<T>(v: list<result<list<T>, error>>) -> i64\n",
+        "operator sequence<T, const N: i64, const M: i64>(v: list<result<list<T, N>, error>, M>) -> i64\n",
         "impl const fn sequence(v: list<result<list<i64, 3>, error>, 2>) -> i64 => 2\n",
         "fn good(rows: list<list<i64, 3>, 2>, index: i64) -> i64 {\n",
         "    when {\n",
         "        let row = rows[index]\n",
-        "        let explicit = pair<i64>((3, rows[index]))\n",
+        "        let explicit = pair<i64, 3>((3, rows[index]))\n",
         "        let inferred = pair((3, rows[index]))\n",
-        "        let alias = pair<i64>((3, row))\n",
-        "        let entries = sequence<i64>([rows[index], row])\n",
+        "        let alias = pair<i64, 3>((3, row))\n",
+        "        let entries = sequence<i64, 3, 2>([rows[index], row])\n",
         "        return explicit + inferred + alias + entries\n",
         "    }\n",
         "}\n",
         "fn wrong_type(rows: list<list<i64, 3>, 2>, index: i64) -> i64 {\n",
-        "    when { return pair<str>((3, rows[index])) }\n",
+        "    when { return pair<str, 3>((3, rows[index])) }\n",
         "}\n",
         "fn wrong_size(rows: list<list<i64, 2>, 2>, index: i64) -> i64 {\n",
-        "    when { return pair<i64>((3, rows[index])) }\n",
+        "    when { return pair<i64, 3>((3, rows[index])) }\n",
         "}\n",
-        "const fn unwrapped(row: list<i64, 3>) -> i64 => pair<i64>((3, row))\n",
+        "const fn unwrapped(row: list<i64, 3>) -> i64 => pair<i64, 3>((3, row))\n",
     ));
     assert_eq!(
         checked
@@ -279,9 +282,9 @@ fn written_operator_inputs_keep_compound_checked_child_results() {
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
         [
-            "type/type.mismatch",
             "operator/operator.no_candidate",
-            "type/type.mismatch",
+            "operator/operator.no_candidate",
+            "operator/operator.no_candidate",
         ],
         "{}",
         checked.report,
@@ -293,22 +296,22 @@ fn written_operator_inputs_keep_compound_checked_child_results() {
 #[test]
 fn written_operator_inputs_keep_extents_inside_comprehensions() {
     let checked = module(concat!(
-        "operator success<T>(v: result<list<list<T>>, error>) -> i64\n",
+        "operator success<T, const N: i64>(v: result<list<list<T, N>>, error>) -> i64\n",
         "impl const fn success(v: result<list<list<i64, 2>>, error>) -> i64 => 1\n",
-        "operator failure<T>(v: result<bool, list<list<T>>>) -> i64\n",
+        "operator failure<T, const N: i64>(v: result<bool, list<list<T, N>>>) -> i64\n",
         "impl const fn failure(v: result<bool, list<list<i64, 2>>>) -> i64 => 2\n",
-        "operator pair<T>(v: tuple<str, list<list<T>>>) -> i64\n",
+        "operator pair<T, const N: i64>(v: tuple<str, list<list<T, N>>>) -> i64\n",
         "impl const fn pair(v: tuple<str, list<list<i64, 2>>>) -> i64 => 3\n",
         "const fn good(row: list<i64, 2>, flag: bool) {\n",
-        "    let a = success<i64>(ok([for i in 0..<2: row]))\n",
+        "    let a = success<i64, 2>(ok([for i in 0..<2: row]))\n",
         "    let b = success(ok([for i in 0..<2: row]))\n",
-        "    let c = failure<i64>(err([for i in 0..<2: { row }]))\n",
+        "    let c = failure<i64, 2>(err([for i in 0..<2: { row }]))\n",
         "    let d = failure(err([for i in 0..<2: row]))\n",
-        "    let e = pair<i64>((\"slot\", [for i in 0..<2: if flag { row } else { row }]))\n",
+        "    let e = pair<i64, 2>((\"slot\", [for i in 0..<2: if flag { row } else { row }]))\n",
         "    let f = pair((\"slot\", [for i in 0..<2: row]))\n",
         "}\n",
-        "const fn wrong_element(row: list<str, 2>) -> i64 => success<i64>(ok([for i in 0..<2: row]))\n",
-        "const fn wrong_size(row: list<i64, 3>) -> i64 => failure<i64>(err([for i in 0..<2: row]))\n",
+        "const fn wrong_element(row: list<str, 2>) -> i64 => success<i64, 2>(ok([for i in 0..<2: row]))\n",
+        "const fn wrong_size(row: list<i64, 3>) -> i64 => failure<i64, 2>(err([for i in 0..<2: row]))\n",
         "const fn ordinary(row: list<i64, 2>) -> list<list<i64>> => [for i in 0..<2: row]\n",
     ));
     assert_eq!(
@@ -318,7 +321,7 @@ fn written_operator_inputs_keep_extents_inside_comprehensions() {
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
         [
-            "type/type.mismatch",
+            "operator/operator.no_candidate",
             "operator/operator.no_candidate",
             "type/type.mismatch",
         ],
@@ -369,7 +372,7 @@ fn written_operator_inputs_keep_window_lifting_available() {
             .iter()
             .map(|finding| finding.code.as_str())
             .collect::<Vec<_>>(),
-        ["type/type.mismatch",],
+        ["operator/operator.no_candidate",],
         "{}",
         checked.report,
     );
@@ -1085,5 +1088,78 @@ fn a_field_takes_the_struct_an_earlier_field_decided() {
             .collect();
         let expected: Vec<&str> = rejected.into_iter().collect();
         assert_eq!(codes, expected, "{held} {given}: {}", checked.report);
+    }
+}
+
+/// GEN-2b.6–7, TYPE-3, TYPE-10: widening T still checks each whole list.
+#[test]
+fn a_nested_parent_can_widen_an_argument_binding() {
+    let declarations = "abstract struct Shape { id: i64 }
+struct Round : Shape { r: f64 }
+const fn pick<T>(one: T, many: list<T>) -> i64 => 1
+const fn pair<T>(a: list<T>, b: list<T>) -> i64 => 1
+const fn first<T>(one: T, many: list<T>) -> T => one
+";
+    for (call, result, fits) in [
+        ("pick(x, xs)", "i64", true),
+        ("pick<Round>(x, xs)", "i64", false),
+        ("first(x, xs)", "Round", false),
+        ("pair(rs, xs)", "i64", false),
+        ("pair(xs, rs)", "i64", false),
+    ] {
+        let checked = module(&format!(
+            "{declarations}const fn use_it(x: Round, xs: list<Shape>, rs: list<Round>) -> {result} => {call}\n"
+        ));
+        if fits {
+            assert_eq!(checked.summary(), NONE, "{call}: {}", checked.report);
+        } else {
+            assert!(
+                checked.report.contains("type.mismatch"),
+                "{call}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// CTRL-5, CTRL-10, GEN-2d, TYPE-10: only a branch giving a value decides N.
+#[test]
+fn written_sizes_follow_the_surviving_branch() {
+    for branches in [
+        "{ return 0 } else { [1, 2] }",
+        "{ [1, 2] } else { return 0 }",
+        "{ return 0\n [1] } else { [1, 2] }",
+    ] {
+        let checked = module(&format!(
+            "const fn width<const N: i64 = 3>(xs: list<i64, N>) -> i64 => N\n\
+             const fn f(c: bool) -> i64 => width(if c {branches})\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{branches}: {}", checked.report);
+    }
+}
+
+/// CTRL-10, EXPR-9, TYPE-10, GEN-2d: a written row supplies the count.
+/// Every row must then fit, including those reached on another path.
+#[test]
+fn written_sizes_inside_conditional_rows() {
+    for (rows, fits) in [
+        ("[if c { [1, 2] } else { [3, 4] }]", true),
+        ("[if c { [1, 2] } else { [3] }]", false),
+        ("[if c { [1, 2] } else { [3, 4] }, [5]]", false),
+        ("[xs]", false),
+    ] {
+        let checked = module(&format!(
+            "const fn cols<const N: i64 = 3>(rows: list<list<i64, N>>) -> i64 => N\n\
+             const fn f(c: bool, xs: list<i64>) -> i64 => cols({rows})\n"
+        ));
+        if fits {
+            assert_eq!(checked.summary(), NONE, "{rows}: {}", checked.report);
+        } else {
+            assert!(
+                checked.report.contains("type.mismatch"),
+                "{rows}: {}",
+                checked.report
+            );
+        }
     }
 }

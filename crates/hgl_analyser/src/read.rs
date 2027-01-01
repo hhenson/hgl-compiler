@@ -61,11 +61,14 @@ mod forms;
 pub(crate) mod lengths;
 mod packs;
 mod scan;
-pub(crate) use scan::{call_entries, generic_entries, generic_location, written_type_range};
+pub(crate) use scan::{
+    call_entries, entry_location, generic_entries, generic_location, written_type_range,
+};
 
 /// Reads the types of every module, filling in [`Module::details`] and
 /// [`Module::written`].
-pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
+pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<OrdinaryInput> {
+    let mut ordinary_inputs = Vec::new();
     // TYPE-7: an enum's members, each with its number, are read first:
     // a constant written in a type may name one, `Tagged<Mode(1)>`.
     crate::declared::number_enums(program, diagnostics);
@@ -121,16 +124,20 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
         // ending its borrow of the program before publication.
         let Reader {
             paired_default_names,
+            constants,
             calls,
             field_name_arguments,
             dependent_packs,
             delta_inputs,
             key_type_inputs,
+            ordinary_inputs: pending_ordinary,
             struct_applications,
             instantiation_checks,
             mut written,
             ..
         } = reader;
+
+        ordinary_inputs.extend(pending_ordinary);
 
         // File order, then source order.
         let position: HashMap<FileId, usize> = module
@@ -158,9 +165,21 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) {
         module.application_keys = keys;
         module.call_arguments = records;
         module.field_name_arguments = field_name_arguments;
+        module.folded_structs = constants.folded_structs.take();
         module.paired_default_names = paired_default_names;
     }
     normalize_read_pack_members(program, None);
+    ordinary_inputs
+}
+
+/// A named type written where an ordinary value is required (TYPE-12).
+pub(crate) struct OrdinaryInput {
+    pub(crate) owner: OwnerId,
+    pub(crate) used: Use,
+    pub(crate) at: Location,
+    pub(crate) ty: Type,
+    pub(crate) what: &'static str,
+    pub(crate) rule: &'static str,
 }
 
 /// Canonicalizes written `Type::PackMember` keys once every declaration's
@@ -234,6 +253,9 @@ pub(crate) fn normalize_read_pack_members(
                     }
                     for member in &mut read.members {
                         normalize_type_pack_members(&mut member.ty, &lookup);
+                    }
+                    for version in &mut read.versions {
+                        normalize_type_pack_members(&mut version.ty, &lookup);
                     }
                 }
                 Detail::Callable(signature) => {
@@ -320,6 +342,8 @@ struct Position {
     /// Set where only an ordinary value type may stand: what the place
     /// is, for the message, and the rule that says so.
     value: Option<(&'static str, &'static str)>,
+    /// The struct's fields decide how this argument is used (TYPE-12).
+    struct_argument: bool,
     /// True where `signal` may stand.
     signal: bool,
     /// True where `?` may follow a type that is no ordinary value type:
@@ -338,6 +362,7 @@ impl Position {
     /// A result, a field, a parent, or a part of another type.
     const PLAIN: Position = Position {
         value: None,
+        struct_argument: false,
         signal: false,
         omissible: false,
         pack: false,
@@ -380,6 +405,7 @@ impl Position {
     /// type is made of is checked here.
     const OPEN: Position = Position {
         value: None,
+        struct_argument: false,
         signal: true,
         omissible: true,
         pack: true,
@@ -409,6 +435,7 @@ impl Position {
     fn part(self) -> Position {
         Position {
             value: self.value,
+            struct_argument: self.struct_argument,
             ..Position::PLAIN
         }
     }
@@ -458,6 +485,8 @@ struct Reader<'a> {
     delta_inputs: Vec<DeltaInput>,
     /// Written `set<E>` and `dict<K, V>` key positions (TYPE-1).
     key_type_inputs: Vec<KeyTypeInput>,
+    /// Named types whose fields must be ordinary (TYPE-12).
+    ordinary_inputs: Vec<OrdinaryInput>,
     /// Written generic struct applications checked for unstable keys (TYPE-1).
     struct_applications: Vec<(crate::body::TermKey, WrittenType)>,
     /// `instantiate` requests checked for unstable keys (TYPE-1).
@@ -508,6 +537,7 @@ impl<'a> Reader<'a> {
             written: Vec::new(),
             delta_inputs: Vec::new(),
             key_type_inputs: Vec::new(),
+            ordinary_inputs: Vec::new(),
             struct_applications: Vec::new(),
             instantiation_checks: Vec::new(),
             served: Vec::new(),
@@ -567,13 +597,10 @@ pub(crate) fn type_slots(body: &OwnerBody, used: Use) -> Vec<Option<Use>> {
     }
 }
 
-/// UNIT-13: true where `size`, a list's or a window's size, has a call or a
-/// construction written in it, at any depth. A size admits operators on
-/// constants and parts of them, "and no call": a named constant may hold
-/// what a call gives. TYPE-18: `type(e)` does not evaluate `e`, so a call
-/// inside one gives the size nothing.
-pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
-    let queries = |term: crate::body::TermId| {
+/// What a size evaluates as it is written: each term it reaches short of the
+/// operand of a `type(e)`, which does not evaluate `e` (TYPE-18).
+fn evaluated(body: &OwnerBody, size: Use) -> Vec<walk::Reached> {
+    let query = |term: crate::body::TermId| {
         matches!(
             body.term(term),
             Term::Apply {
@@ -582,21 +609,48 @@ pub(crate) fn writes_call(body: &OwnerBody, size: Use) -> bool {
             }
         )
     };
-    // The walk goes into its root whatever it is.
-    if queries(size.term) {
-        return false;
-    }
-    walk::reached_short_of(body, [size], queries)
-        .iter()
-        .any(|part| {
-            matches!(
-                body.term(part.term),
-                Term::Apply {
-                    head: Head::Callable(_),
-                    ..
-                }
-            )
+    // The walk enters a root even when the stop predicate matches.
+    let roots = Some(size).filter(|size| !query(size.term));
+    walk::reached_short_of(body, roots, query)
+}
+
+/// UNIT-13: true where a size contains a written call or a callable
+/// construction at any evaluated depth. A named constant may hold what
+/// a call gives.
+fn writes_call(body: &OwnerBody, size: Use) -> bool {
+    evaluated(body, size).into_iter().any(|part| {
+        // GEN-17: the synthetic domain call shares the membership's origin.
+        matches!(
+            body.term(part.term),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            }
+        ) && body.origin(body.term_site(part.term)).form != WrittenForm::PackKeyMembership
+    })
+}
+
+/// UNIT-13: the first `if` written in a size at any evaluated depth. A named
+/// constant may hold what one gives. The body of a function that the size
+/// only forms is not evaluated.
+fn written_if(body: &OwnerBody, size: Use) -> Option<Use> {
+    evaluated(body, size)
+        .into_iter()
+        .filter(|part| !part.in_lambda)
+        .map(|part| Use {
+            term: part.term,
+            at: body.term_site(part.term),
         })
+        .find(|used| {
+            matches!(body.term(used.term), Term::Select { .. })
+                && body.origin(used.at).form == WrittenForm::If
+        })
+}
+
+/// UNIT-13: true where a size has a call or an `if` written in it, neither of
+/// which a size admits.
+pub(crate) fn no_size_form(body: &OwnerBody, size: Use) -> bool {
+    writes_call(body, size) || written_if(body, size).is_some()
 }
 
 /// EXPR-9: an empty collection literal, optionally grouped in parentheses.

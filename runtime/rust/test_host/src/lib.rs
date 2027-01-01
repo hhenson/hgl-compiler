@@ -33,9 +33,9 @@
 //! - A test has no time limit here. The driver starts one that has a limit in
 //!   a process of its own, and ends that (TST-17).
 //!
-//! A cell is written for a result of a type that is [`Recorded`]: `i64` and
-//! `bool`. The text of other types is not there yet (slice V2 of
-//! `docs/design/hgl-rust/PLAN.md`).
+//! Scalar records use nested text, including quotes on strings. Collections and
+//! fixed composites record their change and the value held when readable.
+//! Generated tests supply the names of struct fields and composite types.
 
 #![forbid(unsafe_code)]
 
@@ -47,13 +47,13 @@ use std::any::Any;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write as _;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use hgl_engine::{
-    Bounds, Driver, FOREVER, Failure, Failures, Given, NEVER, Next, Place, Plan, Run, RunConfig,
-    Stored, Time, Wiring,
+    Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, Level, LogRecord, NEVER, Next,
+    Place, Plan, Run, RunConfig, Said, Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -66,24 +66,246 @@ const DEFAULT_BOUNDS: Bounds = Bounds {
 
 /// A type of a result that a test records: its values have the text that a record
 /// gives them (`docs/architecture/runner.md`). `()` stands for no result.
-pub trait Recorded: Stored + PartialEq {
+pub trait Recorded: Stored {
+    /// What a cell of a trace written out expects of one publication.
+    type Cell: Cell<Of = Self>;
+
     /// The value as the language writes it.
     fn text(&self) -> String;
-}
 
-impl Recorded for i64 {
-    fn text(&self) -> String {
-        self.to_string()
+    /// Puts the node after the result that observes it. `held` says in which cycles
+    /// the test needs what a collection holds, and not its change alone.
+    fn observe(wiring: &mut Wiring, held: Held)
+    where
+        Self: Clone + Default,
+    {
+        let _ = held;
+        wiring.record_result::<Self>();
     }
 }
 
-impl Recorded for bool {
-    fn text(&self) -> String {
-        self.to_string()
+/// One cell of a trace written out, as an expectation (TST-5).
+pub trait Cell {
+    /// The type of a result that it is held to.
+    type Of: Recorded;
+
+    /// Whether the publication `seen` is what the cell says.
+    fn met_by(&self, seen: &Self::Of) -> bool;
+
+    /// The cell as the language writes it.
+    fn cell_text(&self) -> String;
+
+    /// Whether it is held to what a collection holds.
+    fn holds(&self) -> bool {
+        false
     }
 }
+
+/// A value that publishes whole is its own cell.
+macro_rules! own_cell {
+    ($($ty:ty),*) => {$(
+        impl Cell for $ty {
+            type Of = Self;
+
+            fn met_by(&self, seen: &Self) -> bool {
+                self == seen
+            }
+
+            fn cell_text(&self) -> String {
+                Recorded::text(self)
+            }
+        }
+    )*};
+}
+own_cell!(
+    (),
+    hgl_value_rules::compare::CmpResult,
+    Member,
+    Option<Member>
+);
+
+use hgl_engine::Key;
+use hgl_engine::collections::{
+    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, SetEdit,
+    SetRecord,
+};
+use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsRecord, Told};
+use hgl_engine::types::{Member, Str};
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
+
+macro_rules! recorded {
+    ($($ty:ty),*) => {$(
+        own_cell!($ty);
+        impl Recorded for $ty {
+            type Cell = Self;
+
+            fn text(&self) -> String {
+                let mut out = String::new();
+                hgl_engine::types::Value::write_text(self, &mut out, true);
+                out
+            }
+        }
+    )*};
+}
+recorded!(
+    i64,
+    bool,
+    f64,
+    Str,
+    Date,
+    DateTime,
+    CivilDateTime,
+    ClockTime,
+    Duration
+);
+
+// TYPE-14, TST-5. The publication stamp distinguishes None from silence.
+recorded!(
+    Option<i64>,
+    Option<bool>,
+    Option<f64>,
+    Option<Str>,
+    Option<Date>,
+    Option<DateTime>,
+    Option<CivilDateTime>,
+    Option<ClockTime>,
+    Option<Duration>
+);
+
+impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    // The group of wires already feeds a single recorder (CEVAL-4).
+    fn observe(_: &mut Wiring, _: Held) {}
+}
+
+impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
+    type Of = Self;
+
+    fn met_by(&self, seen: &Self) -> bool {
+        seen.meets(self)
+    }
+
+    fn cell_text(&self) -> String {
+        self.to_text()
+    }
+}
+
+// TYPE-9. One value, told with the names of its parts.
+impl<V: Stored + Told + Default, D: Described> Recorded for AtomicRecord<V, D> {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    fn observe(wiring: &mut Wiring, _: Held) {
+        wiring.record_atomic::<V, D>();
+    }
+}
+
+impl<V: Stored + Told + Default, D: Described> Cell for AtomicRecord<V, D> {
+    type Of = Self;
+
+    fn met_by(&self, seen: &Self) -> bool {
+        seen.meets(self)
+    }
+
+    fn cell_text(&self) -> String {
+        self.to_text()
+    }
+}
+
+// TYPE-7, TST-4. A member is written with its enum's name.
+impl Recorded for Member {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        Member::text(*self).to_owned()
+    }
+}
+
+impl Recorded for Option<Member> {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        self.map_or("null", Member::text).to_owned()
+    }
+}
+
+// OPS-3, TST-4. The record uses the qualified member spelling.
+impl Recorded for hgl_value_rules::compare::CmpResult {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        match self {
+            Self::Less => "CmpResult.less",
+            Self::Equivalent => "CmpResult.equivalent",
+            Self::Greater => "CmpResult.greater",
+            Self::Unordered => "CmpResult.unordered",
+        }
+        .to_owned()
+    }
+}
+
+/// TST-5. The result is a collection, its record the change with what it holds, and a
+/// cell the same edit that a trace gives. How the two are compared is the engine's. The
+/// last argument is the method of the wiring that records it.
+macro_rules! recorded_collection {
+    ([$($of:tt)*] $record:ty, $edit:ty, $($observe:tt)+) => {
+        impl<$($of)*> Recorded for $record {
+            type Cell = $edit;
+
+            fn text(&self) -> String {
+                self.to_text()
+            }
+
+            fn observe(wiring: &mut Wiring, held: Held) {
+                wiring.$($observe)+(held);
+            }
+        }
+
+        impl<$($of)*> Cell for $edit {
+            type Of = $record;
+
+            fn met_by(&self, seen: &Self::Of) -> bool {
+                seen.meets(self)
+            }
+
+            fn cell_text(&self) -> String {
+                self.to_text()
+            }
+
+            fn holds(&self) -> bool {
+                self.is_whole()
+            }
+        }
+    };
+}
+recorded_collection!([K: Key] SetRecord<K>, SetEdit<K>, record_changes::<hgl_engine::Set<K>>);
+recorded_collection!(
+    [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
+    DictRecord<K, V>, DictEdit<K, V>, record_changes::<hgl_engine::Dict<K, V>>
+);
+
+recorded_collection!(
+    [V: hgl_engine::types::Value + Stored + PartialEq]
+    ListRecord<V>, ListEdit<V>, record_list::<V>
+);
+
+// Of a dictionary whose entries have parts, `D` has the names of these.
+recorded_collection!(
+    [K: Key, P: EntryParts, D: Described]
+    EntriesRecord<K, P, D>, EntriesCell<K, P, D>, record_entries::<K, P, D>
+);
 
 impl Recorded for () {
+    type Cell = Self;
+
     fn text(&self) -> String {
         "()".to_owned()
     }
@@ -119,7 +341,16 @@ struct Results {
 /// written, whatever they say, and 2 where the command line is not the one
 /// above or the results cannot be written.
 pub fn main(tests: &[Test]) -> ExitCode {
-    match run(std::env::args_os().skip(1), tests) {
+    // FN-3, RUN-4. Give generated wiring a known stack on every host.
+    // A scoped thread can borrow the test table until it joins.
+    let result = std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(Wiring::HOST_STACK_BYTES)
+            .spawn_scoped(scope, || run(std::env::args_os().skip(1), tests))
+            .map_err(|error| format!("cannot start the test thread: {error}"))?;
+        worker.join().unwrap_or_else(|panic| resume_unwind(panic))
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
             eprintln!("{reason}");
@@ -207,24 +438,55 @@ impl Running<'_> {
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
-        mut expected: Option<Expected<'_, T>>,
+        expected: Option<Expected<'_, T::Cell>>,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> TestResult {
+        self.evaluate_in::<T>(Mode::Simulated, statement, config, expected, wire)
+    }
+
+    /// RUN-3, TST-17: the same in real time, for the `run` of an integration test. Its
+    /// cycles come by the clock of the computer (CRUN-5), and it ends by that.
+    pub fn run<T: Recorded + Clone + Default>(
+        &mut self,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        expected: Option<Expected<'_, T::Cell>>,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> TestResult {
+        self.evaluate_in::<T>(Mode::Real, statement, config, expected, wire)
+    }
+
+    fn evaluate_in<T: Recorded + Clone + Default>(
+        &mut self,
+        mode: Mode,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        mut expected: Option<Expected<'_, T::Cell>>,
         wire: impl FnOnce(&mut Wiring),
     ) -> TestResult {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let mut mismatch = None;
-        let ended = simulation_bounds(config).and_then(|bounds| {
+        let simulate = |bounds: Bounds| {
             let mut wiring = Wiring::new();
             wire(&mut wiring);
             // TIME-9a.2: a graph whose construction failed has no cycle.
             if let Some(failure) = wiring.failure() {
                 return Err(single(failure));
             }
-            wiring.record_result::<T>();
-            simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
+            // A copy of a whole collection is made only where it is written or compared.
+            let held = if self.recording {
+                Held::Always
+            } else {
+                let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
+                let whole = cells.iter().filter(|(_, cell)| cell.holds());
+                Held::At(whole.map(|(time, _)| bounds.start + time).collect())
+            };
+            T::observe(&mut wiring, held);
+            run_with(mode, &Arc::new(wiring.plan()), bounds, |time, run| {
                 if let Some(value) = publication::<T>(run) {
                     if self.recording {
-                        self.record("cell", &format!("{time} {}", value.text()));
+                        self.record("cell", &format!("{time} {}", escaped(&value.text())));
                     }
                     if mismatch.is_none()
                         && let Some(trace) = &mut expected
@@ -233,12 +495,23 @@ impl Running<'_> {
                     }
                 }
             })
+        };
+        // Close the eval before the host reports the original panic for the test.
+        let ended = catch_unwind(AssertUnwindSafe(|| {
+            run_bounds(mode, config).and_then(simulate)
+        }));
+        let ended = ended.unwrap_or_else(|panic| {
+            self.record("broke", "-");
+            resume_unwind(panic)
         });
         match &ended {
             Ok(()) => self.record("ended", ""),
             // A panic has no execution code.
             Err(failures) if failures.first.code == Failure::PANIC => self.record("broke", "-"),
-            Err(failures) => self.record("broke", failures.first.code),
+            Err(failures) => {
+                let code = failures.first.reported_code();
+                self.record("broke", code.unwrap_or("-"));
+            }
         }
         ended.map_err(TestFailure::Run)?;
         match expected {
@@ -261,17 +534,21 @@ impl Running<'_> {
 /// After each cycle, even one that failed, `cycled` gets the time since
 /// the start and the run with its publications ([`published`]).
 pub fn simulate(plan: &Arc<Plan>, cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
-    simulate_with(plan, DEFAULT_BOUNDS, cycled)
+    run_with(Mode::Simulated, plan, DEFAULT_BOUNDS, cycled)
 }
 
 /// ERR-17.5: a configuration fails at its eval, even when the record
 /// belongs to an enclosing assertion.
-fn simulation_bounds(config: Option<(RunConfig, Place)>) -> Result<Bounds, Failures> {
+fn run_bounds(mode: Mode, config: Option<(RunConfig, Place)>) -> Result<Bounds, Failures> {
     let Some((config, at)) = config else {
-        return Ok(DEFAULT_BOUNDS);
+        return match mode {
+            Mode::Simulated => Ok(DEFAULT_BOUNDS),
+            // CRUN-1: it starts at the present time.
+            Mode::Real => RunConfig::default().bounds(&mode.given()).map_err(single),
+        };
     };
     config
-        .bounds(&Given::simulation())
+        .bounds(&mode.given())
         .map_err(|failure| single(Failure { at, ..failure }))
 }
 
@@ -279,18 +556,75 @@ fn single(first: Failure) -> Failures {
     Failures { first, stop: None }
 }
 
-fn simulate_with(
+/// What makes the cycles of a run (RUN-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Time jumps to the next wake.
+    Simulated,
+    /// A wake waits for the clock of the computer.
+    Real,
+}
+
+impl Mode {
+    fn given(self) -> Given {
+        let given = match self {
+            Mode::Simulated => Given::simulation(),
+            Mode::Real => Given::real_time(),
+        };
+        given.log(Level::Info, |record| eprintln!("{}", log_line(record)))
+    }
+}
+
+/// A log record as the host writes it to the standard error stream, apart from the results:
+/// what a program logs is no part of a run's output (CAP-2). The time is in microseconds from
+/// 1970.
+fn log_line(record: &LogRecord<'_>) -> String {
+    let level = match record.level {
+        Level::Debug => "debug",
+        Level::Info => "info",
+        Level::Warning => "warning",
+        Level::Error => "error",
+    };
+    let said = match record.said {
+        Said::Text(text) => escaped(text),
+        // CAP-4, TIME-8.
+        Said::Dropped(time) => format!("dropped a wake asked for at {time}us"),
+        Said::MoreDropped(more) => format!("dropped {more} more wakes"),
+    };
+    format!("{}us {level} {}: {said}", record.time, record.node.name)
+}
+
+/// The longest sleep of a run in real time. Its clock can be set while it waits (CRUN-5).
+const NAP: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn run_with(
+    mode: Mode,
     plan: &Arc<Plan>,
     bounds: Bounds,
     mut cycled: impl FnMut(Time, &Run),
 ) -> Result<(), Failures> {
-    let mut run = Run::start_with(plan, bounds, Given::simulation())?;
-    while let Next::Cycle(now) = run.next(Driver::Simulation) {
-        let done = run.cycle(now);
-        cycled(now - bounds.start, &run);
-        done?;
+    let mut run = Run::start_with(plan, bounds, mode.given())?;
+    loop {
+        let clock = run.wall_clock(ClockSource::System)?;
+        let driver = clock.map_or(Driver::Simulation, |clock| Driver::RealTime {
+            clock,
+            arrival: false,
+        });
+        match run.next(driver) {
+            Next::Cycle(now) => {
+                let done = run.cycle(now);
+                cycled(now - bounds.start, &run);
+                done?;
+            }
+            Next::Wait(until) => {
+                let left = until.saturating_sub(clock.unwrap_or(until));
+                let left = std::time::Duration::from_micros(u64::try_from(left).unwrap_or(0));
+                std::thread::sleep(left.min(NAP));
+            }
+            Next::End | Next::Refused(_) => break,
+        }
     }
-    run.end().map_err(single)
+    run.finish()
 }
 
 /// The text of what the graph's result, a `T`, published in the cycle that just

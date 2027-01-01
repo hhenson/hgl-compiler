@@ -27,8 +27,8 @@ use crate::emit::{
 };
 use crate::{
     Application, Entries, Executable, File, GENERATED_HEADER, Native, Output, Test, Unit,
-    application_path, entry_path, header_name, header_path, path_stem, provider_check_path,
-    provider_stem, runtime, test_stem, types_header_name, types_header_path,
+    application_path, entry_path, header_name, path_stem, provider_check_path, provider_stem,
+    runtime, test_stem, types_header_name,
 };
 
 /// What blocks each piece of one module: the first form each needs that
@@ -43,6 +43,121 @@ struct Blocks {
     /// For each instance of a generic declaration, in the order of
     /// [`Written::instances`].
     instances: Vec<Option<Diagnostic>>,
+    /// For each explicit instantiation in the requesting module (GEN-8).
+    requests: Vec<Option<Diagnostic>>,
+}
+
+/// UNIT-11, LIB-10 to LIB-12: use the file's origin, even for a
+/// project building core or a library under its own name.
+fn project_root(at: Location, library: &dyn Fn(Location) -> bool) -> bool {
+    at.file.supplied_index().is_none() && !library(at)
+}
+
+/// TST-1, TST-14, UNIT-14, GEN-8: a shared constant or helper can be
+/// reached under different candidates and with different concrete leaves.
+/// Block only the root whose view would lose a selection.
+pub(crate) fn check_entry_boxes(
+    program: &Program,
+    written: &mut [Written],
+    equality: &crate::emit::equality::Boxes<'_>,
+    library: &dyn Fn(Location) -> bool,
+    diagnostics: &mut hgl_diagnostics::Diagnostics,
+) {
+    enum Root {
+        Test(usize),
+        Application,
+        Declaration(usize),
+        Request(usize),
+    }
+
+    let shared = hgl_analyser::TestCandidateScope::shared(program);
+    let check_declarations = equality.needs_root_check(written);
+    for (index, unit) in program.modules.iter().enumerate() {
+        let pieces = &*written;
+        let module = &pieces[index];
+        let mut refusals = Vec::new();
+        let production = if unit.application {
+            hgl_analyser::TestCandidateScope::of(program, unit, false)
+        } else {
+            shared
+        };
+        let tests = hgl_analyser::TestCandidateScope::of(program, unit, true);
+        let mut check = |kind: Root, root: &Piece| {
+            if root.reach.broken.is_some() {
+                return;
+            }
+            let (scope, test) = match kind {
+                Root::Test(test) => (tests, Some(test)),
+                _ => (production, None),
+            };
+            // GEN-2: follow the selected definitions, including constants.
+            // GEN-8: an explicit request uses its instance just like a call.
+            let mut reached = BTreeSet::new();
+            follow_uses(
+                root.reach.uses.iter().cloned().collect(),
+                &mut reached,
+                |used| selected_piece(pieces, used).map(|piece| &piece.reach),
+            );
+            // A constructor and the conversion to any can be in different
+            // helpers. Gather the entry's leaves before checking either.
+            let selected: Vec<_> = std::iter::once(root)
+                .chain(
+                    reached
+                        .iter()
+                        .filter_map(|used| selected_piece(pieces, used))
+                        .filter(|piece| !std::ptr::eq(*piece, root)),
+                )
+                .collect();
+            let constructed: Vec<_> = selected
+                .iter()
+                .flat_map(|piece| piece.constructed_leaves.values())
+                .collect();
+            let view = crate::emit::equality::View {
+                scope,
+                module: index,
+                test,
+                reached: Some(&reached),
+                constructed: &constructed,
+            };
+            if let Some(report) = selected
+                .iter()
+                .find_map(|piece| equality.refusal(piece, view))
+            {
+                refusals.push((kind, report));
+            }
+        };
+        for (test, root) in module.tests.iter().enumerate() {
+            check(Root::Test(test), root);
+        }
+        if let Some(root) = &module.application {
+            check(Root::Application, root);
+        }
+        // Shared definitions already saw module candidates at emission.
+        // A selected definition can supply additional concrete leaves.
+        if check_declarations || unit.application {
+            for (of, declared) in unit.declarations.iter().enumerate() {
+                if !declared.test_only && project_root(declared.at, library) {
+                    check(Root::Declaration(of), &module.declarations[of]);
+                }
+            }
+            for (position, request) in module.requests.iter().enumerate() {
+                check(Root::Request(position), request);
+            }
+        }
+        for (kind, report) in refusals {
+            let module = &mut written[index];
+            let root = match kind {
+                Root::Test(test) => &mut module.tests[test],
+                Root::Application => module.application.as_mut().expect("application entry"),
+                Root::Declaration(of) => &mut module.declarations[of],
+                Root::Request(position) => &mut module.requests[position],
+            };
+            root.reach.broken = Some(report.clone());
+            if !diagnostics.as_slice().contains(&report) {
+                diagnostics.emit(report);
+            }
+        }
+    }
 }
 
 /// The target's output for `program`, whose modules were written as
@@ -51,6 +166,7 @@ struct Blocks {
 /// reported where the program reaches them.
 pub(crate) fn output(
     program: &Program,
+    suffix: &str,
     written: &[Written],
     natives: Natives,
     entries: Entries<'_>,
@@ -59,15 +175,16 @@ pub(crate) fn output(
 ) -> (Output, Vec<Diagnostic>) {
     let include_tests = matches!(entries, Entries::All | Entries::Named(_));
     let core = program.core();
-    // What each piece a declaration or an instance is written as
-    // reaches: the declaration's own, and the instance's.
-    let pieces = |used: &Used| -> Vec<&Reach> {
-        used_pieces(written, used)
+    // GEN-2, TST-1: a selected instance replaces the ordinary body.
+    // Its declaration is still needed for the file inventory below.
+    let selected = |used: &Used| -> Vec<&Reach> {
+        selected_piece(written, used)
+            .into_iter()
             .map(|piece| &piece.reach)
             .collect()
     };
     let mut found = Found::new();
-    let mut blocked = |piece: &Piece| blocked(pieces, &mut found, &piece.reach);
+    let mut blocked = |piece: &Piece| blocked(selected, &mut found, &piece.reach);
     // TST-14: keep an independent outcome for each case. A target
     // failure in one test's dependency graph does not block the others.
     let blocks: Vec<Blocks> = written
@@ -76,6 +193,7 @@ pub(crate) fn output(
             declarations: module.declarations.iter().map(&mut blocked).collect(),
             tests: module.tests.iter().map(&mut blocked).collect(),
             application: module.application.as_ref().and_then(&mut blocked),
+            requests: module.requests.iter().map(&mut blocked).collect(),
             instances: module
                 .instances
                 .iter()
@@ -94,14 +212,11 @@ pub(crate) fn output(
     let mut production = Vec::new();
     let mut testing = Vec::new();
     for (index, (module, blocked)) in written.iter().zip(&blocks).enumerate() {
-        // UNIT-11, LIB-10 to LIB-12: use the file's origin, even for a
-        // project building core or a library under its own name.
         for (declaration, block) in blocked.declarations.iter().enumerate() {
             let declared = &program.modules[index].declarations[declaration];
             if block.is_some()
                 || (!include_tests && declared.test_only)
-                || declared.at.file.supplied_index().is_some()
-                || library(declared.at)
+                || !project_root(declared.at, library)
             {
                 continue;
             }
@@ -119,15 +234,9 @@ pub(crate) fn output(
         }
         // GEN-8: clear instances explicitly requested by `instantiate`
         // survive as production roots without requiring a call or export.
-        for (of, suffix) in &module.materialized {
-            let clear = module
-                .instances
-                .iter()
-                .zip(&blocked.instances)
-                .find(|((decl, named, _), _)| decl == of && named == suffix)
-                .is_some_and(|(_, blocked)| blocked.is_none());
-            if clear {
-                production.push((index, *of, Some(suffix.clone())));
+        for (request, block) in module.requests.iter().zip(&blocked.requests) {
+            if block.is_none() {
+                production.extend(request.reach.uses.iter().cloned());
             }
         }
         if include_tests {
@@ -166,7 +275,9 @@ pub(crate) fn output(
         }
     }
     let dependencies_of = |used: &Used| {
-        let mut found = pieces(used);
+        let mut found: Vec<_> = used_pieces(written, used)
+            .map(|piece| &piece.reach)
+            .collect();
         found.extend(registrations.get(used));
         found
     };
@@ -382,16 +493,19 @@ pub(crate) fn output(
             runtime::HEADER
         );
         if !typed.is_empty() {
-            header.push_str(&format!("#include \"{}\"\n", types_header_name(path)));
-            let types = types_header_path(path);
+            header.push_str(&format!(
+                "#include \"{}\"\n",
+                types_header_name(path, suffix)
+            ));
+            let types = format!("modules/{}", types_header_name(path, suffix));
             let native = provider_of.get(&index).map(|&own| &providers[own]);
             files.push(File {
-                text: restored(types_header(program, index, &typed, native), &types),
+                text: restored(types_header(program, index, &typed, native, suffix), &types),
                 path: types,
             });
         }
         named.remove(&index);
-        append_type_includes(&mut header, program, &named);
+        append_type_includes(&mut header, program, suffix, &named);
         let namespace = module_namespace(path);
         // TYPE-9: declare each surviving schema once before its first use.
         let aliases: BTreeMap<_, _> = consumers()
@@ -410,7 +524,7 @@ pub(crate) fn output(
             namespace.trim_start_matches("::"),
             &functions,
         ));
-        let module_header = header_path(path);
+        let module_header = format!("modules/{}", header_name(path, suffix));
         files.push(File {
             text: restored(header, &module_header),
             path: module_header.clone(),
@@ -483,11 +597,11 @@ pub(crate) fn output(
                     test_leaf_roots.into_iter().collect(),
                     &mut test_providers,
                 );
-                let name = format!("{}.h", path_stem("test-leaves-", path));
+                let name = format!("{}{suffix}.h", path_stem("test-leaves-", path));
                 let header_path = format!("modules/{name}");
                 let mut header = format!("{GENERATED_HEADER}\n#pragma once\n\n");
                 test_named.remove(&index);
-                append_type_includes(&mut header, program, &test_named);
+                append_type_includes(&mut header, program, suffix, &test_named);
                 append_applied_leaves(&mut header, &test_namespace(path), &test_leaves);
                 files.push(File {
                     text: restored(header, &header_path),
@@ -568,6 +682,7 @@ pub(crate) fn output(
                 .extend(calls);
             let prefix = if tests_only { "test-mod-" } else { "mod-" };
             let mut stem = path_stem(prefix, path);
+            stem.push_str(suffix);
             // A dot never occurs in a module stem. Keep the old name
             // even for a single file with a part name (UNIT-1).
             if declared.files.len() > 1
@@ -577,13 +692,13 @@ pub(crate) fn output(
             }
             let render = |chunk: &UnitPieces<'_>| {
                 unit_text(
-                    program,
+                    (program, suffix),
                     index,
                     chunk,
                     &headers,
                     included
                         .iter()
-                        .map(|&module| header_name(&program.modules[module].path))
+                        .map(|&module| header_name(&program.modules[module].path, suffix))
                         .chain(test_header.iter().filter(|_| tests_only).cloned()),
                     &own,
                     &mut test_lines[index],
@@ -602,8 +717,8 @@ pub(crate) fn output(
                     test_only: tests_only,
                     source: file.path.clone(),
                     header: module_header.clone(),
-                    includes_core: core
-                        .is_some_and(|core| core == index || included.contains(&core)),
+                    includes_core: suffix.is_empty()
+                        && core.is_some_and(|core| core == index || included.contains(&core)),
                 });
                 files.push(file);
             }
@@ -916,24 +1031,30 @@ impl<'a> Placement<'a> {
     }
 }
 
+/// GEN-2: the one definition called by this use.
+fn selected_piece<'a>(written: &'a [Written], used: &Used) -> Option<&'a Piece> {
+    let (module, declaration, instance) = used;
+    let module = written.get(*module)?;
+    match instance {
+        None => module.declarations.get(*declaration),
+        Some(suffix) => module
+            .instances
+            .iter()
+            .find(|(of, named, _)| of == declaration && named == suffix)
+            .map(|(_, _, piece)| piece),
+    }
+}
+
 /// The declaration and, for an instance use, its specialized definition.
 fn used_pieces<'a>(
     written: &'a [Written],
     used: &Used,
 ) -> impl Iterator<Item = &'a Piece> + use<'a> {
-    let (module, declaration, instance) = used;
-    let module = written.get(*module);
-    let declaration_piece = module.and_then(|module| module.declarations.get(*declaration));
-    let instance_piece = instance.as_ref().and_then(|suffix| {
-        module.and_then(|module| {
-            module
-                .instances
-                .iter()
-                .find(|(of, named, _)| of == declaration && named == suffix)
-                .map(|(_, _, piece)| piece)
-        })
-    });
-    declaration_piece.into_iter().chain(instance_piece)
+    let declaration = written
+        .get(used.0)
+        .and_then(|module| module.declarations.get(used.1));
+    let instance = used.2.as_ref().and_then(|_| selected_piece(written, used));
+    declaration.into_iter().chain(instance)
 }
 
 /// The lookup returns both declaration and instance for the full inventory,
@@ -1014,11 +1135,16 @@ fn applied_leaves<'a>(
 }
 
 /// Include the type definitions needed by a header.
-fn append_type_includes(header: &mut String, program: &Program, named: &BTreeSet<usize>) {
+fn append_type_includes(
+    header: &mut String,
+    program: &Program,
+    suffix: &str,
+    named: &BTreeSet<usize>,
+) {
     for &module in named {
         header.push_str(&format!(
             "#include \"{}\"\n",
-            types_header_name(&program.modules[module].path)
+            types_header_name(&program.modules[module].path, suffix)
         ));
     }
 }
@@ -1154,7 +1280,7 @@ fn provider_check(native: &Native) -> File {
 /// Write definitions and keep statement offsets relative to the object
 /// that now holds the test (TST-15).
 fn unit_text(
-    program: &Program,
+    (program, suffix): (&Program, &str),
     index: usize,
     content: &UnitPieces<'_>,
     headers: &[&Piece],
@@ -1163,7 +1289,14 @@ fn unit_text(
     test_lines: &mut [Vec<(usize, Location)>],
 ) -> String {
     let path = &program.modules[index].path;
-    let mut unit = format!("{GENERATED_HEADER}\n#include \"{}\"\n", header_name(path));
+    let mut unit = format!(
+        "{GENERATED_HEADER}\n#include \"{}\"\n",
+        header_name(path, suffix)
+    );
+    // TST-2, TST-3: the test bodies use the host's assertions and statement markers.
+    if !content.tests.is_empty() {
+        unit.push_str(&format!("#include <{}>\n", runtime::TEST_HEADER));
+    }
     // ERR-8: the SDK exposes fixed children only in its full wiring API.
     if content
         .pieces()
@@ -1171,6 +1304,10 @@ fn unit_text(
         .any(|piece| piece.capture)
     {
         unit.push_str("#include <hgraph/types/subgraph_wiring.h>\n");
+    } else if content.pieces().any(|piece| piece.stop_readers) {
+        // MAP-7: only the call site knows the private key and book schemas.
+        // The capture header above already includes this resolver.
+        unit.push_str("#include <hgraph/types/graph_wiring.h>\n");
     }
     if content
         .pieces()
@@ -1234,6 +1371,22 @@ fn unit_text(
         restore_after(&mut unit, &piece.text);
         unit.push_str(&format!("\n}}  // namespace {declared}\n"));
     }
+    // TIME-9a.1: beside the code that makes each struct, so an executable that
+    // can make one has it, whichever module wires it.
+    let constants: BTreeSet<&str> = content
+        .pieces()
+        .flat_map(|piece| piece.constants.schemas())
+        .collect();
+    if !constants.is_empty() {
+        unit.push_str("\nnamespace\n{\n");
+        for (slot, schema) in constants.iter().enumerate() {
+            unit.push_str(&format!(
+                "[[maybe_unused]] const bool struct_constant_{slot}_ = ::{}::register_constant<{schema}>();\n",
+                runtime::NAMESPACE
+            ));
+        }
+        unit.push_str("}  // namespace\n");
+    }
     unit
 }
 
@@ -1251,6 +1404,7 @@ fn types_header(
     index: usize,
     typed: &[&Piece],
     native: Option<&Native>,
+    suffix: &str,
 ) -> String {
     let path = &program.modules[index].path;
     let namespace = module_namespace(path);
@@ -1267,7 +1421,7 @@ fn types_header(
     for &module in &named {
         text.push_str(&format!(
             "#include \"{}\"\n",
-            types_header_name(&program.modules[module].path)
+            types_header_name(&program.modules[module].path, suffix)
         ));
     }
     let traits: Vec<&str> = typed

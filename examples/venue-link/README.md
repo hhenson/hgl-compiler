@@ -73,20 +73,35 @@ those after the name the adaptor's own:
 ```hgl
 bind
 venue::quoted{symbols: {"VOD.L",}}
-bind{max_pending: 100} venue::simulated_venue{first: 100.0, quotes: 5}
+bind
+{max_pending: 100} venue::simulated_venue{first: 100.0, quotes: 5}
 ```
 
 A second venue, in [`venue_book.hgl`](venue_book.hgl), gives a price for each
 symbol:
 
 ```hgl
-channel book(symbols: atomic<set<str>>) -> dict<str, f64>
+channel book(symbols: delta<set<str>>) -> dict<str, f64>
 ```
 
-Its [source](native/hgraph/examples/venue_book.cpp) offers changes, a
+The desk sends its initial selection as the additions in a set delta.
+The [provider](native/hgraph/examples/venue_book.cpp) reads those additions
+in `on_input` and offers changes as a
 `::hglrt::dict_delta`: the prices set and the symbols withdrawn. Changes that
 wait and name different symbols arrive in one cycle. A second price of one
 symbol waits for a later cycle, so none is missed.
+
+A third venue, in [`venue_requests.hgl`](venue_requests.hgl), sends the
+client and request IDs of each query:
+
+```hgl
+channel venue_requests(send: atomic<list<Query>>) -> atomic<Receipt>
+```
+
+The [provider](native/hgraph/examples/venue_requests.cpp) returns each
+query's key and the ID of the preceding request. The first receipt has
+`last: request_id?` set to null. The second request waits for the first
+receipt, and its own receipt includes a predecessor.
 
 ## Run it
 
@@ -96,15 +111,13 @@ only ([SVC-28][services]), so its tests are integration tests.
 
 ```console
 $ hgl test --integration-only --target hgraph
+...
 passed   executable  examples.venue_book::changes_of_different_symbols_arrive_together
+...
 passed   executable  examples.venue_link::each_quote_arrives_in_a_cycle_of_its_own
-passed   executable  examples.venue_link::a_venue_may_be_held_to_one_quote_at_a_time
-passed   executable  examples.venue_link::the_link_says_how_it_is
-passed   executable  examples.venue_link::max_ahead_of_zero_fails_at_start
-passed   executable  examples.venue_link::negative_max_ahead_fails_at_start
-passed   executable  examples.venue_link::max_ahead_past_the_limit_fails_at_start
-rejection cases: 0 passed, 0 failed
-executable cases: 7 passed, 0 failed, 0 not run
+...
+passed   executable  examples.venue_requests::the_second_receipt_has_a_predecessor
+...
 ```
 
 The application prints each midpoint with the instant it was published,

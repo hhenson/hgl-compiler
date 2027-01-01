@@ -10,8 +10,6 @@ use crate::body::{
     terms::{Head, Operand, Primitive},
     walk,
 };
-use crate::values::control::StatementSource;
-use crate::values::node::NodeSource;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
@@ -737,6 +735,32 @@ impl<'a> Typer<'a> {
         called.is_some_and(|called| self.binding(&called.reference).is_none())
     }
 
+    /// UNIT-14, RUN-6: share the typed injection with later application
+    /// options and entry arguments, matching the resolver's declaration.
+    pub(super) fn inherit_configuration(&mut self, store: Option<&Body>) {
+        if let Some(configuration) = store.and_then(|body| {
+            body.statements
+                .iter()
+                .find_map(|statement| match statement {
+                    Stmt::Inject { local, .. }
+                        if body.locals[*local].kind == LocalKind::Inject(Injectable::RunConfig) =>
+                    {
+                        Some(&body.locals[*local])
+                    }
+                    _ => None,
+                })
+        }) && configuration.at.span.start < self.env.declaration.at.span.start
+        {
+            self.declare(
+                RUN_CONFIG,
+                configuration.at,
+                LocalKind::Inject(Injectable::RunConfig),
+                configuration.ty.clone(),
+                true,
+            );
+        }
+    }
+
     /// An application's run statement (RUN-1): "its run statement is
     /// `run call` or `eval call`, where the call is of an entry, written
     /// as any call is and giving the entry's const arguments. The
@@ -753,28 +777,7 @@ impl<'a> Typer<'a> {
     /// value, and a temporal call there is `call.role`.
     pub(super) fn run_statement(mut self, store: Option<&Body>) -> Option<Run> {
         self.modes.enter_value_code();
-        // RUN-6: the resolver exposes the application's injection to
-        // the entry arguments. Give the same declaration its typed local.
-        if let Some(configuration) = store.and_then(|body| {
-            body.statements
-                .iter()
-                .find_map(|statement| match statement {
-                    Stmt::Inject { local, .. }
-                        if body.locals[*local].kind == LocalKind::Inject(Injectable::RunConfig) =>
-                    {
-                        Some(&body.locals[*local])
-                    }
-                    _ => None,
-                })
-        }) {
-            self.declare(
-                RUN_CONFIG,
-                configuration.at,
-                LocalKind::Inject(Injectable::RunConfig),
-                configuration.ty.clone(),
-                true,
-            );
-        }
+        self.inherit_configuration(store);
         let form = self
             .env
             .declaration

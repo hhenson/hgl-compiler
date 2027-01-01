@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use hgl_driver::target::Optimisation;
 use hgl_rust::runtime::{CRATES, OLDEST_RUST};
 use hgl_rust::{File, Output, directory};
 
@@ -14,7 +15,11 @@ use hgl_rust::{File, Output, directory};
 pub(crate) const HEADER: &str = "# Written by the hgl compiler. Do not edit.\n";
 
 /// Every manifest of the workspace of `output`.
-pub(crate) fn of(output: &Output, sources: &BTreeMap<&str, &str>) -> Vec<File> {
+pub(crate) fn of(
+    output: &Output,
+    sources: &BTreeMap<&str, &str>,
+    optimisation: Optimisation,
+) -> Vec<File> {
     let generated = output.crates.iter().map(|made| {
         let uses = made.uses.iter().map(String::as_str);
         manifest(&made.name, None, uses, sources)
@@ -35,11 +40,14 @@ pub(crate) fn of(output: &Output, sources: &BTreeMap<&str, &str>) -> Vec<File> {
         }
         file
     });
-    generated.chain(carried).chain([root(output)]).collect()
+    generated
+        .chain(carried)
+        .chain([root(output, optimisation)])
+        .collect()
 }
 
 /// The workspace's own manifest.
-fn root(output: &Output) -> File {
+fn root(output: &Output, optimisation: Optimisation) -> File {
     let generated = output.crates.iter().map(|made| made.name.as_str());
     let packages = generated.chain(CRATES.iter().map(|made| made.name));
     let mut text = format!("{HEADER}\n[workspace]\nresolver = \"3\"\nmembers = [\n");
@@ -52,6 +60,22 @@ fn root(output: &Output) -> File {
     text.push_str(
         "]\n\n[profile.dev]\nopt-level = 0\npanic = \"unwind\"\ndebug = \"line-tables-only\"\n",
     );
+    // Package profiles let Cargo retain the carried crates across level
+    // changes and distinguish generated artifacts by their compiler settings.
+    let level = match optimisation {
+        Optimisation::None => 0,
+        Optimisation::Normal => 2,
+        Optimisation::Full => 3,
+    };
+    if level != 0 {
+        for made in &output.crates {
+            let _ = write!(
+                text,
+                "\n[profile.dev.package.{}]\nopt-level = {level}\n",
+                made.name
+            );
+        }
+    }
     for made in CRATES {
         let _ = write!(
             text,
@@ -83,13 +107,13 @@ fn manifest<'a>(
         let _ = writeln!(text, "rust-version = {}", quoted(oldest));
     }
     text.push_str("publish = false\n\n[dependencies]\n");
-    let up = "../".repeat(place.split('/').count());
+    let up = vec![".."; place.split('/').count()].join("/");
     for used in uses {
         let at = directory(used);
         let _ = writeln!(
             text,
             "{used} = {{ path = {} }}",
-            quoted(&format!("{up}{at}"))
+            quoted(&format!("{up}/{at}"))
         );
     }
     File {

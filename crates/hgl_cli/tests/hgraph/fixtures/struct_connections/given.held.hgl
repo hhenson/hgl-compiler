@@ -1,7 +1,6 @@
 module given.held
 
-# TIME-9a's example, but for `moved` and `moved_end`: a write at a key or an
-# index that moves is not written for hgraph (GEN-21g).
+# TIME-9a, GEN-21g: what each connection was given through indexed writes.
 
 abstract struct Shape { name: str }
 
@@ -91,6 +90,259 @@ fn each(round: Round, square: Square) -> f64 {
     return radius(map(by_graph, shapes)[0])
 }
 
+fn moved(key: str, round: Round, square: Square) -> f64 {
+    var book: dict<str, Shape> = {"x": round}
+    book[key] = square
+    return radius(book["x"])
+}
+
+fn moved_end(row: list<Shape>, round: Round, square: Square) -> f64 {
+    var xs = row
+    xs[0] = round
+    xs[-1] = square
+    return radius(xs[0])
+}
+
+# TIME-9a.1–3: a shared concrete struct carries its own fields through a
+# moving write, including inside a field or an entry of another collection.
+struct Box { shape: Shape }
+
+fn moved_length(key: str, round: Round, square: Square) -> i64 {
+    var book: dict<str, Shape> = {"x": round}
+    book[key] = square
+    return len(book)
+}
+
+fn moved_box_length(key: str, round: Round, square: Square) -> i64 {
+    var boxes: dict<str, Box> = {"x": Box(shape: round)}
+    boxes[key] = Box(shape: square)
+    return len(boxes)
+}
+
+# TIME-9a.3, FN-11: a concrete child of a growing row holds back the
+# length while its derived fields are incomplete, unless overwritten.
+struct RowBox { row: list<Shape> }
+
+fn row_length(first: Round) -> i64 {
+    let row: list<Shape> = [first]
+    let boxes: dict<str, RowBox> = {"x": RowBox(row: row)}
+    return len(boxes)
+}
+
+fn moved_row_length(key: str, first: Round, second: Round) -> i64 {
+    let left: list<Shape> = [first]
+    let right: list<Shape> = [second]
+    var boxes: dict<str, RowBox> = {"x": RowBox(row: left)}
+    boxes[key] = RowBox(row: right)
+    return len(boxes)
+}
+
+fn overwritten_length(key: str, first: Round, second: Round) -> i64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    book["y"] = first
+    return len(book)
+}
+
+# TIME-9a.1–3: a live read keeps the selected producer's FN-11 guard.
+fn selected_length(i: i64, first: Round, second: Round) -> i64 {
+    let shapes: list<Shape> = [first, second]
+    var book: dict<str, Shape> = {"x": second}
+    book["x"] = shapes[i]
+    return len(book)
+}
+
+# IDX-6, IDX-7, TIME-10: a live read follows the entry created by
+# the write, even when its producer is the same at each position.
+fn written_radius(key: str, first: Round, second: Round) -> f64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return radius(book[key])
+}
+
+fn temporary_radius(key: str, first: Round, second: Round) -> f64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return radius(book["y"])
+}
+
+fn written_position_radius(i: i64, first: Round, second: Round) -> f64 {
+    var row: list<Shape> = [first, first]
+    row[i] = second
+    return radius(row[i])
+}
+
+fn temporary_position_radius(first: Round, second: Round) -> f64 {
+    var row: list<Shape> = [first, first]
+    row[2] = second
+    return radius(row[2])
+}
+
+fn temporary_box_radius(first: Round, second: Round) -> f64 {
+    var row: list<Box> = [Box(shape: first), Box(shape: first)]
+    row[2] = Box(shape: second)
+    return radius(row[2].shape)
+}
+
+fn initial_radius(first: Round) -> f64 {
+    let row: list<Shape> = [first]
+    return radius(row[0])
+}
+
+fn temporary_length(first: Round, second: Round) -> i64 {
+    var row: list<Shape> = [first, first]
+    row[2] = second
+    return len(row)
+}
+
+fn moving_position_length(i: i64, first: Round, second: Round) -> i64 {
+    var row: list<Shape> = [first, first]
+    row[i] = second
+    return len(row)
+}
+
+# IDX-7: a later extension cannot supply an earlier absent write.
+fn extended_length(first: Round, second: Round) -> i64 {
+    var row: list<Shape> = [first, first]
+    row[2] = second
+    row[3] = first
+    return len(row)
+}
+
+fn extended_moving_length(i: i64, first: Round, second: Round) -> i64 {
+    var row: list<Shape> = [first, first]
+    row[i] = second
+    row[3] = first
+    return len(row)
+}
+
+fn temporary_key_length(first: Round, second: Round) -> i64 {
+    var book: dict<str, Shape> = {"x": first}
+    book["y"] = second
+    return len(book)
+}
+
+fn moving_length(key: str, first: Round, second: Round) -> i64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return len(book)
+}
+
+# IDX-6, IDX-7: compare a live read with an earlier live write.
+fn written_length(i: i64, at: i64, first: Round, second: Round) -> i64 {
+    var shapes: list<Shape> = [first, first]
+    shapes[at] = second
+    var book: dict<str, Shape> = {"x": first}
+    book["x"] = shapes[i]
+    return len(book)
+}
+
+# EXPR-15, TIME-9a.1: the old name no longer supplies a field.
+fn renamed_length(i: i64, first: Round, second: Round, replacement: str) -> i64 {
+    let shapes: list<Shape> = [first, second]
+    var shape = shapes[i]
+    shape.name = replacement
+    var book: dict<str, Shape> = {"x": second}
+    book["x"] = shape
+    return len(book)
+}
+
+fn fixed_selected_length(i: i64, first: Round, second: Round) -> i64 {
+    let shapes: list<Shape, 2> = [first, second]
+    var book: dict<str, Shape> = {"x": second}
+    book["x"] = shapes[i]
+    return len(book)
+}
+
+fn branch_length(side: bool, i: i64, first: Round, second: Round) -> i64 {
+    let shapes: list<Shape> = [first, second]
+    let shape: Shape = if side { shapes[i] } else { second }
+    var book: dict<str, Shape> = {"x": second}
+    book["x"] = shape
+    return len(book)
+}
+
+# FN-12, TIME-1: only a whole read needs a value for the middle position.
+fn gap_length(first: Round, second: Round) -> i64 {
+    var xs: list<Shape> = [first]
+    xs[2] = second
+    return len(xs)
+}
+
+fn nested_gap_length(first: Round, second: Round) -> i64 {
+    var xs: list<Shape> = [first]
+    xs[2] = second
+    let boxes: dict<str, RowBox> = {"x": RowBox(row: xs)}
+    return len(boxes)
+}
+
+fn abstract_gap_length(i: i64, first: Round, other: Square) -> i64 {
+    var xs: list<Shape> = [first]
+    xs[i] = other
+    return len(xs)
+}
+
+fn moved_radius(key: str, first: Round, second: Round) -> f64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return radius(book["x"])
+}
+
+fn moved_area(key: str, first: Round, second: Round) -> f64 {
+    var book: dict<str, Shape> = {"x": first}
+    book[key] = second
+    return area(book["x"])
+}
+
+fn moved_box(key: str, first: Round, second: Round) -> f64 {
+    var boxes: dict<str, Box> = {"x": Box(shape: first)}
+    boxes[key] = Box(shape: second)
+    return radius(boxes["x"].shape)
+}
+
+fn fixed_boxes(i: i64, first: Round, second: Round) -> f64 {
+    let boxes: list<Box, 2> = [Box(shape: first), Box(shape: second)]
+    return radius(boxes[i].shape)
+}
+
+fn live_box(key: str, first: Round, second: Round) -> f64 {
+    var boxes: dict<str, Box> = {"x": Box(shape: first)}
+    boxes[key] = Box(shape: second)
+    return radius(boxes[key].shape)
+}
+
+fn new_box(key: str, first: Round, second: Round) -> f64 {
+    var boxes: dict<str, Box> = {"x": Box(shape: first)}
+    boxes[key] = Box(shape: second)
+    return radius(boxes["y"].shape)
+}
+
+fn moved_row(key: str, first: Round, second: Round) -> f64 {
+    let left: list<Shape> = [first]
+    let right: list<Shape> = [second]
+    var rows: dict<str, list<Shape>> = {"x": left}
+    rows[key] = right
+    return radius(rows["x"][0])
+}
+
+fn moved_position(index: i64, first: Round, second: Round) -> f64 {
+    var row: list<Shape> = [first, second]
+    row[index] = second
+    return radius(row[0])
+}
+
+fn after_write(book: dict<str, Shape>, round: Round) -> i64 {
+    var next = book
+    next["x"] = round
+    return len(next)
+}
+
+fn fixed_key(round: Round, square: Square) -> f64 {
+    var book: dict<str, Shape> = {"x": square}
+    book["x"] = round
+    return radius(book["x"])
+}
+
 fn fixed_end(row: list<Shape, 1>, square: Square) -> f64 {
     var xs = row
     xs[-1] = square
@@ -124,7 +376,248 @@ test shape_held {
         eval mixed(side: [true], round: [round], square: [square])
     }
     assert eval each(round: [round], square: [square]) == [2.0]
+    assert raises("struct.unknown") {
+        eval moved(key: ["x"], round: [round], square: [square])
+    }
+    assert raises("struct.unknown") {
+        eval moved_end(row: [[round], [round, round]], round: [round], square: [square])
+    }
+    assert eval moved_length(key: ["x", "y", "x"], round: [round], square: [square]) == [1, 2, 1]
+    assert eval moved_box_length(key: ["x", "y"], round: [round], square: [square]) == [1, 2]
+    assert eval fixed_key(round: [round], square: [square]) == [2.0]
     assert eval fixed_end(row: [[round]], square: [square]) == [0.0]
 }
 
-# eval-run: compiler, 1 test: TIME-9a's example on the hgraph runtime but for moved and moved_end, whose writes it does not have #3967 #4054
+# IDX-6, TIME-9a.1–3, FN-6, FN-11: follow just the surviving fields.
+test live_selection_after_writes {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    # TIME-10: a new designation samples even a silent producer.
+    assert eval written_radius(key: ["y", "z", "z"], first: [a], second: [b]) == [5.0, 5.0, _]
+    assert eval written_position_radius(i: [0, 1, -1, 0, 0], first: [a], second: [b])
+        == [5.0, 5.0, _, 5.0, _]
+    # IDX-6, SET-1: radius alone cannot create a new key. Removing
+    # the declared field withdraws the entry until it is supplied again.
+    assert eval written_radius(
+        key: ["y"], first: [a], second: [
+            delta<Round>(radius: 5.0), delta<Round>(name: "b"), delta<Round>(removed: {"name",}),
+            delta<Round>(radius: 6.0), delta<Round>(name: "c"),
+        ],
+    ) == [_, 5.0, _, _, 6.0]
+    assert eval temporary_radius(
+        key: ["y"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [_, 5.0]
+    # IDX-7, TIME-10: the position disappears on shrink and samples
+    # the latest radius when the declared field extends the row again.
+    assert eval temporary_position_radius(
+        first: [a], second: [
+            delta<Round>(radius: 5.0), delta<Round>(name: "b"), delta<Round>(removed: {"name",}),
+            delta<Round>(radius: 6.0), delta<Round>(name: "c"),
+        ],
+    ) == [_, 5.0, _, _, 6.0]
+    assert eval temporary_box_radius(
+        first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [_, 5.0]
+    assert eval new_box(
+        key: ["y"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [_, 5.0]
+    assert eval initial_radius(first: [delta<Round>(radius: 5.0), delta<Round>(name: "a")]) == [_, 5.0]
+    assert eval fixed_boxes(i: [0, 1, -1, 0], first: [a], second: [b]) == [2.0, 5.0, _, 2.0]
+    assert eval live_box(key: ["x", "y", "y"], first: [a], second: [b]) == [5.0, 5.0, _]
+    # FN-11: only a position or key that exists can block a whole read.
+    assert eval temporary_length(
+        first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [2, 3]
+    assert eval moving_position_length(
+        i: [2], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [2, 3]
+    assert eval moving_position_length(
+        i: [-1], first: [a], second: [delta<Round>(name: "b"), delta<Round>(radius: 5.0)],
+    ) == [_, 2]
+    # FN-11, FN-12: a gap is unreadable. An existing position still
+    # waits for its concrete fields when the declared field arrives first.
+    assert raises("value.unset_read") {
+        eval extended_length(first: [a], second: [delta<Round>(radius: 5.0)])
+    }
+    assert raises("value.unset_read") {
+        eval extended_moving_length(i: [2], first: [a], second: [delta<Round>(radius: 5.0)])
+    }
+    assert eval extended_length(
+        first: [a], second: [delta<Round>(name: "b"), delta<Round>(radius: 5.0)],
+    ) == [_, 4]
+    assert eval temporary_key_length(
+        first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [1, 2]
+    assert eval moving_length(
+        key: ["y"], first: [a], second: [delta<Round>(radius: 5.0), delta<Round>(name: "b")],
+    ) == [1, 2]
+    # The original owns x even while the replacement has no declared value.
+    assert eval written_radius(key: ["x"], first: [a], second: [delta<Round>(radius: 5.0)]) == [5.0]
+    assert eval selected_length(i: [-3, -1], first: [a], second: [b]) == [_, 1]
+    assert eval selected_length(i: [-1, _], first: [_, a], second: [_, b]) == [_, 1]
+    assert eval written_length(i: [-3, -1], at: [1], first: [a], second: [b]) == [_, 1]
+    assert raises("value.index_out_of_range") {
+        eval written_length(i: [0], at: [-3], first: [a], second: [b])
+    }
+    assert eval renamed_length(
+        i: [0], first: [delta<Round>(radius: 2.0), delta<Round>(name: "old"), delta<Round>(radius: 3.0), _],
+        second: [b], replacement: ["new", _, _, "again"],
+    ) == [1, _, 1, 1]
+    assert eval fixed_selected_length(
+        i: [0], first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0), delta<Round>(radius: 3.0)], second: [b],
+    ) == [_, 1, 1]
+    assert eval branch_length(
+        side: [true], i: [0], first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0), delta<Round>(radius: 3.0)],
+        second: [b],
+    ) == [_, 1, 1]
+}
+
+test concrete_fields_after_writes {
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval row_length(first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0)]) == [_, 1]
+    # FN-6: an update to radius alone republishes the same length.
+    assert eval row_length(first: [a, delta<Round>(radius: 3.0)]) == [1, 1]
+    assert eval selected_length(
+        i: [0, _, _, _],
+        first: [delta<Round>(name: "a"), delta<Round>(radius: 2.0), _, delta<Round>(radius: 3.0)],
+        second: [b, _, delta<Round>(radius: 6.0), _],
+    ) == [_, 1, _, 1]
+    assert eval moved_row_length(
+        key: ["x", _, _], first: [a, delta<Round>(radius: 3.0), _], second: [b, _, delta<Round>(radius: 6.0)],
+    ) == [1, _, 1]
+    assert raises("value.unset_read") { eval gap_length(first: [a], second: [b]) }
+    assert raises("value.unset_read") { eval nested_gap_length(first: [a], second: [b]) }
+    assert eval gap_length(first: [delta<Round>(name: "a")], second: [b]) == [_]
+    assert eval abstract_gap_length(i: [2], first: [a], other: [Square(name: "s", side: 1.0)]) == [3]
+    assert eval moved_row_length(key: ["x", "y"], first: [a], second: [b]) == [1, 2]
+    assert eval moved_row_length(
+        key: ["x", "y", _], first: [delta<Round>(name: "a"), _, delta<Round>(radius: 2.0)], second: [b],
+    ) == [1, _, 2]
+    assert eval moved_row_length(
+        key: ["y", _], first: [a], second: [delta<Round>(name: "b"), delta<Round>(radius: 5.0)],
+    ) == [_, 2]
+    assert eval overwritten_length(
+        key: ["y", "z", _], first: [a], second: [delta<Round>(name: "b"), _, delta<Round>(radius: 5.0)],
+    ) == [2, _, 3]
+    assert eval moved_radius(
+        key: ["x", _, "y", "x"], first: [a, delta<Round>(radius: 3.0)], second: [b],
+    ) == [5.0, _, 3.0, 5.0]
+    assert eval moved_area(key: ["y", "x"], first: [a], second: [b]) == [12.0, 75.0]
+    assert eval moved_box(key: ["x", "y"], first: [a], second: [b]) == [5.0, 2.0]
+    assert eval new_box(key: ["x", "y", "x", "y"], first: [a], second: [b]) == [_, 5.0, _, 5.0]
+    assert eval moved_row(key: ["x", "y"], first: [a], second: [b]) == [5.0, 2.0]
+    assert eval moved_position(index: [-1, -2, 1], first: [a], second: [b]) == [2.0, 5.0, 2.0]
+    let other: dict<str, Shape> = {"y": Square(name: "s", side: 1.0)}
+    assert eval after_write(book: [other], round: [a]) == [2]
+}
+
+# SET-1: a mapped child can own a key without ever publishing a value.
+fn later(x: i64) -> i64 {
+    when { if x != 0 { return x } }
+}
+
+fn inner(row: dict<i64, i64>) -> dict<i64, i64> => map(later, row)
+
+struct ItemBox {
+    shape: Shape
+    items: dict<i64, i64>
+}
+
+fn item_keys(key: str, round: Round, a: dict<i64, i64>, b: dict<i64, i64>) -> set<i64> {
+    var boxes: dict<str, ItemBox> = {"x": ItemBox(shape: round, items: inner(a))}
+    boxes[key] = ItemBox(shape: round, items: inner(b))
+    return keys(boxes["x"].items)
+}
+
+fn new_keys(key: str, round: Round, row: dict<i64, i64>) -> set<i64> {
+    var boxes: dict<str, ItemBox> = {"x": ItemBox(shape: round, items: row)}
+    boxes[key] = ItemBox(shape: round, items: inner(row))
+    return keys(boxes["y"].items)
+}
+
+struct RowsBox {
+    shape: Shape
+    rows: dict<str, dict<i64, i64>>
+}
+
+fn row_keys(key: str, round: Round, original: dict<str, dict<i64, i64>>,
+            rows: dict<str, dict<i64, i64>>) -> set<i64> {
+    var boxes: dict<str, RowsBox> = {"x": RowsBox(shape: round, rows: original)}
+    boxes[key] = RowsBox(shape: round, rows: map(inner, rows))
+    return keys(boxes["x"].rows["a"])
+}
+
+# SET-1, MAP-10: a list can have positions even while all are invalid.
+struct ListBox {
+    shape: Shape
+    rows: list<dict<i64, i64>>
+}
+
+fn list_keys(key: str, round: Round, original: list<dict<i64, i64>>,
+             rows: list<dict<i64, i64>>) -> set<i64> {
+    var boxes: dict<str, ListBox> = {"x": ListBox(shape: round, rows: original)}
+    boxes[key] = ListBox(shape: round, rows: map(inner, rows))
+    return keys(boxes["x"].rows[0])
+}
+
+# IDX-7, SET-1: the extension stays while the original shrinks.
+fn gap_keys(rows: list<dict<i64, i64>>, extra: dict<i64, i64>) -> set<i64> {
+    var row = map(inner, rows)
+    row[2] = extra
+    return keys(row[0])
+}
+
+# A silent row has an end while its outer position exists. Shrinking
+# the original leaves a gap under the extension, with no end to write.
+fn gap_end(groups: list<list<dict<i64, i64>>>, rows: list<dict<i64, i64>>,
+           extra: dict<i64, i64>) -> set<i64> {
+    var outer = groups
+    outer[0] = map(inner, rows)
+    outer[2] = [extra]
+    var row = outer[0]
+    row[-1] = extra
+    return keys(row[0])
+}
+
+fn missing_end(key: str, round: Round, rows: list<dict<i64, i64>>, extra: dict<i64, i64>) -> set<i64> {
+    var boxes: dict<str, ListBox> = {"x": ListBox(shape: round, rows: rows)}
+    boxes[key] = ListBox(shape: round, rows: map(inner, rows))
+    var row = boxes["y"].rows
+    row[-1] = extra
+    return keys(row[0])
+}
+
+test silent_keys_after_writes {
+    assert eval gap_end(groups: [[[]]], rows: [[{1: 0}]], extra: [{9: 1}]) == [{9,}]
+    assert raises("value.index_out_of_range") {
+        eval gap_end(groups: [[[]], []], rows: [[{1: 0}]], extra: [{9: 1}])
+    }
+    assert eval gap_keys(rows: [[{1: 0}], []], extra: [{9: 0}])
+        == [{1,}, delta<set<i64>>(removed: {1,})]
+    let round = Round(name: "a", radius: 2.0)
+    assert eval missing_end(key: ["y"], round: [round], rows: [[{1: 0}]], extra: [{9: 1}]) == [{9,}]
+    assert raises("value.index_out_of_range") {
+        eval missing_end(key: ["y", "x"], round: [round], rows: [[{1: 0}]], extra: [{9: 1}])
+    }
+    assert eval item_keys(
+        key: ["x", _], round: [round], a: [{9: 0}],
+        b: [{1: 0}, delta<dict<i64, i64>>(updated: {3: 0})],
+    ) == [{1,}, delta<set<i64>>(added: {3,})]
+    assert eval item_keys(
+        key: ["y", _], round: [round], b: [{9: 0}],
+        a: [{1: 0, 4: 5}, delta<dict<i64, i64>>(removed: {1,})],
+    ) == [{1, 4}, delta<set<i64>>(removed: {1,})]
+    assert eval new_keys(key: ["y", "x", "y"], round: [round], row: [{1: 0}])
+        == [{1,}, delta<set<i64>>(removed: {1,}), delta<set<i64>>(added: {1,})]
+    assert eval list_keys(
+        key: ["x", _], round: [round], original: [[{9: 0}]], rows: [[{1: 0}],
+            delta<list<dict<i64, i64>>>(updated: {0: delta<dict<i64, i64>>(updated: {3: 0})})],
+    ) == [{1,}, delta<set<i64>>(added: {3,})]
+    assert eval row_keys(
+        key: ["x", _], round: [round], original: [{"a": {9: 0}}], rows: [{"a": {1: 0}},
+            delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {3: 0})})],
+    ) == [{1,}, delta<set<i64>>(added: {3,})]
+}
+
+# eval-run: compiler, 4 tests: TIME-9a's example including moving and fixed writes #3967 #4054

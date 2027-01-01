@@ -47,7 +47,7 @@ struct Mark {
 
 /// The repository's root: this crate sits at `crates/hgl_hgraph`.
 fn repository_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..")
 }
 
 /// The path of `path` from `root`, with `/` separators so that the list is

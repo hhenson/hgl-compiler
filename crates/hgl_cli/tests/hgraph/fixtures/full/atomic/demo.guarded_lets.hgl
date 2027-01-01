@@ -1,0 +1,78 @@
+# EXPR-3, EXPR-6, ERR-12, CTRL-10: a null test guards a read through a let
+# that binds a block or a conditional (#4569).
+module demo.guarded_lets
+
+struct Quote { bid: i64 }
+
+fn probe(pick: bool, a: Quote?, b: Quote?) -> bool =>
+    a != null && b != null && ({
+        let current = if pick { a } else { b }
+        current.bid > 3
+    })
+
+fn single(q: Quote?) -> bool =>
+    q != null && ({
+        let current = { q }
+        current.bid > 3
+    })
+
+fn plain(q: Quote?) -> bool =>
+    q != null && ({
+        let current = q
+        current.bid > 3
+    })
+
+fn direct(pick: bool, a: Quote?, b: Quote?) -> bool => a != null && b != null && b.bid > 3
+
+test t_probe {
+    assert eval probe(pick: [true], a: [null], b: [_]) == [false]
+    assert eval probe(pick: [true], a: [Quote(bid: 5)], b: [Quote(bid: 2)]) == [true]
+    assert eval probe(pick: [false], a: [Quote(bid: 5)], b: [Quote(bid: 2)]) == [false]
+}
+test t_single { assert eval single(q: [null, Quote(bid: 5)]) == [false, true] }
+test t_plain { assert eval plain(q: [null, Quote(bid: 5)]) == [false, true] }
+test t_direct { assert eval direct(pick: [true], a: [null], b: [_]) == [false] }
+
+fn either_absent(pick: bool, a: Quote?, b: Quote?) -> bool =>
+    a == null || b == null || ({
+        let current = if pick { a } else { b }
+        current.bid > 3
+    })
+
+fn absent_or_above(q: Quote?) -> bool =>
+    q == null || ({
+        let current = { q }
+        current.bid > 3
+    })
+
+test with_or {
+    assert eval either_absent(pick: [true], a: [null], b: [_]) == [true]
+    assert eval either_absent(pick: [false], a: [Quote(bid: 5)], b: [Quote(bid: 2)]) == [false]
+    assert eval absent_or_above(q: [null, Quote(bid: 5)]) == [true, true]
+    assert eval absent_or_above(q: [null, Quote(bid: 2)]) == [true, false]
+}
+
+fn inner_and(q: Quote?) -> bool =>
+    q != null && ({
+        let current = {
+            let inner = q
+            inner
+        }
+        current.bid > 3
+    })
+
+fn inner_or(q: Quote?) -> bool =>
+    q == null || ({
+        let current = {
+            let inner = q
+            inner
+        }
+        current.bid > 3
+    })
+
+test with_an_inner_let {
+    assert eval inner_and(q: [null, Quote(bid: 5)]) == [false, true]
+    assert eval inner_or(q: [null, Quote(bid: 2)]) == [true, false]
+}
+
+# eval-run: compiler, 6 tests: temporal Boolean guards around reads through a let that binds a block or a conditional (#4569)

@@ -1,4 +1,5 @@
-//! Core natives waiting for engine or emitter work beyond the four value families.
+//! Core natives with no Rust body in the table: they wait for engine or emitter
+//! work beyond the four value families, or are written elsewhere (`nodes`).
 
 use super::Native;
 
@@ -6,33 +7,59 @@ use super::Native;
 pub(super) const WRITTEN: &[Native] = &[];
 
 #[cfg(test)]
-const CAPABILITIES: &str = "Capability emission (2c.3)";
+const CAPABILITIES: &str = "Written in value code (`nodes::capabilities`)";
+#[cfg(test)]
+const POOLS: &str = "The buffer pool of a run (7a)";
 #[cfg(test)]
 const COLLECTIONS: &str = "Collection storage and emission (3b, 3c)";
+#[cfg(test)]
+const LENGTH: &str = "Written in value code and lifted over a window (`graphs::lifted`)";
+#[cfg(test)]
+const CHANGES: &str = "Written in value code for a local (`nodes::changes`)";
+#[cfg(test)]
+const KEYS: &str = "Written in value code (`nodes::changes`)";
+#[cfg(test)]
+const HELD: &str = "Written in value code (`nodes::keyed`) and lifted (`graphs::lifted`)";
 #[cfg(test)]
 const SLICES: &str = "Slices of a str, a bytes and a list, with ClosedEnds (3b)";
 #[cfg(test)]
 const ENDPOINTS: &str = "Endpoint and delta emission (3c)";
 #[cfg(test)]
-const ACTIVITY: &str = "Input activity emission (2c.3)";
+const ACTIVITY: &str = "Written in value code (`nodes::capabilities`)";
 #[cfg(test)]
-const FORMAT: &str = "Formatting and argument packs (2b)";
+const FORMAT: &str = "Written from the plan of each call (`nodes::format`)";
+#[cfg(test)]
+const LIVE_FORMAT: &str =
+    "Written from the plan of each call, which reads its inputs (`nodes::format`)";
 #[cfg(test)]
 const MAP: &str = "Dynamic child graphs (4b)";
 #[cfg(test)]
 const REDUCE: &str = "Tree and ordered reduction (4c)";
 #[cfg(test)]
-const OUTPUT: &str = "Value calls and run output (2b)";
+const OUTPUT: &str = "Written where it is called (`nodes::texts`), and lifted (`graphs::texts`)";
 #[cfg(test)]
 const ZONES: &str = "Time zone data (V3b)";
 #[cfg(test)]
-const STRUCTURAL: &str = "Structural equality and order (3a, 3c)";
+const EQUALITY: &str = "Written in value code (`nodes::ordinary`). A lifted call waits";
+#[cfg(test)]
+const STRUCTURAL: &str = "The order of abstract structs (3a, 3c)";
 #[cfg(test)]
 const TYPES: &str = "Enum and Type representation (3c)";
 #[cfg(test)]
+const NUMBER: &str = "Written in value code (`nodes::capabilities`). A lifted call waits";
+#[cfg(test)]
+const MEMBER_TEXT: &str = "Written by the name of the member (`nodes::texts`). A lifted call waits";
+#[cfg(test)]
 const SERVICES: &str = "Service IDs (6b)";
 
-/// The declarations waiting for Rust bodies.
+/// Bindings ahead of the pinned core (NATIVE-1, hgl_core#950).
+#[cfg(test)]
+#[rustfmt::skip]
+pub(super) const AHEAD: &[super::Deferred] = &[
+    ("native const fn _set_has<T>(store: set<T>, key: T) -> bool", HELD),
+];
+
+/// The declarations with no Rust body in the table.
 #[cfg(test)]
 #[rustfmt::skip]
 pub(super) const DEFERRED: &[super::Deferred] = &[
@@ -40,7 +67,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     buffer_size: i64 = 8_192,
     low_water_mark: i64 = 2_097_152,
     high_water_mark: i64 = 4_194_304
-}() -> BufferPool"#, CAPABILITIES),
+}() -> BufferPool"#, POOLS),
     ("native const fn log(logger: Logger, level: LogLevel, message: str)", CAPABILITIES),
     (r#"native impl const fn schedule(
     capability: Scheduler,
@@ -64,18 +91,18 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("native impl const fn has(store: GlobalState, const key: str) -> bool", CAPABILITIES),
     ("native impl const fn put<V>(store: GlobalState, const key: str, value: V)", CAPABILITIES),
     ("native const fn _store_put<V>(store: GlobalState, const key: str, value: V)", CAPABILITIES),
-    ("native impl const fn len<T>(values: list<T>) -> i64", COLLECTIONS),
-    ("native impl const fn len<T>(values: set<T>) -> i64", COLLECTIONS),
-    ("native impl const fn len<K, V>(values: dict<K, V>) -> i64", COLLECTIONS),
-    ("native impl const fn has<K, V>(store: dict<K, V>, key: K) -> bool", COLLECTIONS),
-    ("native impl const fn has<T>(store: set<T>, key: T) -> bool", COLLECTIONS),
-    ("native impl const fn remove<K, V>(var values: dict<K, V>, key: K)", COLLECTIONS),
-    ("native impl const fn remove<T>(var values: set<T>, key: T)", COLLECTIONS),
+    ("native impl const fn len<T>(values: list<T>) -> i64", LENGTH),
+    ("native impl const fn len<T>(values: set<T>) -> i64", HELD),
+    ("native impl const fn len<K, V>(values: dict<K, V>) -> i64", HELD),
+    ("native impl const fn has<K, V>(store: dict<K, V>, key: K) -> bool", HELD),
+    ("native impl const fn has<T>(store: set<T>, key: T) -> bool", HELD),
+    ("native impl const fn remove<K, V>(var values: dict<K, V>, key: K)", CHANGES),
+    ("native impl const fn remove<T>(var values: set<T>, key: T)", CHANGES),
     ("export native const fn valid<T>(input: endpoint<T>) -> bool", ENDPOINTS),
     ("export native const fn all_valid<T>(input: endpoint<T>) -> bool", ENDPOINTS),
     ("export native const fn modified<T>(input: endpoint<T>) -> bool", ENDPOINTS),
     ("export native const fn delta_value<T>(input: endpoint<T>) -> delta<T>", ENDPOINTS),
-    ("export native const fn removed_value<V, Max, Min>(input: endpoint<rolling_window<V, Max, Min>>) -> V", ENDPOINTS),
+    ("export native const fn removed_value<V, Max, Min>(input: endpoint<rolling_window<V, Max, Min>>) -> V", "Written for input windows (`nodes::values`)"),
     ("export native const fn last_modified<T>(input: endpoint<T>) -> datetime?", ENDPOINTS),
     ("export native const fn invalidate<T>(input: endpoint<T>)", ENDPOINTS),
     ("export native const fn is_active<T>(input: endpoint<T>) -> bool", ACTIVITY),
@@ -92,15 +119,15 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     (r#"native const fn _format<...As, ...Ks>{
     const not_valid: str = "<not valid>",
     const ticked: str = "*",
-}(const fmt_str: str, engine_time: Clock, args: ...endpoint<As>, kwargs: ...{endpoint<Ks>}) -> str"#, FORMAT),
-    ("native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
+}(const fmt_str: str, engine_time: Clock, args: ...endpoint<As>, kwargs: ...{endpoint<Ks>}) -> str"#, LIVE_FORMAT),
+    ("native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEYS),
     ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
-    ("native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
+    ("native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEYS),
     ("native const fn slice_str(text: str, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> str", SLICES),
     ("native const fn slice_bytes(data: bytes, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> bytes", SLICES),
     ("native const fn slice_walk<T>(values: list<T>, step: i64, closed: ClosedEnds, begin: i64?, end: i64?) -> tuple<i64, i64>", SLICES),
-    ("export native const fn append<V>(var values: list<V>, item: V)", COLLECTIONS),
-    ("export native const fn extend<V>(var values: list<V>, items: list<V>)", COLLECTIONS),
+    ("export native const fn append<V>(var values: list<V>, item: V)", CHANGES),
+    ("export native const fn extend<V>(var values: list<V>, items: list<V>)", CHANGES),
     (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,
     keys: set<K>? = null,
@@ -116,6 +143,27 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
           && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
                                                    dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }
           && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> dict<K, R>
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || Ps[arg] in {set<K>, K, atomic<K>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, R, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}) -> R, args: ...{As for f without key}) -> dict<K, R>
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && strip_null(Ps[arg]) in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
+                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || strip_null(Ps[arg]) in {set<K>, K, atomic<K>} }
+          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>}
+                                         || As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
           && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
     (r#"native impl fn map<R, ...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,
@@ -146,6 +194,27 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
           && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
                                                    dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>} }
           && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}), args: ...{As for f without key})
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || Ps[arg] in {set<K>, K, atomic<K>} }
+          && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
+    (r#"native impl fn map<K, ...Ps, ...As, const key: str = "key">{
+    const join: Join = .inner,
+    keys: set<K>? = null,
+}(f: fn(...{Ps}), args: ...{As for f without key})
+    requires any arg in arg_keys(As) { As[arg] in {dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && any arg in arg_keys(As) { As[arg] == set<K> && strip_null(Ps[arg]) in {K, atomic<K>} }
+          && each arg in arg_keys(As) { As[arg] in {Ps[arg], strip_null(Ps[arg]),
+                                                   dict<K, Ps[arg]>, dict<K, strip_null(Ps[arg])>, set<K>} }
+          && each arg in arg_keys(As) { !(As[arg] == set<K>) || strip_null(Ps[arg]) in {set<K>, K, atomic<K>} }
+          && !each arg in arg_keys(As) { As[arg] in {Ps[arg], dict<K, Ps[arg]>}
+                                         || As[arg] == set<K> && Ps[arg] in {K, atomic<K>} }
           && (!(key in arg_keys(Ps)) || Ps[key] == K)"#, MAP),
     (r#"native impl fn map<...Ps, ...As, const key: str = "key">{
     const join: Join = .inner,
@@ -181,15 +250,15 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("native impl const fn add_(lhs: zoned_datetime, rhs: duration) -> zoned_datetime", ZONES),
     ("native impl const fn sub_(lhs: zoned_datetime, rhs: duration) -> zoned_datetime", ZONES),
     (r#"native impl const fn eq_<T>(lhs: T, rhs: T) -> bool
-    requires !compare_(T, T)"#, STRUCTURAL),
+    requires !compare_(T, T)"#, EQUALITY),
     ("native impl const fn eq_(lhs: zoned_datetime, rhs: zoned_datetime, utc: bool = false) -> bool", ZONES),
     (r#"native impl const fn compare_<S>(lhs: S, rhs: S) -> CmpResult
     requires S in abstract struct"#, STRUCTURAL),
     ("native impl const fn convert(value: Type) -> str", TYPES),
     (r#"native impl const fn convert<E>(value: E) -> str
-    requires E in enum"#, TYPES),
+    requires E in enum"#, MEMBER_TEXT),
     (r#"native impl const fn convert<E>(value: E) -> i64
-    requires E in enum"#, TYPES),
+    requires E in enum"#, NUMBER),
     (r#"native impl const fn convert<E, const invalid: InvalidPolicy = .error>(value: i64) -> result<E, error>
     requires E in enum && invalid == .error"#, TYPES),
     (r#"native impl const fn convert<E, const invalid: InvalidPolicy>(value: i64) -> E

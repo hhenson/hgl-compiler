@@ -91,7 +91,7 @@ fn first(all: atomic<list<Asked>>) -> Asked {
 }
 fn outcome(key: tuple<requestor_id, request_id>, to: i64) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
     when modified(key, to) && all_valid(key) && valid(to) {
-        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: [key: ok(to + 1)])
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: {key: ok(to + 1)})
     }
 }
 fn split(one: Asked) -> dict<tuple<requestor_id, request_id>, result<i64, error>> => outcome(one.key, one.to)
@@ -107,8 +107,8 @@ fn optional_request(all: atomic<list<Asked>>) -> Asked? {
     }
 }
 fn reply(one: Asked?) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
-    when one != null {
-        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: [one.key: ok(one.to + 1)])
+    when all_valid(one) && all_valid(one.key) && one != null {
+        return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: {one.key: ok(one.to + 1)})
     }
 }
 adaptor optional_key serves ask { ask = reply(optional_request(listed(ask.requests))) }

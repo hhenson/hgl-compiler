@@ -7,7 +7,7 @@
 //! call that is made of it ([`Call::graph`](crate::wire::Call::graph)).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use hgl_analyser::hir::{Body, ValueCategory};
@@ -22,8 +22,8 @@ use crate::statement;
 use crate::wire::ProgramId;
 use crate::wire::readers::{Collector, take_floats};
 
-/// A graph's body, whole, or the loop that the target's pass budget does
-/// not admit (CTRL-5), which a target reports where it writes the graph.
+/// A graph's body, whole, or the expansion limit exceeded (CTRL-5, CTRL-14),
+/// which a target reports where it writes the graph.
 pub type Lowering = Result<GraphBody, Unwritten>;
 
 /// CTRL-5, FN-16: keep the expansion of each returning loop available to
@@ -32,7 +32,7 @@ pub type Lowering = Result<GraphBody, Unwritten>;
 pub(crate) struct Expansions {
     // GEN-2: several instances can have the same source location. Compare
     // their typed bodies too, including copies of anonymous functions.
-    bodies: HashMap<hgl_diagnostics::Location, Vec<(WrittenBody, Rc<Body>)>>,
+    bodies: HashMap<Option<hgl_diagnostics::Location>, Vec<(WrittenBody, Rc<Body>)>>,
 }
 
 /// GEN-13, UNIT-13: a placed NaN must match its copy, while positive
@@ -54,8 +54,8 @@ impl WrittenBody {
 
 impl Expansions {
     fn record(&mut self, written: &Body, expanded: Body) -> Rc<Body> {
-        // An expanded loop always has at least its iteration local.
-        let bodies = self.bodies.entry(written.locals[0].at).or_default();
+        let first = written.locals.first().map(|first| first.at);
+        let bodies = self.bodies.entry(first).or_default();
         let key = WrittenBody::of(written);
         if let Some((_, body)) = bodies.iter().find(|(original, _)| *original == key) {
             return Rc::clone(body);
@@ -67,11 +67,8 @@ impl Expansions {
 
     /// The body that selection lowering used, with pass-local bindings.
     pub(crate) fn get<'a>(&'a self, written: &'a Body) -> &'a Body {
-        let Some(bodies) = written
-            .locals
-            .first()
-            .and_then(|first| self.bodies.get(&first.at))
-        else {
+        let first = written.locals.first().map(|first| first.at);
+        let Some(bodies) = self.bodies.get(&first) else {
             return written;
         };
         // Only copy the query for a candidate with float literals,
@@ -95,12 +92,14 @@ impl Expansions {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct GraphBody {
-    /// The typed body with the passes of its returning loops written out,
-    /// which have locals of their own (CTRL-5, CTRL-15). `None` where it has
-    /// no such loop: `graph` then names the locals of the body as analysed.
+    /// The typed body with the passes of its returning loops written out, and
+    /// with a `let` for each returning argument that is held, which have locals
+    /// of their own (CTRL-5, CTRL-15, FN-3). `None` where it has neither: `graph` then names the locals of the body as analysed.
     pub expanded: Option<Rc<Body>>,
     /// The graph.
     pub graph: Graph,
+    /// FN-3, RED-2: fixed reduction steps belong to this composition.
+    pub reduction: bool,
 }
 
 impl GraphBody {
@@ -120,6 +119,7 @@ impl GraphBody {
             None
         };
         let expanded = expand_returning_loops(program, selected.as_ref().unwrap_or(body), passes)?;
+        crate::each::check_continuations(program, &expanded, passes)?;
 
         let locals = &expanded.locals;
         let statements = &expanded.statements;
@@ -127,8 +127,14 @@ impl GraphBody {
             let parameter = signature.parameters.get(local);
             parameter.is_some_and(|parameter| !parameter.constant)
         };
+        // FN-14, CTRL-7: what an anonymous function captures is a parameter of
+        // its signature, but its local keeps the kind it has where it is
+        // declared, such as `let`. An adaptor's chosen members are parameters
+        // by kind alone, after its other locals (SVC-10).
         let bound: Vec<usize> = (0..locals.len())
-            .filter(|&local| locals[local].kind == LocalKind::Parameter)
+            .filter(|&local| {
+                local < signature.parameters.len() || locals[local].kind == LocalKind::Parameter
+            })
             .collect();
         let site = Site {
             program,
@@ -172,6 +178,7 @@ impl GraphBody {
                 }
             },
             graph,
+            reduction: false,
         })
     }
 
@@ -190,6 +197,7 @@ pub struct Graphs {
     adaptors: BTreeMap<BodyId, AdaptorBody>,
     /// Graph instances that hold a sink (FN-3).
     sinks: Sinks,
+    dispatch: BTreeMap<BodyId, BTreeSet<ProgramId>>,
 }
 
 impl Graphs {
@@ -209,7 +217,7 @@ impl Graphs {
             let lower = |typed| GraphBody::of(program, instances, readers, typed, passes);
             let (module, declaration) = declared;
             let kind = &program.modules[module].declarations[declaration].kind;
-            let lowered = if matches!(kind, DeclarationKind::Adaptor) {
+            let mut lowered = if matches!(kind, DeclarationKind::Adaptor) {
                 let generics = services.adaptor_generics(id);
                 let typed = (signature, body);
                 let adaptor = services
@@ -222,9 +230,18 @@ impl Graphs {
             } else {
                 lower((signature, body))
             };
+            // FN-3, MAP-7, RED-2: only fixed reductions isolate calls.
+            // Fixed map passes compose in the enclosing graph.
+            if program.core() == Some(module)
+                && matches!(kind, DeclarationKind::Implementation(..))
+                && let Ok(body) = &mut lowered
+            {
+                let name = &program.modules[module].declarations[declaration].name;
+                body.reduction = name == "reduce";
+            }
             graphs.bodies.insert(id, lowered);
         }
-        crate::rounds::mark(program, instances, &mut graphs.bodies);
+        graphs.dispatch = crate::rounds::mark(program, instances, &mut graphs.bodies);
         graphs.sinks = crate::sinks::compute(program, instances, &mut graphs.bodies);
         graphs
     }
@@ -269,6 +286,12 @@ impl Graphs {
         runs: &mut crate::runs::Runs,
     ) {
         crate::sinks::mark_runs(program, instances, &self.sinks, runs);
+    }
+
+    /// GEN-39e.7: programs that supply a dispatch plan here or in a callee.
+    /// No entry means the graph can be wired independently of a program.
+    pub fn dispatch_programs(&self, body: BodyId) -> Option<&BTreeSet<ProgramId>> {
+        self.dispatch.get(&body)
     }
 
     /// The graph of `body`. `None` where it composes none, where analysis

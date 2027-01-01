@@ -5,7 +5,9 @@
 //! (TST-4). Part of the typing pass ([`super`]).
 
 use super::SourceUse;
-use super::braces::AsWritten;
+use super::braces::{
+    AsWritten, contains_braced_literal, contains_field_literal, supplies_field_schema,
+};
 use super::candidates::{Given, Key, Settled, typed_by_place, unreadable, written_tuple};
 use super::modes::Modes;
 use super::written::Written;
@@ -28,7 +30,7 @@ use super::fit::{no_context, open, whole};
 use super::operands::{Read, takes_its_type, ungrouped, written_null};
 use super::operators::{bare_result_parameter, has_generic_configuration_default};
 use super::read_state::ExpressionFit;
-use super::requests::from_place;
+use super::requests::{from_place, public_inputs};
 use super::{BOOL, Typer};
 use crate::hir::{
     Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
@@ -93,7 +95,7 @@ impl<'a> Typer<'a> {
                 // LEX-7: 2^63 is an integer only as the operand of a
                 // minus, where the two are the least `i64`.
                 if config.is_none()
-                    && crate::constant::is_least_magnitude(operand.body(), operand.used)
+                    && crate::body::walk::is_least_magnitude(operand.body(), operand.used)
                 {
                     return (
                         ExprKind::Literal(Value::Int(i64::MIN)),
@@ -138,12 +140,26 @@ impl<'a> Typer<'a> {
     /// and any configuration.
     fn negation(
         &mut self,
-        (operator, at): (UnaryOperator, Location),
+        operator: (UnaryOperator, Location),
         identity: Option<OperatorRef>,
         only: Given,
+        written: (Vec<Given>, bool, bool),
+        expected: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_negation(operator, identity, only, written, expected)
+        })
+    }
+
+    fn read_negation(
+        &mut self,
+        (operator, at): (UnaryOperator, Location),
+        identity: Option<OperatorRef>,
+        mut only: Given,
         (mut given, faulty, configured): (Vec<Given>, bool, bool),
         expected: Option<&Type>,
     ) -> (ExprKind, Type) {
+        self.type_pack_operand(&mut only);
         let (rule, unjudged) = match operator {
             UnaryOperator::Not => ("OPS-5", BOOL),
             UnaryOperator::Negate => ("OPS-1", Type::Unknown),
@@ -175,7 +191,8 @@ impl<'a> Typer<'a> {
         if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
-            && matches!(only.value.ty, Type::Unknown)
+            && (matches!(only.value.ty, Type::Unknown) && self.listed_value(&only.value).is_none()
+                || self.pending_brace(&only.value))
         {
             self.retain_read(Read::Symbol, only.source().at(), only.source().view());
             return (
@@ -195,7 +212,9 @@ impl<'a> Typer<'a> {
         // A nullable operand is an operand as another is: no candidate
         // takes one unless the usual read supplies it (ERR-12).
         let identity = identity.filter(|_| {
-            matches!(only.value.ty, Type::Nullable(_)) || !unjudged_operand(&only.value.ty)
+            matches!(only.value.ty, Type::Nullable(_))
+                || !unjudged_operand(&only.value.ty)
+                || self.listed_value(&only.value).is_some()
         });
         let Some(identity) = identity else {
             if !configured {
@@ -239,8 +258,32 @@ impl<'a> Typer<'a> {
         }
         // The link inside the one being read, as its left operand.
         let mut inside: Option<Expr> = None;
+        // GEN-14, condition 3: a rejected application is not read again
+        // as a comparison. The run of comparisons that begins at its name
+        // has no type, and nothing more is reported of it.
+        let mut rejected = links.last().is_some_and(|link| {
+            self.env
+                .program
+                .is_rejected_application(link.owner, link.used)
+        });
         loop {
             let link = links.pop().expect("never empty");
+            rejected = rejected && binary(&link).is_some_and(BinaryOperator::is_comparison);
+            if rejected {
+                self.rejected_link(&link);
+                if links.is_empty() {
+                    return (ExprKind::Unread, Type::Unknown);
+                }
+                self.forget();
+                inside = Some(Expr {
+                    kind: ExprKind::Unread,
+                    ty: Type::Unknown,
+                    at: link.at(),
+                    category: ValueCategory::Unsettled,
+                    widened: false,
+                });
+                continue;
+            }
             // The type the place expects is of the whole chain, which
             // is its outermost link: a link inside is an operand, read
             // as an argument is.
@@ -263,8 +306,32 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-14: whether `node` is the name of a generic type or callable
+    /// whose `<` the resolver has rejected as a malformed application.
+    pub(super) fn rejected_application(&self, node: &SourceUse) -> bool {
+        node.parent().is_some_and(|parent| {
+            parent.operand(Operand::Left).as_ref() == Some(node)
+                && self
+                    .env
+                    .program
+                    .is_rejected_application(parent.owner, parent.used)
+        })
+    }
+
+    /// One comparison of a rejected application (GEN-14): what it writes
+    /// after its operator is read for its own errors, with nothing asked
+    /// of its type.
+    fn rejected_link(&mut self, link: &SourceUse) {
+        let entries = link.configuration().map(|(_, value)| value);
+        let operands: Vec<_> = entries.chain(link.operand(Operand::Right)).collect();
+        for operand in operands {
+            self.read_source(&operand, Some(&Type::Unknown));
+        }
+    }
+
     /// True when the expression at `node` is one that gives a trace:
-    /// an `eval`, a local one is bound to, or a block producing one.
+    /// an `eval`, a local one is bound to, or a block or an `if` producing
+    /// one (CTRL-10).
     fn gives_trace(&mut self, node: &SourceUse) -> bool {
         let node = &ungrouped(node.clone());
         match node.term() {
@@ -276,25 +343,30 @@ impl<'a> Typer<'a> {
                 let Some(tail) = node.tail() else {
                     return false;
                 };
-                if self.gives_trace(&tail) {
-                    return true;
-                }
-                if !self.may_return_trace(node, &mut Vec::new(), &mut HashSet::new())
-                    || !self.may_reread()
-                {
-                    return false;
-                }
                 // The block may declare the local that its tail reads.
-                let mark = self.mark();
-                let value = self.read_source(node, None);
-                self.take_back(mark, false);
-                matches!(value.ty, Type::Trace { .. })
+                self.gives_trace(&tail) || self.reads_as_trace(node)
             }
+            // CTRL-16: a condition on a type leaves one branch, so the `if`
+            // is read whole and not each branch alone.
+            _ if node.conditional() => self.reads_as_trace(node),
             _ if node.is_name() => self
                 .source_local(node)
                 .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Trace { .. })),
             _ => false,
         }
+    }
+
+    /// TST-4: whether `node`, read here and taken back, is a trace. It is
+    /// read only where one of its values can be one (EXPR-5).
+    fn reads_as_trace(&mut self, node: &SourceUse) -> bool {
+        if !self.may_return_trace(node, &mut Vec::new(), &mut HashSet::new()) || !self.may_reread()
+        {
+            return false;
+        }
+        let mark = self.mark();
+        let value = self.read_source(node, None);
+        self.take_back(mark, false);
+        matches!(value.ty, Type::Trace { .. })
     }
 
     /// TST-4, EXPR-5: follow block-local aliases to their initializers
@@ -372,7 +444,7 @@ impl<'a> Typer<'a> {
     /// (TST-4). TST-3: a trace is "compared with `==` or `!=` against a
     /// trace written out or another eval". The side that gives a trace
     /// says what the other is: a sequence written out is read as a
-    /// trace of the same cells. TST-7: the two are of one style.
+    /// trace of the same cells and notation (TST-7).
     fn trace_comparison(
         &mut self,
         operator: BinaryOperator,
@@ -422,48 +494,8 @@ impl<'a> Typer<'a> {
             let left = self.fit(left, &expected, "the trace it is compared with");
             (left, right)
         };
-        // TST-5, TIME-9a.3: a test can replay a concrete input through
-        // an abstract parameter, but can only observe the declared delta.
-        for (expected, trace) in [(&left, &right), (&right, &left)] {
-            if let ExprKind::Trace(cells) = &expected.kind
-                // TYPE-16: atomic<S> publishes S itself. Only a distinct
-                // delta cell retains a structural endpoint to inspect.
-                && let Type::Trace { cell, .. } = &trace.ty
-                && let Type::Delta(payload) = cell.as_ref()
-                && super::held::has_abstract_child(self.env.program, payload)
-            {
-                for cell in cells {
-                    if !cell.publication.is_delta()
-                        && let Some(value) = &cell.value
-                        && !matches!(value.kind, ExprKind::Literal(Value::Null))
-                    {
-                        self.results.diagnostics.emit(error(
-                            Category::Type,
-                            codes::TYPE_MISMATCH,
-                            value.at,
-                            format!(
-                                "a trace of `{payload}` has no whole value to compare, use a delta"
-                            ),
-                            "TST-5",
-                        ));
-                    }
-                }
-            }
-        }
-        // TST-7: "Within one eval all inputs and expectation use the
-        // same dense/timed style", reported at the later trace.
-        if let (
-            Type::Trace {
-                style: Some(first), ..
-            },
-            Type::Trace {
-                style: Some(later), ..
-            },
-        ) = (&left.ty, &right.ty)
-            && !first.same_notation(*later)
-        {
-            self.trace_style(right.at, *first, *later);
-        }
+        self.trace_expectation(&left, &right, true);
+        self.trace_expectation(&right, &left, false);
         if let Some(config) = config {
             if self.results.diagnostics.len() == reported
                 && matches!(
@@ -489,6 +521,61 @@ impl<'a> Typer<'a> {
             negated: operator == BinaryOperator::NotEqual,
         };
         (kind, BOOL)
+    }
+
+    /// CTRL-10, TST-5, TST-7: follow only the values a comparison operand
+    /// can yield. A second recording has its own inputs and notation.
+    fn trace_expectation(&mut self, expected: &Expr, trace: &Expr, expected_first: bool) {
+        if let Some(arms) = expected.kind.branch_values() {
+            for arm in arms {
+                self.trace_expectation(arm, trace, expected_first);
+            }
+            return;
+        }
+        let ExprKind::Trace(cells) = &expected.kind else {
+            return;
+        };
+        let Type::Trace { cell, style } = &trace.ty else {
+            return;
+        };
+        // TIME-9a.3, TYPE-16: atomic<S> publishes S itself. Only a
+        // distinct delta cell retains a structural endpoint to inspect.
+        if let Type::Delta(payload) = cell.as_ref()
+            && super::held::has_abstract_child(self.env.program, payload)
+        {
+            for cell in cells {
+                if !cell.publication.is_delta()
+                    && let Some(value) = &cell.value
+                    && !matches!(value.kind, ExprKind::Literal(Value::Null))
+                {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        value.at,
+                        format!(
+                            "a trace of `{payload}` has no whole value to compare, use a delta"
+                        ),
+                        "TST-5",
+                    ));
+                }
+            }
+        }
+        // TST-7: report at the later trace, in either operand order.
+        if let (
+            Some(run),
+            Type::Trace {
+                style: Some(written),
+                ..
+            },
+        ) = (style, &expected.ty)
+            && !run.same_notation(*written)
+        {
+            if expected_first {
+                self.trace_style(trace.at, *written, *run);
+            } else {
+                self.trace_style(expected.at, *run, *written);
+            }
+        }
     }
 
     /// Reports a trace of one style where the eval it belongs to has
@@ -660,8 +747,9 @@ impl<'a> Typer<'a> {
         // selected. EXPR-13: "left operand, configuration entries in
         // their written order, then right operand".
         let braced_left = if read.is_none()
-            && super::braces::contains_braced_literal(left.view())
-            && !super::braces::contains_braced_literal(right.view())
+            && contains_braced_literal(left.view())
+            // EXPR-19, TYPE-5: a set or dictionary can itself give evidence.
+            && (!contains_braced_literal(right.view()) || contains_field_literal(left.view()))
             && let Some(identity) = identity
         {
             // The configuration and the right operand are evidence alone here,
@@ -776,7 +864,7 @@ impl<'a> Typer<'a> {
         entries: &[Given],
         place: Option<&Type>,
     ) -> Given {
-        if super::braces::contains_braced_literal(right.view())
+        if contains_braced_literal(right.view())
             && let (Some(identity), Some(left)) = (identity, left)
         {
             let evidence = |_: &mut Self| (entries.to_vec(), left.clone());
@@ -840,6 +928,9 @@ impl<'a> Typer<'a> {
     ) -> Option<Type> {
         let mark = self.mark();
         let (mut given, other) = evidence(self);
+        // EXPR-13: the left operand may assign a local before the real
+        // right read. Its declared type is evidence even if this trial
+        // reports it unassigned. Roll back the trial before reading in order.
         let schema = if whole(other.ty()) && !open(other.ty()) {
             let target = given.len() + position;
             given.push(other);
@@ -850,7 +941,12 @@ impl<'a> Typer<'a> {
             None
         };
         self.take_back(mark, false);
-        schema
+        // TYPE-5, EXPR-9: only field names take a struct schema. Keep
+        // concrete collection places for a single reading of their entries.
+        schema.filter(|ty| {
+            !ty.any_part(&super::held::plain_struct, &|_| false)
+                || supplies_field_schema(node.view(), ty)
+        })
     }
 
     /// EXPR-6: read the right operand with the facts that hold on the
@@ -1330,13 +1426,28 @@ impl<'a> Typer<'a> {
     /// candidate calls."
     pub(super) fn symbol(
         &mut self,
+        operator: (BinaryOperator, Location),
+        identity: Option<OperatorRef>,
+        operands: (Given, Given),
+        written: (Vec<Given>, bool, bool),
+        place: Option<&Type>,
+    ) -> (ExprKind, Type) {
+        self.with_given_entries(|typer| {
+            typer.read_symbol(operator, identity, operands, written, place)
+        })
+    }
+
+    fn read_symbol(
+        &mut self,
         (operator, at): (BinaryOperator, Location),
         identity: Option<OperatorRef>,
-        (left, right): (Given, Given),
+        (mut left, mut right): (Given, Given),
         (entries, faulty, configured): (Vec<Given>, bool, bool),
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         use BinaryOperator as Op;
+        self.type_pack_operand(&mut left);
+        self.type_pack_operand(&mut right);
         let comparison = matches!(
             operator,
             Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual
@@ -1346,7 +1457,9 @@ impl<'a> Typer<'a> {
             form: Form::Binary(operator),
             text: operator.symbol(),
             at,
-            rule: if comparison || matches!(operator, Op::Compare) {
+            rule: if operator == Op::Membership {
+                "EXPR-21"
+            } else if comparison || matches!(operator, Op::Compare) {
                 "OPS-2"
             } else if logic {
                 "OPS-5"
@@ -1356,7 +1469,7 @@ impl<'a> Typer<'a> {
             // What the symbol gives when no candidate is selected: a
             // comparison is a bool whichever candidate it is, and so is a
             // Boolean form.
-            unjudged: if comparison || logic {
+            unjudged: if comparison || logic || operator == Op::Membership {
                 BOOL
             } else {
                 Type::Unknown
@@ -1381,17 +1494,6 @@ impl<'a> Typer<'a> {
         // ERR-2: a tag takes its type from the candidate just like a
         // contextual literal. Only a written null tests presence.
         let stands_alone = |operand: &Given| presence && written_null(operand.source());
-        let as_written = |operand: &Given| {
-            stands_alone(operand)
-                || !operand.by_place
-                    && match &operand.value.ty {
-                        Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
-                        // TYPE-8: mixed box equality compares the exact
-                        // contained types without selecting a payload operator.
-                        Type::Nullable(_) | Type::Scalar(Scalar::Any) => equality,
-                        ty => unjudged_operand(ty) || !whole(ty),
-                    }
-        };
         // GEN-7: an operand that is a generic parameter of the enclosing
         // declaration has the operations its requirements state:
         // `lhs + rhs` under `requires add_(T, T) -> T`.
@@ -1409,16 +1511,28 @@ impl<'a> Typer<'a> {
                 (symbol.form, symbol.at),
             );
         }
+        let as_written = |operand: &Given| {
+            stands_alone(operand)
+                || !operand.by_place
+                    && self.listed_value(&operand.value).is_none()
+                    && match &operand.value.ty {
+                        Type::Nullable(payload) if beside_null => open(payload) || !whole(payload),
+                        // TYPE-8: mixed box equality compares the exact
+                        // contained types without selecting a payload operator.
+                        Type::Nullable(_) | Type::Scalar(Scalar::Any) => equality,
+                        ty => unjudged_operand(ty) || !whole(ty),
+                    }
+        };
         let blocked = as_written(&left) || as_written(&right);
         // A graph operand may gain its type during instance selection
         // (GEN-7). Keep the identity when only the types of already-read
         // operands prevent selection, and leave intrinsic forms alone.
-        if blocked
-            && self.modes.graph()
+        if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
+            && (blocked || self.pending_brace(&left.value) || self.pending_brace(&right.value))
             && [&left, &right].into_iter().all(|operand| {
-                !operand.by_place
+                (!operand.by_place || self.pending_brace(&operand.value))
                     && !stands_alone(operand)
                     && (!as_written(operand) || !whole(&operand.value.ty))
             })
@@ -1532,6 +1646,17 @@ impl<'a> Typer<'a> {
             return (self.unselected(given, symbol.form), symbol.unjudged);
         }
         self.call_symbol(symbol, identity, given)
+    }
+
+    /// GEN-7, EXPR-9: braces already identify a set or dictionary, but a
+    /// graph entry can still determine its type. An empty literal waiting
+    /// only for a candidate's parameter must go through selection now.
+    fn pending_brace(&self, value: &Expr) -> bool {
+        matches!(
+            (&value.kind, &value.ty),
+            (ExprKind::Sequence(_), Type::Set(_)) | (ExprKind::Pairs(_), Type::Dict { .. })
+        ) && !whole(&value.ty)
+            && super::shared_packs::waiting_for_part(self, value)
     }
 
     /// Select a graph symbol once its operands have settled (GEN-5, GEN-7).
@@ -1673,6 +1798,7 @@ impl<'a> Typer<'a> {
                         constant: None,
                         key,
                         by_place: typed_by_place(&node),
+                        alone: None,
                         by_function: false,
                         type_evidence: true,
                         gives_on: None,
@@ -1944,7 +2070,7 @@ impl<'a> Typer<'a> {
             return false;
         }
         if !self.env.instance().is_empty() {
-            return never_null(&operand.ty);
+            return never_null(&operand.ty) && !self.declared_optional_input(operand);
         }
         // GEN-7: what an operator gives is each instance's to select, and
         // one may select a candidate that gives a `T?` or a result.
@@ -1993,6 +2119,8 @@ impl<'a> Typer<'a> {
     /// first reading was taken back is read again with the other's
     /// type before it.
     fn operands_as_written(&mut self, left: Given, right: Given, presence: bool) -> (Expr, Expr) {
+        let left = self.operand_beside(left, &right.value.ty);
+        let right = self.operand_beside(right, &left.value.ty);
         let left_null = presence && written_null(left.source());
         let right_null = presence && written_null(right.source());
         // An operand read again: as the other's type where it takes its
@@ -2136,6 +2264,10 @@ impl<'a> Typer<'a> {
         let retried = (by_place || !whole(&value.ty))
             && self.results.diagnostics.len() == mark.results.diagnostics
             && self.may_reread();
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+        let alone = (clean && !by_place && !retried)
+            .then(|| self.alone(&node, &value))
+            .flatten();
         if retried {
             self.take_back(mark, true);
         }
@@ -2143,6 +2275,7 @@ impl<'a> Typer<'a> {
             constant: None,
             key: Key::Position(position),
             by_place,
+            alone,
             by_function: false,
             type_evidence: true,
             gives_on: None,
@@ -2316,8 +2449,9 @@ impl<'a> Typer<'a> {
             }
             given.push(self.give(key, value));
         }
-        self.constants_given(&given, public);
-        let faulty = self.results.diagnostics.len() != reported
+        let failed = self.constants_given(&given, public);
+        let faulty = failed
+            || self.results.diagnostics.len() != reported
             || given
                 .iter()
                 .any(|given| !given.by_place && open(&given.value.ty));
@@ -2329,7 +2463,9 @@ impl<'a> Typer<'a> {
     ///
     /// GEN-8: "The value a call gives a generic value parameter is a
     /// compile-time constant ... Any other rejects."
-    pub(super) fn constants_given(&mut self, given: &[Given], public: &Signature) {
+    /// Return whether an option failed, including one already reported.
+    pub(super) fn constants_given(&mut self, given: &[Given], public: &Signature) -> bool {
+        let mut failed = false;
         for given in given {
             let Key::Generic(name) = &given.key else {
                 continue;
@@ -2340,12 +2476,28 @@ impl<'a> Typer<'a> {
             // Its type is the candidate's to say (GEN-6): it is read as a
             // value of that once the candidate is (`instance`). Whether
             // it is a constant at all is asked here, once.
-            let value = self.source_constant(given.source(), None);
+            // GEN-8c, EXPR-10: an option can be a call on constants.
+            let value = self.computed_constant(given.source(), None);
             if let Some(why) = self.not_constant(&value, given.source().view(), None) {
-                let report = why.report(given.source().at(), &format!("`{name}`"));
+                failed = true;
+                let at = given.source().at();
+                // ERR-9, UNIT-13: do not repeat the enclosing constant's
+                // evaluation failure at the option that caused it.
+                if matches!(why, crate::constant::Refused::Fails)
+                    && self.results.diagnostics.as_slice().iter().any(|prior| {
+                        prior.code == Code::Catalogued(codes::CONSTANT_FAILURE)
+                            && prior.primary.file == at.file
+                            && prior.primary.span.start <= at.span.start
+                            && prior.primary.span.end >= at.span.end
+                    })
+                {
+                    continue;
+                }
+                let report = why.report(at, &format!("`{name}`"));
                 self.results.diagnostics.emit(report);
             }
         }
+        failed
     }
 
     /// EXPR-20, GEN-10b: give the whole selection the same allowance as
@@ -2433,8 +2585,9 @@ impl<'a> Typer<'a> {
         // An implicit configuration default can read the operator's
         // generics without changing what the symbol asks of its candidates.
         let has_default = has_generic_configuration_default(public);
-        let (requested, among, operator_generics) = if said || has_default {
-            from_place(public, symbol.place.as_ref(), &mut found);
+        let (requested, result_sets, operator_generics) = if said || has_default {
+            let supplied = public_inputs(public, &given);
+            from_place(public, symbol.place.as_ref(), &supplied, &mut found);
             let requested = self.argument_output_requested(operator, public, found, &given, said);
             if let Some(unfit) = &requested.unfit {
                 self.results
@@ -2443,29 +2596,37 @@ impl<'a> Typer<'a> {
                 return (self.unselected(given, symbol.form), symbol.unjudged);
             }
             if said {
-                (requested.place, requested.among, requested.call_generics)
+                let sets = Ok(requested.result_sets);
+                (requested.place, sets, requested.call_generics)
             } else {
                 (
                     None,
-                    self.result_among(operator, public, &[], &own_generics),
+                    self.listed_sets(operator, public, &[], &own_generics, None),
                     requested.call_generics,
                 )
             }
         } else {
             (
                 None,
-                self.result_among(operator, public, &[], &own_generics),
+                self.listed_sets(operator, public, &[], &own_generics, None),
                 Vec::new(),
             )
+        };
+        let Ok(result_sets) = result_sets else {
+            self.results
+                .diagnostics
+                .emit(crate::key_types::storage_limit(symbol.at));
+            return (self.unselected(given, symbol.form), symbol.unjudged);
         };
         // GEN-5c condition 6: as a named call's place is.
         let lifted = (symbol.place.as_ref())
             .filter(|_| self.modes.lifts_call(symbol.at))
             .map(|place| self.lifted_symbol_place(public, place));
         let wanted = Wanted {
+            named_spread: None,
             said: None,
             place: requested.as_ref().or(symbol.place.as_ref()),
-            among,
+            among: super::requirements::intersect_results(result_sets.iter().cloned()),
             explicit_result: false,
             lifted: lifted.map(|lifted| lifted.asking(requested.as_ref())),
             callback: None,
@@ -2512,6 +2673,7 @@ impl<'a> Typer<'a> {
                 operator,
                 &given,
                 (&wanted, None, &operator_generics),
+                (&result_sets, &[]),
                 (symbol.form, written, symbol.at),
                 (untold, provisional),
             );
@@ -2657,26 +2819,32 @@ impl<'a> Typer<'a> {
         if let Some(place) = &symbol.place {
             takes = format!("{takes} to give `{place}`");
         }
-        let missing = if symbol.text == CoreName::GetAttr.identity()
+        let missing = if selected.is_empty()
+            && symbol.text == CoreName::GetAttr.identity()
             && let [base, name] = given.as_slice()
             && let ExprKind::Literal(crate::hir::Value::Str(name)) = &name.value.kind
         {
-            super::places::missing_member(&base.value.ty, name, symbol.at)
+            self.missing_read(&base.value, name, symbol.at)
         } else {
             None
         };
-        if let Some(missing) = missing.filter(|_| selected.is_empty()) {
+        if let Some(missing) = missing {
             self.results.diagnostics.emit(missing);
             return (ExprKind::Unread, Type::Unknown);
         }
         let diagnostic = if selected.is_empty() {
-            error(
-                Category::Operator,
-                codes::OPERATOR_NO_CANDIDATE,
-                symbol.at,
-                format!("`{}` takes no {takes}", symbol.text),
-                symbol.rule,
-            )
+            (!declaration_rejection)
+                .then(|| self.unordered_comparison(symbol.text, symbol.at, &given))
+                .flatten()
+                .unwrap_or_else(|| {
+                    error(
+                        Category::Operator,
+                        codes::OPERATOR_NO_CANDIDATE,
+                        symbol.at,
+                        format!("`{}` takes no {takes}", symbol.text),
+                        symbol.rule,
+                    )
+                })
         } else {
             let name = &program.modules[operator.module].declarations[operator.declaration].name;
             let mut diagnostic = error(
@@ -2706,6 +2874,11 @@ impl<'a> Typer<'a> {
         if selected.is_empty() && self.rejected_tags(symbol.form, &mut given) {
             return (self.unselected(given, symbol.form), Type::Unknown);
         }
+        let diagnostic = if selected.is_empty() {
+            self.with_missing_settings(diagnostic, operator, &candidates, (&given, &wanted))
+        } else {
+            diagnostic
+        };
         if declaration_rejection || self.uses_generic_field(&given, wanted.place) {
             // GEN-7b: a generic argument or field type decides selection.
             self.report_branch_admission(diagnostic);

@@ -28,7 +28,7 @@ const HGRAPH_COMMIT: &str = include_str!("../../../../HGRAPH_COMMIT").trim_ascii
 /// Check the stamp of the SDK as installed in the release tree.
 fn pinned_stamp(sdk: &Path, build: &str) -> Result<()> {
     let path = sdk.join("hgl-sdk.txt");
-    let stamp = crate::sdk_stamp::Stamp::read(&path)
+    let stamp = hgl_stamp_and_path::Stamp::read(&path)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     stamp
         .verify(HGRAPH_TAG, HGRAPH_COMMIT, Some(build))

@@ -15,11 +15,11 @@ fn echo(b: Beside) -> Beside {
 
 test count_windows_whole {
     assert eval echo(b: [
-        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1), tag: 1),
         Beside(xs: [], tag: 3),
     ]) == [
-        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1),
-        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), tag: 3),
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1), tag: 1),
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: {0,}, size_modified: 0), tag: 3),
     ]
     # A first whole `[]` changes no position.
     assert eval echo(b: [Beside(xs: [], tag: 2)]) == [
@@ -41,12 +41,12 @@ fn echo_timed(b: Timed) -> Timed {
 
 test duration_windows_whole {
     assert eval echo_timed(b: [
-        0s: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        0s: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: 7}, size_modified: 1), tag: 1),
         5us: Timed(xs: [], tag: 3),
     ]) == [
-        0s: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        0s: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: 7}, size_modified: 1), tag: 1),
         3us: delta<Timed>(),
-        5us: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(removed: [0], size_modified: 0), tag: 3),
+        5us: delta<Timed>(xs: delta<list<rolling_window<i64, 2us, 0s>>>(removed: {0,}, size_modified: 0), tag: 3),
     ]
 }
 
@@ -63,9 +63,9 @@ fn echo_paired(b: Paired) -> Paired {
 
 test tuple_windows_whole {
     let arrived: delta<tuple<list<rolling_window<i64, 3, 1>>, i64>> =
-        (delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), null)
+        (delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1), null)
     let emptied: delta<tuple<list<rolling_window<i64, 3, 1>>, i64>> =
-        (delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), 3)
+        (delta<list<rolling_window<i64, 3, 1>>>(removed: {0,}, size_modified: 0), 3)
     assert eval echo_paired(b: [delta<Paired>(pair: arrived), Paired(pair: ([], 3))]) == [
         delta<Paired>(pair: arrived),
         delta<Paired>(pair: emptied),
@@ -90,18 +90,18 @@ fn echo_tupled(r: tuple<Beside, i64>) -> tuple<Beside, i64> {
 }
 
 test nested_windows_whole {
-    let arrived = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1)
-    let emptied = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), tag: 3)
+    let arrived = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1), tag: 1)
+    let emptied = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: {0,}, size_modified: 0), tag: 3)
     assert eval echo_outer(b: [delta<Outer>(inner: arrived), Outer(inner: Beside(xs: [], tag: 3))]) == [
         delta<Outer>(inner: arrived),
         delta<Outer>(inner: emptied),
     ]
     assert eval echo_rows(r: [
-        delta<list<Beside>>(updated: [0: arrived], size_modified: 1),
+        delta<list<Beside>>(updated: {0: arrived}, size_modified: 1),
         [Beside(xs: [], tag: 3)],
     ]) == [
-        delta<list<Beside>>(updated: [0: arrived], size_modified: 1),
-        delta<list<Beside>>(updated: [0: emptied]),
+        delta<list<Beside>>(updated: {0: arrived}, size_modified: 1),
+        delta<list<Beside>>(updated: {0: emptied}),
     ]
     let first: delta<tuple<Beside, i64>> = (arrived, null)
     let second: delta<tuple<Beside, i64>> = (emptied, 5)
@@ -112,13 +112,13 @@ test nested_windows_whole {
 const fn second(items: list<tuple<datetime, delta<Beside>>>) -> bool {
     return items[1] == (
         earliest_start + 1us,
-        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: [0], size_modified: 0), tag: 3),
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(removed: {0,}, size_modified: 0), tag: 3),
     )
 }
 
 test publications_after_whole {
     let v = eval echo(b: [
-        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1),
+        delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1), tag: 1),
         Beside(xs: [], tag: 3),
     ])
     assert second(v)
@@ -143,13 +143,13 @@ fn shape(b: Beside) -> str {
 fn mapped(r: list<Beside>) -> list<str> => map(shape, r)
 
 test mapped_after_whole {
-    let arrived = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: [0: 7], size_modified: 1), tag: 1)
+    let arrived = delta<Beside>(xs: delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 7}, size_modified: 1), tag: 1)
     assert eval mapped(r: [
-        delta<list<Beside>>(updated: [0: arrived], size_modified: 1),
+        delta<list<Beside>>(updated: {0: arrived}, size_modified: 1),
         [Beside(xs: [], tag: 3)],
     ]) == [
-        delta<list<str>>(updated: [0: "({,}, 1, 1)"], size_modified: 1),
-        delta<list<str>>(updated: [0: "({0,}, 0, 3)"]),
+        delta<list<str>>(updated: {0: "({,}, 1, 1)"}, size_modified: 1),
+        delta<list<str>>(updated: {0: "({0,}, 0, 3)"}),
     ]
 }
 

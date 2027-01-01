@@ -168,7 +168,7 @@ fn a_window_is_all_valid_and_its_value_a_list() {
         "    when { return 1 }\n",
         "}\n",
         "fn not_lifted(reading: i64) -> i64 => listed(collect(reading))\n",
-        "fn not_a_window(readings: rolling_window<i64, 3, 2>) -> rolling_window<i64, 3, 2> {\n",
+        "fn not_a_window(readings: rolling_window<i64, 3, 2>) -> rolling_window<i64, 4, 2> {\n",
         "    when { return readings }\n",
         "}\n",
         "fn scalar(reading: f64) -> bool {\n",
@@ -541,7 +541,7 @@ fn a_value_candidate_takes_a_windows_connection_as_its_list() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:16:73 type/type.mismatch EXPR-5",
+            "m.hgl:16:56 operator/operator.no_candidate GEN-5",
             "m.hgl:17:57 operator/operator.no_candidate GEN-5",
             "m.hgl:18:60 operator/operator.no_candidate GEN-5",
         ],

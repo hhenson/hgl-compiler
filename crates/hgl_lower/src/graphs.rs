@@ -5,21 +5,13 @@
 //! loop body as a child graph with these (CTRL-2, CTRL-7, CTRL-11,
 //! CTRL-14, CTRL-15).
 
-use crate::calls::{
-    LeftOut, applied_field_default, field_default, left_out, may_fail, reads_native,
-};
-use crate::instances::Instances;
-use crate::selection::{Built, BuiltIn};
-use crate::wire::{ProgramId, programs};
-use hgl_analyser::LayoutChecks;
+use crate::calls::may_fail;
+use crate::wired_calls::matters;
 use hgl_analyser::hir::{
-    Argument, Body, Callee, Case, Expr, ExprKind, IfInference, LabelValue, Local, LocalId, Node,
-    Stmt, Value, ValueCategory, walk_block_nodes_if, walk_statement_nodes,
+    Callee, Case, Expr, ExprKind, IfInference, Local, LocalId, Node, Stmt, Value, ValueCategory,
+    walk_block_nodes_if, walk_statement_nodes,
 };
-use hgl_analyser::{
-    Detail, Injectable, LocalKind, Phase, Program, Scalar, Type, dispatch_choices,
-    dispatch_selector,
-};
+use hgl_analyser::{LocalKind, Phase, Program, Type};
 use hgl_diagnostics::Location;
 
 /// EXPR-6: a scalar binary expression evaluates its right operand on every
@@ -65,7 +57,9 @@ pub fn alternative_statements(otherwise: Option<&Expr>) -> Vec<Stmt> {
     match otherwise {
         None => Vec::new(),
         Some(Expr {
-            kind: ExprKind::Block { statements, value },
+            kind: ExprKind::Block {
+                statements, value, ..
+            },
             ..
         }) => {
             let mut all = statements.clone();
@@ -79,12 +73,46 @@ pub fn alternative_statements(otherwise: Option<&Expr>) -> Vec<Stmt> {
 /// True where some path through `statements` has a `return`, at any
 /// depth.
 pub fn may_return(statements: &[Stmt]) -> bool {
+    has_return(statements, None, false)
+}
+
+/// CTRL-5, CTRL-6: only a selectable arm can take the parent continuation.
+pub(crate) fn switch_returns(cases: &[Case], default: Option<&[Stmt]>, covered: bool) -> bool {
+    cases.iter().any(|case| may_return(&case.body)) || !covered && default.is_some_and(may_return)
+}
+
+/// CTRL-6, CTRL-14: a covered default still wires, but cannot return
+/// from the enclosing graph. Skip that path even inside a block or an if.
+fn has_return(body: &[Stmt], tail: Option<&Expr>, temporal: bool) -> bool {
     let mut found = false;
-    hgl_analyser::hir::walk_statement_nodes(statements, &mut |node| {
-        found |= matches!(
-            node,
-            hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
-        );
+    walk_block_nodes_if(body, tail, &mut |node| {
+        if found {
+            return false;
+        }
+        match node {
+            Node::Statement(Stmt::Switch {
+                selector,
+                cases,
+                default,
+                covered,
+                ..
+            }) => {
+                let nested = temporal && !selector.is_connection();
+                found = has_return(&[], Some(selector), temporal)
+                    || cases
+                        .iter()
+                        .any(|case| has_return(&case.body, None, nested))
+                    || !covered
+                        && default
+                            .as_deref()
+                            .is_some_and(|arm| has_return(arm, None, nested));
+                return false;
+            }
+            Node::Statement(Stmt::Return { .. }) => found = !temporal,
+            Node::Expression(expr) if temporal => found = returning_temporal_if(expr),
+            _ => {}
+        }
+        !found
     });
     found
 }
@@ -122,6 +150,12 @@ pub(crate) struct ArgumentReturn<'s> {
     /// on every path is its statements. Another is its statements and then
     /// the statement with the branch's value in the `if`'s place.
     pub(crate) arms: [Vec<Stmt>; 2],
+    /// Which branch goes on. The other has the `return`.
+    pub(crate) continuing: usize,
+    /// The second branch returns and does work whose order can show: it belongs
+    /// after the first one's value and before what else the statement evaluates
+    /// (FN-3), which `arms` has together. [`held_argument`] keeps them apart.
+    pub(crate) held: bool,
 }
 
 /// The one test of whether [`crate::statement::lower`] writes `statement`
@@ -165,7 +199,7 @@ pub(crate) fn argument_arms<'s>(
     condition.walk_nodes(&mut |node| named_in(node, &mut named, &mut declared));
     let mut arm = |branch: &Expr| {
         let (statements, value) = parts(branch);
-        if always_returns(program, statements) {
+        if always_returns(statements) {
             return Some((statements.to_vec(), false));
         }
         if may_return(statements) || returning(value) {
@@ -187,6 +221,7 @@ pub(crate) fn argument_arms<'s>(
     if earlier.iter().any(|local| named.contains(local)) {
         return None;
     }
+    let held = arms[0].1 && matters(program, &arms[1].0);
     // LEX-12: one pass over each continuing arm covers the arguments after
     // the `if`, every call around it and the branch itself.
     let mut seen = Vec::new();
@@ -195,12 +230,73 @@ pub(crate) fn argument_arms<'s>(
     }) {
         return None;
     }
-    let [(then, _), (otherwise, _)] = arms;
+    let [(then, first), (otherwise, _)] = arms;
     Some(ArgumentReturn {
         at: found.at,
         condition,
         arms: [then, otherwise],
+        continuing: usize::from(!first),
+        held,
     })
+}
+
+/// FN-3, EXPR-2: `statement` as the two that wiring evaluates in the order
+/// written, where it is an [`ArgumentReturn`] that has to be held: a `let` that
+/// has the `if`, whose local `fresh` makes, and the statement with that local in
+/// its place. The first is a returning `if` like any other (CTRL-14). One is held
+/// too where another that has to be follows it in the statement: once its branch
+/// that goes on has the statement, no `let` can be made.
+pub(crate) fn held_argument(
+    program: &Program,
+    statement: &Stmt,
+    fresh: &mut dyn FnMut(Local) -> LocalId,
+) -> Option<[Stmt; 2]> {
+    if !holds(program, statement) {
+        return None;
+    }
+    let mut path = Vec::new();
+    let found = returning_argument(statement_value(statement)?, &mut path, &mut Vec::new())?;
+    let local = fresh(Local {
+        name: String::new(),
+        at: found.at,
+        kind: LocalKind::Let,
+        ty: found.ty.clone(),
+        category: ValueCategory::Connection,
+        holds: None,
+    });
+    let read = Expr {
+        kind: ExprKind::Local(local),
+        ..found.clone()
+    };
+    let value = Expr {
+        widened: false,
+        ..found.clone()
+    };
+    Some([
+        Stmt::Declare {
+            local,
+            value: Some(value),
+        },
+        with_argument(statement, &path, read),
+    ])
+}
+
+/// Whether an [`ArgumentReturn`] that has to be held is in `statement`, reached
+/// through those before it as lowering takes them, one after another.
+fn holds(program: &Program, statement: &Stmt) -> bool {
+    let Some(ArgumentReturn {
+        arms,
+        continuing,
+        held,
+        ..
+    }) = argument_arms(program, statement)
+    else {
+        return false;
+    };
+    // The branch that goes on ends in the statement, with its value.
+    held || arms[continuing]
+        .last()
+        .is_some_and(|statement| holds(program, statement))
 }
 
 /// CTRL-5, CTRL-10: put a returning connection block's consumer after
@@ -214,6 +310,7 @@ pub(crate) fn block_arm(statement: &Stmt) -> Option<(Location, Vec<Stmt>)> {
     let ExprKind::Block {
         statements,
         value: Some(tail),
+        ..
     } = &block.kind
     else {
         return None;
@@ -271,7 +368,7 @@ fn returning_argument<'e>(
             ExprKind::Local(local) | ExprKind::Narrowed(local) if !may_fail(value) => {
                 earlier.push(local)
             }
-            ExprKind::Literal(_) if !may_fail(value) => {}
+            _ if value.kind.placed_literal().is_some() && !may_fail(value) => {}
             _ => return None,
         }
     }
@@ -375,24 +472,7 @@ pub(crate) fn temporal_return(body: &[Stmt]) -> bool {
 /// CTRL-5, CTRL-10: only a temporal exit needs a copy of the continuation.
 /// A wiring-time exit can return directly before the block's consumer.
 pub(crate) fn temporal_return_in_block(body: &[Stmt], tail: Option<&Expr>) -> bool {
-    let mut found = false;
-    walk_block_nodes_if(body, tail, &mut |node| {
-        found |= match node {
-            Node::Expression(expr) => returning_temporal_if(expr),
-            Node::Statement(Stmt::Switch {
-                selector,
-                cases,
-                default,
-                ..
-            }) if selector.is_connection() => {
-                cases.iter().any(|case| may_return(&case.body))
-                    || default.as_deref().is_some_and(may_return)
-            }
-            _ => false,
-        };
-        !found
-    });
-    found
+    has_return(body, tail, true)
 }
 
 /// True where a statement needs the enclosing continuation to lower a
@@ -421,9 +501,9 @@ pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
 }
 
 /// `statements`, and after them `rest` where they can reach their end.
-pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
+pub fn continued(statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
     let mut all = statements.to_vec();
-    if !always_returns(program, statements) {
+    if !always_returns(statements) {
         all.extend_from_slice(rest);
     }
     all
@@ -433,7 +513,20 @@ pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<S
 /// that they do not declare themselves: the `var`s of what encloses
 /// them that they change.
 pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize> {
-    use hgl_analyser::hir::{Node, walk_statement_nodes};
+    outside_writes(statements, value, true)
+}
+
+/// CTRL-6, CTRL-14: writes that can supply a selection's outgoing bindings.
+/// A covered default can use storage while wiring, but has no selected exit.
+pub(crate) fn escaping_writes(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize> {
+    outside_writes(statements, value, false)
+}
+
+fn outside_writes(
+    statements: &[Stmt],
+    value: Option<&Expr>,
+    include_covered_defaults: bool,
+) -> Vec<usize> {
     let mut assigned = Vec::new();
     let mut declared = Vec::new();
     let mut visit = |node: Node| match node {
@@ -447,14 +540,41 @@ pub fn assigned_outside(statements: &[Stmt], value: Option<&Expr>) -> Vec<usize>
         }
         _ => {}
     };
-    walk_statement_nodes(statements, &mut visit);
-    if let Some(value) = value {
-        value.walk_nodes(&mut visit);
+    if include_covered_defaults {
+        walk_statement_nodes(statements, &mut visit);
+        if let Some(value) = value {
+            value.walk_nodes(&mut visit);
+        }
+    } else {
+        walk_selected_writes(statements, value, &mut visit);
     }
     assigned.retain(|local| !declared.contains(local));
     assigned.sort_unstable();
     assigned.dedup();
     assigned
+}
+
+/// Visits the selector and named cases of a covered switch, including switches
+/// nested in their expressions and bodies (CTRL-6).
+fn walk_selected_writes(statements: &[Stmt], value: Option<&Expr>, visit: &mut dyn FnMut(Node)) {
+    walk_block_nodes_if(statements, value, &mut |node| {
+        if let Node::Statement(Stmt::Switch {
+            selector,
+            cases,
+            default: Some(_),
+            covered: true,
+            ..
+        }) = node
+        {
+            walk_selected_writes(&[], Some(selector), visit);
+            for case in cases {
+                walk_selected_writes(&case.body, Some(&case.label), visit);
+            }
+            return false;
+        }
+        visit(node);
+        true
+    });
 }
 
 /// Adds what `node`, a part of a child graph's statements, names to
@@ -493,46 +613,39 @@ pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
     }
 }
 
-/// CTRL-5: a graph path is complete when its final statement returns or
-/// each path through its final block or selection returns. CTRL-6: a
-/// `switch` with no `default` qualifies where its resolved labels cover
-/// the selector's type ([`switch_cases_cover`]) and every case returns,
-/// since no other value can reach its end.
-pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
-    match statements.last() {
-        Some(Stmt::Return { .. }) => true,
-        Some(Stmt::Expr(expr)) => expression_always_returns(program, expr),
-        Some(Stmt::Switch {
-            selector,
+/// CTRL-5: a path of a graph or of value code is complete when one of its
+/// statements returns or each path through a block or a selection among
+/// them returns. What is written after that, a block's tail too, is not reached. CTRL-6: a
+/// `switch` needs its default to return only if a value can select it.
+pub fn always_returns(statements: &[Stmt]) -> bool {
+    // Most often it is the last one.
+    statements.iter().rev().any(|statement| match statement {
+        Stmt::Return { .. } => true,
+        Stmt::Expr(expr) => expression_always_returns(expr),
+        Stmt::Switch {
+            covered,
             cases,
             default,
             ..
-        }) => {
-            cases.iter().all(|case| always_returns(program, &case.body))
-                && match default {
-                    Some(default) => always_returns(program, default),
-                    None => switch_cases_cover(program, &selector.ty, cases),
-                }
+        } => {
+            cases.iter().all(|case| always_returns(&case.body))
+                && (*covered || default.as_deref().is_some_and(always_returns))
         }
         _ => false,
-    }
+    })
 }
 
 /// The last expression of a statement block can itself be a block or an `if`.
-fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
+pub(crate) fn expression_always_returns(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Block { statements, value } => match value {
-            Some(tail) => expression_always_returns(program, tail),
-            None => always_returns(program, statements),
-        },
+        ExprKind::Block {
+            statements, value, ..
+        } => always_returns(statements) || value.as_deref().is_some_and(expression_always_returns),
         ExprKind::If {
             then,
             otherwise: Some(otherwise),
             ..
-        } => {
-            expression_always_returns(program, then)
-                && expression_always_returns(program, otherwise)
-        }
+        } => expression_always_returns(then) && expression_always_returns(otherwise),
         _ => false,
     }
 }
@@ -541,23 +654,16 @@ fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
 /// used: a block's, or an `else if`, which is the value of its `else`.
 pub fn parts(branch: &Expr) -> (&[Stmt], Option<&Expr>) {
     match &branch.kind {
-        ExprKind::Block { statements, value } => (statements, value.as_deref()),
+        ExprKind::Block {
+            statements, value, ..
+        } => (statements, value.as_deref()),
         _ => (&[], Some(branch)),
     }
 }
 
 /// True where `value`, a branch's value, returns from the graph inside.
 pub fn returning(value: Option<&Expr>) -> bool {
-    let mut found = false;
-    if let Some(value) = value {
-        value.walk_nodes(&mut |node| {
-            found |= matches!(
-                node,
-                hgl_analyser::hir::Node::Statement(Stmt::Return { .. })
-            );
-        });
-    }
-    found
+    has_return(&[], value, false)
 }
 
 /// The statements that give what `value`, a block or an `if`, gives,
@@ -569,6 +675,7 @@ pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
         ExprKind::Block {
             statements,
             value: Some(last),
+            ..
         } => {
             let mut all = statements.clone();
             all.extend(value_statements(last)?);
@@ -600,6 +707,7 @@ pub fn value_statements(value: &Expr) -> Option<Vec<Stmt>> {
                     kind: ExprKind::Block {
                         statements: value_statements(branch)?,
                         value: None,
+                        returns: false,
                     },
                     ty: branch.ty.clone(),
                     at: branch.at,
@@ -635,6 +743,7 @@ pub fn plain(branch: &Expr) -> bool {
         ExprKind::Block {
             statements,
             value: Some(value),
+            ..
         } => statements.is_empty() && plain(value),
         ExprKind::Block { value: None, .. } => false,
         ExprKind::If {
@@ -669,502 +778,4 @@ pub fn configured(
     configured.sort_unstable();
     configured.dedup();
     configured
-}
-
-/// FN-9, CRUN-7: whether building this graph or a graph it calls injects
-/// the live store. Node hooks execute after composition.
-pub fn composes_store(
-    program: &Program,
-    instances: &Instances,
-    locals: &[Local],
-    statements: &[Stmt],
-    tails: &[&Expr],
-) -> bool {
-    composes_store_in(
-        program,
-        instances,
-        locals,
-        statements,
-        tails,
-        None,
-        &mut Vec::new(),
-    )
-}
-
-/// FN-9, ERR-5: where building this graph can fail before its nodes start.
-pub fn computed_while_built(
-    program: &Program,
-    instances: &Instances,
-    statements: &[Stmt],
-    tails: &[&Expr],
-) -> Option<Location> {
-    computed_in(program, instances, statements, tails, None, &mut Vec::new())
-}
-
-/// CTRL-6: whether the resolved case labels cover both booleans or every
-/// member of the selector's enum, so a missing default cannot fail.
-pub fn switch_cases_cover(program: &Program, ty: &Type, cases: &[Case]) -> bool {
-    if cases.is_empty() {
-        return false;
-    }
-    let has_label = |value| cases.iter().any(|case| case.value.as_ref() == Some(&value));
-    match ty {
-        Type::Scalar(Scalar::Bool) => {
-            has_label(LabelValue::Bool(true)) && has_label(LabelValue::Bool(false))
-        }
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => match program.modules[*module].details.get(*declaration) {
-            Some(Detail::Enum(read)) => {
-                (0..read.members.len()).all(|member| has_label(LabelValue::Member(member)))
-            }
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-/// A named graph specialization visited while following composition.
-type GraphIdentity = (usize, usize, Option<String>);
-/// A graph body together with its optional named specialization.
-type ComposedGraph<'a> = (Option<GraphIdentity>, &'a Body);
-
-/// The lowered graph bodies that a call composes, each with its
-/// specialization identity, if it is named: one, or for a call of a dispatch
-/// each that the program `view` can choose there (GEN-39e.7), and none with no
-/// `view`, since what is chosen is not the same in every program.
-/// Anonymous graph bodies have no identity and cannot recursively name themselves.
-fn composed_graphs<'a>(
-    program: &'a Program,
-    instances: &'a Instances,
-    value: &'a Expr,
-    view: Option<ProgramId>,
-) -> Vec<ComposedGraph<'a>> {
-    let ExprKind::Call {
-        callee, arguments, ..
-    } = &value.kind
-    else {
-        return Vec::new();
-    };
-    if let Callee::Anonymous(function) = callee {
-        return if function.template.value {
-            Vec::new()
-        } else {
-            vec![(None, &function.body)]
-        };
-    }
-    if dispatch_selector(program, callee, arguments).is_none() {
-        let named = named_graph(program, instances, callee, arguments);
-        return named.into_iter().collect();
-    }
-    let mut choices = dispatch_choices(program, callee, arguments);
-    choices.retain(|choice| view.is_some_and(|view| choice.programs.contains(&view)));
-    let mut found = Vec::new();
-    for arm in choices.iter().flat_map(|choice| &choice.arms) {
-        let arguments = arm.arguments(arguments);
-        found.extend(named_graph(program, instances, &arm.callee, &arguments));
-    }
-    found
-}
-
-/// [`composed_graphs`] of a declaration that is called itself. `None` where
-/// it is no graph.
-fn named_graph<'a>(
-    program: &'a Program,
-    instances: &'a Instances,
-    callee: &Callee,
-    arguments: &[Argument],
-) -> Option<ComposedGraph<'a>> {
-    let (module, declaration) = callee.declaration()?;
-    let unit = &program.modules[module];
-    if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
-        return None;
-    }
-    let instance = if instances.instanced_call(program, callee) {
-        Some(instances.find_call(program, callee, arguments)?)
-    } else {
-        None
-    };
-    let identity = (
-        module,
-        declaration,
-        instance.map(|item| item.suffix.clone()),
-    );
-    let body = match instance {
-        Some(instance) => &instance.body,
-        None => unit.bodies.get(declaration)?.as_ref()?,
-    };
-    Some((Some(identity), body))
-}
-
-/// FN-9, CRUN-7: follow graph composition through lowered specializations
-/// and anonymous bodies. Node bodies run later in their hooks.
-fn composes_store_in(
-    program: &Program,
-    instances: &Instances,
-    locals: &[Local],
-    statements: &[Stmt],
-    tails: &[&Expr],
-    view: Option<ProgramId>,
-    visited: &mut Vec<GraphIdentity>,
-) -> bool {
-    let mut found = false;
-    let mut calls = Vec::new();
-    let mut visit = |node: Node| match node {
-        Node::Statement(Stmt::Inject { local, .. }) => {
-            found |= locals[*local].kind == LocalKind::Inject(Injectable::GlobalState);
-        }
-        Node::Expression(
-            value @ Expr {
-                kind: ExprKind::Call { .. },
-                ..
-            },
-        ) => calls.push(value.clone()),
-        _ => {}
-    };
-    walk_statement_nodes(statements, &mut visit);
-    for tail in tails {
-        tail.walk_nodes(&mut visit);
-    }
-    if found {
-        return true;
-    }
-    for (identity, body) in calls
-        .iter()
-        .flat_map(|call| composed_graphs(program, instances, call, view))
-    {
-        if let Some(identity) = identity {
-            if visited.contains(&identity) {
-                continue;
-            }
-            visited.push(identity);
-        }
-        if composes_store_in(
-            program,
-            instances,
-            &body.locals,
-            &body.statements,
-            &[],
-            view,
-            visited,
-        ) {
-            return true;
-        }
-    }
-    false
-}
-
-/// CTRL-2, CTRL-6, FN-9: composing a temporal selection wires its key and
-/// evaluates its labels. Its arms are scanned separately so each can defer
-/// its own fallible work until activation.
-fn walk_built_nodes<'a>(
-    statements: &'a [Stmt],
-    tail: Option<&'a Expr>,
-    visit: &mut dyn FnMut(Node<'a>) -> bool,
-) {
-    walk_block_nodes_if(statements, tail, &mut |node| {
-        if !visit(node) {
-            return false;
-        }
-        match node {
-            Node::Expression(Expr {
-                kind: ExprKind::If { condition, .. },
-                ..
-            }) if condition.is_connection() => {
-                walk_built_nodes(&[], Some(condition), visit);
-            }
-            Node::Statement(Stmt::Switch {
-                selector, cases, ..
-            }) if selector.is_connection() => {
-                walk_built_nodes(&[], Some(selector), visit);
-                for case in cases {
-                    walk_built_nodes(&[], Some(&case.label), visit);
-                }
-            }
-            _ => return true,
-        }
-        false
-    });
-}
-
-/// FN-9, ERR-5: follow ordinary fallible composition through graphs called
-/// at build time, visiting each lowered specialization once. A node's hook
-/// runs later and is not traversed. A graph with an `expect` line is
-/// fallible: its lines are checked where it is built (FN-20).
-fn computed_in(
-    program: &Program,
-    instances: &Instances,
-    statements: &[Stmt],
-    tails: &[&Expr],
-    view: Option<ProgramId>,
-    composed: &mut Vec<GraphIdentity>,
-) -> Option<Location> {
-    let mut found = None;
-    let mut graphs = Vec::new();
-    let mut visit = |node: Node| {
-        if found.is_some() {
-            return false;
-        }
-        let value = match node {
-            // CTRL-2, CTRL-6: defer a wiring-time switch that can raise
-            // switch.unmatched until this child is selected. A temporal
-            // selector can miss only when it ticks.
-            Node::Statement(Stmt::Switch {
-                selector,
-                cases,
-                default: None,
-                at,
-            }) if !selector.is_connection()
-                && !switch_cases_cover(program, &selector.ty, cases) =>
-            {
-                found = Some(*at);
-                return false;
-            }
-            Node::Expression(value) => value,
-            _ => return true,
-        };
-        if default_may_fail(program, value) {
-            found = Some(value.at);
-            return false;
-        }
-        if !composed_graphs(program, instances, value, view).is_empty() {
-            graphs.push(value.clone());
-            return true;
-        }
-        if value.is_connection() {
-            return true;
-        }
-        let computed = match &value.kind {
-            ExprKind::Call { callee, .. } => {
-                !callee.declaration().is_some_and(|(module, declaration)| {
-                    program.modules[module].declarations[declaration]
-                        .kind
-                        .role()
-                        == Some(hgl_analyser::Role::Temporal)
-                })
-            }
-            // ERR-12, ERR-15, TYPE-7: a null read, a raised result and an
-            // enum made from its number or name are checked as the graph
-            // is built. LEX-12: so is a zoned literal. TYPE-1: inserting
-            // into a set or dictionary checks a key that may hold an `any`
-            // (`key.unstable`). `may_fail` says which of these can fail.
-            ExprKind::Index { .. }
-            | ExprKind::Constant { .. }
-            | ExprKind::NullRead { .. }
-            | ExprKind::Raised { .. }
-            | ExprKind::EnumFrom { .. }
-            | ExprKind::DeferredEnumFrom(_)
-            | ExprKind::Literal(_)
-            | ExprKind::Sequence(_)
-            | ExprKind::Pairs(_) => true,
-            // NATIVE-6: so is a property, which its provider's function gives.
-            ExprKind::Field { base, .. } => reads_native(base),
-            _ => false,
-        };
-        if computed && may_fail(value) {
-            found = Some(value.at);
-        }
-        found.is_none()
-    };
-    walk_built_nodes(statements, None, &mut visit);
-    for tail in tails {
-        walk_built_nodes(&[], Some(tail), &mut visit);
-    }
-    if found.is_some() {
-        return found;
-    }
-    for call in &graphs {
-        for graph in composed_graphs(program, instances, call, view) {
-            if graph_may_fail(program, instances, graph, view, composed) {
-                return Some(call.at);
-            }
-        }
-    }
-    None
-}
-
-/// [`computed_in`] of a called graph. False for one in `composed`.
-fn graph_may_fail(
-    program: &Program,
-    instances: &Instances,
-    (identity, body): ComposedGraph,
-    view: Option<ProgramId>,
-    composed: &mut Vec<GraphIdentity>,
-) -> bool {
-    if let Some(identity) = identity {
-        if composed.contains(&identity) {
-            return false;
-        }
-        let (module, declaration, _) = identity;
-        if program.modules[module]
-            .expectations
-            .get(declaration)
-            .is_some_and(|expectations| !expectations.lines.is_empty())
-        {
-            return true;
-        }
-        composed.push(identity);
-    }
-    computed_in(program, instances, &body.statements, &[], view, composed).is_some()
-}
-
-/// Whether building a graph uses the run's store, and where it can fail.
-type BuiltFacts = (bool, Option<Location>);
-
-/// `facts` with no program, and beside them what each of `programs` adds.
-fn built_by_program(
-    programs: impl IntoIterator<Item = ProgramId>,
-    facts: impl Fn(Option<ProgramId>) -> BuiltFacts,
-) -> Built {
-    let (live_store, fallible) = facts(None);
-    let only = programs.into_iter().filter_map(|program| {
-        let (stores, fails) = facts(Some(program));
-        let only = BuiltIn {
-            program,
-            live_store: stores && !live_store,
-            fallible: fails.filter(|_| fallible.is_none()),
-        };
-        (only.live_store || only.fallible.is_some()).then_some(only)
-    });
-    Built {
-        live_store,
-        fallible,
-        only: only.collect(),
-    }
-}
-
-/// FN-9, ERR-5: what happens when the graph of a branch is built, which has
-/// `statements` and `tails` over `locals`. `reads_store` says that it reads a
-/// store it captures.
-pub(crate) fn built_with(
-    program: &Program,
-    instances: &Instances,
-    (locals, statements, tails): (&[Local], &[Stmt], &[&Expr]),
-    reads_store: bool,
-) -> Built {
-    built_by_program(programs(program), |view| {
-        let mut visited = Vec::new();
-        let stores = reads_store
-            || composes_store_in(
-                program,
-                instances,
-                locals,
-                statements,
-                tails,
-                view,
-                &mut visited,
-            );
-        let fails = computed_in(program, instances, statements, tails, view, &mut Vec::new());
-        (stores, fails)
-    })
-}
-
-/// GEN-39e.7, FN-9, ERR-5: what happens when the graph of `callee`, an
-/// implementation that the dispatch call at `at` can choose in `programs`, is
-/// built. A node does its work when it runs.
-pub(crate) fn implementation_built(
-    program: &Program,
-    instances: &Instances,
-    (callee, arguments): (&Callee, &[Argument]),
-    at: Location,
-    programs: &[ProgramId],
-) -> Built {
-    let graph = named_graph(program, instances, callee, arguments);
-    built_by_program(programs.iter().copied(), |view| {
-        let Some((identity, body)) = &graph else {
-            return (false, None);
-        };
-        let stores = composes_store_in(
-            program,
-            instances,
-            &body.locals,
-            &body.statements,
-            &[],
-            view,
-            &mut Vec::new(),
-        );
-        let graph = (identity.clone(), *body);
-        let fails = graph_may_fail(program, instances, graph, view, &mut Vec::new());
-        (stores, fails.then_some(at))
-    })
-}
-
-/// True where `value` is a call that leaves out a parameter, or a struct
-/// construction that leaves out a field, whose default may fail
-/// (`calls::may_fail`): the default is evaluated as the call or
-/// construction is (UNIT-7, TYPE-5), and so, in a precompiled child, while
-/// the graph around it is built (CTRL-2, FN-9, RUN-4).
-fn default_may_fail(program: &Program, value: &Expr) -> bool {
-    let (callee, arguments) = match &value.kind {
-        ExprKind::Call {
-            callee, arguments, ..
-        } => (callee, arguments),
-        ExprKind::Construct {
-            module,
-            declaration,
-            arguments,
-            ..
-        } => return field_default_may_fail(program, value, (*module, *declaration), arguments),
-        _ => return false,
-    };
-    let Some((module, declaration)) = callee.declaration() else {
-        return false;
-    };
-    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
-        return false;
-    };
-    signature
-        .parameters
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| {
-            !arguments
-                .iter()
-                .any(|argument| argument.parameter == Some(*index))
-        })
-        .any(|(index, parameter)| {
-            matches!(
-                left_out(program, callee, index, parameter),
-                Some(LeftOut::Default(default)) if may_fail(&default)
-            )
-        })
-}
-
-/// TYPE-5, UNIT-7: true where the construction `value` of the struct
-/// `structure` leaves out a field whose default, at `value`'s applied
-/// type (a generic struct's arguments in place, an inherited field's
-/// default from the parent that gives it), may fail.
-fn field_default_may_fail(
-    program: &Program,
-    value: &Expr,
-    (module, declaration): (usize, usize),
-    arguments: &[hgl_analyser::hir::Argument],
-) -> bool {
-    let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) else {
-        return false;
-    };
-    let Some(field_types) = program.field_types(&value.ty) else {
-        return false;
-    };
-    read.members
-        .iter()
-        .zip(&field_types)
-        .enumerate()
-        .filter(|(slot, _)| {
-            !arguments
-                .iter()
-                .any(|argument| argument.parameter == Some(*slot))
-        })
-        .any(|(_, (member, field_type))| {
-            member.default.is_some_and(|field| {
-                // A default not specialised here is refused where it is
-                // written; its declared form says whether it may fail.
-                applied_field_default(program, field, &value.ty, field_type).map_or_else(
-                    || field_default(program, field).is_some_and(|d| may_fail(&d.value)),
-                    |default| may_fail(&default),
-                )
-            })
-        })
 }

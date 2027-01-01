@@ -108,6 +108,27 @@ fn selector(dispatched: &Dispatched, arm: &Arm) -> String {
     arm.inputs[dispatched.selector].ty.to_string()
 }
 
+/// GEN-39a.4, GEN-39d: no implementation is needed to type this call.
+#[test]
+fn an_empty_plan_keeps_the_public_inputs() {
+    with_lowered(
+        r#"
+abstract struct Item { id: str }
+dispatch amount(x: atomic<Item>, tick: i64) -> i64
+fn read(tick: i64, x: atomic<Item>) -> i64 => amount(tick: tick, x: x)
+test quiet { assert eval read(tick: [1], x: [_]) == [] }
+"#,
+        |lowered| {
+            let call = dispatched(lowered, graph(lowered, "read"));
+            assert_eq!(call.inputs[0].to_string(), "atomic<Item>");
+            assert_eq!(call.inputs[1].to_string(), "i64");
+            let plan = call.plan((unit(lowered.program), Some(0))).expect("a plan");
+            assert!(plan.arms.is_empty());
+            assert_eq!(plan.otherwise, None);
+        },
+    );
+}
+
 const RUNS: &str = r#"
 dispatch runs(what: atomic<Instrument>, spot: f64) -> i64 {
     state count: i64 = 0
@@ -144,6 +165,7 @@ fn an_abstract_selector_switches_by_number() {
             .expect("one call");
         let dispatched = call.dispatch.as_deref().expect("a dispatch call");
         assert_eq!(dispatched.name, "runs");
+        assert_eq!(dispatched.result.as_ref().unwrap().to_string(), "i64");
         assert_eq!(dispatched.given.to_string(), "Instrument");
         assert!(matches!(
             call.inputs[dispatched.selector].from,
@@ -417,7 +439,8 @@ test parts {
 
 /// GEN-39b.6, GEN-39g.6, FMT-3, TIME-12: the dispatch formats with
 /// second and stores under first. Its implementation reverses the options
-/// and selects formatting only for first through the f64 use of save.
+/// and selects formatting only for first through the f64 use of save. It
+/// does so also where the dispatch reads neither option.
 #[test]
 fn the_implementation_selects_its_own_const_inputs_on_entry_to_a_round() {
     let source = r#"
@@ -430,7 +453,7 @@ fn logged(const key: str, spot: f64) -> f64 {
 }
 dispatch quote{const first: str = "first {}", const second: str = "second {}"}(
     what: atomic<Instrument>, spot: f64
-) -> f64 => log_spot(first, second, spot)
+) -> f64 => BLOCK
 impl fn quote{const second: str, const first: str}(what: atomic<Note>, spot: f64) -> f64 =>
     worth(what, saved(second, logged(first, spot)))
 fn book(what: atomic<Note>, spot: f64) -> f64 => quote(what, spot)
@@ -438,24 +461,131 @@ test parts {
     assert eval book(what: [Note(id: "a")], spot: [5.0]) == [5.0]
 }
 "#;
-    with_lowered(&[STORE_ROUND, source].concat(), |lowered| {
+    for block in ["log_spot(first, second, spot)", "spot"] {
+        let source = source.replace("BLOCK", block);
+        with_lowered(&[STORE_ROUND, &source].concat(), |lowered| {
+            let program = (unit(lowered.program), Some(0));
+            let call = dispatched(lowered, graph(lowered, "book"));
+            let plan = call.plan(program).expect("the call of quote");
+            let arm = plan.plain(program).expect("the Note implementation");
+            let position = arm.instance.expect("the quote instance");
+            let made = lowered.instances.at(position).expect("the implementation");
+            let [pattern] = made.key().constants.as_slice() else {
+                panic!("only the f64 pattern specializes quote");
+            };
+            assert_eq!(made.signature.parameters[pattern.slot].name, "first");
+            let body = lowered.graphs.body(BodyId::Instance(position));
+            let body = body.expect("a graph").as_ref().expect("a lowered graph");
+            let entry = dispatched(lowered, &body.graph);
+            let plan = entry.plan(program).expect("the call of worth");
+            assert_eq!(plan.enters, [program]);
+            assert!(plan.rounds.is_empty() && plan.plain(program).is_some());
+        });
+    }
+}
+
+/// Lowers a round of `quote` whose implementation for `Half` formats with
+/// `first`. `block` is the rest of the declaration of the dispatch, which does
+/// not read the option. Checks the calls that lead in and the one on the round.
+fn an_option_of_the_implementation_keeps_its_round(block: &str) {
+    let source = r#"
+struct Half : Instrument { inner: atomic<Half?> = null }
+const fn checked(const pattern: str, spot: f64) -> f64 {
+    let text = format(pattern, spot)
+    if text == "none" { return 0.0 }
+    return spot
+}
+dispatch quote{const first: str = "first {}"}(what: atomic<Instrument>, spot: f64) -> f64BLOCK
+impl fn quote{const first: str}(what: atomic<Half>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return quote(inner, checked(first, spot)) * 0.5
+}
+fn desk(what: atomic<Half>, spot: f64) -> f64 => quote(what, spot)
+fn other(what: atomic<Half>, spot: f64) -> f64 => quote{first: "other {}"}(what, spot)
+test parts {
+    assert eval desk(what: [Half(id: "a")], spot: [5.0]) == [_]
+    assert eval other(what: [Half(id: "a")], spot: [5.0]) == [_]
+}
+"#;
+    with_lowered(&source.replace("BLOCK", block), |lowered| {
         let program = (unit(lowered.program), Some(0));
-        let call = dispatched(lowered, graph(lowered, "book"));
-        let plan = call.plan(program).expect("the call of quote");
-        let arm = plan.plain(program).expect("the Note implementation");
-        let position = arm.instance.expect("the quote instance");
-        let made = lowered.instances.at(position).expect("the implementation");
-        let [pattern] = made.key().constants.as_slice() else {
-            panic!("only the f64 pattern specializes quote");
-        };
-        assert_eq!(made.signature.parameters[pattern.slot].name, "first");
-        let body = lowered.graphs.body(BodyId::Instance(position));
-        let body = body.expect("a graph").as_ref().expect("a lowered graph");
-        let entry = dispatched(lowered, &body.graph);
-        let plan = entry.plan(program).expect("the call of worth");
-        assert_eq!(plan.enters, [program]);
-        assert!(plan.rounds.is_empty() && plan.plain(program).is_some());
+        // The option's value, and whether the call in that instance is on the
+        // round. The call that gives another value stands before the round.
+        for (name, pattern, on) in [
+            ("desk", "str:8:first {}", true),
+            ("other", "str:8:other {}", false),
+        ] {
+            let call = dispatched(lowered, graph(lowered, name));
+            let plan = call.plan(program).expect("the call of quote");
+            assert_eq!(plan.enters.contains(&program), on, "{name}");
+            assert!(plan.rounds.is_empty(), "{name}");
+            let arm = plan.plain(program).expect("the Half implementation");
+            let position = arm.instance.expect("the quote instance");
+            let made = lowered.instances.at(position).expect("the implementation");
+            let [read] = made.key().constants.as_slice() else {
+                panic!("the pattern specializes quote");
+            };
+            assert!(read.key.ends_with(pattern), "{}", read.key);
+            let body = lowered.graphs.body(BodyId::Instance(position));
+            let body = body.expect("a graph").as_ref().expect("a lowered graph");
+            let inner = dispatched(lowered, &body.graph);
+            let plan = inner.plan(program).expect("the call in quote");
+            assert_eq!(plan.rounds.contains(&program), on, "{name}");
+            assert_eq!(plan.enters.contains(&program), !on, "{name}");
+            // GEN-39g.4: on the round a concrete selector is a switch too.
+            assert_eq!(plan.plain(program).is_none(), on, "{name}");
+        }
     });
+}
+
+/// GEN-39g.4, GEN-39g.6, FMT-3: the block does not read the option.
+#[test]
+fn a_block_that_does_not_read_an_option_keeps_the_round() {
+    an_option_of_the_implementation_keeps_its_round(" => spot");
+}
+
+/// GEN-39g.4, GEN-39g.6, FMT-3: the dispatch has no block to read the option.
+#[test]
+fn a_dispatch_with_no_block_keeps_the_round_of_an_option() {
+    an_option_of_the_implementation_keeps_its_round(
+        r#"
+impl fn quote{const first: str}(what: atomic<Share>, spot: f64) -> f64 => spot
+impl fn quote{const first: str}(what: atomic<Derivative>, spot: f64) -> f64 => spot"#,
+    );
+}
+
+/// GEN-39g.6, TIME-12: a store key makes no graph of its own, so a call that
+/// gives another key leads into the same round.
+#[test]
+fn a_store_key_does_not_part_a_round() {
+    let source = r#"
+dispatch quote{const first: str = "a"}(what: atomic<Instrument>, spot: f64) -> f64 => BLOCK
+impl fn quote{const first: str}(what: atomic<Note>, spot: f64) -> f64 {
+    let inner = not_null(what.inner)
+    return quote(inner, saved(first, spot))
+}
+fn desk(what: atomic<Note>, spot: f64) -> f64 => quote{first: "b"}(what, spot)
+test parts {
+    assert eval desk(what: [Note(id: "a")], spot: [5.0]) == [_]
+}
+"#;
+    for block in ["spot", "saved(first, spot)"] {
+        let source = source.replace("BLOCK", block);
+        with_lowered(&[STORE_ROUND, &source].concat(), |lowered| {
+            let program = (unit(lowered.program), Some(0));
+            let call = dispatched(lowered, graph(lowered, "desk"));
+            let plan = call.plan(program).expect("the call of quote");
+            assert_eq!(plan.enters, [program], "{block}");
+            let arm = plan.plain(program).expect("the Note implementation");
+            let position = arm.instance.expect("the quote instance");
+            let body = lowered.graphs.body(BodyId::Instance(position));
+            let body = body.expect("a graph").as_ref().expect("a lowered graph");
+            let inner = dispatched(lowered, &body.graph);
+            let plan = inner.plan(program).expect("the call in quote");
+            assert_eq!(plan.rounds, [program], "{block}");
+            assert!(plan.enters.is_empty() && plan.plain(program).is_none());
+        });
+    }
 }
 
 /// GEN-39g.2: a function that is given counts as called where it is given,
@@ -573,8 +703,8 @@ test direct { assert eval worth(what: [Lent(id: "a", on: Share(id: "b"))], n: [1
     });
 }
 
-/// GEN-39d.1, FN-3, FN-9: what only one program can choose holds a sink, and
-/// defers the branch around it, in that program alone.
+/// GEN-39d.1, FN-3: what only one program can choose holds a sink in that
+/// program alone.
 #[test]
 fn one_programs_candidate_marks_no_other() {
     let source = r#"
@@ -611,11 +741,17 @@ test with_one {
             let program = (module, Some(test));
             assert_eq!(guarded.holds_sink_for(program), chosen);
             assert_eq!(open.body.holds_sink_for(program), chosen);
-            assert_eq!(open.built.on_activation_in(program), chosen);
             let body = BodyId::Declared(id);
+            assert!(
+                lowered
+                    .graphs
+                    .dispatch_programs(body)
+                    .unwrap()
+                    .contains(&program)
+            );
             assert_eq!(lowered.graphs.holds_sink_in(body, program), chosen);
         }
-        assert!(!guarded.holds_sink && !open.built.on_activation());
+        assert!(!guarded.holds_sink && !open.body.holds_sink);
     });
 }
 
@@ -742,10 +878,9 @@ test both {
     });
 }
 
-/// GEN-39e.7, FN-3, FN-9, ERR-5: each arm says what building it does, and a
-/// call holds a sink where one of its arms does.
+/// GEN-39e.7, FN-3: a call holds a sink where one of its arms does.
 #[test]
-fn an_arm_is_built_as_a_case_is() {
+fn a_call_holds_the_sink_of_an_arm() {
     let source = r#"
 fn note(what: atomic<Instrument>) { when { debug_print("{}", what.id) } }
 dispatch picked{const choice: i64 = 1}(what: atomic<Instrument>) -> i64 => choice
@@ -766,14 +901,48 @@ test chosen {
 "#;
     with_lowered(source, |lowered| {
         let program = (unit(lowered.program), Some(0));
-        let found = dispatched(lowered, graph(lowered, "any_kind"));
-        let plan = found.plan(program).expect("a plan");
-        for arm in &plan.arms {
-            let deferred = selector(&found, arm) == "atomic<Share>";
-            assert_eq!(arm.built.on_activation(), deferred);
-        }
         assert!(graph(lowered, "any_kind").holds_sink_for(program));
         assert!(!graph(lowered, "a_share").holds_sink_for(program));
+    });
+}
+
+/// GEN-39e.7, FN-3, CTRL-5: wiring evaluates each candidate that a call can
+/// choose, so what follows a returning selection makes the calls of them all once.
+#[test]
+fn a_candidates_store_call_is_made_once_in_each_copy() {
+    let source = r#"
+const fn kept(store: GlobalState) -> i64 {
+    put(store, "k", 1)
+    return 2
+}
+dispatch stores(what: atomic<Instrument>) -> i64 => 1
+impl fn stores(what: atomic<Derivative>) -> i64 {
+    inject global_state
+    return kept(global_state)
+}
+dispatch plain(what: atomic<Instrument>) -> i64 => 1
+impl fn plain(what: atomic<Derivative>) -> i64 => 2
+fn after(a: bool, b: bool, what: atomic<Instrument>) -> i64 {
+    if a { if b { return 0 } }
+    return stores(what)
+}
+fn quiet(a: bool, b: bool, what: atomic<Instrument>) -> i64 {
+    if a { if b { return 0 } }
+    return plain(what)
+}
+test both {
+    assert eval after(a: [false], b: [false], what: [Share(id: "a")]) == [1]
+    assert eval quiet(a: [false], b: [false], what: [Share(id: "a")]) == [1]
+}
+"#;
+    with_lowered(source, |lowered| {
+        for (name, shared) in [("after", true), ("quiet", false)] {
+            let graph = graph(lowered, name);
+            let [Step::Selection(selection)] = graph.body[0].steps.as_slice() else {
+                panic!("a selection, not {:?}", graph.body[0]);
+            };
+            assert_eq!(selection.shared.is_some(), shared, "{name}");
+        }
     });
 }
 
@@ -799,4 +968,76 @@ fn a_number_without_an_arm_is_found() {
         let found = check::graph(&broken, scope).expect_err("a broken plan");
         assert!(found.iter().any(|broken| broken.rule == Rule::Dispatched));
     });
+}
+
+/// GEN-39c,e: one candidate with a distinct binding for each child.
+#[test]
+fn many_generic_dispatch_bindings_keep_first_use_order() {
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+    use hgl_analyser::{DispatchArm, DispatchTarget};
+
+    let mut source =
+        String::from("module m\nabstract struct Item {}\nabstract struct Group : Item {}\n");
+    for i in 0..200 {
+        source.push_str(&format!("struct Child{i} : Group {{}}\n"));
+    }
+    source.push_str(
+        "dispatch tag(x: atomic<Item>) -> i64
+impl fn tag<T>(x: atomic<T>) -> i64 requires T is Group => 1
+fn apply(x: atomic<Item>) -> i64 => tag(x)
+test one { assert eval apply(x: [Child0()]) == [1] }
+",
+    );
+    let program = program(&[("m.hgl", &source)]);
+    let table = &program.dispatch_tables[0];
+    DispatchTarget::take_comparisons();
+    let implementations = table.implementations();
+    assert_eq!(DispatchTarget::take_comparisons(), 0);
+    assert_eq!(implementations.len(), 200);
+    for (target, (_, choice)) in implementations.iter().zip(&table.choices) {
+        assert_eq!(*target, choice);
+    }
+
+    // GEN-39c,e: calibrate the counter on the former prefix search for
+    // distinct targets, then the full membership search up to each hit.
+    DispatchTarget::take_comparisons();
+    for (i, target) in implementations.iter().enumerate() {
+        assert!(!implementations[..i].contains(target));
+    }
+    assert_eq!(DispatchTarget::take_comparisons(), 19_900);
+    for target in &implementations {
+        assert!(implementations.contains(target));
+    }
+    assert_eq!(DispatchTarget::take_comparisons(), 20_100);
+
+    let instances = super::typed(&program, LIMITS);
+    let mut plans = Vec::new();
+    walk_statements(
+        &super::body(&program, "m", "apply").statements,
+        &mut |expr| {
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = &expr.kind
+            {
+                DispatchTarget::take_comparisons();
+                let chosen = instances.chosen(&program, callee, arguments);
+                assert_eq!(DispatchTarget::take_comparisons(), 0);
+                assert_eq!(chosen.len(), 1);
+                assert_eq!(chosen[0].bodies.len(), 200);
+
+                DispatchArm::take_comparisons();
+                plans.extend(hgl_analyser::dispatch_choices(&program, callee, arguments));
+                assert_eq!(DispatchArm::take_comparisons(), 0);
+            }
+        },
+    );
+    assert_eq!(plans.len(), 1);
+    let plan = &plans[0];
+    assert_eq!(plan.arms.len(), 200);
+    assert!(plan.structs.iter().map(|(_, slot)| *slot).eq(0..200));
+    // The former arm numbering searched all earlier arms for each binding.
+    for (i, arm) in plan.arms.iter().enumerate() {
+        assert!(!plan.arms[..i].contains(arm));
+    }
+    assert_eq!(DispatchArm::take_comparisons(), 19_900);
 }

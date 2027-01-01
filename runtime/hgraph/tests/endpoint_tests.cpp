@@ -120,10 +120,15 @@ struct PublishNullable {
     static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
                      hgraph::Out<hgraph::TS<hgraph::Optional<i64>>> out) {
         if (command.value() == 0) {
-            out.set(hgraph::Null);
+            hglrt::publish(out, std::nullopt);
         } else {
-            out.set(command.value());
+            hglrt::publish(out, command.value());
         }
+        // TIME-1, TYPE-15, ERR-14: a published null is a successful read.
+        const auto read = hglrt::checked_whole<hglrt::read_as::result>(out);
+        REQUIRE(read.has_value());
+        CHECK(*read == hglrt::checked_whole(out));
+        CHECK(read->has_value() == (command.value() != 0));
         nullable_published.push_back(hglrt::fn_delta_value(out));
     }
 };
@@ -154,6 +159,31 @@ TEST_CASE("a nullable scalar's published null is its delta, and no absent one (E
                                {start + 1us, true, true, 7, start + 1us},
                                {start + 2us, true, true, null, start + 2us},
                            });
+}
+
+/// TYPE-16b, TYPE-15: a delta<i64?> carrying null is a present value of
+/// delta<i64?>?. Only a null of the outer optional clears that payload.
+struct PublishOptionalDelta {
+    static constexpr auto name = "test::publish_optional_delta";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
+                     hgraph::Out<hgraph::TS<hgraph::Optional<NullableDelta>>> out) {
+        if (command.value() == 0) {
+            hglrt::publish(out, NullableDelta{});
+            const auto held = hglrt::checked_whole(out);
+            REQUIRE(held.has_value());
+            CHECK_FALSE(held->value.has_value());
+        } else {
+            hglrt::publish(out, std::nullopt);
+            CHECK_FALSE(hglrt::checked_whole(out).has_value());
+        }
+    }
+};
+
+TEST_CASE("a nullable delta can be the payload of a nullable endpoint (TYPE-16b, TYPE-15)") {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<PublishOptionalDelta>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+    });
 }
 
 /// What `produce` saw of its own result after both its actions, where it

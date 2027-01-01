@@ -464,6 +464,7 @@ impl Copies {
             ExprKind::Block {
                 statements,
                 value: last,
+                ..
             } => self.block(program, locals, statements, last.as_deref(), loops),
             _ => {
                 // Every other expression: the blocks directly inside
@@ -498,9 +499,9 @@ fn can_continue(statements: &[Stmt]) -> bool {
 /// An `if` can continue through either branch, including an omitted `else`.
 fn expression_can_continue(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Block { statements, value } => {
-            can_continue(statements) && value.as_deref().is_none_or(expression_can_continue)
-        }
+        ExprKind::Block {
+            statements, value, ..
+        } => can_continue(statements) && value.as_deref().is_none_or(expression_can_continue),
         ExprKind::If {
             then, otherwise, ..
         } => {
@@ -670,6 +671,11 @@ pub(crate) fn call_assigns(
     else {
         return false;
     };
+    // FN-14, FN-15: anonymous inputs and captures are by value.
+    // Only a declared var parameter can write the caller's place.
+    if matches!(callee, Callee::Anonymous(_)) {
+        return false;
+    }
     let signature = callee.declaration().and_then(|(module, declaration)| {
         match program.modules[module].details.get(declaration) {
             Some(Detail::Callable(signature)) => Some(signature),

@@ -45,4 +45,92 @@ test list_bool_failures_and_order {
     assert shrunk == []
 }
 
-# eval-run: compiler, 1 test: list element evaluation order
+# EXPR-2, FN-15. Copy each operand before a later call changes its place.
+const fn bump(var n: i64) -> i64 {
+    n += 1
+    return n
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+
+const fn replace_book(var book: dict<i64, i64>) -> i64 {
+    book = {1: 99}
+    return 1
+}
+
+test snapshots_in_constructors_and_indexing {
+    var n = 5
+    let snapshot = (n, bump(n))
+    assert snapshot == (5, 6)
+    let pair = Pair(b: bump(n), a: n)
+    assert pair.a == 7 && pair.b == 7
+    let entries: dict<i64, i64> = {n: bump(n)}
+    assert entries[7] == 8
+    var book: dict<i64, i64> = {1: 42}
+    let previous = book[replace_book(book)]
+    assert previous == 42 && book[1] == 99
+}
+
+# EXPR-2, FN-15, ERR-4, TYPE-8, TYPE-14. Both comparisons read the old value.
+const fn rewrite(var text: str) -> str {
+    text = "after"
+    return text
+}
+
+const fn update_optional(var value: i64?) -> i64? {
+    value = 2
+    return value
+}
+
+const fn update_box(var value: any) -> any {
+    value = 2
+    return value
+}
+
+test snapshots_in_errors_and_equality {
+    var text = "before"
+    let problem = error(code: text, message: rewrite(text))
+    assert problem.code == "before" && problem.message == "after"
+    var number: i64? = 1
+    assert !(number == update_optional(number))
+    var boxed: any = 1
+    assert !(boxed == update_box(boxed))
+}
+
+# LIST-1, LIST-2, LIST-3, COLL-4, EXPR-2, FN-15. An argument that reads the
+# place is evaluated before the native changes it, and is held in the type of
+# the call (#5364). A row taken before its list grows is as it was.
+const fn grown(a: i64) -> list<i64> {
+    var l: list<i64> = [a]
+    append(l, l[0] + 1)
+    append(l, len(l))
+    extend(l, l)
+    return l
+}
+
+const fn grown_rows() -> list<list<i64>> {
+    var rows: list<list<i64>> = [[1]]
+    append(rows, rows[0])
+    append(rows[0], 2)
+    return rows
+}
+
+const fn without_size(given: dict<i64, str>) -> dict<i64, str> {
+    var d = given
+    remove(d, len(d))
+    return d
+}
+
+fn grown_graph(a: i64) -> list<i64> => grown(a)
+
+test natives_whose_argument_reads_the_place {
+    assert grown(4) == [4, 5, 2, 4, 5, 2]
+    assert grown_rows() == [[1, 2], [1]]
+    assert without_size({1: "a", 2: "b"}) == {1: "a"}
+    assert eval grown_graph([4]) == [[4, 5, 2, 4, 5, 2]]
+}
+
+# eval-run: compiler, 4 tests: list element order and snapshots around var calls

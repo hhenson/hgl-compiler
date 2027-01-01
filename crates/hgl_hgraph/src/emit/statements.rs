@@ -24,12 +24,10 @@ use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::choice::{hoisted_body, outliving};
 use hgl_lower::copies::Copies;
-use hgl_lower::graphs::switch_cases_cover;
 use hgl_lower::optimise::{BytesAppend, Optimisations, bytes_append};
 use hgl_lower::statement::statement_at;
 
 use super::Emitter;
-use super::calls::changes;
 use super::expressions::reads_an_element;
 use super::names;
 use super::reasons;
@@ -42,13 +40,18 @@ use super::values::INDENT;
 pub(super) struct Scope<'b> {
     /// The body.
     pub(super) body: &'b Body,
+    /// SVC-13: member locals and the sites checked after the adaptor body.
+    pub(super) channel_members: std::collections::BTreeMap<LocalId, String>,
     /// ERR-5. A value lambda shares its enclosing body's failure handler.
     propagation: std::cell::OnceCell<hgl_lower::code::Propagation>,
     /// What its `let`s and loops are bound to (the copy rule).
     // Cow borrows the test plan's result or owns a typed body's analysis.
     pub(super) copies: Cow<'b, Copies>,
-    /// The body plans for target-independent optimisations.
-    optimisations: Optimisations,
+    /// FN-12: list parameters that may receive a window view and their
+    /// immutable aliases in the shared body of a value function.
+    pub(super) window_lists: std::collections::BTreeSet<LocalId>,
+    /// Only typed assignments still need to ask for an append plan.
+    optimisations: std::cell::OnceCell<Optimisations>,
     /// True in a named test, where a statement is a test's (TST-3).
     pub(super) testing: bool,
     /// Declarations and assignments that prepare the statement's places.
@@ -63,9 +66,6 @@ pub(super) struct Scope<'b> {
     /// True once a local, a constant or a place has been read of the
     /// statement being written.
     pub(super) read: bool,
-    /// True while the call that is the whole of a statement is written,
-    /// until it starts: only it may assign places (FN-15).
-    pub(super) statement_call: bool,
     /// While a compound assignment's value is written, its place and the
     /// C++ place it is: the value reads the place as its left operand,
     /// and reads it where the statement's held indices name it.
@@ -89,6 +89,10 @@ pub(super) struct Scope<'b> {
     /// Separate reference-route parameter names for dual-routed captured
     /// inputs inside a `switch_` branch (CTRL-2, TIME-10, FN-16).
     pub(super) ref_ports: std::collections::BTreeMap<usize, String>,
+    /// Inside a `switch_` branch, the ports of each connection it reads of a
+    /// `capture` in the graph around, by the capture's local and whether it
+    /// is the error (ERR-7, CTRL-2).
+    pub(super) captured_fields: std::collections::BTreeMap<(usize, bool), super::graphs::Ports>,
     /// Uses of branch locals, including through wiring-time choices and
     /// every branch output (CTRL-1, CTRL-4, EXPR-7, TIME-10).
     pub(super) demands: hgl_lower::references::RouteDemands,
@@ -98,6 +102,9 @@ pub(super) struct Scope<'b> {
     /// The `let`s of a graph that hold a cast of a plain connection: each is a
     /// connection or none, and no connection of a nullable (EXPR-34.9).
     pub(super) casts: std::collections::BTreeSet<LocalId>,
+    /// The bindings of a hook that hold a child on the way to which stands a
+    /// nullable: a use that reads the value says so (`endpoints`, TIME-9).
+    pub(super) null_bound: std::collections::BTreeSet<LocalId>,
 }
 
 impl<'b> Scope<'b> {
@@ -113,6 +120,24 @@ impl<'b> Scope<'b> {
     pub(super) fn propagating(mut self, propagates: hgl_lower::code::Propagation) -> Self {
         self.propagation = propagates.into();
         self
+    }
+
+    /// The function's body and its guards share the same parameter slots.
+    pub(super) fn for_function(mut self, function: &hgl_lower::code::Function) -> Self {
+        for (slot, calls) in function.list_calls.iter().enumerate() {
+            if calls.is_some() {
+                self.window_lists.insert(slot);
+            }
+        }
+        self.propagating(function.propagates)
+    }
+
+    /// Whether a direct read can have either list representation (FN-12).
+    pub(super) fn window_list(&self, value: &Value) -> bool {
+        let Some(id) = value.local() else {
+            return false;
+        };
+        self.window_lists.contains(&id)
     }
 
     /// The scope for a body and its locally bound places.
@@ -149,22 +174,25 @@ impl<'b> Scope<'b> {
         Scope {
             body,
             propagation: Default::default(),
+            channel_members: Default::default(),
             copies,
-            optimisations: Optimisations::of(body),
+            window_lists: Default::default(),
+            optimisations: Default::default(),
             testing: false,
             before: Vec::new(),
             conditional: 0,
             acted: false,
             read: false,
-            statement_call: false,
             read_as: None,
             assigning: None,
             hoisted: Vec::new(),
             result: None,
             local_names,
             ref_ports: std::collections::BTreeMap::new(),
+            captured_fields: std::collections::BTreeMap::new(),
             shown: Vec::new(),
             casts: std::collections::BTreeSet::new(),
+            null_bound: std::collections::BTreeSet::new(),
             demands: Default::default(),
         }
     }
@@ -176,7 +204,15 @@ impl<'b> Scope<'b> {
     pub(super) fn child(program: &Program, parent: &Scope<'b>) -> Scope<'b> {
         let mut scope = Self::with_names(program, parent.body, parent.local_names.clone());
         scope.casts.clone_from(&parent.casts);
+        scope.window_lists.clone_from(&parent.window_lists);
         scope
+    }
+
+    /// Whether some connection here has its designation on a port of its own
+    /// (EXPR-7, FN-16).
+    pub(super) fn has_references(&self) -> bool {
+        let mut fields = self.captured_fields.values();
+        !self.ref_ports.is_empty() || fields.any(|ports| ports.reference.is_some())
     }
 
     /// The C++ identifier of local binding `id` in this body (UNIT-10, UNIT-12).
@@ -277,14 +313,25 @@ impl Emitter<'_> {
         {
             return "for (;;) { break;".to_string();
         }
+        self.range_loop(scope, lower, upper, binding, |e, s, v| e.expression(s, v))
+    }
+
+    fn range_loop<T>(
+        &mut self,
+        scope: &mut Scope,
+        lower: &T,
+        upper: &T,
+        binding: &str,
+        write: impl Fn(&mut Self, &mut Scope, &T) -> String,
+    ) -> String {
         let start = names::temporary("range_start", self.temporary());
         let limit = names::temporary("range_limit", self.temporary());
         let cursor = names::temporary("range_value", self.temporary());
-        let value = self.expression(scope, lower);
+        let value = write(self, scope, lower);
         scope
             .before
             .push(format!("const ::hgraph::Int {start} = {value};"));
-        let value = self.expression(scope, upper);
+        let value = write(self, scope, upper);
         scope
             .before
             .push(format!("const ::hgraph::Int {limit} = {value};"));
@@ -340,22 +387,23 @@ impl Emitter<'_> {
                 value: Some(value),
             } => {
                 let declared = &body.locals[*local];
-                let bind = (declared.kind != LocalKind::Var)
-                    .then(|| self.bind(self.program, &scope.copies, *local, &declared.ty, value));
+                let bind = (declared.kind != LocalKind::Var).then(|| {
+                    self.bind(
+                        self.program,
+                        &scope.body.locals,
+                        &scope.copies,
+                        *local,
+                        &declared.ty,
+                        value,
+                    )
+                });
                 let value = self.values(scope).value(value);
                 self.declare(scope, *local, bind, &value, &indent, text);
             }
             // EXPR-3: "A binding must be definitely assigned before it is
             // read", so the value it starts with is never read.
             Stmt::Declare { local, value: None } => {
-                let declared = &body.locals[*local];
-                let Some(ty) = self.written_type(&declared.ty, declared.at) else {
-                    return;
-                };
-                text.push_str(&format!(
-                    "{indent}[[maybe_unused]] {ty} {}{{}};\n",
-                    scope.local(*local)
-                ));
+                self.reserve_local(scope, *local, &indent, text)
             }
             // A local str can take the lowered in-place append (TYPE-1).
             // Other compound assignments write the selected symbol's value.
@@ -369,7 +417,11 @@ impl Emitter<'_> {
                     return;
                 }
                 let name = scope.local(*local);
-                if let Some(parts) = scope.optimisations.text_append(self.program, statement) {
+                if let Some(parts) = scope
+                    .optimisations
+                    .get_or_init(|| Optimisations::of(body))
+                    .text_append(self.program, statement)
+                {
                     for part in parts {
                         let value = self.expression(scope, part);
                         text.push_str(&format!("{indent}{name}.append({value});\n"));
@@ -387,7 +439,7 @@ impl Emitter<'_> {
             // of the call is evaluated". So the indices come first, in
             // written order, then the value, and then the place is looked
             // up, as C++ does of `place = value`: where the value or the
-            // place runs statements, or the place is an element and the
+            // place may assign, or the place is an element and the
             // value or one of its indices may fail, each index is held
             // first. A compound assignment reads the place it writes, as
             // its value's left operand, where the held indices name it, so
@@ -402,8 +454,8 @@ impl Emitter<'_> {
                     return;
                 }
                 let holds = place.has_nullable_receiver()
-                    || changes(value)
-                    || changes(place)
+                    || self.changes(scope, value)
+                    || self.changes(scope, place)
                     || (reads_an_element(place)
                         && (self.may_fail_here(value) || self.indexed_may_fail(place)));
                 scope.assigning = Some(operator.is_none());
@@ -432,7 +484,9 @@ impl Emitter<'_> {
             // A block that stands as a statement: its statements, and its
             // value dropped (CTRL-5, CTRL-14).
             Stmt::Expr(Expr {
-                kind: ExprKind::Block { statements, value },
+                kind: ExprKind::Block {
+                    statements, value, ..
+                },
                 ..
             }) => {
                 text.push_str(&format!("{indent}{{\n"));
@@ -451,9 +505,7 @@ impl Emitter<'_> {
                     self.if_text(scope, choice.as_ref(), depth, text);
                     return;
                 }
-                scope.statement_call = matches!(value.kind, ExprKind::Call { .. });
                 let written = self.expression(scope, value);
-                scope.statement_call = false;
                 if self.gives_nothing(value) {
                     text.push_str(&format!("{indent}{written};\n"));
                 } else {
@@ -511,6 +563,7 @@ impl Emitter<'_> {
             Stmt::Switch {
                 selector,
                 cases,
+                covered,
                 default,
                 at,
             } => {
@@ -530,10 +583,8 @@ impl Emitter<'_> {
                     self.statement(scope, &declared, depth, text);
                 }
                 let otherwise = match default {
+                    _ if *covered => Otherwise::Covered,
                     Some(default) => Otherwise::Default(default.as_slice()),
-                    None if switch_cases_cover(self.program, &selector.ty, cases) => {
-                        Otherwise::Covered
-                    }
                     None => Otherwise::Unmatched,
                 };
                 self.switch_text(
@@ -541,6 +592,7 @@ impl Emitter<'_> {
                     (&selector.ty, *at, hoists),
                     |emitter, scope| emitter.expression(scope, selector),
                     cases.iter().map(|case| (&case.label, case.body.as_slice())),
+                    |emitter, scope, label| emitter.expression(scope, label),
                     otherwise,
                     |emitter, scope, statements, depth, text| {
                         let body = hoisted_body(statements, &scope.hoisted, &scope.body.locals);
@@ -567,8 +619,18 @@ impl Emitter<'_> {
     /// (EXPR-18).
     fn appended(&mut self, scope: &mut Scope, place: &str, append: &BytesAppend) -> String {
         let more = self.expression(scope, append.more);
+        self.append_bytes(scope, place, more, append.nullable)
+    }
+
+    fn append_bytes(
+        &mut self,
+        scope: &mut Scope,
+        place: &str,
+        more: String,
+        nullable: Option<Location>,
+    ) -> String {
         scope.read = true;
-        let Some(at) = append.nullable else {
+        let Some(at) = nullable else {
             return format!("{place} += {more}");
         };
         scope.acted = true;
@@ -607,6 +669,24 @@ impl Emitter<'_> {
         text.push_str(&format!("{indent}return {value};\n"));
     }
 
+    // TST-16. An optional recording needs its origin even when declared
+    // before the assignment that supplies it.
+    fn local_storage_type(&mut self, scope: &Scope, local: LocalId) -> Option<String> {
+        let declared = &scope.body.locals[local];
+        self.storage_type(&declared.ty, declared.at, |plan| {
+            plan.local_origins(local, &scope.body.locals)
+        })
+    }
+
+    fn reserve_local(&mut self, scope: &Scope, local: LocalId, indent: &str, text: &mut String) {
+        if let Some(ty) = self.local_storage_type(scope, local) {
+            text.push_str(&format!(
+                "{indent}[[maybe_unused]] {ty} {}{{}};\n",
+                scope.local(local)
+            ));
+        }
+    }
+
     // EXPR-3. A mutable place has no immutable binding mode.
     fn declare(
         &mut self,
@@ -622,13 +702,19 @@ impl Emitter<'_> {
             return;
         }
         let written = self.code_value(scope, value);
-        let Some(ty) = self.written_type(&declared.ty, declared.at) else {
+        let Some(ty) = self.local_storage_type(scope, local) else {
             return;
         };
         let name = scope.local(local);
         let line = match bind {
             None => format!("{ty} {name} = {written};"),
-            Some(Bind::Own) => format!("const {ty} {name} = {written};"),
+            Some(Bind::Own | Bind::Copy) => format!("const {ty} {name} = {written};"),
+            // EXPR-3, FN-12: a direct list alias can name either an owned
+            // list or a borrowed window in the same value function body.
+            Some(Bind::Refer) if scope.window_list(value) && declared.ty == value.ty => {
+                scope.window_lists.insert(local);
+                format!("const auto& {name} = {written};")
+            }
             Some(Bind::Refer) => format!("const {ty}& {name} = {written};"),
         };
         text.push_str(&format!("{indent}[[maybe_unused]] {line}\n"));
@@ -696,10 +782,22 @@ impl Emitter<'_> {
         }
         let condition_of = condition;
         let condition = self.expression(scope, condition);
+        self.while_loop(scope, condition, at, || {
+            hgl_lower::graphs::returning(Some(condition_of))
+        })
+    }
+
+    fn while_loop(
+        &mut self,
+        scope: &Scope,
+        condition: String,
+        at: Location,
+        returns: impl FnOnce() -> bool,
+    ) -> Option<String> {
         if !scope.before.is_empty() {
             // What the condition needs run before it would be
             // run once, and not again for each pass.
-            let returns = hgl_lower::graphs::returning(Some(condition_of));
+            let returns = returns();
             self.refuse(
                 at,
                 if returns {
@@ -718,12 +816,13 @@ impl Emitter<'_> {
     /// order, with no fallthrough. `write` writes the statements of one
     /// case, `hoists` being declared already (UNIT-12).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn switch_text<'c, A: Copy>(
+    pub(super) fn switch_text<L, A: Copy>(
         &mut self,
         scope: &mut Scope,
         (ty, at, hoists): (&Type, Location, Vec<LocalId>),
         select: impl FnOnce(&mut Self, &mut Scope) -> String,
-        cases: impl Iterator<Item = (&'c Expr, A)>,
+        cases: impl Iterator<Item = (L, A)>,
+        label_text: impl Fn(&mut Self, &mut Scope, L) -> String,
         otherwise: Otherwise<A>,
         write: impl Fn(&mut Self, &mut Scope, A, usize, &mut String),
         depth: usize,
@@ -742,7 +841,7 @@ impl Emitter<'_> {
         scope.hoisted.extend(hoists);
         let mut first = true;
         for (label, body) in cases {
-            let label = self.expression(scope, label);
+            let label = label_text(self, scope, label);
             let word = if first { "if" } else { "else if" };
             first = false;
             text.push_str(&format!("{inner}{word} ({held} == {label})\n{inner}{{\n"));
@@ -792,7 +891,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         value: &Value,
-        held: Option<(&str, &str)>,
+        held: Option<(&Type, &str, &str)>,
         depth: usize,
         text: &mut String,
     ) {
@@ -814,7 +913,7 @@ impl Emitter<'_> {
                 }
             }
             ValueKind::If(arms, _) => {
-                if let Some((_, name)) = held {
+                if let Some((_, _, name)) = held {
                     let mut last = arms.as_ref();
                     while let Some(Value {
                         kind: ValueKind::If(next, _),
@@ -840,7 +939,11 @@ impl Emitter<'_> {
             _ => {
                 let mut whole = String::new();
                 self.with_statement_prelude(scope, depth, &mut whole, |emitter, scope, text| {
-                    if let Some((ty, name)) = held {
+                    if let Some((expected, ty, name)) = held {
+                        // CTRL-10, TYPE-8: this leaf supplies the actual payload.
+                        if !emitter.accepts(expected, value) {
+                            return;
+                        }
                         let value = emitter.code_value(scope, value);
                         text.push_str(&format!("{indent}{name}.emplace({ty}({value}));\n"));
                     } else {
@@ -856,7 +959,7 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         value: &Value,
-        held: Option<(&str, &str)>,
+        held: Option<(&Type, &str, &str)>,
         depth: usize,
         text: &mut String,
     ) {
@@ -915,6 +1018,7 @@ impl Emitter<'_> {
                     if !self.check_any_conversion(&Type::Scalar(hgl_analyser::Scalar::I64), index) {
                         return None;
                     }
+                    let site = self.index_location(index);
                     let item = format!("::{}::item", crate::runtime::NAMESPACE);
                     let listed = self.place_held(scope, base, holds)?;
                     let held = holds && !matches!(index.kind, ExprKind::Literal(_));
@@ -924,9 +1028,9 @@ impl Emitter<'_> {
                         scope
                             .before
                             .push(format!("const ::hgraph::Int {name} = {written};"));
-                        return Some(format!("{item}({listed}, {name})"));
+                        return Some(format!("{item}({listed}, {name}{site})"));
                     }
-                    Some(format!("{item}({listed}, {written})"))
+                    Some(format!("{item}({listed}, {written}{site})"))
                 }
                 // EXPR-3: "A key the dictionary has not is added"
                 // (`composites`). FN-15: given to a `var` parameter, the
@@ -952,8 +1056,8 @@ impl Emitter<'_> {
 
     /// True where `value` refers to a local, constant, or part of one.
     /// A contextual read or an ordered index expression yields a value.
-    pub(super) fn refers(&self, value: &Expr) -> bool {
-        Reads::refers(self, value)
+    pub(super) fn refers(&self, scope: &Scope, value: &Expr) -> bool {
+        Reads::refers(self, self.program, &scope.body.locals, value)
     }
 }
 
@@ -1005,11 +1109,11 @@ pub(super) trait Alternatives<'i>: Copy {
 #[derive(Clone, Copy)]
 struct SettledIf<'i> {
     arms: &'i Selection,
-    held: Option<(&'i str, &'i str)>,
+    held: Option<(&'i Type, &'i str, &'i str)>,
 }
 
 impl<'i> Alternatives<'i> for SettledIf<'i> {
-    type Arm = (&'i Value, Option<(&'i str, &'i str)>);
+    type Arm = (&'i Value, Option<(&'i Type, &'i str, &'i str)>);
 
     fn condition(self, emitter: &mut Emitter, scope: &mut Scope) -> Option<String> {
         emitter.code_condition(scope, &self.arms.cond)

@@ -51,7 +51,7 @@ fn a_named_pack_of_function_parameters_and_call_exclusions_are_bound() {
     // the independent argument pack bind to different generic parameters.
     // An exclusion may supply a single name or a set.
     let checked = module(
-        r#"operator pass<R, ...Ps, ...As, const key: str = "key", const given: set<str> = []>(
+        r#"operator pass<R, ...Ps, ...As, const key: str = "key", const given: set<str> = {,}>(
     f: fn(fixed: i64, ...{Ps}{1:*}) -> R,
     args: ...{As for f without key, given},
 ) -> R"#,
@@ -287,7 +287,7 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
         "    f: const fn(...{Ps}) -> R, args: ...{As for f without hold},\n",
         ") -> i64 => args[\"depth\"] + args[\"charge\"]\n",
         "const fn unexpected() -> i64 {\n",
-        "    return depth_of{hold: [\"face\"]}(blast, 9, 1, true, 5)\n",
+        "    return depth_of{hold: {\"face\",}}(blast, 9, 1, true, 5)\n",
         "}\n",
         "fn unknown(x: i64) -> i64 {\n",
         "    return sum(blast, x, nope: 1)\n",
@@ -303,7 +303,7 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:10:56 type/argument.unexpected FN-8",
+            "m.hgl:10:57 type/argument.unexpected FN-8",
             "m.hgl:13:26 name/argument.unknown FN-8",
             "m.hgl:16:33 name/argument.duplicate EXPR-2",
             "m.hgl:19:12 operator/operator.no_candidate OPS-1",
@@ -702,7 +702,7 @@ const fn used() -> i64 => relay(leaf, 5, 2)"#,
     assert_eq!(found.rule, "GEN-5");
 }
 
-/// GEN-8, EXPR-5: a written type fixes the public input before checking
+/// GEN-2b, GEN-5, GEN-8: a written type fixes the public input before checking
 /// whether the spread call can omit another input.
 #[test]
 fn a_spread_operator_call_checks_written_input_types_before_selection() {
@@ -720,7 +720,7 @@ const fn used() -> i64 => relay(5, 2)"#,
     let [found] = checked.findings.as_slice() else {
         panic!("{}", checked.report);
     };
-    assert_eq!(found.code, "type/type.mismatch");
+    assert_eq!(found.code, "operator/operator.no_candidate");
 }
 
 /// EXPR-10, FN-18: the braces give a parameter the declaration writes
@@ -822,7 +822,7 @@ fn a_pack_entry_given_to_another_pack_waits_for_the_instance() {
     let declared = r#"const fn named<...Bs>(b: ...{Bs}) -> i64 => b["n"]
 const fn first<...Bs>(b: ...Bs) -> i64 => b[0]
 const fn whole<...As>(args: ...{As}) -> i64 => named(n: args["n"])
-const fn less<...As>(args: ...{As}) -> i64 => named(n: args["n"] - 1)
+const fn less<...As>(args: ...{As}) -> i64 requires each A in types(As) { A == i64 } => named(n: args["n"] - 1)
 const fn placed<...As>(args: ...{As}) -> i64 => first(args["n"])
 const fn bound<...As>(args: ...{As}) -> i64 {
     let x = args["n"]
@@ -1054,4 +1054,22 @@ const fn ordinary<...Ts, ...Ks>(xs: ...Ts, args: ...{Ks}) -> i64 => 1
         "{}",
         checked.report
     );
+}
+
+/// GEN-7c, FN-19: a pending callback pack cannot repair the written prefix.
+#[test]
+fn a_dependent_spread_checks_the_written_arguments() {
+    crate::common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn apply<...Ps, ...As>(n: i64, f: const fn(...{Ps}) -> i64, args: ...{As for f}) -> i64 => f(...args)
+const fn bad0<...Us, ...Vs>(f: const fn(...{Us}) -> i64, args: ...{Vs for f}) -> i64 => apply<i64, str>(1, f, ...args) #! type/generic.argument_count GEN-8
+const fn bad1<...Us, ...Vs>(f: const fn(...{Us}) -> i64, args: ...{Vs for f}) -> i64 => apply{junk: 1}(1, f, ...args) #! name/argument.unknown EXPR-2
+const fn bad2<...Us, ...Vs>(f: const fn(...{Us}) -> i64, args: ...{Vs for f}) -> i64 => apply("wrong", f, ...args) #! type/type.mismatch EXPR-5
+const fn bad3<...Us, ...Vs>(f: const fn(...{Us}) -> i64, args: ...{Vs for f}) -> i64 => apply(1, f, ...args)
+const fn leaf(x: i64) -> i64 => x
+const fn relay<...Us>(args: ...{Us}) -> i64 => apply(1, leaf, ...args)
+const fn use_leaf() -> i64 => relay(x: 1)
+"#,
+    )]);
 }

@@ -98,10 +98,14 @@ impl CoreInput {
     /// Freeze one supplied file with its TST-14 omissions.
     pub fn new(source: hgl_source::SourceFile, parsed: hgl_parser::Parse, omit: Vec<Span>) -> Self {
         Self {
-            // Match the pinned bundle once, before sharing across checks.
-            position: crate::CORE_FILES
-                .iter()
-                .position(|&(name, text)| source.name() == name && source.text() == text),
+            // The GEN-6h proof covers the complete embedded text. Check
+            // the lossless tree too, since callers supply it separately.
+            position: crate::CORE_FILES.iter().position(|&(name, text)| {
+                source.name() == name
+                    && source.text() == text
+                    && omit.is_empty()
+                    && parsed.syntax().text() == text
+            }),
             source: Arc::new(source),
             parsed,
             omit,

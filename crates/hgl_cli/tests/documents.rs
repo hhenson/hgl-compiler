@@ -19,22 +19,26 @@ mod markdown;
 mod rules;
 
 use checked::{
-    Checked, Document, architecture_stage_links, cheat_sheet, checked_documents, commands,
+    Checked, Document, cheat_sheet, cheat_sheet_pages, checked_documents, commands,
     documentation_files, documentation_links, example_directories, example_sections,
-    examples_index, index, links, run_commands, shown_code, shown_places, sources_accepted,
-    table_code, unregistered,
+    examples_index, index, links, pages, part_links, run_commands, shown_code, shown_places,
+    sources_accepted, table_code, unregistered,
 };
 use common::{argument, hgl, scratch, text, workspace, write};
+use markdown::read_text;
 
 /// Fails with every problem found, one to a line.
 fn assert_none(problems: Vec<String>) {
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
-/// Gathers the problems `check` finds in each checked document.
+/// Gathers the problems `check` finds in each checked document, and in
+/// each topic's page of the cheat sheet.
 fn every_document(check: impl Fn(&Document) -> Vec<String>) -> Vec<String> {
     checked_documents()
         .iter()
+        // The first page is the index, which `checked_documents` has.
+        .chain(&cheat_sheet_pages()[1..])
         .flat_map(|checked| check(&Document::read(checked)))
         .collect()
 }
@@ -62,6 +66,30 @@ fn listed_rejection_cases_stand_where_shown() {
 fn the_cheat_sheets_rejection_cases_pass() {
     let output = hgl(&["check", &argument(&cheat_sheet().sources)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
+}
+
+/// LIB-10, LIB-12, LIB-16: the cheat sheet's own manifest and lock, with a
+/// library in a directory beside the sources.
+#[test]
+fn the_cheat_sheets_manifest_and_library_are_accepted() {
+    let run = |arguments: &[&str]| {
+        let output = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .current_dir(cheat_sheet().sources)
+            .args(arguments)
+            .output()
+            .expect("the hgl binary runs");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    run(&["check"]);
+    let listed = run(&["libraries"]);
+    for part in [
+        "curves",
+        "named by   hgl.toml [dependencies]",
+        "state      path",
+    ] {
+        assert!(listed.contains(part), "{listed}");
+    }
 }
 
 #[test]
@@ -92,7 +120,13 @@ fn the_index_links_every_example_once() {
 
 #[test]
 fn the_cheat_sheets_tables_show_its_sources() {
-    assert_none(table_code(&cheat_sheet()));
+    assert_none(cheat_sheet_pages().iter().flat_map(table_code).collect());
+}
+
+#[test]
+fn the_cheat_sheet_links_every_page() {
+    let sheet = cheat_sheet();
+    assert_none(part_links(&sheet.document, &sheet.sources));
 }
 
 #[test]
@@ -103,7 +137,7 @@ fn documentation_links_and_headings_resolve() {
 #[test]
 fn architecture_index_links_every_stage_document() {
     let docs = workspace().join("docs");
-    assert_none(architecture_stage_links(
+    assert_none(part_links(
         &docs.join("architecture.md"),
         &docs.join("architecture"),
     ));
@@ -183,14 +217,34 @@ $ hgl test .
     );
 }
 
-/// TST-15: a listed case is compared with what the runner prints, whose
-/// label leaves out `export` and the indentation in a test context.
+/// #4637: a row fails in the page of a topic as in the index, and a page
+/// that the index does not link fails too.
+#[test]
+fn a_stale_row_in_the_page_of_a_topic_fails() {
+    let root = scratch("stale-topic");
+    let table = |code: &str| format!("| Write | Get |\n| --- | --- |\n| `{code}` | |\n");
+    write(&root, "sheet/demo.hgl", "module demo\n");
+    write(&root, "sheet/topic.md", &table("module old"));
+    write(&root, "sheet.md", &table("module demo"));
+    let sheet = Checked::new(root.join("sheet.md"), root.join("sheet"));
+    let problems: Vec<String> = pages(&sheet).iter().flat_map(table_code).collect();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    rejects(&problems, "topic.md:3: `module old` is in no source");
+    rejects(
+        &part_links(&sheet.document, &sheet.sources),
+        "topic.md is not linked from",
+    );
+}
+
+/// TST-15: a case that release notes list is compared with what the runner
+/// prints, whose label leaves out `export` and the indentation in a test
+/// context.
 #[test]
 fn a_listed_rejection_case_needs_its_line_and_label() {
-    let demo = scratch("listed-cases");
+    let root = scratch("listed-cases");
     write(
-        &demo,
-        "cases/demo.hgl",
+        &root,
+        "note/cases/demo.hgl",
         r#"module demo
 
 # expect-error(type, "type.mismatch")
@@ -203,8 +257,8 @@ test {
 "#,
     );
     write(
-        &demo,
-        "README.md",
+        &root,
+        "note.md",
         "```console
 $ hgl test .
 passed   rejection   ./cases/demo.hgl:4 const fn wrong
@@ -216,7 +270,8 @@ passed   rejection   cases/demo.hgl:4 const fn wron
 ```
 ",
     );
-    let places = shown_places(&Document::read(&Checked::example(&demo)));
+    let note = Checked::new(root.join("note.md"), root.join("note"));
+    let places = shown_places(&Document::read(&note));
     rejects(
         &places,
         "`./cases/demo.hgl:3 const fn wrong` is no rejection",
@@ -224,6 +279,83 @@ passed   rejection   cases/demo.hgl:4 const fn wron
     rejects(&places, "`cases/demo.hgl:7 const fn inner` is no rejection");
     rejects(&places, "`cases/demo.hgl:4 const fn wron` is no rejection");
     assert_eq!(places.len(), 3, "{places:?}");
+}
+
+/// #3694, TST-15: an example lists a rejection case by file and label, with
+/// no line.
+#[test]
+fn an_examples_listed_rejection_case_has_no_line() {
+    let demo = scratch("example-cases");
+    write(
+        &demo,
+        "demo.hgl",
+        r#"module demo
+
+# expect-error(type, "type.mismatch")
+const fn wrong() -> i64 => "a"
+"#,
+    );
+    write(
+        &demo,
+        "README.md",
+        "```console
+$ hgl test .
+passed   rejection   ./demo.hgl const fn wrong
+passed   rejection   ./demo.hgl:4 const fn wrong
+passed   rejection   ./other.hgl const fn wrong
+passed   rejection   ./demo.hgl const fn wron
+```
+",
+    );
+    let places = shown_places(&Document::read(&Checked::example(&demo)));
+    rejects(&places, "`./demo.hgl:4 const fn wrong` is no rejection");
+    rejects(&places, "`./other.hgl const fn wrong` is no rejection");
+    rejects(&places, "`./demo.hgl const fn wron` is no rejection");
+    assert_eq!(places.len(), 3, "{places:?}");
+}
+
+/// #3694, TST-15: moving a declaration alone leaves an example's transcript
+/// true. Another file, declaration or status does not, and release
+/// notes keep the line.
+#[test]
+fn an_example_keeps_its_transcript_when_a_declaration_moves() {
+    let example = Checked::example("examples/generic-stats");
+    let source = read_text(&example.sources.join("generic_stats.hgl"));
+    let declaration = "# expect-error(type, \"type.mismatch\")\nconst fn mixed_currencies";
+    assert_eq!(source.matches(declaration).count(), 1);
+    let moved = source.replace(declaration, &format!("\n{declaration}"));
+    let above = moved
+        .lines()
+        .take_while(|line| !line.starts_with("const fn mixed_currencies"))
+        .count();
+    let line = above + 1;
+
+    let root = scratch("moved-declaration");
+    write(&root, "generic_stats.hgl", &moved);
+    write(&root, "README.md", &read_text(&example.document));
+    let document = Document::read(&Checked::example(&root));
+    assert_none(shown_places(&document));
+
+    let shown_commands = commands(&document).expect("the README's commands");
+    let shown = shown_commands[0].output.as_str();
+    let case = "passed   rejection   ./generic_stats.hgl const fn mixed_currencies\n";
+    assert!(shown.contains(case), "{shown}");
+    let printed_case = case.replace(".hgl ", &format!(".hgl:{line} "));
+    let printed = shown.replace(case, &printed_case);
+    assert_eq!(document.as_shown(&printed), shown);
+    for (from, to) in [
+        ("./generic_stats.hgl:", "./other_stats.hgl:"),
+        ("mixed_currencies", "mixed_amounts"),
+        ("passed   rejection", "FAILED   rejection"),
+        (printed_case.as_str(), ""),
+    ] {
+        let other = printed.replace(from, to);
+        assert_ne!(other, printed, "{from} is not printed");
+        assert_ne!(document.as_shown(&other), shown, "{from}");
+    }
+
+    let note = Checked::new(root.join("README.md"), root.join("note"));
+    assert_eq!(Document::read(&note).as_shown(&printed), printed);
 }
 
 #[test]
@@ -238,6 +370,18 @@ fn a_document_needs_an_ignored_sdk_test() {
         &unregistered(&docs, &registered, "documents::not_pricing_runs: test"),
         "is not ignored",
     );
+}
+
+#[test]
+fn only_example_readmes_treat_ellipsis_as_omitted_output() {
+    let example = Document::read(&Checked::example("examples/pricing"));
+    let release = Document::read(&Checked::new(
+        "docs/releases/2026.12.18.md",
+        "docs/releases/2026.12.18",
+    ));
+    assert!(example.matches_output("...\n", "an omitted line\n"));
+    assert!(!release.matches_output("...\n", "an omitted line\n"));
+    assert!(release.matches_output("...\n", "...\n"));
 }
 
 /// TST-15: no target yields status 2. The first command shows the wrong

@@ -2,6 +2,8 @@
 //! holds and where it does not (ERR-3, ERR-12, TIME-4; layer 8). Part of the
 //! typing pass ([`super`]).
 
+use hgl_diagnostics::Location;
+
 use super::{Fact, Typer, children};
 use crate::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId, UnaryOperator, Value, ValueCategory,
@@ -9,25 +11,36 @@ use crate::hir::{
 use crate::program::LocalKind;
 use crate::types::Type;
 
-/// The immutable name a tag or null test can prove. An inferred child
-/// binding keeps its identity through an endpoint read (ERR-3, ERR-12, ERR-14).
-pub(super) fn proof_binding(value: &Expr) -> Option<crate::hir::LocalId> {
+/// The immutable binding a tag or null test reads, and where. An inferred
+/// child binding keeps its identity through an endpoint read (ERR-3, ERR-12,
+/// ERR-14). [`Typer::proof_binding`] gives the name it proves its fact of.
+fn proof_read(value: &Expr) -> Option<(LocalId, Location)> {
+    let child = |read: &Expr| match read.kind {
+        ExprKind::BoundChild(local) => Some((local, read.at)),
+        _ => None,
+    };
     match &value.kind {
-        ExprKind::BoundChild(local) => Some(*local),
+        ExprKind::BoundChild(_) => child(value),
         ExprKind::CheckedChild {
             read,
             result: false,
             ..
-        } => match &read.kind {
-            ExprKind::BoundChild(local) => Some(*local),
-            _ => None,
-        },
-        ExprKind::PresentChild(read) | ExprKind::ProvedStruct(read) => proof_binding(read),
-        _ => value.named_local(),
+        } => child(read),
+        ExprKind::PresentChild(read) | ExprKind::ProvedStruct(read) => proof_read(read),
+        _ => value.named_local().map(|local| (local, value.at)),
     }
 }
 
 impl<'a> Typer<'a> {
+    /// The immutable name that a null, tag or struct test of `value` proves
+    /// its fact of. ERR-3, ERR-12: the fact is of the name that was tested,
+    /// so a `let` that holds an input and the input each have their own.
+    /// That the endpoint is valid is a fact of both (TIME-4).
+    pub(super) fn proof_binding(&self, value: &Expr) -> Option<LocalId> {
+        let (local, at) = proof_read(value)?;
+        Some(self.kept_name(local, at))
+    }
+
     /// An ordinary binding may still be unknown where a generic
     /// graph is read. Keep its null test until this instance is known.
     pub(super) fn deferred_presence(&self, local: LocalId) -> bool {
@@ -54,7 +67,7 @@ impl<'a> Typer<'a> {
             )
         };
         let payload = |local: LocalId| match &self.flow.locals()[local].ty {
-            Type::Endpoint(payload) if self.flow.bound_children().contains_key(&local) => payload,
+            Type::Endpoint(payload) if self.flow.holds_child(local) => payload,
             ty => ty,
         };
         // ERR-12, TYPE-9, TYPE-14: in `atomic<V?>?` only the inner
@@ -94,6 +107,7 @@ impl<'a> Typer<'a> {
         null_tests(
             condition,
             &Proofs {
+                binding: &|value| self.proof_binding(value),
                 refinable: &refinable,
                 lifted_test: &|local| {
                     self.modes.graph() && self.flow.locals()[local].category != ValueCategory::Value
@@ -120,6 +134,8 @@ impl<'a> Typer<'a> {
 
 /// What [`null_tests`] asks of the function a condition is read in.
 struct Proofs<'p> {
+    /// The name a test of a value proves its fact of (ERR-3, ERR-12).
+    binding: &'p dyn Fn(&Expr) -> Option<LocalId>,
     /// Which bindings a null test proves anything of.
     refinable: &'p dyn Fn(LocalId) -> bool,
     /// EXPR-34.8: a lifted test gives no non-null fact.
@@ -150,19 +166,15 @@ struct Proofs<'p> {
 /// a call, proves nothing.
 fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>, Vec<Fact>) {
     let Proofs {
+        binding,
         refinable,
         lifted_test,
         tagged,
         inputs,
         child_guard,
         pack_guard,
-        met,
+        ..
     } = proofs;
-    let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> { met(&[&first, &second]) };
-    let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
-        first.extend(second);
-        first
-    };
     match &condition.kind {
         // `valid(value)`, `valid([a, b])`, `valid()`: every endpoint
         // named is valid where it holds. Where it does not, one of them
@@ -235,7 +247,7 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         // it is a success and where it does not a failure, and `is_err`
         // the reverse."
         ExprKind::TagTest { success, value } => {
-            let Some(local) = proof_binding(value).filter(|local| tagged(*local, assumed)) else {
+            let Some(local) = binding(value).filter(|local| tagged(*local, assumed)) else {
                 return (Vec::new(), Vec::new());
             };
             let (success_where, failure_where) =
@@ -248,10 +260,7 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         }
         // EXPR-34.9: the cast connection is present on just one path.
         ExprKind::CastPresence { value, present } => {
-            let facts = proof_binding(value)
-                .map(Fact::Present)
-                .into_iter()
-                .collect();
+            let facts = binding(value).map(Fact::Present).into_iter().collect();
             if *present {
                 (facts, Vec::new())
             } else {
@@ -263,7 +272,7 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         // nullable binding not null". "Where the test does not hold it
         // proves nothing."
         ExprKind::StructTest { value, of, proves } => {
-            let Some(local) = proof_binding(value) else {
+            let Some(local) = binding(value) else {
                 return (Vec::new(), Vec::new());
             };
             let present = (refinable(local) && !lifted_test(local)).then_some(Fact::Present(local));
@@ -282,41 +291,63 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
             left,
             right,
             ..
-        } => match operator {
-            BinaryOperator::Equal | BinaryOperator::NotEqual => {
-                let tested = match (&left.kind, &right.kind) {
-                    (_, ExprKind::Literal(Value::Null)) => left,
-                    (ExprKind::Literal(Value::Null), _) => right,
-                    _ => return (Vec::new(), Vec::new()),
-                };
-                let Some(local) = proof_binding(tested).filter(|local| refinable(*local)) else {
-                    return (Vec::new(), Vec::new());
-                };
-                match operator {
-                    BinaryOperator::NotEqual => (vec![Fact::Present(local)], Vec::new()),
-                    _ => (Vec::new(), vec![Fact::Present(local)]),
-                }
+        } => binary_facts(*operator, left, right, proofs, assumed),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// ERR-3, ERR-12: combine the facts on each path through a binary test.
+fn binary_facts(
+    operator: BinaryOperator,
+    left: &Expr,
+    right: &Expr,
+    proofs: &Proofs,
+    assumed: &[Fact],
+) -> (Vec<Fact>, Vec<Fact>) {
+    let Proofs {
+        binding,
+        refinable,
+        met,
+        ..
+    } = proofs;
+    let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> { met(&[&first, &second]) };
+    let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
+        first.extend(second);
+        first
+    };
+    match operator {
+        BinaryOperator::Equal | BinaryOperator::NotEqual => {
+            let tested = match (&left.kind, &right.kind) {
+                (_, ExprKind::Literal(Value::Null)) => left,
+                (ExprKind::Literal(Value::Null), _) => right,
+                _ => return (Vec::new(), Vec::new()),
+            };
+            let Some(local) = binding(tested).filter(|local| refinable(*local)) else {
+                return (Vec::new(), Vec::new());
+            };
+            match operator {
+                BinaryOperator::NotEqual => (vec![Fact::Present(local)], Vec::new()),
+                _ => (Vec::new(), vec![Fact::Present(local)]),
             }
-            // Both hold where `&&` does; one or other fails where it
-            // does not.
-            BinaryOperator::And => {
-                // The right operand is evaluated where the left
-                // holds: what the left proves is known there.
-                let (left_true, left_false) = null_tests(left, proofs, assumed);
-                let known = [assumed, left_true.as_slice()].concat();
-                let (right_true, right_false) = null_tests(right, proofs, &known);
-                (either(left_true, right_true), both(left_false, right_false))
-            }
-            BinaryOperator::Or => {
-                // The right operand is evaluated where the left does
-                // not hold.
-                let (left_true, left_false) = null_tests(left, proofs, assumed);
-                let known = [assumed, left_false.as_slice()].concat();
-                let (right_true, right_false) = null_tests(right, proofs, &known);
-                (both(left_true, right_true), either(left_false, right_false))
-            }
-            _ => (Vec::new(), Vec::new()),
-        },
+        }
+        // Both hold where `&&` does; one or other fails where it
+        // does not.
+        BinaryOperator::And => {
+            // The right operand is evaluated where the left
+            // holds: what the left proves is known there.
+            let (left_true, left_false) = null_tests(left, proofs, assumed);
+            let known = [assumed, left_true.as_slice()].concat();
+            let (right_true, right_false) = null_tests(right, proofs, &known);
+            (either(left_true, right_true), both(left_false, right_false))
+        }
+        BinaryOperator::Or => {
+            // The right operand is evaluated where the left does
+            // not hold.
+            let (left_true, left_false) = null_tests(left, proofs, assumed);
+            let known = [assumed, left_false.as_slice()].concat();
+            let (right_true, right_false) = null_tests(right, proofs, &known);
+            (both(left_true, right_true), either(left_false, right_false))
+        }
         _ => (Vec::new(), Vec::new()),
     }
 }

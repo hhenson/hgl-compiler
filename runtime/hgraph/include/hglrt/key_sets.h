@@ -1,11 +1,16 @@
 // Core's SET-1 dictionary key set and MAP-5 lifecycle key joins.
 #pragma once
 
+#include <hglrt/calls.h>
+
 #include <hglrt/collections.h>
+#include <hglrt/endpoints.h>
 
 #include <hgraph/types/generated.h>
 
 #include <cstddef>
+#include <optional>
+#include <source_location>
 #include <span>
 #include <type_traits>
 
@@ -131,7 +136,85 @@ void pass_keys_on(const hgraph::TSOutputView& target);
 /// END-10: follow the selected split entry for the lifetime of the child.
 template <class V>
 hgraph::Port<V> split_reference(hgraph::Wiring& wiring, hgraph::Port<hgraph::TS<hgraph::TimeSeriesReference>> entry) {
-    return hgraph::wire<key_sets_detail::SplitReference<V>>(wiring, entry).template as<V>();
+    return ::hglrt::shared_node<key_sets_detail::SplitReference<V>>(wiring, entry).template as<V>();
+}
+
+// MAP-7, MAP-8, END-6, END-10. A stop can precede the map's next
+// gather. Retain this reader's own clock unless its binding changed.
+template <bool Reference, class Input>
+struct StopSample {
+    using schema = typename Input::schema;
+    const Input& sample;
+    bool replaced = false;
+    std::optional<hgraph::TSInputView> entry{};
+
+    bool valid() const {
+        return replaced ? entry && (Reference || entry->valid()) : sample.valid();
+    }
+    // TIME-5: even a newly arrived value is passive during stop.
+    bool active() const { return false; }
+    // FN-14: a captured scalar is passed to a value helper as a
+    // BoundChild selector. Borrow the selected view only while in stop.
+    auto operator()(std::source_location) const requires (!Reference) {
+        using View = hgraph::In<"", schema>;
+        if (!replaced) return Child<View>{View{sample.base().borrowed_ref()}};
+        if (!entry) return Child<View>{};
+        return Child<View>{View{entry->borrowed_ref()}};
+    }
+
+    bool modified() const { return replaced ? valid() : sample.modified(); }
+    auto last_modified_time() const {
+        return replaced ? sample.base().evaluation_time() : sample.last_modified_time();
+    }
+    auto value() const {
+        if constexpr (Reference) {
+            return replaced ? entry->reference() : sample.value();
+        } else {
+            using T = std::remove_cvref_t<decltype(sample.value())>;
+            return replaced ? entry->value().template checked_as<T>() : sample.value();
+        }
+    }
+};
+
+template <bool Reference, class Input, class Key, class Book, class Prior>
+auto stop_sample(const Input& sample, const Key& key, const Book& book, const Prior& prior) {
+    StopSample<Reference, Input> read{sample};
+    const auto& source = book.base();
+    if (!key.valid()) return read;
+    const auto wanted = key.base().value();
+    if (source.schema()->kind == hgraph::TSTypeKind::TSL) {
+        // MAP-7, MAP-9: use the original list even if the host never
+        // gathered the new position. A shorter list has no such child.
+        const auto index = static_cast<std::size_t>(wanted.template checked_as<hgraph::Int>());
+        if (index < source.data_view().indexed_child_count()) {
+            read.entry.emplace(source.indexed_child_at(index));
+        }
+    } else if (source.schema()->kind == hgraph::TSTypeKind::TSD) {
+        const auto entries = source.as_dict();
+        if (entries.contains(wanted)) read.entry.emplace(entries.at(wanted));
+    } else {
+        // A whole argument has the scalar key in place of a collection.
+        return read;
+    }
+    if (!read.entry) {
+        read.replaced = true;
+        return read;
+    }
+    const auto& previous = prior.base();
+    // MAP-7, END-10: the passive book can already have moved while
+    // the child is stopping. Its earlier target distinguishes a switch
+    // between equal entries from another write to the same entry.
+    if (source.sampled_move().prior.valid()) {
+        read.replaced = true;
+    } else if (previous.schema()->kind == hgraph::TSTypeKind::REF) {
+        // Compare this split's latest designation, even when only another
+        // reader of it requested a reference. Equal prices can still switch.
+        read.replaced = !previous.valid() ||
+            !(previous.value().template checked_as<hgraph::TimeSeriesReference>() == read.entry->reference());
+    } else {
+        read.replaced = read.entry->valid() != sample.valid();
+    }
+    return read;
 }
 
 /// SET-1: the keys of an ordinary dictionary, independent of its values.

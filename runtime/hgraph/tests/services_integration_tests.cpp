@@ -31,7 +31,7 @@ struct Desk {
     static void eval(hgraph::In<"requests", Requests> requests, hgraph::State<hglrt::request_key> owed,
                      hgraph::NodeScheduler scheduler, hgraph::Out<Outcomes> out) {
         if (scheduler.is_scheduled_now()) {
-            hglrt::keyed_publish(
+            hglrt::publish(
                 out, hglrt::dict_delta<hglrt::request_key, hglrt::result<i64>, hglrt::result<i64>>{
                          {{owed.get(), hglrt::result<i64>{2}}}, {}});
         }

@@ -84,8 +84,9 @@ struct Names {
     str adaptor{};
     /// The channel with its generic arguments, `ticks<i64>`.
     str channel{};
-    /// The path it is bound at.
-    str path{};
+    /// SVC-3: only the default instance has no path.
+    std::optional<str> path{};
+    std::source_location bind{}; // ERR-17.5
 };
 
 /// What a channel instance is made with: the connector's options of its `bind`
@@ -123,6 +124,8 @@ class Instance {
     Instance& operator=(const Instance&) = delete;
     virtual ~Instance() = default;
 
+    [[nodiscard]] std::source_location bind_site() const { return settings_.names.bind; }
+
     // ---- The run ----
 
     /// Fails where `max_burst` is not what SVC-16, items 2 and 4, ask of it.
@@ -137,10 +140,6 @@ class Instance {
     /// Makes the adaptor and starts it, in the run's start phase (CSVC-9,
     /// CSVC-18). A failure closes the instance and is thrown again, naming it.
     void start(datetime now);
-
-    /// A cycle begins: fixes the arrivals the cycle may take and the setting it
-    /// delivers. The first delivers `not_connected` (CSVC-22).
-    void begin_cycle();
 
     /// Stops the adaptor where a terminal `failed` asks for it (CSVC-42). It is
     /// called once the cycle has begun for every instance of the run, so that
@@ -253,6 +252,11 @@ class Instance {
     bool open_ = false;
 
   private:
+    friend class Adaptors;
+    /// With every instance locked, fix arrivals and deliver one setting
+    /// (initially not_connected, CSVC-22).
+    void begin_cycle(const Lock&);
+
     /// Where a terminal `failed` stands: none, waiting for its cycle, or
     /// delivered, after which a reset starts the adaptor.
     enum class Terminal { none, waiting, delivered };
@@ -583,6 +587,9 @@ struct always_ticks<S>
           return (always_ticks<typename hglrt::detail::field_of<I, S>::schema>::value || ...);
       }(std::make_index_sequence<hglrt::detail::field_count<S>>{})> {};
 
+template <class S>
+struct always_ticks<null_or<S>> : always_ticks<S> {};
+
 /// Whether a T published whole over `held`, a T too, leaves nothing to publish
 /// in the form `Schema` (TIME-7, CSVC-33): a scalar and an atomic always
 /// tick, a set with the same members does not, and a list, a dictionary or a
@@ -640,6 +647,14 @@ struct unchanged<S> {
     template <std::size_t I, class V>
     static bool part(const V& held, const V& value) {
         return unchanged<typename hglrt::detail::field_of<I, S>::schema>::by(held, value);
+    }
+};
+/// A null always ticks, and so does what follows one (TYPE-15).
+template <class S>
+struct unchanged<null_or<S>> {
+    template <class V>
+    static bool by(const V& held, const V& value) {
+        return held.has_value() && value.has_value() && unchanged<S>::by(*held, *value);
     }
 };
 
@@ -831,14 +846,16 @@ struct Take {
     }
     static void eval(hgraph::In<"wake", hgraph::TS<i64>, hgraph::InputValidity::Unchecked>,
                      hgraph::Scalar<"channel", Handle<C>> channel, hgraph::Out<Output> out) {
+        const auto bind = channel.value().channel->bind_site();
+        const hglrt::CallSite site{bind};
         if constexpr (F == Form::burst) {
             if (list<typename C::result_delta> taken = channel.value().channel->take_burst(); !taken.empty()) {
                 out.set(std::move(taken));
             }
         } else if constexpr (F == Form::conflate) {
-            publish_net(out, channel.value().channel->take_merged(), std::source_location::current());
+            publish_net(out, channel.value().channel->take_merged(), bind);
         } else if (const auto taken = channel.value().channel->take(); taken.has_value()) {
-            publish_as_form(out, *taken, std::source_location::current());
+            hglrt::publish(out, *taken, bind);
         }
     }
     static void stop(hgraph::Scalar<"channel", Handle<C>> channel, hgraph::DateTime now) {

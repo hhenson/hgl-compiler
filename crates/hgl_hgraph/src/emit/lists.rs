@@ -12,11 +12,11 @@
 //! | `delta_value(view)` (END-3, TYPE-16) | `::hglrt::fn_delta_value(view)`, `fn_delta_value_checked` where its place takes a `result` (ERR-14), the delta read from hgraph's; a fixed list's input also takes its designation observer, `fn_delta_value(view, observer)` (TIME-10, `nodes`) |
 //! | `all_valid(view)` (TIME-9, END-7) | `::hglrt::fn_all_valid(view)` |
 //! | `values[i]`, a child named in a hook (TIME-1, END-8) | `::hglrt::child(view, i)`: an endpoint whether or not it is valid, given to `valid`, `modified`, `delta_value`, `last_modified`, `all_valid` |
-//! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole_result` where its place takes a `result` |
-//! | `values[0]`, an admitted read of an optional child (TIME-9) | `::hglrt::admitted_value(child)`: null where the child is not valid |
+//! | `values[i]` read where it is checked when it runs (ERR-14) | `::hglrt::checked_whole(child)`, or `checked_whole<::hglrt::read_as::result>` where its place takes a `result` |
+//! | `values[0]`, an admitted read of an optional child (TIME-9) | `::hglrt::checked_whole<::hglrt::read_as::admitted_value>(child)`: null where the child is not valid |
 //! | `pair[0]`, a child of a connection of a graph (TIME-9) | `::hglrt::element_port(port, 0)` |
 //! | `items[idx]`, a child of a fixed list at a live index (EXPR-7) | `::hglrt::element_port(port, idx)`, a node of its own |
-//! | `values[i]` of a growing list connection, `i` a connection, a constant below zero, or no constant lowering can read, a `const` parameter among them, one below zero counted from the list's current end (EXPR-7, GEN-21, TIME-10) | a node of its own whose `REF` result designates the child, `::hglrt::select_element`, given as a connection of the element |
+//! | `values[i]` of a growing list connection, `i` a connection, a constant below zero, or no constant lowering can read, a `const` parameter among them, one below zero counted from the list's current end (EXPR-7, GEN-21, TIME-10) | the library's node `::hglrt::SelectedElement`, whose `REF` result designates the child, given as a connection of the element |
 //! | A fixed list made of connections (EXPR-9, EXPR-17) | A structural port whose children are the entries in order |
 //! | An ordinary list wired as a constant (FN-3) | `::hglrt::constant<T, S>` publishes the positions in one cycle |
 //! | A cell of a trace of one (TST-5) | `::hglrt::testing::Cell<T>`, of a `Whole<T>` or of a delta |
@@ -33,14 +33,13 @@ use hgl_lower::each::{Each, Over};
 use hgl_lower::types::fixed_list_size;
 
 use super::Emitter;
-use super::endpoints::{checked_reader, key_before_parent, optional_child};
+use super::endpoints::{checked_reader, key_before_parent};
 use super::forms::Family;
 use super::graphs::{HeldInputs, Printer, WIRING};
 use super::names;
-use super::nodes::{Kind, OUT, Role};
+use super::nodes::{Kind, Role};
 use super::reasons;
 use super::statements::Scope;
-use super::values::INDENT;
 use crate::runtime;
 use hgl_diagnostics::Location;
 use hgl_lower::wire::{Operand, Unwritten};
@@ -102,7 +101,8 @@ pub(super) fn fixed_list(ty: &Type) -> bool {
 /// list through the part's own form (TYPE-9; endpoints.h, `whole` and
 /// `publisher`): a scalar or an enum, which publishes whole, a nullable
 /// one, a window, a list of such parts, and a struct or a tuple whose form the
-/// `structs` family writes, a bundle (structs.h). The part's form is the
+/// `structs` family writes, a bundle (structs.h), or a nullable of one that
+/// the `nullables` family writes as `null_or`. The part's form is the
 /// dispatch point's to give, asked of its own family.
 fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
     match ty {
@@ -114,16 +114,28 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
             kind: NamedKind::Enum | NamedKind::Native,
             ..
         } => true,
-        Type::Nullable(inner) => matches!(
-            **inner,
+        Type::Nullable(inner) => match **inner {
             Type::Scalar(_)
-                | Type::Error
-                | Type::Result { .. }
-                | Type::Named {
-                    kind: NamedKind::Enum | NamedKind::Native,
-                    ..
-                }
-        ),
+            | Type::Error
+            | Type::Result { .. }
+            | Type::Named {
+                kind: NamedKind::Enum | NamedKind::Native,
+                ..
+            } => true,
+            // TYPE-9, TYPE-14: `Quote?` is its struct's or tuple's own form
+            // beside a null mark, and each position keeps those children.
+            Type::Tuple(_)
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let mark = format!("::{}::null_or<", runtime::NAMESPACE);
+                emitter
+                    .temporal_schema_of(ty)
+                    .is_some_and(|schema| schema.starts_with(&mark))
+            }
+            _ => false,
+        },
         Type::Tuple(_)
         | Type::Named {
             kind: NamedKind::Struct,
@@ -134,7 +146,7 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
         | Type::Dict { .. } => {
             // TYPE-9: a struct or tuple schema is a bundle even when
             // the emitter names it through a C++ alias.
-            emitter.temporal_schema_of(ty).is_some()
+            !super::keyed::keyed_by_set(ty) && emitter.temporal_schema_of(ty).is_some()
         }
         _ => match shape(ty) {
             Some(Shape::Growing(element) | Shape::Fixed(element, _)) => supported(emitter, element),
@@ -166,26 +178,28 @@ impl Emitter<'_> {
         sequence: &Expr,
     ) -> String {
         let names: Vec<_> = bindings.iter().map(|&local| scope.local(local)).collect();
+        // CTRL-12: bind the key and value together for either kind of dictionary.
+        let bound = match names.as_slice() {
+            [name] => name.clone(),
+            _ => format!("[{}]", names.join(", ")),
+        };
+        if let Some(entries) = self.child_entries(scope, bindings, sequence) {
+            return format!("for ([[maybe_unused]] const auto& {bound} : {entries}) {{");
+        }
         let source = self.expression(scope, sequence);
-        // CTRL-12: a dictionary that is a place is visited where it
-        // is, as `for` visits it, not in a copy: copying a dictionary
-        // can change its order of traversal on some libraries. A
-        // snapshot is held only where a name could change it.
-        let in_place = matches!(sequence.ty, Type::Dict { .. })
+        // CTRL-12, EXPR-17: visit a stable list or dictionary in place.
+        // A list may be a borrowed window read, and a dictionary copy
+        // can change traversal order. Keep a snapshot if an entry can
+        // modify the source.
+        let in_place = matches!(sequence.ty, Type::List { .. } | Type::Dict { .. })
             && !bindings.iter().any(|&local| scope.copies.copied(local))
-            && self.refers(sequence);
+            && self.refers(scope, sequence);
         let source_value = if in_place {
             source
         } else {
             let held = names::temporary("comprehension_source", self.temporary());
             scope.before.push(format!("const auto {held} = {source};"));
             held
-        };
-        // CTRL-12: a dictionary's key and value bind as a `for`
-        // statement's do, by a structured binding.
-        let bound = match names.as_slice() {
-            [name] => name.clone(),
-            _ => format!("[{}]", names.join(", ")),
         };
         format!("for ([[maybe_unused]] const auto& {bound} : {source_value}) {{")
     }
@@ -457,13 +471,16 @@ impl Emitter<'_> {
     }
 
     /// EXPR-15: the target makes a connection of `ty` again with one part
-    /// replaced: a struct's, a tuple's or a fixed list's.
+    /// replaced (GEN-21g).
     pub(super) fn rebound_parent(&mut self, ty: &Type) -> bool {
-        self.structural_parent(ty) || (fixed_list(ty) && self.list_parent(ty))
+        self.structural_parent(ty)
+            || self.list_parent(ty)
+            || (matches!(ty, Type::Dict { .. }) && self.temporal_schema_of(ty).is_some())
     }
 
-    /// EXPR-7, GEN-21, TIME-10: emit the node following a live index into a
-    /// growing list, or an offset from its moving end. Return its name and the schema its readers see.
+    /// EXPR-7, GEN-21, TIME-10: the library's node following a live index into a
+    /// growing list, or an offset from its moving end, and the schema its readers
+    /// see. Equal selections name one node type (FN-3).
     pub(super) fn selected_element(
         &mut self,
         at: Location,
@@ -471,48 +488,25 @@ impl Emitter<'_> {
         index: &Type,
         index_at: Location,
     ) -> Option<(String, String)> {
-        let namespace = runtime::NAMESPACE;
         let Shape::Growing(element) = shape(parent)? else {
             return None;
         };
         let list = self.temporal_schema_of(parent)?;
         let element = self.temporal_schema(element, at)?;
         let keyed = self.temporal_schema(index, index_at)?;
-        // A node of an eval's entry is written ahead of the test, at the
-        // scope of the test's namespace, and named by where it is, as a
-        // lifted call's is (`lifting`).
-        let name = if self.kind() == Some(Kind::Entry) {
-            self.entry_name("selected", at)
-        } else {
-            names::temporary("selected", self.temporary())
-        };
-        let line = self.line_of(at);
-        let graph = &self.program.modules[self.module].path;
-        let text = format!(
-            "// The child of a growing list its index names at the current length, on line {line}: a\n\
-             // designation of it (EXPR-7, GEN-21, TIME-10).\n\
-             struct {name}\n\
-             {{\n\
-             {INDENT}static constexpr auto name = {};\n\
-             {INDENT}static void eval(::hgraph::In<\"list\", {list}, ::hgraph::InputValidity::Unchecked> list_, ::hgraph::In<\"index\", {keyed}, ::hgraph::InputValidity::Unchecked> index_, ::hgraph::Out<::hgraph::REF<{element}>> {OUT})\n\
-             {INDENT}{{\n\
-             {INDENT}{INDENT}::{namespace}::select_element(list_, index_, {OUT});\n\
-             {INDENT}}}\n\
-             }};\n",
-            names::string(&format!("{graph}:element"))
+        let node = format!(
+            "::{}::SelectedElement<{list}, {keyed}, {element}>",
+            runtime::NAMESPACE
         );
-        if let Some(context) = self.temporal.as_mut() {
-            context.lifted.push(text);
-        }
-        Some((name, element))
+        Some((node, element))
     }
 
     /// The endpoint of `child`, a child of a temporal input that is a
     /// list, an element at any depth (TIME-1: "A
     /// child of a collection ... is an endpoint whether or not it is
     /// valid"), as the library's `Child` of it: `None` where it is no
-    /// child of an input of a form of this family's. A child of `out` is
-    /// not written yet: a read of `out` is reported (`endpoints`).
+    /// child of an input of a form of this family's. An element of `out` is
+    /// not written yet: a read of it is reported (`endpoints`).
     fn child_endpoint(&mut self, scope: &mut Scope, child: &Expr) -> Option<String> {
         let ExprKind::Index { base, index } = &child.kind else {
             return None;
@@ -521,12 +515,13 @@ impl Emitter<'_> {
         // holds, no list whose children are endpoints: an index of it
         // reads that ordinary list (`windows`, `expressions`), and is no
         // child of an input of this family's form. TYPE-9: nor is an element
-        // of the list that an atomic holds (`wholes`).
+        // of the list that an atomic holds (`wholes`), nor one of a nullable
+        // list, which a test has proved holds one (`nullables`).
         let input = base.local_read().filter(|local| {
             self.role(*local) == Role::Input
                 && !matches!(
                     scope.body.locals[*local].ty.omission_removed(),
-                    Type::RollingWindow { .. } | Type::Atomic(_)
+                    Type::RollingWindow { .. } | Type::Atomic(_) | Type::Nullable(_)
                 )
         });
         let parent = match (&base.kind, input) {
@@ -536,10 +531,11 @@ impl Emitter<'_> {
         };
         let namespace = runtime::NAMESPACE;
         let shape = shape(&base.ty)?;
+        let site = self.index_location(index);
         match shape {
             // IDX-2, EXPR-2: C++ leaves argument order open. Hold the
             // selector written first whenever evaluation can be observed.
-            Shape::Growing(_) | Shape::Fixed(..) if self.held_read(base, index) => {
+            Shape::Growing(_) | Shape::Fixed(..) if self.held_read(scope, base, index) => {
                 let held = names::temporary("parent", self.temporary());
                 let at = names::temporary("index", self.temporary());
                 let key_first = key_before_parent(base, index);
@@ -559,26 +555,13 @@ impl Emitter<'_> {
                     (parent, key)
                 };
                 Some(format!(
-                    "[&]() {{ {first} {second} return ::{namespace}::child({held}, {at}); }}()"
+                    "[&]() {{ {first} {second} return ::{namespace}::child({held}, {at}{site}); }}()"
                 ))
             }
             Shape::Growing(_) | Shape::Fixed(..) => {
                 let index = self.expression(scope, index);
-                Some(format!("::{namespace}::child({parent}, {index})"))
+                Some(format!("::{namespace}::child({parent}, {index}{site})"))
             }
-        }
-    }
-
-    /// The type of the endpoint `local` of a hook: an input's own, or the
-    /// node's result for `out`.
-    fn endpoint_type(&self, scope: &Scope, local: usize) -> Option<Type> {
-        match self.role(local) {
-            Role::Input => Some(scope.body.locals[local].ty.omission_removed().clone()),
-            Role::Out => self
-                .temporal
-                .as_ref()
-                .and_then(|context| context.result.clone()),
-            _ => None,
         }
     }
 }
@@ -617,45 +600,6 @@ impl Family for Lists {
         let written = super::types::cpp_type(emitter.program, ty)?;
         Some(format!(
             "::{}::constant<{written}, {schema}>({WIRING}, {value})",
-            runtime::NAMESPACE
-        ))
-    }
-
-    // TIME-1: "A read of a struct, a tuple or a fixed list whole ...
-    // requires `all_valid` of it ... A dictionary and an unsized list hold
-    // what they hold: a read of one whole requires its `valid` and no
-    // more", checked when it runs.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        // A list's form alone: a part's is asked of the dispatch point,
-        // which asks this family again of no other type (`supported`).
-        shape(ty)?;
-        if !supported(emitter, ty) {
-            return None;
-        }
-        shape(ty)?;
-        Some(format!("::{}::checked_whole({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "`return value` and `out = value` take a complete value of
-    // the result's type T, published whole, or a `delta<T>` (TYPE-16),
-    // published as that change": the library tells the two by their C++
-    // types.
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        // A list's form alone: a part's is asked of the dispatch point,
-        // which asks this family again of no other type (`supported`).
-        shape(ty)?;
-        if !supported(emitter, ty) {
-            return None;
-        }
-        shape(ty)?;
-        Some(format!(
-            "::{}::publish({view}, {value});",
             runtime::NAMESPACE
         ))
     }
@@ -739,7 +683,7 @@ impl Family for Lists {
                 operation: EndpointOperation::AllValid,
                 inputs: Some(inputs),
             } if inputs.len() == 1 => {
-                let ty = emitter.endpoint_type(scope, inputs[0])?;
+                let ty = super::structs::endpoint_type(emitter, &scope.body.locals, inputs[0])?;
                 shape(&ty)?;
                 let view = emitter.view(&scope.body.locals, inputs[0])?;
                 Some(format!("::{namespace}::fn_all_valid({view})"))
@@ -813,11 +757,7 @@ impl Family for Lists {
                 scope.read = true;
                 scope.acted = true;
                 // TIME-9: an optional child that is not valid is null.
-                let native = if optional_child(emitter, scope, value) {
-                    "admitted_value"
-                } else {
-                    "checked_whole"
-                };
+                let native = checked_reader(emitter, scope, value, true, false);
                 Some(format!("::{namespace}::{native}({endpoint})"))
             }
             _ => None,

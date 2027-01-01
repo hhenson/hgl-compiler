@@ -18,10 +18,11 @@ use std::collections::HashMap;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 use hgl_source::FileId;
 
+use crate::TestCandidateScope;
 use crate::body::terms::{Head, Hook, NameKey, Predicate, Primitive};
 use crate::body::walk::{extras, own, references, written};
 use crate::body::{BodyStore, OriginId, OwnerBody, Slot, Term, TokenSite, Use, WrittenForm};
-use crate::constant::{Constants, Fault, Scope};
+use crate::constant::{Constants, Fault, Refused, Scope};
 use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, LocalKind, Phase, Program, Role};
 use crate::types::{Detail, GenericKind, NamedKind, Pack, Type};
@@ -54,6 +55,7 @@ pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tes
     option_kinds(program, diagnostics, tests);
     pack_declarations(program, diagnostics);
     configuration_shapes(program, diagnostics);
+    comparison_order_statements(program, diagnostics);
 }
 
 /// Checks parameter modes (FN-15, FN-16) and native signatures (NATIVE-2).
@@ -66,6 +68,127 @@ pub(crate) fn check_parameters(
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
     native::check(program, store, read_relation, diagnostics);
+}
+
+/// GEN-45 and GEN-46: check the declaration metadata before typing calls.
+fn comparison_order_statements(program: &Program, diagnostics: &mut Diagnostics) {
+    for module in &program.modules {
+        for (declaration, detail) in module.declarations.iter().zip(&module.details) {
+            let Some(owner) = declaration.owner else {
+                continue;
+            };
+            let body = program.body_tree.owner(owner);
+            let Some(first) = body.declaration.order_statements.first() else {
+                continue;
+            };
+            let report = |word: &TokenSite, message: &str| {
+                error(
+                    Category::FunctionKind,
+                    codes::PARAMETER_CONFIGURATION,
+                    Location::new(declaration.at.file, word.span),
+                    message.to_owned(),
+                    "GEN-45, GEN-46",
+                )
+            };
+            if declaration.name != "compare_"
+                || !matches!(
+                    declaration.kind,
+                    DeclarationKind::Implementation(..)
+                        | DeclarationKind::NativeCandidate(..)
+                        | DeclarationKind::NativeCandidateImplementation(..)
+                )
+            {
+                diagnostics.emit(report(
+                    first,
+                    "`ordered` belongs to a candidate of `compare_`",
+                ));
+                continue;
+            }
+            for repeated in body.declaration.order_statements.iter().skip(1) {
+                diagnostics.emit(report(
+                    repeated,
+                    "this candidate already has an `ordered` entry",
+                ));
+            }
+            let Detail::Callable(signature) = detail else {
+                continue;
+            };
+            // A native implementation matches the declaration's settings.
+            // NATIVE-2 does not require repeating defaults.
+            if matches!(
+                declaration.kind,
+                DeclarationKind::NativeCandidateImplementation(_)
+            ) {
+                continue;
+            }
+            let conditions = [Slot::Requires, Slot::OrderCondition]
+                .into_iter()
+                .filter_map(|slot| body.root(slot));
+            let reads: Vec<_> = written(body, conditions)
+                .iter()
+                .filter_map(|node| {
+                    match program.binding_of(
+                        owner,
+                        Use {
+                            term: node.term,
+                            at: node.site,
+                        },
+                    ) {
+                        Some(Binding::Local { at, .. }) => Some(*at),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let public_operands = declaration
+                .kind
+                .candidate()
+                .and_then(|(_, operator)| operator)
+                .and_then(|operator| {
+                    let Detail::Callable(public) =
+                        &program.modules[operator.module].details[operator.declaration]
+                    else {
+                        return None;
+                    };
+                    Some(
+                        public
+                            .candidate_parameters(signature)
+                            .zip(&public.parameters)
+                            .filter_map(|(slot, parameter)| {
+                                (!parameter.configuration).then_some(slot).flatten()
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                });
+            let invalid_parameter =
+                signature
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .any(|(slot, parameter)| {
+                        let option = parameter.configuration
+                            || public_operands
+                                .as_ref()
+                                .is_some_and(|operands| !operands.contains(&slot));
+                        option && (!parameter.has_default || reads.contains(&parameter.at))
+                    });
+            let invalid_generic = signature.generics.iter().any(|generic| {
+                matches!(generic.kind, GenericKind::Value(_))
+                    && !public_operands.iter().flatten().any(|&slot| {
+                        crate::declared::mentions(&signature.parameters[slot].ty, &[generic.at])
+                    })
+                    && (reads.contains(&generic.at)
+                        || !body.declaration.generics.iter().any(|binder| {
+                            binder.default.is_some()
+                                && binder
+                                    .parameter_name()
+                                    .is_some_and(|name| name.span == generic.at.span)
+                        }))
+            });
+            if invalid_parameter || invalid_generic {
+                diagnostics.emit(report(first, "a comparison with `ordered` needs defaults for every option, and its conditions cannot read them"));
+            }
+        }
+    }
 }
 
 /// The parameters a callable writes, as `read` reads them: its
@@ -502,12 +625,18 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
                 continue;
             }
             let file = module.files[declaration.file].file;
+            constants.see(TestCandidateScope::of(
+                program,
+                module,
+                declaration.test_only,
+            ));
             let scope = Scope {
                 program,
                 file,
                 parameter: &|_| None,
                 arguments: &[],
                 type_packs: &[],
+                present: &[],
                 constants: &constants,
             };
             if !crate::constant::fails_to_evaluate(&scope, (index, position)) {
@@ -530,7 +659,8 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
                 Location::new(file, expression.span),
                 format!(
                     "evaluating `{}` fails: an operation in it is out of its type's range, \
-                     divides by zero, reads a null, or reads a missing entry",
+                     divides by zero, reads a null or a missing entry, or repeats a member \
+                     of a set or a key of a dictionary",
                     declaration.name
                 ),
                 "UNIT-13",
@@ -555,20 +685,53 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             };
             let body = store.owner(owner);
             let file = module.files[declaration.file].file;
+            constants.see(TestCandidateScope::of(
+                program,
+                module,
+                declaration.test_only,
+            ));
             let scope = Scope {
                 program,
                 file,
                 parameter: &|_| None,
                 arguments: &[],
                 type_packs: &[],
+                present: &[],
                 constants: &constants,
             };
+            // GEN-13, GEN-2d: a default that names another parameter is of
+            // that one's type, and one whose type a call decides is judged
+            // there. A `T?` is read as a T where it is no null, which the
+            // call tells (ERR-12).
+            let sibling = |at: Location| {
+                let generic = generics.iter().find(|generic| generic.at == at)?;
+                match &generic.kind {
+                    GenericKind::Value(ty) if !names_parameter(ty) && *ty != Type::Unknown => {
+                        Some(match ty {
+                            Type::Nullable(payload) => (**payload).clone(),
+                            ty => ty.clone(),
+                        })
+                    }
+                    _ => None,
+                }
+            };
+            let siblings = Scope {
+                parameter: &sibling,
+                ..scope
+            };
             let span = |used: Use| body.origin(used.at).span;
-            // What is wrong with the constant `used` as a value of `ty`,
-            // `place` named for the message.
-            let check = |used: Use, ty: &Type, place: &str, diagnostics: &mut Diagnostics| {
+            // What is wrong with the constant `used`, read in `scope`, as a
+            // value of `ty`, `place` named for the message.
+            let check = |(used, scope): (Use, &Scope<'_>),
+                         ty: &Type,
+                         place: &str,
+                         comparison: bool,
+                         diagnostics: &mut Diagnostics| {
                 let at = Location::new(file, span(used));
-                let read = match crate::constant::typed((owner, used), Some(ty), &scope) {
+                for warning in crate::constant::bracket_warnings((owner, used), Some(ty), scope) {
+                    diagnostics.defer_warning(warning);
+                }
+                let read = match crate::constant::typed((owner, used), Some(ty), scope) {
                     Ok(read) => read,
                     Err(fault) => {
                         if let Some(report) = fault.report(at, place, ty) {
@@ -577,6 +740,19 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                         return;
                     }
                 };
+                // GEN-3c, TYPE-8, OPS-2: equality can box the subject or
+                // compare mixed numbers without assigning the operand to it.
+                if comparison && let Some(other) = read.ty() {
+                    let number = |t: &Type| {
+                        matches!(
+                            crate::constant::non_null(t),
+                            Type::Scalar(crate::types::Scalar::I64 | crate::types::Scalar::F64)
+                        )
+                    };
+                    if other.is_any_box() || (number(ty) && number(other)) {
+                        return;
+                    }
+                }
                 match crate::constant::fit(read.clone(), Some(ty), program) {
                     Err(Fault::Mismatch(_)) => diagnostics.emit(error(
                         Category::Type,
@@ -650,6 +826,12 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     continue;
                 }
                 if names_parameter(ty) {
+                    // EXPR-9: a call says what `set<K>` holds, and the
+                    // declaration that it is a set.
+                    let used = (owner, default);
+                    for warning in crate::constant::bracket_warnings(used, Some(ty), &scope) {
+                        diagnostics.defer_warning(warning);
+                    }
                     continue;
                 }
                 let place = format!("the generic value parameter `{}`", generic.name);
@@ -680,7 +862,27 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     }
                     continue;
                 }
-                check(default, ty, &place, diagnostics);
+                check((default, &siblings), ty, &place, false, diagnostics);
+                // LEX-12: one computed from a zoned datetime with no offset
+                // is no compile-time constant whatever a call gives. GEN-2d,
+                // item 7: one that reads a parameter is judged at the call.
+                // EXPR-6: a side that a call stands in is followed, so that one
+                // that `true ||` skips leaves the default its value.
+                let unknown = match crate::constant::computed((owner, default), Some(ty), &scope) {
+                    Ok(read) => crate::constant::fit(read, Some(ty), program)
+                        .is_ok_and(|value| !crate::constant::worked_out(&value)),
+                    Err(fault) => fault == Fault::NotConstant,
+                };
+                let reads_parameter =
+                    crate::constant_terms::names_generic_parameter(program, (owner, default));
+                if unknown
+                    && !reads_parameter
+                    && constants.reads_left_out(program, (owner, default))
+                {
+                    let why = Refused::NoConstant(crate::constant::LEFT_OUT);
+                    let at = Location::new(file, span(default));
+                    diagnostics.emit(why.report(at, &format!("`{}`", generic.name)));
+                }
             }
             // The requirement: the clause's condition, without what the
             // parser could not place after it.
@@ -843,11 +1045,11 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                 if body.origin(compared.at).form == WrittenForm::ConstraintSet {
                     if let Term::Apply { inputs, .. } = body.term(compared.term) {
                         for member in inputs {
-                            check(member.value, ty, &place, diagnostics);
+                            check((member.value, &scope), ty, &place, false, diagnostics);
                         }
                     }
                 } else if matches!(predicate, Predicate::Equal | Predicate::NotEqual) {
-                    check(*compared, ty, &place, diagnostics);
+                    check((*compared, &scope), ty, &place, true, diagnostics);
                 }
             }
         }

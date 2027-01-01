@@ -174,7 +174,7 @@ pub(super) fn header(
 #[derive(Default)]
 struct Bindings<'a> {
     sites: HashSet<Span>,
-    locals: HashSet<&'a str>,
+    blocks: Vec<Span>,
     scoped: Vec<(&'a str, Span)>,
     separators: HashSet<Span>,
 }
@@ -206,44 +206,53 @@ impl<'a> Bindings<'a> {
     }
 
     fn is_local(&self, token: &TokenSite) -> bool {
-        self.locals.contains(token.text.as_ref())
-            || self.scoped.iter().any(|&(name, scope)| {
-                name == token.text.as_ref()
-                    && scope.start <= token.span.start
-                    && token.span.end <= scope.end
-            })
+        self.scoped.iter().any(|&(name, scope)| {
+            name == token.text.as_ref()
+                && scope.start <= token.span.start
+                && token.span.end <= scope.end
+        })
     }
 
     fn collect(&mut self, body: &'a OwnerBody, id: OriginId) {
         use WrittenForm as F;
         let origin = body.origin(id);
-        let pair = origin
-            .tokens
-            .iter()
-            .any(|(role, _)| *role == TokenRole::Comma);
-        let pattern = origin
-            .tokens
-            .iter()
-            .map(|(_, token)| token)
-            .filter(|token| token.is_identifier());
+        // The original preorder visits a block before its statements.
+        // Drop completed blocks before finding a local's enclosing region.
+        while self
+            .blocks
+            .last()
+            .is_some_and(|block| block.end <= origin.span.start)
+        {
+            self.blocks.pop();
+        }
         match origin.form {
-            // EXPR-3, CTRL-12, FN-19: keep these spellings plain throughout
-            // the header, including both names of a dictionary iteration.
-            F::LocalDecl | F::For | F::PackComprehension => {
-                let count = if origin.form == F::For && pair { 2 } else { 1 };
-                for name in pattern.take(count) {
-                    self.sites.insert(name.span);
-                    self.locals.insert(&name.text);
+            F::Block => self.blocks.push(origin.span),
+            // EXPR-3, UNIT-10: a local starts after its initializer and
+            // ends with the innermost enclosing block.
+            F::LocalDecl => {
+                if let Some(used) = body.use_at(id)
+                    && let Term::Bind { binder } = body.term(used.term)
+                    && let Some(name) = binder.parameter_name()
+                    && let Some(block) = self.blocks.last()
+                {
+                    self.bind(name, Span::new(origin.span.end, block.end));
                 }
             }
-            // EXPR-17: the pattern scopes only the entry. The colon after
-            // the iterable is a separator, so its last name can still link.
-            F::ListComprehension => {
+            // CTRL-12, EXPR-17, FN-19: the iterable is outside the
+            // iteration scope. The builder supplies both dictionary names.
+            F::For | F::ListComprehension | F::PackComprehension => {
                 if let Some((_, colon)) = origin.tokens.iter().find(|(_, token)| token.is_colon()) {
                     self.separators.insert(colon.span);
-                    let entry = Span::new(colon.span.end, origin.span.end);
-                    for name in pattern.take(if pair { 2 } else { 1 }) {
-                        self.bind(name, entry);
+                }
+                if let Some(used) = body.use_at(id)
+                    && let Term::Iterate {
+                        binders,
+                        body: region,
+                        ..
+                    } = body.term(used.term)
+                {
+                    for name in binders.iter().filter_map(|binder| binder.parameter_name()) {
+                        self.bind(name, body.origin(region.at).span);
                     }
                 }
             }

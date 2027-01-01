@@ -1,0 +1,65 @@
+module demo.callback_results
+# eval-run: compiler, 4 tests: lower operator callback results inside value calls and child graphs
+
+# GEN-6d, FN-17, TYPE-8, TYPE-14: both uses were checked with i64?.
+operator signed_lots<T>(fills: T) -> i64?
+impl const fn signed_lots(fills: i64) -> i64 => -fills
+
+const fn boxed_lots(decode: const fn(i64) -> i64?, fills: i64) -> any => decode(fills)
+const fn matches_lots(decode: const fn(i64) -> i64?, fills: i64) -> bool => decode(fills) == -5
+
+test nullable_callback_uses {
+    let promised: i64? = -5
+    let expected: any = promised
+    assert boxed_lots(signed_lots, 5) == expected
+    assert matches_lots(signed_lots, 5)
+}
+
+# GEN-6d, FN-19: the reflected slots do not change the promised result.
+operator parse_lots<T>(fills: T) -> result<i64, error>
+impl const fn parse_lots(fills: i64) -> i64 => -fills
+
+const fn apply_fallible<...Ps, ...As>(
+    decode: const fn(...{Ps}) -> result<i64, error>,
+    args: ...{As for decode},
+) -> result<i64, error> => decode(...args)
+
+test forwarded_success {
+    assert is_ok(apply_fallible(parse_lots, 5))
+}
+
+# MAP-1, RED-5, GEN-6d: each child publishes the promised nullable.
+operator signed_entry<T>(fills: T) -> i64?
+impl fn signed_entry(fills: i64) -> i64 => -fills
+
+fn mapped(items: list<i64>) -> list<i64?> => map(signed_entry, items)
+
+operator subtract_entry<T>(total: T?, fills: T?) -> i64?
+impl const fn subtract_entry(total: i64?, fills: i64?) -> i64 {
+    if fills == null { return 0 }
+    if total == null { return -fills }
+    return total - fills
+}
+
+fn folded(items: list<i64?>) -> i64? =>
+    reduce<i64?, i64?, list<i64?>>(subtract_entry, items, 0)
+
+test collection_children {
+    assert eval mapped(items: [[5]]) == [[-5]]
+    assert eval folded(items: [[5, 2]]) == [delta<i64?>(value: -7)]
+}
+
+# ERR-7, FN-17, GEN-6d: capture still sees a call and its child tags the result.
+operator checked_entry<T>(fills: T) -> result<i64, error>
+impl fn checked_entry(fills: i64) -> i64 => -fills
+
+fn observed(decode: fn(i64) -> result<i64, error>, fills: i64) -> result<i64, error> {
+    let seen = capture(decode, fills)
+    return seen.value
+}
+
+fn captured(fills: i64) -> result<i64, error> => observed(checked_entry, fills)
+
+test captured_success {
+    assert eval captured(fills: [5]) == [ok(-5)]
+}

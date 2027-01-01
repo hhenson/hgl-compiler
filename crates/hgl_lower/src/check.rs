@@ -417,6 +417,10 @@ impl Checker {
         self.path.pop();
         if !whole {
             self.space("statement", &statement.steps, tail, scope);
+        } else if !tail.is_empty() {
+            // Such a step gives no temp, and what is taken after it is held to
+            // the same as after any other.
+            self.space("statement", &[], tail, scope);
         }
     }
 
@@ -475,7 +479,7 @@ impl Checker {
             let last = number + 1 == choice.arms.len();
             let known = match (choice.form, &arm.key) {
                 (Form::If, Key::Condition(value)) => *value == (number == 0) && number < 2,
-                (Form::Switch, Key::Label(_)) => true,
+                (Form::Switch, Key::Label(..)) => true,
                 (Form::Switch, Key::Default | Key::Unmatched) => last,
                 _ => false,
             };
@@ -599,9 +603,11 @@ impl Checker {
             Wired::Child { of, by, .. } => {
                 self.result(space, of);
                 match &**by {
-                    Selector::Followed { key, .. } => self.result(space, key),
+                    Selector::Followed { key, .. } | Selector::Entry { key, .. } => {
+                        self.result(space, key);
+                    }
                     Selector::At { index, .. } => self.value(space, index),
-                    Selector::Member { .. } => {}
+                    Selector::Member { .. } | Selector::Payload => {}
                 }
             }
             Wired::Made { parts, .. } => match &**parts {
@@ -644,6 +650,10 @@ impl Checker {
                 }
             }
             Wired::Capture { capture } => {
+                // ERR-7, ERR-8. Restart is evaluated in the parent before the inputs.
+                if let Some(restart) = &capture.restart {
+                    self.operand(space, restart);
+                }
                 for input in &capture.inputs {
                     self.result(space, &input.from);
                 }
@@ -948,7 +958,16 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
         for hook in node.start.iter().chain(&node.stop) {
             block(Code::of(node), &hook.code, false).map_err(|reason| (index, reason))?;
         }
-        let Work::Handlers(handlers) = &node.work;
+        let handlers: &[crate::nodes::Handler] = match &node.work {
+            Work::Handlers(handlers) => handlers.as_slice(),
+            Work::Source(body) => {
+                if !node.inputs.is_empty() || node.output.is_none() {
+                    return Err((index, "a source with an input or no result"));
+                }
+                stages(Code::of(node), body).map_err(|reason| (index, reason))?;
+                &[]
+            }
+        };
         for handler in handlers {
             if let Selects::Named(named) = &handler.selects
                 && !named.iter().all(input)
@@ -1005,6 +1024,9 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             if !check.reads.iter().all(input) {
                 return Err((index, "check names a non-input"));
             }
+            if !is_condition(&check.holds) {
+                return Err((index, "non-boolean check"));
+            }
         }
         for input in &node.inputs {
             if input.active
@@ -1026,6 +1048,69 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             if required != (input.required == Demand::Valid) {
                 return Err((index, "wrong admission"));
             }
+        }
+    }
+    Ok(())
+}
+
+/// SOURCE-1 to SOURCE-4. Each stage leads to one that is there, and a local is held
+/// only where the body binds it.
+fn stages(code: Code, body: &crate::nodes::Stages) -> Result<(), &'static str> {
+    use crate::code::Over;
+    use crate::nodes::{Next, Role};
+    let plain = |local: &usize| {
+        let binding = code.locals.get(*local);
+        binding.is_some_and(|binding| binding.role == Role::Plain)
+    };
+    if !body.held.iter().all(plain) {
+        return Err("a source holds what its body does not bind");
+    }
+    for stage in &body.stages {
+        block(code, &stage.code, true)?;
+        let leads = match &stage.next {
+            Next::End => vec![],
+            Next::Go(next) => vec![*next],
+            Next::Choose {
+                cond,
+                then,
+                otherwise,
+            } => {
+                if !is_condition(cond) {
+                    return Err("non-boolean choice of a stage");
+                }
+                expression(code, cond, true)?;
+                vec![*then, *otherwise]
+            }
+            Next::Yield {
+                time, change, then, ..
+            } => {
+                expression(code, time, true)?;
+                expression(code, change, true)?;
+                vec![*then]
+            }
+            Next::Enter { over, pass, .. } => {
+                match over {
+                    Over::Range { from, to } => {
+                        expression(code, from, true)?;
+                        expression(code, to, true)?;
+                    }
+                    Over::Values { value, .. } => {
+                        expression(code, value, true)?;
+                    }
+                }
+                vec![*pass]
+            }
+            Next::Pass {
+                binds, body, after, ..
+            } => {
+                if !binds.iter().all(plain) {
+                    return Err("invalid loop binding of a stage");
+                }
+                vec![*body, *after]
+            }
+        };
+        if leads.iter().any(|next| *next >= body.stages.len()) {
+            return Err("a stage leads nowhere");
         }
     }
     Ok(())
@@ -1067,7 +1152,7 @@ fn block(
     block_code: &crate::code::Block,
     evaluating: bool,
 ) -> Result<bool, &'static str> {
-    use crate::code::StatementKind;
+    use crate::code::{Append, Bind, Effect, Otherwise, Over, StatementKind};
     use crate::nodes::Role;
     let mut exits = false;
     for (index, statement) in block_code.statements.iter().enumerate() {
@@ -1134,6 +1219,88 @@ fn block(
                 }
                 exits = true;
             }
+            StatementKind::Var { local, value } => {
+                if !code.gives || *local >= code.locals.len() {
+                    return Err("invalid variable");
+                }
+                if let Some(value) = value {
+                    exits |= expression(code, value, evaluating)?;
+                }
+            }
+            StatementKind::Set { local, value }
+            | StatementKind::Do {
+                effect: Effect::Store(local),
+                value,
+            } => {
+                if !code.gives || *local >= code.locals.len() {
+                    return Err("invalid assignment");
+                }
+                exits |= expression(code, value, evaluating)?;
+            }
+            StatementKind::Do { value, .. } => {
+                if !code.gives {
+                    return Err("unexpected call for effect");
+                }
+                exits |= expression(code, value, evaluating)?;
+            }
+            StatementKind::Append { local, kind, parts } => {
+                if !code.gives
+                    || *local >= code.locals.len()
+                    || parts.is_empty()
+                    || (matches!(kind, Append::Bytes(_)) && parts.len() != 1)
+                {
+                    return Err("invalid append");
+                }
+                for part in parts {
+                    exits |= expression(code, part, evaluating)?;
+                }
+            }
+            StatementKind::While { cond, body, .. } => {
+                if !code.gives || !is_condition(cond) {
+                    return Err("invalid while condition");
+                }
+                exits |= expression(code, cond, evaluating)?;
+                exits |= block(code, body, evaluating)?;
+            }
+            StatementKind::For { binds, over, body } => {
+                if !code.gives
+                    || binds.is_empty()
+                    || binds.iter().any(|(id, _)| *id >= code.locals.len())
+                {
+                    return Err("invalid loop binding");
+                }
+                match over {
+                    Over::Range { from, to } => {
+                        if !matches!(binds.as_slice(), [(_, Bind::Own)]) {
+                            return Err("invalid range binding");
+                        }
+                        exits |= expression(code, from, evaluating)?;
+                        exits |= expression(code, to, evaluating)?;
+                    }
+                    Over::Values { value, .. } => exits |= expression(code, value, evaluating)?,
+                }
+                exits |= block(code, body, evaluating)?;
+            }
+            StatementKind::Switch {
+                reserve,
+                on,
+                cases,
+                otherwise,
+            } => {
+                if !code.gives {
+                    return Err("unexpected switch");
+                }
+                exits |= block(code, reserve, evaluating)?;
+                exits |= expression(code, on, evaluating)?;
+                for (label, arm) in cases {
+                    exits |= expression(code, label, evaluating)?;
+                    exits |= block(code, arm, evaluating)?;
+                }
+                if let Otherwise::Default(arm) = otherwise {
+                    exits |= block(code, arm, evaluating)?;
+                }
+            }
+            StatementKind::SetPart { .. } => return Err("an assignment to a part has no plan"),
             StatementKind::Typed(stmt) => {
                 hgl_analyser::hir::walk_statement_nodes(
                     std::slice::from_ref(stmt.as_ref()),
@@ -1315,20 +1482,17 @@ fn expression(
             let Some(local) = code.locals.get(*id) else {
                 return Err("missing read local");
             };
+            let declared = code::declared_read(&local.ty);
             if matches!(value.kind, K::Proved(_)) {
                 // ERR-12. A proof reads the payload of the binding as declared.
-                if !open_type(&local.ty)
-                    && !matches!(&local.ty, Type::Nullable(payload) if agrees(&value.ty, payload))
+                if !open_type(declared)
+                    && !matches!(declared, Type::Nullable(payload) if agrees(&value.ty, payload))
                 {
                     return Err("invalid proved read");
                 }
             } else {
                 // ERR-5, ERR-12. Retargeting a read must not change the
                 // container under a take. Atomic inputs expose their payload.
-                let declared = match local.ty.omission_removed() {
-                    Type::Atomic(inner) => inner.as_ref(),
-                    ty => ty,
-                };
                 let wrong = match value.ty {
                     Type::Nullable(_) => !matches!(declared, Type::Nullable(_)),
                     Type::Result { .. } => !matches!(declared, Type::Result { .. }),
@@ -1364,9 +1528,21 @@ fn expression(
                 (&of.ty, &value.ty),
                 (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::F64))
             );
+            // TYPE-8, GEN-5k, GEN-8: a placed constant boxes its concrete
+            // payload explicitly. Only a whole nullable can hold null,
+            // and an optional box requires a checked read instead.
             let boxed = value.ty == Type::Scalar(Scalar::Any)
-                && matches!(&of.ty, Type::Nullable(inner) if **inner != value.ty);
-            if !numeric && !boxed {
+                && match &of.ty {
+                    Type::Nullable(inner) => **inner != value.ty,
+                    ty => !open_type(ty) && !of.null_only,
+                };
+            // GEN-6d, TYPE-14: each step wraps exactly its own payload.
+            let wrapped = match &value.ty {
+                Type::Nullable(inner) => **inner == of.ty,
+                Type::Result { value, error } => **error == Type::Error && **value == of.ty,
+                _ => false,
+            };
+            if !numeric && !boxed && !wrapped {
                 return Err("invalid widening");
             }
             exits |= child(of)?;
@@ -1476,6 +1652,36 @@ fn expression(
             // FN-17: a call that was not bound keeps only this of its arguments.
             exits |= call.exits;
             arguments(call)?;
+        }
+        K::Element(of) => {
+            // EXPR-7, TYPE-11. A window supplies its held list.
+            if !matches!(of.list.ty, Type::List { .. }) {
+                return Err("invalid element container");
+            }
+            exits |= child(&of.list)?;
+            exits |= child(&of.index)?;
+        }
+        K::Format(Err(failure)) => exits = failure.exits,
+        K::Format(Ok(plan)) => {
+            // FMT-2, FMT-9. Every reference is to a held argument. The
+            // pattern and omitted options take no positions in this list.
+            let missing = |index: usize| index >= plan.arguments.len();
+            if plan.clock.is_some_and(missing) {
+                return Err("missing format clock");
+            }
+            for option in [&plan.not_valid, &plan.ticked] {
+                if matches!(option, code::FormatOption::Given(index) if missing(*index)) {
+                    return Err("missing format option");
+                }
+            }
+            for part in &plan.parts {
+                if matches!(part, code::FormatPart::Field { argument, .. } if missing(*argument)) {
+                    return Err("missing format argument");
+                }
+            }
+            for argument in &plan.arguments {
+                exits |= child(&argument.value)?;
+            }
         }
         K::Typed(expr) => {
             exits = returning(Some(expr));

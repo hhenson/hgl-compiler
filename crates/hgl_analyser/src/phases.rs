@@ -33,10 +33,11 @@ use hgl_source::FileId;
 use crate::RUN_CONFIG;
 use crate::body::walk::{Written, extras, own, roots, written, written_short_of};
 use crate::body::{
-    BodyStore, OriginId, OwnerBody, OwnerRole, Policy, Slot, Term, TermId, TokenSite, Use,
+    BodyStore, OriginId, OwnerBody, OwnerId, OwnerRole, Policy, Slot, Term, TermId, TokenSite, Use,
     WrittenForm,
     terms::{
-        CollectionMode, Head, Hook, Literal, Operand, Primitive, Role as InputRole, TypeConstructor,
+        CollectionMode, Head, Hook, Input, Literal, Operand, Primitive, Role as InputRole,
+        TypeConstructor,
     },
 };
 use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, Role};
@@ -115,7 +116,7 @@ fn own_constructs(body: &OwnerBody, roots: impl IntoIterator<Item = Use>) -> Vec
     // TST-1: a named helper function is an owner of its own. The parser
     // gave the recovered one no term but a gap, so only the node's
     // written form says it is that declaration.
-    written_short_of(body, roots, |form| form == WrittenForm::FnDecl)
+    written_short_of(body, roots, |_, form| form == WrittenForm::FnDecl)
         .into_iter()
         .filter(|construct| !construct.in_lambda)
         .collect()
@@ -174,6 +175,71 @@ fn source(store: &BodyStore, declaration: &Declaration) -> bool {
 /// store statement, which has its owner's body.
 pub(crate) fn is_source(program: &Program, declaration: &Declaration) -> bool {
     source(&program.body_tree, declaration)
+}
+
+/// TYPE-12, TYPE-14: whether the local itself checks its whole value type.
+/// Tests and runnable examples take values outside the call of an eval or
+/// run (TST-3, SDOC-9). A local inside a state or cache initializer takes
+/// a value too (TIME-5, TIME-6).
+pub(crate) fn holds_a_value(
+    program: &Program,
+    owner: OwnerId,
+    around: impl Iterator<Item = Use>,
+) -> bool {
+    let body = program.body_tree.owner(owner);
+    let mut outermost = None;
+    for parent in around {
+        // Walking outwards, the previous parent is this term's child.
+        let child = outermost.replace(parent.term);
+        let term = body.term(parent.term);
+        match term {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Hook(_)),
+                ..
+            } => return true,
+            Term::Apply {
+                head: Head::Primitive(Primitive::TypeQuery),
+                ..
+            } => return false,
+            // TST-3, RUN-6: only the target call enters composition.
+            // Configuration entries keep the surrounding value context.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Eval | Primitive::Run),
+                ..
+            } if term.operand(Operand::Target).map(|input| input.value.term) == child => {
+                return false;
+            }
+            // TST-17: only a leading run_config is read in a test.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Capability),
+                inputs,
+            } => {
+                return program.module_of(owner).is_some_and(|module| {
+                    module
+                        .tests
+                        .iter()
+                        .any(|test| test.owner == owner && test.integration)
+                }) && leading_injections(body).any(|site| site == parent.at)
+                    && child.is_some_and(|term| configures_run(body, inputs, term));
+            }
+            Term::Bind { binder } if matches!(binder.policy, Policy::State | Policy::Cache) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    outermost.and_then(|term| body.parents.root(term)) == Some(Slot::Body)
+        && (matches!(body.declaration.role, OwnerRole::Test | OwnerRole::Example)
+            || program.module_of(owner).is_some_and(|module| {
+                module
+                    .declarations
+                    .iter()
+                    .zip(&module.sources)
+                    .any(|(declaration, source)| {
+                        declaration.owner == Some(owner)
+                            && (*source || declaration.kind.role() == Some(Role::Value))
+                    })
+            }))
 }
 
 /// A construct the phase rules name, read from the term it was lowered
@@ -274,6 +340,21 @@ pub(crate) fn node_only(
         return None;
     }
     keyword(body, used.at, file)
+}
+
+/// RUN-6, TST-17: each configuration entry belongs to the preceding
+/// binder, even when another capability in the same injection is invalid.
+fn configures_run(body: &OwnerBody, inputs: &[Input], child: TermId) -> bool {
+    let mut run_config = false;
+    for input in inputs {
+        if input.role == InputRole::Binder {
+            run_config = matches!(body.term(input.value.term), Term::Bind { binder }
+                if binder.name.as_ref().is_some_and(|name| &*name.text == RUN_CONFIG));
+        } else if input.value.term == child {
+            return run_config && matches!(input.role, InputRole::Configuration(_));
+        }
+    }
+    false
 }
 
 /// True for an `inject` of any capability but `global_state` (FN-2).
@@ -544,6 +625,16 @@ fn in_function(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
     }
 }
 
+/// TST-17: declarations have their own owners and do not interrupt
+/// the leading injections in the test's block.
+fn leading_injections(body: &OwnerBody) -> impl Iterator<Item = OriginId> + '_ {
+    statements(body)
+        .unwrap_or_default()
+        .into_iter()
+        .take_while(|statement| construct_of(body, statement.term) == Some(Construct::Inject))
+        .map(|statement| statement.at)
+}
+
 /// RUN-6 and TST-17 for a test's `inject run_config`: "An integration
 /// test may inject `run_config`, before its other statements", and "A
 /// test that is no integration test does not". Each that has no place
@@ -557,15 +648,7 @@ fn in_test(
     file: FileId,
     diagnostics: &mut Diagnostics,
 ) {
-    // The test's leading `inject` statements, which come before its
-    // other statements. Its declarations are owners of their own, and
-    // no statements of its block.
-    let leading: Vec<OriginId> = statements(body)
-        .unwrap_or_default()
-        .into_iter()
-        .take_while(|statement| construct_of(body, statement.term) == Some(Construct::Inject))
-        .map(|statement| statement.at)
-        .collect();
+    let leading: Vec<_> = leading_injections(body).collect();
     for (holder, statement, at) in run_config_injections(constructs.iter().copied(), file) {
         // `std::ptr::eq`: the inject is the test's own, not a local
         // declaration's, whose origins are numbered afresh.
@@ -621,6 +704,7 @@ fn in_value_function(
         let Some(kind) = construct_of(body, construct.term).filter(|kind| {
             kind.is_node()
                 && (native
+                    || construct.in_lambda // FN-9: RUN-6 only checks the enclosing function.
                     || !(*kind == Construct::Inject
                         && injects_run_config_alone(body, construct.site)))
         }) else {
@@ -777,17 +861,12 @@ fn raises_code(
     let Term::Apply { inputs, .. } = body.term(assertion.term) else {
         return;
     };
-    // What stands between the parentheses: every child written but the
-    // block, in written order, those the grammar has no place for last.
+    // TST-10: a block can itself be the code argument. Exclude the
+    // protected body by its role, keeping any extra arguments for recovery.
     let extras = extras(body);
     let arguments: Vec<Use> = inputs
         .iter()
-        .filter(|input| {
-            matches!(
-                input.role,
-                InputRole::Operand(Operand::Code) | InputRole::Operand(Operand::Body)
-            )
-        })
+        .filter(|input| matches!(input.role, InputRole::Operand(Operand::Code)))
         .map(|input| input.value)
         .chain(
             extras
@@ -796,11 +875,7 @@ fn raises_code(
                 .flat_map(|rest| rest.iter().copied()),
         )
         .map(|argument| own(body, argument))
-        .filter(|argument| {
-            let origin = body.origin(argument.at);
-            // TST-10: the block is the assertion's body, no argument.
-            origin.is_written() && origin.form != WrittenForm::Block
-        })
+        .filter(|argument| body.origin(argument.at).is_written())
         .collect();
     let Some(first) = arguments.first() else {
         // The parser already reported a missing argument.
@@ -977,10 +1052,11 @@ fn source_body(
     };
     // "A source with no declaration and no hook has a body of
     // statements, `yield` among them."
-    let structured = statements.iter().any(|statement| {
-        construct_of(body, statement.term)
-            .is_some_and(|kind| kind.is_declaration() || matches!(kind, Construct::Lifecycle(_)))
-    });
+    let outside_block =
+        |kind: Construct| kind.is_declaration() || matches!(kind, Construct::Lifecycle(_));
+    let structured = statements
+        .iter()
+        .any(|statement| construct_of(body, statement.term).is_some_and(outside_block));
     if !structured {
         return;
     }
@@ -1014,6 +1090,24 @@ fn source_body(
             }
             _ => false,
         };
+        // SOURCE-1: neither initializers nor lifecycle hooks belong to
+        // the generator block. Nested functions have their own bodies.
+        if kind.is_some_and(outside_block)
+            && let Some((word, _)) = keyword(body, statement.at, file)
+        {
+            for inner in own_constructs(body, [*statement]) {
+                if construct_of(body, inner.term) == Some(Construct::Yield) {
+                    rejected(
+                        diagnostics,
+                        span(inner.site),
+                        format!(
+                            "a source yields in its one block, and this `yield` is in `{}`",
+                            word.text
+                        ),
+                    );
+                }
+            }
+        }
         let place = if kind.is_some_and(Construct::is_declaration) {
             Place::Declarations
         } else if let Some(Construct::Lifecycle(marker)) = kind {
@@ -1036,20 +1130,6 @@ fn source_body(
                     continue;
                 }
                 None => lifecycle.push((marker, word_at)),
-            }
-            // "A `yield` in a hook" is no part of the one block.
-            for inner in own_constructs(body, [*statement]).iter().filter(|inner| {
-                inner.site != statement.at
-                    && construct_of(body, inner.term) == Some(Construct::Yield)
-            }) {
-                rejected(
-                    diagnostics,
-                    span(inner.site),
-                    format!(
-                        "a source yields in its one block, and this `yield` is in `{}`",
-                        word.text
-                    ),
-                );
             }
             if marker == Hook::Start {
                 Place::Start

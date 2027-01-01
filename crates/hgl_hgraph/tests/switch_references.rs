@@ -8,6 +8,7 @@
 //! it gives to a reference input, beside a value route where it also
 //! projects one (ERR-7; #2105).
 
+use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
@@ -26,7 +27,7 @@ fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered))
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
-    for &(name, text) in files.iter().chain(hgl_analyser::CORE_FILES.iter()) {
+    for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
         let tokens = lex(&sources, file, &mut diagnostics);
         literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
@@ -40,6 +41,7 @@ fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered))
         );
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
+    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     let program = analyse(&parsed, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),
@@ -518,7 +520,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
 
     assert_eq!(
         switch_inputs_of(&cpp, "direct_branch"),
-        "inputs_{probe_hgl.erased(), x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()};"
+        "inputs_{probe_hgl.erased(), ::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()};"
     );
     assert_eq!(
         switch_inputs_of(&cpp, "ordinary_only"),
@@ -779,23 +781,23 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
 
     assert_eq!(
         switch_inputs_of(&cpp, "through"),
-        "inputs_{show_hgl.erased(), x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
+        "inputs_{show_hgl.erased(), ::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
     );
     assert_eq!(
         switch_inputs_of(&cpp, "inner"),
-        "inputs_{x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
+        "inputs_{::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased(), probe_hgl.erased()};"
     );
 
     let cross_outer = switch_inputs_of(&cpp, "cross_through");
     assert!(
-        cross_outer.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+        cross_outer.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && cross_outer.contains("show_hgl.erased()")
             && cross_outer.contains("probe_hgl.erased()"),
         "{cross_outer}"
     );
     let cross_inner = switch_inputs_of(&cpp, "cross_inner");
     assert!(
-        cross_inner.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+        cross_inner.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && cross_inner.contains("probe_hgl.erased()"),
         "{cross_inner}"
     );
@@ -803,9 +805,13 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     let mixed_body = namespace_body(&cpp, "namespace n_::mixed_hgl\n");
     let mixed_inputs = all_switch_inputs(mixed_body);
     assert_eq!(mixed_inputs.len(), 2, "{mixed_body}");
+    // CTRL-13: one inner arm is an ordinary reader, so each switch takes the
+    // value beside the designation, which has a port of its own.
     for inputs in &mixed_inputs {
         assert!(
-            inputs.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            inputs.contains("x_hgl.erased()")
+                && inputs.contains("::hglrt::designated(wiring_, ref_")
+                && inputs.contains(".as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
                 && inputs.contains("probe_hgl.erased()"),
             "{inputs}"
         );
@@ -821,22 +827,30 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
         "via_id",
         "lifted_nested_id",
         "via_recursive_route",
-        "deep_tap",
         "via_relay_ord",
         "by_switch",
         "via_hof",
     ] {
         let inputs = switch_inputs_of(&cpp, name);
         assert!(
-            inputs.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            inputs.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
                 && inputs.contains("probe_hgl.erased()"),
             "{name}: {inputs}"
         );
     }
 
+    // CTRL-13: `tap` gives its parameter to a `ref` reader and an ordinary one.
+    let tapped = switch_inputs_of(&cpp, "deep_tap");
+    assert!(
+        tapped.contains("x_hgl.erased()")
+            && tapped.contains("::hglrt::designated(wiring_, ref_")
+            && tapped.contains("probe_hgl.erased()"),
+        "{tapped}"
+    );
+
     let fold_inputs = switch_inputs_of(&cpp, "via_fold");
     assert!(
-        fold_inputs.contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+        fold_inputs.contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && fold_inputs.contains("items_hgl.erased()"),
         "via_fold: {fold_inputs}"
     );
@@ -847,7 +861,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     assert_eq!(gen_through_inputs.len(), 1, "{gen_through_body}");
     assert!(
         gen_through_inputs[0]
-            .contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            .contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && gen_through_inputs[0].contains("show_hgl.erased()")
             && gen_through_inputs[0].contains("probe_hgl.erased()"),
         "gen_through instance: {}",
@@ -859,7 +873,7 @@ fn switch_preserves_reference_inputs_without_breaking_widen_or_projections() {
     assert_eq!(gen_inner_inputs.len(), 1, "{gen_inner_body}");
     assert!(
         gen_inner_inputs[0]
-            .contains("x_hgl.as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
+            .contains("::hglrt::designated(wiring_, x_hgl).as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()")
             && gen_inner_inputs[0].contains("probe_hgl.erased()"),
         "gen_inner instance: {}",
         gen_inner_inputs[0]
@@ -1707,17 +1721,21 @@ fn a_paired_form_forwards_past_a_bypassed_arm_and_through_a_returned_call() {
     );
 }
 
+/// The emitted text of the fixture `name`, which its tests share in `cache`.
+fn emitted_once(
+    cache: &'static std::sync::OnceLock<String>,
+    name: &str,
+    source: &str,
+) -> &'static str {
+    cache.get_or_init(|| emit_modules(&[(name, source)]))
+}
+
 /// The emitted text of the SDK fixture of #2120, shared by its tests.
 fn anonymous_routes() -> &'static str {
     static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    CPP.get_or_init(|| {
-        emit_modules(&[(
-            "review.anonymous_routes.hgl",
-            include_str!(
-                "../../hgl_cli/tests/hgraph/fixtures/branches/review.anonymous_routes.hgl"
-            ),
-        )])
-    })
+    let source =
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/branches/review.anonymous_routes.hgl");
+    emitted_once(&CPP, "review.anonymous_routes.hgl", source)
 }
 
 const ROUTED: &str = "::hgraph::NativeTSB<::hgl::review_hgl::anonymous_routes_hgl::m_::Pair_hgl>";
@@ -1811,7 +1829,7 @@ fn a_made_connection_is_designated_for_a_ref_reader() {
             "{name}: {call}"
         );
     }
-    for name in ["total", "first", "nested_left", "pick"] {
+    for name in ["total", "first", "nested_left"] {
         let call = wired(name);
         assert!(!call.contains("designated"), "{name}: {call}");
     }
@@ -1829,7 +1847,7 @@ fn an_argument_is_routed_before_a_later_one_rebinds_it() {
         let inputs = switch_inputs_of(&cpp, name);
         assert!(inputs.contains(", q_hgl.erased(), "), "{name}: {inputs}");
         assert!(
-            inputs.contains("z_hgl.as<::hgraph::REF<"),
+            inputs.contains("::hglrt::designated(wiring_, z_hgl).as<::hgraph::REF<"),
             "{name}: {inputs}"
         );
     }
@@ -1891,5 +1909,130 @@ fn a_callback_keeps_the_designation_of_a_whole_input() {
         inputs.contains("x_hgl.erased()")
             && inputs.contains(&format!(".as<::hgraph::REF<{ROUTED}>>().erased()")),
         "{inputs}"
+    );
+}
+
+/// The module of `review.capture_results`: what a capture's `.value` passes on
+/// (#2111), and a branch that reads a capture made outside it (#2134).
+fn capture_results() -> &'static str {
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let source =
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_results.hgl");
+    emitted_once(&CPP, "review.capture_results.hgl", source)
+}
+
+/// ERR-7, FN-16, TIME-10 (#2111): the child of a capture gives a designation
+/// beside its value where its call may return one, and none where a node of
+/// the call makes the result.
+#[test]
+fn a_capture_returns_the_designation_of_its_call() {
+    let of = |name: &str| namespace_body(capture_results(), &format!("namespace n_::{name}_hgl\n"));
+    let marked = "static constexpr bool returns_designation = true;";
+    let given = "return ::hglrt::designating<::hgraph::TS<::hgraph::Int>>(wiring_, ";
+    for name in [
+        "prices",
+        "forwarded_prices",
+        "generic_prices",
+        "argument_prices",
+        "inner",
+        "nested_prices",
+        "inner_kept",
+        "nested_kept",
+        "inner_same",
+        "nested_argument",
+        "failed_prices",
+        "left_prices",
+        "stopped_prices",
+        "switched_prices",
+    ] {
+        let body = of(name);
+        assert_eq!(body.matches(marked).count(), 1, "{name}: {body}");
+        assert_eq!(body.matches(given).count(), 1, "{name}: {body}");
+    }
+    // EXPR-7: a part is designated through the reference to the whole.
+    let body = of("left_prices");
+    let whole =
+        "::hgraph::REF<::hgraph::NativeTSB<::hgl::review_hgl::capture_results_hgl::m_::Pair_hgl>>";
+    assert!(
+        body.contains(&format!("::hgraph::Port<{whole}> ref_"))
+            && body.contains("::hglrt::captured_argument(wiring_, input_")
+            && body.contains("::hglrt::has_own_ticks("),
+        "{body}"
+    );
+    // ERR-8: an argument is given on as a reference only where it is one. What
+    // crosses beside an ordinary argument does not restart the part.
+    for name in ["argument_prices", "stopped_saved", "share_error"] {
+        let body = of(name);
+        for told in ["passes_designation", "capture_ignores"] {
+            let told = format!("bool {told}(std::size_t index) {{ return index == ");
+            assert_eq!(body.matches(&told).count(), 1, "{name}: {body}");
+        }
+    }
+    for name in ["prices", "forwarded_prices", "switched_prices"] {
+        let body = of(name);
+        assert!(!body.contains("passes_designation"), "{name}: {body}");
+    }
+    for name in ["copied_prices", "priced", "fault"] {
+        let body = of(name);
+        assert!(body.contains("::hglrt::capture<captured_"), "{body}");
+        assert!(!body.contains(marked), "{name}: {body}");
+        assert!(!body.contains(given), "{name}: {body}");
+    }
+}
+
+/// ERR-7, CTRL-2 (#2134): a branch takes the connections it reads of a capture
+/// outside it, each once, and the capture is wired once around it.
+#[test]
+fn a_branch_takes_the_connections_of_a_capture() {
+    let of = |name: &str| namespace_body(capture_results(), &format!("namespace n_::{name}_hgl\n"));
+    for (name, values, errors) in [("priced", 1, 0), ("fault", 0, 1), ("both_fields", 1, 1)] {
+        let body = of(name);
+        let count = |text: &str| body.matches(text).count();
+        assert_eq!(count("::hglrt::captured_value(a_hgl)"), values, "{body}");
+        assert_eq!(count("::hglrt::captured_error(a_hgl)"), errors, "{body}");
+        assert_eq!(count("::hglrt::capture<captured_"), 1, "{body}");
+    }
+    // A branch in a branch takes what the outer one was given.
+    let body = of("in_two_branches");
+    let taken = body.matches("::hglrt::captured_value(a_hgl)").count();
+    assert_eq!((taken, all_switch_inputs(body).len()), (1, 2), "{body}");
+    // CTRL-13, FN-16: with an ordinary reader too, the branch takes both. A
+    // graph that has both readers is given one port for them.
+    for name in ["mixed_inside", "mixed_fields", "mixed_graph"] {
+        let body = of(name);
+        let inputs = all_switch_inputs(body);
+        let slots = inputs[0].matches(".erased()").count();
+        let references = inputs[0].matches(".as<::hgraph::REF<").count();
+        assert_eq!((slots, references), (2, 1), "{name}: {body}");
+        let crossed = body.contains("const ::hglrt::CrossedPort crossed_");
+        assert_eq!(crossed, name == "mixed_graph", "{name}: {body}");
+    }
+    // FN-16: a `ref` reader in the branch gets the designation.
+    let body = of("saved_inside");
+    let inputs = all_switch_inputs(body);
+    assert!(
+        inputs[0].contains(".as<::hgraph::REF<::hgraph::TS<::hgraph::Int>>>().erased()"),
+        "{body}"
+    );
+}
+
+/// TIME-9a.1, ERR-7: branches that keep the struct a connection was given take
+/// a capture's connection too, in the order of their parameters.
+#[test]
+fn a_branch_takes_an_abstract_struct_beside_a_capture() {
+    static CPP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let source =
+        include_str!("../../hgl_cli/tests/hgraph/fixtures/struct_connections/given.graphs.hgl");
+    let unit = emitted_once(&CPP, "given.graphs.hgl", source);
+    let body = namespace_body(unit, "namespace n_::beside_a_capture_hgl\n");
+    let (_, taken) = body
+        .split_once("::hglrt::GivenBranches<")
+        .expect("branches");
+    let (taken, _) = taken.split_once("};").expect("the inputs' end");
+    assert!(taken.contains("{wiring_, shape_hgl, field_"), "{body}");
+    assert_eq!(
+        body.matches("::hglrt::captured_value(seen_hgl)").count(),
+        1,
+        "{body}"
     );
 }

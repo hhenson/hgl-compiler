@@ -1,0 +1,23 @@
+file 0 SourceFile@0..66/11 module m ModuleDecl@0..8/2
+  items=[o0] examples=[]
+  #0 SourceFile@0..66/11 order=0
+  #1 ModuleDecl@0..8/2 order=1 keyword="module"@0..6
+  #2 ModulePath@7..8/1 order=2 name="m"@7..8
+owner o0 m.prices interface file=0 InterfaceDecl@10..65/8 name="prices"@20..26 modifier="subscribe"@10..19
+  param[0] "x"@27..28 type=n0
+  result=n4
+n0 Apply type(Keyed) KeyedType@30..57/3 open="{"@52..53 close="}"@56..57
+  generic -> n1   key -> n3
+n1 Apply type(Atomic) AtomicType@30..42/2 open="<"@36..37 close=">"@41..42
+  generic -> n2
+n2 Ref lexical(Bond) NamedType@37..41/1
+n3 Atom key_part(".id") KeyedType@30..57/3 open="{"@52..53 close="}"@56..57
+n4 Ref builtin(i64) ScalarType@62..65/1
+  #0 InterfaceDecl@10..65/8 order=3 scope=#0 modifier="subscribe"@10..19 name="prices"@20..26
+  #1 ParamList@26..58/5 order=4 scope=#0 open="("@26..27 close=")"@57..58
+  #2 Param@27..57/4 order=5 scope=#0 name="x"@27..28 colon=":"@28..29
+  #3 KeyedType@30..57/3 order=6 scope=#0 keyword="with"@43..47 keyword="key"@48..51 open="{"@52..53 dot="."@53..54 name="id"@54..56 close="}"@56..57
+  #4 AtomicType@30..42/2 order=7 scope=#0 keyword="atomic"@30..36 open="<"@36..37 close=">"@41..42
+  #5 NamedType@37..41/1 order=8 scope=#0 name="Bond"@37..41
+  #6 ReturnType@59..65/2 order=9 scope=#0 wrapped=#7 arrow="->"@59..61
+  #7 ScalarType@62..65/1 order=10 scope=#0 keyword="i64"@62..65

@@ -8,7 +8,7 @@ TEST_SUITE("arrivals") {
 TEST_CASE("CSVC-11, END-5: what is published once is what the offers publish in order, of a list") {
     SUBCASE("a list") { merges_as_in_order<Rows>(); }
     SUBCASE("a list of structs") { merges_as_in_order<Growing<PairTS>>(); }
-    SUBCASE("a list of nullable structs") { merges_as_in_order<Growing<TS<Optional<t::Pair>>>>(); }
+    SUBCASE("a list of nullable structs") { merges_as_in_order<Growing<MaybePairTS>>(); }
     SUBCASE("a list of lists") { merges_as_in_order<Growing<Rows>>(); }
     SUBCASE("a fixed list of dictionaries") { merges_as_in_order<TSL<TSD<i64, Int>, 3>>(); }
 }

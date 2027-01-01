@@ -7,8 +7,55 @@ use hgl_diagnostics::Location;
 
 use crate::LinkContext;
 
-/// Returns the location of the name or member a documentation span denotes.
-pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -> Option<Location> {
+type Binding<'a> = (&'a Module, Vec<&'a Declaration>);
+
+/// Returns the locations named by a documentation span, including both
+/// functions when the name resolves to an FN-4 pair (SDOC-8).
+pub(crate) fn resolve(
+    program: &Program,
+    context: LinkContext<'_>,
+    name: &str,
+) -> Option<Vec<Location>> {
+    lookup_site(program, context, name, Site::Comment)
+}
+
+/// Where a name is written, which decides what of its own declaration can
+/// hide an outer name (UNIT-10).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Site {
+    /// The documentation comment: a parameter hides a name and an alias.
+    Comment,
+    /// A `requires` or `expect` of the signature, whose names can be
+    /// parameters (FN-20), or a default. A default that names a parameter
+    /// rejects (UNIT-7), except where a predicate reads the declared law of a
+    /// function parameter (GEN-18).
+    Clause,
+    /// The rest of the signature, its types among it. Only a generic
+    /// parameter is in scope there.
+    Header,
+}
+
+/// SDOC-4: the analyser already classified the name in its written scope.
+pub(crate) fn signature(
+    program: &Program,
+    context: LinkContext<'_>,
+    name: &str,
+    site: Site,
+) -> Option<Location> {
+    crate::probe::resolved();
+    let targets = lookup_site(program, context, name, site)?;
+    let [target] = targets.as_slice() else {
+        return None;
+    };
+    Some(*target)
+}
+
+fn lookup_site(
+    program: &Program,
+    context: LinkContext<'_>,
+    name: &str,
+    site: Site,
+) -> Option<Vec<Location>> {
     let module = program
         .modules
         .iter()
@@ -29,9 +76,12 @@ pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -
                 && context.at.span.end <= declaration.span().end
         });
     let head = name.split(['.', ':']).next()?;
-    if enclosing
-        .and_then(|(index, _)| module.details.get(index))
-        .is_some_and(|detail| parameter_name(detail, head))
+    // UNIT-10: a formal can hide an alias in the comment, but the
+    // signature's types see the enclosing scope and the generic parameters.
+    if (site == Site::Comment || !name.contains("::"))
+        && enclosing
+            .and_then(|(index, _)| module.details.get(index))
+            .is_some_and(|detail| hides(detail, head, site))
     {
         return None;
     }
@@ -41,9 +91,7 @@ pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -
             .iter()
             .find(|import| import.kind == ImportKind::Alias && import.name == alias)?;
         let imported = &program.modules[import.module?];
-        return subject_location(subject, |head| {
-            public(imported, head).map(|item| (imported, item))
-        });
+        return subject_locations(subject, |head| Some((imported, public(imported, head))));
     }
 
     // SDOC-8, TST-1: the test header and declarations within it see
@@ -53,10 +101,10 @@ pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -
         .or_else(|| module.tests.iter().position(|test| test.at == context.at));
     let in_test =
         test_owner.is_some() || enclosing.is_some_and(|(_, declaration)| declaration.test_only);
-    if let Some(location) = subject_location(name, |name| {
+    if let Some(locations) = subject_locations(name, |name| {
         lookup(program, module, file, name, test_owner, in_test)
     }) {
-        return Some(location);
+        return Some(locations);
     }
 
     // SDOC-8 also accepts spelling a module path directly with dots.
@@ -80,25 +128,31 @@ pub(crate) fn resolve(program: &Program, context: LinkContext<'_>, name: &str) -
                 .any(|import| import.module == Some(target))
         {
             let subject = &name[dot + 1..];
-            return subject_location(subject, |name| {
+            // SDOC-8: a pair supplies both targets. Try a shorter
+            // path only when this prefix has no matching subject.
+            if let Some(locations) = subject_locations(subject, |name| {
                 if same {
-                    local(module, name, in_test).map(|item| (module, item))
+                    Some((module, local(module, name, in_test)))
                 } else {
-                    public(target_module, name).map(|item| (target_module, item))
+                    Some((target_module, public(target_module, name)))
                 }
-            });
+            }) {
+                return Some(locations);
+            }
         }
     }
     None
 }
 
-fn parameter_name(detail: &Detail, name: &str) -> bool {
+/// Whether a parameter in scope at `site` has this name (UNIT-10).
+fn hides(detail: &Detail, name: &str, site: Site) -> bool {
     match detail {
         Detail::Callable(signature) => {
-            signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.name == name)
+            site != Site::Header
+                && signature
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.name == name)
                 || signature
                     .generics
                     .iter()
@@ -116,66 +170,70 @@ fn lookup<'a>(
     name: &str,
     test_owner: Option<usize>,
     in_test: bool,
-) -> Option<(&'a Module, &'a Declaration)> {
+) -> Option<Binding<'a>> {
     if let Some(import) = file.imports.iter().find(|import| import.name == name) {
         if import.kind != ImportKind::Selective {
             return None;
         }
         let target = &program.modules[import.module?];
-        return public(target, name).map(|item| (target, item));
+        return Some((target, public(target, name)));
     }
     if let Some(owner) = test_owner {
         let mut declarations = module.lookup_in_test(owner, name).peekable();
         if declarations.peek().is_some() {
-            return unique(declarations).map(|item| (module, item));
+            return Some((module, declarations.collect()));
         }
     }
     if module.lookup(name).next().is_some() {
-        return local(module, name, in_test).map(|item| (module, item));
+        return Some((module, local(module, name, in_test)));
     }
     let core = &program.modules[program.core()?];
-    public(core, name).map(|item| (core, item))
+    Some((core, public(core, name)))
 }
 
-fn local<'a>(module: &'a Module, name: &str, in_test: bool) -> Option<&'a Declaration> {
-    unique(
-        module
-            .lookup(name)
-            .filter(|declaration| in_test || !declaration.test_only),
-    )
+fn local<'a>(module: &'a Module, name: &str, in_test: bool) -> Vec<&'a Declaration> {
+    module
+        .lookup(name)
+        .filter(|declaration| in_test || !declaration.test_only)
+        .collect()
 }
 
-fn public<'a>(module: &'a Module, name: &str) -> Option<&'a Declaration> {
-    unique(
-        module
-            .lookup(name)
-            .filter(|declaration| declaration.is_public()),
-    )
+fn public<'a>(module: &'a Module, name: &str) -> Vec<&'a Declaration> {
+    module
+        .lookup(name)
+        .filter(|declaration| declaration.is_public())
+        .collect()
 }
 
-fn unique<'a>(mut declarations: impl Iterator<Item = &'a Declaration>) -> Option<&'a Declaration> {
-    let declaration = declarations.next()?;
-    // An unqualified code span gives no call form to choose between
-    // the declarations of an FN-4 pair.
-    declarations.next().is_none().then_some(declaration)
-}
-
-fn subject_location<'a>(
+fn subject_locations<'a>(
     subject: &str,
-    find: impl FnOnce(&str) -> Option<(&'a Module, &'a Declaration)>,
-) -> Option<Location> {
+    find: impl FnOnce(&str) -> Option<Binding<'a>>,
+) -> Option<Vec<Location>> {
     let (head, member) = subject
         .split_once('.')
         .map_or((subject, None), |(head, member)| (head, Some(member)));
-    let (module, declaration) = find(head)?;
+    let (module, declarations) = find(head)?;
     let Some(member) = member else {
-        return Some(declaration.at);
+        if declarations.is_empty() {
+            return None;
+        }
+        return Some(
+            declarations
+                .iter()
+                .map(|declaration| declaration.at)
+                .collect(),
+        );
+    };
+    // Member lookup needs a single owner. Both functions of a pair
+    // are destinations only when the span names the functions themselves.
+    let [declaration] = declarations.as_slice() else {
+        return None;
     };
     let index = module
         .declarations
         .iter()
-        .position(|item| std::ptr::eq(item, declaration))?;
-    match module.details.get(index)? {
+        .position(|item| std::ptr::eq(item, *declaration))?;
+    let location = match module.details.get(index)? {
         Detail::Struct(shape) => shape
             .members
             .iter()
@@ -192,5 +250,6 @@ fn subject_location<'a>(
             .find(|candidate| candidate.name == member)
             .map(|candidate| candidate.at),
         _ => None,
-    }
+    }?;
+    Some(vec![location])
 }

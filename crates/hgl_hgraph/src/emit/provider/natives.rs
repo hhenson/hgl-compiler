@@ -108,9 +108,13 @@ pub(super) fn function(
         }],
         declared,
         needed,
-        format,
+        format: if types.delta_values {
+            super::DELTA_VALUES
+        } else {
+            format
+        },
         natives,
-        deltas: BTreeSet::new(),
+        deltas: types.changed,
     })
 }
 
@@ -172,9 +176,13 @@ pub(super) fn native_type(
         defined,
         declared,
         needed,
-        format: THIRD_FORMAT,
+        format: if types.delta_values {
+            super::DELTA_VALUES
+        } else {
+            THIRD_FORMAT
+        },
         natives: BTreeSet::new(),
-        deltas: BTreeSet::new(),
+        deltas: types.changed,
     })
 }
 

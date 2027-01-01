@@ -1,5 +1,5 @@
 module demo.wake_guard
-# eval-run: compiler, 127 tests: the wake test the transpiler writes where hgraph evaluates a node with no input tick (#2053, #2089, #2852, #2899)
+# eval-run: compiler, 144 tests: how generated wake guards and modified reads filter hgraph writes that publish nothing (#2053, #2089, #2852, #2899, #2917, #4407, #4469)
 
 # TIME-3, FN-20: a node's `expect` lines and handlers run on a publication, a
 # loss or a due timer. hgraph also evaluates it for a list with no value given
@@ -273,7 +273,7 @@ test a_part_lost_is_a_wake {
             Sides(bid: [1], ask: [2]),
             delta<Sides>(bid: delta<list<i64>>(removed: {0,})),
             delta<Sides>(ask: delta<list<i64>>(removed: {0,})),
-            delta<Sides>(ask: delta<list<i64>>(updated: [0: 3])),
+            delta<Sides>(ask: delta<list<i64>>(updated: {0: 3})),
         ],
     ) == [2, 1, 0, 1]
 }
@@ -543,7 +543,7 @@ fn choose_any<T>(other: bool, ref a: T, ref b: T) -> ref T {
 fn sides_at(step: i64) -> Sides {
     inject out
     when {
-        if step == 0 { out = delta<Sides>(bid: delta<list<i64>>(updated: [0: 1])) }
+        if step == 0 { out = delta<Sides>(bid: delta<list<i64>>(updated: {0: 1})) }
         if step == 1 { out = delta<Sides>(bid: delta<list<i64>>(removed: {0,})) }
         if step == 2 { out = delta<Sides>(bid: delta<list<i64>>(size_modified: 3)) }
         if step == 3 { invalidate(out) }
@@ -553,7 +553,7 @@ fn sides_at(step: i64) -> Sides {
 fn nested_at(step: i64) -> Nested {
     inject out
     when {
-        if step == 0 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(updated: [0: 1]))) }
+        if step == 0 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(updated: {0: 1}))) }
         if step == 1 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(removed: {0,}))) }
         if step == 2 { out = delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 3))) }
         if step == 3 { invalidate(out) }
@@ -562,9 +562,9 @@ fn nested_at(step: i64) -> Nested {
 fn rows_at(step: i64) -> list<Sides> {
     inject out
     when {
-        if step == 0 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(updated: [0: 1]))]) }
-        if step == 1 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(removed: {0,}))]) }
-        if step == 2 { out = delta<list<Sides>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(size_modified: 3))]) }
+        if step == 0 { out = delta<list<Sides>>(updated: {1: delta<Sides>(bid: delta<list<i64>>(updated: {0: 1}))}) }
+        if step == 1 { out = delta<list<Sides>>(updated: {1: delta<Sides>(bid: delta<list<i64>>(removed: {0,}))}) }
+        if step == 2 { out = delta<list<Sides>>(updated: {1: delta<Sides>(bid: delta<list<i64>>(size_modified: 3))}) }
         if step == 3 { invalidate(out) }
         if step == 5 { out = delta<list<Sides>>(size_modified: 1) }
     }
@@ -577,6 +577,10 @@ fn list_at(step: i64) -> list<i64> {
         if step == 2 { out = delta<list<i64>>(size_modified: 3) }
         if step == 3 { invalidate(out) }
         if step == 4 { out = [] }
+        if step == 5 {
+            out[0] = 8
+            invalidate(out)
+        }
     }
 }
 fn sides_life(step: i64) -> bool => has_value(sides_at(step))
@@ -607,11 +611,16 @@ test rows_resized { assert eval rows_life([_, 2, 0, 1, 2, 5, 3]) == [_, _, true,
 test rows_cut { assert eval rows_life([0, 5, 5]) == [true, false, _] }
 test list_resized_then_cleared { assert eval list_life([_, 2, 3, 0, 3]) == [_, _, _, true, false] }
 test list_empty_then_resized { assert eval list_life([4, 2, 3]) == [true, false, _] }
+# END-4, END-5: an in-place write followed by a clear loses a held list
+# once. The same write into a vacant position gives the reader nothing.
+test list_write_then_clear {
+    assert eval list_life([0, 5, 2, 5]) == [true, false, _, _]
+}
 test tuple_resized {
-    assert eval tuple_has_value(quote: [_, (delta<list<i64>>(size_modified: 2), null), (delta<list<i64>>(updated: [0: 1]), null)]) == [_, _, true]
+    assert eval tuple_has_value(quote: [_, (delta<list<i64>>(size_modified: 2), null), (delta<list<i64>>(updated: {0: 1}), null)]) == [_, _, true]
 }
 test fixed_rows_resized {
-    let vacant = delta<list<Sides, 2>>(updated: [1: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))])
+    let vacant = delta<list<Sides, 2>>(updated: {1: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
     assert eval rows_have_value(quote: [_, vacant]) == [_, _]
 }
 test struct_moves { assert eval sides_move([false, _, true, false], [0, 1], [2]) == [true, false, _, _] }
@@ -698,4 +707,226 @@ test a_loss_reaches_a_conjunct_before_the_selector {
     assert raises("numeric.division_by_zero") {
         let trace = eval shared(xs: [[1], delta<list<i64>>(removed: {0,})], n: [1, 0])
     }
+}
+
+# TIME-3, END-5, END-7 (#2917): the second part holds a value, so the
+# default validity check passes even on a resize of the vacant first part.
+fn once_struct(a: i64, quote: Sides) -> bool {
+    when modified(a, quote) {
+        passivate(a)
+        return true
+    }
+}
+fn guarded_struct(quote: Sides, n: i64) -> bool {
+    when 12 // n > 0 && modified(quote) { return true }
+}
+test unwoken_runs_struct {
+    assert eval once_struct(
+        a: [1, 2],
+        quote: [
+            delta<Sides>(ask: delta<list<i64>>(updated: {0: 9})),
+            delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+        ],
+    ) == [true, _]
+}
+test guarded_unwoken_struct {
+    assert eval guarded_struct(
+        quote: [
+            delta<Sides>(ask: delta<list<i64>>(updated: {0: 9})),
+            delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+        ],
+        n: [1, 0],
+    ) == [true, _]
+}
+fn once_tuple(a: i64, quote: tuple<list<i64>, list<i64>>) -> bool {
+    when modified(a, quote) {
+        passivate(a)
+        return true
+    }
+}
+fn guarded_tuple(quote: tuple<list<i64>, list<i64>>, n: i64) -> bool {
+    when 12 // n > 0 && modified(quote) { return true }
+}
+test unwoken_runs_tuple {
+    assert eval once_tuple(
+        a: [1, 2],
+        quote: [
+            (null, delta<list<i64>>(updated: {0: 9})),
+            (delta<list<i64>>(size_modified: 2), null),
+        ],
+    ) == [true, _]
+}
+test guarded_unwoken_tuple {
+    assert eval guarded_tuple(
+        quote: [
+            (null, delta<list<i64>>(updated: {0: 9})),
+            (delta<list<i64>>(size_modified: 2), null),
+        ],
+        n: [1, 0],
+    ) == [true, _]
+}
+
+# TIME-3, TIME-7, END-2, END-5 (#4407): another input wakes the reader.
+# Losing bid publishes on quote alone. Resizing vacant bid publishes on neither.
+fn read_changes(quote: Sides, pulse: i64) -> tuple<bool, bool> {
+    when modified(pulse) { return (modified(quote), modified(quote.bid)) }
+}
+test held_sibling_does_not_publish {
+    assert eval read_changes(
+        quote: [
+            Sides(bid: [1], ask: [2]),
+            delta<Sides>(bid: delta<list<i64>>(removed: {0,})),
+            delta<Sides>(bid: delta<list<i64>>(size_modified: 2)),
+            delta<Sides>(bid: delta<list<i64>>(updated: {0: 1})),
+        ],
+        pulse: [1, 2, 3, 4],
+    ) == [(true, true), (true, false), (false, false), (true, true)]
+}
+
+# TIME-3, END-7: the same check applies through each enclosing collection.
+fn nested_change(quote: Nested) -> bool { when modified(quote) { return true } }
+fn tuple_change(rows: list<tuple<list<i64>, i64>>) -> bool { when { return true } }
+fn fixed_change(rows: list<list<i64>, 2>) -> bool { when modified(rows) { return true } }
+test nested_vacant_resize {
+    assert eval nested_change(quote: [
+        delta<Nested>(side: delta<Sides>(ask: delta<list<i64>>(updated: {0: 9}))),
+        delta<Nested>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))),
+    ]) == [true, _]
+}
+# TIME-3, END-5, END-7: tag keeps the outer value valid when side loses
+# its only value. The later resize of bid has nothing left to lose.
+struct TaggedSides {
+    tag: i64
+    side: Sides
+}
+fn tagged_at(step: i64) -> TaggedSides {
+    inject out
+    when {
+        if step == 1 { out = delta<TaggedSides>(tag: 1, side: delta<Sides>(bid: delta<list<i64>>(updated: {0: 7}))) }
+        if step == 2 { invalidate(out.side.bid) }
+        if step == 3 { out = delta<TaggedSides>(side: delta<Sides>(bid: delta<list<i64>>(size_modified: 2))) }
+        if step == 4 {
+            out.side.bid[0] = 8
+            invalidate(out.side.bid)
+        }
+    }
+}
+fn tagged_modified(quote: TaggedSides) -> bool { when { return modified(quote) } }
+fn tagged_changes(step: i64) -> bool => tagged_modified(tagged_at(step))
+test nested_clear_then_vacant_resize {
+    assert eval tagged_changes([1, 2, 3]) == [true, true, _]
+}
+# TIME-3, END-4, END-5: only the first clear loses a value through side.
+test nested_write_then_clear {
+    assert eval tagged_changes([1, 4, 3, 4]) == [true, true, _, _]
+}
+test tuple_in_list_vacant_resize {
+    assert eval tuple_change(rows: [
+        delta<list<tuple<list<i64>, i64>>>(updated: {0: (null, 9)}),
+        delta<list<tuple<list<i64>, i64>>>(updated: {0: (delta<list<i64>>(size_modified: 2), null)}),
+    ]) == [true, _]
+}
+test fixed_list_vacant_resize {
+    assert eval fixed_change(rows: [
+        delta<list<list<i64>, 2>>(updated: {1: delta<list<i64>>(updated: {0: 9})}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(size_modified: 2)}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(updated: {0: 1})}),
+        delta<list<list<i64>, 2>>(updated: {0: delta<list<i64>>(removed: {0,})}),
+    ]) == [true, _, true, true]
+}
+
+# TIME-7, END-2, END-5 (#4469): ask keeps the entry valid while bid
+# grows without a value. The independent step lets us inspect both flags.
+fn feed_book(step: i64) -> dict<str, Sides> {
+    when valid(step) {
+        if step == 1 {
+            return delta<dict<str, Sides>>(updated: {"a": delta<Sides>(ask: delta<list<i64>>(updated: {0: 10}))})
+        }
+        return delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
+    }
+}
+fn observe(step: i64, book: dict<str, Sides>) -> tuple<bool, bool> {
+    when modified(step) { return (modified(book), modified(book["a"])) }
+}
+fn watched(step: i64) -> tuple<bool, bool> => observe(step, feed_book(step))
+test quiet_resize_inside_dict_entry {
+    assert eval watched([1, 2]) == [(true, true), (false, false)]
+}
+
+# TIME-3: even a false result here would mean the handler ran.
+fn book_wake(book: dict<str, Sides>) -> bool { when { return modified(book) } }
+fn fed_wake(step: i64) -> bool => book_wake(feed_book(step))
+test quiet_resize_does_not_wake_dict_reader {
+    assert eval fed_wake([1, 2, 1]) == [true, _, true]
+}
+
+# TIME-3, TIME-7, END-5 (#4469): a loses its last value but keeps its
+# list sizes. Only that loss wakes the dictionary reader after startup.
+fn losing_book(step: i64) -> dict<str, Sides> {
+    when valid(step) {
+        if step == 1 {
+            let ask = delta<Sides>(ask: delta<list<i64>>(updated: {0: 10}))
+            return delta<dict<str, Sides>>(updated: {"a": ask, "b": ask})
+        }
+        if step == 2 {
+            return delta<dict<str, Sides>>(updated: {"a": delta<Sides>(
+                bid: delta<list<i64>>(size_modified: 2),
+                ask: delta<list<i64>>(removed: {0,}),
+            )})
+        }
+        return delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(size_modified: 3))})
+    }
+}
+fn observe_loss(step: i64) -> tuple<bool, bool> => observe(step, losing_book(step))
+fn loss_wake(step: i64) -> bool => book_wake(losing_book(step))
+test last_entry_value_lost_then_quiet_resize {
+    assert eval observe_loss([1, 2, 3]) == [(true, true), (true, false), (false, false)]
+    assert eval loss_wake([1, 2, 3]) == [true, true, _]
+}
+
+fn books_wake(books: list<dict<str, Sides>>) -> bool { when { return modified(books) } }
+fn nested_books_wake(books: dict<i64, dict<str, Sides>>) -> bool { when { return modified(books) } }
+test quiet_resize_through_enclosing_collections {
+    let first = delta<dict<str, Sides>>(updated: {"a": delta<Sides>(ask: delta<list<i64>>(updated: {0: 10}))})
+    let quiet = delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(size_modified: 2))})
+    let gone = delta<dict<str, Sides>>(removed: {"a",})
+    assert eval books_wake([
+        delta<list<dict<str, Sides>>>(updated: {0: first}),
+        delta<list<dict<str, Sides>>>(updated: {0: quiet}),
+        delta<list<dict<str, Sides>>>(updated: {0: gone}),
+    ]) == [true, _, true]
+    assert eval nested_books_wake([
+        delta<dict<i64, dict<str, Sides>>>(updated: {0: first}),
+        delta<dict<i64, dict<str, Sides>>>(updated: {0: quiet}),
+        delta<dict<i64, dict<str, Sides>>>(updated: {0: gone}),
+    ]) == [true, _, true]
+}
+
+# TIME-7, END-5: an empty publication, a second entry's equal write
+# beside the resize, and a field loss with the key retained all tick.
+test dict_publications_beside_vacant_lists {
+    let ask = delta<Sides>(ask: delta<list<i64>>(updated: {0: 10}))
+    let grow = delta<Sides>(bid: delta<list<i64>>(size_modified: 2))
+    let lose = delta<Sides>(bid: delta<list<i64>>(removed: {0,}))
+    assert eval book_wake([
+        delta<dict<str, Sides>>(),
+        delta<dict<str, Sides>>(updated: {"a": ask, "b": ask}),
+        delta<dict<str, Sides>>(updated: {"a": grow, "b": ask}),
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(updated: {0: 7}))}),
+        delta<dict<str, Sides>>(updated: {"a": lose}),
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: delta<list<i64>>(size_modified: 3))}),
+    ]) == [true, true, true, true, true, _]
+}
+
+# TIME-7, END-7: only the resize of the list holding a value publishes.
+fn tuple_book_wake(book: dict<i64, tuple<list<i64>, list<i64>>>) -> bool {
+    when { return modified(book) }
+}
+test tuple_in_dict_vacant_resize {
+    let sized = delta<list<i64>>(size_modified: 2)
+    assert eval tuple_book_wake([
+        delta<dict<i64, tuple<list<i64>, list<i64>>>>(updated: {1: (null, delta<list<i64>>(updated: {0: 9}))}),
+        delta<dict<i64, tuple<list<i64>, list<i64>>>>(updated: {1: (sized, null)}),
+        delta<dict<i64, tuple<list<i64>, list<i64>>>>(updated: {1: (null, sized)}),
+    ]) == [true, _, true]
 }

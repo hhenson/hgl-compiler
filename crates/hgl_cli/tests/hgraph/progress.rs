@@ -269,8 +269,8 @@ fn child_output_leaves_the_running_end_on_its_own_json_line() {
     super::executable::publish_executable(
         &child,
         r#"#!/bin/sh
-printf '%s' tail
-if [ "$HGL_TEST_TAIL_LF" = 1 ]; then printf '\n'; fi
+printf '%s' tail >&2
+if [ "$HGL_TEST_TAIL_LF" = 1 ]; then printf '\n' >&2; fi
 printf 'start\nstopped none\n' > "$1"
 "#
         .as_bytes(),
@@ -322,8 +322,9 @@ fn a_session_directory_is_written_the_same_each_time() {
     );
 }
 
-/// TIME-3, ERR-1: a successful build, run and test report the same source
-/// warning on a cache miss and a cache hit, even with an argument replacement.
+/// TIME-3, ERR-1, ERR-10: a successful build, run and test report the same
+/// source warnings, the analyser's and lowering's, on a cache miss and a cache
+/// hit, even with an argument replacement.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn program_warnings_are_reported_on_fresh_and_reused_builds() {
@@ -334,7 +335,9 @@ fn program_warnings_are_reported_on_fresh_and_reused_builds() {
     }
     let root = scratch("cached-warnings");
     let module = format!(
-        "{TICKS}\nfn dormant(a: f64) -> f64 {{\n    when modified([]) {{ return a }}\n}}\n"
+        "{TICKS}\nfn dormant(a: f64) -> f64 {{\n    when modified([]) {{ return a }}\n}}\n\
+         fn unread(x: i64) -> i64 {{\n    when {{ return x + 1 }}\n}}\n\
+         fn dropping(x: i64) -> i64 {{\n    unread(x)\n    return x\n}}\n"
     );
     let warned = write(&root, "src/ticks.hgl", &module);
     write(&root, "src/backtest.hgl", BACKTEST);
@@ -347,13 +350,12 @@ fn program_warnings_are_reported_on_fresh_and_reused_builds() {
         let output = hgl_in(args, &plain, &[STATUS]);
         let stderr = text(&output.stderr);
         assert!(output.status.success(), "{args:?}: {stderr}");
-        assert_eq!(
-            stderr.matches("warning[node.no_activation]").count(),
-            1,
-            "{stderr}"
-        );
+        for code in ["node.no_activation", "statement.no_effect"] {
+            let warning = format!("warning[{code}]");
+            assert_eq!(stderr.matches(&warning).count(), 1, "{code}: {stderr}");
+        }
         assert!(stderr.contains(&warned), "{stderr}");
-        assert!(stderr.contains("1 diagnostic"), "{stderr}");
+        assert!(stderr.contains("2 diagnostics"), "{stderr}");
         assert_eq!(
             stderr.contains("build reused from the cache"),
             reuse,

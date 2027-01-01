@@ -413,12 +413,15 @@ fn launch_one(
         };
     }
     let printed = String::from_utf8_lossy(&finished.stderr);
-    let last = printed
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
+    let mut report = sanitizer_report(&printed);
+    // A sanitizer's last line says only that it stopped the executable.
+    let line = report
+        .as_deref()
+        .and_then(|report| report.lines().next())
+        .or_else(|| printed.lines().rev().find(|line| !line.trim().is_empty()))
         .unwrap_or("it printed no error");
-    let stopped = format!("the executable stopped ({}): {last}", finished.status);
+    let stopped = format!("the executable stopped ({})", finished.status);
+    let stopped_with = format!("{stopped}: {line}");
     let records = records.collect();
     let outcomes = recorded
         .into_iter()
@@ -444,7 +447,12 @@ fn launch_one(
                     } else {
                         "before"
                     };
-                    CaseOutcome::NotRun(format!("{stopped} {when} this test"))
+                    // The first test with no result has the whole report, and
+                    // those after it the line that names the fault.
+                    CaseOutcome::NotRun(match report.take() {
+                        Some(report) => format!("{stopped} {when} this test:\n{report}"),
+                        None => format!("{stopped_with} {when} this test"),
+                    })
                 }
             };
             (*slot, outcome)
@@ -455,6 +463,20 @@ fn launch_one(
         records,
         written,
     }
+}
+
+/// The report of a sanitizer in what an executable `printed`, from the line
+/// that names the fault: at most 60 lines. None where it printed no such line.
+fn sanitizer_report(printed: &str) -> Option<String> {
+    const LONGEST: usize = 60;
+    let report: Vec<_> = printed
+        .lines()
+        .skip_while(|line| {
+            !line.contains("ERROR: AddressSanitizer") && !line.contains("runtime error:")
+        })
+        .take(LONGEST)
+        .collect();
+    (!report.is_empty()).then(|| report.join("\n"))
 }
 
 /// A time limit as a person reads it: `1m`, `90s`, `0.5s`.

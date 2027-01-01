@@ -1,0 +1,42 @@
+module sample
+
+/**
+10. Demo
+    ~~~hgl
+    assert true
+    ~~~
+*/
+export const fn first() -> i64 => 1
+
+/** Summary.
+
+10. Demo
+    ~~~hgl
+    assert true
+    ~~~
+*/
+export const fn second() -> i64 => 2
+
+/**
+10. Demo
+
+    ~~~hgl
+    assert true
+    ~~~
+*/
+export const fn loose() -> i64 => 3
+
+/** Summary.
+
+Notes for display:
+
+    ~~~hgl
+    assert true
+    ~~~
+
+Examples:
+    ~~~hgl
+    assert true
+    ~~~
+*/
+export const x: i64 = 1

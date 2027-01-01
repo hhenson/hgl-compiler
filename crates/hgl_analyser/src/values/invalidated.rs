@@ -16,7 +16,8 @@ use crate::hir::{
 };
 use crate::program::LocalKind;
 use crate::types::{Constant, ConstantValue, NamedKind, Type};
-use crate::values::list_extent::{Extent, ListConstant, Step};
+use crate::values::children;
+use crate::values::list_extent::{Extent, Key, ListConstant, Step};
 use crate::{codes, error};
 
 /// A place that an `invalidate` took the value of: the steps to it from
@@ -48,7 +49,15 @@ fn leads(first: &[Step], steps: &[Step]) -> bool {
         && first
             .iter()
             .zip(steps)
-            .all(|(one, other)| one.part.is_some() && one.part == other.part)
+            .all(|(one, other)| match (one, other) {
+                (Step::Position { part: Some(a), .. }, Step::Position { part: Some(b), .. }) => {
+                    a == b
+                }
+                (Step::Dictionary(Some(a)), Step::Dictionary(Some(b))) => {
+                    a.value.equals(&b.value) == Some(true)
+                }
+                _ => false,
+            })
 }
 
 /// Where a reading of a handler stands: whether a path reaches it, and the
@@ -146,6 +155,9 @@ pub(super) struct Node<'t> {
     pub(super) relay_matches: &'t dyn Fn(Type, &Type) -> bool,
     /// The types of a struct's fields, in order; none of any other type.
     pub(super) fields: &'t dyn Fn(&Type) -> Option<Vec<Type>>,
+    /// The type under a `?` that only says that a field may be left out, which a
+    /// struct's fields can decide (TYPE-12, TYPE-14); any other type as it is.
+    pub(super) omission_removed: &'t dyn Fn(&Type) -> Type,
     /// The declared type of the temporal input that a read of an entry of
     /// an argument pack names (FN-19); none where the read names no
     /// temporal input, and unknown where only an instance says which.
@@ -153,6 +165,8 @@ pub(super) struct Node<'t> {
     /// What a position or a property of a list's delta comes to, by where
     /// it is written, where that is a constant (TYPE-16).
     pub(super) constants: &'t HashMap<Location, Option<ListConstant>>,
+    /// END-11: read an index or update key with collection equality.
+    pub(super) key: &'t dyn Fn(&Type, &Expr) -> Option<Key>,
     /// The position that an index into a value of a type names, where it is
     /// a constant (EXPR-7).
     pub(super) position: &'t dyn Fn(&Type, &Expr) -> Option<i64>,
@@ -357,15 +371,21 @@ impl Handler<'_> {
                 selector,
                 cases,
                 default,
+                covered,
                 ..
             } => {
                 self.expression(selector);
                 let before = self.path.clone();
                 let bodies = cases.iter().map(|case| &case.body).chain(default);
                 let mut after: Option<Path> = None;
-                for body in bodies {
+                for (index, body) in bodies.enumerate() {
                     self.path = before.clone();
                     self.statements(body);
+                    // TIME-7, CTRL-6: diagnose the default itself even
+                    // when only a named case can reach the next write.
+                    if *covered && index == cases.len() {
+                        continue;
+                    }
                     let ended = self.path.clone();
                     after = Some(match after {
                         Some(met) => met.meet(ended),
@@ -436,7 +456,9 @@ impl Handler<'_> {
                 return Ok(true);
             };
             match &part.kind {
-                ExprKind::Block { statements, value } => {
+                ExprKind::Block {
+                    statements, value, ..
+                } => {
                     self.statements(statements);
                     if let Some(value) = value {
                         self.expression(value);
@@ -486,7 +508,15 @@ impl Handler<'_> {
                         }
                         // One that only the run tells is left to the run.
                         if let Some(place) = place.filter(|place| {
-                            place.iter().all(|step| step.part.is_some_and(|at| at >= 0))
+                            place.iter().all(|step| {
+                                matches!(
+                                    step,
+                                    Step::Position {
+                                        part: Some(0..),
+                                        ..
+                                    } | Step::Dictionary(Some(_))
+                                )
+                            })
                         }) {
                             self.path.mark(Mark { place, at: part.at });
                         }
@@ -555,37 +585,29 @@ impl Handler<'_> {
     /// not read here.
     fn steps(&self, value: &Expr) -> Option<Vec<Step>> {
         let (base, step) = match &value.kind {
-            ExprKind::Field { base, member } => {
-                let part = i64::try_from(*member).ok();
-                (
-                    base,
-                    Step {
-                        part,
-                        grows: false,
-                        dictionary: false,
-                    },
-                )
-            }
+            ExprKind::Field { base, member } => (
+                base,
+                Step::Position {
+                    part: i64::try_from(*member).ok(),
+                    grows: false,
+                },
+            ),
             ExprKind::Index { base, index } => {
-                let of = self.place(base)?;
-                let (part, grows, dictionary) = match of {
-                    Type::List { ref size, .. } => {
-                        (self.position(&of, index), size.is_none(), false)
-                    }
-                    Type::Tuple(_) => (self.position(&of, index), false, false),
-                    Type::Dict { .. } => (None, false, true),
+                let of = self.parent(base, &|root| self.result(root))?;
+                let step = match &of {
+                    Type::List { .. } | Type::Tuple(_) => Step::Position {
+                        part: self.position(&of, index),
+                        grows: matches!(of, Type::List { size: None, .. }),
+                    },
+                    Type::Dict { key, .. } => Step::Dictionary((self.node.key)(key, index)),
                     _ => return None,
                 };
-                (
-                    base,
-                    Step {
-                        part,
-                        grows,
-                        dictionary,
-                    },
-                )
+                (base, step)
             }
-            ExprKind::CheckedChild { read, .. } => return self.steps(read),
+            // TYPE-9: the places of a nullable are those of its V.
+            ExprKind::CheckedChild { read, .. } | ExprKind::NullRead { value: read, .. } => {
+                return self.steps(read);
+            }
             ExprKind::PresentChild(inner)
             | ExprKind::ProvedStruct(inner)
             | ExprKind::CheckedWhole(inner)
@@ -710,6 +732,16 @@ impl Handler<'_> {
             if matches!(not_null(place), Type::Delta(_)) {
                 return true;
             }
+            // TYPE-14: a null leaves a field out where its `?` says only that it
+            // may be, and gives it no value. A window takes a null as an arrival
+            // (TYPE-11).
+            let declared = (self.node.omission_removed)(place);
+            if &declared != place
+                && !matches!(declared, Type::RollingWindow { .. })
+                && null_or_nullable(value)
+            {
+                return false;
+            }
             return match (&value.kind, not_null(&value.ty)) {
                 (ExprKind::Delta { arguments }, Type::Delta(of)) => {
                     self.delta_gives(arguments, of, held)
@@ -719,23 +751,99 @@ impl Handler<'_> {
                 _ => arm || !self.passes_on(value, place),
             };
         };
-        let Some(at) = step.part else {
-            return false;
-        };
+        // TYPE-16g: the delta of a nullable gives what its `value` gives the V,
+        // and one with none is a null.
+        if let (ExprKind::Delta { arguments }, Type::Delta(of)) = (&value.kind, not_null(&value.ty))
+            && let Type::Nullable(payload) = of.as_ref()
+        {
+            return property(arguments, 0)
+                .is_some_and(|given| self.supplies(given, payload, held, below, false));
+        }
         match (&value.kind, not_null(&value.ty)) {
-            (ExprKind::Delta { arguments }, Type::Delta(of)) => self
-                .entry_at(arguments, of, held, at)
-                .is_some_and(|(entry, part)| {
-                    !null_or_nullable(entry)
-                        && self.supplies(entry, &part, &held.part(Some(at)), rest, false)
-                }),
+            (ExprKind::Delta { arguments }, Type::Delta(of)) => match step {
+                Step::Dictionary(Some(wanted)) => {
+                    let part = held.part(wanted.slot);
+                    self.dictionary_supplies(arguments, of, wanted, &part, rest)
+                }
+                Step::Position { part: Some(at), .. } => self
+                    .entry_at(arguments, of, held, *at)
+                    .is_some_and(|(entry, part)| {
+                        !null_or_nullable(entry)
+                            && self.supplies(entry, &part, &held.part(Some(*at)), rest, false)
+                    }),
+                _ => false,
+            },
             // A held delta: only the run says what it names.
             (_, Type::Delta(_)) => false,
             // A complete value gives one to each part that its type always
-            // has. A list that grows may leave any position out, so one written
-            // out is left to the run too.
-            _ => below.iter().all(|step| !step.grows) && (arm || !self.passes_on(value, place)),
+            // has. Growing lists and dictionaries may omit any given entry,
+            // so whole writes of them are left to the run. A null gives no
+            // part of a V a value (TIME-9).
+            _ => {
+                !null_or_nullable(value)
+                    && self.always_has(place, below)
+                    && (arm || !self.passes_on(value, place))
+            }
         }
+    }
+
+    /// Whether every V of `ty`, a V or a `V?`, has the part that `below` leads
+    /// to (TIME-7): no growing list, dictionary or nullable part on the way to
+    /// it may leave it out.
+    fn always_has(&self, ty: &Type, below: &[Step]) -> bool {
+        let Some((step, rest)) = below.split_first() else {
+            return true;
+        };
+        let Step::Position { part, grows: false } = step else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        let at = part.and_then(|at| usize::try_from(at).ok());
+        let part = match not_null(ty) {
+            Type::List { element, .. } => Some(element.as_ref().clone()),
+            Type::Tuple(positions) => at.and_then(|at| positions.get(at).cloned()),
+            of @ Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => at.and_then(|at| (self.node.fields)(of)?.get(at).cloned()),
+            _ => None,
+        }
+        .unwrap_or(Type::Unknown);
+        !matches!(part, Type::Nullable(_)) && self.always_has(&part, rest)
+    }
+
+    /// END-11, EXPR-9: the last update for this key wins. Each
+    /// possible replacement must supply the place, and one update
+    /// must name the key for certain.
+    fn dictionary_supplies(
+        &self,
+        arguments: &[Argument],
+        of: &Type,
+        wanted: &Key,
+        held: &Extent,
+        rest: &[Step],
+    ) -> bool {
+        let Type::Dict { key, value } = of else {
+            return false;
+        };
+        let Some(entries) = property(arguments, 0).and_then(pairs) else {
+            return false;
+        };
+        for (index, entry) in entries.iter().rev() {
+            let same = (self.node.key)(key, index).and_then(|k| k.value.equals(&wanted.value));
+            if same == Some(false) {
+                continue;
+            }
+            if !self.supplies(entry, value, held, rest, false) {
+                return false;
+            }
+            if same == Some(true) {
+                return true;
+            }
+        }
+        false
     }
 
     /// What the delta of a `T`, `of`, written with `arguments`, gives the part
@@ -996,6 +1104,32 @@ impl Handler<'_> {
     /// `arguments`.
     fn delta_leaves(&self, arguments: &[Argument], of: &Type, held: Extent) -> Extent {
         match of {
+            Type::Dict { key, value } => {
+                let mut held = held;
+                // TYPE-16h: a removal may drop an entry, but cannot
+                // change a list that was already empty.
+                if property(arguments, 1).is_some() {
+                    held.may_drop();
+                }
+                let Some(entries) = property(arguments, 0) else {
+                    return held;
+                };
+                let Some(entries) = pairs(entries) else {
+                    return Extent::unknown();
+                };
+                let before = held.clone();
+                for (index, entry) in entries {
+                    let Some(at) = (self.node.key)(key, index).and_then(|k| k.slot) else {
+                        held.forget_parts();
+                        continue;
+                    };
+                    // EXPR-9: a later definite update replaces any
+                    // earlier one and applies to the original entry.
+                    let after = self.left(entry, value, before.part(Some(at)));
+                    held.put(at, after);
+                }
+                held
+            }
             Type::List { element, size } => {
                 let mut held = match size {
                     Some(_) => held,
@@ -1083,9 +1217,12 @@ impl Handler<'_> {
     /// The declared type of the place `value` in `out`. What a read of it
     /// is typed as is what the place holds (TYPE-9, TYPE-11).
     fn place(&self, value: &Expr) -> Option<Type> {
-        self.declared(value, &|root| {
-            (root.local_read() == Some(self.node.out)).then(|| self.node.result.clone())
-        })
+        self.declared(value, &|root| self.result(root))
+    }
+
+    /// The declared type of `out`, where `root` reads it.
+    fn result(&self, root: &Expr) -> Option<Type> {
+        (root.local_read() == Some(self.node.out)).then(|| self.node.result.clone())
     }
 
     /// The declared type of the temporal input, or the child of one, that
@@ -1099,11 +1236,11 @@ impl Handler<'_> {
     }
 
     /// The declared type of what `value` reads from the root whose declared
-    /// type `root` gives. TIME-9: an atomic, a window and a `T?` have no
-    /// child; what is read from one is a value.
+    /// type `root` gives. TIME-9: an atomic, a window and the `T?` of a scalar
+    /// have no child; what is read from one is a value.
     fn declared(&self, value: &Expr, root: &dyn Fn(&Expr) -> Option<Type>) -> Option<Type> {
         match &value.kind {
-            ExprKind::Field { base, member } => match self.declared(base, root)? {
+            ExprKind::Field { base, member } => match self.parent(base, root)? {
                 ty @ Type::Named {
                     kind: NamedKind::Struct,
                     ..
@@ -1114,7 +1251,7 @@ impl Handler<'_> {
                 ),
                 ty => undeclared(&ty),
             },
-            ExprKind::Index { base, index } => match self.declared(base, root)? {
+            ExprKind::Index { base, index } => match self.parent(base, root)? {
                 Type::List { element: child, .. } | Type::Dict { value: child, .. } => Some(*child),
                 ref of @ Type::Tuple(ref positions) => {
                     let position = self.position(of, index);
@@ -1151,6 +1288,17 @@ impl Handler<'_> {
         }
     }
 
+    /// The declared type whose parts are read through `base`: the V of a `V?`
+    /// that has V's children (TYPE-9), checked against null or proved.
+    fn parent(&self, base: &Expr, root: &dyn Fn(&Expr) -> Option<Type>) -> Option<Type> {
+        let mut base = base;
+        while let ExprKind::NullRead { value, .. } = &base.kind {
+            base = value;
+        }
+        let ty = self.declared(base, root)?;
+        Some(children::of_nullable(&ty).clone())
+    }
+
     /// Whether `value` may be an input passed on, which writes the delta the
     /// input received and nothing where it received none (TIME-7): it names
     /// an input whose type has children, membership or arrivals, and the
@@ -1160,20 +1308,10 @@ impl Handler<'_> {
         let Some(input) = self.endpoint(value) else {
             return false;
         };
-        let relayed = matches!(
-            not_null(&input),
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            } | Type::Tuple(_)
-                | Type::List { .. }
-                | Type::Dict { .. }
-                | Type::Set(_)
-                | Type::RollingWindow { .. }
-        );
         // GEN-7q.5: decide eligibility before substituting T. An input
         // declared as T may pass on even when this instance gives it i64.
-        (relayed || unsettled(not_null(&input))) && (self.node.relay_matches)(input, place)
+        (input.passes_delta() || unsettled(not_null(&input)))
+            && (self.node.relay_matches)(input, place)
     }
 }
 

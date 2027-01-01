@@ -50,6 +50,46 @@ test fields {
     }
 }
 
+/// CTRL-12, TYPE-18, TST-4, TST-5: a block-wrapped eval in a value
+/// comparison must use the result type of the current field's pass.
+#[test]
+fn field_passes_use_their_own_delta_result_in_value_comparisons() {
+    let cpp = module(
+        "module m
+fn echo<T>(value: T) -> T {
+    when { return value }
+}
+struct Changes {
+    numbers: delta<list<i64>>
+    words: delta<list<str>>
+}
+test fields {
+    let changes = Changes(
+        numbers: delta<list<i64>>(updated: {0: 1}),
+        words: delta<list<str>>(updated: {0: \"one\"}),
+    )
+    for name, val in changes {
+        let same = { eval echo([val]) } == [val]
+        assert same
+    }
+}",
+    );
+    let (_, fields) = cpp.split_once("void fields_hgl()").unwrap();
+    for scalar in ["Int", "Str"] {
+        let delta = format!("::hglrt::list_delta<::hglrt::list<::hgraph::{scalar}>>");
+        let recording = format!("testing::evaluate<{delta}>(");
+        let expectation = format!("testing::Dense<{delta}>{{");
+        assert!(fields.contains(&recording), "{fields}");
+        assert!(
+            fields
+                .lines()
+                .any(|line| line.contains("const auto right_") && line.contains(&expectation)),
+            "{fields}"
+        );
+    }
+    assert_eq!(fields.matches("testing::same(").count(), 2, "{fields}");
+}
+
 /// UNIT-12, TST-3: only storage precedes the switch. Its case
 /// evaluates the trace exactly once, after the argument is bound.
 #[test]
@@ -119,36 +159,138 @@ const CONDITIONAL: &str = "if true { eval pass([1]) } else { eval pass([2]) }";
 /// UNIT-12, TST-14: neither the hoisted trace nor its alias adds a refusal.
 #[test]
 fn hoisted_traces_are_refused_once_at_the_origin() {
-    for initializer in ["eval maker([1])", CONDITIONAL] {
-        refused_once(
-            &format!(
-                "fn maker(x: i64) -> rolling_window<list<i64>?, 3> {{ when {{ return [x] }} }}
-test switched {{
+    refused_once(
+        "fn maker(x: i64) -> rolling_window<list<i64>?, 3> { when { return [x] } }
+test switched {
+    switch true {
+        default:
+            let seen = eval maker([1])
+            let saved = seen
+    }
+    assert saved == seen
+}",
+        "eval maker([1])",
+    );
+}
+
+/// CTRL-10, TST-4, TST-16: both arms record the same type. A switch
+/// hoists storage for the choice and its alias (UNIT-12).
+#[test]
+fn conditional_traces_can_be_bound_and_hoisted() {
+    let plain = written(&format!(
+        "test plain {{
+    let seen = {CONDITIONAL}
+    assert seen == [1]
+}}"
+    ));
+    let switched = written(&format!(
+        "test switched {{
     switch true {{
         default:
-            let seen = {initializer}
+            let seen = {CONDITIONAL}
             let saved = seen
     }}
     assert saved == seen
 }}"
-            ),
-            initializer,
-        );
+    ));
+    for cpp in [&plain, &switched] {
+        assert_eq!(cpp.matches("::testing::evaluate<").count(), 2, "{cpp}");
+        assert!(cpp.contains("::testing::expect_same("), "{cpp}");
     }
+    assert!(plain.contains("const auto seen_hgl = "), "{plain}");
+    assert!(
+        switched.contains("Recording<::hgraph::Int> seen_hgl{};"),
+        "{switched}"
+    );
+    assert!(switched.contains("saved_hgl = seen_hgl;"), "{switched}");
 }
 
-/// TST-14, TST-16: an inferred binding outside a switch leaves the
-/// refusal at the conditional and adds none at the local's name.
+/// CTRL-10, TST-16, ERR-12: a missing arm leaves a nullable recording.
+/// Its checked read must happen before the call extracts publications.
 #[test]
-fn conditional_trace_is_refused_once_at_the_origin() {
+fn an_optional_recording_is_read_before_listing_publications() {
+    let cpp = written(
+        "const fn accept(x: any) -> bool => true
+test optional_binding {
+    let seen = eval pass([1])
+    let saved = if true { seen }
+    assert accept(saved)
+}",
+    );
+    assert!(
+        cpp.contains("::std::optional<::hglrt::testing::Recording<"),
+        "{cpp}"
+    );
+    assert!(
+        cpp.contains("::testing::publications(::hglrt::require_non_null(saved_hgl,"),
+        "{cpp}"
+    );
+}
+
+/// CTRL-10, TST-16, TYPE-9, TYPE-16: the optional and the run use
+/// identical recording arguments even when the cell loses a wrapper.
+#[test]
+fn optional_recordings_keep_atomic_and_delta_results() {
+    let cpp = written(
+        "fn batch(v: i64) -> atomic<list<i64>> { when { return [v, 9] } }
+fn changed(xs: list<i64>) -> delta<list<i64>> {
+    when modified(xs) { return delta_value(xs) }
+}
+const fn accept(x: any) -> bool => true
+test collections {
+    let seen = eval batch([1])
+    let saved = if true { seen }
+    let alias = saved
+    assert accept(alias)
+    let changes = if true { eval changed([[1]]) }
+    assert accept(changes)
+}",
+    );
+    for wrapper in ["atomic_trace", "list_delta"] {
+        let result = format!("::hglrt::{wrapper}<::hglrt::list<::hgraph::Int>>");
+        let optional = format!("::std::optional<::hglrt::testing::Recording<{result}>>");
+        assert!(
+            cpp.contains(&format!("testing::evaluate<{result}>(")),
+            "{cpp}"
+        );
+        assert!(cpp.contains(&optional), "{cpp}");
+    }
+    assert!(!cpp.contains("testing::Recording<::hglrt::list<"), "{cpp}");
+}
+
+/// CTRL-10, TYPE-11, TST-16: a window records the same arrival type
+/// as a scalar even though their run results differ.
+#[test]
+fn optional_window_and_scalar_share_recording_storage() {
+    let cpp = written(
+        "fn keep(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+const fn accept(x: any) -> bool => true
+test mixed {
+    let a = if true { eval keep([1]) }
+    let b = if true { eval pass([2]) }
+    let picked = if true { a } else { b }
+    assert accept(picked)
+}",
+    );
+    let storage = "::std::optional<::hglrt::testing::Recording<::hgraph::Int>>";
+    assert!(cpp.contains(&format!("{storage} picked_hgl = ")), "{cpp}");
+}
+
+/// CTRL-10, TYPE-16, TST-14, TST-16: a list and a list delta both
+/// publish list deltas, but their recordings store different whole values.
+#[test]
+fn incompatible_optional_recordings_are_refused_at_the_choice() {
     refused_once(
-        &format!(
-            "test plain {{
-    let seen = {CONDITIONAL}
-    assert seen == [1]
-}}"
-        ),
-        CONDITIONAL,
+        "fn same(xs: list<i64>) -> list<i64> => xs
+fn changed(xs: list<i64>) -> delta<list<i64>> {
+    when modified(xs) { return delta_value(xs) }
+}
+test incompatible {
+    let a = if true { eval same([[1]]) }
+    let b = if true { eval changed([[1]]) }
+    let picked = if true { a } else { b }
+}",
+        "if true { a } else { b }",
     );
 }
 
@@ -165,6 +307,22 @@ fn empty_blocks_preserve_trace_bindings_and_comparisons() {
     );
     assert!(cpp.contains("const auto saved_hgl = seen_hgl;"));
     assert!(cpp.contains("::testing::expect_same("));
+}
+
+/// TST-4, CTRL-10: a failing conditional trace assertion uses the
+/// harness's first-mismatch reporting path.
+#[test]
+fn conditional_trace_assertions_report_the_trace_difference() {
+    let cpp = written(
+        "test chosen {
+    let first = true
+    let seen = eval pass([1])
+    let other = eval pass([2])
+    assert (if first { seen } else { other }) == [2]
+}",
+    );
+    assert!(cpp.contains("::testing::expect_same("), "{cpp}");
+    assert!(!cpp.contains("::testing::check("), "{cpp}");
 }
 
 /// CTRL-12, TST-4, TST-10, TST-11: both copies of the assertion have the

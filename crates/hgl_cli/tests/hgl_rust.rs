@@ -17,6 +17,7 @@ const PROGRAM: &str = concat!(
     "# expect-error(type, \"type.mismatch\")\n",
     "const fn wrong() -> i64 => \"text\"\n",
     "test holds {\n",
+    "    let answer: any = yes()\n",
     "    assert yes()\n",
     "}\n",
 );
@@ -84,7 +85,7 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         format!(
             "passed   rejection   {source}:4 const fn wrong\n\
              not run  executable  demo.one::holds\n    \
-             {source}:6:5: the hgl-rust target does not write an `assert` of an ordinary value yet\n\
+             {source}:6:9: the hgl-rust target does not write the local type `any` yet\n\
              rejection cases: 1 passed, 0 failed\n\
              executable cases: 0 passed, 0 failed, 1 not run\n",
             source = demo.source
@@ -146,8 +147,8 @@ fn a_program_is_not_emitted() {
     );
     let said = text(&output.stderr);
     let report = "error[build/target.unsupported]: the hgl-rust target does not write";
-    assert_eq!(said.matches(report).count(), 2, "{said}");
-    assert!(said.contains("the value function `yes` yet"), "{said}");
+    assert_eq!(said.matches(report).count(), 1, "{said}");
+    assert!(said.contains("the local type `any` yet"), "{said}");
     assert!(!out.exists());
 }
 
@@ -180,7 +181,7 @@ fn emit_attributes_an_unbound_service_to_program_rejection() {
 
 /// SVC-39: a run whose cycle is decided during wiring passes admission.
 #[test]
-fn emit_reports_wired_service_timing_as_a_build_error() {
+fn wired_service_timing_passes_lowering_before_target_checks() {
     let demo = Demo::new("wired_timing");
     let source = write(
         &demo.directory,
@@ -209,7 +210,7 @@ test t {
     );
     let said = text(&output.stderr);
     assert!(
-        said.contains("error[build/services.wired_timing]"),
+        !said.contains("error[build/services.wired_timing]"),
         "{said}"
     );
     assert!(said.contains("error[build/target.unsupported]"), "{said}");
@@ -293,7 +294,7 @@ fn the_other_commands_are_declined() {
             format!("hgl: the hgl-rust target does not write what `{command}` makes yet\n")
         );
     }
-    let mut prepare = std::process::Command::new(env!("CARGO_BIN_EXE_hgl"));
+    let mut prepare = std::process::Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
     prepare
         .args(["prepare", "--target", "hgl-rust"])
         .current_dir(&project);
@@ -328,4 +329,28 @@ fn no_help_names_the_target() {
             assert!(!said.contains("hgl-rust"), "{command}: {said}");
         }
     }
+}
+
+/// UNIT-11, DBG-2: a dependency on unsupported core code blocks the whole emit.
+#[test]
+fn a_core_dependency_cannot_silently_drop_an_export() {
+    let demo = Demo::new("core_blocked");
+    let source = write(
+        &demo.directory,
+        "watch.hgl",
+        r#"module demo.watch
+export fn keep(x: i64) -> i64 => x
+export fn watch(x: i64) -> i64 {
+    debug_print("seen {}", x)
+    return x
+}
+"#,
+    );
+    let out = demo.directory.join("out");
+    let output = demo.emit(&source, &out);
+    let said = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("error[build/target.unsupported]"), "{said}");
+    assert!(said.contains("debug_print"), "{said}");
+    assert!(!out.exists());
 }

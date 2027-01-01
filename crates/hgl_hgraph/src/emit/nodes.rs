@@ -33,12 +33,13 @@ use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
-use hgl_lower::types::read_with_children;
+use hgl_lower::types::{fixed_list_size, has_members, read_whole_all_valid, read_with_children};
 
 use super::Emitter;
 use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
+use super::passed::Passed;
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -62,7 +63,8 @@ const LAST_MODIFIED: &str = "last_modified_";
 /// The bundle keeping a projected node's declared endpoint and its
 /// externally visible connection (ERR-15).
 pub(super) const RESULT_OUT: &str = "result_out_";
-/// The scalar that selects which connection the call takes (ERR-15).
+/// The scalar that says whether a failure fails the node, or is published
+/// whole and as a null (ERR-15).
 pub(super) const RESULT_FORM: &str = "result_form_";
 /// A scalar label that a source parameter name cannot match.
 const RESULT_FORM_LABEL: &str = "hgl.result.form";
@@ -85,7 +87,7 @@ const START_TIME: &str = "start_time_";
 /// The `::hgraph::DateTime` hook parameter carrying the current cycle's
 /// evaluation time into `start()`, and into `eval()` for
 /// [`REF_START_PENDING`], to be kept in or compared with [`START_TIME`].
-const START_NOW: &str = "start_now_";
+pub(super) const START_NOW: &str = "start_now_";
 /// The `eval()` local, written by [`ref_start_designation`], that holds
 /// whether the node's start cycle has an active `ref` parameter's initial
 /// designation (TIME-3, TIME-10, FN-20). What woke the node (TIME-11), the
@@ -110,9 +112,7 @@ pub(super) struct Context {
     /// A result published in one of the forms a call can take (ERR-15).
     pub(super) result_forms: Option<ResultForms>,
     /// True where an instance of core's `replay` is written: it yields
-    /// the cells a test gives, each of which `nullables` writes whole or
-    /// null, so a `delta<T>` it yields is no partial delta (TYPE-16,
-    /// TST-5, `nullables::refuses_tuple_delta`).
+    /// the cells a test gives, and no arrival of a window (`windows`).
     pub(super) replay: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
@@ -125,6 +125,8 @@ pub(super) struct Context {
     /// the modes of its parameters and its result, which a family reads
     /// (FN-16, `references`).
     pub(super) signature: Option<Signature>,
+    /// FN-16: slots assigned by the node's ordered follower inputs.
+    pub(super) followers: super::references::Followers,
     /// What wakes the node beside its inputs, the scheduler or the alarm
     /// it injects (TIME-9), with its injected local ID, which `scheduling` writes.
     pub(super) timer: Option<(Timer, usize)>,
@@ -132,19 +134,16 @@ pub(super) struct Context {
     pub(super) local_names: names::LocalNames,
     /// True while the body of a handler whose header selects
     /// `modified([])` is written, where it is `true` read as a value
-    /// (TIME-3, `scheduling`).
+    /// (TIME-3, `endpoints`).
     pub(super) selected_empty: bool,
     /// Core's private recorder can write the key reserved for the run's result.
     pub(super) run_recorder: bool,
-    /// True where a deferred temporal child's result must terminate at a
-    /// child-owned output rather than pass a boundary port through (FN-9).
-    pub(super) owns_result: bool,
-    /// Set once a deferred branch gives what a selection in it gives, whose
-    /// terminal may forward to another output (CTRL-13, FN-9).
-    pub(super) forwards_result: bool,
     /// True in a branch of a `switch_`, whose result hgraph checks against
     /// the switch's output schema at the branch's own terminal.
     pub(super) selection_branch: bool,
+    /// SVC-23: shared boundary inputs whose actual use is recorded as
+    /// this branch composes its ordinary choices.
+    pub(super) traced_inputs: Vec<usize>,
     /// True in a graph's `*_refs_` form that returns its result's value and
     /// designation as a pair (FN-16).
     pub(super) routes_return: bool,
@@ -159,6 +158,9 @@ pub(super) struct Context {
     /// True where the node's handlers can both invalidate `out` and write it:
     /// each write then goes through the evaluation's mark (TIME-7, END-4).
     marks_invalidation: bool,
+    /// TIME-7: an evaluation holds the writes, as a path through the selected
+    /// handlers can write twice or one asks for the time of a part (TIME-9).
+    multiple_writes: bool,
     /// The inputs whose loss of a value the node watches for, one that
     /// hgraph does not report being a wake all the same (TIME-3, END-4).
     pub(super) loses: Vec<usize>,
@@ -177,19 +179,109 @@ impl Context {
             mixed_source_delta: false,
             lifted: Vec::new(),
             signature: None,
+            followers: Default::default(),
             timer: None,
             local_names,
             selected_empty: false,
             run_recorder: false,
-            owns_result: false,
-            forwards_result: false,
             selection_branch: false,
+            traced_inputs: Vec::new(),
             routes_return: false,
             observed: Vec::new(),
             bound_roots: Vec::new(),
             marks_invalidation: false,
+            multiple_writes: false,
             loses: Vec::new(),
         }
+    }
+
+    /// TIME-7, TIME-9, END-4: count writes across the selected handlers and
+    /// emit the invalidation mark and entry timestamp where needed.
+    fn prepare_output(
+        &mut self,
+        program: &hgl_analyser::Program,
+        running: &[When<'_>],
+        written: &mut String,
+    ) {
+        let indent = INDENT.repeat(2);
+        let writes_twice = self
+            .roles
+            .iter()
+            .position(|role| *role == Role::Out)
+            .is_some_and(|out| {
+                hgl_lower::writes::stages_writes(
+                    running
+                        .iter()
+                        .map(|handler| (handler.body, handler.conditions.iter().copied())),
+                    out,
+                )
+            });
+        // TIME-9: a write published where it is made would move the time of a
+        // part, so a node that asks for one holds even a single write.
+        self.multiple_writes = writes_twice || asks(running, &|value| self.own_part_time(value));
+        self.marks_invalidation = marks_invalidation(program, &self.roles, running);
+        if self.marks_invalidation {
+            written.push_str(&format!(
+                "{indent}// TIME-7, END-4: a write that would make `out` valid again fails.\n\
+                 {indent}::{}::Invalidation {INVALIDATED};\n",
+                runtime::NAMESPACE
+            ));
+        }
+        if asks(running, &|value| self.own_time(value)) {
+            written.push_str(&format!(
+                "{indent}// TIME-9: the node's own writes do not move it.\n\
+                 {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
+                runtime::NAMESPACE
+            ));
+        }
+    }
+
+    /// True where `value` is `last_modified(out)` (TIME-9).
+    fn own_time(&self, value: &Expr) -> bool {
+        matches!(
+            &value.kind,
+            ExprKind::Endpoint {
+                operation: EndpointOperation::LastModified,
+                inputs: Some(inputs),
+            } if inputs.iter().any(|&local| self.roles.get(local) == Some(&Role::Out))
+        )
+    }
+
+    /// True where `value` is `last_modified` of a part of `out`,
+    /// `last_modified(out[key])` (TIME-9).
+    fn own_part_time(&self, value: &Expr) -> bool {
+        matches!(
+            &value.kind,
+            ExprKind::ChildEndpoint {
+                operation: EndpointOperation::LastModified,
+                child,
+            } if child
+                .place_root()
+                .local_read()
+                .is_some_and(|local| self.roles.get(local) == Some(&Role::Out))
+        )
+    }
+
+    /// TIME-7, END-5: bind the handlers' output to the evaluation, leaving
+    /// the direct publication of a single write unchanged.
+    pub(super) fn staged_handlers(&self, form: &str, name: &str, handlers: &str) -> Option<String> {
+        if !self.multiple_writes {
+            return None;
+        }
+        let indent = INDENT.repeat(2);
+        let inner: String = handlers
+            .lines()
+            .map(|line| format!("{INDENT}{line}\n"))
+            .collect();
+        let library = runtime::NAMESPACE;
+        let project = self
+            .result_forms
+            .as_ref()
+            .map_or_else(String::new, ResultForms::projection);
+        Some(format!(
+            "{indent}::{library}::{form}Evaluation<decltype({OUT})> {name}_evaluation_{{{OUT}}};\n\
+             {indent}{name}_evaluation_.run([&](auto& {OUT}) {{\n{inner}{indent}}}{project});\n"
+        ))
     }
 
     /// The C++ test of whether an input published, switched designation with
@@ -255,12 +347,13 @@ impl ResultForm {
         }
     }
 
-    /// The mode held by the hgraph node's scalar configuration.
+    /// The mode held by the hgraph node's scalar configuration. FN-3: "A
+    /// result taken whole in one place and as a nullable in another (ERR-15)
+    /// is one call's", so those two forms have one mode and share one node.
     fn mode(self) -> u8 {
         match self {
-            Self::Whole => 0,
+            Self::Whole | Self::Nullable => 0,
             Self::Value => 1,
-            Self::Nullable => 2,
         }
     }
 }
@@ -271,13 +364,25 @@ impl ResultForm {
 #[derive(Clone)]
 pub(super) struct ResultForms {
     schema: String,
-    success: Option<Type>,
+    pub(super) success: Option<Type>,
     nullable: Option<Type>,
 }
 
 impl ResultForms {
     /// Build the bundle for the forms supported by this target.
     pub(super) fn of(emitter: &mut Emitter<'_>, result: &Type) -> Option<Self> {
+        Self::build(emitter, result, true)
+    }
+
+    /// The bundle of a lifted call that publishes its outcome as data, whole
+    /// and as a nullable (FN-3, FN-6). It has no mode: a lifted call that
+    /// raises instead is another node, with the success as its one output.
+    pub(super) fn of_lifted(emitter: &mut Emitter<'_>, result: &Type) -> Option<Self> {
+        Self::build(emitter, result, false)
+    }
+
+    /// Build the bundle, with a field for the success alone where `raises`.
+    fn build(emitter: &mut Emitter<'_>, result: &Type, raises: bool) -> Option<Self> {
         let Type::Result { value, error } = result else {
             return None;
         };
@@ -285,7 +390,11 @@ impl ResultForms {
             return None;
         }
         let whole = emitter.temporal_schema_of(result)?;
-        let success_schema = emitter.temporal_schema_of(value);
+        let success_schema = if raises {
+            emitter.temporal_schema_of(value)
+        } else {
+            None
+        };
         // ERR-15: "A success's value, a null included; null for a failure".
         let nullable = Some(match value.as_ref() {
             Type::Nullable(_) => (**value).clone(),
@@ -320,6 +429,44 @@ impl ResultForms {
         })
     }
 
+    /// ERR-15: publish the projection of the last completed write. The
+    /// success mode already checked each outcome at its original call site.
+    fn projection(&self) -> String {
+        let indent = INDENT.repeat(3);
+        let mut text = String::from(", [&](const auto& held_) {\n");
+        for (form, value) in [
+            (ResultForm::Value, "**held_"),
+            (ResultForm::Nullable, "::hglrt::result_or_null(*held_)"),
+        ] {
+            let enabled = if form == ResultForm::Value {
+                self.success.is_some()
+            } else {
+                self.nullable.is_some()
+            };
+            if !enabled {
+                continue;
+            }
+            let view = Self::view(form);
+            let op = if form == ResultForm::Value {
+                "=="
+            } else {
+                "!="
+            };
+            let mode = ResultForm::Value.mode();
+            text.push_str(&format!(
+                "{indent}if ({RESULT_FORM}.value() {op} {mode}) {{\n\
+                 {indent}{INDENT}if (held_) {{ ::hglrt::publish({view}, {value}); }}\n\
+                 {indent}{INDENT}else {{ ::hglrt::fn_invalidate({view}); }}\n{indent}}}\n"
+            ));
+        }
+        format!("{text}{INDENT}{INDENT}}}")
+    }
+
+    /// The bundle's schema, where its last field is the nullable.
+    pub(super) fn with_nullable(&self) -> Option<&str> {
+        self.nullable.as_ref().map(|_| self.schema.as_str())
+    }
+
     /// The output view for one projected form.
     pub(super) fn view(form: ResultForm) -> String {
         format!("{RESULT_OUT}.field<\"{}\">()", form.field())
@@ -334,6 +481,13 @@ impl ResultForms {
     pub(super) fn mode_parameter() -> String {
         let label = names::string(RESULT_FORM_LABEL);
         format!("::hgraph::Scalar<{label}, ::hgraph::Int> {RESULT_FORM}")
+    }
+
+    /// The connection that a call taking `form` is given, a field of
+    /// `called`, the port of the whole bundle.
+    pub(super) fn port(&self, form: ResultForm, called: &str) -> String {
+        let index = self.index(form);
+        format!("::{}::field_port<{index}>({called})", runtime::NAMESPACE)
     }
 
     /// The wired field's position in the bundle schema.
@@ -656,7 +810,9 @@ impl Emitter<'_> {
             .collect();
         let start = node.start.as_ref().map(|hook| hook.source.block(body));
         let stop = node.stop.as_ref().map(|hook| hook.source.block(body));
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            unreachable!("`sources` writes a source");
+        };
         let running: Vec<_> = handlers.iter().map(|handler| handler.typed(body)).collect();
         let expectations = self.expectations_of(index, instance);
         let (starting, evaluated): (Vec<_>, Vec<_>) =
@@ -686,6 +842,7 @@ impl Emitter<'_> {
         let Some(designated) = self.designated_inputs(signature, body) else {
             return;
         };
+        context.followers = designated.slots();
         let valid = designated.validity(valid);
         // TIME-3, FN-20: hgraph also evaluates a node for what is no wake: a
         // list with no valid position given another size (TIME-7), an input a
@@ -724,13 +881,20 @@ impl Emitter<'_> {
                 .filter(|local| !valid.contains(local))
                 .collect();
         }
+        // END-7: hgraph calls a dictionary valid whose entries have only the
+        // size of a list. `eval` asks it once a wake is sure, as that can
+        // take a walk of the entries.
+        let (vacant, whole): (Vec<usize>, Vec<usize>) = valid.iter().partition(|&&local| {
+            let parameter = &physical.parameters[local];
+            !parameter.reference && holds_sized_entries(program, &parameter.ty)
+        });
         // TIME-4: the node's own validity, asked by hgraph before `eval`, or
         // in it after the losses are seen: one that comes while another input
         // holds the node back is no loss later.
         let (asked, admitted): (&[usize], &[usize]) = if context.loses.is_empty() {
             (&valid, &[])
         } else {
-            (&[], &valid)
+            (&[], &whole)
         };
         // The node's parameters as hgraph's views, in the order of the
         // signature: the order `wire` gives them in; then the inputs it
@@ -879,11 +1043,16 @@ impl Emitter<'_> {
             return;
         };
         text.push_str(&prepare);
-        let configs: Vec<String> = node
+        let mut configs: Vec<String> = node
             .settings
             .iter()
             .map(|&local| parameters[local].clone())
             .collect();
+        let core_site = placed.core_site(self);
+        if (placed.caller || forms.is_some()) && self.position.is_some() {
+            configs.push(Placed::CALLER.to_string());
+            parameters.push(Placed::CALLER.to_string());
+        }
         let state_parameter = format!("::hgraph::State<state_type_> {STATE}");
         // `start`: the state's first values, then the hook's statements
         // (TIME-5: "Start follows initialization").
@@ -966,7 +1135,7 @@ impl Emitter<'_> {
             });
             let closing = self.debug_end(at, at.span.end, format!("{INDENT}}}\n"));
             text.push_str(&format!(
-                "\n{INDENT}static void start({})\n{INDENT}{{\n{written}{closing}",
+                "\n{INDENT}static void start({})\n{INDENT}{{\n{core_site}{written}{closing}",
                 maybe_unused(&hook)
             ));
         }
@@ -980,21 +1149,25 @@ impl Emitter<'_> {
         }
         // Ahead of `checks`, which can fail the evaluation.
         let mut written = loss_watches(&context, body);
-        if !admitted.is_empty() {
+        let require = |locals: &[usize]| {
+            if locals.is_empty() {
+                return String::new();
+            }
             let library = runtime::NAMESPACE;
-            let held: Vec<String> = admitted
+            let held: Vec<String> = locals
                 .iter()
                 .map(|&local| {
                     let view = local_names.local(&body.locals, local);
                     format!("::{library}::fn_valid({view})")
                 })
                 .collect();
-            written.push_str(&format!(
+            format!(
                 "{indent}// TIME-4: what every handler requires.\n\
                  {indent}if (!({})) return;\n",
                 held.join(" && ")
-            ));
-        }
+            )
+        };
+        written.push_str(&require(admitted));
         written.push_str(&checks);
         written.push_str(&prologue(body, &local_names, &states));
         if forms.is_some() {
@@ -1077,11 +1250,21 @@ impl Emitter<'_> {
             &active,
             &also_woken,
         ));
-        written.push_str(&observer_wake_filter(&waking, &also_woken, body, &context));
-        // A node that follows a designation has asked already
-        // (`designation_prologue`).
-        if !watched.is_empty() || (runs_unasked && !context.loses.is_empty() && !designated.holds())
-        {
+        // TIME-3, END-7: a struct, tuple or fixed list can stay valid on
+        // one part while another changes binding or size without ticking.
+        // A growing list or dictionary can also stay valid through a resize
+        // inside a row or entry.
+        // Such an input needs a wake test even where it needs no loss record.
+        // So does the validity asked after it, also ahead of a handler that
+        // asks for its wake itself.
+        // A node following a designation asked in `designation_prologue`.
+        let runs_quiet = runs_unasked
+            && (!context.loses.is_empty()
+                || waking
+                    .iter()
+                    .any(|&local| needs_wake_check(program, &physical.parameters[local].ty)));
+        let needs_wake = !designated.holds() && (runs_quiet || !vacant.is_empty());
+        if !watched.is_empty() || needs_wake {
             let mut wakes = also_woken.clone();
             wakes.extend(waking.iter().map(|&local| context.input_woke(body, local)));
             let woke = if wakes.is_empty() {
@@ -1090,7 +1273,11 @@ impl Emitter<'_> {
                 wakes.join(" || ")
             };
             written.push_str(&format!("{indent}if (!({woke})) return;\n"));
+        } else {
+            // The full wake test above already covers observer callbacks.
+            written.push_str(&observer_wake_filter(&waking, &also_woken, body, &context));
         }
+        written.push_str(&require(&vacant));
         context.bound_roots = hgl_lower::nodes::bound_roots(body);
         context.kind = Kind::Hook(Hook::When);
         // FN-20: "A line that reads an input is checked each time the
@@ -1152,21 +1339,7 @@ impl Emitter<'_> {
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
-        context.marks_invalidation = marks_invalidation(program, &context.roles, &running);
-        if context.marks_invalidation {
-            written.push_str(&format!(
-                "{indent}// TIME-7, END-4: a write that would make `out` valid again fails.\n\
-                 {indent}::{}::Invalidation {INVALIDATED};\n",
-                runtime::NAMESPACE
-            ));
-        }
-        if reads_last_modified(&context.roles, &running) {
-            written.push_str(&format!(
-                "{indent}// TIME-9: the node's own writes do not move it.\n\
-                 {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
-                runtime::NAMESPACE
-            ));
-        }
+        context.prepare_output(program, &running, &mut written);
         let mut handlers = String::new();
         for handler in &running {
             if !self.handler(&mut context, body, &valid, handler, &mut handlers) {
@@ -1176,6 +1349,12 @@ impl Emitter<'_> {
         // END-5: a result's form may hold what the evaluation publishes,
         // and publish it once the handlers have run.
         match result {
+            // FN-16: a `ref` result publishes a designation, whatever its type.
+            Some(_) if reference => written.push_str(
+                &context
+                    .staged_handlers("Reference", "reference", &handlers)
+                    .unwrap_or(handlers),
+            ),
             Some(result) => {
                 let mut evaluated = String::new();
                 self.in_context(&mut context, |emitter| {
@@ -1205,13 +1384,14 @@ impl Emitter<'_> {
         }
         let closing = self.debug_end(placed_at, end, format!("{INDENT}}}\n"));
         text.push_str(&format!(
-            "\n{INDENT}static void eval({})\n{INDENT}{{\n{written}{closing}",
+            "\n{INDENT}static void eval({})\n{INDENT}{{\n{core_site}{written}{closing}",
             maybe_unused(&hook)
         ));
         // `stop` (TIME-5), given the node's parameters, its state, and
         // its output where it reads it (TIME-7: "`out` is read in a `when`
         // and in `stop`").
         if stop.is_some() || tracks_drops {
+            let core_site = if stop.is_some() { core_site } else { "" };
             let statements = stop.map_or(&[][..], |(statements, _)| statements);
             let mut hook = if stop.is_some() {
                 parameters.clone()
@@ -1221,8 +1401,11 @@ impl Emitter<'_> {
             if stop.is_some() && user_state {
                 hook.push(state_parameter.clone());
             }
-            let reads_output =
-                reads_out(statements, |id| context.roles.get(id) == Some(&Role::Out));
+            let reads_output = reads_out(
+                statements,
+                |id| context.roles.get(id) == Some(&Role::Out),
+                |_| true,
+            );
             if let Some(output) = &output
                 && reads_output
             {
@@ -1279,10 +1462,9 @@ impl Emitter<'_> {
             if let Some((_, at)) = stop {
                 closing = self.debug_end(at, at.span.end, closing);
             }
-            text.push_str(&format!(
-                "\n{INDENT}static void stop({})\n{INDENT}{{\n{written}{closing}",
-                maybe_unused(&hook)
-            ));
+            let code = format!("{core_site}{written}{closing}");
+            self.piece.stop_readers |=
+                stop_hooks(&mut text, &physical, statements, &scope, &hook, &code);
         }
         text.push_str("};\n");
         let mut whole = nested(&placed.structs, &text);
@@ -1541,7 +1723,7 @@ impl Emitter<'_> {
                 }
             }
             // TIME-3: "In that handler's body `modified([])`, as a bool, is
-            // true" where its header selects it (`scheduling`).
+            // true" where its header selects it (`endpoints`).
             if let Some(current) = emitter.temporal.as_mut() {
                 current.selected_empty = matches!(handler.header.selects, Selects::None);
             }
@@ -1611,7 +1793,7 @@ impl Emitter<'_> {
         extra: (&[usize], &[usize]),
     ) -> Option<(String, String)> {
         let qualified = placed.qualified(self.program, self.module);
-        let wired = format!("::hgraph::wire<{qualified}>");
+        let wired = format!("::hglrt::shared_node<{qualified}>");
         let (mut declarations, mut definitions) = self.wiring_function_in_form(
             signature,
             placed,
@@ -1665,23 +1847,21 @@ impl Emitter<'_> {
         let program = self.program;
         let mut parameters = vec![format!("::hgraph::Wiring& {}", super::graphs::WIRING)];
         let mut given = vec![super::graphs::WIRING.to_string()];
-        let mut wired_arguments: Vec<(Option<String>, String)> = Vec::new();
         // FN-16, TIME-10: emit a separate `*_refs_` helper when a node's `ref`
         // result follows a child of a `ref` parameter (or whole follower), so
         // callers with dual-routed inputs can supply the original `REF` port
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
-        let split_params = if wired.starts_with("::hgraph::wire<") {
+        let split_params = if wired.starts_with("::hglrt::shared_node<") {
             hgl_lower::references::node_split_ref_params(signature, body)
         } else {
             std::collections::BTreeSet::new()
         };
         let mut split_given = vec![super::graphs::WIRING.to_string()];
-        let mut split_wired_arguments: Vec<(Option<String>, String)> = Vec::new();
         let mut split_parameters: Vec<String> = Vec::new();
         // A node's `const` parameters are its `hgraph::Scalar`s; a graph's
         // `compose` takes each as a value function takes it.
-        let node = wired.starts_with("::hgraph::wire<");
+        let node = wired.starts_with("::hglrt::shared_node<");
         let local_names = names::LocalNames::of(&body.locals);
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let name = local_names.local(&body.locals, local);
@@ -1696,25 +1876,22 @@ impl Emitter<'_> {
                 } else {
                     name.clone()
                 };
-                wired_arguments.push((Some(parameter.name.clone()), configured.clone()));
                 given.push(configured.clone());
                 if !split_params.is_empty() {
-                    split_wired_arguments.push((Some(parameter.name.clone()), configured.clone()));
                     split_given.push(configured);
                 }
             } else {
                 let schema = self.temporal_schema(&parameter.ty, parameter.at)?;
                 parameters.push(format!("::hgraph::Port<{schema}> {name}"));
                 // TIME-10: only a node's own `ref` input takes a designation.
-                let mut taken = |port: String| {
+                let taken = |port: String| {
                     if node && parameter.reference {
-                        self.designated_port(&parameter.ty, port)
+                        self.designated_port(&port)
                     } else {
                         port
                     }
                 };
                 let port = taken(name.clone());
-                wired_arguments.push((None, port.clone()));
                 given.push(port);
                 if !split_params.is_empty() {
                     let input_port = if split_params.contains(&local) {
@@ -1724,7 +1901,6 @@ impl Emitter<'_> {
                     } else {
                         taken(name)
                     };
-                    split_wired_arguments.push((None, input_port.clone()));
                     split_given.push(input_port);
                 }
             }
@@ -1732,19 +1908,15 @@ impl Emitter<'_> {
         // FN-16: each input a `ref` result designates is given again, to
         // the input the node follows its re-binding through.
         for port in self.designated_ports(signature, body, &local_names) {
-            wired_arguments.push((None, port.clone()));
             given.push(port.clone());
             if !split_params.is_empty() {
-                split_wired_arguments.push((None, port.clone()));
                 split_given.push(port);
             }
         }
         for &local in watched {
             let port = local_names.local(&body.locals, local);
-            wired_arguments.push((None, port.clone()));
             given.push(port.clone());
             if !split_params.is_empty() {
-                split_wired_arguments.push((None, port.clone()));
                 split_given.push(port);
             }
         }
@@ -1752,7 +1924,6 @@ impl Emitter<'_> {
         // the original `REF` port where the wrapper takes one.
         for &local in observed {
             let port = local_names.local(&body.locals, local);
-            wired_arguments.push((None, port.clone()));
             given.push(port.clone());
             if !split_params.is_empty() {
                 let split_port = if split_params.contains(&local) {
@@ -1760,7 +1931,6 @@ impl Emitter<'_> {
                 } else {
                     port
                 };
-                split_wired_arguments.push((None, split_port.clone()));
                 split_given.push(split_port);
             }
         }
@@ -1778,7 +1948,6 @@ impl Emitter<'_> {
                     super::graphs::WIRING
                 )
             };
-            wired_arguments.push((None, counted(&port)));
             given.push(counted(&port));
             if !split_params.is_empty() {
                 let split_port = if split_params.contains(&local) {
@@ -1786,16 +1955,20 @@ impl Emitter<'_> {
                 } else {
                     port
                 };
-                split_wired_arguments.push((None, counted(&split_port)));
                 split_given.push(counted(&split_port));
+            }
+        }
+        if node && (placed.caller || form.is_some()) && self.position.is_some() {
+            let site = "::hglrt::Caller{::hglrt::CallSite::current}".to_string();
+            given.push(site.clone());
+            if !split_params.is_empty() {
+                split_given.push(site);
             }
         }
         if let Some((_, form)) = form {
             let mode = format!("::hgraph::Int{{{}}}", form.mode());
-            wired_arguments.push((Some(RESULT_FORM_LABEL.to_string()), mode.clone()));
             given.push(mode.clone());
             if !split_params.is_empty() {
-                split_wired_arguments.push((Some(RESULT_FORM_LABEL.to_string()), mode.clone()));
                 split_given.push(mode);
             }
         }
@@ -1818,35 +1991,19 @@ impl Emitter<'_> {
         }
         let prototype = format!("{result} {}({}", placed.name, parameters.join(", "));
         let default = if node { "" } else { CALL_SITE_DEFAULT };
-        // Keep each opaque configuration containing an `f64` distinct.
-        let opaque_float = signature.parameters.iter().any(|parameter| {
-            parameter.constant && opaque_float_configuration(program, &parameter.ty)
-        });
-        let finish_call = |arguments: &[(Option<String>, String)], raw_given: &[String]| {
-            let called = match wired
-                .strip_prefix("::hgraph::wire<")
-                .and_then(|node| node.strip_suffix('>'))
-            {
-                Some(node) if opaque_float => {
-                    let node_schema =
-                        form.map_or(schema.as_deref(), |(forms, _)| Some(forms.schema.as_str()));
-                    unique(node, node_schema, arguments)
-                }
-                _ => format!("{wired}({})", raw_given.join(", ")),
-            };
+        // FN-3: the qualified implementation type identifies this declared
+        // instance. Its wrapper already takes bindings in parameter order.
+        let finish_call = |arguments: &[String]| {
+            let called = format!("{wired}({})", arguments.join(", "));
             let called = match form {
-                Some((forms, form)) => {
-                    let index = forms.index(form);
-                    format!("::{}::field_port<{index}>({called})", runtime::NAMESPACE)
-                }
+                Some((forms, form)) => forms.port(form, &called),
                 None => called,
             };
             // FN-16: "a `ref` result is a connection of T to whoever reads it".
             self.result_port(signature, schema.as_deref(), called)
         };
-        let called = finish_call(&wired_arguments, &given);
-        let split_called =
-            (!split_params.is_empty()).then(|| finish_call(&split_wired_arguments, &split_given));
+        let called = finish_call(&given);
+        let split_called = (!split_params.is_empty()).then(|| finish_call(&split_given));
         let mut declaration_text = format!("// {shown}\n{prototype}{default});\n");
         let mut definition_text = self.debug_stamp(
             placed.at,
@@ -1877,8 +2034,10 @@ impl Emitter<'_> {
         matches!(self.kind(), Some(Kind::Hook(Hook::When) | Kind::Lifted)) && scope.conditional == 0
     }
 
-    /// Publish one value in the form the call takes. A failure first
-    /// raises in this node, before any success output (ERR-5, ERR-15).
+    /// Publish one value in the forms its calls take. FN-3: the outcome whole
+    /// and its nullable are published together, as one node serves the calls
+    /// that take either. Where the call takes the success alone, a failure
+    /// first raises in this node, before any output (ERR-5, ERR-15).
     pub(super) fn publish_result(
         &mut self,
         ty: &Type,
@@ -1898,31 +2057,61 @@ impl Emitter<'_> {
         let raw = self.temporal_publish(ty, OUT, &held, at);
         let value = self.admitted(OUT, value);
         let mut text = format!("{indent}const auto {held} = {value};\n");
-        for (form, ty) in [
-            (ResultForm::Value, forms.success),
-            (ResultForm::Nullable, forms.nullable),
-        ] {
-            let Some(ty) = ty else {
-                continue;
+        let staged = self
+            .temporal
+            .as_ref()
+            .is_some_and(|context| context.multiple_writes);
+        let selects = forms.success.is_some();
+        if let Some(ty) = forms.success {
+            // ERR-17.3: a success projection reads the result at the call.
+            let value = if self.position.is_some() {
+                format!("::hglrt::require_called_result({held}, caller_.value().where)")
+            } else {
+                self.result_value(hgl_analyser::hir::Raise::CallNode, &held, at)
             };
-            let value = match form {
-                ResultForm::Value => {
-                    self.result_value(hgl_analyser::hir::Raise::CallNode, &held, at)
-                }
-                ResultForm::Nullable => format!("::{}::result_or_null({held})", runtime::NAMESPACE),
-                ResultForm::Whole => unreachable!(),
-            };
-            let saved = names::temporary("published", self.temporary());
-            let view = ResultForms::view(form);
-            let publish = self.temporal_publish(&ty, &view, &saved, at);
-            let mode = form.mode();
-            text.push_str(&format!(
-                "{indent}if ({RESULT_FORM}.value() == {mode})\n{indent}{{\n\
+            if staged {
+                let mode = ResultForm::Value.mode();
+                text.push_str(&format!(
+                    "{indent}if ({RESULT_FORM}.value() == {mode}) {{ static_cast<void>({value}); }}\n"
+                ));
+            } else {
+                let saved = names::temporary("published", self.temporary());
+                let view = ResultForms::view(ResultForm::Value);
+                let publish = self.temporal_publish(&ty, &view, &saved, at);
+                let mode = ResultForm::Value.mode();
+                text.push_str(&format!(
+                    "{indent}if ({RESULT_FORM}.value() == {mode})\n{indent}{{\n\
                  {indent}{INDENT}const auto {saved} = {value};\n\
                  {indent}{INDENT}{raw}\n{indent}{INDENT}{publish}\n{indent}}}\n{indent}else\n"
-            ));
+                ));
+            }
         }
-        text.push_str(&format!("{indent}{{\n{indent}{INDENT}{raw}\n{indent}}}\n"));
+        if staged {
+            return format!("{text}{indent}{raw}\n");
+        }
+        // The outcome as data is the `else` of that, or stands alone.
+        let inner = if selects {
+            format!("{indent}{INDENT}")
+        } else {
+            indent.to_string()
+        };
+        let data = if let Some(ty) = forms.nullable {
+            let saved = names::temporary("published", self.temporary());
+            let view = ResultForms::view(ResultForm::Nullable);
+            let publish = self.temporal_publish(&ty, &view, &saved, at);
+            format!(
+                "{inner}const auto {saved} = ::{}::result_or_null({held});\n\
+                 {inner}{raw}\n{inner}{publish}\n",
+                runtime::NAMESPACE
+            )
+        } else {
+            format!("{inner}{raw}\n")
+        };
+        if selects {
+            text.push_str(&format!("{indent}{{\n{data}{indent}}}\n"));
+        } else {
+            text.push_str(&data);
+        }
         text
     }
 
@@ -1934,6 +2123,26 @@ impl Emitter<'_> {
                 .temporal
                 .as_ref()
                 .is_some_and(|context| context.marks_invalidation)
+    }
+
+    /// TIME-7: only the runtime knows whether the endpoint has a delta to admit.
+    pub(super) fn pass_on(&self, passed: &Passed, at: &str) -> String {
+        let mark = if self.marks_invalidation() {
+            format!(", &{INVALIDATED}")
+        } else if passed.taking.is_some() {
+            ", nullptr".into()
+        } else {
+            String::new()
+        };
+        let taking = passed
+            .taking
+            .as_ref()
+            .map_or_else(String::new, |taking| format!(", {taking}"));
+        format!(
+            "::{}::pass_on({OUT}, {}, {at}{mark}{taking});",
+            runtime::NAMESPACE,
+            passed.view
+        )
     }
 
     /// `value`, about to be published to `view`, `out` or a part of it: where
@@ -2014,146 +2223,115 @@ impl Emitter<'_> {
             .then(|| LAST_MODIFIED.to_string())
     }
 
-    /// Invalidate the declared output and the field exposed to the
-    /// consumer, when the output has contextual result forms (END-4).
+    /// The report of `operation` on `child` where it asks for the time of a part of
+    /// `out` in a handler and no evaluation holds the node's writes (TIME-9): a
+    /// write already published has moved that time. `None` for anything else.
+    pub(super) fn own_part_left(
+        &mut self,
+        operation: EndpointOperation,
+        child: &Expr,
+    ) -> Option<String> {
+        let local = child.place_root().local_read()?;
+        if self.role(local) != Role::Out
+            || operation != EndpointOperation::LastModified
+            || self.kind() != Some(Kind::Hook(Hook::When))
+        {
+            return None;
+        }
+        let held = self.temporal.as_ref().is_some_and(|context| {
+            // FN-16: a designation is held whatever the type it is of.
+            let designates = context
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.reference);
+            context.multiple_writes
+                && (designates
+                    || context
+                        .result
+                        .as_ref()
+                        .is_some_and(|result| super::parts::holds_writes(self.program, result)))
+        });
+        (!held).then(|| self.missing(child.at, "`last_modified` of a part of this `out`"))
+    }
+
+    /// Invalidate the declared output and each field that is published with
+    /// it, when the output has contextual result forms (END-4).
     pub(super) fn invalidate_result(&self) -> Option<String> {
-        let forms = self.temporal.as_ref()?.result_forms.as_ref()?;
+        let context = self.temporal.as_ref()?;
+        if context.multiple_writes {
+            return None;
+        }
+        let forms = context.result_forms.as_ref()?;
         let invalidate = format!("::{}::fn_invalidate", runtime::NAMESPACE);
         let mut text = format!("[&] {{ {invalidate}({OUT});");
-        for (form, projected) in [
-            (ResultForm::Value, &forms.success),
-            (ResultForm::Nullable, &forms.nullable),
-        ] {
-            if projected.is_some() {
-                let view = ResultForms::view(form);
-                let mode = form.mode();
-                text.push_str(&format!(
-                    " if ({RESULT_FORM}.value() == {mode}) {{ {invalidate}({view}); }}"
-                ));
-            }
-        }
+        let mode = ResultForm::Value.mode();
+        let success = ResultForms::view(ResultForm::Value);
+        let nullable = ResultForms::view(ResultForm::Nullable);
+        let success =
+            format!("if ({RESULT_FORM}.value() == {mode}) {{ {invalidate}({success}); }}");
+        text.push_str(&match (&forms.success, &forms.nullable) {
+            (Some(_), Some(_)) => format!(" {success} else {{ {invalidate}({nullable}); }}"),
+            (Some(_), None) => format!(" {success}"),
+            (None, Some(_)) => format!(" {invalidate}({nullable});"),
+            (None, None) => String::new(),
+        });
         text.push_str(" }()");
         Some(text)
     }
 }
 
-/// True where a configuration of `ty` can hide an `f64` from hgraph's
-/// wiring comparison. hgraph distinguishes the signs of native Float zeros,
-/// directly and inside nominal bundles (`configuration::bundle`, hgraph#1834,
-/// hgraph#1866), native tuples, fixed lists and their nullables
-/// (`configuration::native`, hgraph#2000). An atomic of hgraph's hides them:
-/// a list, a nullable of a scalar, and a `configured` value, whole or as a
-/// part of a native one.
-pub(super) fn opaque_float_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    let inner = |part: &Type| opaque_float_configuration(program, part);
-    let native = super::configuration::native(program, ty);
-    match ty {
-        Type::Scalar(hgl_analyser::Scalar::F64) => false,
-        // TYPE-3, NUM-2: an abstract field may hold a descendant with f64
-        // whose `==` treats `-0.0` and `0.0` as equal.
-        Type::Named { .. } if super::configuration::bundle(program, ty) => {
-            holds_abstract(program, ty)
-        }
-        Type::Atomic(payload) if native => inner(payload),
-        Type::Tuple(positions) if native => positions.iter().any(inner),
-        Type::List { element, .. } if native => inner(element),
-        Type::Nullable(payload) if super::configuration::native(program, payload) => inner(payload),
-        _ => holds_f64(program, ty),
-    }
+/// True where a configuration of `ty` holds an `error`, whose context and
+/// place HGL's `==` leaves out, and no `any` or abstract struct, whose held
+/// type is not known here (FN-3, ERR-4).
+pub(super) fn identified_configuration(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    holds_error(program, ty) && !holds_unknown(program, ty)
 }
 
-/// True where `ty` is an abstract struct or holds one at any depth.
-/// Visits each applied named type once, avoiding exponential traversal on
-/// diamond struct graphs and cycles (TYPE-3, TYPE-6).
-fn holds_abstract(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    let mut seen = Vec::new();
-    let mut expansions = 0;
-    holds_abstract_in(program, ty, &mut seen, &mut expansions)
+/// True where a value of `ty` can hold an `any` or an abstract struct, so that
+/// what it holds is not known from its type.
+fn holds_unknown(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+        matches!(leaf, Type::Scalar(hgl_analyser::Scalar::Any))
+    })
 }
 
-/// Recursive worker for [`holds_abstract`], recording each expanded applied
-/// named type in `seen` and counting distinct named-type expansions in
-/// `expansions`.
-fn holds_abstract_in(
+/// True where a value of `ty` holds an `error`, or an abstract struct, which may.
+fn holds_error(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    contains_leaf(program, ty, &mut Vec::new(), |leaf| {
+        matches!(leaf, Type::Error)
+    })
+}
+
+/// Check nested configurations, recording each expanded applied named
+/// type in `seen`.
+fn contains_leaf(
     program: &hgl_analyser::Program,
     ty: &Type,
     seen: &mut Vec<Type>,
-    expansions: &mut usize,
+    matches_leaf: fn(&Type) -> bool,
 ) -> bool {
     match ty {
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => {
-            if seen.iter().any(|prior| prior == ty) {
-                return false;
-            }
-            seen.push(ty.clone());
-            *expansions += 1;
-            if hgl_lower::types::inherited(program, *module, *declaration) {
-                return true;
-            }
-            hgl_lower::types::fields_of(program, ty).is_some_and(|fields| {
-                fields
-                    .iter()
-                    .any(|(_, field)| holds_abstract_in(program, field, seen, expansions))
-            })
-        }
+        leaf if matches_leaf(leaf) => true,
         Type::Tuple(positions) => positions
             .iter()
-            .any(|part| holds_abstract_in(program, part, seen, expansions)),
+            .any(|part| contains_leaf(program, part, seen, matches_leaf)),
         Type::List { element, .. }
         | Type::Set(element)
         | Type::Nullable(element)
         | Type::Delta(element)
         | Type::Atomic(element)
         | Type::RollingWindow { value: element, .. } => {
-            holds_abstract_in(program, element, seen, expansions)
+            contains_leaf(program, element, seen, matches_leaf)
         }
         Type::Dict { key, value } => {
-            holds_abstract_in(program, key, seen, expansions)
-                || holds_abstract_in(program, value, seen, expansions)
+            contains_leaf(program, key, seen, matches_leaf)
+                || contains_leaf(program, value, seen, matches_leaf)
         }
         Type::Result { value, error } => {
-            holds_abstract_in(program, value, seen, expansions)
-                || holds_abstract_in(program, error, seen, expansions)
+            contains_leaf(program, value, seen, matches_leaf)
+                || contains_leaf(program, error, seen, matches_leaf)
         }
-        _ => false,
-    }
-}
-
-/// True where a value of `ty` holds an `f64`: is one, or holds one in a
-/// tuple, a list, a set, a dictionary, an optional, a result, a delta, or
-/// a field of a struct, visiting each applied named type once (NUM-2, TYPE-6).
-fn holds_f64(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    let mut seen = Vec::new();
-    holds_f64_in(program, ty, &mut seen)
-}
-
-/// Recursive worker for [`holds_f64`], recording each expanded applied named
-/// type in `seen`.
-fn holds_f64_in(program: &hgl_analyser::Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
-    match ty {
-        // TYPE-8: an `any` value may hold an `f64`, whose zero sign hgraph
-        // cannot compare through `configured<hglrt::any>`.
-        Type::Scalar(hgl_analyser::Scalar::F64 | hgl_analyser::Scalar::Any) => true,
-        Type::Tuple(positions) => positions
-            .iter()
-            .any(|part| holds_f64_in(program, part, seen)),
-        Type::List { element, .. }
-        | Type::Set(element)
-        | Type::Nullable(element)
-        | Type::Delta(element)
-        | Type::Atomic(element)
-        | Type::RollingWindow { value: element, .. } => holds_f64_in(program, element, seen),
-        Type::Dict { key, value } => {
-            holds_f64_in(program, key, seen) || holds_f64_in(program, value, seen)
-        }
-        Type::Result { value, error } => {
-            holds_f64_in(program, value, seen) || holds_f64_in(program, error, seen)
-        }
-        // TYPE-3, NUM-2: an abstract struct may hold a descendant with `f64`.
+        // TYPE-3, NUM-2: an abstract struct may hold a descendant with a hidden leaf.
         Type::Named {
             module,
             declaration,
@@ -2169,68 +2347,61 @@ fn holds_f64_in(program: &hgl_analyser::Program, ty: &Type, seen: &mut Vec<Type>
             hgl_lower::types::fields_of(program, ty).is_some_and(|fields| {
                 fields
                     .iter()
-                    .any(|(_, field)| holds_f64_in(program, field, seen))
+                    .any(|(_, field)| contains_leaf(program, field, seen, matches_leaf))
             })
         }
         _ => false,
     }
 }
 
-/// The wiring of `node` as a node of its own, which hgraph does not
-/// intern, given `arguments` in the order of its `eval`'s parameters:
-/// each a port, or a value and the name of its scalar. Its output is of
-/// `schema`, where it has one. An expression, a lambda called where it
-/// is written.
-///
-/// hgraph distinguishes native Float zero signs but still uses `==` for
-/// opaque HGL configurations. The runtime library takes the same care
-/// when wiring constants (`hglrt::constant`, NUM-2).
-pub(super) fn unique(
-    node: &str,
-    schema: Option<&str>,
-    arguments: &[(Option<String>, String)],
-) -> String {
-    let wiring = super::graphs::WIRING;
-    let mut text = format!(
-        "[&]() {{\n{INDENT}{INDENT}// Keep signed zeros in opaque configurations distinct (NUM-2).\n"
-    );
-    text.push_str(&format!(
-        "{INDENT}{INDENT}::hgraph::Value scalars_{{::hgraph::value_type_for_wiring(::hgraph::StaticNodeSignature<{node}>::scalar_schema(), {wiring}.realization_options())}};\n"
-    ));
-    text.push_str(&format!("{INDENT}{INDENT}{{\n{INDENT}{INDENT}{INDENT}auto configured_ = scalars_.as_bundle().begin_mutation();\n"));
-    for (label, value) in arguments {
-        if let Some(label) = label {
-            text.push_str(&format!(
-                "{INDENT}{INDENT}{INDENT}configured_[{}].set({value});\n",
-                names::string(label)
-            ));
+/// Whether `ty` is a growing list or has one in it, and so can have a size and
+/// no value (TYPE-16).
+fn holds_growing_list(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    super::nullables::holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_none()),
+        &mut Vec::new(),
+    )
+}
+
+/// END-7: whether `ty` is, or has in it, a dictionary whose entries can have a
+/// size and no value. hgraph calls one valid that has only such entries.
+pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    super::nullables::holds_part(
+        program,
+        ty,
+        &|part| matches!(part, Type::Dict { value, .. } if holds_growing_list(program, value)),
+        &mut Vec::new(),
+    )
+}
+
+/// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
+/// resize check only if an entry can contain a growing list. A tuple of
+/// scalars in an entry cannot cause a silent resize.
+fn needs_wake_check<'t>(program: &hgl_analyser::Program, ty: &'t Type) -> bool {
+    // TYPE-9: a `V?` with parts is told of them as its V is, also as a list row.
+    let held = |ty: &'t Type| match ty {
+        Type::Nullable(payload) if has_members(payload) => &**payload,
+        _ => ty,
+    };
+    let ty = held(ty);
+    if read_whole_all_valid(program, ty) {
+        return true;
+    }
+    let collection = if let Type::List { element, .. } = ty {
+        let row = held(element);
+        if matches!(row, Type::List { .. }) || read_whole_all_valid(program, row) {
+            return true;
         }
-    }
-    text.push_str(&format!("{INDENT}{INDENT}}}\n"));
-    text.push_str(&format!(
-        "{INDENT}{INDENT}::hgraph::NodeBuilder builder_;\n{INDENT}{INDENT}builder_.implementation<{node}>();\n"
-    ));
-    let ports: Vec<String> = arguments
-        .iter()
-        .filter(|(label, _)| label.is_none())
-        .map(|(_, port)| format!("{port}.erased()"))
-        .collect();
-    text.push_str(&format!(
-        "{INDENT}{INDENT}const ::std::array<::hgraph::WiringPortRef, {}> inputs_{{{}}};\n",
-        ports.len(),
-        ports.join(", ")
-    ));
-    let added = format!(
-        "{wiring}.add_unique_node(typeid({node}), ::std::move(builder_), ::std::span<const ::hgraph::WiringPortRef>{{inputs_}}, ::std::move(scalars_))"
-    );
-    match schema {
-        Some(schema) => text.push_str(&format!(
-            "{INDENT}{INDENT}return ::hgraph::Port<{schema}>{{{wiring}, {added}}};\n"
-        )),
-        None => text.push_str(&format!("{INDENT}{INDENT}static_cast<void>({added});\n")),
-    }
-    text.push_str(&format!("{INDENT}}}()"));
-    text
+        row
+    } else {
+        ty
+    };
+    let Type::Dict { value, .. } = collection else {
+        return false;
+    };
+    holds_growing_list(program, value)
 }
 
 /// Whether the guards of `handler` let nothing of it run in an evaluation
@@ -2433,6 +2604,57 @@ fn held_declarations(observed: &[usize], indent: &str) -> String {
     text
 }
 
+/// TIME-5, MAP-7, MAP-8: emit the ordinary stop hook and, for scalar
+/// readers, a mapped variant that binds one view per input before running
+/// the same code. Returns whether the unit needs SDK type resolution
+/// for the mapped variant's passive lookup inputs.
+fn stop_hooks(
+    text: &mut String,
+    physical: &Signature,
+    statements: &[Stmt],
+    scope: &Scope,
+    hook: &[String],
+    code: &str,
+) -> bool {
+    let indent = INDENT.repeat(2);
+    let readers: Vec<_> = hgl_lower::references::stop_inputs(physical, statements)
+        .into_iter()
+        .filter(|&i| matches!(physical.parameters[i].ty, Type::Scalar(_)))
+        .collect();
+    if !readers.is_empty() {
+        let mut mapped = hook.to_vec();
+        let mut types = Vec::new();
+        let mut bindings = String::new();
+        mapped.push("::hglrt::detail::StopKey stop_key_".to_string());
+        for &i in &readers {
+            let name = scope.local(i);
+            let reader = format!("stop_reader_{i}_");
+            text.push_str(&format!(
+                "{INDENT}using {reader} = ::hglrt::detail::StopReader<{i}, \"hgl.book{i}\", \"hgl.prior{i}\">;\n"
+            ));
+            types.push(reader.clone());
+            mapped[i].push_str("_sample_");
+            mapped.push(format!("{reader}::Collection book_{i}_"));
+            bindings.push_str(&format!(
+                "{indent}const auto {name} = ::hglrt::stop_sample<{}>({name}_sample_, stop_key_, book_{i}_, prior_{i}_);\n",
+                physical.parameters[i].reference
+            ));
+        }
+        for &i in &readers {
+            mapped.push(format!("stop_reader_{i}_::Binding prior_{i}_"));
+        }
+        text.push_str(&format!(
+            "{INDENT}using stop_readers = ::std::tuple<{}>;\n\n{INDENT}static void map_stop({})\n{INDENT}{{\n{bindings}{code}",
+            types.join(", "), maybe_unused(&mapped)
+        ));
+    }
+    text.push_str(&format!(
+        "\n{INDENT}static void stop({})\n{INDENT}{{\n{code}",
+        maybe_unused(hook)
+    ));
+    !readers.is_empty()
+}
+
 /// The parameters of a hook, each `[[maybe_unused]]`: a hook need not
 /// read every one hgraph gives it.
 fn maybe_unused(parameters: &[String]) -> String {
@@ -2460,8 +2682,13 @@ pub(super) fn uses(statements: &[Stmt], local: usize) -> bool {
     found
 }
 
-/// True where `statements` name the node's `out`.
-pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> bool {
+/// True where `statements` read or name `out`, or ask it an endpoint
+/// operation accepted by `includes`.
+pub(super) fn reads_out(
+    statements: &[Stmt],
+    is_out: impl Fn(usize) -> bool,
+    includes: impl Fn(EndpointOperation) -> bool,
+) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
         found |= match &value.kind {
@@ -2469,9 +2696,9 @@ pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> 
                 is_out(*local)
             }
             ExprKind::Endpoint {
+                operation,
                 inputs: Some(inputs),
-                ..
-            } => inputs.iter().any(|local| is_out(*local)),
+            } => includes(*operation) && inputs.iter().any(|local| is_out(*local)),
             _ => false,
         };
     });
@@ -2506,20 +2733,13 @@ fn lends_out(
     })
 }
 
-/// True where a condition or the body of one of the handlers `running`, whose
-/// locals have `roles`, reads `last_modified(out)` (TIME-9).
-fn reads_last_modified(roles: &[Role], running: &[When<'_>]) -> bool {
+/// True where a condition or the body of one of the handlers `running` has an
+/// expression that `wanted` holds of.
+fn asks(running: &[When<'_>], wanted: &dyn Fn(&Expr) -> bool) -> bool {
     let mut found = false;
     let mut look = |node: Node<'_>| {
-        if let Node::Expression(value) = node
-            && let ExprKind::Endpoint {
-                operation: EndpointOperation::LastModified,
-                inputs: Some(inputs),
-            } = &value.kind
-        {
-            found |= inputs
-                .iter()
-                .any(|&local| roles.get(local) == Some(&Role::Out));
+        if let Node::Expression(value) = node {
+            found |= wanted(value);
         }
     };
     for handler in running {
@@ -2625,6 +2845,8 @@ pub(super) struct Placed {
     pub(super) wiring: String,
     /// The name of both: `count`, or `of_i64` for an instance.
     pub(super) name: String,
+    /// ERR-17. A core node or one with guards needs its wiring location.
+    pub(super) caller: bool,
     /// Its declaration's HGL name.
     hgl: String,
     /// The suffix of its instance, where it is one.
@@ -2634,6 +2856,18 @@ pub(super) struct Placed {
 }
 
 impl Placed {
+    pub(super) const CALLER: &'static str =
+        r#"::hgraph::Scalar<"hgl.caller", ::hglrt::Caller> caller_"#;
+
+    /// ERR-17.4: a core callback inherits the call that wired it.
+    pub(super) fn core_site(&self, emitter: &Emitter) -> &'static str {
+        if emitter.position.is_some() && emitter.program.core() == Some(emitter.module) {
+            "        const ::hglrt::CallSite core_site_{caller_.value().where};\n"
+        } else {
+            ""
+        }
+    }
+
     /// Distinguish a physical reader variant without changing the
     /// node identity that a failure reports (ERR-4, ERR-15).
     pub(super) fn add_input_variant(&mut self, number: usize) {
@@ -2660,6 +2894,11 @@ impl Placed {
             structs: format!("{}::{name}", under("n_")),
             wiring: under("w_"),
             name,
+            caller: program.core() == Some(module)
+                || program.modules[module]
+                    .expectations
+                    .get(declaration)
+                    .is_some_and(|lines| !lines.lines.is_empty()),
             hgl: program.modules[module].declarations[declaration]
                 .name
                 .clone(),
@@ -2795,106 +3034,5 @@ impl Family for Nodes {
             }
             _ => false,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use hgl_analyser::{NamedKind, ParsedFile, Type, analyse};
-    use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
-    use hgl_source::SourceMap;
-
-    use super::{holds_abstract, holds_abstract_in};
-
-    fn analyse_source(source: &str) -> hgl_analyser::Program {
-        let mut sources = SourceMap::new();
-        let file = sources.add("m.hgl", source).expect("add m.hgl");
-        let mut diagnostics = Diagnostics::new();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        let parsed = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        let program = analyse(
-            &[ParsedFile::new(file, &parsed).with_source(sources.file(file).clone())],
-            &mut diagnostics,
-        );
-        assert!(
-            !diagnostics.has_errors(),
-            "{}",
-            render::to_string(&sources, &diagnostics)
-        );
-        program
-    }
-
-    fn named_struct(program: &hgl_analyser::Program, name: &str) -> Type {
-        let (module_id, module) = program
-            .modules
-            .iter()
-            .enumerate()
-            .find(|(_, module)| module.path == "m")
-            .expect("module m");
-        let declaration = module
-            .declarations
-            .iter()
-            .position(|decl| decl.name == name)
-            .expect(name);
-        Type::Named {
-            widths: None,
-            module: module_id,
-            declaration,
-            name: name.to_string(),
-            arguments: Vec::new(),
-            kind: NamedKind::Struct,
-        }
-    }
-
-    /// TYPE-3, NUM-2: `holds_abstract` visits each applied named type at most
-    /// once on a diamond DAG (`S10` with 6 `list<Sprev>` fields per level over
-    /// `S0`, 11 distinct types rather than 6^10 visits) (#2778).
-    #[test]
-    fn holds_abstract_visits_each_applied_type_once() {
-        let mut source = String::from("module m\nstruct S0 {\n    v: i64\n}\n");
-        for level in 1..=10 {
-            let prev = level - 1;
-            source.push_str(&format!(
-                "struct S{level} {{\n    a: list<S{prev}>\n    b: list<S{prev}>\n    c: list<S{prev}>\n    d: list<S{prev}>\n    e: list<S{prev}>\n    f: list<S{prev}>\n}}\n"
-            ));
-        }
-        let program = analyse_source(&source);
-        let s10 = named_struct(&program, "S10");
-        let mut expansions = 0;
-        let found = holds_abstract_in(&program, &s10, &mut Vec::new(), &mut expansions);
-        assert!(!found, "S10 holds no abstract struct");
-        assert_eq!(expansions, 11);
-    }
-
-    /// TYPE-3, NUM-2: `holds_abstract` has no artificial 32-level depth cutoff
-    /// on deep non-cyclic chains (#2778).
-    #[test]
-    fn holds_abstract_walks_past_depth_32_without_false_positive() {
-        let mut plain = String::from("module m\nstruct C0 {\n    v: i64\n}\n");
-        for level in 1..=36 {
-            let prev = level - 1;
-            plain.push_str(&format!("struct C{level} {{\n    next: C{prev}\n}}\n"));
-        }
-        let program = analyse_source(&plain);
-        assert!(!holds_abstract(&program, &named_struct(&program, "C36")));
-
-        let mut with_abstract = String::from(
-            "module m\nabstract struct Base {\n    v: i64\n}\nstruct Leaf : Base {\n    k: i64\n}\nstruct C0 {\n    b: Base\n}\n",
-        );
-        for level in 1..=36 {
-            let prev = level - 1;
-            with_abstract.push_str(&format!("struct C{level} {{\n    next: C{prev}\n}}\n"));
-        }
-        let program = analyse_source(&with_abstract);
-        assert!(holds_abstract(&program, &named_struct(&program, "C36")));
     }
 }

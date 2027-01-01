@@ -1,0 +1,132 @@
+# eval-run: compiler, 7 tests: GEN-39g takes the children of calls on a part from one table of layouts.
+module demo.dispatch_parts
+
+abstract struct Instrument { id: str }
+
+struct Share : Instrument {}
+
+struct Option : Instrument {
+    strike: f64
+    on: atomic<Instrument?> = null
+}
+
+struct Warrant : Instrument { on: atomic<Share> }
+
+# GEN-39g.4. This part has a concrete struct whose candidate leads back.
+struct Strip : Instrument { on: atomic<Option?> = null }
+
+# Two calls in one candidate, each with a graph of its own from one layout.
+struct Pair : Instrument {
+    left: atomic<Instrument?> = null
+    right: atomic<Instrument?> = null
+}
+
+dispatch worth(what: atomic<Instrument>, spot: f64) -> f64 {
+    return spot
+}
+
+fn share_worth(leg: atomic<Share>, spot: f64) -> f64 => worth(leg, spot)
+
+impl fn worth(what: atomic<Option>, spot: f64) -> f64 =>
+    worth(not_null(what.on), spot) - what.strike
+
+impl fn worth(what: atomic<Warrant>, spot: f64) -> f64 => share_worth(what.on, spot) / 10.0
+
+impl fn worth(what: atomic<Strip>, spot: f64) -> f64 {
+    let option = not_null(what.on)
+    return worth(option, spot) / 10.0
+}
+
+impl fn worth(what: atomic<Pair>, spot: f64) -> f64 =>
+    worth(not_null(what.left), spot) + worth(not_null(what.right), spot)
+
+fn book(what: atomic<Instrument>, spot: f64) -> f64 => worth(what, spot)
+
+test parts {
+    let share = Share(id: "a")
+    let option = Option(id: "b", strike: 2.0, on: share)
+    let on_option = Option(id: "c", strike: 1.0, on: option)
+    let warrant = Warrant(id: "d", on: share)
+    assert eval book(what: [on_option], spot: [5.0, 6.0]) == [2.0, 3.0]
+    assert eval book(what: [warrant], spot: [5.0]) == [0.5]
+}
+
+test a_concrete_part {
+    let option = Option(id: "b", strike: 2.0, on: Share(id: "a"))
+    assert eval book(what: [Strip(id: "e", on: option)], spot: [5.0]) == [0.3]
+}
+
+# GEN-39e.5. A concrete argument chooses nothing where it leads into the round.
+fn option_worth(what: atomic<Option>, spot: f64) -> f64 => worth(what, spot)
+
+test a_concrete_argument_leads_in {
+    let option = Option(id: "b", strike: 2.0, on: Share(id: "a"))
+    assert eval option_worth(what: [option], spot: [5.0, 6.0]) == [3.0, 4.0]
+}
+
+test two_parts {
+    let share = Share(id: "a")
+    let option = Option(id: "b", strike: 2.0, on: share)
+    let pair = Pair(id: "c", left: share, right: option)
+    let pairs = Pair(id: "d", left: pair, right: share)
+    assert eval book(what: [option, pair, pairs], spot: [5.0, _, _]) == [3.0, 8.0, 13.0]
+}
+
+# GEN-39e.1–2. The graph inside goes on while the part takes the same choice.
+dispatch runs(what: atomic<Instrument>, spot: f64) -> i64 {
+    state count: i64 = 0
+    when valid(spot) {
+        count += 1
+        return count
+    }
+}
+
+impl fn runs(what: atomic<Option>, spot: f64) -> i64 => runs(not_null(what.on), spot) + 100
+
+fn counted(what: atomic<Instrument>, spot: f64) -> i64 => runs(what, spot)
+
+test state_inside {
+    let a = Share(id: "a")
+    let b = Option(id: "b", strike: 1.0, on: a)
+    let c = Option(id: "c", strike: 2.0, on: Share(id: "d"))
+    assert eval counted(what: [b, c, a], spot: [1.0, 2.0, _]) == [101, 102, 1]
+}
+
+# EXPR-9, EXPR-15. One layout serves a quote made of separate connections, and
+# the one that a layout gives on.
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+dispatch middle(what: atomic<Instrument>, quote: Quote) -> f64 => (quote.bid + quote.ask) / 2.0
+
+impl fn middle(what: atomic<Option>, quote: Quote) -> f64 =>
+    middle(not_null(what.on), quote) - what.strike
+
+fn quoted(what: atomic<Instrument>, bid: f64, ask: f64) -> f64 =>
+    middle(what, Quote(bid: bid, ask: ask))
+
+test separate_connections {
+    let option = Option(id: "b", strike: 2.0, on: Share(id: "a"))
+    assert eval quoted(what: [option], bid: [4.0, _], ask: [6.0, 8.0]) == [3.0, 4.0]
+}
+
+# GEN-39g.6, CTRL-1. Each depth is a layout of its own, and the `if` ends them.
+dispatch levels{const depth: i64 = 2}(what: atomic<Instrument>) -> i64 => 0
+
+impl fn levels{const depth: i64}(what: atomic<Option>) -> i64 {
+    if depth == 0 { return 0 }
+    return levels{depth: depth - 1}(not_null(what.on)) + 1
+}
+
+fn all_levels(what: atomic<Instrument>) -> i64 => levels(what)
+
+fn one_level(what: atomic<Instrument>) -> i64 => levels{depth: 1}(what)
+
+test a_value_changed_on_the_way {
+    let option = Option(id: "b", strike: 2.0, on: Share(id: "a"))
+    let on_option = Option(id: "c", strike: 1.0, on: option)
+    assert eval all_levels(what: [on_option, option]) == [2, 1]
+    assert eval one_level(what: [on_option]) == [1]
+}

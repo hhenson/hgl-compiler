@@ -50,6 +50,7 @@ fn node(prices: list<f64>) -> f64 { when {} }
 const fn settled(outcome: result<i64, error>) -> bool => is_ok(outcome)
 const fn total(prices: list<f64>) -> f64 => prices[0]
 const fn size(prices: list<f64>?) -> i64 => if prices == null { 0 } else { len(prices) }
+const fn batches(xs: list<list<f64>>) -> i64 => len(xs)
 const fn entries(book: dict<str, list<f64>>) -> i64 => len(book)
 const fn words(names: list<str>) -> i64 => len(names)
 const fn sum_of(values: list<i64>) -> i64 => len(values)
@@ -87,6 +88,153 @@ fn a_value_function_takes_the_value_of_an_operators_connection() {
     ] {
         let checked = module(caller);
         assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+    }
+}
+
+/// GEN-5c.6, GEN-11a.2, FN-12: the place reaches calls in literal entries
+/// and the inputs of a value candidate. GEN-2 still permits widening.
+#[test]
+fn lifted_places_reach_nested_calls() {
+    let declarations = r#"
+fn samples(price: f64) -> rolling_window<f64, 3> { when { return price } }
+const fn pair(xs: tuple<list<f64>, Order>) -> i64 => xs[1].qty
+operator first_price(prices: list<f64>) -> f64
+impl const fn first_price(prices: list<f64>) -> f64 => prices[0]
+operator book_size(book: dict<str, list<f64>>) -> i64
+impl const fn book_size(book: dict<str, list<f64>>) -> i64 => len(book)
+operator latest<T, O>(x: i64) -> O requires O in {T, Trade}
+impl fn latest(x: i64) -> atomic<Order> { when { return Order(qty: x) } }
+impl fn latest(x: i64) -> Trade { when { return Trade(qty: x) } }
+const fn same_orders<T>(a: T, b: T) -> i64 => 1
+"#;
+    for caller in [
+        r#"fn book(p: f64) -> i64 => entries({"a": recent(p)})"#,
+        r#"fn plain(p: f64) -> i64 => entries({"a": samples(p)})"#,
+        "fn batch(p: f64) -> i64 => batches([recent(p)])",
+        // EXPR-17: a pass wires the same connection as a written entry.
+        "fn repeated(p: f64) -> i64 => batches([for i in 0..<2: recent(p)])",
+        "fn fields(p: f64, o: Order) -> i64 => batches([for name in o: recent(p)])",
+        "fn both(p: f64, o: Order) -> i64 => pair((recent(p), whole(o)))",
+        r#"fn nested(p: f64) -> i64 => book_size({"a": recent(p)})"#,
+        "fn direct(p: f64) -> f64 => first_price(recent(p))",
+        "fn written(p: f64) -> f64 => first_price(made<rolling_window<f64, 3>>(p))",
+        "fn inferred(x: i64) -> i64 => same_orders(Order(qty: 1), latest<atomic<Order>>(x))",
+    ] {
+        let checked = module(&format!("{declarations}{caller}"));
+        assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+    }
+}
+
+/// TYPE-3, EXPR-9, FN-12: each atomic widens to the expected parent
+/// before the list or dictionary is lifted, in either order.
+#[test]
+fn atomic_entries_widen_to_the_expected_parent() {
+    let declarations = r#"
+abstract struct Shape { area: f64 }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+const fn count_shapes(xs: list<Shape>) -> i64 => len(xs)
+const fn count_named(xs: dict<str, Shape>) -> i64 => len(xs)
+"#;
+    for argument in [
+        "count_shapes([r, s])",
+        "count_shapes([s, r])",
+        r#"count_named({"a": r, "b": s})"#,
+        r#"count_named({"a": s, "b": r})"#,
+    ] {
+        for other in ["Shape", "Square"] {
+            let checked = module(&format!(
+                "{declarations}fn mixed(r: atomic<Round>, s: atomic<{other}>) -> i64 => {argument}"
+            ));
+            assert!(
+                checked.summary().is_empty(),
+                "{argument} ({other})\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// EXPR-9, EXPR-17, GEN-5c.6: one child type must serve every entry
+/// before FN-12 reads the windows as lists.
+#[test]
+fn structural_entries_require_compatible_windows() {
+    for argument in [
+        r#"entries({"a": recent(p), "b": w})"#,
+        r#"entries({"a": w, "b": recent(p)})"#,
+        "batches([recent(p), w])",
+        "batches([w, recent(p)])",
+        "batches([for i in 0..<2: if i == 0 { recent(p) } else { w }])",
+    ] {
+        let checked = module(&format!(
+            "fn mixed(p: f64, w: rolling_window<f64, 5>) -> i64 => {argument}"
+        ));
+        assert!(
+            checked
+                .judged()
+                .iter()
+                .any(|report| report.contains("type/type.mismatch")),
+            "{argument}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// EXPR-9, EXPR-33, FN-12: make_dict_ takes each window as a list.
+/// A constant key instead wires the window itself into the dictionary.
+#[test]
+fn a_connected_key_lifts_the_dictionary() {
+    use hgl_analyser::Type;
+    use hgl_analyser::hir::{ExprKind, Node, walk_statement_nodes};
+
+    for (key, connected) in [(r#""a""#, false), ("name", true)] {
+        let checked = module(&format!(
+            "fn book(name: str, p: f64) -> i64 => entries({{{key}: recent(p)}})"
+        ));
+        assert!(checked.summary().is_empty(), "{}", checked.report);
+        let mut found = false;
+        let body = common::body(&checked, "book");
+        walk_statement_nodes(&body.statements, &mut |node| {
+            if let Node::Expression(expr) = node
+                && let ExprKind::Pairs(entries) = &expr.kind
+                && let Type::Dict { value, .. } = &expr.ty
+            {
+                found = true;
+                assert!(matches!(entries[0].1.ty, Type::RollingWindow { .. }));
+                if connected {
+                    assert!(matches!(**value, Type::List { .. }));
+                } else {
+                    assert_eq!(**value, entries[0].1.ty);
+                }
+            }
+        });
+        assert!(found, "{key}");
+    }
+    let mixed = module(
+        r#"fn book(name: str, p: f64, w: rolling_window<f64, 5>) -> i64 =>
+    entries({name: recent(p), "b": w})"#,
+    );
+    assert!(mixed.summary().is_empty(), "{}", mixed.report);
+}
+
+/// GEN-5c.6: nesting neither changes a bound result nor lifts a temporal input.
+#[test]
+fn nested_calls_still_obey_their_places() {
+    for caller in [
+        r#"fn bound(w: rolling_window<f64, 3>) -> i64 => entries({"a": same(w)})"#,
+        r#"fn wrong(p: str) -> i64 => entries({"a": recent(p)})"#,
+        r#"fn consume(book: dict<str, list<f64>>) -> i64 { when {} }
+fn temporal(p: f64) -> i64 => consume({"a": recent(p)})"#,
+    ] {
+        let checked = module(caller);
+        assert!(
+            checked
+                .judged()
+                .iter()
+                .any(|report| report.contains("operator/operator.no_candidate")),
+            "{caller}\n{}",
+            checked.report
+        );
     }
 }
 
@@ -147,33 +295,55 @@ fn a_place_that_binds_or_is_not_lifted_takes_no_connection_for_its_value() {
     }
 }
 
-/// GEN-5c, GEN-8, FN-17: `lead` names no one candidate until that of the outer
-/// call gives its template. That settles M, and with it the default of N: the
-/// call asks for a window of three. A window of five passes a `list<f64>` too,
-/// so the parameter of `total` cannot tell them apart.
-#[test]
-fn a_size_that_a_callback_settles_is_asked_of_the_window() {
+/// GEN-2, GEN-5c, GEN-8, FN-17: the callback fixes M at three, so N
+/// defaults to three even though `total` accepts a window of either size.
+fn check_window_size(caller: &str, lead: &str) {
     let given = |size: i64| {
         module(&format!(
-            "operator lead<T>(xs: T) -> f64
-impl const fn lead(xs: list<f64, 3>) -> f64 => xs[0]
-impl const fn lead(xs: list<f64, 4>) -> f64 => xs[1]
-operator sized<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
+            "{lead}
+operator skewed<const M: i64, const N: i64 = M>(f: fn(list<f64, M>) -> f64, x: f64)
     -> rolling_window<f64, N>
-impl fn sized(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, {size}> {{ when {{}} }}
-fn reflected(x: f64) -> f64 => total(sized(lead, x))"
+impl fn skewed(f: fn(list<f64, 3>) -> f64, x: f64) -> rolling_window<f64, {size}> {{ when {{}} }}
+{caller}"
         ))
     };
     let asked = given(3);
-    assert!(asked.summary().is_empty(), "{}", asked.report);
+    assert!(asked.summary().is_empty(), "{caller}\n{}", asked.report);
     let other = given(5);
     let judged = other.judged();
-    assert_eq!(judged.len(), 1, "{}", other.report);
+    assert_eq!(judged.len(), 1, "{caller}\n{}", other.report);
     assert!(
         judged[0].contains("operator/operator.no_candidate"),
-        "{}",
+        "{caller}\n{}",
         other.report
     );
+}
+
+/// GEN-8, FN-17: the outer candidate's template selects one of the two
+/// candidates for `lead` and settles the window size.
+#[test]
+fn a_size_that_a_callback_settles_is_asked_of_the_window() {
+    check_window_size(
+        "fn reflected(x: f64) -> f64 => total(skewed(lead, x))",
+        "operator lead<T>(xs: T) -> f64
+impl const fn lead(xs: list<f64, 3>) -> f64 => xs[0]
+impl const fn lead(xs: list<f64, 4>) -> f64 => xs[1]",
+    );
+}
+
+/// GEN-2, GEN-8, FN-17: the candidate completes the lambda's M before
+/// the result takes N = M, with or without a lifted place (GEN-5c).
+#[test]
+fn a_lambda_settles_the_window_size_before_lifting() {
+    for caller in [
+        "fn direct(x: f64) -> f64 => total(skewed(fn(xs) => xs[0], x))",
+        "fn local(x: f64) -> f64 {
+    let window = skewed(fn(xs) => xs[0], x)
+    return total(window)
+}",
+    ] {
+        check_window_size(caller, "");
+    }
 }
 
 /// GEN-11a, condition 2: a place whose type the `requires` lists binds O,

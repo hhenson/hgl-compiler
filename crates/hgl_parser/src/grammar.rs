@@ -8,6 +8,7 @@
 //! * `items`: files and declarations;
 //! * `types`: types;
 //! * `generics`: generic parameters and arguments, `requires` clauses;
+//! * `closers`: which `>` closes an argument list that a call follows;
 //! * `expressions`: expressions;
 //! * `statements`: blocks and statements;
 //! * `services`: interfaces, adaptors and `bind`.
@@ -25,6 +26,7 @@
 //! * After an error, parsing goes on with what is there. Later stages can
 //!   rely on a node's kind, never on a node being complete.
 
+pub(crate) mod closers;
 pub(crate) mod expressions;
 mod generics;
 mod items;
@@ -33,6 +35,35 @@ mod statements;
 mod types;
 
 use crate::kind::SyntaxKind;
+
+/// True for a node whose list may end in a comma: `[a, b,]`, but not the
+/// arguments of a constraint call, `ok(A, B)`. A node with two lists, as
+/// `properties<i64> { associative }`, is asked about the one in braces.
+///
+/// A comma can still change the reading: `(a)` is `a`, and `(a,)` a tuple.
+/// In an [`SyntaxKind::UndecidedConstructor`] it settles that `a<b>(c)`
+/// constructs (GEN-14).
+pub fn allows_last_comma(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::ArgList
+            | SyntaxKind::ConfigParamList
+            | SyntaxKind::ConstraintSet
+            | SyntaxKind::EnumDecl
+            | SyntaxKind::ErrorCodesDecl
+            | SyntaxKind::GenericArgs
+            | SyntaxKind::GenericParams
+            | SyntaxKind::ImportSet
+            | SyntaxKind::KeyedExpr
+            | SyntaxKind::KeyedType
+            | SyntaxKind::OperatorConfig
+            | SyntaxKind::OperatorProperties
+            | SyntaxKind::ParamList
+            | SyntaxKind::SequenceExpr
+            | SyntaxKind::SetExpr
+            | SyntaxKind::TupleExpr
+    )
+}
 
 /// True for a token that can begin an expression.
 ///

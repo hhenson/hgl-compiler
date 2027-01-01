@@ -1,15 +1,20 @@
 //! Compare the list, set and dictionary readings an operator's admitted
 //! candidates supply to the same written sequence (EXPR-9, GEN-5g,
-//! WRITE-7).
+//! WRITE-7). The conditions of GEN-5g cited here are those before
+//! hgl_spec#699, which has brackets always a list; the readings go with
+//! #4064.
 
+use super::adapting::{adapts, call_places};
+use super::exact::same_struct;
 use super::{AdmissionOptions, Candidate, Chosen, Given, Typer, not_null, parameter_type};
 use crate::body::{
     Term,
     terms::{Aggregate, Literal},
 };
-use crate::hir::{Node, TypePackArgument};
+use crate::hir::{Argument, Expr, ExprKind, Node, TypePackArgument};
+use crate::layout_queries::LayoutChecks;
 use crate::program::{OperatorRef, Program};
-use crate::types::{Detail, Scalar, Signature, Type};
+use crate::types::{Scalar, Signature, Type};
 use crate::values::braces::contextual_parts;
 use crate::values::call_terms::{Place, Wanted};
 use crate::values::candidates::GivenOperands;
@@ -17,7 +22,6 @@ use crate::values::fit::whole;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::each_member_sets;
 use crate::values::selection::Specific;
-use crate::values::written::OperandUses;
 use crate::values::{SourceUse, Written};
 use crate::{codes, local_warning};
 use hgl_diagnostics::{Category, Diagnostic};
@@ -51,9 +55,10 @@ pub(super) fn may_compete(
     let alternative = |ty: &Type| matches!(ty, Type::Set(_) | Type::Dict { .. });
     let sized = |ty: &Type| matches!(ty, Type::List { size: Some(_), .. });
     candidates.len() > 1
-        && given
-            .iter()
-            .any(|arg| arg.by_place && arg.operand(program).is_some_and(contains_sequence))
+        && given.iter().any(|arg| {
+            arg.by_place && arg.operand(program).is_some_and(contains_sequence)
+                || has_placed_sequence(program, &arg.value)
+        })
         && (names_type(candidates, given, wanted, alternative)
             // GEN-5g, condition 1: a fixed-size list another argument gives.
             || given.iter().any(|arg| arg.ty().any_part(&sized, &|_| false))
@@ -67,6 +72,36 @@ pub(super) fn may_compete(
                             .any(|ty| ty.any_part(&alternative, &|_| false))
                     })
             }))
+}
+
+/// Whether a constructor, or a call that takes its type from its place, which is
+/// `value` or stands in it, has a list alone (GEN-2b, GEN-2e). A dictionary's
+/// entries are read again as its own types, and a constructor there no longer
+/// tells whether it takes its type from its place.
+fn has_placed_sequence(program: &Program, value: &Expr) -> bool {
+    #[cfg(test)]
+    super::tests::SEQUENCE_VISITS.with(|count| count.set(count.get() + 1));
+    // GEN-5g, OPS-1: follow only the places collect_placed can reach.
+    // In particular, a selected operator owns its operands, including the
+    // entire prefix on the left of a chain of additions.
+    let placed = |part: &Expr| has_placed_sequence(program, part);
+    match &value.kind {
+        ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => entries.iter().any(placed),
+        ExprKind::Pairs(entries) => entries
+            .iter()
+            .any(|(key, item)| placed(key) || placed(item)),
+        ExprKind::Construct { arguments, .. } | ExprKind::Call { arguments, .. }
+            if matches!(value.kind, ExprKind::Construct { .. }) || adapts(program, value) =>
+        {
+            value
+                .ty
+                .any_part(&|ty| matches!(ty, Type::List { .. }), &|_| false)
+                || arguments.iter().any(|argument| placed(&argument.value))
+        }
+        kind => kind
+            .branch_values()
+            .is_some_and(|values| values.into_iter().any(placed)),
+    }
 }
 
 /// Whether a candidate's parameter, an argument or the requested result has
@@ -124,7 +159,7 @@ pub(super) struct CandidateGroup<'g, 's> {
     /// The readings of each candidate that R1 and R2 leave, apart. None
     /// where a candidate that is not told could still be one (GEN-5i).
     survivors: &'g [Vec<Reading>],
-    /// The lists that brackets make at an `any`.
+    /// The readings that brackets have alone, which they keep at an `any`.
     lists: &'g [Reading],
 }
 
@@ -161,9 +196,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
     /// than the selected combination does (GEN-5i, condition 1).
     pub(super) fn may_read_alike(&self, program: &Program, arg: &Given, ty: &Type) -> bool {
         let mut supplied = Vec::new();
-        if let Some(node) = arg.operand(program) {
-            collect(node, ty, self.lists, &mut supplied);
-        }
+        supply(program, arg, ty, self.lists, &mut supplied);
         compare(self.required, &supplied) == Specific::Same
     }
 
@@ -178,7 +211,7 @@ impl<'g, 's> CandidateGroup<'g, 's> {
         };
         let mut supplied = Vec::new();
         if let Some(ty) = ty.filter(|ty| whole(ty)) {
-            collect(node, ty, self.lists, &mut supplied);
+            supply(program, arg, ty, self.lists, &mut supplied);
         }
         node.retain().operations().all(|part| {
             let part = part.view().ungrouped();
@@ -221,14 +254,125 @@ fn readings(
 ) -> Vec<Reading> {
     let mut result = Vec::new();
     for (arg, &place) in given.iter().zip(bound) {
-        if arg.by_place
+        if (arg.by_place || arg.alone.is_some())
             && let Some(ty) = parameter_type(signature, packs, place)
-            && let Some(node) = arg.operand(program)
         {
-            collect(node, ty, lists, &mut result);
+            supply(program, arg, ty, lists, &mut result);
         }
     }
     result
+}
+
+/// The readings that `ty` supplies to the sequences written in `arg`.
+fn supply(program: &Program, arg: &Given, ty: &Type, lists: &[Reading], out: &mut Vec<Reading>) {
+    let Some(node) = arg.operand(program) else {
+        return;
+    };
+    if arg.by_place {
+        collect(program, node, ty, lists, out);
+    }
+    let alone = arg.alone.as_ref().unwrap_or(&arg.value.ty);
+    collect_placed(program, (&arg.value, alone), node, ty, lists, out);
+}
+
+/// GEN-2b, GEN-2e, GEN-5g: the readings that `ty` supplies to the sequences in
+/// the fields of a constructor, or the arguments of a call, that takes its type
+/// from its place, and is `value` or stands in it. An `any` leaves each part
+/// the reading of `lists`, which it has alone (EXPR-9).
+fn collect_placed(
+    program: &Program,
+    (value, alone): (&Expr, &Type),
+    node: Written<'_>,
+    ty: &Type,
+    lists: &[Reading],
+    out: &mut Vec<Reading>,
+) {
+    let node = node.ungrouped();
+    let ty = not_null(Some(ty)).unwrap_or(ty);
+    let any = matches!(ty, Type::Scalar(Scalar::Any));
+    let mut part = |value: &Expr, node: Written<'_>, ty: &Type| {
+        collect_placed(program, (value, &value.ty), node, ty, lists, out);
+    };
+    match &value.kind {
+        ExprKind::Tuple(entries) | ExprKind::Sequence(entries) if any => {
+            for (value, node) in entries.iter().zip(node.entries()) {
+                part(value, node, ty);
+            }
+        }
+        ExprKind::Pairs(entries) if any => {
+            for ((key, value), pair) in entries.iter().zip(node.entries()) {
+                for (own, node) in [key, value].into_iter().zip(pair.entries()) {
+                    part(own, node, ty);
+                }
+            }
+        }
+        ExprKind::Tuple(entries) => {
+            if let Type::Tuple(types) = ty
+                && entries.len() == types.len()
+            {
+                for ((value, node), ty) in entries.iter().zip(node.entries()).zip(types) {
+                    part(value, node, ty);
+                }
+            }
+        }
+        ExprKind::Sequence(entries) => {
+            if let Type::List { element, .. } | Type::Set(element) = ty {
+                for (value, node) in entries.iter().zip(node.entries()) {
+                    part(value, node, element);
+                }
+            }
+        }
+        ExprKind::Pairs(entries) => {
+            if let Type::Dict { key, value } = ty {
+                for ((own_key, own_value), pair) in entries.iter().zip(node.entries()) {
+                    for ((own, node), ty) in
+                        ([own_key, own_value].into_iter().zip(pair.entries())).zip([key, value])
+                    {
+                        part(own, node, ty);
+                    }
+                }
+            }
+        }
+        ExprKind::Block { .. } | ExprKind::If { .. } => {
+            let branches = value.kind.branch_values().into_iter().flatten();
+            for (value, node) in branches.zip(node.contextual_values()) {
+                part(value, node, ty);
+            }
+        }
+        ExprKind::Construct { arguments, .. } | ExprKind::Call { arguments, .. }
+            if adapts(program, value) || !matches!(value.kind, ExprKind::Call { .. }) =>
+        {
+            let places = |ty: &Type| -> Vec<Option<Type>> {
+                if matches!(value.kind, ExprKind::Call { .. }) {
+                    return call_places(program, value, ty);
+                }
+                let types = program.field_types(ty).filter(|_| same_struct(alone, ty));
+                let types = types.unwrap_or_default();
+                let place = |argument: &Argument| types.get(argument.parameter?).cloned();
+                arguments.iter().map(place).collect()
+            };
+            let owns = places(alone);
+            let types = if any {
+                vec![Some(ty.clone()); arguments.len()]
+            } else {
+                places(ty)
+            };
+            let nodes: Vec<_> = node.arguments().map(|(_, node)| node).collect();
+            if nodes.len() != arguments.len() {
+                return;
+            }
+            for (index, (argument, node)) in arguments.iter().zip(nodes).enumerate() {
+                let own = owns.get(index).cloned().flatten();
+                let own = own.unwrap_or_else(|| argument.value.ty.clone());
+                let Some(Some(ty)) = types.get(index) else {
+                    continue;
+                };
+                collect(program, node, ty, lists, out);
+                collect_placed(program, (&argument.value, &own), node, ty, lists, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// EXPR-9: an `any` expects no collection. Brackets given to it are a list,
@@ -255,9 +399,23 @@ fn unexpected(node: Written<'_>, out: &mut Vec<SourceUse>) {
 
 /// The readings that `ty` supplies to `node`, with those of `lists` where
 /// brackets are given to an `any`.
-fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Reading>) {
+fn collect(
+    program: &Program,
+    node: Written<'_>,
+    ty: &Type,
+    lists: &[Reading],
+    out: &mut Vec<Reading>,
+) {
     let node = node.ungrouped();
     let ty = not_null(Some(ty)).unwrap_or(ty);
+    // GEN-5g, FN-3, TYPE-16: follow the same payload that gives a
+    // written literal its place in expression_read.
+    if let Type::Atomic(payload) = ty {
+        return collect(program, node, payload, lists, out);
+    }
+    if let Some(payload) = crate::values::fit::delta_payload(ty) {
+        return collect(program, node, &payload, lists, out);
+    }
     if matches!(ty, Type::Scalar(Scalar::Any)) {
         let mut sources = Vec::new();
         unexpected(node, &mut sources);
@@ -285,12 +443,27 @@ fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Readin
                 ty: ty.clone(),
             });
             for entry in node.entries() {
-                collect(entry, element, lists, out);
+                collect(program, entry, element, lists, out);
+            }
+        }
+        // TYPE-5: field order in a braced construction is independent
+        // of declaration order. Use each instantiated field type.
+        (Some(Aggregate::Braces), Type::Named { .. }) if node.keyed() => {
+            if let Some(fields) = crate::layout_queries::fields_of(program, ty) {
+                for (name, value) in crate::values::operands::arguments_of(&node.retain()) {
+                    if let Some(name) = name
+                        && let Some((_, field)) = fields
+                            .iter()
+                            .find(|(member, _)| member.name == name.text.as_ref())
+                    {
+                        collect(program, value.view(), field, lists, out);
+                    }
+                }
             }
         }
         (Some(Aggregate::Braces), Type::Set(element)) if !node.keyed() => {
             for entry in node.entries() {
-                collect(entry, element, lists, out);
+                collect(program, entry, element, lists, out);
             }
         }
         (Some(shape @ (Aggregate::Sequence | Aggregate::Braces)), Type::Dict { key, value }) => {
@@ -304,17 +477,17 @@ fn collect(node: Written<'_>, ty: &Type, lists: &[Reading], out: &mut Vec<Readin
             }
             for pair in node.entries().filter(|e| e.pair()) {
                 for (part, ty) in pair.entries().zip([key.as_ref(), value.as_ref()]) {
-                    collect(part, ty, lists, out);
+                    collect(program, part, ty, lists, out);
                 }
             }
         }
         (Some(Aggregate::Product), Type::Tuple(elements)) => {
             for (entry, ty) in node.entries().zip(elements) {
-                collect(entry, ty, lists, out);
+                collect(program, entry, ty, lists, out);
             }
         }
         (None, _) => contextual_parts(node, ty, |part, expected| {
-            collect(part, expected, lists, out);
+            collect(program, part, expected, lists, out);
         }),
         _ => {}
     }
@@ -333,8 +506,8 @@ pub(super) fn compatible(
     };
     let mut required = Vec::new();
     let mut supplied = Vec::new();
-    collect(node, public, &[], &mut required);
-    collect(node, candidate, &[], &mut supplied);
+    collect(program, node, public, &[], &mut required);
+    collect(program, node, candidate, &[], &mut supplied);
     compare(&required, &supplied) == Specific::Same
 }
 
@@ -362,10 +535,7 @@ fn compare(left: &[Reading], right: &[Reading]) -> Specific {
     }
 }
 
-/// GEN-5g, condition 1: each literal that a type parameter alone types, and
-/// whether the candidate re-reads it as the fixed-size list another argument
-/// decided, and not as the list its entries make. A literal that the declared
-/// pattern types is neither (condition 4).
+/// GEN-5g.1–4: compare every list site, including declared patterns.
 struct Reread {
     source: SourceUse,
     sized: bool,
@@ -377,27 +547,41 @@ fn rereads(
     chosen: &Chosen<'_>,
     taken: &[Reading],
 ) -> Vec<Reread> {
-    let declared = match program.modules[chosen.module]
-        .details
-        .get(chosen.declaration)
-    {
-        Some(Detail::Callable(signature)) => {
-            let packs = &chosen.type_packs;
-            readings(program, given, &chosen.bound, signature, packs, &[])
+    // GEN-2b: remove only bindings supplied by another argument.
+    // A site still typed without those bindings (including a pack
+    // entry or a type supplied by the result) is no re-reading.
+    let mut independent = Vec::new();
+    for (position, (arg, &place)) in given.iter().zip(&chosen.bound).enumerate() {
+        if !(arg.by_place || arg.alone.is_some()) {
+            continue;
         }
-        _ => return Vec::new(),
-    };
+        let Some(pattern) = parameter_type(chosen.declared, &chosen.type_packs, place) else {
+            continue;
+        };
+        let map: Vec<_> = chosen
+            .declared
+            .generics
+            .iter()
+            .zip(&chosen.generics)
+            .zip(&chosen.decided_by)
+            .filter_map(|((generic, value), source)| {
+                source
+                    .is_none_or(|other| other == position)
+                    .then_some((generic.at, value))
+            })
+            .collect();
+        let ty = super::substitute_within(pattern, &map);
+        supply(program, arg, &ty, taken, &mut independent);
+    }
     taken
         .iter()
-        .filter(|read| {
-            !declared
-                .iter()
-                .any(|own| own.source.site() == read.source.site())
-        })
         .filter_map(|read| match &read.ty {
             Type::List { size, .. } => Some(Reread {
                 source: read.source.clone(),
-                sized: size.is_some(),
+                sized: size.is_some()
+                    && !independent
+                        .iter()
+                        .any(|own| own.source.site() == read.source.site()),
             }),
             _ => None,
         })
@@ -468,7 +652,9 @@ fn any_pair<'a>(
 impl<'a> Typer<'a> {
     /// EXPR-9: the lists that written sequences make of their entries, pairs
     /// among them, where a candidate takes them as an `any`. Brackets whose
-    /// entries give no list, `[]` and `[1, "a"]`, are none.
+    /// entries give no list, `[]` and `[1, "a"]`, are none. Those in the fields
+    /// of a constructor or the arguments of a call keep the reading they have
+    /// there with nothing expected (GEN-2b, GEN-2e).
     fn default_lists(
         &mut self,
         candidates: &[Candidate<'a>],
@@ -481,6 +667,26 @@ impl<'a> Typer<'a> {
         }
         let mut sources = Vec::new();
         let mut defaults = std::collections::HashMap::new();
+        let mut lists = Vec::new();
+        for arg in given {
+            if let Some(node) = arg.operand(self.env.program) {
+                let program = self.env.program;
+                let alone = arg.alone.as_ref().unwrap_or(&arg.value.ty);
+                let mut own = Vec::new();
+                collect_placed(program, (&arg.value, alone), node, alone, &[], &mut own);
+                // GEN-5g, condition 6, as below.
+                let mut fixed = Vec::new();
+                if let Some(public) = &arg.explicit {
+                    supply(program, arg, public, &[], &mut fixed);
+                }
+                lists.extend(own.into_iter().filter(|own| {
+                    whole(&own.ty)
+                        && !fixed
+                            .iter()
+                            .any(|read| !read.list() && read.source.site() == own.source.site())
+                }));
+            }
+        }
         for arg in given.iter().filter(|arg| arg.by_place) {
             let Some(node) = arg.operand(self.env.program) else {
                 continue;
@@ -505,7 +711,7 @@ impl<'a> Typer<'a> {
             // parameter's type supplies is no choice.
             if let Some(public) = &arg.explicit {
                 let mut fixed = Vec::new();
-                collect(node, public, &[], &mut fixed);
+                collect(self.env.program, node, public, &[], &mut fixed);
                 let own = sources.split_off(first);
                 sources.extend(own.into_iter().filter(|source| {
                     !fixed
@@ -515,14 +721,13 @@ impl<'a> Typer<'a> {
             }
         }
         let any = Type::Scalar(Scalar::Any);
-        let mut lists = Vec::new();
         for source in sources {
             if let Some(ty) = defaults.remove(&source.at()) {
                 lists.push(Reading { source, ty });
                 continue;
             }
             let mut list = None;
-            self.fits_literal(&source, &any, true, |value| {
+            self.fits_literal(&source, None, &any, true, false, |value| {
                 list = Some(value.ty.clone());
                 true
             });
@@ -669,11 +874,7 @@ impl<'a> Typer<'a> {
             if others.is_empty() {
                 continue;
             }
-            let literal = self
-                .carried_site(Some(site))
-                .and_then(|outer| self.env.program.at_site(outer))
-                .map(Written::text)
-                .unwrap_or_default();
+            let source = reading.source.view();
             let kinds: Vec<_> = others.iter().map(|other| other.named().0).collect();
             let mut found = local_warning(
                 Category::Operator,
@@ -689,8 +890,9 @@ impl<'a> Typer<'a> {
             for other in others {
                 let (kind, name) = other.named();
                 found = found.with_note(format!(
-                    "to select the {kind}, bind `let {name}: {} = {literal}` and pass `{name}`",
-                    other.ty
+                    "to select the {kind}, bind `let {name}: {} = {}` and pass `{name}`",
+                    other.ty,
+                    crate::brackets::in_braces(source, &other.ty)
                 ));
             }
             warnings.push(found);

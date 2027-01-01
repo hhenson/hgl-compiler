@@ -142,6 +142,28 @@ TEST_CASE("TYPE-8: any keeps exact contained type and normalizes signed integer 
     CHECK(list_i64 == any{hglrt::list<i64>{1}});
 }
 
+TEST_CASE("TYPE-8, TYPE-11, TYPE-16b: boxed deltas keep bounds erased by sample lists") {
+    using Change = hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>;
+    const any two = any::box_typed<"delta<list<rolling_window<i64,2,2>>>">(Change{});
+    const any three = any::box_typed<"delta<list<rolling_window<i64,3,3>>>">(Change{});
+    const any copy = two;
+    CHECK(two != three);
+    CHECK_FALSE(two.identical_to(three));
+    CHECK(copy == two);
+    CHECK(copy.identical_to(two));
+    CHECK(copy.hash() == two.hash());
+    CHECK(copy.identity_hash() == two.identity_hash());
+    CHECK(copy.get_if<Change>() != nullptr);
+
+    // TYPE-14: only a present payload becomes a box.
+    const auto present = any::box_present<"delta<list<rolling_window<i64,2,2>>>">(std::optional{Change{}});
+    const auto absent = any::box_present<"delta<list<rolling_window<i64,2,2>>>">(std::optional<Change>{});
+    REQUIRE(present.has_value());
+    CHECK(*present == two);
+    CHECK(*present != three);
+    CHECK_FALSE(absent.has_value());
+}
+
 TEST_CASE("TYPE-8, NUM-5: equality respects IEEE 754 rules inside any") {
     const f64 nan = std::numeric_limits<f64>::quiet_NaN();
     CHECK(any{0.0} == any{-0.0});

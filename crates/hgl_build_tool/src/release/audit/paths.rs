@@ -8,13 +8,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
+use hgl_stamp_and_path::resolve_path;
 use regex::bytes::Regex;
 use walkdir::WalkDir;
 
 use crate::{Result, output};
-
-#[path = "../../../../resolve_path.rs"]
-mod resolve_path;
 
 const METADATA: [&str; 9] = [
     "cmake", "conf", "ini", "json", "pc", "toml", "txt", "yaml", "yml",
@@ -44,7 +42,7 @@ static ELF_DEBUG: LazyLock<Regex> =
 
 /// Resolve links in the existing part of a path, allowing a missing tail.
 pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
-    resolve_path::resolve_path(path, |part| Ok(part.read_link().ok()))
+    resolve_path(path, |part| Ok(part.read_link().ok()))
 }
 
 /// Read ELF debug sections after decompression, as the debugger does.

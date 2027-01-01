@@ -232,6 +232,54 @@ fn bad_whole(probe: i64, pair: tuple<i64, i64>) -> bool => nullable_whole(probe,
     }
 }
 
+/// GEN-7q, TYPE-11, ERR-14: a dictionary child's type or window size
+/// can settle only at the call. A departure alone supplies no plain delta.
+#[test]
+fn a_generic_child_delta_is_checked_for_the_concrete_window() {
+    for (parameter, child, delta, size, call) in [
+        ("T", "T", "delta<T>", "3s, 1s", "change(d)"),
+        ("T", "T", "delta<T>", "3, 1", "change(d)"),
+        (
+            "const W: duration",
+            "rolling_window<f64, W>",
+            "f64",
+            "3s",
+            "change<3s>(d)",
+        ),
+        (
+            "const W: i64",
+            "rolling_window<f64, W>",
+            "f64",
+            "3",
+            "change<3>(d)",
+        ),
+    ] {
+        for place in ["V", "V?", "result<V, error>"] {
+            let expected = place.replace('V', delta);
+            let result = place.replace('V', "f64");
+            let source = format!(
+                r#"fn change<{parameter}>(d: dict<str, {child}>) -> {expected} {{
+    when modified(d["a"]) {{ return delta_value(d["a"]) }}
+}}
+fn used(d: dict<str, rolling_window<f64, {size}>>) -> {result} => {call}
+"#
+            );
+            let checked = module(&source);
+            let summary = checked.summary();
+            if size.contains('s') && place == "V" {
+                assert_eq!(summary.len(), 1, "{source}{}", checked.report);
+                assert!(
+                    summary[0].ends_with("phase/payload.unguarded TYPE-11"),
+                    "{source}{}",
+                    checked.report
+                );
+            } else {
+                assert!(summary.is_empty(), "{source}{}", checked.report);
+            }
+        }
+    }
+}
+
 /// TYPE-11 and ERR-14: a duration window's delta in a nullable place
 /// gives null where the window ticks with no arrival.
 #[test]

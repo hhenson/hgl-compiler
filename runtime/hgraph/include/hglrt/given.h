@@ -24,6 +24,7 @@
 
 #include <hgraph/types/generated.h>
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <functional>
@@ -63,6 +64,15 @@ struct GivenSource {
     detail::GivenFactsRef facts;
 };
 
+/// The value bundle of the temporal form of the struct `T` where a field, or a
+/// part of one, is a `V?` with parts (`null_or`), whose value hgraph holds as a
+/// mark and a V: `F`, the fields' own forms. The struct's ordinary bundle holds
+/// such a field as an `Optional`, which no projection of it is (TYPE-9). It is
+/// hgraph's named bundle, of `T`'s own name, so two structs with the same fields
+/// stay apart (TYPE-3).
+template <class T, class... F>
+struct parted {};
+
 namespace detail {
 
 /// What the value bundle `T` of a struct's schema is a schema of: the struct,
@@ -74,6 +84,10 @@ struct bundle_origin {
 };
 template <class T, class Parents, class... F>
 struct bundle_origin<hgraph::HeldNominalBundle<T, Parents, F...>> {
+    using type = T;
+};
+template <class T, class... F>
+struct bundle_origin<parted<T, F...>> {
     using type = T;
 };
 template <class T>
@@ -167,6 +181,11 @@ GivenSource with_struct_of(const GivenSource& whole, GivenSource made, const Sch
 /// declared as when it was written.
 hgraph::WiringPortRef none_as(const hgraph::WiringPortRef& own, const hgraph::WiringPortRef& silent);
 
+/// `own`, a connection of the wiring around, as the child graph `child` captures
+/// it. An input has one schema, so each child of a source that has another struct
+/// than that schema says is captured apart.
+hgraph::WiringPortRef captured_inside(hgraph::Wiring& child, const hgraph::WiringPortRef& own);
+
 /// `own`, a connection of the wiring around, in the child graph `child`, whose
 /// input `boundary` is that connection as `declared`.
 hgraph::WiringPortRef within_child(hgraph::Wiring& child, const hgraph::WiringPortRef& own,
@@ -213,17 +232,35 @@ class SelectedStruct {
 /// give (TIME-9a, condition 2).
 void check_whole(const hgraph::WiringPortRef& own, std::source_location where);
 
-/// Whether the graph has a whole value of `own` to give, `parts` what it was
-/// given for each key where it made it.
-bool is_whole(const hgraph::WiringPortRef& own, const std::vector<std::pair<hgraph::Value, GivenSource>>* parts);
+/// TIME-9a.3: a partial table of known parts cannot establish that every
+/// element has a whole value.
+bool is_whole(const GivenSource& given);
+
+/// TIME-9a: the host-independent facts of a capture or fold input.
+GivenFactsRef crossing_facts(const GivenSource& given);
+
+/// SET-1: a field copied from either source must also see silent key changes.
+struct GivenChoice {
+    hgraph::WiringPortRef selector;
+    std::optional<hgraph::WiringPortRef> keys;
+};
 
 /// What is wired for a struct known only as its graph is built.
 struct StructWiring {
+    /// ERR-7, RED-2: cross a boundary whose parameter types are fixed
+    /// before the concrete schema is known.
+    hgraph::WiringPortRef (*send)(hgraph::Wiring&, const hgraph::WiringPortRef&);
+    hgraph::WiringPortRef (*receive)(hgraph::Wiring&, const hgraph::WiringPortRef&);
     /// A connection of it that never ticks.
     hgraph::WiringPortRef (*never)(hgraph::Wiring&);
     /// A connection of `atomic<A>`, `A` an abstract struct it inherits from, of
     /// each whole value of it.
     hgraph::WiringPortRef (*whole)(hgraph::Wiring&, const hgraph::WiringPortRef&, const std::type_info& as);
+    /// FN-11 for the concrete fields hidden by a collection's declared schema.
+    hgraph::WiringPortRef (*incomplete)(hgraph::Wiring&, const hgraph::WiringPortRef&);
+    /// Include key changes of fields introduced by this concrete struct.
+    GivenChoice (*watch_keys)(hgraph::Wiring&, const GivenChoice&, const hgraph::WiringPortRef*,
+                              const hgraph::WiringPortRef*);
     /// A connection of `bool`: whether it is valid and has no whole value.
     hgraph::WiringPortRef (*held_back)(hgraph::Wiring&, const hgraph::WiringPortRef&);
 };
@@ -241,6 +278,41 @@ using GivenParts = std::vector<std::pair<hgraph::Value, GivenSource>>;
 /// A source of the wiring around, in a child graph that reads it.
 using Reach = std::function<hgraph::WiringPortRef(const hgraph::WiringPortRef&)>;
 
+/// A moving write can supply a part with no fixed name. Keep its original
+/// parent so that a later write compares absolute list positions (IDX-7).
+struct MovingPart {
+    hgraph::WiringPortRef parent;
+    hgraph::WiringPortRef key;
+    hgraph::WiringPortRef active;
+    GivenSource value;
+    Caller site;
+};
+
+/// FN-11 precedes FN-12. Combine by maximum so any incomplete child
+/// defers a read error until all arguments have passed admission.
+using StructureState = hgraph::TS<hgraph::Int>;
+inline constexpr hgraph::Int supplied = 0;
+inline constexpr hgraph::Int unreadable = 1;
+inline constexpr hgraph::Int incomplete = 2;
+
+template <class E>
+hgraph::Int guard_state(const E& input) {
+    return input.valid() ? input.value() : supplied;
+}
+
+/// FN-6: a tick of an active concrete field also wakes the call when
+/// the declared view and admission state both stay unchanged.
+inline void publish_guard(hgraph::Out<StructureState>& out, hgraph::Int state, bool tick) {
+    const auto previous = out.valid() ? out.value().template checked_as<hgraph::Int>() : supplied;
+    if (tick || state != previous) {
+        out.set(state);
+    }
+}
+
+using Guard = std::optional<hgraph::WiringPortRef>;
+Guard concrete_guard(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenSource& source);
+Guard combine_guards(hgraph::Wiring& wiring, Guard left, Guard right);
+
 /// What a graph knows of a connection beside its schema.
 struct GivenFacts {
     /// The struct of a connection that a moving key or index selects from
@@ -256,6 +328,49 @@ struct GivenFacts {
     /// A source of `parts`, in the wiring of the connection. Empty where each is
     /// of that wiring already.
     Reach reach{};
+    /// Other parts may come from a collection of unknown contents.
+    bool open_parts = false;
+    /// TIME-9a.3: enumerate the possible producers at one key without
+    /// wiring a read. An empty key asks about positions not named explicitly.
+    /// Return false if an unknown producer could supply this key.
+    std::function<bool(const hgraph::ValueView&, std::vector<GivenSource>&)> candidates{};
+    /// The moving producers, including their fields and which writes
+    /// still supply a part after later writes (IDX-7, TIME-9a.1).
+    std::function<std::vector<MovingPart>(hgraph::Wiring&, const Reach&)> moving_parts{};
+    /// IDX-7: fixed writes also install the callback to mask prior writes.
+    /// Only an unnamed producer needs a run-time key.
+    bool has_moving_parts() const {
+        return parts && std::ranges::any_of(*parts, [](const auto& entry) { return !entry.first.has_value(); });
+    }
+
+    /// IDX-7: test a fixed name or a moving write against the resulting
+    /// collection before counting its concrete fields for admission.
+    hgraph::WiringPortRef (*present)(hgraph::Wiring&, const hgraph::WiringPortRef&, const hgraph::ValueView&,
+                                     const MovingPart*) = nullptr;
+    /// A fixed read after a moving write needs the concrete fields of the
+    /// current source. Wire them only for the keys the graph actually reads.
+    std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};
+};
+
+/// TIME-9a.1: the common struct of each position. Different positions
+/// of a fixed list can require different schemas across the same switch.
+struct SelectionShape {
+    const SchemaMeta* declared;
+    const SchemaMeta* own;
+    const SchemaMeta* transport;
+    GivenFactsRef facts;
+    std::vector<SelectionShape> children;
+    // An open collection travels in slot zero. The following slots carry
+    // the separate producers of its keys where the graph knows them.
+    std::vector<hgraph::Value> keys{};
+    decltype(GivenFacts::present) present = nullptr;
+    /// IDX-7: moving writes can supply keys outside the named slots.
+    bool open_parts = false;
+
+    static SelectionShape join(const SchemaMeta* declared, const std::vector<GivenSource>& sources);
+    hgraph::WiringPortRef pack(hgraph::Wiring& wiring, GivenSource source) const;
+    using Sample = std::function<hgraph::WiringPortRef(hgraph::WiringPortRef, i64)>;
+    GivenSource unpack(const hgraph::WiringPortRef& source, const Sample& sample, bool several, i64 index = 0) const;
 };
 
 /// `facts` of a connection in a child graph, which reaches a part by `reach` as
@@ -265,6 +380,23 @@ GivenFactsRef reached(const GivenFactsRef& facts, const Reach& reach);
 /// The connection given for one of the parts of `facts`.
 GivenSource given_part(const GivenFacts& facts, const GivenSource& part);
 
+/// Append the sources of one part. A known absence succeeds with no
+/// sources. An unknown source prevents a join at this key (TIME-9a.1).
+bool part_candidates(const GivenFactsRef& facts, const hgraph::ValueView& key, std::vector<GivenSource>& into);
+
+/// TIME-9a.1: resolve a named part, including the result of earlier writes.
+std::optional<GivenSource> given_at_key(hgraph::Wiring& wiring, const GivenFactsRef& facts,
+                                        const hgraph::ValueView& key);
+
+/// A missing alternative contributes no struct and supplies no value.
+/// Join the concrete sources of each field and nested collection separately.
+GivenSource choose_given(hgraph::Wiring& wiring, const SchemaMeta* declared, const GivenChoice& condition,
+                         const std::optional<GivenSource>& before, const std::optional<GivenSource>& after);
+
+/// Follow the selected producer of one leaf of a structural connection.
+hgraph::WiringPortRef chosen_leaf(hgraph::Wiring& wiring, const GivenChoice& condition,
+                                 const hgraph::WiringPortRef* before, const hgraph::WiringPortRef* after);
+
 /// `source` as a port of `S` keeps it.
 template <class S>
 hgraph::Port<S> given_port(hgraph::Wiring* wiring, GivenSource given) {
@@ -273,6 +405,20 @@ hgraph::Port<S> given_port(hgraph::Wiring* wiring, GivenSource given) {
     } else {
         return hgraph::Port<S>{wiring, std::move(given.source)};
     }
+}
+
+/// A connection of `S` as the child graph `child` has it: its input `boundary`,
+/// which has the declared fields, and what the graph around knows of it. The
+/// source that `own` gives there, and each part, is captured as it is read.
+template <class S>
+hgraph::Port<S> given_inside(hgraph::Wiring& child, const hgraph::WiringPortRef& boundary,
+                             std::function<hgraph::WiringPortRef()> own, const GivenFactsRef& facts) {
+    const Reach reach = [&child](const hgraph::WiringPortRef& part) { return captured_inside(child, part); };
+    hgraph::Port<S> port{child, GivenSource{boundary, reached(facts, reach)}};
+    port.defer_own([&child, own = std::move(own), boundary] {
+        return within_child(child, own(), boundary, hgraph::schema_descriptor<S>::ts_meta());
+    });
+    return port;
 }
 
 /// A child of the schema `S`, in a connection that a graph makes of others.
@@ -367,8 +513,24 @@ class hgraph::Port<S> {
     [[nodiscard]] WiringPortRef erased() const { return declared_; }
     [[nodiscard]] operator WiringPortRef() const { return declared_; }
 
+    /// CTRL-1, TIME-9a.1: the declared fields have boundary slots already.
+    /// Capture the concrete source only if a composed branch needs it.
+    /// Copies of a binding share that capture.
+    void defer_own(std::function<WiringPortRef()> capture) {
+        deferred_ = std::make_shared<Deferred>(Deferred{std::move(capture), {}});
+    }
+
     /// The connection given.
-    [[nodiscard]] const WiringPortRef& own() const { return own_ ? *own_ : declared_; }
+    [[nodiscard]] const WiringPortRef& own() const {
+        if (deferred_) {
+            if (!deferred_->source) {
+                deferred_->source = deferred_->capture();
+                deferred_->capture = {};
+            }
+            return *deferred_->source;
+        }
+        return own_ ? *own_ : declared_;
+    }
     /// The connection given, and what is known of it.
     [[nodiscard]] hglrt::GivenSource given() const { return {own(), facts_}; }
     [[nodiscard]] const hglrt::detail::GivenFactsRef& facts() const { return facts_; }
@@ -377,12 +539,20 @@ class hgraph::Port<S> {
     }
     void set_facts(hglrt::detail::GivenFactsRef facts) { facts_ = std::move(facts); }
 
+    /// TIME-9a.1: keep the ordinary reader for the declared view. A
+    /// member write, cast or whole read also needs the concrete fields.
+    void set_selected(hglrt::GivenSource selected) {
+        deferred_.reset();
+        own_ = std::move(selected.source);
+        facts_ = std::move(selected.facts);
+    }
+
     /// What each key was given, where a graph made this of its parts.
     [[nodiscard]] const hglrt::detail::GivenParts* parts() const {
         return facts_ != nullptr ? facts_->parts.get() : nullptr;
     }
-    void set_parts(hglrt::detail::GivenParts parts) {
-        set_facts({.parts = std::make_shared<const hglrt::detail::GivenParts>(std::move(parts))});
+    void set_parts(hglrt::detail::GivenParts parts, decltype(hglrt::detail::GivenFacts::present) present) {
+        set_facts({.parts = std::make_shared<const hglrt::detail::GivenParts>(std::move(parts)), .present = present});
     }
     /// One of `parts()` as this port's wiring takes it.
     [[nodiscard]] Port<hglrt::detail::part_schema_t<S>> part(const hglrt::GivenSource& given) const {
@@ -406,6 +576,12 @@ class hgraph::Port<S> {
 
     static const TSValueTypeMetaData* meta() { return schema_descriptor<S>::ts_meta(); }
 
+    struct Deferred {
+        std::function<WiringPortRef()> capture;
+        std::optional<WiringPortRef> source;
+    };
+
+    std::shared_ptr<Deferred> deferred_;
     Wiring* wiring_{nullptr};
     WiringPortRef declared_{};
     std::optional<WiringPortRef> own_{};
@@ -415,11 +591,14 @@ class hgraph::Port<S> {
 namespace hglrt {
 
 /// `shape is Round` of a plain connection in a graph (EXPR-34, condition 8), an
-/// ordinary `bool` known as the graph is built. `R` is the schema of the struct
-/// asked for.
+/// ordinary `bool` known as the graph is built. `R` is the schema of the type
+/// asked for. A generic graph can ask for one that is no struct, which no
+/// connection of a struct is (condition 3).
 template <class R, class S>
 bool graph_is(const hgraph::Port<S>& port, std::source_location where = std::source_location::current()) {
-    if constexpr (detail::holds_abstract<S>) {
+    if constexpr (std::is_void_v<detail::struct_of_schema_t<R>>) {
+        return false;
+    } else if constexpr (detail::holds_abstract<S>) {
         if (port.stands_for_none()) {
             return false;
         }
@@ -443,12 +622,20 @@ struct GraphCast {
     [[nodiscard]] const hgraph::Port<R>& value() const { return *given; }
 };
 
+/// EXPR-34.9: reassemble a cast inside a branch without reading its fields.
+template <class R>
+GraphCast<R> branch_cast(const hgraph::Port<R>& port, bool present) {
+    return present ? GraphCast<R>{port} : GraphCast<R>{};
+}
+
 template <class R, class S>
 GraphCast<R> graph_cast(const hgraph::Port<S>& port, std::source_location where = std::source_location::current()) {
     if (!graph_is<R>(port, where)) {
         return {};
     }
-    if constexpr (detail::given_as<S, R>) {
+    if constexpr (std::is_void_v<detail::struct_of_schema_t<R>>) {
+        return {};
+    } else if constexpr (detail::given_as<S, R>) {
         // A `Round` as a `Shape` is given for one, as where a call widens it.
         return {hgraph::Port<R>{port}};
     } else {

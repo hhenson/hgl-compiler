@@ -304,7 +304,7 @@ fn existential_quantifier_binding_ignores_interior_comments() {
         "        && each k in arg_keys(As) { As[k] in {Ps[k], dict<K, Ps[k]>} }\n",
         "    => 7\n",
         "test ok {\n",
-        "    let entries: dict<str, i64> = [\"k\": 1]\n",
+        "    let entries: dict<str, i64> = {\"k\": 1}\n",
         "    assert bind_type(10) == 1\n",
         "    assert bind_dict_key(ignore, a: entries) == 7\n",
         "}\n",

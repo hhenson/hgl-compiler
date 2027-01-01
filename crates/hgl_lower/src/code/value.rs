@@ -1,12 +1,15 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Lower, Reads, Source};
-use crate::copies::{call_assigns, changes_in};
+use super::{
+    Block, Call, Calls, Collection, Compare, Element, Format, Lower, Make, Member, Part, Reads,
+    Source,
+};
+use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
-    UnaryOperator, Value as Literal,
+    BinaryOperator, EndpointOperation, ErrorPart, Expr, ExprKind, Local, LocalId, Node, Raise,
+    Stmt, UnaryOperator, Value as Literal,
 };
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
@@ -38,15 +41,66 @@ pub struct Value {
     pub null_only: bool,
     /// The operation and its operands.
     pub kind: ValueKind,
+    /// TIME-1, TIME-9. The part of an input, or the entry of the result, that a
+    /// typed value reads or asks.
+    pub part: Option<Box<Part>>,
+    /// EXPR-7, EXPR-8. The part of an ordinary value that a typed value reads.
+    pub member: Option<Box<Member>>,
+    /// OPS-2, TYPE-14. The two operands of a typed `==` or `!=` of nullable values.
+    pub compare: Option<Box<Compare>>,
+    /// TYPE-5, EXPR-8. What a typed construction is made of.
+    pub make: Option<Box<Make>>,
+    /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
+    pub collection: Option<Box<Collection>>,
+    /// ERR-2 to ERR-4, ERR-14. What a typed value does with a result or an error, or a
+    /// read of this cycle's window change.
+    pub result_op: Option<ResultOp>,
+    /// TIME-9, END-5. What a typed value asks or changes of what wakes its node.
+    pub waking: Option<Waking>,
+}
+
+/// TIME-9, END-5. What a hook asks or changes of what wakes its node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Waking {
+    /// `scheduled()`: whether the node's timer woke the evaluation, as it was entered
+    /// (TIME-11).
+    Scheduled,
+    /// `activate` where the flag holds, and `passivate`: for these inputs.
+    Switch(bool, Vec<LocalId>),
+}
+
+/// ERR-2 to ERR-4, END-9. An operation on a result or an error, or what a window
+/// published or lost.
+#[derive(Debug, Clone)]
+pub enum ResultOp {
+    /// Test success when true, failure otherwise.
+    Test(bool, Box<Value>),
+    /// ERR-2. `ok` of its payload when true, `err` otherwise.
+    Made(bool, Box<Value>),
+    /// ERR-4. An `error` of its message and, where one is written, its code.
+    Error {
+        /// The message, a `str`.
+        message: Box<Value>,
+        /// The code, a `str?`.
+        code: Option<Box<Value>>,
+        /// EXPR-2. The code is written first, and so is evaluated first.
+        code_first: bool,
+    },
+    /// ERR-4. A part of an error or of its context.
+    Part(ErrorPart, Box<Value>),
+    /// END-3. The value arriving in the input window.
+    Arrival(LocalId),
+    /// END-9. The value leaving the input window.
+    Departure(LocalId),
 }
 
 impl Value {
-    /// FMT-3, FMT-5. The typed leaf carries a checked formatter plan.
-    pub fn has_call_text(&self) -> bool {
-        matches!(
-            &self.kind,
-            ValueKind::Typed(expr) if matches!(expr.kind, ExprKind::Call { text: Some(_), .. })
-        )
+    /// FMT-2. The checked plan, if this is a resolved renderer.
+    pub fn format(&self) -> Option<&Format> {
+        match &self.kind {
+            ValueKind::Format(Ok(plan)) => Some(plan),
+            _ => None,
+        }
     }
 }
 
@@ -61,7 +115,7 @@ pub enum ValueKind {
     Proved(LocalId),
     /// TIME-9, END-7. None names all inputs, Some keeps written order.
     Ask(EndpointOperation, Option<Vec<LocalId>>),
-    /// EXPR-5, NUM-1, TYPE-8. Widen to the type of this value.
+    /// EXPR-5, NUM-1, TYPE-8, TYPE-14, GEN-6d. Widen to the type of this value.
     Convert(Box<Value>),
     /// ERR-15. A failed result gives null.
     OrNull(Box<Value>),
@@ -81,6 +135,10 @@ pub enum ValueKind {
     Do(Block, Option<Box<Value>>, Flow),
     /// EXPR-2, EXPR-13, UNIT-8. An operator, a function or a candidate.
     Call(Box<Call>),
+    /// FMT-2. A renderer or the reason its pattern could not be bound.
+    Format(Result<Box<Format>, super::FormatFailure>),
+    /// EXPR-7, TYPE-11. Read one element of a list or window.
+    Element(Box<Element>),
     /// A construction, path or another form awaiting its slice.
     Typed(Box<Expr>),
 }
@@ -151,6 +209,13 @@ impl Value {
             K::Do(block, tail, Flow::Returning(_)) => {
                 block.leaves() || tail.as_deref().is_some_and(Self::leaves)
             }
+            // EXPR-2: a call of `format` evaluates each, as any call does, and
+            // a read of an element both its list and its index.
+            K::Format(Ok(plan)) => plan
+                .arguments
+                .iter()
+                .any(|argument| argument.value.leaves()),
+            K::Element(of) => of.list.leaves() || of.index.leaves(),
             _ => false,
         }
     }
@@ -169,7 +234,7 @@ impl Value {
         {
             Tested::Null
         } else if let Some(id) = self.local()
-            && matches!(declared(id).omission_removed(), Type::Nullable(_))
+            && matches!(super::declared_read(declared(id)), Type::Nullable(_))
         {
             Tested::Binding(id)
         } else if matches!(self.ty, Type::Nullable(_)) {
@@ -185,6 +250,8 @@ impl Value {
 pub enum Constant {
     /// The decoded literal.
     Written(Literal),
+    /// GEN-8, TYPE-14. A null already placed at its parameter's nullable type.
+    PlacedNull,
     /// UNIT-13. The module and declaration, evaluated on first use.
     Named(usize, usize),
     /// TYPE-7. The module, enum and member.
@@ -192,6 +259,18 @@ pub enum Constant {
 }
 
 impl Constant {
+    /// UNIT-13. Expose only decoded literals whose initializer cannot fail.
+    pub fn literal(program: &Program, module: usize, declaration: usize) -> Option<&Literal> {
+        if !Self::simple_initializer(program, module, declaration) {
+            return None;
+        }
+        let constant = program.modules[module].constants[declaration].as_ref()?;
+        match &constant.value.kind {
+            ExprKind::Literal(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// UNIT-13, LEX-12. Is the named initializer itself a literal
     /// requiring no run-time check?
     pub fn simple_initializer(program: &Program, module: usize, declaration: usize) -> bool {
@@ -300,6 +379,9 @@ pub struct Values<'a> {
     pub locals: &'a [Local],
     /// Reader-specific checks (ERR-15).
     pub reads: &'a dyn Reads,
+    /// TIME-9a.3. The names that a loop binds to a child with no whole value.
+    /// Only a target that writes typed loops says which.
+    pub shown: &'a [LocalId],
     /// TIME-3. The enclosing handler selects modified([]).
     pub selected_empty: bool,
     /// What a call is bound with.
@@ -312,6 +394,7 @@ impl Lower<'_> {
             program: self.program,
             locals: &self.body.locals,
             reads: self,
+            shown: &[],
             selected_empty: self.selected_empty,
             calls: Calls {
                 copies: self.copies,
@@ -324,7 +407,96 @@ impl Lower<'_> {
 impl Values<'_> {
     /// Lower a value, retaining one typed leaf where lowering stops.
     pub fn value(&self, expr: &Expr) -> Value {
-        self.lower(expr).unwrap_or_else(|| self.typed(expr))
+        self.lower(expr).unwrap_or_else(|| {
+            let mut value = Value {
+                result_op: self.result_op(expr),
+                waking: self.waking(expr),
+                ..self.typed(expr)
+            };
+            if self.reads.plans_parts() {
+                value.part = self.part(expr).map(Box::new);
+                value.member = self.member(expr).map(Box::new);
+                value.compare = self.compare(expr).map(Box::new);
+                value.make = self.make(expr).map(Box::new);
+                value.collection = self.collection(expr).map(Box::new);
+            }
+            value
+        })
+    }
+
+    /// What `expr` asks or changes of what wakes its node. `None` for any other
+    /// expression, and for a part of an input.
+    pub(super) fn waking(&self, expr: &Expr) -> Option<Waking> {
+        let ExprKind::Endpoint { operation, inputs } = &expr.kind else {
+            return None;
+        };
+        let inputs = || {
+            inputs.clone().unwrap_or_else(|| {
+                let locals = 0..self.locals.len();
+                locals.filter(|&local| self.reads.input(local)).collect()
+            })
+        };
+        match operation {
+            EndpointOperation::Scheduled => Some(Waking::Scheduled),
+            EndpointOperation::Activate => Some(Waking::Switch(true, inputs())),
+            EndpointOperation::Passivate => Some(Waking::Switch(false, inputs())),
+            _ => None,
+        }
+    }
+
+    /// ERR-14. Keep the distinction between a checked delta and a bare
+    /// read in the type of the enclosing value.
+    fn result_op(&self, expr: &Expr) -> Option<ResultOp> {
+        let read = match &expr.kind {
+            ExprKind::TagTest { success, value } => {
+                return Some(ResultOp::Test(*success, Box::new(self.apart(value))));
+            }
+            ExprKind::Tagged { success, payload } => {
+                return Some(ResultOp::Made(*success, Box::new(self.apart(payload))));
+            }
+            ExprKind::Error { message, code } => {
+                let code = code.as_deref();
+                return Some(ResultOp::Error {
+                    message: Box::new(self.apart(message)),
+                    code: code.map(|code| Box::new(self.apart(code))),
+                    code_first: code.is_some_and(|code| code.at.span.start < message.at.span.start),
+                });
+            }
+            ExprKind::ErrorPart { base, part } => {
+                return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
+            }
+            ExprKind::CheckedDelta(read) => read.as_ref(),
+            _ => expr,
+        };
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &read.kind
+        {
+            let (module, declaration) = callee.declaration()?;
+            let operation = self.calls.operations.get(module, declaration)?;
+            let [argument] = arguments.as_slice() else {
+                return None;
+            };
+            let ExprKind::EndpointOf(local) = argument.value.kind else {
+                return None;
+            };
+            return (operation.get().name == "removed_value"
+                && self.reads.input(local)
+                && matches!(self.locals[local].ty, Type::RollingWindow { .. }))
+            .then_some(ResultOp::Departure(local));
+        }
+        let ExprKind::Endpoint {
+            operation: EndpointOperation::DeltaValue,
+            inputs: Some(inputs),
+        } = &read.kind
+        else {
+            return None;
+        };
+        let [local] = inputs.as_slice() else {
+            return None;
+        };
+        (self.reads.input(*local) && matches!(self.locals[*local].ty, Type::RollingWindow { .. }))
+            .then_some(ResultOp::Arrival(*local))
     }
 
     /// `expr` as a typed leaf.
@@ -336,17 +508,14 @@ impl Values<'_> {
         use ValueKind as K;
         // EXPR-2, FN-15. A call may assign, or hold a typed leaf that does.
         let changes = match &kind {
-            K::Typed(_) | K::Call(_) => {
-                let mut assigns = false;
-                expr.walk(&mut |part| {
-                    assigns |= call_assigns(self.program, self.locals, part, |_| true);
-                });
-                assigns || crate::calls::changes(expr)
+            K::Typed(_) | K::Call(_) | K::Format(_) => {
+                crate::calls::changes_in_scope(self.program, self.locals, expr)
             }
             K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => false,
             K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {
                 of.changes
             }
+            K::Element(of) => of.list.changes || of.index.changes,
             K::And(a, b) | K::Or(a, b) => a.changes || b.changes,
             K::If(arms, _) => {
                 arms.cond.changes
@@ -369,7 +538,20 @@ impl Values<'_> {
             fails: self.reads.may_fail_here(expr),
             changes,
             kind,
+            part: None,
+            member: None,
+            compare: None,
+            make: None,
+            collection: None,
+            result_op: None,
+            waking: None,
         }
+    }
+
+    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
+        let block = self.discarded(expr);
+        self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
     }
 
     fn flow(&self, expr: &Expr, simple: bool) -> Flow {
@@ -393,8 +575,38 @@ impl Values<'_> {
         let kind = match &expr.kind {
             ExprKind::Call {
                 callee, arguments, ..
-            } => K::Call(Box::new(self.call(expr, callee, arguments)?)),
+            } => {
+                if let Some(renderer) = hgl_analyser::formatting::renderer(self.program, callee) {
+                    // CTRL-10. Keep the same return information as the enclosing
+                    // choice's flow even when the renderer drops its arguments.
+                    let plan = self
+                        .format(expr, renderer)
+                        .map_err(|reason| super::FormatFailure {
+                            reason,
+                            exits: returning(Some(expr)),
+                        });
+                    return Some(self.finish(expr, K::Format(plan)));
+                }
+                // GEN-6d, FN-17: only the inner call has the candidate's type.
+                // This also covers the value call inside a lifted node (FN-6).
+                let (actual, steps) = crate::calls::result_steps(self.program, callee, &expr.ty);
+                let call = self.call(expr, callee, arguments);
+                let mut value = self.finish(expr, K::Call(Box::new(call)));
+                if !steps.is_empty() {
+                    value.ty = actual.clone();
+                    for ty in steps {
+                        value = self.finish(expr, K::Convert(Box::new(value)));
+                        value.ty = ty.clone();
+                        value.null_only = false;
+                    }
+                }
+                return Some(value);
+            }
             ExprKind::Literal(value) => K::Literal(Constant::Written(value.clone())),
+            ExprKind::NullableValue(inner) => K::Literal(match inner.kind.placed_literal()? {
+                Literal::Null => Constant::PlacedNull,
+                value => Constant::Written(value.clone()),
+            }),
             ExprKind::Constant {
                 module,
                 declaration,
@@ -404,6 +616,7 @@ impl Values<'_> {
                 declaration,
                 member,
             } => K::Literal(Constant::Member(*module, *declaration, *member)),
+            ExprKind::Index { .. } => K::Element(Box::new(self.element(expr)?)),
             ExprKind::Local(local) => K::Read(*local),
             ExprKind::Narrowed(local) => K::Proved(*local),
             ExprKind::Endpoint { operation, inputs } if question(*operation) => {
@@ -469,7 +682,9 @@ impl Values<'_> {
                 }),
                 self.flow(expr, plain(then) && otherwise.as_deref().is_none_or(plain)),
             ),
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 let block = self.reads.value_block(statements, self.locals);
                 K::Do(
                     block,
@@ -496,7 +711,7 @@ pub fn question(operation: EndpointOperation) -> bool {
 }
 
 fn is_null(expr: &Expr) -> bool {
-    matches!(expr.kind, ExprKind::Literal(Literal::Null))
+    matches!(expr.kind.placed_literal(), Some(Literal::Null))
 }
 
 /// CTRL-10, TYPE-14. Every possible value of this expression is null.

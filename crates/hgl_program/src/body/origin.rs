@@ -77,6 +77,7 @@ written_forms! {
         QualifiedName = QualifiedName,
         FnDecl = FnDecl, WarningAnnotation = WarningAnnotation,
         TimeoutAnnotation = TimeoutAnnotation, ConfigParamList = ConfigParamList,
+        OrderStatement = OrderStatement,
         ParamList = ParamList, Param = Param, FunctionType = FunctionType,
         FunctionTypeParam = FunctionTypeParam, PackType = PackType, PackFor = PackFor,
         Cardinality = Cardinality, ReturnType = ReturnType, ArrowBody = ArrowBody,
@@ -108,6 +109,7 @@ written_forms! {
         SignalType = SignalType, EndpointType = EndpointType, AtomicType = AtomicType,
         ResultType = ResultType, ErrorType = ErrorType, DeltaType = DeltaType,
         NullableType = NullableType,
+        KeyedType = KeyedType,
         Name = NameExpr, ImpliedMember = ImpliedMember, Paren = ParenExpr,
         Tuple = TupleExpr, Sequence = SequenceExpr, Set = SetExpr, Keyed = KeyedExpr,
         ListComprehension = ListComprehension, PackComprehension = PackComprehension,
@@ -249,6 +251,8 @@ impl TokenRole {
     pub(super) fn of(kind: SyntaxKind, parent: SyntaxKind) -> TokenRole {
         use SyntaxKind as K;
         match kind {
+            // EXPR-21: operand names are nested inside their own nodes.
+            K::Ident if parent == K::BinaryExpr => TokenRole::Operator,
             K::Ident => TokenRole::Name,
             K::Int | K::Float | K::Str | K::Duration | K::Tenor | K::Temporal => TokenRole::Literal,
             K::KwTrue | K::KwFalse | K::KwNull if parent == K::Literal => TokenRole::Literal,

@@ -116,6 +116,24 @@ fn the_issue_example_unrolls_one_pass_per_key() {
     assert_eq!(increments, 2, "one `count += 1` per key");
 }
 
+/// UNIT-10, LEX-10, GEN-17b: a later local leaves the pack view visible.
+#[test]
+fn a_later_arg_keys_local_does_not_hide_the_pack_view() {
+    let checked = module(concat!(
+        "const fn id(x: i64) -> i64 => x\n",
+        "const fn pack_names<...Ps>(f: const fn(...{Ps}) -> i64) -> str {\n",
+        "    var names = \"\"\n",
+        "    for k in arg_keys(Ps) { names += k }\n",
+        "    let arg_keys = names\n",
+        "    return arg_keys\n",
+        "}\n",
+        "test order { assert pack_names(id) == \"x\" }\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let instance = instance_with_keys(&checked, "pack_names", &[("x", Type::Scalar(Scalar::I64))]);
+    assert_eq!(string_literals(&instance), ["x"]);
+}
+
 /// GEN-17: a tuple that captures the caller's pack beside the function that
 /// names it keeps those names where the instance is made (#1976).
 #[test]
@@ -492,5 +510,438 @@ test t {
         vec![("a", int.clone()), ("b", int)],
     ] {
         instance_with_keys(&checked, "collect_pack_labels", &keys);
+    }
+}
+
+/// GEN-7b.3, GEN-10, GEN-17: an arbitrary key exists in its own pass.
+/// Its entry needs a stated operation or candidates for all types (#2687).
+#[test]
+fn a_key_loop_requires_the_operation_on_every_entry() {
+    for suffix in ["", ", bool"] {
+        for (condition, admitted) in [
+            ("", false),
+            ("requires each T in types(Ts) { shown(T) -> str }", true),
+            (
+                "requires each k in arg_keys(Ts) { shown(Ts[k]) -> str }",
+                true,
+            ),
+            // An arbitrary key might be nonzero, so str remains possible.
+            (
+                "requires each k in arg_keys(Ts) { Ts[k] in {i64, str} && (k != 0 || Ts[k] != str) }",
+                false,
+            ),
+            ("requires each T in types(Ts) { T in {i64} }", true),
+            ("requires each T in types(Ts) { T in {i64, str} }", false),
+            (
+                "requires each T in types(Ts) { T in {i64, str} && T != str }",
+                true,
+            ),
+            (
+                "requires each T in types(Ts) { T in {str} && T != str }",
+                false,
+            ),
+            (
+                "requires each k in arg_keys(Ts) { Ts[k] in {i64, str} && Ts[k] != str }",
+                true,
+            ),
+        ] {
+            let checked = module(&format!(
+                "operator shown<T>(value: T) -> str\n\
+                 impl const fn shown(value: i64) -> str => \"i64\"\n\
+                 const fn all<...Ts>(value: tuple<...Ts{suffix}>) -> str {condition} {{\n\
+                     var out = \"\"\n\
+                     for i in arg_keys(Ts) {{ out += shown(value[i]) }}\n\
+                     return out\n}}\n"
+            ));
+            if admitted {
+                assert!(
+                    checked.judged().is_empty(),
+                    "tuple<...Ts{suffix}> {condition}: {}",
+                    checked.report
+                );
+            } else {
+                assert_eq!(
+                    checked.judged().len(),
+                    1,
+                    "tuple<...Ts{suffix}> {condition}: {}",
+                    checked.report
+                );
+                assert!(
+                    checked.judged()[0].starts_with("m.hgl:6:32 operator/operator.no_candidate"),
+                    "{}",
+                    checked.report
+                );
+            }
+        }
+    }
+}
+
+/// GEN-7b, GEN-17: only the selected key excludes str. A trial can
+/// supply the compared position through a constant parameter (#2687).
+#[test]
+fn each_key_predicates_narrow_only_the_matching_position() {
+    for (parameters, condition, index, admitted) in [
+        ("...Ts{1:*}", "k != 0", 0, true),
+        ("...Ts{2:*}", "k != 0", 1, false),
+        ("const N: i64, ...Ts{1:*}", "k != N", 0, true),
+        ("const N: i64, ...Ts{2:*}", "k != N", 1, false),
+    ] {
+        let bound = if parameters.starts_with("const") {
+            "N in {0} && "
+        } else {
+            ""
+        };
+        let checked = module(&format!(
+            "operator shown<T>(value: T) -> str\n\
+             impl const fn shown(value: i64) -> str => \"i64\"\n\
+             const fn show_at<{parameters}>(x: tuple<...Ts>) -> str\n\
+             requires {bound}each k in arg_keys(Ts) {{ Ts[k] in {{i64, str}} && ({condition} || Ts[k] != str) }}\n\
+             => shown(x[{index}])\n"
+        ));
+        checked.assert_operator_admission(admitted);
+    }
+}
+
+/// GEN-17a.1, GEN-17b.2: Ps[0] names an integer key, but a tuple's
+/// first position can hold a named entry of the same pack (#2687).
+#[test]
+fn a_reflected_pack_distinguishes_integer_keys_from_positions() {
+    for (parameter, required, operand, admitted) in [
+        ("a: Ps[FIRST]", "FIRST in arg_keys(Ps) && ", "a", true),
+        ("a: tuple<...Ps>", "FIRST in arg_keys(Ps) && ", "a[0]", true),
+        ("a: tuple<...Ps>", "", "a[0]", false),
+    ] {
+        let checked = module(&format!(
+            "const FIRST: i64 = 0\n\
+             operator shown<T>(value: T) -> str\n\
+             impl const fn shown(value: i64) -> str => \"i64\"\n\
+             const fn show_at<...Ps{{1:*}}>(f: const fn(...{{Ps}}) -> i64, {parameter}) -> str\n\
+             requires {required}each k in arg_keys(Ps) {{ Ps[k] in {{i64, str}} && (k != 0 || Ps[k] != str) }}\n\
+             => shown({operand})\n"
+        ));
+        checked.assert_operator_admission(admitted);
+    }
+}
+
+/// GEN-17c, GEN-32: the unnamed argument supplies the guaranteed key
+/// for the tuple entry whose type determines the operator (#2687).
+#[test]
+fn an_unnamed_argument_supplies_the_required_tuple_key() {
+    module(
+        r#"
+const FIRST: i64 = 0
+operator shown<T>(value: T) -> str
+impl const fn shown(value: i64) -> str => "i64"
+const fn first<...Ps{1:*}>(a: tuple<...Ps>, entries: ...{Ps}) -> str
+    requires FIRST in arg_keys(Ps) && each k in arg_keys(Ps) {
+        Ps[k] in {i64, str} && (k != 0 || Ps[k] != str)
+    } => shown(a[0])
+test example { assert first((10,), 20) == "i64" }
+"#,
+    )
+    .assert_operator_admission(true);
+}
+
+/// FN-19a: the instance must contain exactly one call to `one`,
+/// with the expected number of arguments after filtering.
+fn assert_one_arguments(
+    checked: &Checked,
+    instance: &hgl_analyser::hir::Body,
+    count: usize,
+    guard: &str,
+) {
+    let one = declared(checked, "one");
+    let mut given = Vec::new();
+    walk_statements(&instance.statements, &mut |value| {
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &value.kind
+            && callee.declaration() == Some(one)
+        {
+            given.push(arguments.len());
+        }
+    });
+    assert_eq!(given, [count], "{guard}");
+}
+
+/// FN-1, FN-19a.3, UNIT-8: the typed guard reads d from the instance
+/// and floor from the omitted parameter's default, including in the
+/// arm chosen by a type query (CTRL-16, TYPE-18).
+#[test]
+fn a_guard_call_uses_its_omitted_default() {
+    for guard in [
+        "pos(d)",
+        "(if type(xs[k]) == type(1) { pos(d) } else { false })",
+    ] {
+        for (d, count) in [(1, 1), (0, 0)] {
+            let checked = module(&format!(
+                r#"const fn one(a: i64 = 7) -> i64 => a
+const fn pos(n: i64, floor: i64 = 0) -> bool => n > floor
+const fn g<...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>
+    one(...{{for k in arg_keys(Ts): if {guard} {{ xs[k] }}}})
+const fn use_g() -> i64 => g({d}, a: 1)
+"#
+            ));
+            assert!(
+                checked.findings.is_empty(),
+                "{guard}, d = {d}\n{}",
+                checked.report
+            );
+            let instance = instance_with_keys(&checked, "g", &[("a", Type::Scalar(Scalar::I64))]);
+            assert_one_arguments(&checked, &instance, count, guard);
+        }
+    }
+}
+
+/// FN-19a, TYPE-1, TYPE-4, TYPE-8, EXPR-9: two struct keys with
+/// boxed fields can coincide only after the guard receives its inputs.
+#[test]
+fn a_pack_guard_counts_distinct_struct_keys() {
+    for (d, count) in [(1, 0), (2, 1)] {
+        let checked = module(&format!(
+            r#"struct Wrapped {{ item: any }}
+const fn entries(a: any, b: any) -> dict<Wrapped, i64> =>
+    {{Wrapped(item: a): 1, Wrapped(item: b): 2}}
+const fn one(a: i64 = 7) -> i64 => a
+const fn g<...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>
+    one(...{{for k in arg_keys(Ts): if len(entries(d, 1)) == 2 {{ xs[k] }}}})
+const fn use_g() -> i64 => g({d}, a: 1)
+"#
+        ));
+        assert!(checked.findings.is_empty(), "d = {d}\n{}", checked.report);
+        let instance = instance_with_keys(&checked, "g", &[("a", Type::Scalar(Scalar::I64))]);
+        assert_one_arguments(&checked, &instance, count, "len(entries(d, 1)) == 2");
+    }
+}
+
+/// FN-17, FN-18, UNIT-8, FN-19a: by(5) supplies x and leaves limit
+/// at 10. Swapping the ordinary and configuration slots reverses both outcomes.
+#[test]
+fn a_guard_callback_skips_configuration_slots() {
+    for (argument, count) in [(5, 1), (25, 0)] {
+        let checked = module(&format!(
+            r#"const fn one(a: i64 = 7) -> i64 => a
+const fn below{{limit: i64 = 10}}(x: i64 = 20) -> bool => x < limit
+const fn apply(by: const fn(i64) -> bool) -> bool => by({argument})
+const fn g<...Ts>(xs: ...{{Ts}}) -> i64 =>
+    one(...{{for k in arg_keys(Ts): if apply(below) {{ xs[k] }}}})
+const fn use_g() -> i64 => g(a: 1)
+"#
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "by({argument})\n{}",
+            checked.report
+        );
+        let instance = instance_with_keys(&checked, "g", &[("a", Type::Scalar(Scalar::I64))]);
+        assert_one_arguments(&checked, &instance, count, "apply(below)");
+    }
+}
+
+/// CTRL-16, FN-19: a guard written as an `if` reads the arm its key selects,
+/// and the instance expands the spread, whatever the other arm reads.
+#[test]
+fn a_guard_that_is_an_if_expands_its_spread() {
+    for guard in [
+        r#"if k == "a" { c > 0 } else { true }"#,
+        r#"if k == "a" { c > 0 } else { 1 > 0 }"#,
+        r#"if k == "b" { true }"#,
+        // TYPE-18: the integer entry skips the runtime arm.
+        r#"if type(xs[k]) == type("") { c > 0 } else { true }"#,
+        r#"if !(if k == "a" { true } else { true }) { c > 0 } else { true }"#,
+    ] {
+        let checked = module(&format!(
+            "const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn g<...Ts>(c: i64, xs: ...{{Ts}}) -> i64 =>\n\
+                 one(...{{for k in arg_keys(Ts): if ({guard}) {{ 1 }}}})\n\
+             const fn use_g(c: i64) -> i64 => g(c, b: 1)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
+        let instance = instance_with_keys(&checked, "g", &[("b", Type::Scalar(Scalar::I64))]);
+        assert_one_arguments(&checked, &instance, 1, guard);
+    }
+}
+
+/// FN-19a.3, CTRL-16, TYPE-18: the string entry selects the runtime arm.
+/// The probe must still know the query's answer when it checks that read.
+#[test]
+fn a_type_query_selects_a_runtime_pack_guard() {
+    let checked = module(
+        r#"const fn one(b: i64 = 7) -> i64 => b
+const fn g<...Ts>(runtime: bool, xs: ...{Ts}) -> i64 =>
+    one(...{for k in arg_keys(Ts): if (if type(xs[k]) == type("") { runtime } else { true }) { 1 }})
+const fn use_g(runtime: bool) -> i64 => g(runtime, b: "text")
+"#,
+    );
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch");
+    assert_eq!(
+        finding.message,
+        "a pack loop condition must be a constant bool"
+    );
+}
+
+/// FN-19a.3, FN-1: a guard that reads a runtime binding in any part is no
+/// constant: an entry of a literal, a statement of a block, a `switch` or
+/// the body of an anonymous function it calls. Where the arguments of that
+/// call select the arm that is read, the instance refuses it (GEN-7), as "a
+/// constant bool".
+#[test]
+fn a_guard_that_reads_a_runtime_binding_in_any_part_is_refused() {
+    let mut wrong = Vec::new();
+    for guard in [
+        "[c > 0][0]",
+        "(c > 0, true)[0]",
+        "(true, c > 0)[0]",
+        "[xs[k] > 0][0]",
+        "({ let q = c > 0\n        true })",
+        "({ var q = true\n        q = c > 0\n        true })",
+        "({ var q = [true, false]\n        q[c] = false\n        true })",
+        "({ var q = [[true], [false]]\n        q[c][0] = false\n        true })",
+        "({ for i in 0..<c { }\n        true })",
+        "({ switch c { default: true } })",
+        "(fn() -> bool => c > 0)()",
+        "(fn(a: bool) -> bool => if a { c > 0 } else { true })(true)",
+        "(fn(a: bool) -> bool => if a { true } else { c > 0 })(false)",
+        "(fn(a: i64, b: i64) -> bool => if a > b { c > 0 } else { true })(b: 1, a: 2)",
+        "(fn(a: bool) -> bool => if a { c > 0 } else { c < 0 })(pos(1))",
+        "(s is Round)",
+        "((s as Round) != null)",
+    ] {
+        let checked = module(&format!(
+            "abstract struct Shape {{ v: i64 }}\n\
+             struct Round : Shape {{ r: i64 }}\n\
+             const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn pos(n: i64) -> bool => n > 0\n\
+             const fn g<...Ts>(c: i64, s: Shape, xs: ...{{Ts}}) -> i64 =>\n\
+                 one(...{{for k in arg_keys(Ts): if {guard} {{ 1 }}}})\n\
+             const fn use_g(c: i64, s: Shape) -> i64 => g(c, s, b: 1)\n"
+        ));
+        let refused: Vec<_> = (checked.findings.iter())
+            .filter(|finding| finding.code == "type/type.mismatch")
+            .collect();
+        let once = matches!(refused.as_slice(), [finding]
+            if ["constant", "a constant bool"]
+                .iter()
+                .any(|what| finding.message == format!("a pack loop condition must be {what}")));
+        if !once {
+            wrong.push(format!("{guard}\n{}", checked.report));
+        }
+    }
+    // Every guard is tried, so that one run names each that is wrong.
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// CTRL-16, FN-19a.3: a runtime key of a membership test is refused once, at
+/// the key.
+#[test]
+fn a_guard_that_tests_a_runtime_key_is_refused_at_the_key() {
+    let checked = module(concat!(
+        "const fn one(b: i64 = 7) -> i64 => b\n",
+        "const fn g<...Ts>(c: str, xs: ...{Ts}) -> i64 =>\n",
+        "    one(...{for k in arg_keys(Ts): if (c in arg_keys(Ts)) { 1 }})\n",
+        "const fn use_g(c: str) -> i64 => g(c, b: 1)\n",
+    ));
+    let [finding] = checked.findings.as_slice() else {
+        panic!("{}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch");
+    assert_eq!(finding.primary, "c");
+}
+
+/// FN-1, FN-19a.3: a constant expression can call a value function and read
+/// a `const` parameter, so neither is refused as a runtime read.
+#[test]
+fn a_guard_of_constants_is_not_a_runtime_read() {
+    for guard in [
+        "pos(1)",
+        "pos(d)",
+        "[d > 0][0]",
+        "(fn(a: i64) -> bool => a > 0)(1)",
+        "(fn(a: bool) -> bool => if a { d > 0 } else { d < 0 })(pos(1))",
+    ] {
+        let checked = module(&format!(
+            "const fn one(b: i64 = 7) -> i64 => b\n\
+             const fn pos(n: i64) -> bool => n > 0\n\
+             const fn g<...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>\n\
+                 one(...{{for k in arg_keys(Ts): if {guard} {{ 1 }}}})\n\
+             const fn use_g() -> i64 => g(1, b: 1)\n"
+        ));
+        assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
+    }
+}
+
+/// FN-1, FN-19a.2–3, CTRL-16: a selected entry is checked against the
+/// receiving parameter. A false guard omits it and leaves the default.
+#[test]
+fn computed_guards_select_or_omit_the_bad_entry() {
+    for (guard, selected) in [
+        ("pos(1)", true),
+        ("pos(0)", false),
+        ("pos(N)", true),
+        ("[true][0]", true),
+        ("[false][0]", false),
+        ("(true, false)[0]", true),
+        ("(true, false)[1]", false),
+        ("({ true })", true),
+        ("({ false })", false),
+        (r#"[k == "a"][0]"#, true),
+        ("len([1]) > 0", true),
+        ("d > 0", true),
+        ("d < 0", false),
+        ("pos(d)", true),
+        // CTRL-16, TYPE-18: the chosen call still checks the bad entry.
+        (
+            "(if type(xs[k]) == type(1) { pos(d) } else { false })",
+            true,
+        ),
+        ("[d > 0][0]", true),
+    ] {
+        let checked = module(&format!(
+            r#"const fn one(a: i64 = 7) -> i64 => a
+const fn pos(n: i64) -> bool => n > 0
+const fn g<const N: i64, ...Ts>(const d: i64, xs: ...{{Ts}}) -> i64 =>
+    one(...{{for k in arg_keys(Ts): if {guard} {{ "s" }}}})
+const fn use_g() -> i64 => g<1>(1, a: 1)
+"#
+        ));
+        if selected {
+            let [finding] = checked.findings.as_slice() else {
+                panic!("{guard}\n{}", checked.report);
+            };
+            assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+            assert!(
+                !finding.message.contains("pack loop condition"),
+                "{}",
+                checked.report
+            );
+        } else {
+            assert!(checked.findings.is_empty(), "{}", checked.report);
+        }
+    }
+}
+
+/// FN-19a, CTRL-16: even an empty result must expand the call. A deferred
+/// spread would leave no call to inspect in the instance.
+#[test]
+fn a_computed_guard_filters_each_key_of_a_bound_pack() {
+    for (guard, count) in [("pos(0)", 0), (r#"[k == "a"][0]"#, 1)] {
+        let checked = module(&format!(
+            r#"const fn one(a: i64 = 7) -> i64 => a
+const fn pos(n: i64) -> bool => n > 0
+const fn g<...Ts>(xs: ...{{Ts}}) -> i64 {{
+    let kept = {{for k in arg_keys(Ts): if {guard} {{ xs[k] }}}}
+    return one(...kept)
+}}
+const fn use_g() -> i64 => g(a: 1, b: 2)
+"#
+        ));
+        assert!(checked.findings.is_empty(), "{guard}\n{}", checked.report);
+        let i64_type = Type::Scalar(Scalar::I64);
+        let instance =
+            instance_with_keys(&checked, "g", &[("a", i64_type.clone()), ("b", i64_type)]);
+        assert_one_arguments(&checked, &instance, count, guard);
     }
 }

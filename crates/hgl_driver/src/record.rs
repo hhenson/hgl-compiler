@@ -96,7 +96,18 @@ impl TestRecord {
 impl RecordFile {
     /// Makes the file at `path` for runs on `target`, or empties the one there.
     pub fn create(path: &Path, target: &'static str) -> Result<Self, String> {
-        match File::create(path) {
+        // Hold the exclusive lock through write. Clearing before locking
+        // could leave another run's longer suffix after a shorter record.
+        let open = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path);
+        match open.and_then(|file| {
+            file.try_lock()?;
+            file.set_len(0)?;
+            Ok(file)
+        }) {
             Ok(file) => Ok(Self {
                 path: path.to_path_buf(),
                 target,
@@ -156,6 +167,20 @@ fn text(target: &str, tests: &[(&str, TestRecord)]) -> String {
 mod tests {
     use super::*;
     use crate::results::read_results;
+
+    #[test]
+    fn a_competing_writer_cannot_clear_an_open_record() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("r");
+        let mut first = RecordFile::create(&path, "hgraph").unwrap();
+        io::Write::write_all(&mut first.file, b"first").unwrap();
+        assert!(RecordFile::create(&path, "hgraph").is_err());
+        drop(first);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        let second = RecordFile::create(&path, "hgraph").unwrap();
+        second.write(&[]).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"target hgraph\n");
+    }
 
     /// A test of two statements, written at lines 40 and 52 of the generated
     /// file.

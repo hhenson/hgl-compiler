@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-generic_sources.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::generic_sources_hgl::m_
@@ -68,7 +69,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl value_) { ::hglrt::window_push(out_, value_); });
+            [&out_](::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -100,7 +101,7 @@ namespace w_::i_::win_hgl
 // win(const first: Quote, const second: Quote) -> rolling_window<Quote, 3> (source), the instance `demo_generic_sources__Quote`, module demo.generic_sources, line 12
 ::hgraph::Port<::hgraph::TSW<::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl, 3, 3>> of_1demo_1generic_1sources_1_1Quote_1hgl(::hgraph::Wiring& wiring_, ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl first_hgl, ::hgl::demo_hgl::generic_sources_hgl::m_::Quote_hgl second_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::generic_sources_hgl::m_::n_::i_::win_hgl::of_1demo_1generic_1sources_1_1Quote_1hgl::impl_>(wiring_, first_hgl, second_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::generic_sources_hgl::m_::n_::i_::win_hgl::of_1demo_1generic_1sources_1_1Quote_1hgl::impl_>(wiring_, first_hgl, second_hgl);
 }
 }  // namespace w_::i_::win_hgl
 
@@ -167,7 +168,7 @@ struct impl_
                 }
                 return ::std::optional<yielded_type_>{**kept_.at_};
             },
-            [&out_](::std::optional<::hgraph::Int> value_) { ::hglrt::publish_nullable(out_, value_); });
+            [&out_](::std::optional<::hgraph::Int> value_) { ::hglrt::publish(out_, value_); });
     }
 
     // SOURCE-4: the body's frame, and the locals in it, end with the run.
@@ -199,7 +200,7 @@ namespace w_::i_::mix_hgl
 // mix(const whole: i64, const change: i64) -> i64? (source), the instance `i64`, module demo.generic_sources, line 17
 ::hgraph::Port<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>> of_i64_hgl(::hgraph::Wiring& wiring_, ::hgraph::Int whole_hgl, ::hgraph::Int change_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::generic_sources_hgl::m_::n_::i_::mix_hgl::of_i64_hgl::impl_>(wiring_, whole_hgl, change_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::generic_sources_hgl::m_::n_::i_::mix_hgl::of_i64_hgl::impl_>(wiring_, whole_hgl, change_hgl);
 }
 }  // namespace w_::i_::mix_hgl
 
@@ -236,12 +237,14 @@ void generic_sources_hgl()
                     return;
                 }
                 ::std::optional<::std::optional<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
-                    whole_.emplace(::hglrt::nullable_value(result_));
+                    whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::optional<::hgraph::Int>>(now_, ::std::move(whole_));
             }

@@ -41,9 +41,9 @@ fn a_field_of_an_atomic_struct_is_read_and_written_whole() {
         .map(|file| file.text.as_str())
         .collect();
     for written in [
-        "::hglrt::child<1>(out_).set(",
-        "(::hglrt::checked_value(::hglrt::child<1>(d_hgl))).q_hgl",
-        "(::hglrt::read_bound_child(::hglrt::checked_whole_result(o_hgl(",
+        "::hglrt::publish(::hglrt::child<1>(out_), ",
+        "(::hglrt::checked_whole(::hglrt::child<1>(d_hgl))).q_hgl",
+        "(::hglrt::read_bound_child(::hglrt::checked_whole<::hglrt::read_as::result>(o_hgl(",
     ] {
         assert!(unit.contains(written), "no `{written}` in\n{unit}");
     }

@@ -1,4 +1,4 @@
-//! A call as an expression reads it (layer 11): the form or the function
+//! A call as an expression reads it (layer 12): the form or the function
 //! its callee names, a name bound to several declarations, and which of a
 //! pair of functions, one of values and one of connections, a call takes
 //! (FN-4). Part of the typing pass ([`super`]). [`super::calls`] reads the
@@ -16,12 +16,13 @@ use hgl_diagnostics::{Category, Location};
 
 use super::calls::{function_pair, unread_call_kind};
 use super::expressions::ExpressionFit;
-use super::fit::{not_null, removes, whole};
+use super::fit::{named_place, no_context, removes, whole};
 use super::lifting::{join_categories, preferred_call_role};
 use super::pack_entries::spread_operands;
 use super::read_state::{PairEvaluation, PairPhases, PairScope, ValueUse};
 use super::references::RefRead;
 use super::slots::{Slot, Takes, takes_any_size};
+use super::unification::infer_from_place;
 use super::{Fact, Read, Typer};
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, Callee, EndpointOperation, ExprKind, Form, Local, LocalId, ValueCategory};
@@ -157,6 +158,7 @@ impl PairScope {
             lifted_call: typer.modes.lifted_call(),
             range_bindings: typer.flow.unrolled_range_bindings().to_vec(),
             generic_bindings: typer.flow.bound().to_vec(),
+            pass_bindings: typer.flow.field_passes().to_vec(),
             instance: typer.env.inputs.arguments.clone(),
             evaluation: PairEvaluation::of(typer),
             returned: typer.flow.returned(),
@@ -253,6 +255,7 @@ impl PairScope {
             && self.lifted_call == typer.modes.lifted_call()
             && self.range_bindings == typer.flow.unrolled_range_bindings()
             && self.generic_bindings == typer.flow.bound()
+            && self.pass_bindings == typer.flow.field_passes()
             && self.instance.as_deref().unwrap_or_default() == typer.env.instance()
             && self
                 .evaluation
@@ -594,7 +597,7 @@ impl<'a> Typer<'a> {
                     self.selection.pair_phases = Some(PairPhases::at(list));
                 }
                 let (operands, all_fn_args_probed) =
-                    self.pair_operands(name, list, (module, value, temporal), generics);
+                    self.pair_operands(name, list, (module, value, temporal), expected, generics);
                 let open_callback_role = operands == ValueCategory::Unsettled
                     && self
                         .env
@@ -658,14 +661,15 @@ impl<'a> Typer<'a> {
         if let Some(declaration) = structure {
             // GEN-2: a generic struct "infers them from constructor
             // fields and expected type".
-            let given = match not_null(expected) {
+            let given = match expected.map(named_place) {
                 Some(Type::Named {
                     module: expected_module,
                     declaration: expected_declaration,
                     arguments,
+                    widths,
                     ..
                 }) if (*expected_module, *expected_declaration) == (module, declaration) => {
-                    Some(arguments.clone())
+                    Some((arguments.clone(), widths.clone()))
                 }
                 _ => None,
             };
@@ -971,8 +975,19 @@ impl<'a> Typer<'a> {
         name: &TokenSite,
         list: &SourceUse,
         (module, value, temporal): (usize, usize, usize),
+        expected: Option<&Type>,
         generics: Option<&CallArguments>,
     ) -> (ValueCategory, bool) {
+        // GEN-2b: the place says the type of an operand only through a
+        // result that names a generic parameter.
+        let expected = expected.filter(|ty| {
+            let details = &self.env.program.modules[module].details;
+            !no_context(ty)
+                && [value, temporal].into_iter().any(|declaration| {
+                    matches!(details.get(declaration), Some(Detail::Callable(signature))
+                        if signature.result.as_ref().is_some_and(names_parameter))
+                })
+        });
         let cache = self
             .selection
             .pair_phases
@@ -980,9 +995,11 @@ impl<'a> Typer<'a> {
             .filter(|phases| phases.contains_call(list));
         if let Some(phases) = cache
             && let Some(entries) = phases.categories.get(&list.site())
-            && let Some((_, category, all_fn_args_probed)) = entries
-                .iter()
-                .find(|(scope, category, _)| scope.matches(self, phases, list, *category, false))
+            && let Some((_, _, (category, all_fn_args_probed))) =
+                entries.iter().find(|(scope, place, (category, _))| {
+                    place.as_ref() == expected
+                        && scope.matches(self, phases, list, *category, false)
+                })
         {
             return (*category, *all_fn_args_probed);
         }
@@ -1020,9 +1037,16 @@ impl<'a> Typer<'a> {
                     std::mem::replace(&mut self.selection.probe_saw_temporal, false);
                 let read = self.read_source(&node, None);
                 let mut category = self.category(&read);
-                if category == ValueCategory::Unsettled && !whole(&read.ty) {
+                // A pair inside the operand takes its temporal definition
+                // where nothing yet says its type, so a connection with no
+                // type is asked of its place too.
+                if category != ValueCategory::Value && !whole(&read.ty) {
                     let pair = (module, value, temporal);
-                    category = self.placed_pair_category(name, list, &node, pair, generics);
+                    let said = (expected, generics);
+                    match self.placed_pair_category(name, list, &node, pair, said) {
+                        ValueCategory::Unsettled => {}
+                        placed => category = placed,
+                    }
                 }
                 self.selection.probe_saw_temporal = outer_saw_temporal;
                 category
@@ -1040,9 +1064,9 @@ impl<'a> Typer<'a> {
         {
             let entries = phases.categories.entry(list.site()).or_default();
             if entries.len() < PAIR_SCOPE_CACHE_LIMIT {
-                entries.push((scope, category, all_fn_args_probed));
+                entries.push((scope, expected.cloned(), (category, all_fn_args_probed)));
             } else if let Some(last) = entries.last_mut() {
-                *last = (scope, category, all_fn_args_probed);
+                *last = (scope, expected.cloned(), (category, all_fn_args_probed));
             }
         }
         (category, all_fn_args_probed)
@@ -1051,14 +1075,16 @@ impl<'a> Typer<'a> {
     /// FN-4, GEN-5: the category of an operand that has no type of its own,
     /// such as a call whose candidates differ only in their results. It is
     /// read as the parameter it is given to in each definition, the value
-    /// definition's first: an all-scalar call takes that one.
+    /// definition's first: an all-scalar call takes that one. A written
+    /// generic, then the type `expected` of the call, says what a generic
+    /// parameter there is (GEN-2b).
     fn placed_pair_category(
         &mut self,
         name: &TokenSite,
         list: &SourceUse,
         node: &SourceUse,
         (module, value, temporal): (usize, usize, usize),
-        generics: Option<&CallArguments>,
+        (expected, generics): (Option<&Type>, Option<&CallArguments>),
     ) -> ValueCategory {
         let details = &self.env.program.modules[module].details;
         for declaration in [value, temporal] {
@@ -1077,14 +1103,21 @@ impl<'a> Typer<'a> {
             // GEN-8: a written generic can fix the operand's place, including
             // the element type of a homogeneous pack.
             let mut ty = parameter.ty.clone();
-            if names_parameter(&ty)
-                && generics.is_some()
-                && let Some(written) = self.explicit_generics(name, signature, list, generics)
-            {
+            if names_parameter(&ty) && (generics.is_some() || expected.is_some()) {
+                let mut said = generics
+                    .and_then(|_| self.explicit_generics(name, signature, list, generics))
+                    .map_or_else(
+                        || vec![None; signature.generics.len()],
+                        |written| written.fixed,
+                    );
+                // GEN-2b: what the call writes, then what its place expects.
+                if let (Some(result), Some(expected)) = (&signature.result, expected) {
+                    infer_from_place(result, expected, false, &signature.generics, &mut said);
+                }
                 let bindings: Vec<_> = signature
                     .generics
                     .iter()
-                    .zip(&written.fixed)
+                    .zip(&said)
                     .filter_map(|(parameter, value)| Some((parameter.at, value.as_ref()?)))
                     .collect();
                 ty = substitute_within(&ty, &bindings);

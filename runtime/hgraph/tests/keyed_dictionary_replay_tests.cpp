@@ -1,6 +1,6 @@
-// Unit tests of the direct replay of deltas to a dictionary of atomics, of scalars and
-// of dictionaries (keyed.h): what a reader sees of several writes in one evaluation,
-// in simulation.
+// Unit tests of several writes to a dictionary of atomics, of scalars and of
+// dictionaries in one evaluation (keyed.h, `KeyedEvaluation`): what a reader sees of
+// them, in simulation.
 #include "keyed_seen.h"
 
 #include <optional>
@@ -27,7 +27,7 @@ using hglrt_test::replayed;
 using IntBookDelta = hglrt::dict_delta<i64, i64>;
 using IntBookSchema = hgraph::TSD<i64, hgraph::TS<i64>>;
 
-// ---- Nested and atomic dictionaries on hgraph 0.9.41 (#1812) --------------
+// ---- Nested and atomic dictionaries (#1812) --------------------------------
 
 /// As in generated code, the atomic endpoint carries the native bundle whole.
 /// Its entry delta is Fill, not the field-by-field delta of a struct (TYPE-16).
@@ -57,8 +57,8 @@ struct hgraph::native_bundle<Fill> {
 
 namespace {
 
-/// Replay the same writes through both producer paths. A passive sample driven
-/// by the command sees the held value and checked delta even on silent cycles.
+/// Make the same writes as generated code does. A passive sample driven by the
+/// command sees the held value and checked delta even on silent cycles.
 /// Count actual subscriber wakes separately from core record's valid, modified
 /// entries, using the endpoint delta for atomic dictionaries (#1429).
 template <class Schema>
@@ -82,9 +82,9 @@ struct DictionaryReplay {
     static void publish(Out& out, const Step& step) {
         for (const auto& write : step.writes) {
             if (const auto* delta = std::get_if<Delta>(&write)) {
-                hglrt::keyed_publish(out, *delta);
+                hglrt::publish(out, *delta);
             } else if (const auto* whole = std::get_if<Value>(&write)) {
-                hglrt::keyed_publish(out, *whole);
+                hglrt::publish(out, *whole);
             } else {
                 hglrt::fn_invalidate(out);
                 CHECK_FALSE(hglrt::fn_valid(out));
@@ -109,7 +109,6 @@ struct DictionaryReplay {
         }
     }
 
-    template <bool Staged>
     struct Writer {
         static constexpr auto name = "test::dictionary_writer";
 
@@ -117,12 +116,8 @@ struct DictionaryReplay {
             const auto i = index.value();
             CAPTURE(i);
             const auto before = hglrt::fn_last_modified(out);
-            if constexpr (Staged) {
-                hglrt::KeyedEvaluation<decltype(out)> staged{out};
-                staged.run([&](auto& pending) { publish(pending, script.at(i)); });
-            } else {
-                publish(out, script.at(i));
-            }
+            hglrt::KeyedEvaluation<decltype(out)> staged{out};
+            staged.run([&](auto& pending) { publish(pending, script.at(i)); });
             published(out, script.at(i), before);
         }
     };
@@ -163,9 +158,7 @@ struct DictionaryReplay {
         std::vector<datetime> keys;
     };
 
-    template <bool Staged>
     static void check(const std::vector<Step>& steps) {
-        CAPTURE(Staged);
         script = steps;
         samples.clear();
         wakes.clear();
@@ -196,7 +189,7 @@ struct DictionaryReplay {
         }
         (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
             const auto index = replayed(wiring, indices);
-            const auto output = hgraph::wire<Writer<Staged>>(wiring, index);
+            const auto output = hgraph::wire<Writer>(wiring, index);
             hgraph::wire<Sample>(wiring, index, output);
             hgraph::wire<Record>(wiring, output);
             hgraph::wire<WatchKeys>(wiring, hglrt::wire_keys_dict_K__V_(wiring, output));
@@ -211,11 +204,6 @@ struct DictionaryReplay {
         CHECK(wakes == expected.dictionary);
         CHECK(key_wakes == expected.keys);
         CHECK(trace == expected_trace);
-    }
-
-    static void both(const std::vector<Step>& steps) {
-        check<true>(steps);
-        check<false>(steps);
     }
 };
 
@@ -239,17 +227,14 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     const Replay::Step cancel{{one, D{{}, {1}}}, V{}, std::nullopt};
     const Replay::Step publish{{one}, one, D{one, {}}};
     const Replay::Step restore{{V{}, update}, restored, update};
-    // Direct replay agrees since hgraph 0.9.39 (hgraph#2199).
-    Replay::both({empty, cancel, publish, restore});
+    Replay::check({empty, cancel, publish, restore});
 
     // Reverse order: remove by delta, then restore by whole assignment.
-    Replay::both({publish, {{D{{}, {1}}, restored}, restored, update}});
+    Replay::check({publish, {{D{{}, {1}}, restored}, restored, update}});
 
     // END-4, END-5, SET-1: publish then invalidate while unset is silent.
-    // A later cycle starts afresh. Direct replay agrees since hgraph
-    // 0.9.39, which settles an evaluation's writes before it wakes a
-    // subscriber (hgraph#2198).
-    Replay::both({
+    // A later cycle starts afresh.
+    Replay::check({
         {{add, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{seed}, seed, D{seed, {}}},
         {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
@@ -260,7 +245,7 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
         {{add, remove}, V{}, D{}},
     });
 
-    Replay::both({
+    Replay::check({
         {{add, remove}, V{}, D{}},
         {{add, V{}}, V{}, std::nullopt},
         {{seed}, seed, D{seed, {}}},
@@ -283,15 +268,14 @@ TEST_CASE("atomic dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     });
 }
 
-TEST_CASE("direct scalar dictionary writes settle before subscribers wake (SET-1, END-4, END-5)") {
+TEST_CASE("scalar dictionary writes settle before subscribers wake (SET-1, END-4, END-5)") {
     using Replay = DictionaryReplay<IntBookSchema>;
     using D = Replay::Delta;
     using V = Replay::Value;
     const V seed{{1, 10}};
     const V changed{{1, 11}};
-    // A publication invalidated in the same evaluation wakes no one
-    // (hgraph#2198).
-    Replay::both({
+    // A publication invalidated in the same evaluation wakes no one.
+    Replay::check({
         {{seed, Replay::Invalidate{}}, std::nullopt, std::nullopt},
         {{seed}, seed, D{seed, {}}},
         {{Replay::Invalidate{}}, std::nullopt, std::nullopt},
@@ -313,7 +297,7 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
     const V changed{{1, {{12, 200}}}, {2, {}}};
     const D replace{{{1, IntBookDelta{{{12, 200}}, {10}}}}, {}};
     const Replay::Step seeded{{seed}, seed, initial};
-    Replay::both({
+    Replay::check({
         {{add, remove}, V{}, D{}},
         seeded,
         {{add, remove}, seed, std::nullopt},
@@ -323,20 +307,13 @@ TEST_CASE("nested dictionary replay on the SDK (TIME-7, TYPE-16, END-3, END-4, T
         {{add, remove}, V{}, D{}},
     });
 
-    // #1070: run identical commands with the required staged result and
-    // pin each difference in the direct SDK result.
-    const auto compare = [&](const Replay::Step& staged, const V& direct_value, const D& direct_delta) {
-        Replay::check<true>({seeded, staged});
-        Replay::check<false>({seeded, {staged.writes, direct_value, direct_delta}});
-    };
-    // Restoring a held empty child directly publishes a new empty entry: the
-    // removal cleared the one that a saved reference reads (END-10, #2342).
+    // #1070: a held empty entry that is removed and restored is no change.
     const D emptied{{{2, {}}}, {}};
-    compare({{D{{}, {2}}, emptied}, seed, std::nullopt}, seed, emptied);
-    // Direct restore drops the old key 10 and names its removal (#2227).
-    Replay::both({seeded, {{D{{}, {1}}, update}, changed, replace}});
+    Replay::check({seeded, {{D{{}, {2}}, emptied}, seed, std::nullopt}});
+    // A restored entry starts anew, and the delta names what it lost (#2227).
+    Replay::check({seeded, {{D{{}, {1}}, update}, changed, replace}});
     // A cycle after an invalidation publishes every entry afresh.
-    Replay::both({seeded, {{Replay::Invalidate{}}, std::nullopt, std::nullopt}, {{changed}, changed, D{{{1, IntBookDelta{{{12, 200}}, {}}}, {2, {}}}, {}}}});
+    Replay::check({seeded, {{Replay::Invalidate{}}, std::nullopt, std::nullopt}, {{changed}, changed, D{{{1, IntBookDelta{{{12, 200}}, {}}}, {2, {}}}, {}}}});
 }
 
 } // namespace

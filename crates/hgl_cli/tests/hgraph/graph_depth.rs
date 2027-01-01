@@ -4,6 +4,7 @@
 //!
 //! Each program that fails here is one `check` accepts, its recursion under an
 //! ordinary `if` or through an anonymous or passed function (hgl-compiler#2439).
+//! The calls on a round of a dispatch have a bound of their own (GEN-39g.6).
 
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
@@ -155,6 +156,71 @@ fn graph_calls_past_the_bound_fail_without_a_crash_on_the_sdk() {
         let reason = reason(&stdout, &format!("audit.graph_depth::{test}"));
         assert!(
             reason.ends_with(&format!("raised at {file}:{line}")),
+            "{test}: {stdout}"
+        );
+    }
+}
+
+/// Calls on a part that give another value each time (GEN-39g.6). `ended` has
+/// two layouts at each of 128 depths, which is the bound, and `one_past` asks
+/// for two more. `never_ended` has nothing that ends them.
+const ROUNDS: &str = r#"module audit.rounds
+
+abstract struct Instrument { id: str }
+
+struct Share : Instrument {}
+
+struct Option : Instrument { on: atomic<Instrument?> = null }
+
+dispatch levels{const depth: i64}(what: atomic<Instrument>) -> i64 => 0
+
+impl fn levels{const depth: i64}(what: atomic<Option>) -> i64 {
+    if depth == 0 { return 0 }
+    return levels{depth: depth - 1}(not_null(what.on)) + 1 # on a part
+}
+
+fn counted(what: atomic<Instrument>, const depth: i64) -> i64 => levels{depth: depth}(what)
+
+test ended {
+    assert eval counted([Option(id: "b", on: Share(id: "a"))], 127) == [1]
+}
+test one_past {
+    assert eval counted([Option(id: "b", on: Share(id: "a"))], 128) == [1]
+}
+test never_ended {
+    assert eval counted([Option(id: "b", on: Share(id: "a"))], -1) == [1]
+}
+"#;
+
+/// GEN-39g.6, GEN-42: "wiring fails where they pass the bound, at the call that
+/// passes it". The layouts are not wired one inside another, so none of these
+/// fails for its depth.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn layouts_past_the_bound_fail_at_the_call_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("graph-depth-rounds");
+    let file = write(&root, "audit.rounds.hgl", ROUNDS);
+    let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.ends_with("executable cases: 1 passed, 2 failed, 0 not run\n"),
+        "{stdout}\n{}",
+        text(&output.stderr)
+    );
+    let line = ROUNDS
+        .lines()
+        .position(|row| row.ends_with("# on a part"))
+        .unwrap()
+        + 1;
+    for test in ["one_past", "never_ended"] {
+        let reason = reason(&stdout, &format!("audit.rounds::{test}"));
+        assert!(
+            reason.contains("graph.instance_limit: ")
+                && reason.contains(", construction, at ")
+                && reason.ends_with(&format!("raised at {file}:{line}")),
             "{test}: {stdout}"
         );
     }

@@ -25,31 +25,12 @@ const EXPRESSIONS: &str = "hgl_spec/spec/language/expressions-and-bindings.md";
 
 const GENERICS: &str = "hgl_spec/spec/language/generics-and-operators.md";
 
-const SOURCE_DOCS: &str = "hgl_spec/spec/language/source-documentation.md";
-
-const TYPES: &str = "hgl_spec/spec/language/types-and-values.md";
-
 /// Each fragment that the parser and analyser expect to fail parsing.
 pub const PENDING: &[Pending] = &[
     Pending {
         file: GENERICS,
-        opening: "mesh price(what: atomic<Instrument> with key {type, .id}) -> result<f64, error> {",
-        reason: "TYPE-25: `with key` (#3884)",
-    },
-    Pending {
-        file: GENERICS,
-        opening: "const fn first_by<T>(a: T, b: T) -> i64 {",
-        reason: "GEN-7s, TYPE-25: `with key` on a generic parameter (#3884)",
-    },
-    Pending {
-        file: TYPES,
-        opening: "module examples.key_parts",
-        reason: "TYPE-25: `with key` (#3884)",
-    },
-    Pending {
-        file: TYPES,
-        opening: "module examples.key_places",
-        reason: "TYPE-25: nested key types and dotted key parts (#3884)",
+        opening: "module examples.selection_type_condition",
+        reason: "GEN-5j illustration uses the LEX-10 reserved word `run` as a function name (#5156)",
     },
     Pending {
         file: DIAGNOSTICS,
@@ -82,28 +63,13 @@ pub const PENDING: &[Pending] = &[
         reason: "GEN-6, FN-15: `var` in a requirement's argument (#1051)",
     },
     Pending {
-        file: EXPRESSIONS,
-        opening: "const fn closed_on(closed: set<date>, day: date) -> bool => day in closed",
-        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
-    },
-    Pending {
         file: COLLECTION_OPS,
         opening: "export operator len<C>(values: C) -> i64",
         reason: "EXPR-21, COLL-7: illustrative reference declaration block (`impl const fn make_set_` without body)",
     },
     Pending {
-        file: COLLECTION_OPS,
-        opening: "module examples.collections",
-        reason: "EXPR-21: `x in c` at comparison precedence (#1339)",
-    },
-    Pending {
         file: MAPPING,
         opening: "export enum Join { inner, outer, left }",
         reason: "EXPR-21: `in` inside `requires` and illustrative declarations",
-    },
-    Pending {
-        file: SOURCE_DOCS,
-        opening: "/** Runs `started`. */",
-        reason: "SDOC-1: a documentation comment before `application` (#2373)",
     },
 ];

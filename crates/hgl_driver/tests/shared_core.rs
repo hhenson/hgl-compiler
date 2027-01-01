@@ -5,7 +5,6 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -185,7 +184,7 @@ fn compare(files: &[(String, Vec<u8>)], rejection: Option<(&str, usize)>) {
         analysis_dump(&shared),
     );
     if name.starts_with("hgl_program/src/body/goldens/") {
-        let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let golden = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
             .join("..")
             .join(name)
             .with_extension("txt");
@@ -398,7 +397,9 @@ fn corpus(cases: &mut Vec<Files>) {
     }
     cases.extend(directories.into_values());
 
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let crates = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+        .parent()
+        .unwrap();
     for root in [
         "hgl_program/src/body/goldens",
         "hgl_lower/src/tests/fixtures",

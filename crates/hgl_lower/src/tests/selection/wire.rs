@@ -2,7 +2,7 @@
 
 use super::{At, program};
 use crate::selection::{Output, Step};
-use crate::tests::returned;
+use crate::tests::{lifted, returned};
 use crate::wire::{self, Held, Operand, Temp, Wire, Wired};
 use hgl_analyser::{LocalKind, Type};
 
@@ -231,6 +231,27 @@ fn held_inputs_are_named_without_rewiring() {
     ));
 }
 
+/// EXPR-2, FN-15: the graph must take the first configuration value
+/// before a later argument changes its local.
+#[test]
+fn a_var_call_sequences_graph_arguments() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn bump(var n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn configured(x: i64, const a: i64, const b: i64) -> i64 => x + a + b
+fn caller(x: i64, const initial: i64) -> i64 {
+    var n = initial
+    return configured(x, n, bump(n))
+}"#,
+    )]);
+    let at = At::new(&program, "caller", 1);
+    assert!(last(&at, 1).sequenced);
+}
+
 /// EXPR-2, FN-7: an argument block forces sequencing. Only a call
 /// with a result discards a connection.
 #[test]
@@ -335,15 +356,7 @@ fn named(xs: atomic<list<i64>?>) -> list<i64> => slice(xs, 1)
     let program = program(&[("m.hgl", source)]);
     for name in ["brackets", "named"] {
         let run = steps(&program, name);
-        let [
-            Step::Wire(Wire {
-                what: Wired::Lifted { lifted },
-                ..
-            }),
-        ] = run.as_slice()
-        else {
-            panic!("{name}: expected only the lifted slice node");
-        };
+        let lifted = lifted(&run);
         let (module, declaration) = lifted.call.callee.declaration().unwrap();
         let candidate = &program.modules[module].declarations[declaration];
         assert_eq!(candidate.name, "slice");
@@ -523,81 +536,126 @@ fn a_captured_graph_takes_its_configuration() {
     assert_eq!(capture.child.captures.configured, [1]);
 }
 
-/// ERR-7, FN-14, FN-17: an anonymous function has no declaration. What it
-/// captures crosses the boundary after the written argument, a connection
-/// as one and an ordinary value as a configuration (#2461).
+/// GEN-6d, FN-17, ERR-15: the node produces the payload. Its success
+/// tag must precede the contextual read requested by the wrapper.
 #[test]
-fn a_captured_anonymous_function_takes_its_captures() {
-    use crate::wire::CaptureSource;
-    let program = program(&[(
-        "m.hgl",
-        "module m\n\
-         fn node(n: i64) -> i64 { when { return n } }\n\
-         fn guarded(step: fn(i64) -> i64, n: i64) -> i64? => capture(step, n).value\n\
-         fn given(n: i64, by: i64, const k: i64) -> i64? => guarded(fn(x) => node(x) + by + k, n)\n",
-    )]);
-    let instances = crate::tests::typed(
-        &program,
-        crate::instances::CallableLimits {
-            size: 128,
-            total: usize::MAX,
-            depth: 16,
-            growth: 16,
-        },
-    );
-    let instance = (0..)
-        .map_while(|index| instances.at(index))
-        .find(|instance| {
-            let (module, declaration) = instance.key().declaration;
-            program.modules[module].declarations[declaration].name == "guarded"
-        })
-        .expect("`guarded` for the anonymous function");
-    let body = &instance.body;
-    let parameters = &instance.signature.parameters;
-    let readers = crate::wire::readers::Collector::default();
-    let bound: Vec<_> = (0..parameters.len()).collect();
-    let site = crate::selection::Site {
-        program: &program,
-        instances: &instances,
-        locals: &body.locals,
-        statements: &body.statements,
-        hoisted: &[],
-        bound: &bound,
-        is_connection: &|local| parameters.get(local).is_some_and(|one| !one.constant),
-        readers: &readers,
-        unrolled: false,
-        result: instance.signature.result.as_ref(),
-        passes: crate::tests::PASSES,
-    };
-    let run = crate::tests::value(&site, returned(body)).unwrap();
-    let Step::Wire(Wire {
-        what: Wired::Capture { capture },
-        ..
-    }) = &run.steps[0]
-    else {
-        panic!("boundary")
-    };
-    assert!(capture.origin.is_none());
-    assert!(matches!(
-        capture.inputs.as_slice(),
-        [written, by, k]
-            if matches!(written.source, CaptureSource::Connection)
-                && matches!(by.source, CaptureSource::Connection)
-                && matches!(&k.source, CaptureSource::Configuration(name) if name == "k")
-    ));
-    assert!(capture.inputs.iter().all(|input| input.from.is_ok()));
-    assert_eq!(capture.child.captures.configured, [2]);
-    let [
-        Step::Wire(Wire {
-            what: Wired::Call { call },
-            ..
-        }),
-    ] = capture.child.body[0].steps.as_slice()
-    else {
-        panic!("the call inside")
-    };
-    for (index, input) in call.inputs.iter().enumerate() {
-        assert!(matches!(input.from, Ok(Operand::Input { index: given }) if given == index));
+fn a_node_callback_reads_the_promised_result_after_tagging() {
+    use crate::wire::ReadKind;
+
+    let source = "module m
+operator parse_entry<T>(x: T) -> result<i64, error>
+impl fn parse_entry(x: i64) -> i64 { when { return -x } }
+fn required_value(x: i64, decode: fn(i64) -> result<i64, error>) -> i64 => decode(x)
+fn optional_value(x: i64, decode: fn(i64) -> result<i64, error>) -> i64? => decode(x)
+fn plain(x: i64) -> i64 => required_value(x, parse_entry)
+fn nullable(x: i64) -> i64? => optional_value(x, parse_entry)";
+    let program = program(&[("m.hgl", source)]);
+    for name in ["plain", "nullable"] {
+        let at = At::new(&program, name, 0);
+        let instance = crate::tests::returned_instance(&program, &at.instances, at.body);
+        let site = crate::selection::Site {
+            locals: &instance.body.locals,
+            statements: &instance.body.statements,
+            result: instance.signature.result.as_ref(),
+            ..at.site(false, true)
+        };
+        let run = crate::tests::value(&site, returned(&instance.body)).unwrap();
+        let reads: Vec<_> = run
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Wire(Wire {
+                    what: Wired::Read { reads, .. },
+                    ..
+                }) => Some(reads[0].kind),
+                _ => None,
+            })
+            .collect();
+        let [ReadKind::Tagged, read] = reads.as_slice() else {
+            panic!("{name}: expected a success tag followed by a read, got {reads:?}")
+        };
+        if name == "plain" {
+            assert!(matches!(read, ReadKind::Raised(_)));
+        } else {
+            assert_eq!(*read, ReadKind::OrNull);
+        }
+    }
+}
+
+/// FN-3, ERR-15: a lifted call taken as a nullable evaluates the whole result,
+/// as the call taken whole does. Only the form it publishes differs, so the
+/// two have one identity.
+#[test]
+fn a_lifted_result_is_evaluated_whole_in_both_forms() {
+    let source = "module m
+const fn attempt(n: i64) -> result<i64, error> => ok(n)
+fn whole(n: i64) -> result<i64, error> => attempt(n)
+fn nullable(n: i64) -> i64? => attempt(n)
+";
+    let program = program(&[("m.hgl", source)]);
+    for (name, reads) in [("whole", 0), ("nullable", 1)] {
+        let run = steps(&program, name);
+        let lifted = lifted(&run);
+        assert!(
+            matches!(lifted.result, Some(Type::Result { .. })),
+            "{name}: {:?}",
+            lifted.result
+        );
+        assert_eq!(lifted.call.publishes.len(), reads, "{name}");
+        assert!(
+            (lifted.call.publishes.iter()).all(|read| read.kind == wire::ReadKind::OrNull),
+            "{name}"
+        );
+        let [
+            hgl_analyser::hir::Stmt::Return {
+                value: Some(value), ..
+            },
+        ] = lifted.body.statements.as_slice()
+        else {
+            panic!("{name} returns the call")
+        };
+        assert!(
+            matches!(value.kind, hgl_analyser::hir::ExprKind::Call { .. }),
+            "{name}"
+        );
+    }
+}
+
+/// FN-3, ERR-15: a node given a saved result as its nullable is the node
+/// itself, after a read of its own, as where the call gives the nullable. A
+/// read that can fail stays at the consumer, also beside such a one.
+#[test]
+fn a_saved_result_taken_as_a_nullable_is_read_before_its_consumer() {
+    use crate::wire::ReadKind;
+    let source = "module m
+fn tell(p: i64?) -> i64 { when { return 1 } }
+fn both(n: i64, p: i64?) -> i64 { when { return n } }
+fn nullable(r: result<i64, error>) -> i64 => tell(r)
+fn mixed(r: result<i64, error>, n: i64?) -> i64 => both(n, r)
+";
+    let program = program(&[("m.hgl", source)]);
+    for (name, variant) in [("nullable", false), ("mixed", true)] {
+        let run = steps(&program, name);
+        let [
+            Step::Wire(Wire {
+                what: Wired::Read { reads, .. },
+                ..
+            }),
+            Step::Wire(Wire {
+                what: Wired::Call { call },
+                ..
+            }),
+        ] = run.as_slice()
+        else {
+            panic!("{name}: a read, then its consumer")
+        };
+        assert!(
+            matches!(reads.as_slice(), [read] if read.kind == ReadKind::OrNull),
+            "{name}"
+        );
+        assert_eq!(call.variant.is_some(), variant, "{name}");
+        assert_eq!(call.inputs[0].reads.is_empty(), !variant, "{name}");
+        assert!(call.inputs.last().unwrap().reads.is_empty(), "{name}");
     }
 }
 
@@ -911,6 +969,7 @@ fn atomic_input(shape: atomic<Shape>) -> atomic<Round?> => shape as Round
                 of: Ok(Operand::Local { local: 0 }),
                 ty: Type::Named { name, .. },
                 operation,
+                ..
             }, ..
         })] if *operation == expected && name == "Round"),
             "{run:#?}"
@@ -1059,6 +1118,7 @@ fn lifted(shape: atomic<Shape>) -> bool => shape is Round
                     of: Ok(Operand::Temp { .. }),
                     ty: Type::Named { name, .. },
                     operation: asked,
+                    ..
                 },
                 gives: None,
                 ..
@@ -1173,6 +1233,198 @@ fn fixed_end(round: Round, square: Square) -> Shape {
             } else {
                 Ok(Shape::Null)
             },
+            "{name}"
+        );
+    }
+}
+
+/// EXPR-6, ERR-12: the guard owns the read even inside an argument,
+/// a projection, a conditional arm or the statements of a block.
+#[test]
+fn nested_payload_reads_select_a_child_graph() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+const fn positive(p: tuple<i64, i64>) -> bool => p[0] > 0
+fn field(q: Quote?) -> bool => q != null && q.bid > 3
+fn alias_bid(q: Quote?) -> bool => q != null && ({
+    let current = q
+    current.bid > 3
+})
+fn alias_number(x: i64?) -> bool => x != null && ({
+    let current = x
+    current > 3
+})
+fn block_base(q: Quote?) -> bool => q != null && ({ q }).bid > 3
+fn chosen_base(c: bool, q: Quote?, r: Quote?) -> bool =>
+    q != null && (if c { r } else { q }).bid > 3
+fn negated(q: Quote?) -> bool => !(q == null) && q.bid > 3
+fn reversed(q: Quote?) -> bool => !(q != null) || q.bid > 3
+fn pair(x: i64?) -> bool => x != null && positive((x, 1))
+fn arm(c: bool, x: i64?) -> bool => x == null || (if c { x > 3 } else { false })
+fn inside(x: i64?) -> bool => x != null && ({
+    let greater = x > 3
+    greater
+})
+"#,
+    )]);
+    for name in [
+        "field",
+        "pair",
+        "arm",
+        "inside",
+        "alias_bid",
+        "alias_number",
+        "block_base",
+        "chosen_base",
+        "negated",
+        "reversed",
+    ] {
+        let at = At::new(&program, name, 0);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        assert!(
+            matches!(run.steps.last(), Some(Step::Selection(_))),
+            "{name}"
+        );
+    }
+}
+
+/// EXPR-3, ERR-12, CTRL-10: a let can bind a block or a conditional. Its
+/// reads are guarded when every connection it can come from is tested.
+#[test]
+fn a_let_is_guarded_when_all_its_sources_are_tested() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn block(q: Quote?) -> bool => q != null && ({
+    let current = { q }
+    current.bid > 3
+})
+fn inner_let(q: Quote?) -> bool => q == null || ({
+    let current = {
+        let inner = q
+        inner
+    }
+    current.bid > 3
+})
+fn projected(q: Quote?) -> bool => q != null && ({
+    let inner = q
+    inner
+}).bid > 3
+fn both(c: bool, a: Quote?, b: Quote?) -> bool => a != null && b != null && ({
+    let current = if c { a } else { b }
+    current.bid > 3
+})
+fn one(c: bool, a: Quote?, b: Quote?) -> bool => a != null && ({
+    let current = if c { a } else { b }
+    current.bid > 3
+})
+fn absent(c: bool, a: Quote?) -> bool => a != null && ({
+    let current = if c { a } else { null }
+    current.bid > 3
+})
+"#,
+    )]);
+    for (name, guarded) in [
+        ("block", true),
+        ("inner_let", true),
+        ("projected", true),
+        ("both", true),
+        ("one", false),
+        ("absent", false),
+    ] {
+        let at = At::new(&program, name, 0);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        assert_eq!(
+            matches!(run.steps.last(), Some(Step::Selection(_))),
+            guarded,
+            "{name}"
+        );
+    }
+}
+
+/// EXPR-6, CTRL-14: a selected operand cannot own an assignment.
+#[test]
+fn a_guarded_operand_that_rebinds_is_refused() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn change(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && ({
+        y = x + 1
+        y > 3
+    })
+}
+"#,
+    )]);
+    let at = At::new(&program, "change", 1);
+    let error = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap_err();
+    assert_eq!(error.reason, &crate::reasons::GUARDED_ASSIGNMENT);
+}
+
+/// ERR-12, EXPR-6: even without an intervening assignment, testing a
+/// var supplies no proof. The lifted operator keeps the contextual read.
+#[test]
+fn a_var_is_not_a_presence_guard() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn above(a: i64?) -> bool {
+    var x: i64? = a
+    return x != null && x > 3
+}
+"#,
+    )]);
+    let at = At::new(&program, "above", 1);
+    let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+    assert!(
+        !run.steps
+            .iter()
+            .any(|step| matches!(step, Step::Selection(_)))
+    );
+    assert!(matches!(
+        run.steps.last(),
+        Some(Step::Wire(Wire {
+            what: Wired::Lifted { .. },
+            ..
+        }))
+    ));
+}
+
+/// EXPR-6, ERR-12, FN-15. A by-value argument leaves the entire
+/// continuation, including independent calls, inside the presence branch.
+#[test]
+fn anonymous_value_arguments_keep_the_guard() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+struct Quote { bid: i64 }
+fn sibling(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && (fn(b: i64) -> bool => 10 // b > 0)(y) && x > 3
+}
+fn sibling_bid(c: i64, q: Quote?) -> bool {
+    var y = c
+    return q != null && (fn(b: i64) -> bool => 10 // b > 0)(y) && q.bid > 3
+}
+fn guarded_direct(c: i64, x: i64?) -> bool {
+    var y = c
+    return x != null && (fn(a: i64, b: i64) -> bool => a > b)(x, y)
+}
+fn guarded_bid(c: i64, q: Quote?) -> bool {
+    var y = c
+    return q != null && (fn(a: i64, b: i64) -> bool => a > b)(q.bid, y)
+}
+"#,
+    )]);
+    for name in ["sibling", "sibling_bid", "guarded_direct", "guarded_bid"] {
+        let at = At::new(&program, name, 1);
+        let run = crate::tests::value(&at.site(false, true), returned(at.body)).unwrap();
+        assert!(
+            matches!(run.steps.last(), Some(Step::Selection(_))),
             "{name}"
         );
     }

@@ -2,7 +2,7 @@
 //! lowering gives a target (CTRL-2, CTRL-3, CTRL-5, CTRL-6, CTRL-13,
 //! CTRL-14, FN-9).
 
-use hgl_analyser::hir::{Body, Expr, ExprKind, Stmt, ValueCategory};
+use hgl_analyser::hir::{Body, Expr, ExprKind, LabelValue, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Program};
 
 use crate::instances::{CallableLimits, Instances};
@@ -35,7 +35,11 @@ struct At<'p> {
 
 impl<'p> At<'p> {
     fn new(program: &'p Program, name: &str, index: usize) -> Self {
-        let body = body(program, "m", name);
+        Self::of(program, name, index, body(program, "m", name))
+    }
+
+    /// The same of another form of the body.
+    fn of(program: &'p Program, name: &str, index: usize, body: &'p Body) -> Self {
         let signature = signature(program, "m", name);
         let mut bound: Vec<usize> = (0..body.locals.len())
             .filter(|&local| body.locals[local].kind == LocalKind::Parameter)
@@ -380,14 +384,6 @@ fn choose_anonymous(enabled: bool, pulse: i64) -> i64 {
     }, pulse) }
     return pulse
 }
-fn bad(pulse: i64) -> i64 {
-    let n = 1 // 0
-    return pulse + n
-}
-fn choose_bad(enabled: bool, pulse: i64) -> i64 {
-    if enabled { return apply_graph(bad, pulse) }
-    return pulse
-}
 fn choose_aliases(enabled: bool, pulse: i64) -> i64 {
     inject global_state
     let first = global_state
@@ -422,7 +418,7 @@ fn a_switch_that_assigns_a_var_gives_it() {
         .branches
         .iter()
         .map(|branch| match &branch.key {
-            Key::Label(_) => "label",
+            Key::Label(..) => "label",
             Key::Default => "default",
             _ => "other",
         })
@@ -433,7 +429,6 @@ fn a_switch_that_assigns_a_var_gives_it() {
             matches!(branch.sources.as_slice(), [Operand::Local { local }] if *local == at.local("selected"))
         );
         assert!(branch.declares.is_empty());
-        assert!(!branch.built.on_activation());
     }
 }
 
@@ -495,6 +490,13 @@ fn fixed(const b: bool, x: i64) -> i64 {
         case false: return -x
     }
 }
+fn covered(const b: bool, x: i64) -> i64 {
+    switch b {
+        case true: return x
+        case false: return -x
+        default: {}
+    }
+}
 fn partial(open: bool, b: bool, x: i64) -> i64 {
     if open { return x }
     switch b { case true: return x }
@@ -503,9 +505,9 @@ fn partial(open: bool, b: bool, x: i64) -> i64 {
 "#,
     )]);
     let at = At::new(&program, "live", 0);
-    assert!(crate::graphs::always_returns(&program, &at.body.statements));
+    assert!(crate::graphs::always_returns(&at.body.statements));
     let at = At::new(&program, "fixed", 0);
-    assert!(crate::graphs::always_returns(&program, &at.body.statements));
+    assert!(crate::graphs::always_returns(&at.body.statements));
     let lowered = at.lower(0);
     let [Step::Choice(choice)] = lowered.steps.as_slice() else {
         panic!("expected wiring-time switch")
@@ -515,13 +517,48 @@ fn partial(open: bool, b: bool, x: i64) -> i64 {
         choice
             .arms
             .iter()
-            .all(|arm| matches!(arm.key, Key::Label(_)))
+            .all(|arm| matches!(arm.key, Key::Label(..)))
     );
+    // CTRL-6: the written default has no selector value left.
+    let at = At::new(&program, "covered", 0);
+    assert!(crate::graphs::always_returns(&at.body.statements));
+    let lowered = at.lower(0);
+    let [Step::Choice(choice)] = lowered.steps.as_slice() else {
+        panic!("expected wiring-time switch")
+    };
+    assert_eq!(choice.arms.len(), 2);
     let at = At::new(&program, "partial", 0);
-    assert!(!crate::graphs::always_returns(
-        &program,
-        &at.body.statements[1..2]
-    ));
+    assert!(!crate::graphs::always_returns(&at.body.statements[1..2]));
+}
+
+/// CTRL-5, CTRL-14 (#4425): what follows a `return` is not reached, so a
+/// branch that returns before a dead tail does not go on with what follows.
+#[test]
+fn a_branch_that_returns_before_a_dead_tail_does_not_go_on() {
+    for arm in [
+        "return if c {\n return 3\n 0\n } else {\n return 4\n 0\n }",
+        "if c {\n return 3\n 0\n } else {\n return 4\n 0\n }",
+        "switch c {\n case true: return 3\n case false: return 4\n }\n 0",
+    ] {
+        let source = format!(
+            "module m\nfn guarded(const c: bool, open: bool, x: i64) -> i64 {{\n\
+             if open {{\n {arm}\n }}\n return x\n}}\n"
+        );
+        let program = program(&[("m.hgl", source.as_str())]);
+        let at = At::new(&program, "guarded", 0);
+        let arms = continuation_arms(&program, &at.body.statements[0]).expect("it returns");
+        assert!(crate::graphs::always_returns(&arms[0]), "{arm}");
+        assert!(!crate::graphs::always_returns(&arms[1]), "{arm}");
+        let (selection, ends) = selection(at.lower(0));
+        assert!(ends, "{arm}");
+        // The branch has its own statements alone, and the other has `return x`.
+        assert_eq!(
+            selection.branches[0].body.body.len(),
+            arms[0].len(),
+            "{arm}"
+        );
+        assert_eq!(selection.branches[1].body.body.len(), 1, "{arm}");
+    }
 }
 
 /// CTRL-5, CTRL-14: a `return` in a branch makes the selection the
@@ -606,10 +643,7 @@ fn partial(open: bool, side: Side, value: i64) -> i64 {
             ..
         }))
     ));
-    assert!(crate::graphs::always_returns(
-        &program,
-        &at.body.statements[1..]
-    ));
+    assert!(crate::graphs::always_returns(&at.body.statements[1..]));
     // The early return: the `true` branch ends with the switch alone.
     let at = At::new(&program, "early", 0);
     let (early, _) = selection(at.lower(0));
@@ -625,16 +659,9 @@ fn partial(open: bool, side: Side, value: i64) -> i64 {
     ));
     // A label short of the enum can reach what follows.
     let at = At::new(&program, "partial", 0);
-    assert!(!crate::graphs::always_returns(
-        &program,
-        &at.body.statements[1..2]
-    ));
+    assert!(!crate::graphs::always_returns(&at.body.statements[1..2]));
     assert_eq!(
-        crate::graphs::continued(
-            &program,
-            &at.body.statements[1..2],
-            &at.body.statements[2..]
-        ),
+        crate::graphs::continued(&at.body.statements[1..2], &at.body.statements[2..]),
         at.body.statements[1..]
     );
 }
@@ -667,6 +694,7 @@ fn a_used_if_with_no_else_never_ticks_while_false() {
             panic!("a branch gives one connection")
         };
         assert_eq!(last.silent(source), silent);
+        assert_eq!(branch.idle(), silent);
     }
 }
 
@@ -706,285 +734,6 @@ fn branches_that_assign_nothing_give_nothing() {
     let (selection, ends) = selection(at.lower(0));
     assert!(!ends);
     assert!(selection.gives.is_empty());
-}
-
-/// ERR-5, FN-9: a branch that computes an ordinary value that may fail
-/// as it is composed says so; the other does not.
-#[test]
-fn a_branch_that_composes_a_fallible_value_says_so() {
-    let program = program(&[("m.hgl", SOURCE)]);
-    let at = At::new(&program, "observed", 0);
-    let (selection, _) = selection(at.lower(0));
-    let fallible: Vec<bool> = selection
-        .branches
-        .iter()
-        .map(|branch| branch.built.fallible.is_some())
-        .collect();
-    assert_eq!(fallible, [true, false]);
-}
-
-/// CTRL-2, CTRL-6, FN-9, ERR-5: a wiring-time switch with a possible miss
-/// defers its temporal arm. A default, covering labels, or a temporal
-/// selector leaves the arm precompiled when its other work is infallible.
-#[test]
-fn a_wiring_switch_that_can_miss_defers_its_temporal_arm() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-enum Mode { on, off }
-fn partial(open: bool, const choice: bool) -> i64 {
-    if open { switch choice { case true: return 1 } }
-    return 0
-}
-fn with_default(open: bool, const choice: i64) -> i64 {
-    if open { switch choice { case 1: return 1
-        default: return 2 } }
-    return 0
-}
-fn both_bools(open: bool, const choice: bool) -> i64 {
-    if open { switch choice { case true: return 1
-        case false: return 2 } }
-    return 0
-}
-fn all_members(open: bool, const choice: Mode) -> i64 {
-    if open { switch choice { case .on: return 1
-        case .off: return 2 } }
-    return 0
-}
-fn temporal(open: bool, choice: i64) -> i64 {
-    if open { switch choice { case 1: return 1 } }
-    return 0
-}
-"#,
-    )]);
-    for (name, deferred) in [
-        ("partial", true),
-        ("with_default", false),
-        ("both_bools", false),
-        ("all_members", false),
-        ("temporal", false),
-    ] {
-        let at = At::new(&program, name, 0);
-        let (selection, _) = selection(at.lower(0));
-        assert_eq!(
-            selection.branches[0].built.on_activation(),
-            deferred,
-            "{name}"
-        );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
-    }
-}
-
-/// FN-9, CTRL-2: wiring-time work an arm composes defers the arm until it
-/// is selected where it may fail: a null read (ERR-12), a raised result
-/// (ERR-15), an enum made from a number (TYPE-7), a literal naming a zone,
-/// whose catalog membership the provider checks (LEX-12), a property that a
-/// provider's function gives (NATIVE-6), and a non-empty set or dictionary
-/// with `any` keys (TYPE-1, `key.unstable`). The infallible forms leave the arm precompiled.
-#[test]
-fn fallible_ordinary_work_in_an_arm_defers_it() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-enum Mode { on, off }
-fn scaled(value: i64, const by: i64) -> i64 { when { return value + by } }
-fn moded(value: i64, const mode: Mode) -> i64 { when { return value } }
-fn zoned(value: i64, const zone: timezone) -> i64 { when { return value } }
-fn dated(value: i64, const day: date) -> i64 { when { return value } }
-fn held(value: i64, const keys: set<any>) -> i64 { when { return value } }
-fn keyed(value: i64, const keys: dict<any, i64>) -> i64 { when { return value } }
-fn plain_set(value: i64, const keys: set<i64>) -> i64 { when { return value } }
-native type Wire { number: i64 }
-fn property(open: bool, n: i64, const one: Wire) -> i64 {
-    if open { return scaled(n, one.number) }
-    return n
-}
-fn null_read(open: bool, n: i64, const opt: i64? = null) -> i64 {
-    if open { return scaled(n, opt) }
-    return n
-}
-fn raised(open: bool, n: i64, const r: result<i64, error>) -> i64 {
-    if open { return scaled(n, r) }
-    return n
-}
-fn enum_from(open: bool, n: i64, const m: i64) -> i64 {
-    if open { return moded(n, Mode(m)) }
-    return n
-}
-fn zoned_literal(open: bool, n: i64) -> i64 {
-    if open { return zoned(n, @[Nowhere/Atlantis]) }
-    return n
-}
-fn any_set(open: bool, n: i64, const k: any = 1.5) -> i64 {
-    if open { return held(n, {k,}) }
-    return n
-}
-fn any_dict(open: bool, n: i64, const k: any = 1.5) -> i64 {
-    if open { return keyed(n, {k: 1}) }
-    return n
-}
-fn member(open: bool, n: i64) -> i64 {
-    if open { return moded(n, Mode.on) }
-    return n
-}
-fn local(open: bool, n: i64, const by: i64) -> i64 {
-    if open { return scaled(n, by) }
-    return n
-}
-fn unzoned(open: bool, n: i64) -> i64 {
-    if open { return dated(n, @2026-01-01) }
-    return n
-}
-fn typed_set(open: bool, n: i64, const k: i64) -> i64 {
-    if open { return plain_set(n, {k,}) }
-    return n
-}
-"#,
-    )]);
-    for (name, deferred) in [
-        ("property", true),
-        ("null_read", true),
-        ("raised", true),
-        ("enum_from", true),
-        ("zoned_literal", true),
-        ("any_set", true),
-        ("any_dict", true),
-        ("member", false),
-        ("local", false),
-        ("unzoned", false),
-        ("typed_set", false),
-    ] {
-        let at = At::new(&program, name, 0);
-        let (selection, _) = selection(at.lower(0));
-        assert_eq!(
-            selection.branches[0].built.on_activation(),
-            deferred,
-            "{name}"
-        );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
-    }
-}
-
-/// CTRL-2, FN-9, RUN-4, UNIT-7, TYPE-5 (#2125): a construction in an arm
-/// that leaves out a field whose default may fail (a literal naming a zone,
-/// LEX-12; a non-empty `set<any>`, TYPE-1; an enum made from a number,
-/// TYPE-7) defers the arm, including where the field is inherited or its
-/// struct is generic. A field given, or a default that cannot fail, leaves
-/// the arm precompiled.
-#[test]
-fn fallible_omitted_field_default_in_an_arm_defers_it() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-enum Mode { on, off }
-struct BadZone { zone: timezone = @[Nowhere/Atlantis] }
-abstract struct Zoned { zone: timezone = @[Nowhere/Atlantis] }
-const fn nine() -> i64 => 9
-struct BadSet { keys: set<any> = {1.5,} }
-struct BadEnum { mode: Mode = Mode(nine()) }
-struct Inherited: Zoned { n: i64 = 0 }
-struct Generic<T> {
-    value: T? = null
-    zone: timezone = @[Nowhere/Atlantis]
-}
-struct Plain {
-    n: i64 = 1
-    mode: Mode = Mode.on
-}
-fn zoned(value: i64, const at: BadZone) -> i64 { when { return value } }
-fn held(value: i64, const at: BadSet) -> i64 { when { return value } }
-fn moded(value: i64, const at: BadEnum) -> i64 { when { return value } }
-fn inherited(value: i64, const at: Inherited) -> i64 { when { return value } }
-fn generic(value: i64, const at: Generic<i64>) -> i64 { when { return value } }
-fn plain(value: i64, const at: Plain) -> i64 { when { return value } }
-fn bad_zone(open: bool, n: i64) -> i64 {
-    if open { return zoned(n, BadZone()) }
-    return n
-}
-fn bad_set(open: bool, n: i64) -> i64 {
-    if open { return held(n, BadSet()) }
-    return n
-}
-fn bad_enum(open: bool, n: i64) -> i64 {
-    if open { return moded(n, BadEnum()) }
-    return n
-}
-fn bad_inherited(open: bool, n: i64) -> i64 {
-    if open { return inherited(n, Inherited(n: 2)) }
-    return n
-}
-fn bad_generic(open: bool, n: i64) -> i64 {
-    if open { return generic(n, Generic<i64>(value: 1)) }
-    return n
-}
-fn given_zone(open: bool, n: i64, const z: timezone) -> i64 {
-    if open { return zoned(n, BadZone(zone: z)) }
-    return n
-}
-fn plain_defaults(open: bool, n: i64) -> i64 {
-    if open { return plain(n, Plain()) }
-    return n
-}
-"#,
-    )]);
-    for (name, deferred) in [
-        ("bad_zone", true),
-        ("bad_set", true),
-        ("bad_enum", true),
-        ("bad_inherited", true),
-        ("bad_generic", true),
-        ("given_zone", false),
-        ("plain_defaults", false),
-    ] {
-        let at = At::new(&program, name, 0);
-        let (selection, _) = selection(at.lower(0));
-        assert_eq!(
-            selection.branches[0].built.on_activation(),
-            deferred,
-            "{name}"
-        );
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
-    }
-}
-
-/// CTRL-2, CTRL-6, FN-9, ERR-5: a nested temporal selection composes its
-/// condition or selector now and defers fallible work within its arms.
-#[test]
-fn a_temporal_selection_checks_its_key_during_enclosing_composition() {
-    let program = program(&[(
-        "m.hgl",
-        r#"module m
-fn key(open: bool, const choice: i64) -> bool {
-    switch choice { case 1: return open }
-    return open
-}
-fn if_key(open: bool, const choice: i64) -> i64 {
-    return if key(open, choice) { 1 } else { 0 }
-}
-fn switch_key(open: bool, const choice: i64) -> i64 {
-    switch key(open, choice) {
-        case true: return 1
-        default: return 0
-    }
-}
-fn switch_arm(open: bool, const choice: i64) {
-    switch open {
-        case true:
-            switch choice { case 1: let accepted = 1 }
-    }
-}
-"#,
-    )]);
-    for (name, eager_failure) in [
-        ("if_key", true),
-        ("switch_key", true),
-        ("switch_arm", false),
-    ] {
-        let at = At::new(&program, name, 0);
-        let fallible =
-            crate::graphs::computed_while_built(&program, &at.instances, &at.body.statements, &[]);
-        assert_eq!(fallible.is_some(), eager_failure, "{name}");
-    }
 }
 
 /// CTRL-10, CTRL-14: a `let` of an `if` a branch of which returns is a
@@ -1504,43 +1253,531 @@ fn incomplete_branches_report_the_reason_and_location() {
     assert!(ends);
 }
 
-/// FN-9, FN-17: follow the lowered graph callback to its injection. Its
-/// sibling stays eager. Neither arm captures the store from the parent.
+/// FN-9, CRUN-7: a store that a branch names of the graph around it, under each of its
+/// names, is no configuration: the branch binds it. One that a graph called in
+/// the branch injects is not of the graph around it.
 #[test]
-fn store_reached_through_a_specialization_waits_for_activation() {
+fn a_branch_binds_the_store_under_each_name() {
     let program = program(&[("m.hgl", SOURCE)]);
-    let at = At::new(&program, "store_and_node", 0);
-    let (selection, _) = selection(at.lower(0));
-    assert!(selection.captures.stores.is_empty());
-    let built = &selection.branches[0].built;
-    assert!(built.live_store && built.on_activation());
-    assert!(!selection.branches[1].built.on_activation());
-}
-
-/// FN-9, FN-17, ERR-5: the anonymous graph body, the fallible named
-/// specialization and the captured store aliases all require activation.
-#[test]
-fn activation_follows_callbacks_and_preserves_store_aliases() {
-    let program = program(&[("m.hgl", SOURCE)]);
-    for (name, index, store) in [
-        ("choose_anonymous", 0, true),
-        ("choose_bad", 0, false),
-        ("choose_aliases", 3, true),
+    for (name, index, stores) in [
+        ("store_and_node", 0, &[][..]),
+        ("choose_anonymous", 0, &[]),
+        ("choose_aliases", 3, &["first", "second"]),
     ] {
         let at = At::new(&program, name, index);
         let (selection, _) = selection(at.lower(index));
-        let built = &selection.branches[0].built;
-        assert!(built.on_activation(), "{name}");
-        assert_eq!(built.live_store, store, "{name}");
-        if name == "choose_bad" {
-            assert!(built.fallible.is_some());
-        }
-        if name == "choose_aliases" {
-            assert_eq!(selection.captures.stores, at.locals(&["first", "second"]));
-            assert!(selection.captures.configured.is_empty());
-        }
-        assert!(!selection.branches[1].built.on_activation(), "{name}");
+        assert_eq!(selection.captures.stores, at.locals(stores), "{name}");
+        assert!(selection.captures.configured.is_empty(), "{name}");
     }
+}
+
+/// FN-3, CTRL-5 (#4096): what follows a returning selection is marked where it
+/// makes a call that wiring makes once, and several branches reach it or one
+/// after the first that goes on has such a call too. Those are rehearsed in the
+/// second case alone. A node, a lifted call and arithmetic make none.
+#[test]
+fn calls_that_wiring_makes_once_are_ordered() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn told(n: i64, const k: i64) -> i64 { when { return n * k } }
+const fn kept(store: GlobalState) -> i64 {
+    put(store, "k", 1)
+    return 2
+}
+fn noted(n: i64) -> i64 {
+    inject global_state
+    return told(n, kept(global_state))
+}
+fn nested(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return noted(n)
+}
+fn cased(choice: i64, n: i64) -> i64 {
+    switch choice {
+        case 1: return n
+        case 2: let two = 2
+        default: let more = 3
+    }
+    return noted(n)
+}
+fn valued(b: bool, c: bool, n: i64) -> i64 {
+    let from = if b {
+        if c { return n }
+        n
+    } else { noted(n) }
+    return noted(from)
+}
+fn returns_last(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else { return noted(n) }
+    return noted(n)
+}
+fn returns_first(b: bool, n: i64) -> i64 {
+    if b { return noted(n) }
+    return noted(n)
+}
+fn given(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else { return noted(n) }
+    return apply(noted, n)
+}
+fn apply(step: fn(i64) -> i64, n: i64) -> i64 => step(n)
+fn printed(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    debug_print("after")
+    return n
+}
+fn quiet(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } } else { let k = 6 // 2 }
+    return told(n, 3) + n
+}
+fn harmless(b: bool, c: bool, n: i64, const k: i64?) -> i64 {
+    if b { if c { return n } } else { let known = k != null && true }
+    return told(n, 3) + n
+}
+fn boxed(b: bool, n: i64, const x: any, const y: any) -> i64 {
+    if b { let k = 1 } else {
+        let k = if x == y { 2 } else { 3 }
+        return n + k
+    }
+    debug_print("after")
+    return n
+}
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+fn open_test(b: bool, shape: Shape, n: i64) -> i64 {
+    if b { let k = 1 } else {
+        if shape is Round { return n }
+        return n
+    }
+    debug_print("after")
+    return n
+}
+fn open_cast(b: bool, shape: Shape, n: i64) -> i64 {
+    if b { let k = 1 } else {
+        let round = shape as Round
+        return n
+    }
+    debug_print("after")
+    return n
+}
+const fn area(shape: Shape) -> i64 => 1
+fn open_lift(b: bool, shape: Shape, n: i64) -> i64 {
+    if b { let k = 1 } else { return area(shape) }
+    debug_print("after")
+    return n
+}
+fn passed(n: i64) -> i64 => n
+fn one_graph_more(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else { return passed(n) }
+    debug_print("after")
+    return n
+}
+const d: i64 = 0
+fn branch_fails(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else {
+        let q = 6 // d
+        return n + q
+    }
+    debug_print("after")
+    return n
+}
+fn tail_fails(b: bool, n: i64) -> i64 {
+    if b { let k = 1 } else {
+        debug_print("second")
+        return n
+    }
+    let q = 6 // d
+    return n + q
+}
+fn both_can_fail(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } } else { let k = 6 // 2 }
+    return told(n, 6 // 3) + n
+}
+fn unmatched(b: bool, n: i64, const mode: i64) -> i64 {
+    if b { let k = 1 } else {
+        switch mode { case 1: return n }
+        return n
+    }
+    debug_print("after")
+    return n
+}
+const fn noisy() -> i64 {
+    debug_print("default")
+    return 2
+}
+fn by_default(n: i64, const k: i64 = noisy()) -> i64 { when { return n * k } }
+fn omitted(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return by_default(n)
+}
+fn not_omitted(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return by_default(n, 3)
+}
+struct Scale { k: i64 = noisy() }
+fn scaled(n: i64, const by: Scale) -> i64 { when { return n * by.k } }
+fn omitted_field(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return scaled(n, Scale())
+}
+fn labelled(n: i64, const text: str) -> i64 { when { return n } }
+fn clocked(b: bool, c: bool, n: i64) -> i64 {
+    if b { if c { return n } }
+    return labelled(n, format("{wall_time}"))
+}
+native type Wire { side: i64 }
+fn property(b: bool, c: bool, n: i64, const wire: Wire) -> i64 {
+    if b { if c { return n } }
+    return told(n, wire.side)
+}
+fn doubled(n: i64) -> i64 => n * 2
+fn argument(b: bool, n: i64) -> i64 {
+    return doubled(if b { n } else {
+        debug_print("second")
+        return 1
+    })
+}
+fn argument_followed(b: bool, n: i64) -> i64 {
+    let from = doubled(if b { n } else {
+        debug_print("second")
+        return 1
+    })
+    debug_print("after")
+    return from
+}
+"#,
+    )]);
+    for (name, wanted) in [
+        ("nested", Some(false)),
+        ("cased", Some(false)),
+        ("valued", Some(true)),
+        ("returns_last", Some(true)),
+        ("returns_first", None),
+        ("given", Some(true)),
+        ("printed", Some(false)),
+        ("quiet", Some(true)),
+        ("harmless", None),
+        ("boxed", Some(true)),
+        ("open_test", Some(true)),
+        ("open_cast", Some(true)),
+        ("open_lift", Some(true)),
+        ("one_graph_more", Some(true)),
+        ("branch_fails", Some(true)),
+        ("tail_fails", Some(true)),
+        ("both_can_fail", Some(true)),
+        ("unmatched", Some(true)),
+        ("omitted", Some(false)),
+        ("not_omitted", None),
+        ("omitted_field", Some(false)),
+        ("clocked", Some(false)),
+        ("property", Some(false)),
+        ("argument", Some(true)),
+        ("argument_followed", Some(true)),
+    ] {
+        let written = body(&program, "m", name);
+        let held = crate::each::expand_returning_loops(&program, written, 128).unwrap();
+        let at = At::of(&program, name, 0, &held);
+        let mut walked = at.lower(0);
+        // An `if` given as an argument stands in a block.
+        while let [Step::Block(block)] = walked.steps.as_slice() {
+            let ends = walked.ends;
+            walked = block.body[0].clone();
+            assert_eq!(walked.ends, ends, "{name}");
+        }
+        let (selection, ends) = selection(walked);
+        assert!(ends, "{name}");
+        let shared = selection.shared.as_ref();
+        assert_eq!(shared.map(|shared| shared.rehearsed), wanted, "{name}");
+        // Each branch that goes on ends in a copy, with the mark.
+        let marks = selection.branches.iter().filter_map(|branch| {
+            match branch.body.body.last()?.steps.last()? {
+                Step::Block(block) => block.shared,
+                _ => None,
+            }
+        });
+        for mark in marks {
+            assert_eq!(Some(mark), shared.map(|shared| shared.mark), "{name}");
+        }
+    }
+}
+
+/// CTRL-14, TIME-9a.1: a binding of a plain abstract struct that the branches give
+/// what follows them is one connection there. Where it is reached in more than one
+/// way each branch is rehearsed, so that every copy knows the same of its struct.
+/// A binding on a path that returns first is none of these (CTRL-5).
+#[test]
+fn a_binding_that_several_branches_give_is_settled() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+struct Square : Shape { side: f64 }
+fn named(shape: Shape) -> str => shape.name
+fn outer(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { if c { return "r" } } else { shape = square }
+    return named(shape)
+}
+fn inner(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { return "r" } else { if c { shape = square } else { if b { return "s" } } }
+    return named(shape)
+}
+fn one_way(b: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { return "r" } else { shape = square }
+    return named(shape)
+}
+fn unread(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b { if c { return "r" } } else { shape = square }
+    return "s"
+}
+fn unbound(b: bool, c: bool, round: Round) -> str {
+    let shape: Shape = round
+    if b { if c { return "r" } }
+    return named(shape)
+}
+fn of_one_struct(b: bool, c: bool, round: Round, other: Round) -> str {
+    var shape = round
+    if b { if c { return "r" } } else { shape = other }
+    return shape.name
+}
+fn valued(b: bool, c: bool, round: Round, square: Square) -> str {
+    let shape: Shape = if b {
+        if c { return "r" }
+        round
+    } else { square }
+    return named(shape)
+}
+fn returned(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b {
+        if c {
+            shape = square
+            return named(shape)
+        }
+    }
+    return named(shape)
+}
+fn returned_case(n: i64, b: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b {
+        switch n {
+            case 1:
+                shape = square
+                return named(shape)
+            default: let k = 1
+        }
+    }
+    return named(shape)
+}
+fn returned_inside(b: bool, c: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    if b {
+        if c {
+            shape = square
+            if b { return "r" } else { return "s" }
+        }
+    }
+    return named(shape)
+}
+fn returned_beside(n: i64, b: bool, round: Round, square: Square) -> str {
+    var shape: Shape = round
+    var other: Shape = round
+    if b {
+        switch n {
+            case 1:
+                other = square
+                return named(other)
+            default: shape = square
+        }
+    }
+    return named(shape) + named(other)
+}
+"#,
+    )]);
+    // The marks of `graph`'s selections, outside in, with the names they settle.
+    fn found(statements: &[Statement], body: &Body, into: &mut Vec<(bool, Vec<String>)>) {
+        for step in statements.iter().flat_map(|statement| &statement.steps) {
+            match step {
+                Step::Selection(selection) => {
+                    into.extend(selection.shared.iter().map(|shared| {
+                        let names = shared.settles.iter();
+                        let names = names.map(|&local| body.locals[local].name.clone());
+                        (shared.rehearsed, names.collect())
+                    }));
+                    for branch in &selection.branches {
+                        found(&branch.body.body, body, into);
+                    }
+                }
+                Step::Block(block) => found(&block.body, body, into),
+                _ => {}
+            }
+        }
+    }
+    let shape = || vec!["shape".to_string()];
+    for (name, wanted) in [
+        ("outer", vec![(true, shape())]),
+        ("inner", vec![(true, shape())]),
+        ("one_way", vec![]),
+        ("unread", vec![]),
+        ("unbound", vec![]),
+        ("of_one_struct", vec![]),
+        ("valued", vec![(true, shape())]),
+        ("returned", vec![]),
+        ("returned_case", vec![]),
+        ("returned_inside", vec![]),
+        ("returned_beside", vec![(true, shape())]),
+    ] {
+        let written = body(&program, "m", name);
+        let at = written.statements.iter().position(|statement| {
+            matches!(
+                statement,
+                Stmt::Expr(Expr {
+                    kind: ExprKind::If { .. },
+                    ..
+                })
+            ) || matches!(
+                statement,
+                Stmt::Declare {
+                    value: Some(Expr {
+                        kind: ExprKind::If { .. },
+                        ..
+                    }),
+                    ..
+                }
+            )
+        });
+        let lowered = At::new(&program, name, at.unwrap()).lower(at.unwrap());
+        let mut settled = Vec::new();
+        found(&[lowered], written, &mut settled);
+        assert_eq!(settled, wanted, "{name}");
+    }
+}
+
+/// FN-3, EXPR-2, CTRL-5: where the second branch of a returning argument has work,
+/// the `if` has a `let` before its statement, at each depth and for each such
+/// argument, so that the first branch's value, the second branch and the rest of
+/// the statement stand in that order. Another keeps its statement as it is.
+#[test]
+fn a_returning_argument_is_held_where_its_second_branch_has_work() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+fn told(n: i64, const k: i64) -> i64 { when { return n * k } }
+fn sum(a: i64, b: i64) -> i64 { when { return a + b } }
+fn failures(b: bool, n: i64) -> i64 {
+    return told(if b { n } else { return told(n, 6 // 2) }, 6 // 3)
+}
+fn twice(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return told(n, 2) }, if c { n } else { return told(n, 3) })
+}
+fn second_only(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return 1 }, if c { n } else { return told(n, 3) })
+}
+fn first_only(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return told(n, 2) }, if c { n } else { return 1 })
+}
+fn neither(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return 1 }, if c { return 2 } else { n })
+}
+fn third_only(b: bool, c: bool, n: i64) -> i64 {
+    return sum(
+        if b { n } else { return 1 },
+        sum(if c { return 2 } else { n }, if b { n } else { return told(n, 3) }))
+}
+fn within(b: bool, c: bool, n: i64) -> i64 {
+    return told(if b { told(if c { n } else { return told(n, 3) }, 2) } else { return 1 }, 5)
+}
+fn refused(b: bool, n: i64) -> i64 {
+    return sum(told(n, 2), if b { n } else { return 1 })
+}
+fn first_returns(b: bool, n: i64) -> i64 {
+    return told(if b { return told(n, 6 // 2) } else { n }, 6 // 3)
+}
+fn no_work(b: bool, n: i64) -> i64 {
+    return told(if b { n } else { return 1 }, 6 // 3)
+}
+fn in_a_block(b: bool, c: bool, n: i64) -> i64 {
+    let from = if c { told(if b { n } else { return told(n, 2) }, 3) } else { n }
+    return from
+}
+"#,
+    )]);
+    let instances = crate::tests::typed(&program, crate::tests::LIMITS);
+    let held = |name: &str| {
+        let written = body(&program, "m", name);
+        let expanded = crate::each::expand_returning_loops(&program, written, 128).unwrap();
+        let new = &expanded.locals[written.locals.len()..];
+        assert!(new.iter().all(|local| local.kind == LocalKind::Let));
+        (expanded.statements.len(), new.len())
+    };
+    assert_eq!(held("failures"), (2, 1));
+    assert_eq!(held("twice"), (3, 2));
+    assert_eq!(held("first_returns"), (1, 0));
+    assert_eq!(held("no_work"), (1, 0));
+    // The block's value: its `let` is in the block.
+    assert_eq!(held("in_a_block"), (2, 1));
+    // One before it is held with it.
+    assert_eq!(held("second_only"), (3, 2));
+    assert_eq!(held("first_only"), (2, 1));
+    assert_eq!(held("neither"), (1, 0));
+    assert_eq!(held("third_only"), (4, 3));
+
+    // The whole graph of each is lowered, with no refusal left in it.
+    let refuses = |name: &str| {
+        let graph = crate::body::GraphBody::of(
+            &program,
+            &instances,
+            &crate::wire::readers::Collector::default(),
+            (signature(&program, "m", name), body(&program, "m", name)),
+            crate::tests::PASSES,
+        );
+        format!("{:?}", graph.expect("within the budget").graph).contains("VALUE_RETURN")
+    };
+    for name in [
+        "failures",
+        "twice",
+        "second_only",
+        "first_only",
+        "neither",
+        "third_only",
+        "first_returns",
+        "no_work",
+        "in_a_block",
+    ] {
+        assert!(!refuses(name), "{name}");
+    }
+    // An argument that acts before the `if`, or a branch that goes on and can also
+    // return, keeps the refusal.
+    for name in ["refused", "within"] {
+        assert!(refuses(name), "{name}");
+    }
+}
+
+/// FN-3, CTRL-2: each ordinary operation of an arm, one that may fail too, is a
+/// step of the arm's own graph, which is wired with the graph around it.
+#[test]
+fn ordinary_work_in_an_arm_stands_in_its_graph() {
+    let program = program(&[("m.hgl", SOURCE)]);
+    let at = At::new(&program, "observed", 0);
+    let (selection, _) = selection(at.lower(0));
+    let steps: Vec<_> = selection
+        .branches
+        .iter()
+        .map(|branch| {
+            branch
+                .body
+                .body
+                .iter()
+                .flat_map(|statement| &statement.steps)
+                .filter(|step| matches!(step, Step::Evaluate(_)))
+                .count()
+        })
+        .collect();
+    assert_eq!(steps, [1, 0]);
 }
 
 /// CTRL-7, CTRL-15: one pass uses the enclosing locals. Its temporal
@@ -1960,4 +2197,193 @@ fn a_refused_switch_keeps_its_labels() {
     };
     let labels: Vec<_> = cases.iter().map(|case| case.label.clone()).collect();
     assert_eq!(first, labels);
+}
+
+/// CTRL-5, CTRL-15: a range of no pass costs neither a pass nor a map of the
+/// locals around it.
+#[test]
+fn an_empty_range_that_returns_is_dropped() {
+    use crate::each::expand_returning_loops;
+    use crate::work::{Work, counted};
+
+    let source = |loops: usize, end: usize| {
+        let mut text = "module m\nfn empties(key: bool) -> i64 {\n".to_string();
+        for index in 0..loops {
+            let end = if index == 0 { end } else { 0 };
+            text += &format!("    for i{index} in 0..<{end} {{ if key {{ return i{index} }} }}\n");
+        }
+        text + "    return 0\n}\n"
+    };
+    for loops in [32, 64] {
+        let program = program(&[("m.hgl", &source(loops, 0))]);
+        let written = body(&program, "m", "empties");
+        let (expanded, slots) = counted(Work::RemappedLocal, || {
+            expand_returning_loops(&program, written, 0).unwrap()
+        });
+        assert_eq!(slots, 0);
+        assert_eq!(expanded.locals, written.locals);
+        assert!(matches!(
+            expanded.statements.as_slice(),
+            [Stmt::Return { .. }]
+        ));
+    }
+    // One pass is over a budget of none, and has an item of its own.
+    let program = program(&[("m.hgl", &source(3, 1))]);
+    let written = body(&program, "m", "empties");
+    let refused = expand_returning_loops(&program, written, 0).unwrap_err();
+    assert_eq!(refused.reason, &reasons::PASS_EXPANSION_LIMIT);
+    let expanded = expand_returning_loops(&program, written, 1).unwrap();
+    assert_eq!(expanded.locals.len(), written.locals.len() + 1);
+}
+
+/// CTRL-6, UNIT-13: a label has the value it comes to, also through constants.
+#[test]
+fn a_label_has_its_resolved_value() {
+    let source = "module m
+const sum: i64 = 1 + 1
+const alias: i64 = sum + 1
+const again: i64 = alias
+fn numbers(n: i64, x: i64) -> i64 {
+    switch n {
+        case -7: { return x }
+        case sum: { return x }
+        case again: { return x }
+        default: { return x }
+    }
+}
+";
+    let program = program(&[("m.hgl", source)]);
+    let (chosen, _) = selection(At::new(&program, "numbers", 0).lower(0));
+    let values: Vec<_> = chosen
+        .branches
+        .iter()
+        .filter_map(|branch| match &branch.key {
+            Key::Label(_, value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(values, [-7, 2, 3].map(|value| Some(LabelValue::Int(value))));
+}
+
+/// CTRL-6, CTRL-15, SVC-11: selecting a known arm leaves its body
+/// as the sole default in the graph, with no labels left to cover it.
+#[test]
+fn service_planning_keeps_the_selected_body_of_a_covered_switch() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+mesh price(id: str) -> result<i64, error> => ok(1)
+fn pick(x: i64) -> i64 {
+    switch true {
+        case true: return x
+        case false: return -x
+    }
+}
+",
+    )]);
+    let at = At::new(&program, "pick", 0);
+    let graph = crate::body::GraphBody::of(
+        &program,
+        &at.instances,
+        &at.readers,
+        (signature(&program, "m", "pick"), at.body),
+        crate::tests::PASSES,
+    )
+    .unwrap();
+    let [Step::Choice(choice)] = graph.graph.body[0].steps.as_slice() else {
+        panic!("expected an ordinary switch")
+    };
+    let [arm] = choice.arms.as_slice() else {
+        panic!("expected only the selected arm")
+    };
+    assert!(matches!(arm.key, Key::Default));
+    assert!(!arm.body.is_empty());
+}
+
+/// FN-3, FN-9, CTRL-6: a covered temporal default still wires its
+/// ordinary switch, but need not return or initialise the result variable.
+#[test]
+fn a_covered_temporal_default_wires_without_contributing_an_exit() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn pick(b: bool, x: i64, const choice: i64) -> i64 {
+    switch b {
+        case true: return x
+        case false: return x
+        default: switch choice { case 1: return x }
+    }
+}
+fn assigned(b: bool, x: i64) -> i64 {
+    var y: i64
+    switch b {
+        case true: y = x
+        case false: y = -x
+        default: {}
+    }
+    return y
+}
+",
+    )]);
+    let (pick, _) = selection(At::new(&program, "pick", 0).lower(0));
+    let last = pick.branches.last().unwrap();
+    assert!(matches!(last.key, Key::Default));
+    let [Step::Choice(inner)] = last.body.body[0].steps.as_slice() else {
+        panic!("expected the default's wiring switch")
+    };
+    assert!(matches!(inner.arms.last().unwrap().key, Key::Unmatched));
+    let at = At::new(&program, "assigned", 1);
+    let (assigned, _) = selection(at.lower(1));
+    assert_eq!(assigned.gives, [Output::Var(at.local("y"))]);
+    let default = assigned.branches.last().unwrap();
+    assert!(matches!(default.key, Key::Default));
+    assert!(
+        default
+            .body
+            .body
+            .last()
+            .unwrap()
+            .silent(&default.sources[0])
+    );
+}
+
+/// CTRL-6, CTRL-14, FN-3: a nested default wires its function return
+/// even when the outer switch gives nothing or gives a Boolean variable.
+#[test]
+fn a_nested_covered_return_keeps_the_function_result() {
+    for (prefix, other, tail, index) in [
+        ("", "{}", "x", 0),
+        ("var flag = a", "flag = b", "if flag { x } else { -x }", 1),
+    ] {
+        let source = format!(
+            "module m
+fn pick(a: bool, b: bool, x: i64) -> i64 {{
+    {prefix}
+    switch a {{
+        case true: switch b {{
+            case true: {{}}
+            case false: {{}}
+            default: return x
+        }}
+        case false: {other}
+    }}
+    return {tail}
+}}
+"
+        );
+        let program = program(&[("m.hgl", &source)]);
+        let at = At::new(&program, "pick", index);
+        let (outer, ends) = selection(at.lower(index));
+        assert!(!ends);
+        assert_eq!(outer.gives.len(), index);
+        let (inner, ends) = selection(outer.branches[0].body.body[0].clone());
+        assert!(!ends);
+        let default = inner.branches.last().unwrap();
+        assert!(matches!(default.key, Key::Default));
+        assert_eq!(default.discarded.as_ref().unwrap().result, at.result);
+        let Some(Step::Wire(wire)) = default.body.body[0].steps.last() else {
+            panic!("expected the default to wire the return");
+        };
+        assert_eq!(wire.gives, Some(Output::Returned(at.result.unwrap())));
+    }
 }

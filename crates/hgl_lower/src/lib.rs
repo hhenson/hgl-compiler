@@ -36,8 +36,13 @@
 //!   with what a call of a dispatch chooses in each program (GEN-39e);
 //! * [`code`]: value bindings, branches and exits of hooks and of value
 //!   functions, with a function's `expect` lines (EXPR-3, CTRL-10, FN-7, FN-20);
+//! * [`equality`]: how core's structural `==` compares each part of a value (OPS-2);
 //! * [`meshes`]: the implementations of each mesh as graphs, what each ask is
 //!   for, and which meshes a run joins (MESH-2, MESH-3, MESH-8, MESH-9);
+//! * [`capabilities`]: what a node asks of its run, itself and through the value
+//!   functions it reaches, for a target's marks (TIME-8, CAP-3, CAP-4);
+//! * [`store`]: which keys a node's or source's configuration fixes for
+//!   checks at attachment, including keys passed to helpers (CAP-6, TIME-8, TIME-12);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`operations`]: the checked list of core's native functions, by which
@@ -71,6 +76,7 @@
 pub mod body;
 pub mod calls;
 pub mod canonical;
+pub mod capabilities;
 pub mod check;
 pub mod choice;
 pub mod code;
@@ -79,10 +85,12 @@ pub mod copies;
 mod dropped_calls;
 pub mod each;
 pub mod endpoints;
+pub mod equality;
 pub mod graphs;
 pub mod instances;
 pub mod meshes;
 pub mod nodes;
+mod numbered;
 pub mod operations;
 pub mod optimise;
 mod packs;
@@ -98,8 +106,11 @@ pub mod simple;
 mod sinks;
 pub mod statement;
 pub mod store;
+pub mod text;
 pub mod types;
 pub mod wire;
+mod wired_calls;
+mod work;
 pub mod writes;
 
 use hgl_analyser::{CallableLimits, Program};
@@ -125,6 +136,11 @@ use crate::wire::readers::{Collector, Readers};
 /// field added later breaks no reader.
 #[non_exhaustive]
 pub struct Lowered<'a> {
+    /// UNIT-14: the caller's inventory, before selecting the first view.
+    inventory: &'a Program,
+    /// UNIT-14: the remaining applications when module values differ.
+    /// The first application uses the ordinary fields of this record.
+    pub other_applications: Vec<Lowered<'a>>,
     /// The analysed program, as the analyser handed it over.
     pub program: &'a Program,
     /// The instances of generic declarations the program asks for (GEN-2).
@@ -149,12 +165,16 @@ pub struct Lowered<'a> {
     pub nodes: nodes::Nodes,
     /// Value functions with a body and their instances (FN-1, GEN-2, GEN-4).
     pub functions: code::Functions,
+    /// The constants whose value is computed, each as a function that gives it
+    /// (UNIT-13).
+    pub constants: code::Functions,
     /// Which of core's operations each of its native functions is (NATIVE-7).
     pub operations: operations::Operations,
 }
 
 /// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
-/// passes it can write of a graph's loops that return (CTRL-5).
+/// passes it can write of a graph's loops that return. The same limit
+/// separately bounds extra copies of continuations per graph (CTRL-5, CTRL-14).
 ///
 /// The analyser's monomorphisation pass makes the instances first and
 /// reports a rejected instance body to `diagnostics` (GEN-2, GEN-7);
@@ -177,6 +197,11 @@ pub fn lower<'a>(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) -> Lowered<'a> {
+    let inventory = program;
+    let (program, others) = program
+        .application_views
+        .split_first()
+        .unwrap_or((program, &[]));
     let GraphPlans {
         instances,
         services,
@@ -189,8 +214,14 @@ pub fn lower<'a>(
     let readers = readers.finish();
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     let functions = code::Functions::of(program, &instances, &operations);
+    let constants = code::Functions::constants(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
     Lowered {
+        inventory,
+        other_applications: others
+            .iter()
+            .map(|view| in_view(diagnostics, |local| lower(view, limits, passes, local)))
+            .collect(),
         program,
         instances,
         readers,
@@ -200,8 +231,22 @@ pub fn lower<'a>(
         graphs,
         nodes,
         functions,
+        constants,
         operations,
     }
+}
+
+/// UNIT-14, ERR-9: keep a shared module's report once when planning
+/// the same declaration for more than one application.
+fn in_view<T>(diagnostics: &mut Diagnostics, plan: impl FnOnce(&mut Diagnostics) -> T) -> T {
+    let mut local = Diagnostics::new();
+    let result = plan(&mut local);
+    for report in local.as_slice() {
+        if !diagnostics.as_slice().contains(report) {
+            diagnostics.emit(report.clone());
+        }
+    }
+    result
 }
 
 /// Checks graph call statements (ERR-10) and the meshes that each application
@@ -213,7 +258,15 @@ pub fn check_program(
     passes: usize,
     diagnostics: &mut Diagnostics,
 ) {
-    graph_plans(program, limits, passes, true, diagnostics);
+    if program.application_views.is_empty() {
+        graph_plans(program, limits, passes, true, diagnostics);
+    } else {
+        for view in &program.application_views {
+            in_view(diagnostics, |local| {
+                check_program(view, limits, passes, local)
+            });
+        }
+    }
 }
 
 struct GraphPlans {
@@ -262,6 +315,12 @@ fn graph_plans(
 /// Admits each run of `program` whose checks found no error (RUN-2, SVC-11),
 /// and warns of a mesh that an application calls for nothing (MESH-10).
 pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagnostics) {
+    if !program.application_views.is_empty() {
+        for view in &program.application_views {
+            in_view(diagnostics, |local| admit(view, limits, local));
+        }
+        return;
+    }
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
         let meshes = Meshes::of(program, &made, &mut services);

@@ -25,6 +25,8 @@ pub(super) enum Place {
 /// What a call asks of a candidate's result (GEN-5: "the requested
 /// output before inputs").
 pub(super) struct Wanted<'w> {
+    /// GEN-32, FN-19. The caller's whole named pack, before expansion.
+    pub(super) named_spread: Option<hgl_diagnostics::Location>,
     /// The type the call's place expects, or the one the call's generic
     /// arguments make of the operator's result.
     pub(super) place: Option<&'w Type>,
@@ -53,6 +55,13 @@ pub(super) struct Wanted<'w> {
 }
 
 impl Wanted<'_> {
+    /// GEN-5c.5: whether the operator's listed results admit this result.
+    pub(super) fn lists_result(&self, result: Option<&Type>) -> bool {
+        self.among
+            .as_ref()
+            .is_none_or(|among| result.is_some_and(|result| among.contains(result)))
+    }
+
     /// What the place says of the call's own result. GEN-5c condition 6: one
     /// that lifting serves says only what it binds of the connection.
     pub(super) fn place_of_result(&self) -> Option<&Type> {
@@ -64,6 +73,7 @@ impl Wanted<'_> {
 }
 
 /// A callback must have the template's actual types before ranking (FN-17).
+#[derive(Clone, Copy)]
 pub(super) struct CallbackRequest<'w> {
     /// The operator's compile-time options taken by a candidate that uses them.
     pub(super) values: &'w [CallbackOption<'w>],
@@ -228,7 +238,8 @@ impl Key {
             return None;
         };
         signature.generics.iter().position(|generic| {
-            matches!(generic.kind, GenericKind::Value(_)) && generic.name == *name
+            matches!(generic.kind, GenericKind::Value(_) | GenericKind::Plain)
+                && generic.name == *name
         })
     }
 
@@ -268,6 +279,7 @@ impl Given {
             node: None,
             constant: None,
             by_place: false,
+            alone: None,
             by_function: false,
             type_evidence: true,
             gives_on: None,
@@ -301,7 +313,7 @@ impl Selecting {
 /// The names available before selection, across the operator and its candidates.
 pub(super) struct OperatorOptions<'a> {
     /// Generic value parameters used as candidate selectors (GEN-6).
-    selecting: HashSet<&'a str>,
+    pub(super) selecting: HashSet<&'a str>,
     /// Parameters that only the braces can supply (FN-18).
     pub(super) configuration: HashSet<&'a str>,
     /// Ordinary candidate-only options (GEN-6).

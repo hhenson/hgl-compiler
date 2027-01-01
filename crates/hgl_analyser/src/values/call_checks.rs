@@ -16,12 +16,25 @@ use super::slots::Takes;
 use super::{Read, Selected, SourceUse, Typer, Written};
 use crate::body::Site;
 use crate::declared::substitute_within;
-use crate::hir::{Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
+use crate::hir::{Callee, Expr, ExprKind, Form, Hook, LocalId, ValueCategory};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
-use crate::types::{Argument, ConstantValue, Detail, NamedKind, Scalar, Type};
+use crate::types::{Argument, ConstantValue, Detail, NamedKind, Parameter, Scalar, Type};
 use crate::{codes, error};
 
 impl<'e> Selected<'e> {
+    /// TIME-12, CAP-6: core's operations on the global store take the
+    /// capability itself. A user's helper taking it is not an operation.
+    pub(super) fn store_signature(&self, program: &Program) -> Option<&'e crate::Signature> {
+        let signature = self.signature?;
+        let store = program.capability_type("global_state")?;
+        (Some(self.module) == program.core()
+            && signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.ty == store))
+        .then_some(signature)
+    }
+
     /// The selected callee and the argument slots the call gives it.
     pub(super) fn of(program: &'e Program, kind: &'e ExprKind) -> Option<Self> {
         let ExprKind::Call {
@@ -80,21 +93,37 @@ impl<'a> Typer<'a> {
         self.keyed_map_key(&selected);
         self.traces_given(&selected, evaluating);
         self.store_keys(&selected);
+        self.check_subscription_key(
+            (selected.module, selected.declaration),
+            selected.arguments,
+            selected.generics,
+        );
         let sites = match checked {
             CheckedArguments::Skip => return,
             CheckedArguments::Settled => {
-                let CheckedArguments::Bound(mut sites) =
-                    CheckedArguments::new(self.env.program, selected.module, selected.declaration)
-                else {
+                if !CheckedArguments::settles(
+                    self.env.program,
+                    selected.module,
+                    selected.declaration,
+                ) {
                     return;
-                };
-                sites.extend(selected.arguments.iter().map(|argument| {
+                }
+                let retained = selected.arguments.iter().map(|argument| {
                     self.retained_operand(Read::Checked, argument.value.at)
                         .map(Written::site)
-                }));
-                sites
+                });
+                retained.collect()
             }
             CheckedArguments::Bound(mut sites) => {
+                let settles = CheckedArguments::settles(
+                    self.env.program,
+                    selected.module,
+                    selected.declaration,
+                );
+                // A graph gives a `const` parameter any ordinary value (FN-1).
+                if self.modes.graph() && !settles {
+                    return;
+                }
                 let deferred = self.modes.graph()
                     && matches!(
                         kind,
@@ -107,6 +136,7 @@ impl<'a> Typer<'a> {
                 sites
             }
         };
+        self.failing_constants(&selected, &sites);
         self.wake_durations(&selected, &sites);
         self.service_options(&selected, &sites);
         if self.reserved_format_keys(kind, &sites) {
@@ -454,17 +484,9 @@ impl<'a> Typer<'a> {
             let at = argument.value.at;
             // GEN-20: a place that is read-only is `binding.immutable`
             // before it is a connection: a capture's `.value` is one.
-            let read_only = parameter.var && Self::read_only_inside(&argument.value).is_some();
+            let read_only = parameter.var && self.read_only_inside(&argument.value).is_some();
             if !read_only && self.category(&argument.value) == ValueCategory::Connection {
-                reports.push(error(
-                    Category::Phase,
-                    codes::CONNECTION_AS_CONSTANT,
-                    at,
-                    format!(
-                        "`{callee}` has a `var` parameter and is not lifted: this is a connection, and it takes an ordinary value"
-                    ),
-                    "FN-15",
-                ));
+                reports.push(super::lifting::var_connection(callee, at));
                 continue;
             }
             if !parameter.var {
@@ -545,7 +567,7 @@ impl<'a> Typer<'a> {
                             )
                             .with_related(declared.at, "declared here"),
                         );
-                    } else if let Some((what, rule)) = Self::read_only_inside(&argument.value) {
+                    } else if let Some((what, rule)) = self.read_only_inside(&argument.value) {
                         // NATIVE-6, TYPE-16: a property of a native
                         // value or of a delta is read-only whatever
                         // holds the value, as an assignment has it.
@@ -617,24 +639,10 @@ impl<'a> Typer<'a> {
     /// store reads and writes it through those, so its own parameters
     /// are no keys. The same check reads keys known in a concrete instance.
     fn store_keys(&mut self, selected: &Selected) {
-        let &Selected {
-            module, arguments, ..
-        } = selected;
-        let Some(signature) = selected.signature else {
+        let Some(signature) = selected.store_signature(self.env.program) else {
             return;
         };
-        let Some(store) = self.env.program.capability_type("global_state") else {
-            return;
-        };
-        // An operation of the store is core's, and takes the store.
-        if Some(module) != self.env.program.core()
-            || !signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.ty == store)
-        {
-            return;
-        }
+        let arguments = selected.arguments;
         let reserved: Vec<Location> = arguments
             .iter()
             .filter(|argument| {
@@ -709,7 +717,7 @@ impl<'a> Typer<'a> {
         };
         let escaped: Vec<Location> = arguments
             .iter()
-            .filter(|argument| holds_trace(&argument.value.ty))
+            .filter(|argument| holds_trace(&argument.value))
             .filter(|argument| {
                 // An eval's own trace, given to a parameter that takes
                 // one.
@@ -730,7 +738,10 @@ impl<'a> Typer<'a> {
     /// in a value function it is a constant expression: of literals,
     /// enum members, constants (UNIT-13), generic value parameters, and
     /// the enclosing function's own `const` parameters." It also admits
-    /// field and constant-index reads from the stated fixed values.
+    /// field and constant-index reads from the stated fixed values. What
+    /// a constant may be computed by may be written in its place: a call of
+    /// a value function, a constructor and an `if` (UNIT-13; the owner's
+    /// answer O1 on hgl-compiler#2233).
     ///
     /// A graph's own rule, that a `const` parameter is given no
     /// connection, is `constants_of`'s. This is the other half: where
@@ -750,6 +761,16 @@ impl<'a> Typer<'a> {
         let Some(signature) = signature else {
             return;
         };
+        // FMT-1: a format's pattern is read where the program is compiled,
+        // so it takes no expression that this compiler does not read there.
+        let core = Some(selected.module) == self.env.program.core();
+        let constant = |parameter: &Parameter, value: &Expr| {
+            if core && parameter.name == "fmt_str" {
+                self.is_fixed(value, &[])
+            } else {
+                self.is_constant_expression(value)
+            }
+        };
         let given: Vec<(Location, String)> = arguments
             .iter()
             .filter_map(|argument| {
@@ -758,7 +779,7 @@ impl<'a> Typer<'a> {
                 // later part (ERR-9).
                 let judged = parameter.constant
                     && !matches!(argument.value.kind, ExprKind::Unread)
-                    && !self.is_fixed(&argument.value, &[]);
+                    && !constant(parameter, &argument.value);
                 judged.then(|| (argument.value.at, parameter.name.clone()))
             })
             .collect();
@@ -777,10 +798,146 @@ impl<'a> Typer<'a> {
                 .with_note(
                     "a literal or an enum member is fixed, as is a constant, a generic value \
                      parameter, or a `const` parameter of the enclosing function, including \
-                     fields and entries at constant indexes of the last three",
+                     fields and entries at constant indexes of the last three, and what a value \
+                     function, a constructor or an `if` makes of those",
                 ),
             );
         }
+    }
+
+    /// ERR-9: "Required constant failures reject where specified": what a
+    /// call gives a `const` parameter outside composition is one, and is
+    /// reported where evaluating it fails whatever the call is made with. One
+    /// that names a generic value parameter is judged in each instance
+    /// (GEN-7l). One that reads the enclosing function's `const` parameter,
+    /// or a value only a run finds (LEX-12), fails as it runs.
+    fn failing_constants(&mut self, selected: &Selected, sites: &[Option<Site>]) {
+        if self.modes.graph() || self.modes.value_code() {
+            return;
+        }
+        let &Selected {
+            arguments,
+            generics,
+            signature: Some(signature),
+            ..
+        } = selected
+        else {
+            return;
+        };
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        for (index, argument) in arguments.iter().enumerate() {
+            let Some(parameter) = argument
+                .parameter
+                .and_then(|slot| signature.parameters.get(slot))
+                .filter(|parameter| parameter.constant)
+            else {
+                continue;
+            };
+            if matches!(
+                argument.value.kind,
+                ExprKind::Literal(_)
+                    | ExprKind::EnumMember { .. }
+                    | ExprKind::Constant { .. }
+                    | ExprKind::Local(_)
+                    | ExprKind::Unread
+            ) {
+                continue;
+            }
+            let Some(source) = self
+                .carried_site(sites.get(index).copied().flatten())
+                .and_then(|site| self.env.program.at_site(site))
+            else {
+                continue;
+            };
+            let expected = substitute_within(&parameter.ty, &map);
+            let what = format!("what the `const` parameter `{}` is given", parameter.name);
+            self.report_failed_computation(source, &expected, argument.value.at, &what);
+        }
+    }
+
+    /// Whether `value` is a constant expression where a constant is
+    /// required of a call (FN-1, UNIT-13): a fixed value ([`Self::is_fixed`]),
+    /// or what a value function, a constructor or an `if` makes of such.
+    fn is_constant_expression(&self, value: &Expr) -> bool {
+        if self.is_fixed(value, &[]) {
+            return true;
+        }
+        let constant = |part: &Expr| self.is_constant_expression(part);
+        match &value.kind {
+            ExprKind::Call {
+                callee, arguments, ..
+            } => {
+                self.calls_a_value_function(callee)
+                    && arguments.iter().all(|argument| constant(&argument.value))
+            }
+            // A function given by its name; one written in place can read
+            // what is around it.
+            ExprKind::StaticCallable(callee) => self.calls_a_value_function(callee),
+            // ERR-2, UNIT-13: ok and err construct a result.
+            ExprKind::Tagged { payload, .. } => constant(payload),
+            ExprKind::Construct { arguments, .. } => {
+                arguments.iter().all(|argument| constant(&argument.value))
+            }
+            ExprKind::If {
+                condition,
+                then,
+                otherwise: Some(otherwise),
+                ..
+            } => constant(condition) && constant(then) && constant(otherwise),
+            ExprKind::Block {
+                statements,
+                value: Some(value),
+                ..
+            } => statements.is_empty() && constant(value),
+            ExprKind::Widen(inner) => constant(inner),
+            ExprKind::EnumFrom { value, .. } | ExprKind::NullRead { value, .. } => constant(value),
+            ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => constant(result),
+            ExprKind::Unary { operand, .. } => constant(operand),
+            ExprKind::Binary { left, right, .. } => constant(left) && constant(right),
+            ExprKind::Tuple(entries) | ExprKind::Sequence(entries) => entries.iter().all(constant),
+            ExprKind::Pairs(entries) => entries
+                .iter()
+                .all(|(key, value)| constant(key) && constant(value)),
+            ExprKind::Field { .. } | ExprKind::Index { .. } => self.is_constant_read(value),
+            _ => false,
+        }
+    }
+
+    /// Whether `value` is a read FN-1 admits: of a field or a part of a time
+    /// of, or of an entry at a constant index of, a named fixed value or such
+    /// a read. What is written in place is no base of one, `[1][0]`.
+    fn is_constant_read(&self, value: &Expr) -> bool {
+        let admitted = Projection {
+            // A native type's property is the runtime's to give (NATIVE-6).
+            field: &|of| {
+                !matches!(
+                    of,
+                    Type::Named {
+                        kind: NamedKind::Native,
+                        ..
+                    }
+                )
+            },
+            index: &|index| self.is_constant_expression(index),
+            name: &|base| self.is_fixed_name(base, &[]),
+        };
+        admitted.admits(value)
+    }
+
+    /// Whether `callee` is a value function or a value candidate.
+    fn calls_a_value_function(&self, callee: &Callee) -> bool {
+        // GEN-16b: outside graph composition only value candidates
+        // answer a requirement. FN-1 checks fixed arguments here.
+        matches!(callee, Callee::Required { .. })
+            || callee.declaration().is_some_and(|(module, declaration)| {
+                let declared = &self.env.program.modules[module].declarations[declaration];
+                declared.kind.role() == Some(Role::Value)
+            })
     }
 
     /// True when `value` is a constant expression (FN-1): "of literals,
@@ -788,32 +945,36 @@ impl<'a> Typer<'a> {
     /// the enclosing function's own `const` parameters." CTRL-16 also
     /// supplies constants from active unrolled passes to range bounds.
     pub(super) fn is_fixed(&self, value: &Expr, range_bindings: &[LocalId]) -> bool {
-        fixed_expression(value, &|read| {
-            if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind {
-                return range_bindings.contains(&local)
-                    || self
-                        .env
-                        .signature
-                        .parameters
-                        .get(local)
-                        .is_some_and(|parameter| parameter.constant);
-            }
-            // A reread substitutes the aggregate at the const parameter's
-            // use. Its lexical binding still identifies that fixed base.
-            !self.env.inputs.const_inputs.is_empty()
-                && self
-                    .retained_operand(Read::Projection, read.at)
-                    .map(Written::retain)
-                    .filter(|node| node.is_name())
-                    .and_then(|node| self.source_local(&node))
-                    .is_some_and(|local| {
-                        self.env
-                            .inputs
-                            .const_inputs
-                            .iter()
-                            .any(|(parameter, _)| *parameter == self.flow.locals()[local].at)
-                    })
-        })
+        fixed_expression(value, &|read| self.is_fixed_name(read, range_bindings))
+    }
+
+    /// True when `read` is a name that is fixed: one of `range_bindings`, or a
+    /// `const` parameter of the enclosing function.
+    fn is_fixed_name(&self, read: &Expr, range_bindings: &[LocalId]) -> bool {
+        if let ExprKind::Local(local) | ExprKind::Narrowed(local) = read.kind {
+            return range_bindings.contains(&local)
+                || self
+                    .env
+                    .signature
+                    .parameters
+                    .get(local)
+                    .is_some_and(|parameter| parameter.constant);
+        }
+        // A reread substitutes the aggregate at the const parameter's
+        // use. Its lexical binding still identifies that fixed base.
+        !self.env.inputs.const_inputs.is_empty()
+            && self
+                .retained_operand(Read::Projection, read.at)
+                .map(Written::retain)
+                .filter(|node| node.is_name())
+                .and_then(|node| self.source_local(&node))
+                .is_some_and(|local| {
+                    self.env
+                        .inputs
+                        .const_inputs
+                        .iter()
+                        .any(|(parameter, _)| *parameter == self.flow.locals()[local].at)
+                })
     }
 
     /// TIME-8: "giving one to a parameter of its type [is a use]". A
@@ -939,34 +1100,55 @@ pub(crate) fn fixed_expression(value: &Expr, fixed_binding: &dyn Fn(&Expr) -> bo
     }
 }
 
-/// FN-1 restricts the base of a projection to a named fixed value or an
-/// admitted read. An index is itself a constant expression.
+/// A read of what is fixed that is written with literals, names and symbols.
 fn fixed_read(value: &Expr, fixed_binding: &dyn Fn(&Expr) -> bool) -> bool {
-    match &value.kind {
-        ExprKind::Constant { .. } | ExprKind::GenericValue { .. } => true,
-        ExprKind::Field { base, .. } => {
-            let payload = match &base.ty {
-                Type::Atomic(payload) => &**payload,
-                other => other,
-            };
-            // Native properties also use Field in HIR (NATIVE-6). Those of
-            // a scalar are the language's own (TYPE-2, TYPE-24).
-            (matches!(
-                payload,
+    let admitted = Projection {
+        // Native properties also use Field in HIR (NATIVE-6). Those of a
+        // scalar are the language's own (TYPE-2, TYPE-24).
+        field: &|of| {
+            matches!(
+                of,
                 Type::Named {
                     kind: NamedKind::Struct,
                     ..
                 }
-            ) || !payload.scalar_properties().is_empty())
-                && fixed_read(base, fixed_binding)
+            ) || !of.scalar_properties().is_empty()
+        },
+        index: &|index| fixed_expression(index, fixed_binding),
+        name: fixed_binding,
+    };
+    admitted.admits(value)
+}
+
+/// FN-1 restricts the base of a projection to a named fixed value or an
+/// admitted read. An index is itself a constant expression.
+struct Projection<'a> {
+    /// Whether a field or a property of a value of this type is admitted.
+    field: &'a dyn Fn(&Type) -> bool,
+    /// Whether this is a constant index.
+    index: &'a dyn Fn(&Expr) -> bool,
+    /// Whether this names what is fixed.
+    name: &'a dyn Fn(&Expr) -> bool,
+}
+
+impl Projection<'_> {
+    /// Whether `value` is a name that is fixed, or an admitted read of one.
+    fn admits(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Constant { .. } | ExprKind::GenericValue { .. } => true,
+            ExprKind::Field { base, .. } => {
+                let payload = match &base.ty {
+                    Type::Atomic(payload) => &**payload,
+                    other => other,
+                };
+                (self.field)(payload) && self.admits(base)
+            }
+            ExprKind::Index { base, index } => self.admits(base) && (self.index)(index),
+            ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => {
+                self.admits(result)
+            }
+            ExprKind::NullRead { value, .. } => self.admits(value),
+            _ => (self.name)(value),
         }
-        ExprKind::Index { base, index } => {
-            fixed_read(base, fixed_binding) && fixed_expression(index, fixed_binding)
-        }
-        ExprKind::Raised { result, .. } | ExprKind::OrNull { result, .. } => {
-            fixed_read(result, fixed_binding)
-        }
-        ExprKind::NullRead { value, .. } => fixed_read(value, fixed_binding),
-        _ => fixed_binding(value),
     }
 }

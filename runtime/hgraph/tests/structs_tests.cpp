@@ -1,9 +1,9 @@
-// Unit tests of the temporal forms of a struct, a tuple, an atomic struct and
-// a nullable scalar (structs.h, nullables.h), on nodes written by hand as the
-// compiler writes them, with hgraph's front end for generated code alone,
-// each run in an hgraph graph in simulation. The struct is written as the
-// compiler writes one: an aggregate, its delta, `hglrt::fields` of each, and
-// `hgraph::native_bundle` of it.
+// Unit tests of the temporal forms of a struct, a tuple and an atomic struct
+// (structs.h), on nodes written by hand as the compiler writes them, with
+// hgraph's front end for generated code alone, each run in an hgraph graph in
+// simulation. The struct is written as the compiler writes one: an aggregate,
+// its delta, `hglrt::fields` of each, and `hgraph::native_bundle` of it. The
+// published forms of nullables are tested in structs_nullable_tests.cpp.
 #include "structs_quote.h"
 
 #include <array>
@@ -206,8 +206,8 @@ struct UpdateQuote {
 
     static void eval(hgraph::In<"which", hgraph::TS<i64>> which, hgraph::In<"price", hgraph::TS<i64>> price,
                      hgraph::Out<QuoteTS> out) {
-        const i64 at = hglrt::checked_value(price);
-        switch (hglrt::checked_value(which)) {
+        const i64 at = hglrt::checked_whole(price);
+        switch (hglrt::checked_whole(which)) {
         case 1:
             hglrt::publish(out, t::d_::Quote{.bid = at, .ask = std::nullopt});
             break;
@@ -252,7 +252,7 @@ struct WatchQuote {
         }
         std::optional<t::Quote> whole;
         if (hglrt::fn_all_valid(quote)) {
-            whole = hglrt::whole_value(quote);
+            whole = hglrt::checked_whole(quote);
         }
         quote_seen.push_back(QuoteSeen{now, hglrt::fn_valid(quote), hglrt::fn_all_valid(quote),
                                        hglrt::fn_modified(quote), delta, whole,
@@ -287,9 +287,37 @@ struct LoseQuote {
     static inline std::vector<t::d_::Quote> script;
 
     static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteTS> out) {
-        hglrt::publish(out, script.at(static_cast<std::size_t>(hglrt::checked_value(at))));
+        hglrt::publish(out, script.at(static_cast<std::size_t>(hglrt::checked_whole(at))));
     }
 };
+
+/// ERR-15: sample on every step, including those with no publication.
+struct WatchSuccess {
+    static constexpr auto name = "test::watch_success";
+    static inline std::vector<std::optional<t::Quote>> seen;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>,
+                     hgraph::In<"quote", hgraph::TS<hglrt::result<t::Quote>>, hgraph::InputValidity::Unchecked> quote) {
+        if (quote.valid()) {
+            seen.push_back(hglrt::checked_whole(quote).value());
+        } else {
+            seen.push_back(std::nullopt);
+        }
+    }
+};
+
+TEST_CASE("GEN-39b, ERR-15: a partial candidate result withholds or withdraws success") {
+    LoseQuote::script = {{1, std::nullopt}, {std::nullopt, 2}, {3, std::nullopt, {"ask"}}, {std::nullopt, 4}};
+    WatchSuccess::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, {0, 1, 2, 3});
+        const auto quote = hgraph::wire<LoseQuote>(wiring, steps);
+        const auto outcome = hglrt::dispatch_result<hgraph::TS<hglrt::result<t::Quote>>>(wiring, quote);
+        hgraph::wire<WatchSuccess>(wiring, steps, outcome);
+    });
+    CHECK(WatchSuccess::seen == std::vector<std::optional<t::Quote>>{
+                                    std::nullopt, t::Quote{1, 2}, std::nullopt, t::Quote{3, 4}});
+}
 
 /// What `WatchQuote` sees of `script`, published a delta a cycle.
 std::vector<QuoteSeen> lost_quotes(std::vector<t::d_::Quote> script) {
@@ -347,15 +375,15 @@ TEST_CASE("TYPE-16i: what a struct's delta removes is part of its value and of i
     const t::d_::Quote gone{1, std::nullopt, {"ask"}};
     CHECK_FALSE(gone == t::d_::Quote{1, std::nullopt});
     CHECK(hglrt::hash_of(gone) != hglrt::hash_of(t::d_::Quote{1, std::nullopt}));
-    CHECK(hglrt::text_of(gone) == "delta<test.structs::Quote>(bid: 1, removed: [\"ask\"])");
-    CHECK(hglrt::text_of(t::d_::Quote{{}, {}, {"ask"}}) == "delta<test.structs::Quote>(removed: [\"ask\"])");
+    CHECK(hglrt::text_of(gone) == "delta<test.structs::Quote>(bid: 1, removed: {\"ask\",})");
+    CHECK(hglrt::text_of(t::d_::Quote{{}, {}, {"ask"}}) == "delta<test.structs::Quote>(removed: {\"ask\",})");
 }
 
 /// A reader of a quote read whole.
 struct ReadQuote {
     static constexpr auto name = "test::read_quote";
 
-    static void eval(hgraph::In<"quote", QuoteTS> quote) { (void)hglrt::whole_value(quote); }
+    static void eval(hgraph::In<"quote", QuoteTS> quote) { (void)hglrt::checked_whole(quote); }
 };
 
 TEST_CASE("a whole read of a struct that is not all valid fails with value.unset_read (TIME-1)") {
@@ -379,7 +407,7 @@ struct KeepTicks {
     static constexpr auto name = "test::keep_ticks";
 
     static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::DateTime now) {
-        bid_ticks.emplace_back(now, hglrt::checked_value(value));
+        bid_ticks.emplace_back(now, hglrt::checked_whole(value));
     }
 };
 
@@ -399,7 +427,7 @@ struct WholeQuote {
 
     static void eval(hgraph::In<"bid", hgraph::TS<i64>> bid, hgraph::In<"ask", hgraph::TS<i64>> ask,
                      hgraph::Out<hgraph::TS<t::Quote>> out) {
-        out.set(t::Quote{hglrt::checked_value(bid), hglrt::checked_value(ask)});
+        out.set(t::Quote{hglrt::checked_whole(bid), hglrt::checked_whole(ask)});
     }
 };
 
@@ -413,12 +441,60 @@ TEST_CASE("a field of an atomic struct follows each whole publication (TYPE-9, E
     CHECK(bid_ticks == std::vector<std::pair<datetime, i64>>{{start, 10}, {start + 1us, 10}, {start + 2us, 11}});
 }
 
+/// `fn rows(n: i64) -> atomic<dict<str, Quote>>`: `"a"`, and `"b"` once n is 2.
+struct WholeRows {
+    static constexpr auto name = "test::whole_rows";
+    using Rows = hglrt::dict<hglrt::str, t::Quote>;
+
+    static void eval(hgraph::In<"n", hgraph::TS<i64>> n, hgraph::Out<hgraph::TS<Rows>> out) {
+        const i64 at = hglrt::checked_whole(n);
+        Rows rows = hglrt::dict_of<hglrt::str, t::Quote>({{hglrt::str{"a"}, t::Quote{at, 7}}});
+        if (at >= 2) {
+            rows.insert_or_assign(hglrt::str{"b"}, t::Quote{at * 10, 8});
+        }
+        hglrt::publish(out, rows);
+    }
+};
+
+/// `fn named(n: i64) -> str`: `"a"` for 1 and `"b"` for any other.
+struct RowName {
+    static constexpr auto name = "test::row_name";
+
+    static void eval(hgraph::In<"n", hgraph::TS<i64>> n, hgraph::Out<hgraph::TS<hglrt::str>> out) {
+        out.set(hglrt::str{hglrt::checked_whole(n) == 1 ? "a" : "b"});
+    }
+};
+
+TEST_CASE("a part of an entry of an atomic dictionary follows the whole and the key (TYPE-9, GEN-21)") {
+    const auto run = [](Dense<i64> rows, Dense<i64> keys) {
+        bid_ticks.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            const auto whole = hgraph::wire<WholeRows>(wiring, replayed(wiring, rows));
+            const auto key = hgraph::wire<RowName>(wiring, replayed(wiring, keys));
+            hgraph::wire<KeepTicks>(
+                wiring, hglrt::atomic_entry<hgraph::TS<i64>, std::index_sequence<0>>(wiring, whole, key));
+        });
+    };
+    run(Dense<i64>{2, 3, std::nullopt, 3}, Dense<i64>{1, std::nullopt, 2, std::nullopt});
+    CHECK(bid_ticks == std::vector<std::pair<datetime, i64>>{
+                           {start, 2}, {start + 1us, 3}, {start + 2us, 30}, {start + 3us, 30}});
+    // ERR-6, GEN-21b: the strict read of a key that is not there.
+    std::optional<std::string> code;
+    try {
+        run(Dense<i64>{1}, Dense<i64>{2});
+    } catch (const std::exception& failure) {
+        const std::optional<hglrt::error> carried = hglrt::carried_error(failure);
+        code = carried.has_value() ? carried->code : std::nullopt;
+    }
+    CHECK(code == "value.missing_key");
+}
+
 /// `fn make_book(size: i64) -> Book`: the whole book, then its size alone.
 struct MakeBook {
     static constexpr auto name = "test::make_book";
 
     static void eval(hgraph::In<"size", hgraph::TS<i64>> size, hgraph::Out<BookTS> out) {
-        const i64 at = hglrt::checked_value(size);
+        const i64 at = hglrt::checked_whole(size);
         if (at == 1) {
             hglrt::publish(out, t::Book{t::Quote{1, 2}, at});
         } else {
@@ -433,7 +509,7 @@ struct WatchBook {
     static constexpr auto name = "test::watch_book";
 
     static void eval(hgraph::In<"book", BookTS> book) {
-        books_seen.emplace_back(hglrt::fn_delta_value(book), hglrt::whole_value(book));
+        books_seen.emplace_back(hglrt::fn_delta_value(book), hglrt::checked_whole(book));
     }
 };
 
@@ -476,13 +552,32 @@ static_assert(std::is_same_v<hglrt::delta_t<AtomicQuote>, t::Quote>);
 static_assert(std::is_same_v<hglrt::schema_value_t<HeldBoxTS>, HeldBox>);
 static_assert(std::is_same_v<hglrt::endpoint_read<HeldBoxTS>::delta_type, HeldBoxDelta>);
 
+/// The type argument `rolling_window<f64, 3>`, and one with other bounds: the
+/// samples, and the arrival as its delta (TYPE-11, TYPE-16).
+using WindowOfThree = hglrt::windowed<hglrt::list<double>, double, hglrt::type_tag{"rolling_window<f64, 3>"}>;
+using WindowOfFour = hglrt::windowed<hglrt::list<double>, double, hglrt::type_tag{"rolling_window<f64, 4>"}>;
+static_assert(std::is_same_v<hglrt::held_t<WindowOfThree>, hglrt::list<double>>);
+static_assert(std::is_same_v<hglrt::delta_t<WindowOfThree>, double>);
+static_assert(!std::is_same_v<WindowOfThree, WindowOfFour>);
+
+/// A set that arrives is a value with a delta of its own. A delta's is itself.
+using WindowOfSets =
+    hglrt::windowed<hglrt::list<hglrt::set<i64>>, hglrt::set<i64>, hglrt::type_tag{"rolling_window<set<i64>, 3>"}>;
+static_assert(std::is_same_v<hglrt::delta_t<WindowOfSets>, hglrt::set<i64>>);
+static_assert(std::is_same_v<hglrt::delta_t<hglrt::delta_t<WindowOfSets>>, hglrt::set_delta<i64>>);
+static_assert(std::is_same_v<hglrt::delta_t<hglrt::delta_t<hglrt::set<i64>>>, hglrt::set_delta<i64>>);
+
+/// `Ts[0]` and `Ts[-1]` (GEN-17).
+static_assert(std::is_same_v<hglrt::member_t<0, i64, WindowOfThree>, i64>);
+static_assert(std::is_same_v<hglrt::member_t<-1, i64, WindowOfThree>, WindowOfThree>);
+
 /// `fn make_box(count: i64) -> Box<atomic<Quote>>`: the whole box, then its
 /// quote alone, then its count alone.
 struct MakeBox {
     static constexpr auto name = "test::make_box";
 
     static void eval(hgraph::In<"count", hgraph::TS<i64>> count, hgraph::Out<HeldBoxTS> out) {
-        const i64 at = hglrt::checked_value(count);
+        const i64 at = hglrt::checked_whole(count);
         if (at == 1) {
             hglrt::publish(out, HeldBox{t::Quote{1, 2}, at});
         } else if (at == 2) {
@@ -499,7 +594,7 @@ struct MakePlainBox {
 
     static void eval(hgraph::In<"count", hgraph::TS<i64>> count, hgraph::Out<hgraph::NativeTSB<HeldBox>> out) {
         hglrt::publish(out, t::d_::Box<t::Quote>{.value = t::d_::Quote{.bid = 1, .ask = std::nullopt},
-                                                .count = hglrt::checked_value(count)});
+                                                .count = hglrt::checked_whole(count)});
     }
 };
 
@@ -510,7 +605,7 @@ struct WatchBox {
     static constexpr auto name = "test::watch_box";
 
     static void eval(hgraph::In<"box", HeldBoxTS> box) {
-        boxes_seen.emplace_back(hglrt::fn_delta_value(box), hglrt::whole_value(box));
+        boxes_seen.emplace_back(hglrt::fn_delta_value(box), hglrt::checked_whole(box));
     }
 };
 
@@ -548,8 +643,8 @@ struct SetOnePart {
 
     static void eval(hgraph::In<"first", hgraph::TS<i64>> first, hgraph::In<"value", hgraph::TS<i64>> value,
                      hgraph::Out<PairTS> out) {
-        const i64 at = hglrt::checked_value(value);
-        if (hglrt::checked_value(first) == 1) {
+        const i64 at = hglrt::checked_whole(value);
+        if (hglrt::checked_whole(first) == 1) {
             hglrt::publish(out, hglrt::delta_t<std::tuple<i64, i64>>{{at, std::nullopt}});
         } else {
             hglrt::publish(out, hglrt::delta_t<std::tuple<i64, i64>>{{std::nullopt, at}});
@@ -829,7 +924,7 @@ void publish_bad_tuple_at_hgl_source(const ListedTupleOutput& out) {
     using Delta = hglrt::delta_t<hglrt::list<i64>>;
     const hglrt::delta_t<ListedTuple> delta{Delta{.updated = {{2, 8}}, .size_modified = 1}};
 #line 24 "demo/list_publications.hgl"
-    hglrt::publish_as_form(out, delta, std::source_location::current());
+    hglrt::publish(out, delta, std::source_location::current());
 }
 
 TEST_CASE("a struct's or a tuple's delta gives an invalid one a value where it sets a part (TIME-7)") {
@@ -848,12 +943,12 @@ TEST_CASE("a struct's or a tuple's delta gives an invalid one a value where it s
     CHECK_FALSE(GivenPair::of(none, PairDelta{}));
     CHECK(GivenPair::of(none, PairDelta{{std::nullopt, 2}}));
     // A nullable tuple is null, or a tuple with a position given.
-    using GivenNullable = hglrt::gives_value<hgraph::TS<hgraph::Optional<std::tuple<i64, i64>>>>;
+    using GivenNullable = hglrt::gives_value<hglrt::null_or<PairTS>>;
     CHECK(GivenNullable::of(none, std::optional<std::tuple<i64, i64>>{}));
     CHECK_FALSE(GivenNullable::of(none, PairDelta{}));
     CHECK(GivenNullable::of(none, PairDelta{{1, std::nullopt}}));
     // So is a nullable struct, whose delta may be wrapped (TYPE-16g).
-    using GivenOptional = hglrt::gives_value<hgraph::TS<hgraph::Optional<t::Quote>>>;
+    using GivenOptional = hglrt::gives_value<hglrt::null_or<QuoteTS>>;
     using OptionalDelta = hglrt::delta_t<std::optional<t::Quote>>;
     CHECK(GivenOptional::of(none, OptionalDelta{}));
     CHECK_FALSE(GivenOptional::of(none, t::d_::Quote{}));
@@ -870,7 +965,7 @@ struct ClearField {
     static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteTS> out) {
         using Change = t::d_::Quote;
         const std::optional<i64> none;
-        switch (hglrt::checked_value(at)) {
+        switch (hglrt::checked_whole(at)) {
         case 0:
             hglrt::publish(out, t::Quote{1, 2});
             break;
@@ -923,6 +1018,75 @@ TEST_CASE("END-11: a field invalidated alone is a removal, and the last one take
     CHECK(quote_seen[5] == QuoteSeen{start + 6us, true, false, true, Change{6, none, {"ask"}}, std::nullopt, true});
 }
 
+using QuoteRows = hgraph::TSL<QuoteTS>;
+
+/// How many evaluations of `WriteRowAfterClear` ended.
+int rows_written = 0;
+
+/// `invalidate(out[0].ask)` of a growing list of two quotes and then
+/// `out[at] = Quote(bid: 9, ask: 9)`, as the compiler writes it where only the
+/// run gives `at`.
+struct WriteRowAfterClear {
+    static constexpr auto name = "test::write_row_after_clear";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteRows> out) {
+        hglrt::publish(out, hglrt::list<t::Quote>{t::Quote{1, 2}, t::Quote{3, 4}});
+        hglrt::Invalidation invalidated;
+        invalidated.part(out, {0, 1});
+        const i64 index = hglrt::checked_whole(at);
+        const t::Quote given{9, 9};
+        const auto raised = hglrt_test::code_raised([&] {
+            invalidated.admit(hglrt::child(out, index), {hglrt::list_place(out, index)}, given);
+            hglrt::publish(hglrt::out_position(out, index), given);
+        });
+        const auto bid = [&](i64 row) { return hglrt::checked_whole(hglrt::child<0>(hglrt::child(out, row))); };
+        if (index == 0 || index == -2) {
+            // The bid beside the ask that was taken is not published either.
+            CHECK(raised == hglrt::codes::write_after_invalidate);
+            CHECK(bid(0) == 1);
+            CHECK(bid(1) == 3);
+        } else if (index < -2) {
+            CHECK(raised == hglrt::codes::index_out_of_range);
+        } else {
+            CHECK_FALSE(raised.has_value());
+            CHECK(bid(0) == 1);
+            CHECK(bid(index) == 9);
+        }
+        CHECK(out.size() == (index == 3 ? 4U : 2U));
+        // The other field of the row that lost its ask may be written, and
+        // after `invalidate(out)` no row may, one that is not there among them.
+        const auto code = [](auto&& write) { return hglrt_test::code_raised(write); };
+        const auto row = hglrt::child(out, i64{0});
+        CHECK_FALSE(code([&] { invalidated.admit(hglrt::child<0>(row), {i64{0}, 0}, i64{5}); }).has_value());
+        CHECK(code([&] { invalidated.admit(hglrt::child<1>(row), {i64{0}, 1}, i64{5}); }) ==
+              hglrt::codes::write_after_invalidate);
+        const auto held = out.size();
+        invalidated.mark();
+        CHECK(code([&] { invalidated.admit(hglrt::child(out, i64{7}), {i64{7}}, given); }) ==
+              hglrt::codes::write_after_invalidate);
+        CHECK(out.size() == held);
+        ++rows_written;
+    }
+};
+
+/// A reader of the quotes, without which the graph has no use for the writer.
+struct ReadRows {
+    static constexpr auto name = "test::read_rows";
+
+    static void eval(hgraph::In<"rows", QuoteRows, hgraph::InputValidity::Unchecked>) {}
+};
+
+TEST_CASE("TIME-7, END-11: a refused write at a position of the run publishes no part and extends no list") {
+    rows_written = 0;
+    for (const i64 at : {0, 1, 3, -1, -2, -3}) {
+        CAPTURE(at);
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<ReadRows>(wiring, hgraph::wire<WriteRowAfterClear>(wiring, replayed(wiring, Dense<i64>{at})));
+        });
+    }
+    CHECK(rows_written == 6);
+}
+
 /// What was seen of a book: whether it and its `top` are valid, whether it was
 /// modified, and its delta where it was.
 struct BookSeen {
@@ -954,7 +1118,7 @@ struct ClearNested {
     static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<BookTS> out) {
         using Change = t::d_::Book;
         const std::optional<i64> none;
-        switch (hglrt::checked_value(at)) {
+        switch (hglrt::checked_whole(at)) {
         case 0:
             hglrt::publish(out, Change{t::d_::Quote{1, 2}, none});
             break;

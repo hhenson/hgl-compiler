@@ -1032,13 +1032,21 @@ mod tests {
         (tokens, diagnostics)
     }
 
+    /// The code of a diagnostic of the lexer, which lists none of a program's.
+    fn code_of(item: &Diagnostic) -> &'static str {
+        match item.code {
+            Code::Catalogued(text) | Code::Local(text) => text,
+            Code::Listed(_) => unreachable!("the lexer reads no `expect` line"),
+        }
+    }
+
     /// Lexes `text` and returns the tokens with the diagnostics' codes.
     fn lex_text(text: &str) -> (Vec<Token>, Vec<&'static str>) {
         let (tokens, diagnostics) = lex_all(text);
         let codes = diagnostics
             .as_slice()
             .iter()
-            .map(|item| item.code.as_str())
+            .map(|item| code_of(item))
             .collect();
         (tokens, codes)
     }
@@ -1085,9 +1093,9 @@ mod tests {
             .iter()
             .map(|item| {
                 assert_eq!(item.category, Category::Parse);
-                assert!(item.code.is_catalogued(), "{}", item.code.as_str());
+                assert!(item.code.is_catalogued(), "{}", code_of(item));
                 (
-                    item.code.as_str(),
+                    code_of(item),
                     item.rule.expect("every lexical diagnostic cites a rule"),
                     &text[item.primary.span.range()],
                 )
@@ -1975,6 +1983,28 @@ mod tests {
             assert_eq!(codes[0], codes::DATE_TIME_MALFORMED, "{text}");
             assert_eq!(tokens[0].0, Temporal, "{text}");
             assert_eq!(reports(text)[0].1, "LEX-18", "{text}");
+        }
+    }
+
+    #[test]
+    fn a_dictionary_separator_can_follow_a_complete_offset() {
+        // LEX-11, LEX-18, EXPR-9: minutes are optional, and a colon
+        // after a complete literal can separate a key from its value.
+        for (key, value) in [
+            ("@2026-09-03T09:30+01:05", "30"),
+            ("@2026-09-03T09:30+01", "5"),
+        ] {
+            let text = format!("[{key}:{value}]");
+            assert_eq!(
+                tokens_of(&text),
+                [
+                    (LBracket, "["),
+                    (Temporal, key),
+                    (Colon, ":"),
+                    (Int, value),
+                    (RBracket, "]")
+                ]
+            );
         }
     }
 

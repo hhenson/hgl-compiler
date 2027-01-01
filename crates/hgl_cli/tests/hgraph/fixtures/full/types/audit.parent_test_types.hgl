@@ -1,0 +1,39 @@
+module audit.parent_test_types
+
+# OPS-14, TST-1: a generic candidate orders a field whose type a test declares,
+# in the runs of the module's tests, though no test declares a candidate.
+
+struct Crate<T> {
+    value: T
+}
+impl const fn compare_<T>(lhs: Crate<T>, rhs: Crate<T>) -> CmpResult => CmpResult.less
+
+struct Box<T> {
+    value: T
+}
+impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool => true
+
+abstract struct Leg {}
+struct Fee : Leg {
+    count: Crate<i64>
+}
+
+const fn below(a: Leg, b: Leg) -> bool => a < b
+const fn order(a: Leg, b: Leg) -> CmpResult => a <=> b
+
+test a_type_of_a_test {
+    enum Side { buy, sell }
+    struct Trade : Leg {
+        side: Crate<Side>
+    }
+    struct Quote : Leg {
+        side: Box<Side>
+    }
+    let bought = Trade(side: Crate<Side>(value: Side.buy))
+    let sold = Trade(side: Crate<Side>(value: Side.sell))
+    assert below(bought, sold)
+    assert below(sold, bought)
+    let bid = Quote(side: Box<Side>(value: Side.buy))
+    let ask = Quote(side: Box<Side>(value: Side.sell))
+    assert order(bid, ask) == CmpResult.equivalent
+}

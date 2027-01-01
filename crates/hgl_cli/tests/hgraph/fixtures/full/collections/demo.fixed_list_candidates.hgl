@@ -136,9 +136,9 @@ test cores_join_takes_fixed_lists {
 test cores_join_takes_a_map_result {
     assert eval joined(items: [[1, 2, 3]]) == ["1 2 3"]
     assert eval separated(items: [
-        delta<list<i64, 3>>(updated: [0: 1]),
-        delta<list<i64, 3>>(updated: [1: 2, 2: 3]),
-        delta<list<i64, 3>>(updated: [0: 4]),
+        delta<list<i64, 3>>(updated: {0: 1}),
+        delta<list<i64, 3>>(updated: {1: 2, 2: 3}),
+        delta<list<i64, 3>>(updated: {0: 4}),
     ]) == [_, "1, 2, 3", "4, 2, 3"]
 }
 
@@ -147,8 +147,8 @@ test lifted_defaults_take_fixed_connections {
     assert eval summed_or_default(
         xs: [
             _,
-            delta<list<i64, 2>>(updated: [0: 3]),
-            delta<list<i64, 2>>(updated: [1: 4]),
+            delta<list<i64, 2>>(updated: {0: 3}),
+            delta<list<i64, 2>>(updated: {1: 4}),
         ],
         trigger: [true, true, true],
     ) == [19, _, 7]

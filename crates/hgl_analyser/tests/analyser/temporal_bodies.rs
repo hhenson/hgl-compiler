@@ -393,19 +393,37 @@ fn fitted_pack_child_observations_keep_the_ordinary_checks() {
     );
 }
 
-/// TIME-1 and GEN-7: a fixed list read whole needs all-valid admission
-/// even when the entry type is supplied by a pack instance.
+/// FN-19, TIME-1 and TIME-7: returning a fitted fixed-list entry to
+/// a matching result passes on its delta under ordinary admission.
 #[test]
-fn a_packed_whole_list_needs_all_valid_admission() {
+fn a_packed_fixed_list_passes_on_under_ordinary_admission() {
     let checked = module(concat!(
         "fn read_pack<...As>(items: ...As) -> list<i64, 2> {\n",
         "    when { return items[0] }\n",
         "}\n",
         "fn via_pack(first: list<i64, 2>) -> list<i64, 2> => read_pack(first)\n",
     ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// FN-19, TIME-1 and TIME-7: a mutable copy reads the whole fixed list
+/// once the entry's type is supplied by the call.
+#[test]
+fn a_packed_whole_list_needs_all_valid_admission() {
+    let checked = module(concat!(
+        "fn copy_pack<...As>(items: ...As) -> list<i64, 2> {\n",
+        "    when {\n",
+        "        var copy = items[0]\n",
+        "        return copy\n",
+        "    }\n",
+        "}\n",
+        "fn via_pack(first: list<i64, 2>) -> list<i64, 2> => copy_pack(first)\n",
+    ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:5:53 phase/payload.unguarded TIME-1"]
+        ["m.hgl:8:53 phase/payload.unguarded TIME-1"],
+        "{}",
+        checked.report
     );
 }
 
@@ -539,8 +557,8 @@ fn a_callee_is_read_where_it_is_written() {
 /// element of a list, the value of an `if`, a sum and a local. The
 /// callee is read first, for what it reads (TIME-4: "A payload read
 /// under manual admission must be dominated by a successful guard").
-/// An anonymous function and a local bound to one are called. What one
-/// returns is a value, and so no function (FN-17).
+/// An anonymous function is called where it is written. What one returns
+/// is a value, and so no function (FN-17).
 #[test]
 fn a_call_of_what_is_no_function_is_rejected() {
     let checked = module(concat!(
@@ -560,8 +578,8 @@ fn a_call_of_what_is_no_function_is_rejected() {
         "    return twice()\n",
         "}\n",
         "const fn called_functions(n: i64) -> i64 {\n",
-        "    let add = fn(x) => x + n\n",
-        "    return add(1) + (fn() => fn() => n)()()\n",
+        "    let added = (fn(x) => x + n)(1)\n",
+        "    return added + (fn() => fn() => n)()()\n",
         "}\n",
     ));
     assert_eq!(
@@ -575,7 +593,7 @@ fn a_call_of_what_is_no_function_is_rejected() {
             "m.hgl:10:37 phase/payload.unguarded TIME-4",
             "m.hgl:12:37 type/type.mismatch FN-7",
             "m.hgl:15:12 type/type.mismatch FN-7",
-            "m.hgl:19:30 type/function.value FN-17",
+            "m.hgl:19:29 type/function.value FN-17",
         ]
     );
 }
@@ -633,9 +651,9 @@ fn a_grouped_named_callee_has_the_same_result_type() {
 /// TIME-4 with FN-14: what proves an input valid where an anonymous
 /// function is written proves it in the function's body, and so does a
 /// guard in the body itself. An input's validity does not change within
-/// an evaluation, so a function written under a guard reads under it
-/// wherever that evaluation calls it. One written where nothing proves
-/// the input valid reads it there, though it is called under a guard.
+/// an evaluation, so a function written under a guard reads under it.
+/// One written where nothing proves the input valid reads it there,
+/// though what it gives is used under a guard.
 #[test]
 fn an_anonymous_function_reads_under_the_admission_where_it_is_written() {
     let checked = module(concat!(
@@ -648,23 +666,23 @@ fn an_anonymous_function_reads_under_the_admission_where_it_is_written() {
         "fn outside(value: i64) -> i64 {\n",
         "    when valid([]) {\n",
         "        if valid(value) {\n",
-        "            let add = fn(x) => x + value\n",
-        "            return add(1)\n",
+        "            let added = (fn(x) => x + value)(1)\n",
+        "            return added\n",
         "        }\n",
         "        return 0\n",
         "    }\n",
         "}\n",
         "fn unproved(value: i64) -> i64 {\n",
         "    when valid([]) {\n",
-        "        let read = fn() => value\n",
-        "        if valid(value) { return read() }\n",
+        "        let read = (fn() => value)()\n",
+        "        if valid(value) { return read }\n",
         "        return 0\n",
         "    }\n",
         "}\n",
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:19:28 phase/payload.unguarded TIME-4"]
+        ["m.hgl:19:29 phase/payload.unguarded TIME-4"]
     );
 }
 
@@ -686,23 +704,23 @@ fn an_anonymous_function_does_not_publish_to_the_enclosing_node() {
         "fn hooked(value: i64) -> i64 {\n",
         "    inject out\n",
         "    start {\n",
-        "        let first = fn(x: result<i64, str>) -> result<i64, str> { let n: i64 = x\n",
-        "            return ok(n) }\n",
-        "        let written = fn() => out\n",
+        "        let first = (fn(x: result<i64, str>) -> result<i64, str> { let n: i64 = x\n",
+        "            return ok(n) })(ok(1))\n",
+        "        let written = (fn() => out)()\n",
         "    }\n",
         "    when {\n",
-        "        let each = fn(x: result<i64, str>) -> result<i64, str> { let n: i64 = x\n",
-        "            return ok(n + value) }\n",
-        "        let pick = fn(c: bool, a: Left, b: Right) -> Base => if c { a } else { b }\n",
+        "        let each = (fn(x: result<i64, str>) -> result<i64, str> { let n: i64 = x\n",
+        "            return ok(n + value) })(ok(1))\n",
+        "        let pick = (fn(c: bool, a: Left, b: Right) -> Base => if c { a } else { b })(true, Left(id: 1), Right(id: 2))\n",
         "        return value\n",
         "    }\n",
         "    stop {\n",
-        "        let last = fn(x: result<i64, str>) -> result<i64, str> { let n: i64 = x\n",
-        "            return ok(n) }\n",
+        "        let last = (fn(x: result<i64, str>) -> result<i64, str> { let n: i64 = x\n",
+        "            return ok(n) })(ok(1))\n",
         "    }\n",
         "}\n",
     ));
-    assert_eq!(checked.summary(), ["m.hgl:14:31 name/name.captured FN-14"]);
+    assert_eq!(checked.summary(), ["m.hgl:14:32 name/name.captured FN-14"]);
 }
 
 /// TIME-7: "`out` is read in a `when` and in `stop` ... `start` neither

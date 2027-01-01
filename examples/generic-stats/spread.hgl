@@ -1,3 +1,0 @@
-module examples.spread
-
-export native const fn spread<T, U>(bid: T, ask: U) -> i64 requires T == U

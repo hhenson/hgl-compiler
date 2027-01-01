@@ -1,0 +1,390 @@
+module demo.shared_continuation
+
+# FN-3, CTRL-5 (#2429, #4096): several branches reach what follows a returning
+# `if` or `switch`. Wiring evaluates each of its statements once all the same.
+
+fn visits_now(n: i64) -> i64 {
+    inject global_state
+    when modified(n) { return get<i64>(global_state, "continued_visits") }
+}
+fn times(n: i64, const k: i64) -> i64 { when { return n * k } }
+
+fn nested(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    if b { if c { return 100 } }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(n)
+}
+test a_nested_return {
+    assert eval nested([false], [false], [1]) == [1]
+    assert eval nested([false, true, true], [false, _, true], [1]) == [1, 1, 100]
+}
+
+fn cased(choice: i64, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    var from = n
+    switch choice {
+        case 1: return 100
+        case 2: from = n + 1
+        default: from = n + 2
+    }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(from) + from * 10
+}
+test a_switch_with_two_continuing_cases {
+    assert eval cased([2, 3, 1, 2], [5]) == [61, 71, 100, 61]
+}
+
+# One branch reaches it: the control.
+fn single(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    if b { return 100 }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(n)
+}
+test one_continuing_branch {
+    assert eval single([false, true, false], [1]) == [1, 100, 1]
+}
+
+# The calls of a graph that the lone `return` after the `if` calls.
+fn visited(n: i64) -> i64 {
+    inject global_state
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return times(n, visits)
+}
+fn lone(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 1)
+    if b { if c { return 100 } }
+    return visited(n)
+}
+test each_copy_has_the_same_configuration {
+    assert eval lone([true, false], [false], [5]) == [5, 5]
+}
+
+# What follows a second such `if` is inside what follows the first.
+fn guarded(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    if b { if c { return 100 } }
+    let first = visited(n)
+    if c { if b { return 200 } }
+    let second = visited(n)
+    return visits_now(n) * 100 + first * 10 + second
+}
+test one_after_another {
+    assert eval guarded([false, true, false, true], [false, _, true, _], [1]) == [201, 201, 201, 100]
+}
+
+fn valued(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    let from = if b {
+        if c { return 100 }
+        n + 1
+    } else { n }
+    let visits: i64 = get(global_state, "continued_visits")
+    put(global_state, "continued_visits", visits + 1)
+    return visits_now(from)
+}
+test after_a_value {
+    assert eval valued([false, true, true], [false, _, true], [1]) == [1, 1, 100]
+}
+
+# CTRL-15: each pass of a loop is a statement of its own, evaluated once.
+fn passes(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    for item in 0..<2 {
+        if b { if c { return 100 } }
+        let visits: i64 = get(global_state, "continued_visits")
+        put(global_state, "continued_visits", visits + 1)
+    }
+    return visits_now(n)
+}
+test each_pass_counts {
+    assert eval passes([false, true, true], [false, _, true], [1]) == [2, 2, 100]
+}
+
+fn mapped(b: bool, c: bool, items: dict<str, i64>, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 1)
+    if b { if c { return 100 } }
+    return map(visited, items)["a"] * 10 + visits_now(n)
+}
+test a_mapped_function {
+    assert eval mapped([false, true], [false], [{"a": 3}], [1]) == [32, 32]
+}
+
+# FN-3: the order written. Each branch's own calls come before what follows them all,
+# whichever branch goes on. The digits are those of the calls, in turn.
+const fn mark(store: GlobalState, digit: i64) {
+    let seen: i64 = get(store, "continued_order")
+    put(store, "continued_order", seen * 10 + digit)
+}
+fn order_now(n: i64) -> i64 {
+    inject global_state
+    when modified(n) { return get<i64>(global_state, "continued_order") }
+}
+fn first_goes_on(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    if b { mark(global_state, 1) } else {
+        mark(global_state, 2)
+        return 100
+    }
+    mark(global_state, 3)
+    return order_now(n)
+}
+test a_later_branch_that_returns {
+    assert eval first_goes_on([true, false], [1]) == [123, 100]
+}
+
+fn both_go_on(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    if b { if c { return 100 } } else { put(global_state, "continued_later", 7) }
+    let later: i64 = get(global_state, "continued_later")
+    return times(n, later)
+}
+test a_later_branch_that_goes_on {
+    assert eval both_go_on([true, false], [false], [2]) == [14, 14]
+}
+
+fn inner_ones(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    if b {
+        mark(global_state, 1)
+        if c { mark(global_state, 2) } else {
+            mark(global_state, 3)
+            return 100
+        }
+        mark(global_state, 4)
+    } else {
+        mark(global_state, 5)
+        if c {
+            mark(global_state, 6)
+            return 200
+        }
+    }
+    mark(global_state, 7)
+    if c { mark(global_state, 8) } else { return 300 }
+    mark(global_state, 9)
+    return order_now(n)
+}
+test branches_in_branches {
+    assert eval inner_ones([true, true, false], [true, false, true], [1]) == [123456789, 100, 200]
+}
+
+fn of_a_value(b: bool, c: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    let from = if b {
+        mark(global_state, 1)
+        if c {
+            mark(global_state, 2)
+            return 100
+        }
+        n
+    } else {
+        mark(global_state, 3)
+        n
+    }
+    mark(global_state, 4)
+    return order_now(from)
+}
+test a_value_in_order {
+    assert eval of_a_value([true, false, true], [false, _, true], [1]) == [1234, 1234, 100]
+}
+
+fn of_cases(choice: i64, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    switch choice {
+        case 1: mark(global_state, 1)
+        case 2:
+            mark(global_state, 2)
+            return 100
+        default: mark(global_state, 3)
+    }
+    mark(global_state, 4)
+    return order_now(n)
+}
+test cases_in_order {
+    assert eval of_cases([1, 2, 3], [1]) == [1234, 100, 1234]
+}
+
+fn of_passes(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    for item in 0..<2 {
+        if b { mark(global_state, 1) } else {
+            mark(global_state, 2)
+            return 100
+        }
+        mark(global_state, 3)
+    }
+    return order_now(n)
+}
+test passes_in_order {
+    assert eval of_passes([true, false], [1]) == [123123, 100]
+}
+
+# ERR-8: in a captured graph, whose feedless part is wired once.
+fn captured(b: bool, n: i64) -> i64 {
+    return capture(first_goes_on, b, n).value
+}
+test in_a_capture {
+    assert eval captured([true, false], [1]) == [123, 100]
+}
+
+# FMT-9: a clock that configures a node is read once, for all the copies.
+const fn clock_text() -> str => format("{wall_time}")
+fn stays(n: i64, const text: str) -> bool {
+    inject global_state
+    when modified(n) {
+        let before: str = if has(global_state, "continued_clock") {
+            get(global_state, "continued_clock")
+        } else { text }
+        put(global_state, "continued_clock", text)
+        return before == text
+    }
+}
+fn clocked(b: bool, c: bool, n: i64) -> bool {
+    if b { if c { return false } }
+    return stays(n, clock_text())
+}
+test one_clock_for_each_copy {
+    assert eval clocked([true, false, true], [false], [1, 2, 3]) == [true, true, true]
+}
+
+# An `if` given as an argument, whose second branch returns. The call around it has
+# nothing whose order shows; what follows has.
+fn doubled(n: i64) -> i64 => n * 2
+fn of_an_argument(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    let from = doubled(if b {
+        mark(global_state, 1)
+        n
+    } else {
+        mark(global_state, 2)
+        return 100
+    })
+    mark(global_state, 3)
+    return order_now(n) + from
+}
+test an_argument_in_order {
+    assert eval of_an_argument([true, false], [1]) == [125, 100]
+}
+const fn marked(store: GlobalState, digit: i64, k: i64) -> i64 {
+    mark(store, digit)
+    return k
+}
+# EXPR-2: a later argument comes after both branches, also where each has work.
+fn before_another(b: bool, n: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_order", 0)
+    let from = times(if b {
+        times(n, marked(global_state, 1, 2))
+    } else {
+        mark(global_state, 2)
+        return 100
+    }, marked(global_state, 3, 5))
+    mark(global_state, 4)
+    return order_now(n) * 100 + from
+}
+test an_argument_before_another {
+    assert eval before_another([true, false], [1]) == [123410, 100]
+}
+# Two such arguments, of which only the second's branch that returns has work.
+fn sum(a: i64, b: i64) -> i64 { when { return a + b } }
+fn two_arguments(b: bool, c: bool, n: i64) -> i64 {
+    return sum(if b { n } else { return 1 }, if c { n * 2 } else { return times(n, 3) })
+}
+test arguments_together {
+    assert eval two_arguments([true, false, true], [true, _, false], [4]) == [12, 1, 12]
+}
+fn given_whole(b: bool, n: i64) -> i64 {
+    return doubled(if b { n } else {
+        debug_print("second")
+        return 1
+    })
+}
+test an_argument_whose_call_has_no_work {
+    assert eval given_whole([true, false], [4]) == [8, 1]
+}
+
+# A graph that calls itself in a branch is wired a few times for each level, and not
+# twice as often at each. In the first the branch returns, in the second it goes on.
+# Each statement is evaluated once at each level: three visits in the first, two in
+# the second. The depth is not larger because of a fault of hgraph 0.9.41, where the
+# memory of nested switches doubles with each level: 16 ask for 240 MB, 24 for 61 GB.
+const fn visit(store: GlobalState) {
+    let visits: i64 = get(store, "continued_visits")
+    put(store, "continued_visits", visits + 1)
+}
+fn deep_last(b: bool, n: i64, const depth: i64) -> i64 {
+    inject global_state
+    if depth == 0 { return n }
+    if b { visit(global_state) } else {
+        visit(global_state)
+        return deep_last(b, n, depth - 1) + 1
+    }
+    visit(global_state)
+    return n
+}
+fn deep_first(b: bool, n: i64, const depth: i64) -> i64 {
+    inject global_state
+    if depth == 0 { return n }
+    var from = n
+    if b { from = deep_first(b, n, depth - 1) } else {
+        visit(global_state)
+        return n
+    }
+    visit(global_state)
+    return from + 1
+}
+fn deep(b: bool, n: i64, const last: bool, const depth: i64) -> i64 {
+    inject global_state
+    put(global_state, "continued_visits", 0)
+    return if last { deep_last(b, n, depth) } else { deep_first(b, n, depth) }
+}
+fn deep_visits(b: bool, n: i64, const last: bool, const depth: i64) -> i64 {
+    return visits_now(deep(b, n, last, depth))
+}
+test at_a_depth {
+    assert eval deep(b: [false], n: [1], last: true, depth: 16) == [17]
+    assert eval deep(b: [true], n: [1], last: false, depth: 16) == [17]
+    assert eval deep_visits(b: [false], n: [1], last: true, depth: 8) == [24]
+    assert eval deep_visits(b: [false], n: [1], last: true, depth: 16) == [48]
+    assert eval deep_visits(b: [true], n: [1], last: false, depth: 8) == [16]
+    assert eval deep_visits(b: [true], n: [1], last: false, depth: 16) == [32]
+}
+
+# ERR-7, CTRL-5: a branch and what follows the `if` read the same capture.
+fn twelfth(n: i64) -> i64 { when { return 12 // n } }
+fn seen_twice(open: bool, n: i64, const by: i64) -> i64 {
+    let seen = capture(twelfth, n)
+    if open { return seen.value } else { let checked = 12 // by }
+    let scale = 6 // by
+    return seen.value * scale
+}
+fn later_return(open: bool, n: i64, const by: i64) -> i64 {
+    let seen = capture(twelfth, n)
+    if open { let checked = 12 // by } else { if by > 2 { return seen.value } }
+    let scale = 6 // by
+    return seen.value * scale
+}
+test a_capture_read_by_a_branch_and_after_it {
+    assert eval seen_twice(open: [true, _, false, _], n: [2, 3, _, 4], by: 2) == [6, 4, 12, 9]
+    assert eval later_return(open: [true, _, false], n: [2, 3, _], by: 3) == [12, 8, 4]
+}
+# eval-run: compiler, 22 tests: Calls of the branches of a returning selection and of what follows it, made once in wiring and in the order written #2429, #4096

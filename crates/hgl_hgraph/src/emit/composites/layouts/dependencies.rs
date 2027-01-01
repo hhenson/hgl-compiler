@@ -4,7 +4,9 @@ use hgl_analyser::LayoutChecks;
 use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::{Argument, Detail, NamedKind, Program, Type};
-use hgl_lower::types::structs_in;
+use hgl_lower::types::{fixed_list_size, structs_in};
+
+use crate::emit::structs::doubly_nullable;
 
 use super::{ApplicationEntry, Decl, changes_whole, indirect_payload};
 
@@ -66,7 +68,7 @@ pub(super) fn recursive_delta(program: &Program, owner: Decl, arguments: &[Argum
     false
 }
 
-/// Mirror delta_type and delta_argument. A result or atomic publishes
+/// Mirror delta_type and type_argument. A result or atomic publishes
 /// whole. Sets and dictionary keys need only values. Lists and dictionary
 /// values can always use the library default in a declaration, even when
 /// member_delta first tries an explicit delta for a generic member.
@@ -100,6 +102,36 @@ fn delta_structs_in(ty: &Type, required: &mut Vec<Application>) {
     }
 }
 
+/// The type whose C++ type a field of type `ty` has: as a value an atomic is
+/// what it holds (TYPE-9), and an `atomic<V>?` a `V?` (TYPE-14).
+fn value_of(ty: &Type) -> &Type {
+    match ty {
+        Type::Atomic(held) => value_of(held),
+        other => doubly_nullable(other).map_or(other, value_of),
+    }
+}
+
+/// True where `ty` is a growing list whose elements are structs, or atomics or
+/// nullables of one. `hglrt::list` is a `std::vector`, which C++ lets a struct
+/// have as a member while its element is incomplete.
+fn grows_of_structs(ty: &Type) -> bool {
+    let Type::List { element, size } = ty else {
+        return false;
+    };
+    let element = match value_of(element) {
+        Type::Nullable(payload) => value_of(payload),
+        other => other,
+    };
+    fixed_list_size(size.as_ref()).is_none()
+        && matches!(
+            element,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+        )
+}
+
 /// TYPE-6. An ordinary optional needs its payload complete. Follow stored
 /// members with their actual arguments, never a template argument just
 /// because it is named. All paths seek the same owner, so even a back edge
@@ -113,10 +145,15 @@ pub(super) fn incomplete(
     let mut seen: HashMap<Decl, Vec<Vec<Argument>>> = HashMap::new();
     let mut pending = Vec::new();
     for member in members {
-        if matches!(member.ty, Type::Nullable(_)) {
-            pending.push(member.ty.clone());
-        } else if structs_in(&member.ty).contains(&owner) {
-            // Other direct forms, including atomic<Node?>, remain unsupported.
+        let held = value_of(&member.ty);
+        if matches!(held, Type::Nullable(_)) {
+            pending.push(held.clone());
+        } else if structs_in(held).contains(&owner)
+            // The members of an abstract struct are functions of its class.
+            && (parents.contains(&owner) || !grows_of_structs(held))
+        {
+            // Any other form, a dictionary of the struct or a list of tuples of
+            // it among them, needs the struct complete.
             return true;
         }
     }

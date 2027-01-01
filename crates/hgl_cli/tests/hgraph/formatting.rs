@@ -30,12 +30,16 @@ impl const fn required_format{const pattern: str}(value: f64) -> str => format(p
 impl const fn required_format{const pattern: str}(value: i64) -> str => pattern
 const fn required_variant<T>(const pattern: str, value: T) -> str
     requires required_format(T) -> str => required_format{pattern: pattern}(value)
-const fn indexed_variant<...As>(const pattern: str, values: ...As) -> str =>
+# GEN-16, GEN-17b: pack_member names its key, even for a fixed position.
+const FIRST: i64 = 0
+const fn indexed_variant<...As{1:*}>(const pattern: str, values: ...As) -> str
+    requires required_format(As[FIRST]) -> str =>
     required_format{pattern: pattern}(values[0])
 operator packed_format<T>{const pattern: str = "<{}>"}(value: T) -> str
 impl const fn packed_format{const pattern: str}(value: f64) -> str => format(pattern, value)
 impl const fn packed_format{const pattern: str}(value: i64) -> str => format(pattern, value)
-const fn indexed_format<...As>(const pattern: str, values: ...As) -> str =>
+const fn indexed_format<...As{1:*}>(const pattern: str, values: ...As) -> str
+    requires packed_format(As[FIRST]) -> str =>
     packed_format{pattern: pattern}(values[0])
 const fn repeat_variant<T>(const pattern: str, value: T, turns: i64) -> str
     requires T in {f64, i64} {
@@ -328,16 +332,13 @@ fn keyed_dictionary_format_patterns_emit() {
     assert!(emitted.status.success(), "{}", text(&emitted.stderr));
 }
 
-/// FMT-2 and GEN-13: reader traversal limits do not make an unbounded set
-/// of instances. Keys count the decoded text.
+/// FMT-2, GEN-13, UNIT-13: a chain of 70 module constants gives a pattern, and
+/// the text a pattern gives has a limit. Keys count the decoded text.
 #[cfg(feature = "nightly")]
 #[test]
 fn bounds_const_format_pattern_reads() {
     let root = scratch("const-format-pattern-budget");
-    let mut chain = "const C0: str = \"<\"\n".to_owned();
-    for level in 1..=70 {
-        writeln!(chain, "const C{level}: str = C{}", level - 1).unwrap();
-    }
+    let chain = constant_chain();
     let relay = |pattern: &str| {
         format!("{chain}const fn relay(const pattern: str) -> str => show({pattern}, 1.5)\n")
     };
@@ -361,7 +362,7 @@ fn bounds_const_format_pattern_reads() {
             "deep",
             chain.as_str(),
             "show(C70 + \"{}\", 1.5)".to_owned(),
-            false,
+            true,
         ),
         (
             "shallow",
@@ -373,13 +374,13 @@ fn bounds_const_format_pattern_reads() {
             "relay_left",
             deep_left.as_str(),
             "relay(\"{}\")".to_owned(),
-            false,
+            true,
         ),
         (
             "relay_right",
             deep_right.as_str(),
             "relay(\"{}\")".to_owned(),
-            false,
+            true,
         ),
         (
             "relay_shallow",
@@ -415,6 +416,34 @@ fn bounds_const_format_pattern_reads() {
             assert!(!output.exists());
         }
     }
+}
+
+/// The constant `C0`, the text `<`, and seventy more, each the one before it.
+fn constant_chain() -> String {
+    let links = (1..=70).map(|level| format!("const C{level}: str = C{}\n", level - 1));
+    "const C0: str = \"<\"\n".to_owned() + &links.collect::<String>()
+}
+
+/// FMT-2, FMT-3, GEN-13, UNIT-13: what the patterns of a long chain of module
+/// constants print, given directly and joined to a `const` parameter.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn patterns_of_a_long_constant_chain_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let source = format!(
+        "module demo.constant_chain\n{}{}",
+        constant_chain(),
+        r#"const fn show(const pattern: str, value: f64) -> str => format(pattern, value)
+const fn before(const pattern: str) -> str => show(C70 + pattern, 1.5)
+const fn after(const pattern: str) -> str => show(pattern + C70, 1.5)
+test direct { assert show(C70 + "{}", 1.5) == "<1.5" }
+test left { assert before("{}") == "<1.5" }
+test right { assert after("{}") == "1.5<" }
+"#
+    );
+    let _ = printed_cases("constant-chain", "demo.constant_chain", &source, 3);
 }
 
 /// Each declaration doubles its predecessor's text without doubling the
@@ -576,6 +605,43 @@ fn core_format_and_write_run_on_the_sdk() {
         recorded.lines().collect::<Vec<_>>(),
         ["start 0", "passed 0"]
     );
+}
+
+/// Builds `source`, the module `module`, in the scratch directory `name`, and
+/// checks that its `count` cases pass. What it gives then runs one case by
+/// its name and returns the lines that the case prints.
+pub(super) fn printed_cases(
+    name: &str,
+    module: &str,
+    source: &str,
+    count: usize,
+) -> impl Fn(&str) -> String {
+    let root = scratch(name);
+    let file = write(&root, &format!("{module}.hgl"), source);
+    let kept = root.join("build");
+    let kept_at = argument(&kept);
+    let output = hgl_in(
+        &["test", &file, "--target", "hgraph", "--keep", &kept_at],
+        &[],
+        &[],
+    );
+    let stdout = text(&output.stdout);
+    let stderr = text(&output.stderr);
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(
+        stdout.contains(&format!(
+            "executable cases: {count} passed, 0 failed, 0 not run\n"
+        )),
+        "{stdout}{stderr}"
+    );
+
+    let results = root.join("results");
+    let module = module.to_owned();
+    move |case| {
+        let output = run_test_case(&kept, &results, &module, case);
+        assert!(output.status.success(), "{case}: {}", text(&output.stderr));
+        text(&output.stdout)
+    }
 }
 
 /// Run one case directly so its process streams and result file can
@@ -833,30 +899,48 @@ test relayed_entry {{ assert first("<{{:.1f}}>", 2.5, "x") == "<2.5>\n" }}
     super::fixtures::run(&root, false);
 }
 
-/// FMT-9 admits the graph call; FMT-6's graph-start trigger is left to
-/// the HGL graph candidate (#434), so emission must decline explicitly.
-#[cfg(feature = "nightly")]
+// FMT-6, FMT-9, UNIT-13, GEN-5: a helper-supplied clock needs a cycle,
+// and its tick selects the graph formatter for the marked place.
+const OPENING: &str = r#"module opening
+const fn pat(s: str) -> str => s
+const P: str = pat("{engine_time}")
+fn opened() -> str => format(P)
+const LABEL: str = pat("{engine_time:%H:%M} {} {engine_time:%S}")
+fn labelled() -> str {
+    let stamp = format(LABEL, 7)
+    return format("at {*}", stamp)
+}
+fn escaped() -> str => format("{{engine_time}}")
+test opening_time {
+    assert eval{start: @2026-01-05T09:30:08Z} opened() == ["2026-01-05T09:30:08Z"]
+    assert eval{start: @2026-01-05T10:20:03Z} labelled() == ["at *10:20 7 03"]
+    assert eval escaped() == ["{engine_time}"]
+}
+"#;
+
 #[test]
-fn engine_time_without_a_temporal_input_declines_without_a_cycle_context() {
-    let root = scratch("engine-time-without-cycle");
-    for (name, call) in [
-        ("no_values", r#"format("{engine_time}")"#),
-        ("scalar_value", r#"format("{engine_time} {}", 7)"#),
-    ] {
-        let source = format!(
-            "module {name}\nfn describe() -> str => {call}\ntest clock {{ assert eval describe() == [\"\"] }}\n"
-        );
-        let file = write(&root, &format!("{name}.hgl"), &source);
-        let checked = hgl_in(&["check", &file], &[], &[]);
-        assert!(checked.status.success(), "{}", text(&checked.stderr));
-        let target = root.join(name);
-        let emitted = emit_format_program(&file, &target);
-        let stderr = text(&emitted.stderr);
-        assert_eq!(emitted.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains("build/target.unsupported"), "{stderr}");
-        assert!(stderr.contains("{engine_time}"), "{stderr}");
-        assert!(stderr.contains("cycle context"), "{stderr}");
-        assert!(!target.exists());
+fn graph_clock_schedules_only_calls_that_need_a_cycle() {
+    let root = scratch("opening-clock");
+    let file = write(&root, "opening.hgl", OPENING);
+    let target = root.join("cpp");
+    let emitted = emit_format_program(&file, &target);
+    assert!(emitted.status.success(), "{}", text(&emitted.stderr));
+    let module = fs::read_to_string(target.join("modules/mod-opening.cpp")).unwrap();
+    // FMT-2, FMT-9: the escaped place is literal, the repeated clock is read once.
+    assert_eq!(
+        module.matches("schedule_on_start = true").count(),
+        2,
+        "{module}"
+    );
+    assert_eq!(module.matches(".evaluation_time()").count(), 2, "{module}");
+}
+
+/// FMT-6, FMT-9: each graph uses its own start instant.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn graph_clock_at_start_runs_on_the_sdk() {
+    if sdk_named() {
+        let _ = printed_cases("opening-clock-sdk", "opening", OPENING, 1);
     }
 }
 
@@ -884,7 +968,7 @@ test describe_previous {
 }
 "#,
     );
-    let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/hgl_core/hgl");
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
     let output = hgl_in(
         &[
             "test",

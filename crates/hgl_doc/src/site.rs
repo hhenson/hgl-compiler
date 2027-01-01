@@ -412,18 +412,22 @@ impl<'a> Site<'a> {
         format!("{prefix}#{}", target.anchor)
     }
 
-    fn link(&self, source: &Source<'_>, page: &str, name: &str) -> Option<String> {
+    fn links(&self, source: &Source<'_>, page: &str, name: &str) -> Vec<String> {
         let context = LinkContext {
             module: source.module,
             at: source.at,
         };
-        let target = links::resolve(self.program, context, name)?;
-        Some(self.destination(self.targets.get(&target)?, page))
+        links::resolve(self.program, context, name)
+            .into_iter()
+            .flatten()
+            .filter_map(|at| self.targets.get(&at))
+            .map(|target| self.destination(target, page))
+            .collect()
     }
 
     fn signature(&self, declaration: &Declaration<'_>, page: &str) -> String {
-        signatures::render(&declaration.signature, |name| {
-            self.link(&declaration.source, page, name)
+        signatures::render(&declaration.signature, |target| {
+            Some(self.destination(self.targets.get(&target)?, page))
         })
     }
 
@@ -490,8 +494,9 @@ impl<'a> Site<'a> {
                 Some(&declaration.interface),
             );
         } else {
-            generic_table(output, &declaration.interface, level + 1, None, |_| None);
-            parameter_tables(output, &declaration.interface, level + 1, None, |_| None);
+            let no_links = |_: &str| Vec::new();
+            generic_table(output, &declaration.interface, level + 1, &[], no_links);
+            parameter_tables(output, &declaration.interface, level + 1, &[], no_links);
         }
         for (label, nested) in [
             ("Candidates", &declaration.candidates),
@@ -516,10 +521,12 @@ impl<'a> Site<'a> {
         level: usize,
         interface: Option<&Interface<'_>>,
     ) {
-        let link = |name: &str| self.link(source, page, name);
+        let link = |name: &str| self.links(source, page, name);
 
         render(output, &comment.summary, level, link);
         let section_level = level + 1;
+        // SDOC-3, SDOC-4: all sections of one kind contribute to the
+        // first table. Each section still supplies its own prose in order.
         let mut wrote_generics = false;
         let mut wrote_parameters = false;
         let has_generics = comment
@@ -538,14 +545,14 @@ impl<'a> Site<'a> {
                 && let Some(interface) = interface
             {
                 if !has_generics && !wrote_generics {
-                    generic_table(output, interface, section_level, None, link);
+                    generic_table(output, interface, section_level, &[], link);
                     wrote_generics = true;
                 }
                 if !has_parameters
                     && !wrote_parameters
                     && section.heading.as_deref() != Some("Type Args:")
                 {
-                    parameter_tables(output, interface, section_level, None, link);
+                    parameter_tables(output, interface, section_level, &[], link);
                     wrote_parameters = true;
                 }
             }
@@ -553,18 +560,33 @@ impl<'a> Site<'a> {
                 (Some("Type Args:"), Some(interface))
                     if section.recognized && !interface.generic_parameters.is_empty() =>
                 {
-                    generic_table(output, interface, section_level, Some(section), link);
-                    render(output, &section.prose, section_level, link);
-                    wrote_generics = true;
+                    if !wrote_generics {
+                        generic_table(output, interface, section_level, &comment.sections, link);
+                        wrote_generics = true;
+                    }
+                    let listed: Vec<_> = interface
+                        .generic_parameters
+                        .iter()
+                        .map(|parameter| parameter.name)
+                        .collect();
+                    entries_and_prose(output, section, &listed, section_level, link);
                 }
                 (Some("Args:"), Some(interface))
                     if section.recognized
                         && (!interface.parameters.is_empty()
                             || !interface.configuration_parameters.is_empty()) =>
                 {
-                    parameter_tables(output, interface, section_level, Some(section), link);
-                    render(output, &section.prose, section_level, link);
-                    wrote_parameters = true;
+                    if !wrote_parameters {
+                        parameter_tables(output, interface, section_level, &comment.sections, link);
+                        wrote_parameters = true;
+                    }
+                    let listed: Vec<_> = interface
+                        .parameters
+                        .iter()
+                        .chain(&interface.configuration_parameters)
+                        .map(|parameter| parameter.name)
+                        .collect();
+                    entries_and_prose(output, section, &listed, section_level, link);
                 }
                 _ => {
                     let parent_level = if let Some(heading) = &section.heading {
@@ -575,19 +597,58 @@ impl<'a> Site<'a> {
                     } else {
                         level
                     };
-                    render(output, &section.text, parent_level, link);
+                    entries_and_prose(output, section, &[], parent_level, link);
                 }
             }
         }
         if let Some(interface) = interface {
             if !wrote_generics {
-                generic_table(output, interface, section_level, None, link);
+                generic_table(output, interface, section_level, &[], link);
             }
             if !wrote_parameters {
-                parameter_tables(output, interface, section_level, None, link);
+                parameter_tables(output, interface, section_level, &[], link);
             }
         }
     }
+}
+
+/// Renders what the parameter table leaves of a section: each entry whose
+/// key is not among the `listed` rows, such as the `path` of a service
+/// (SVC-3), then the prose. An entry is rendered from its own Markdown, whose
+/// fences the section's full text can hold as indented code (SDOC-7).
+fn entries_and_prose(
+    output: &mut Markup,
+    section: &Section,
+    listed: &[&str],
+    level: usize,
+    link: impl Fn(&str) -> Vec<String> + Copy,
+) {
+    let mut unlisted = section
+        .entries
+        .iter()
+        .filter(|entry| !listed.contains(&entry.key.as_str()))
+        .peekable();
+    if unlisted.peek().is_some() {
+        output.html.push_str("<dl>\n");
+        for entry in unlisted {
+            write!(
+                output.html,
+                "<dt><code>{}</code></dt>\n<dd>",
+                escaped(&entry.key)
+            )
+            .unwrap();
+            render(output, &entry.text, level, link);
+            output.html.push_str("</dd>\n");
+        }
+        output.html.push_str("</dl>\n");
+    }
+    // A section without entries has all its Markdown in `text`.
+    render(
+        output,
+        section.prose.as_ref().unwrap_or(&section.text),
+        level,
+        link,
+    );
 }
 
 /// Encodes a module error code into a unique, safe HTML fragment id
@@ -664,8 +725,8 @@ fn generic_table(
     output: &mut Markup,
     interface: &Interface<'_>,
     level: usize,
-    section: Option<&Section>,
-    link: impl Fn(&str) -> Option<String> + Copy,
+    sections: &[Section],
+    link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     table(
         output,
@@ -680,7 +741,8 @@ fn generic_table(
             })),
             default: parameter.default.as_deref(),
         }),
-        section,
+        sections,
+        "Type Args:",
         link,
     );
 }
@@ -689,8 +751,8 @@ fn parameter_tables(
     output: &mut Markup,
     interface: &Interface<'_>,
     level: usize,
-    section: Option<&Section>,
-    link: impl Fn(&str) -> Option<String> + Copy,
+    sections: &[Section],
+    link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     for (heading, parameters) in [
         ("Arguments", &interface.parameters),
@@ -722,7 +784,8 @@ fn parameter_tables(
                     default: parameter.default.as_deref(),
                 }
             }),
-            section,
+            sections,
+            "Args:",
             link,
         );
     }
@@ -733,8 +796,9 @@ fn table<'a>(
     heading: &str,
     level: usize,
     rows: impl ExactSizeIterator<Item = Row<'a>>,
-    section: Option<&Section>,
-    link: impl Fn(&str) -> Option<String> + Copy,
+    sections: &[Section],
+    section_heading: &str,
+    link: impl Fn(&str) -> Vec<String> + Copy,
 ) {
     if rows.len() == 0 {
         return;
@@ -746,6 +810,10 @@ fn table<'a>(
          <th scope=\"col\">Default</th><th scope=\"col\">Description</th></tr></thead><tbody>"
     )
     .unwrap();
+    let entries = sections
+        .iter()
+        .filter(|section| section.recognized && section.heading.as_deref() == Some(section_heading))
+        .flat_map(|section| &section.entries);
     for row in rows {
         write!(
             output.html,
@@ -761,7 +829,7 @@ fn table<'a>(
             output.html.push('—');
         }
         output.html.push_str("</td><td>");
-        for entry in section.into_iter().flat_map(|section| &section.entries) {
+        for entry in entries.clone() {
             if entry.key == row.name {
                 render(output, &entry.text, level, link);
             }

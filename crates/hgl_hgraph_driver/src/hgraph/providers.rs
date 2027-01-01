@@ -86,6 +86,34 @@ pub(super) fn roots(trees: &SourceTrees) -> impl Iterator<Item = Root> {
         .map(|tree| tree.map_or(Err("no manifest"), kept))
 }
 
+/// LIB-12, LIB-16: the manifest inputs to import and ownership checks.
+/// A transitive library can reserve a prefix even with no source files.
+pub(super) struct Names<'a> {
+    /// Owner of a library module, where the tree is a library.
+    pub(super) library: Option<&'a str>,
+    /// Ordinary dependencies, applicable test dependencies and reserved prefixes.
+    pub(super) sets: [&'a BTreeSet<String>; 3],
+}
+
+/// Keep the scopes aligned with sources, including files outside a manifest.
+pub(super) fn names(trees: &SourceTrees) -> impl Iterator<Item = Names<'_>> {
+    static NONE: BTreeSet<String> = BTreeSet::new();
+    trees.paths().iter().map(|file| match &file.tree {
+        None => Names {
+            library: None,
+            sets: [&NONE; 3],
+        },
+        Some(tree) => Names {
+            library: tree.library.as_deref(),
+            sets: [
+                &tree.names,
+                if file.tests { &tree.test_names } else { &NONE },
+                &tree.uses,
+            ],
+        },
+    })
+}
+
 /// The files under the provider directory of each tree a program is read
 /// from, with a digest of each. An edit to any may change what is built.
 /// What a build writes is no part of them, however a link leads to it.
@@ -98,6 +126,8 @@ pub(super) struct Files {
 
 #[derive(Default, PartialEq, Eq)]
 struct ScannedFiles {
+    /// Shared library inputs use locations relative to the dependency tree.
+    relative_to: Option<PathBuf>,
     /// The digest of each file, or why it has none: an editor's dangling
     /// lock file is no reason to stop, and what cannot be opened here cannot
     /// be compiled. A provider directory and each link to a file or a
@@ -184,7 +214,30 @@ pub(super) fn sdk_headers(
     root: &Path,
     toolchains_root: Option<PathBuf>,
 ) -> Result<BTreeMap<PathBuf, String>, String> {
-    let mut scanned = ScannedFiles::default();
+    header_files(root, toolchains_root, None)
+}
+
+/// Scan dependency inputs with the same cycle pruning as SDK includes.
+/// The shared library key must survive relocation of the prefix (#4136).
+pub(super) fn dependency_files(
+    prefix: &Path,
+    root: &Path,
+    toolchains_root: Option<&Path>,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let base =
+        fs::canonicalize(prefix).map_err(|error| format!("{}: {error}", prefix.display()))?;
+    header_files(root, toolchains_root.map(Path::to_owned), Some(base))
+}
+
+fn header_files(
+    root: &Path,
+    toolchains_root: Option<PathBuf>,
+    relative_to: Option<PathBuf>,
+) -> Result<BTreeMap<PathBuf, String>, String> {
+    let mut scanned = ScannedFiles {
+        relative_to,
+        ..ScannedFiles::default()
+    };
     if !fs::symlink_metadata(root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         read_directory(
             root,
@@ -239,7 +292,7 @@ fn read_directory(
         // A relative include can change when a link moves the whole root.
         scanned.digests.insert(
             directory.to_owned(),
-            format!("the directory {}", location(&first)),
+            format!("the directory {}", scanned.location(&first)),
         );
     }
     let mut walk = WalkDir::new(directory).into_iter();
@@ -301,7 +354,7 @@ fn read_directory(
             through.pop();
             // `link/../a.hpp` is found from where the link leads, which the
             // files under it do not say.
-            format!("a link to the directory {}", location(&target))
+            format!("a link to the directory {}", scanned.location(&target))
         } else if kind.is_file() {
             let content = |path: &Path| match file_digest(path) {
                 Ok(hash) => Ok(hash.to_string()),
@@ -320,7 +373,7 @@ fn read_directory(
                     scanned.inputs.push(SourcePath::given(path.to_path_buf()));
                     content(path)?
                 };
-                format!("a link to the file {}, {held}", location(&target))
+                format!("a link to the file {}, {held}", scanned.location(&target))
             } else {
                 scanned.inputs.push(SourcePath::given(path.to_path_buf()));
                 content(path)?
@@ -334,9 +387,16 @@ fn read_directory(
     Ok(())
 }
 
-/// Where `path` is, as a digest holds it: hashed, as a path need not be text.
-fn location(path: &Path) -> blake3::Hash {
-    blake3::hash(path.as_os_str().as_encoded_bytes())
+impl ScannedFiles {
+    /// Hash the location because a path need not be text.
+    fn location(&self, path: &Path) -> blake3::Hash {
+        let location = self
+            .relative_to
+            .as_ref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path);
+        blake3::hash(location.as_os_str().as_encoded_bytes())
+    }
 }
 
 /// Ownership evidence read once per locked directory during an input scan.
@@ -1126,7 +1186,14 @@ mod tests {
         std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
         let workspace = project.path().join("workspace");
         fs::create_dir_all(workspace.join("modules")).unwrap();
-        let build = Workspace::open(Some(&workspace), &[], project.path(), false).unwrap();
+        let build = Workspace::open(
+            Some(&workspace),
+            &[],
+            project.path(),
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let wrapper = workspace.join(CORE_WRAPPER);
         fs::write(&wrapper, "// edited wrapper\n").unwrap();
         let scan = || Files::read(BTreeSet::from([root.clone()])).unwrap();
@@ -1413,7 +1480,14 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         std::os::unix::fs::symlink("../..", root.join("up")).unwrap();
         let out = project.path().join("build");
-        let mut workspace = Workspace::open(Some(&out), &[], project.path(), false).unwrap();
+        let mut workspace = Workspace::open(
+            Some(&out),
+            &[],
+            project.path(),
+            false,
+            hgl_driver::target::Optimisation::None,
+        )
+        .unwrap();
         let files = Files::read(BTreeSet::from([root])).unwrap();
         workspace.inputs.extend(files.input_paths()).unwrap();
 
@@ -1644,6 +1718,10 @@ mod tests {
             library: Some("far".to_string()),
             release: Some("1.2.0".to_string()),
             kind: TreeKind::Fetched,
+            uses: BTreeSet::new(),
+            names: BTreeSet::new(),
+            test_names: BTreeSet::new(),
+            entry: String::new(),
         };
         assert_eq!(
             later_format(fetched(&tree).as_deref()),
@@ -1668,6 +1746,10 @@ mod tests {
                 library: None,
                 release: None,
                 kind,
+                uses: BTreeSet::new(),
+                names: BTreeSet::new(),
+                test_names: BTreeSet::new(),
+                entry: String::new(),
             })
         };
         let kept = [

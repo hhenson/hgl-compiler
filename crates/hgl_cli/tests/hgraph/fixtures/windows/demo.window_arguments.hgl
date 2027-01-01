@@ -1,0 +1,171 @@
+module demo.window_arguments
+
+# eval-run: compiler, 13 tests: direct and helper reads of a window (#4397, #4824, #4889)
+# TYPE-11, FN-12, EXPR-17: a lifted value call visits the samples oldest first
+# and publishes an owning result on each tick.
+const fn squares(xs: list<i64>) -> list<i64> => [for x in xs: x * x]
+fn squared(w: rolling_window<i64, 2, 1>) -> list<i64> => squares(w)
+
+test list_comprehension {
+    assert eval squared([2, 3, 4]) == [[4], [4, 9], [9, 16]]
+}
+
+# EXPR-3, CTRL-12, EXPR-7: an alias supports iteration, length and indexing.
+const fn indexed_sum(xs: list<i64>) -> i64 {
+    let ys = xs
+    var total = 0
+    for i in 0..<len(ys) { total += (i + 1) * ys[i] }
+    return total
+}
+fn indexed(w: rolling_window<i64, 2, 1>) -> i64 => indexed_sum(w)
+
+test alias_and_indexed_loop {
+    assert eval indexed([2, 3, 4]) == [2, 8, 11]
+}
+
+# CTRL-12: direct iteration also uses a list alias as its source.
+const fn sum(xs: list<i64>) -> i64 {
+    let ys = xs
+    var total = 0
+    for x in ys { total += x }
+    return total
+}
+fn summed(w: rolling_window<i64, 2, 1>) -> i64 => sum(w)
+
+test direct_loop {
+    assert eval summed([2, 3, 4]) == [2, 5, 7]
+}
+
+# EXPR-17: both comprehensions read the same source.
+const fn nested(xs: list<i64>) -> list<i64> =>
+    [for x in xs: indexed_sum([for y in xs: x * y + xs[0]])]
+fn nested_reads(w: rolling_window<i64, 2, 1>) -> list<i64> => nested(w)
+
+test nesting {
+    assert eval nested_reads([2, 3, 4]) == [[6], [22, 30], [42, 53]]
+}
+
+# FN-14, FN-17: a callback reads its enclosing list.
+const fn invoke(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+const fn captured(xs: list<i64>) -> i64 => invoke(fn(n) => n + xs[0] + len(xs), 0)
+fn capture_reads(w: rolling_window<i64, 2, 1>) -> i64 => captured(w)
+
+test capture {
+    assert eval capture_reads([2, 3, 4]) == [3, 4, 5]
+}
+
+# CTRL-6, CTRL-10, FN-18, UNIT-8: selected branches give lists and a call
+# takes a list through a named option.
+const fn option{xs: list<i64> = []}(offset: i64) -> i64 => offset + xs[0]
+const fn forwarded(xs: list<i64>) -> i64 => option{xs: xs}(len(xs))
+fn option_reads(w: rolling_window<i64, 2, 1>) -> i64 => forwarded(w)
+
+test option_argument {
+    assert eval option_reads([2, 3, 4]) == [3, 4, 5]
+}
+
+const fn selected(xs: list<i64>) -> list<i64> {
+    switch len(xs) {
+        case 1:
+            return xs
+        default:
+            return if xs[0] == 2 { xs } else { [option{xs: xs}(10)] }
+    }
+}
+fn branch_values(w: rolling_window<i64, 2, 1>) -> list<i64> => selected(w)
+
+test branch_results {
+    assert eval branch_values([2, 3, 4]) == [[2], [2, 3], [13]]
+}
+
+# EXPR-17, CTRL-12: the list comprehension also accepts set members and
+# dictionary entries. Their entries read the window argument by index.
+const fn collection_entries(xs: list<i64>) -> list<i64> {
+    let members: set<i64> = {2,}
+    let entries: dict<i64, i64> = {3: 4}
+    let from_set = [for factor in members: factor * xs[0]]
+    let from_dict = [for key, value in entries: key * xs[0] + value]
+    return [from_set[0], from_dict[0], len(xs)]
+}
+fn collections(w: rolling_window<i64, 2, 1>) -> list<i64> => collection_entries(w)
+
+test set_and_dictionary_iterables {
+    assert eval collections([2, 3, 4]) == [[4, 10, 1], [4, 10, 2], [6, 13, 2]]
+}
+
+# CTRL-17: mutation during an entry changes the local, not the pass count.
+const fn mutated() -> list<i64> {
+    var xs: list<i64> = [1, 2]
+    return [for x in xs: {
+        append(xs, 3)
+        x
+    }]
+}
+
+test changing_source {
+    assert mutated() == [1, 2]
+}
+
+# EXPR-2, EXPR-7, FN-12: evaluate the list before the index or later
+# argument. Both operations can read a window without copying its samples.
+const fn pick(xs: list<i64>, i: i64) -> i64 => xs[i]
+const fn sequenced(xs: list<i64>) -> i64 {
+    var seen: list<i64> = []
+    let indexed = xs[{
+        append(seen, 1)
+        0 - 1
+    }]
+    let forwarded = pick(xs, {
+        append(seen, 2)
+        0 - 1
+    })
+    return indexed + forwarded + len(seen)
+}
+fn sequenced_reads(w: rolling_window<i64, 2, 1>) -> i64 => sequenced(w)
+
+test ordered_window_operands {
+    assert eval sequenced_reads([2, 3, 4]) == [6, 8, 10]
+    assert sequenced([3, 4]) == 10
+}
+
+# EXPR-2: the negative index observes the end as it was before each append.
+const fn changed_operands() -> list<i64> {
+    var xs: list<i64> = [1, 2]
+    let indexed = xs[{
+        append(xs, 9)
+        0 - 1
+    }]
+    let forwarded = pick(xs, {
+        append(xs, 10)
+        0 - 1
+    })
+    return [indexed, forwarded, len(xs)]
+}
+
+test ordered_mutable_list_operands {
+    assert changed_operands() == [2, 9, 4]
+}
+
+# TYPE-11, EXPR-7: index a partially filled window and follow eviction.
+fn oldest(w: rolling_window<i64, 3, 1>) -> i64 {
+    when { if all_valid(w) { return w[0] } }
+}
+fn selected_sample(w: rolling_window<i64, 3, 1>, i: i64) -> i64 {
+    when all_valid(w) && valid(i) { return w[i] }
+}
+test direct_index {
+    assert eval oldest(w: [1, 2, 3, 4]) == [1, 1, 1, 2]
+    assert eval selected_sample(w: [1, 2, 3, 4], i: [-1, -2, 1, 0]) == [1, 1, 2, 2]
+    assert raises("value.index_out_of_range") { eval selected_sample(w: [1], i: [1]) }
+}
+
+# END-9, LIFT-12. The default applies before the first arrival. After the
+# last expiry the window is valid but below readiness, even on a later pulse.
+fn collect_any(x: i64) -> rolling_window<i64, 3us, 0s> {
+    when { return x }
+}
+const fn count_or_empty(pulse: i64, xs: list<i64> = []) -> i64 => len(xs)
+fn sizes(pulse: i64, x: i64) -> i64 => count_or_empty(pulse, collect_any(x))
+test empty_after_expiry {
+    assert eval sizes([1, 2, 3, 4, 5, 6, 7], [_, 7, _, _, _, _, _]) == [0, 1, 1, 1, 1, _, _]
+}

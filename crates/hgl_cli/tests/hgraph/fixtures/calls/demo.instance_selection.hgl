@@ -155,6 +155,15 @@ fn earlier_argument<T>(const value: T) -> f64 {
     return copied
 }
 
+# GEN-2, EXPR-5: the settled type reaches an operand of a later argument.
+const fn second_of<U>(a: U, b: U) -> U => b
+const fn unchanged<U>(a: U) -> U => a
+
+fn operand_argument<T>(const value: T) -> f64 {
+    let chosen = if live_helper(value) > 0 { 2.5 }
+    return second_of(chosen, unchanged(1) + 2)
+}
+
 # ERR-15: a nullable argument can determine the result's success type.
 const fn first_result<U>(a: U, b: U) -> result<U, error> => ok(a)
 const fn no_sample() -> f64? => null
@@ -225,7 +234,7 @@ fn indexed_payload<T>(const value: T, const keep: bool) -> i64 {
 fn dictionary_entries<T>(const value: T) -> i64 {
     let key = if positive(value) { "key" }
     let entry = if positive(value) { 4 }
-    let values: dict<str, i64> = [key: entry]
+    let values: dict<str, i64> = {key: entry}
     return values["key"]
 }
 
@@ -271,7 +280,7 @@ struct ContextPair<U> {
 
 fn settled_contextual_fields<T>(const value: T) -> GraphSide {
     let chosen = if live_helper(value) > 0 { GraphSide.left }
-    let values = ContextPair(first: chosen, second: .right, seen: [], tags: [], entries: [])
+    let values = ContextPair(first: chosen, second: .right, seen: [], tags: {,}, entries: {:})
     return values.second
 }
 
@@ -549,8 +558,8 @@ fn deferred_result_payload<T>(const value: T) -> i64 {
 }
 
 # GEN-2: the output of a generic function can also settle a collection local.
-const fn singleton_dictionary<U>(value: U) -> dict<str, U> => ["key": value]
-const fn singleton_set<U>(value: U) -> set<U> => [value]
+const fn singleton_dictionary<U>(value: U) -> dict<str, U> => {"key": value}
+const fn singleton_set<U>(value: U) -> set<U> => {value,}
 
 fn deferred_dictionary_data<T>(const value: T) -> dict<str, i64> {
     let chosen = if live_helper(value) > 0 { 1 }
@@ -645,6 +654,7 @@ test an_instance_settles_its_graph_conditions {
     assert eval inferred_list(value: "s") == [-1]
     assert eval earlier_argument(value: 3) == [2.5]
     assert eval earlier_argument(value: 0) == []
+    assert eval operand_argument(value: 3) == [3.0]
     assert eval nullable_argument_result(value: "s") == [true]
     assert eval widened_list(value: "s") == [6.5]
     assert eval indexed_elements(value: 3) == [5]
@@ -681,8 +691,8 @@ test an_instance_settles_its_graph_conditions {
     assert eval deferred_contextual_result(value: 3) == [2]
     assert eval deferred_result_data(value: 3) == [ok(1)]
     assert eval deferred_result_payload(value: 3) == [1]
-    assert eval deferred_dictionary_data(value: 3) == [["key": 1]]
-    assert eval deferred_set_data(value: 3) == [[1]]
+    assert eval deferred_dictionary_data(value: 3) == [{"key": 1}]
+    assert eval deferred_set_data(value: 3) == [{1,}]
     assert eval deferred_captured_output(value: 3) == [1]
     assert eval deferred_generic_default(value: 3) == [1.0]
     assert eval deferred_pack_result(value: 3) == [5]
@@ -929,7 +939,7 @@ fn deferred_list_delta<T>(const value: T) -> i64 {
 
 # TYPE-16: project the updated entries from a settled ordinary delta.
 const fn update_delta_entries<U>(value: U) -> delta<dict<str, list<U>>> =>
-    delta<dict<str, list<U>>>(updated: ["key": delta<list<U>>(size_modified: 1)])
+    delta<dict<str, list<U>>>(updated: {"key": delta<list<U>>(size_modified: 1)})
 
 fn deferred_dictionary_delta<T>(const value: T) -> i64 {
     let chosen = if live_helper(value) > 0 { 1 }

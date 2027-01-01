@@ -10,6 +10,7 @@ use crate::body::{OriginId, OwnerBody, Use, walk};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::FileId;
 
+use super::anonymous::used_function_parameters;
 use super::{Tables, Typer};
 use crate::{
     Binding, LocalKind, Type,
@@ -177,7 +178,7 @@ impl Typer<'_> {
                     },
                 )) => used.push(*parameter),
                 Some((_, Callee::Anonymous(function))) if function.template.value => {
-                    crate::instance::used_function_parameters(&function.body, &mut used);
+                    used_function_parameters(&function.body, &mut used);
                 }
                 _ => {}
             }

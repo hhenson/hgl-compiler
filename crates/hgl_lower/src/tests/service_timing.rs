@@ -9,6 +9,7 @@ use hgl_diagnostics::Diagnostics;
 use super::PASSES;
 use super::service_plans::{DESK, LIMITS, LIVE, MARKET, failures, reports, with};
 use crate::services::Delivery;
+use crate::work::{Work, counted};
 
 /// The interfaces and the functions that the adaptors below name.
 const SHARED: &str = r#"module m
@@ -185,6 +186,111 @@ fn the_outputs_judged_are_those_of_services() {
     );
 }
 
+/// SVC-23 item 1, SVC-24, TIME-2: a temporal branch takes the argument
+/// even when the in-place graph called inside it ignores that argument.
+#[test]
+fn a_child_takes_the_argument_of_an_in_place_call() {
+    let adaptor = |value: &str| {
+        format!(
+            "fn first(used: i64, unused: i64) -> i64 => used
+fn enabled() -> bool {{ yield 0s: true }}
+adaptor x serves ask {{
+    let n = total_of(ask.requests)
+    let value = {value}
+    ask = acks(value)
+}}"
+        )
+    };
+    fed_back(&adaptor("first(one(), n)"), &[]);
+    fed_back(
+        &adaptor("if enabled() { first(one(), n) } else { one() }"),
+        &["ask.requests", "ask.response"],
+    );
+}
+
+/// CTRL-14, SVC-23: the channel alone reads the second result, but
+/// the first has the same host and therefore the same inputs.
+#[test]
+fn a_selection_shares_inputs_across_results() {
+    fed_back(
+        "fn enabled() -> bool { yield 0s: true }
+adaptor x serves s1, wire {
+    let n = count_of(s1.keys)
+    var left = one()
+    var right = one()
+    if enabled() {
+        left = one()
+        right = n
+    }
+    s1 = known(left)
+    wire = right
+}",
+        &["s1.keys"],
+    );
+}
+
+/// CTRL-14, SVC-23: the absent arm forwards the incoming right binding
+/// to the channel. Replacing it in both arms removes that input.
+#[test]
+fn a_forwarded_binding_reaches_the_other_result() {
+    let adaptor = "fn enabled() -> bool { yield 0s: true }
+adaptor x serves s1, wire {
+    var left = one()
+    var right = count_of(s1.keys)
+    if enabled() {
+        left = one()
+        right = one()
+    }
+    s1 = known(left)
+    wire = right
+}";
+    fed_back(adaptor, &["s1.keys"]);
+    let replaced = adaptor.replace("    }\n", "    } else { right = one() }\n");
+    fed_back(&replaced, &[]);
+}
+
+/// CTRL-5, CTRL-14, SVC-23: the continuing cases give only the return
+/// value. The incoming x matters only if the continuation reads it.
+#[test]
+fn a_returning_switch_keeps_its_bindings_inside_the_child() {
+    let source = "fn route(key: i64, n: i64) -> i64 {
+    var x = n
+    var y = one()
+    switch key {
+        case 0: return one()
+        case 1: x = one()
+        default: y = one()
+    }
+    x = one()
+    return x
+}
+adaptor x serves s1 { s1 = known(route(one(), count_of(s1.keys))) }";
+    let delivery = |body| planned(&text(body, "x", "one()")).graphs[0].serves[0].arrives;
+    assert_eq!(delivery(source), Some(Delivery::Direct));
+    let read = source.replace("    x = one()\n", "");
+    assert_eq!(delivery(&read), Some(Delivery::FedBack));
+}
+
+/// SVC-40 item 6, SVC-23: the child sends n wherever it was made.
+/// Selecting the argument alone leaves the channel call outside.
+#[test]
+fn the_child_sends_the_outside_channel_argument() {
+    let adaptor = |value: &str| {
+        format!(
+            "fn enabled() -> bool {{ yield 0s: true }}
+adaptor x serves s1 {{
+    let n = count_of(s1.keys)
+    s1 = known({value})
+}}"
+        )
+    };
+    for sent in ["n", "n + 1"] {
+        let value = format!("if enabled() {{ wire({sent}) }} else {{ one() }}");
+        fed_back(&adaptor(&value), &["s1.keys"]);
+    }
+    fed_back(&adaptor("wire(if enabled() { n } else { one() })"), &[]);
+}
+
 /// SVC-39 item 5: "The output depends on `steps.requests` through those
 /// calls (SVC-23), so every request and every response crosses a feedback".
 #[test]
@@ -314,10 +420,21 @@ fn an_option_decides_the_feedback() {
     assert_eq!(failed(own, "x{deep: true}").len(), 1);
 }
 
+/// The one run must survive lowering, including all its adaptors.
+fn planned(source: &str) -> crate::services::ServicePlan {
+    let program = super::program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let (_, _, plan) = lowered.services.plans().next().expect("a plan");
+    assert_eq!(plan.order.len(), plan.graphs.len());
+    plan.clone()
+}
+
 /// SVC-23, SVC-39 with a value that only the building of the graph has:
-/// admitted, and not written yet (hgl-compiler#2592).
+/// admitted with the decision left to construction (hgl-compiler#2592).
 #[test]
-fn what_only_wiring_decides_is_not_written_yet() {
+fn what_only_wiring_decides_keeps_a_plan() {
     let counted = "const fn deep() -> bool {
     var n = 0
     while n < 1_000_000 { n += 1 }
@@ -330,9 +447,7 @@ fn what_only_wiring_decides_is_not_written_yet() {
     let n = if deep { count_of(s1.keys) } else { one() }
     s1 = known(n)
 }",
-            "services.wired_timing SVC-23 `bind x{deep: deep()}`: whether an output of `x` depends \
-             on `s1.keys` is known only as the graph is built, and the compiler does not write \
-             such a run yet (#2592)",
+            false,
         ),
         (
             "publish audit(event: i64)
@@ -340,19 +455,19 @@ fn events_of(events: dict<requestor_id, i64>) -> i64 { when valid(events) { retu
 adaptor x{deep: bool} serves audit, a {
     a = if deep { events_of(audit.event) } else { one() }
 }",
-            "services.wired_timing SVC-23 `bind x{deep: deep()}`: whether an output of `x` depends \
-             on `audit.event` is known only as the graph is built, and the compiler does not write \
-             such a run yet (#2592)",
+            false,
         ),
         (
             "adaptor x{deep: bool} serves a { a = if deep { a() } else { one() } }",
-            "services.wired_timing SVC-39 `a()`: whether the adaptors of this run call each other \
-             in a cycle (`x` calls `a`, which it serves itself) is known only as the graph is \
-             built, and the compiler does not write such a run yet (#2592)",
+            true,
         ),
     ] {
         let text = text(&format!("{counted}{adaptor}"), "x{deep: deep()}", "one()");
-        assert_eq!(reports(&[("m.hgl", &text)]), [expected]);
+        let plan = planned(&text);
+        assert_eq!(plan.check_wiring, expected);
+        if !expected {
+            assert_eq!(plan.graphs[0].serves[0].arrives, Some(Delivery::Wiring));
+        }
         assert!(failures(&[("m.hgl", &text)]).is_empty(), "admitted");
     }
 }
@@ -421,6 +536,156 @@ fn check_client(client: &str, helpers: &str, cycle: bool) {
         let found = reports(&files);
         assert!(found.is_empty(), "{client}\n{helpers}\n{found:#?}");
     }
+}
+
+/// GEN-39e.5, SVC-39: a request sent by a generic candidate closes the
+/// connection cycle only if the request reads the feed.
+#[test]
+fn a_request_sent_by_a_dispatch_candidate() {
+    let helpers = r#"
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+fn make_share() -> atomic<Share> { when { return Share(id: "a") } }
+dispatch send<T>(what: atomic<Instrument>, v: T) -> i64
+impl fn send<T>(what: atomic<Share>, v: T) -> i64 => ask(echo_sent()).request
+"#;
+    let client = "    return send(make_share(), y)";
+    check_client(client, helpers, true);
+    let open = helpers.replace("ask(echo_sent()).request", "ask(1).request + echo_sent()");
+    check_client(client, &open, false);
+}
+
+/// GEN-39g.4, SVC-39: the inner selector gates even a constant request
+/// in a concrete arm. Its dependency reaches the send via the layout.
+#[test]
+fn a_concrete_call_on_a_round_gates_the_request() {
+    let template = "
+abstract struct Instrument { id: i64 }
+struct Note : Instrument { inner: atomic<Note?> = null }
+fn note(n: i64) -> atomic<Note> { when valid(n) { return Note(id: n) } }
+dispatch send(what: atomic<Instrument>) -> i64
+impl fn send(what: atomic<Note>) -> i64 {
+    BODY
+}
+";
+    // GEN-39g.1, 7: keep the part concrete before passing it to the dispatch.
+    let candidate = |body: &str| {
+        let body = format!("let inner: atomic<Note> = not_null(what.inner)\n    {body}");
+        template.replace("BODY", &body)
+    };
+    let helpers = candidate("return ask(1).request + send(inner)");
+    let client = "    return send(note(echo_sent()))";
+    check_client(client, &helpers, true);
+    check_client("    return send(note(y)) + echo_sent()", &helpers, false);
+
+    // GEN-39e.5: without the inner call the selector gates no send.
+    let plain = template.replace("BODY", "return ask(1).request");
+    check_client(client, &plain, false);
+
+    // GEN-39g.4: the inner result is gated too.
+    let result = candidate("return send(inner)");
+    let client = "    return ask(send(note(echo_sent()))).request";
+    check_client(client, &result, true);
+
+    // GEN-39e.5: the concrete call entering the round stays plain.
+    // Dropping the inner result leaves only the ERR-10 warning because
+    // the request receives a constant independent of the selector.
+    let ignored = spied(client) + &candidate("send(inner)\n    return 1");
+    let files = [("m.hgl", ignored.as_str())];
+    assert!(failures(&files).is_empty());
+    assert_eq!(
+        reports(&files),
+        [
+            "statement.no_effect ERR-10 `send(inner)`: this call has no effect, and its result is dropped"
+        ]
+    );
+}
+
+/// GEN-39g.6, SVC-39: the callback changes the request input to 1, so
+/// the helper repeats before the candidate does. Wiring continues through
+/// the layout reference and retains the first request's dependence.
+#[test]
+fn a_dispatch_round_can_repeat_a_helper_first() {
+    let helpers = "
+abstract struct Instrument { id: i64 }
+struct Note : Instrument { inner: atomic<Note?> = null }
+fn note(n: i64) -> atomic<Note> { when valid(n) { return Note(id: n) } }
+dispatch send(what: atomic<Instrument>, n: i64) -> i64
+fn runs(step: fn(i64) -> i64, n: i64) -> i64 => step(n)
+impl fn send(what: atomic<Note>, n: i64) -> i64 {
+    let inner: atomic<Note> = not_null(what.inner)
+    return ask(n).request + runs(fn(i: i64) => send(inner, i), 1)
+}
+";
+    let client = "    return send(note(y), echo_sent())";
+    check_client(client, helpers, true);
+    let open = helpers.replace("ask(n).request", "ask(1).request + n");
+    check_client(client, &open, false);
+}
+
+/// GEN-39d, GEN-39e.7: only the test with a concrete derivative wires
+/// an arm that reads n. Both calls have an abstract selector, so even
+/// the default alone is a temporal switch taking n (TIME-2, SVC-23).
+#[test]
+fn dispatch_arms_vary_by_test_but_the_switch_takes_every_argument() {
+    use crate::services::BodyId;
+    use crate::services::flow::{Children, Flows, Source};
+
+    let source = r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+abstract struct Derivative : Instrument {}
+fn make_share() -> atomic<Share> => Share(id: "a")
+dispatch pick(what: atomic<Instrument>, n: i64) -> i64 => 1
+impl fn pick(what: atomic<Derivative>, n: i64) -> i64 => n
+fn pick_any(what: atomic<Instrument>, n: i64) -> i64 => pick(what, n)
+subscribe s(key: i64) -> i64
+fn count_of(keys: set<i64>) -> i64 { when valid(keys) { return 1 } }
+fn known(n: i64) -> dict<i64, i64> { when valid(n) { return {:} } }
+adaptor x serves s { s = known(pick_any(make_share(), count_of(s.keys))) }
+fn entry(y: i64) -> i64 => s(y)
+test plain {
+    bind x
+    assert eval entry([1]) == [1]
+}
+test more {
+    struct Swap : Derivative {}
+    bind x
+    assert eval entry([1]) == [1]
+}
+"#;
+    let program = super::program(&[("m.hgl", source)]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mut followed = Flows::new(&program, &lowered.instances, Children::Followed);
+    let mut reads = Vec::new();
+    for (module, test, plan) in lowered.services.plans() {
+        followed.set_view((module, test));
+        let graph = &plan.graphs[0];
+        let served = &graph.serves[0];
+        let body = graph
+            .body
+            .unwrap_or(BodyId::Declared(plan.bindings[graph.binding].adaptor));
+        let summary = followed.graph(body, &[]).unwrap();
+        let output = &summary.outputs[&served.interface];
+        reads.push(output.depends(Source::Input(served.interface)).is_some());
+        assert_eq!(served.arrives, Some(Delivery::FedBack));
+    }
+    assert_eq!(reads, [false, true]);
+}
+
+/// GEN-39e.5, SVC-23: the same unused argument on a concrete call
+/// reaches no switch and does not delay the subscription.
+#[test]
+fn a_concrete_dispatch_ignores_an_unused_argument() {
+    let adaptor = r#"abstract struct Instrument { id: str }
+struct Share : Instrument {}
+fn make_share() -> atomic<Share> => Share(id: "a")
+dispatch pick(what: atomic<Instrument>, n: i64) -> i64 => 1
+adaptor x serves s1 { s1 = known(pick(make_share(), count_of(s1.keys))) }"#;
+    let plan = planned(&text(adaptor, "x", "one()"));
+    assert_eq!(plan.graphs[0].serves[0].arrives, Some(Delivery::Direct));
 }
 
 /// SVC-39: an unused call before or after the one feeding `ask` must
@@ -1420,10 +1685,39 @@ adaptor stub{from: i64 = 0} serves wire { wire = s1{path: \"b\"}(wire.send) }";
     );
 }
 
-/// A cycle that hangs on a value only the building of the graph has is
-/// admitted, and not written yet (hgl-compiler#2592).
+/// CTRL-1, SVC-39: a read in just one ordinary arm stays possible
+/// when the temporal child is judged whole, including at a return.
 #[test]
-fn a_cycle_that_only_wiring_decides_is_not_written_yet() {
+fn an_ordinary_choice_inside_a_child_can_leave_out_a_cycle() {
+    for body in [
+        "    let x = if on(y) { if take { e } else { y } } else { y }
+    return x",
+        "    if on(y) {
+        if take { return e }
+        return y
+    }
+    return y",
+    ] {
+        let client = spied("    return ask(pick(y, echo_sent(), choose())).request");
+        let source = format!(
+            "{client}const fn choose() -> bool {{
+    var i = 0
+    while i < 1_000_000 {{ i += 1 }}
+    return i < 2
+}}
+fn pick(y: i64, e: i64, const take: bool) -> i64 {{
+{body}
+}}
+"
+        );
+        assert!(planned(&source).check_wiring, "{body}");
+    }
+}
+
+/// A cycle that hangs on a value only the building of the graph has is
+/// admitted with the decision left to construction (hgl-compiler#2592).
+#[test]
+fn a_cycle_that_only_wiring_decides_is_checked_at_construction() {
     let text = spied(
         "    var x = y
     for i in 0..<size() { x = echo_sent() }
@@ -1437,17 +1731,24 @@ fn a_cycle_that_only_wiring_decides_is_not_written_yet() {
 }}
 "
     );
-    let found = reports(&[("m.hgl", &text)]);
-    assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(
-        found[0].starts_with(
-            "services.wired_timing SVC-39 `ask(x)`: whether the connections of this run form a \
-             cycle (what `echo_sent` gives, the requests of `ask`, what is sent on `wire`, and \
-             back to what `echo_sent` gives) is known only as the graph is built"
-        ),
-        "{found:#?}"
-    );
+    assert!(planned(&text).check_wiring);
     assert!(failures(&[("m.hgl", &text)]).is_empty(), "admitted");
+}
+
+/// SVC-23, SVC-24, SVC-39: all the steps of the cycle are certain,
+/// but the selected request output can put a feedback on one of them.
+#[test]
+fn an_undecided_feedback_can_break_a_certain_cycle() {
+    let source = spied("    return ask(echo_sent()).request").replace(
+        "ask = acks(wire(total_of(ask.requests)))",
+        "let n = wire(total_of(ask.requests))
+    ask = if unknown() == 0 { acks(total_of(ask.requests)) } else { acks(n) }",
+    ) + PLACES;
+    let plan = planned(&source);
+    assert!(plan.check_wiring);
+    let request = &plan.graphs[1].serves[0];
+    assert_eq!(request.arrives, Some(Delivery::Wiring));
+    assert_eq!(request.response, Some(Delivery::Wiring));
 }
 
 /// A target ranks a temporal child as one node: where that alone closes a
@@ -1653,12 +1954,7 @@ fn an_element_of_a_connection_is_replaced() {
     xs[at] = {then}
     return ask(xs[0]).request"
         )) + PLACES;
-        let found = reports(&[("m.hgl", &text)]);
-        assert_eq!(found.len(), 1, "{then}: {found:#?}");
-        assert!(
-            found[0].starts_with("services.wired_timing SVC-39"),
-            "{then}: {found:#?}"
-        );
+        assert!(planned(&text).check_wiring, "{then}");
     }
 }
 
@@ -1731,12 +2027,7 @@ fn a_value_that_a_call_changes_is_not_known_after_it() {
     if {choice} {{ x = echo_sent() }}
     return ask(x).request"
         )) + PLACES;
-        let found = reports(&[("m.hgl", &text)]);
-        assert_eq!(found.len(), 1, "{call}: {found:#?}");
-        assert!(
-            found[0].starts_with("services.wired_timing SVC-39"),
-            "{call}: {found:#?}"
-        );
+        assert!(planned(&text).check_wiring, "{call}");
         assert!(failures(&[("m.hgl", &text)]).is_empty(), "{call}");
     }
     // What is given to another parameter stays known.
@@ -1763,11 +2054,8 @@ fn a_value_that_a_call_changes_is_not_known_after_it() {
 fn an_unmade_bound_adaptor_keeps_its_input_to_output_flow() {
     let spied_unmade = |bind_spy: &str, body: &str| {
         let adaptors = format!(
-            "const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+            "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 adaptor spy<const K: i64> serves wire_k<K>, echo_sent<K> {{
@@ -1801,11 +2089,8 @@ fn client(y: i64) -> i64 {{
     // SVC-23: feedback on an unmade HGL adaptor is still detected from its
     // declared body.
     let feedback_source = text(
-        "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+        "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 subscribe keyed<const K: i64>(key: i64) -> i64
 adaptor store<const K: i64> serves keyed<K> { keyed = known(count_of(keyed.keys) + K) }
 fn read_keyed(x: i64) -> i64 => keyed<N + 1>(x)",
@@ -1829,11 +2114,8 @@ fn read_keyed(x: i64) -> i64 => keyed<N + 1>(x)",
     // bound adaptor whose declared body is walked.
     let gated = |bind_spy: &str| {
         text(
-            "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+            "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 adaptor spy<const K: i64>{deep: bool = false} serves wire_k<K>, echo_sent<K> {
@@ -1875,11 +2157,8 @@ fn client(y: i64) -> i64 => ask(echo_sent<N + 1>()).request",
     // known in the walk and cache for an unmade bound adaptor (PR #3073).
     let generic_gated = |bind_spy: &str, k: i64| {
         format!(
-            "{SHARED}const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+            "{SHARED}const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_km<const K: i64, const M: i64>(send: i64) -> i64
 feed echo_km<const K: i64, const M: i64>() -> i64
 adaptor spy_km<const K: i64, const M: i64> serves wire_km<K, M>, echo_km<K, M> {{
@@ -1918,11 +2197,8 @@ test t {{
     // Both K=0 and K=1 of one unmade adaptor in the same run must not collide
     // in the flow cache.
     let both_in_one_run = text(
-        "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+        "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_km<const K: i64, const M: i64>(send: i64) -> i64
 feed echo_km<const K: i64, const M: i64>() -> i64
 adaptor spy_km<const K: i64, const M: i64> serves wire_km<K, M>, echo_km<K, M> {
@@ -1948,11 +2224,8 @@ fn client(y: i64) -> i64 {
     let feedback_km = |k: i64| {
         text(
             &format!(
-                "const fn two(on: bool) -> i64 {{
-    if on {{ return 2 }}
-    return 3
-}}
-const N: i64 = two(true)
+                "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 subscribe keyed_km<const K: i64, const M: i64>(key: i64) -> i64
 adaptor store_km<const K: i64, const M: i64> serves keyed_km<K, M> {{
     keyed_km = if K > 0 {{ known(count_of(keyed_km.keys) + M) }} else {{ known(M) }}
@@ -1968,15 +2241,11 @@ fn read_keyed(x: i64) -> i64 => keyed_km<{k}, N + 1>(x)"
 }
 
 /// SVC-39: an unmade pass-through graph that calls no service keeps its
-/// certain connection flow instead of degrading a certain cycle to build-only
-/// `services.wired_timing` (hgl-compiler#3054).
+/// certain connection flow and fails admission for a certain cycle (hgl-compiler#3054).
 #[test]
 fn an_unmade_pass_through_graph_keeps_certain_connection_cycles() {
-    let helpers = "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+    let helpers = "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 fn relay<const K: i64>(x: i64) -> i64 => x
 fn outer<const K: i64>(x: i64) -> i64 => relay<K>(x)
 fn first<const K: i64>(a: i64, b: i64) -> i64 => a
@@ -1997,7 +2266,7 @@ fn maybe<const K: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
     }
 
     // Non-cyclic uses of the same unmade pass-through graphs pass both
-    // admission (`hgl check`) and lowering without `services.wired_timing`.
+    // admission (`hgl check`) and lowering.
     for body in [
         "    return ask(relay<N + 1>(y)).request + echo_sent()",
         "    return ask(first<N + 1>(y, echo_sent())).request",
@@ -2007,26 +2276,18 @@ fn maybe<const K: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
     }
 
     // A branch whose condition depends on the unmade `const K` stays possible
-    // (`services.wired_timing` in lowering, admitted by `hgl check`).
+    // until construction.
     let conditional = format!(
         "{}{helpers}",
         spied("    return ask(maybe<N + 1>(echo_sent(), y)).request")
     );
     assert!(failures(&[("m.hgl", &conditional)]).is_empty(), "admitted");
-    let lowered_reports = reports(&[("m.hgl", &conditional)]);
-    assert_eq!(lowered_reports.len(), 1, "{lowered_reports:#?}");
-    assert!(
-        lowered_reports[0].starts_with("services.wired_timing SVC-39"),
-        "{lowered_reports:#?}"
-    );
+    assert!(planned(&conditional).check_wiring);
 
     // Combined unmade bound adaptor + unmade pass-through graph.
     let combined = text(
-        "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+        "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 fn relay<const K: i64>(x: i64) -> i64 => x
@@ -2049,11 +2310,8 @@ fn client(y: i64) -> i64 => ask(relay<N + 1>(echo_sent<N + 1>())).request",
     // EXPR-7, SVC-39: selecting an element of a generic fixed list keeps the
     // selected element's flow alone instead of joining the whole list as
     // certain (PR #3073).
-    let list_helpers = "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+    let list_helpers = "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 fn head<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[0]
 fn tail<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[-1]
 fn pick<const L: i64, const I: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[I]
@@ -2172,11 +2430,8 @@ fn wrap_div_pos<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<(
 /// an unmade graph, including after forwarding its generic arguments.
 #[test]
 fn unmade_graphs_keep_known_branch_conditions() {
-    let helpers = "const fn two(on: bool) -> i64 {
-    if on { return 2 }
-    return 3
-}
-const N: i64 = two(true)
+    let helpers = "const fn same<T>(value: T) -> T => value
+const N: i64 = same(2)
 enum Mode { off, on }
 fn pick<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => if ON { x } else { y }
 fn via_or<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => pick<(ON || M > 0), M>(x, y)
@@ -2214,7 +2469,7 @@ fn via_null<const M: i64>(x: i64, y: i64, const by: i64?) -> i64 => if by == nul
 
 /// FN-15, SVC-23: and so in the body of an adaptor.
 #[test]
-fn a_value_that_a_call_changes_decides_no_feedback() {
+fn a_value_that_a_call_changes_defers_the_feedback_decision() {
     for (value, call) in [("1", "clear(n)"), ("0", "raise(n)")] {
         let adaptor = format!(
             "{PLACES}adaptor x serves s1 {{
@@ -2224,13 +2479,139 @@ fn a_value_that_a_call_changes_decides_no_feedback() {
     s1 = known(c)
 }}"
         );
-        let found = reports(&[("m.hgl", &text(&adaptor, "x", "one()"))]);
-        assert_eq!(found.len(), 1, "{call}: {found:#?}");
-        assert!(
-            found[0].starts_with("services.wired_timing SVC-23"),
-            "{call}: {found:#?}"
-        );
+        let plan = planned(&text(&adaptor, "x", "one()"));
+        assert_eq!(plan.graphs[0].serves[0].arrives, Some(Delivery::Wiring));
     }
+}
+
+/// SVC-23, SVC-39 item 4, SVC-50: a `publish` assigns no output, so none is
+/// asked whether what is published reaches it.
+#[test]
+fn a_publish_asks_no_output() {
+    for count in [32, 64] {
+        let declared: String = (0..count)
+            .map(|index| format!("publish p{index}(event: i64)\n"))
+            .collect();
+        let served: Vec<String> = (0..count).map(|index| format!("p{index}")).collect();
+        let serves = served.join(", ");
+        let cycle = format!("{declared}adaptor x serves {serves} {{ p0(1) }}");
+        let (found, probes) = counted(Work::OutputProbe, || failed(&cycle, "x"));
+        assert_eq!(probes, 0);
+        assert!(
+            matches!(&found[..], [one] if one.contains("which it serves itself")),
+            "{found:#?}"
+        );
+        // With no call each dictionary arrives as it is published.
+        fed_back(&format!("{declared}adaptor x serves {serves} {{ }}"), &[]);
+    }
+}
+
+/// SVC-39: the order of the graphs is worked out for a run that has no cycle
+/// of connections, and no other.
+#[test]
+fn a_run_with_a_cycle_is_not_ordered() {
+    let source = |body: &str| {
+        let extra = 0..32;
+        let binds: String = extra
+            .clone()
+            .map(|index| format!("    bind still{index}\n"))
+            .collect();
+        let declared: String = extra
+            .map(|index| {
+                format!("feed g{index}() -> i64\nadaptor still{index} serves g{index} {{ g{index} = 1 }}\n")
+            })
+            .collect();
+        let text = spied(body);
+        assert_eq!(text.matches("    bind spy\n").count(), 1);
+        text.replace("    bind spy\n", &format!("    bind spy\n{binds}")) + &declared
+    };
+    let closed = source("    return ask(echo_sent()).request");
+    let (found, tried) = counted(Work::OrderCandidate, || failures(&[("m.hgl", &closed)]));
+    assert_eq!(tried, 0);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE)),
+        "{found:#?}"
+    );
+    // Nor for one whose cycle is there only where a child is one node.
+    let child = source(
+        "    if on(y) { return ask(y).request + echo_sent() }
+    return 0",
+    );
+    let (found, tried) = counted(Work::OrderCandidate, || reports(&[("m.hgl", &child)]));
+    assert_eq!(tried, 0);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with("services.child_cycle")),
+        "{found:#?}"
+    );
+    let open = source("    return ask(y).request + echo_sent()");
+    let (_, order) = timing(&[("m.hgl", &open)]);
+    let still: Vec<&String> = order
+        .iter()
+        .filter(|name| name.starts_with("still"))
+        .collect();
+    let bound: Vec<String> = (0..32).map(|index| format!("still{index}")).collect();
+    assert_eq!(still, bound.iter().collect::<Vec<_>>());
+}
+
+/// SVC-39: the run of each plan is looked for once. Each is refused, and what
+/// they all fail on is said once.
+#[test]
+fn a_refused_run_is_looked_for_once() {
+    use hgl_analyser::hir::{ExprKind, walk_statements};
+
+    for count in [32, 64] {
+        let tests: String = (0..count)
+            .map(|index| {
+                format!("test t{index} {{\n    bind own\n    assert eval one() == [1]\n}}\n")
+            })
+            .collect();
+        let source = format!("{SHARED}adaptor own serves a {{ a = a() + 1 }}\n{tests}");
+        let program = super::program(&[("m.hgl", &source)]);
+        let mut diagnostics = Diagnostics::new();
+        let (lowered, looked) = counted(Work::RunLookup, || {
+            crate::lower(&program, LIMITS, PASSES, &mut diagnostics)
+        });
+        assert_eq!(looked, count);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(lowered.services.plans().next().is_none());
+        let module = program.module_index("m").expect("module m");
+        let mut refused = 0;
+        for body in program.modules[module].test_bodies.iter().flatten() {
+            walk_statements(&body.statements, &mut |value| {
+                if matches!(value.kind, ExprKind::Eval { .. }) {
+                    assert!(lowered.services.refused(value.at).is_some());
+                    refused += 1;
+                }
+            });
+        }
+        assert_eq!(refused, count);
+    }
+}
+
+/// CTRL-1, UNIT-12: what a branch of an ordinary `if` declares ends with it,
+/// so a later branch starts with what the body around it has.
+#[test]
+fn the_locals_of_a_branch_end_with_it() {
+    let client = |branches: usize, first: &str| {
+        let mut body = "    let at = unknown()\n    var x = y\n".to_string();
+        for index in 0..branches {
+            let from = if index == 0 { first } else { "y" };
+            body += &format!(
+                "    if at > 0 {{\n        let t{index} = {from}\n        x = t{index}\n    }}\n"
+            );
+        }
+        spied(&(body + "    return ask(x).request")) + PLACES
+    };
+    let [once, twice] = [16, 32].map(|branches| {
+        let source = client(branches, "y");
+        let (found, bindings) = counted(Work::ArmBinding, || reports(&[("m.hgl", &source)]));
+        assert!(found.is_empty(), "{found:#?}");
+        assert!(!planned(&source).check_wiring);
+        bindings
+    });
+    assert!(once > 0 && twice <= 2 * once, "{once} and then {twice}");
+    // What such a local gives stays in what it was assigned to.
+    assert!(planned(&client(2, "echo_sent()")).check_wiring);
 }
 
 /// SVC-23 item 1, MESH-3. Even a mesh that ignores the key carries

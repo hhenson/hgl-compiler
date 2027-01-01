@@ -12,7 +12,7 @@
 // gives it at that call (the HGL file and line where the generated code
 // places them with `#line`).
 //
-// An `error` is the value ERR-4 describes, hgraph's `CanonicalError`, and a
+// An `error` extends the SDK payload with private provenance (ERR-4). A
 // `result<T, error>` is a `std::expected` of it (ERR-2), which hgraph's
 // `NodeResult<T>` is too.
 #pragma once
@@ -33,10 +33,54 @@
 
 namespace hglrt {
 
-/// `error` (ERR-4): a message, a code that may be null, and the context a
-/// graph failure gave it. Its equality is the code's and the message's:
-/// "Equality excludes provenance".
-using error = hgraph::CanonicalError;
+/// ERR-17: a false expectation also names the guard in the declaration.
+struct Place {
+    std::source_location where{};
+    std::source_location expectation{};
+};
+
+/// ERR-4: private provenance travels with the value. Only code and
+/// message participate in equality, hashing and HGL text.
+struct error {
+    std::optional<std::string> code;
+    std::string message;
+    std::optional<hgraph::ErrorContext> context;
+    Place place{};
+
+    static error from_sdk(const hgraph::CanonicalError& value, Place place = {}) {
+        return {value.code, value.message, value.context, place};
+    }
+
+    operator hgraph::CanonicalError() const {
+        return {.code = code, .message = message, .context = context};
+    }
+
+    bool operator==(const error& other) const {
+        return code == other.code && message == other.message;
+    }
+};
+
+/// FN-3, ERR-17.5: hgraph keeps the first configuration of an interned
+/// node. Its call location never distinguishes otherwise equal calls.
+struct Caller {
+    std::source_location where{};
+    bool operator==(const Caller&) const { return true; }
+};
+
+/// ERR-17.3-4: save the call across native code and core. User bodies
+/// start their own operations, but keep the caller for their guards.
+class CallSite {
+  public:
+    inline static thread_local std::source_location current{};
+    explicit CallSite(std::source_location at) : previous(std::exchange(current, at)) {}
+    ~CallSite() { current = previous; }
+    CallSite(const CallSite&) = delete;
+    CallSite& operator=(const CallSite&) = delete;
+    const std::source_location previous;
+};
+
+[[noreturn]] void failed_expect(std::string_view code, std::string message,
+                                std::source_location call, std::source_location declaration);
 
 /// `result<T, error>` (ERR-2): a success holding a `T`, or a failure holding
 /// an `error`.
@@ -64,6 +108,10 @@ inline constexpr std::string_view struct_unknown = "struct.unknown";
 /// An ordinary list index below the negative of its size or at or past
 /// its size, where a read or assignment evaluates it (EXPR-3, EXPR-7).
 inline constexpr std::string_view index_out_of_range = "value.index_out_of_range";
+/// TYPE-16e, ERR-18: publication would change a fixed size.
+inline constexpr std::string_view size_mismatch = "value.size_mismatch";
+/// TST-7, ERR-19: an input precedes the resolved start.
+inline constexpr std::string_view trace_before_start = "trace.before_start";
 /// A strict dictionary lookup or a read of an absent global store key (ERR-6, CAP-6).
 inline constexpr std::string_view missing_key = "value.missing_key";
 /// A struct's delta names in `removed` what is no field of it (TYPE-16i).
@@ -76,6 +124,9 @@ inline constexpr std::string_view store_key_type = "store.key_type";
 inline constexpr std::string_view store_reserved_key = "store.reserved_key";
 /// Graph calls wired one inside another past the bound (FN-3, `composing.h`).
 inline constexpr std::string_view graph_depth_limit = "graph.depth_limit";
+/// The layouts of one call into a round of a dispatch past the bound (GEN-39g.6,
+/// `rounds.h`).
+inline constexpr std::string_view graph_instance_limit = "graph.instance_limit";
 /// A result outside its type's range (NUM-2, OPS-10), and text repeated a
 /// count below zero (OPS-1).
 inline constexpr std::string_view out_of_range = "numeric.out_of_range";
@@ -109,6 +160,26 @@ inline constexpr std::string_view run_bounds = "run.bounds";
 /// context.
 error make_error(std::string message, std::optional<std::string> code = std::nullopt);
 
+namespace detail {
+struct CaptureRun;
+
+/// Tells the run under way when the exception that holds this is destroyed. A
+/// run so knows a failure that left its node from one that was handled there.
+/// The SDK drops the exception and hands on its error alone.
+class RaiseTrace {
+  public:
+    RaiseTrace() = default;
+    RaiseTrace(CaptureRun* run, std::uint64_t sequence) noexcept : run_(run), sequence_(sequence) {}
+    RaiseTrace(const RaiseTrace& other) noexcept;
+    RaiseTrace& operator=(const RaiseTrace&) = delete;
+    ~RaiseTrace();
+
+  private:
+    CaptureRun* run_ = nullptr;
+    std::uint64_t sequence_ = 0;
+};
+} // namespace detail
+
 /// An HGL execution failure (ERR-1): hgraph's `ExecutionFailure`, carrying
 /// the error it fails with, and the place in the source it was raised at.
 class Failure : public hgraph::ExecutionFailure {
@@ -118,30 +189,36 @@ class Failure : public hgraph::ExecutionFailure {
     Failure(hglrt::error failure, std::source_location where);
 
     /// Where it was raised: the call of what raised it.
-    [[nodiscard]] const std::source_location& where() const noexcept { return where_; }
+    [[nodiscard]] const std::source_location& where() const noexcept { return place_.where; }
+
+    [[nodiscard]] Place place() const noexcept { return place_; }
 
   private:
-    std::source_location where_;
+    Place place_;
+    detail::RaiseTrace trace_;
 };
 
 /// How many failures this thread has raised, including failures that were handled.
 [[nodiscard]] std::uint64_t failures_raised() noexcept;
 
 /// Failure count for detecting a potentially skipped evaluation (ERR-8).
-/// A failure contained by a capture is excluded once the boundary handles it.
+/// A capture that takes a failure excludes all that were raised in that
+/// evaluation of its part, which is over. One handled where it was raised is
+/// excluded once it is discarded.
 [[nodiscard]] std::uint64_t failures_interrupting_evaluation() noexcept;
 
 /// ERR-4, ERR-17: discard a locally handled raise without disturbing
-/// a failure already pending when the handled operation began.
+/// a failure already pending when the handled operation began. `before` is
+/// `failures_raised()` from that time. The raise interrupted no evaluation
+/// (ERR-8). A handled operation holds no other one and no capture, whose
+/// failures would then be excluded twice.
 void discard_handled_failure(std::uint64_t before) noexcept;
 
-/// Counts a failure that is raised as hgraph's own exception and not as a
-/// `Failure`, which counts itself.
-void count_failure(bool propagated = false) noexcept;
-
-/// ERR-4: did the most recent HGL failure already carry its origin when
-/// raised? Propagation can happen in the same cycle as the first failure.
-[[nodiscard]] bool propagated_failure() noexcept;
+/// Counts `failure`, which is raised as hgraph's own exception and not as a
+/// `Failure`, which counts itself. Call it as the last thing before the throw.
+/// Call it again before a kept one is thrown again: without it, the error can get
+/// the place of an equal `Failure` that is held (ERR-17).
+void count_failure(const hgraph::CanonicalError& failure);
 
 /// Fails with the catalogued execution code `code` and `message` (ERR-1).
 [[noreturn]] void fail(std::string_view code, std::string message,
@@ -183,6 +260,14 @@ T require_result(result<T> held, std::source_location where = std::source_locati
         raise(std::move(held).error(), where);
     }
     return *std::move(held);
+}
+
+/// ERR-17.3: the projection belongs to the call, even when a source
+/// publishes a pending yield. Failure preserves a captured place first.
+template <class T>
+T require_called_result(result<T> held, std::source_location caller) {
+    const CallSite site{caller};
+    return require_result(std::move(held), caller);
 }
 
 /// Take the nullable form of a result (ERR-15): null for a failure. A
@@ -264,12 +349,13 @@ T propagate_non_null(recursive<T> held) {
 /// None for any other failure.
 [[nodiscard]] std::optional<error> carried_error(const std::exception& failure);
 
-/// Where the HGL failure that `failure` carries or nests was raised, where
-/// it was raised by this library and the place survived to here. hgraph
-/// gives a failure of a node's `start` or `stop` with the failure nested,
-/// and one of its evaluation as a new `ExecutionFailure` with no place, so
-/// that one has none.
+/// ERR-17: where this failure or a failure it nests was raised. The run
+/// restores the first event's place when the SDK replaced its exception.
 [[nodiscard]] std::optional<std::source_location> raised_at(const std::exception& failure);
+
+/// ERR-17: the place of a failure that more than one raise can account for. It
+/// goes with the error as a place does, so that no later one replaces it.
+[[nodiscard]] std::source_location unknown_site() noexcept;
 
 /// `failure` as a person reads it: an HGL failure's code and message, the
 /// node, phase and evaluation time hgraph gave it, and the HGL file and line
@@ -328,3 +414,40 @@ struct value_form<std::expected<V, E>> {
 };
 
 } // namespace hglrt
+
+// ERR-4: the capture boundary converts the SDK payload once. Ordinary
+// temporal copies thereafter carry each error's own place, even for
+// errors that compare equal.
+template <>
+struct std::hash<hglrt::error> {
+    std::size_t operator()(const hglrt::error& value) const { return hglrt::hash_of(value); }
+};
+
+// The SDK owns "hgl.error" for CanonicalError. Give the located
+// scalar its own name, including when packed into a bundle (CAP-6).
+template <>
+struct hgraph::static_schema_detail::scalar_name<hglrt::error> {
+    static constexpr std::string_view value{"hgl.error_with_place"};
+};
+
+template <>
+struct hgraph::scalar_descriptor<hglrt::error> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return TypeRegistry::instance().register_scalar<hglrt::error>(
+            static_schema_detail::scalar_name<hglrt::error>::value);
+    }
+};
+
+template <>
+struct std::hash<hglrt::Caller> {
+    std::size_t operator()(const hglrt::Caller&) const { return 0; }
+};
+
+template <>
+struct hgraph::scalar_descriptor<hglrt::Caller> {
+    [[nodiscard]] static constexpr bool is_concrete() noexcept { return true; }
+    [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        return hglrt::detail::named_scalar_meta<hglrt::Caller>([] { return std::string{"hgl.caller"}; });
+    }
+};

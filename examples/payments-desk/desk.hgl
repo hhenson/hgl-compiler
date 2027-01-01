@@ -19,8 +19,11 @@ export struct Reservation {
     amount: i64
 }
 
+# SVC-7. The desk allows one second for a reservation.
+const fn reservation_timeout() -> duration => 1s
+
 # Sets the cash of a reservation aside. The reply is what is left.
-export request reserve{timeout: duration = 1s}(wanted: atomic<Reservation>) -> response<atomic<Reservation>, i64>
+export request reserve{timeout: duration = reservation_timeout()}(wanted: atomic<Reservation>) -> response<atomic<Reservation>, i64>
 
 # What became of one payment, `amount` in cents.
 struct Settlement {
@@ -99,10 +102,18 @@ fn ledger(requests: dict<tuple<requestor_id, request_id>, atomic<Reservation>>, 
 }
 
 # A treasury with fixed rates and `cash` cents.
-export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25} serves fee, rate, reserve {
+export adaptor treasury{cash: i64, rates: dict<str, f64>, charge: i64 = 25, on_demand: bool = true} serves fee, rate, reserve {
     fee = charge
-    rate = quoted(rate.keys, rates)
+    rate = if on_demand { quoted(rate.keys, rates) } else { rates }
     reserve = ledger(reserve.requests, cash)
+}
+
+# SVC-23. A fixed table is available immediately when the client joins.
+fn exchange(currency: str) -> f64 => rate(currency)
+
+test a_preloaded_table {
+    bind treasury{cash: 1_000, rates: {"EUR": 1.5}, on_demand: false}
+    assert eval exchange(currency: ["EUR"]) == [1.5]
 }
 
 # ---- The books ------------------------------------------------------------------
@@ -130,31 +141,31 @@ fn unanswered(requests: dict<tuple<requestor_id, request_id>, atomic<Reservation
 
 adaptor stalled serves fee, rate, reserve {
     fee = 0
-    rate = quoted(rate.keys, ["EUR": 1.5])
+    rate = quoted(rate.keys, {"EUR": 1.5})
     reserve = unanswered(reserve.requests)
 }
 
 test a_payment_is_priced_and_reserved {
-    bind treasury{cash: 1_000, rates: ["EUR": 1.5]}
+    bind treasury{cash: 1_000, rates: {"EUR": 1.5}}
     bind books
     # TST-5, SVC-3: check the default treasury's fee directly.
     assert eval fee() == [25]
     # The rate comes one step after the client asks for it, and the reply two
     # steps after the request.
-    assert eval desk(payments: [["EUR": 200]]) == [_, _, _, ["EUR": "reserved 325, 675 left"]]
+    assert eval desk(payments: [{"EUR": 200}]) == [_, _, _, {"EUR": "reserved 325, 675 left"}]
 }
 
 test cash_runs_out {
-    bind treasury{cash: 500, rates: ["EUR": 1.5, "CHF": 2.0], charge: 0}
+    bind treasury{cash: 500, rates: {"EUR": 1.5, "CHF": 2.0}, charge: 0}
     bind books
-    assert eval desk(payments: [["EUR": 200], ["EUR": 200, "CHF": 150]]) ==
-        [_, _, _, ["EUR": "reserved 300, 200 left"], ["EUR": "reserved 300, 200 left", "CHF": "not paid: treasury.short"]]
+    assert eval desk(payments: [{"EUR": 200}, {"EUR": 200, "CHF": 150}]) ==
+        [_, _, _, {"EUR": "reserved 300, 200 left"}, {"EUR": "reserved 300, 200 left", "CHF": "not paid: treasury.short"}]
 }
 
 test a_treasury_that_does_not_answer {
     bind stalled
     bind books
-    assert eval desk(payments: [0s: ["EUR": 200]]) == [1.000002s: ["EUR": "not paid: request.timeout"]]
+    assert eval desk(payments: [0s: {"EUR": 200}]) == [1.000002s: {"EUR": "not paid: request.timeout"}]
 }
 
 # The books hear of a payment in the step after the desk does.
@@ -164,7 +175,7 @@ fn refusals(payments: dict<str, i64>) -> i64 {
 }
 
 test the_books_add_up_what_was_not_paid {
-    bind treasury{cash: 500, rates: ["EUR": 1.5, "CHF": 2.0], charge: 0}
+    bind treasury{cash: 500, rates: {"EUR": 1.5, "CHF": 2.0}, charge: 0}
     bind books
-    assert eval refusals(payments: [["EUR": 200], ["EUR": 200, "CHF": 150]]) == [0, _, _, _, 0, 300]
+    assert eval refusals(payments: [{"EUR": 200}, {"EUR": 200, "CHF": 150}]) == [0, _, _, _, 0, 300]
 }

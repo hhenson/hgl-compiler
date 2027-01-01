@@ -1,29 +1,67 @@
-//! Count a node's actions on its keyed result along evaluation paths, and
-//! check which observations of `out` let those actions be combined into
-//! one net change (TIME-7, END-5). Part of lowering.
+//! Count a node's actions on its result along evaluation paths: one that
+//! can make two holds them, and publishes their net change (TIME-7, END-5).
+//! Part of lowering.
 
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
 };
 
-/// How many keyed output actions (writes or `invalidate(out)`) a path can make
-/// before it finishes or reaches the next statement. We only need to
-/// distinguish zero, one and many.
+use crate::endpoints::constant_path;
+
+/// How many output actions (writes, or `invalidate` of `out` or of a part of it)
+/// a path makes. We only need to distinguish these.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Count {
+    Zero,
+    /// Writes of parts of `out` that stand apart, each made once at most
+    /// ([`Out::apart`]).
+    Parts,
+    One,
+    Many,
+}
+
+impl Count {
+    fn and(self, next: Self) -> Self {
+        match (self, next) {
+            (Self::Zero, count) | (count, Self::Zero) => count,
+            (Self::Parts, Self::Parts) => Self::Parts,
+            _ => Self::Many,
+        }
+    }
+}
+
+/// The result whose actions are counted.
+#[derive(Clone, Copy)]
+struct Out {
+    local: usize,
+    /// True where the handlers write parts of it that no two writes share, and
+    /// invalidate nothing: `out.bid = 1` and `out.ask = 2`. However many of those a
+    /// path makes, each place is written once, so each can publish as it is made.
+    apart: bool,
+}
+
+/// The output actions that a path can make before it finishes or reaches the
+/// next statement.
 #[derive(Clone, Copy)]
 struct Writes {
-    continuing: Option<usize>,
-    maximum: usize,
+    continuing: Option<Count>,
+    maximum: Count,
 }
 
 impl Writes {
     const NONE: Self = Self {
-        continuing: Some(0),
-        maximum: 0,
+        continuing: Some(Count::Zero),
+        maximum: Count::Zero,
     };
 
     const ONE: Self = Self {
-        continuing: Some(1),
-        maximum: 1,
+        continuing: Some(Count::One),
+        maximum: Count::One,
+    };
+
+    const PART: Self = Self {
+        continuing: Some(Count::Parts),
+        maximum: Count::Parts,
     };
 
     fn followed_by(self, next: Self) -> Self {
@@ -31,8 +69,8 @@ impl Writes {
             return self;
         };
         Self {
-            continuing: next.continuing.map(|count| (prior + count).min(2)),
-            maximum: self.maximum.max((prior + next.maximum).min(2)),
+            continuing: next.continuing.map(|count| prior.and(count)),
+            maximum: self.maximum.max(prior.and(next.maximum)),
         }
     }
 
@@ -45,19 +83,32 @@ impl Writes {
 }
 
 fn loop_writes(iteration: Writes) -> Writes {
-    let repeats = iteration.continuing.unwrap_or(0) > 0;
+    let repeats = iteration
+        .continuing
+        .is_some_and(|count| count > Count::Zero);
     Writes {
-        continuing: Some(usize::from(repeats) * 2),
-        maximum: if repeats { 2 } else { iteration.maximum },
+        continuing: Some(if repeats { Count::Many } else { Count::Zero }),
+        maximum: if repeats {
+            Count::Many
+        } else {
+            iteration.maximum
+        },
     }
 }
 
-fn expression_writes(value: &Expr, out: usize) -> Writes {
+fn expression_writes(value: &Expr, out: Out) -> Writes {
     match &value.kind {
         ExprKind::Endpoint {
             operation: EndpointOperation::Invalidate,
             inputs: Some(inputs),
-        } if inputs.contains(&out) => Writes::ONE,
+        } if inputs.contains(&out.local) => Writes::ONE,
+        // END-11: a part of `out`, whose indices are evaluated first.
+        ExprKind::ChildEndpoint {
+            operation: EndpointOperation::Invalidate,
+            child,
+        } if child.place_root().local_read() == Some(out.local) => {
+            expression_writes(child, out).followed_by(Writes::ONE)
+        }
         ExprKind::Literal(_)
         | ExprKind::Constant { .. }
         | ExprKind::Endpoint { .. }
@@ -88,7 +139,9 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
             .as_deref()
             .map_or(Writes::NONE, |limit| expression_writes(limit, out))
             .followed_by(expression_writes(call, out)),
-        ExprKind::Block { statements, value } => statement_writes(statements, out).followed_by(
+        ExprKind::Block {
+            statements, value, ..
+        } => statement_writes(statements, out).followed_by(
             value
                 .as_deref()
                 .map_or(Writes::NONE, |v| expression_writes(v, out)),
@@ -231,10 +284,10 @@ fn expression_writes(value: &Expr, out: usize) -> Writes {
     }
 }
 
-fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
+fn statement_writes(statements: &[Stmt], out: Out) -> Writes {
     statements.iter().fold(Writes::NONE, |writes, statement| {
         let next = match statement {
-            Stmt::Assign { local, value, .. } if *local == out => {
+            Stmt::Assign { local, value, .. } if *local == out.local => {
                 expression_writes(value, out).followed_by(Writes::ONE)
             }
             Stmt::Return { value, .. } => {
@@ -266,7 +319,14 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
                 .as_ref()
                 .map_or(Writes::NONE, |v| expression_writes(v, out)),
             Stmt::AssignPlace { place, value, .. } => {
-                expression_writes(place, out).followed_by(expression_writes(value, out))
+                let evaluated =
+                    expression_writes(place, out).followed_by(expression_writes(value, out));
+                // `out[key] = value` (GEN-20).
+                if place.place_root().local_read() == Some(out.local) {
+                    evaluated.followed_by(if out.apart { Writes::PART } else { Writes::ONE })
+                } else {
+                    evaluated
+                }
             }
             Stmt::For { sequence, body, .. } => expression_writes(sequence, out)
                 .followed_by(loop_writes(statement_writes(body, out))),
@@ -303,51 +363,75 @@ fn statement_writes(statements: &[Stmt], out: usize) -> Writes {
     })
 }
 
-/// Whether an evaluation can combine more than one action on `out` into
-/// one net change (TIME-7, END-5). The iterator gives the selected handlers'
-/// bodies and runtime condition conjuncts in order. A failed conjunct skips
-/// the rest of its handler, and a return ends the path through the evaluation.
-/// Both conditions and bodies are checked for actions and observations of `out`.
+/// Whether the parts of `out` that the handlers `selected` write stand apart
+/// ([`Out::apart`]): each is named by fields and by positions known when compiled,
+/// and none is another or within another.
+fn parts_apart(selected: &[(&[Stmt], Vec<&Expr>)], out: usize) -> bool {
+    let mut places: Vec<Option<Vec<usize>>> = Vec::new();
+    let mut invalidates = false;
+    let mut look = |node: Node<'_>| match node {
+        Node::Statement(Stmt::AssignPlace { place, .. })
+            if place.place_root().local_read() == Some(out) =>
+        {
+            places.push(constant_path(place));
+        }
+        Node::Expression(value) => {
+            invalidates |= match &value.kind {
+                ExprKind::Endpoint {
+                    operation: EndpointOperation::Invalidate,
+                    inputs: Some(inputs),
+                } => inputs.contains(&out),
+                ExprKind::ChildEndpoint {
+                    operation: EndpointOperation::Invalidate,
+                    child,
+                } => child.place_root().local_read() == Some(out),
+                _ => false,
+            };
+        }
+        Node::Statement(_) => {}
+    };
+    for (body, conditions) in selected {
+        for condition in conditions {
+            condition.walk_nodes(&mut look);
+        }
+        walk_statement_nodes(body, &mut look);
+    }
+    let Some(places) = places.into_iter().collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    !invalidates
+        && places.iter().enumerate().all(|(at, place)| {
+            places[..at]
+                .iter()
+                .all(|other| !place.starts_with(other) && !other.starts_with(place))
+        })
+}
+
+/// Whether an evaluation can make more than one action on `out`, which it then
+/// combines into one net change (TIME-7, END-5). Writes of parts that stand apart
+/// are no more than one: each place is written once. The iterator gives the
+/// selected handlers' bodies and runtime condition conjuncts in order. A failed
+/// conjunct skips the rest of its handler, and a return ends the path through
+/// the evaluation. A read of `out` counts nothing and sees the writes held so
+/// far, and so does a native that borrows it: no `var` parameter is an
+/// `endpoint<T>` (FN-15), so none writes it (TIME-9).
 pub fn stages_writes<'a>(
     selected: impl IntoIterator<Item = (&'a [Stmt], impl IntoIterator<Item = &'a Expr>)>,
     out: usize,
 ) -> bool {
-    let mut eligible = true;
+    let selected: Vec<(&[Stmt], Vec<&Expr>)> = selected
+        .into_iter()
+        .map(|(body, conditions)| (body, conditions.into_iter().collect()))
+        .collect();
+    let out = Out {
+        local: out,
+        apart: parts_apart(&selected, out),
+    };
     let mut writes = Writes::NONE;
     for (body, conditions) in selected {
-        let mut check = |node| match node {
-            Node::Expression(Expr {
-                kind:
-                    ExprKind::Endpoint {
-                        operation,
-                        inputs: Some(inputs),
-                    },
-                ..
-            }) if inputs.contains(&out) => {
-                eligible &= matches!(
-                    operation,
-                    // `last_modified(out)` is read before any handler runs
-                    // (TIME-9).
-                    EndpointOperation::Valid
-                        | EndpointOperation::AllValid
-                        | EndpointOperation::LastModified
-                        | EndpointOperation::Invalidate
-                );
-            }
-            Node::Expression(Expr {
-                kind:
-                    ExprKind::Local(local) | ExprKind::Narrowed(local) | ExprKind::EndpointOf(local),
-                ..
-            }) if *local == out => eligible = false,
-            _ => {}
-        };
-        walk_statement_nodes(body, &mut check);
         let condition_writes: Vec<_> = conditions
             .into_iter()
-            .map(|condition| {
-                condition.walk_nodes(&mut check);
-                expression_writes(condition, out)
-            })
+            .map(|condition| expression_writes(condition, out))
             .collect();
         let when = condition_writes
             .into_iter()
@@ -357,5 +441,5 @@ pub fn stages_writes<'a>(
         // A wake or validity guard can skip the entire handler.
         writes = writes.followed_by(when.alternative(Writes::NONE));
     }
-    eligible && writes.maximum >= 2
+    writes.maximum == Count::Many
 }

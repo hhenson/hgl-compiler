@@ -1,0 +1,77 @@
+# `map` over lists that grow (MAP-6, MAP-7, MAP-9, MAP-10, TYPE-16).
+module demo.map_lists
+
+fn twice(x: i64) -> i64 => x * 2
+fn doubled(values: list<i64>) -> list<i64> => map(twice, values)
+test grows_and_shrinks {
+    assert eval doubled([[1], [1, 2, 3], delta<list<i64>>(updated: {1: 5}), [4, 5], [], [7]]) == [
+        [2],
+        [2, 4, 6],
+        delta<list<i64>>(updated: {1: 10}),
+        delta<list<i64>>(updated: {0: 8, 1: 10}, removed: {2,}, size_modified: 2),
+        delta<list<i64>>(removed: {0, 1}, size_modified: 0),
+        [14],
+    ]
+    assert eval doubled([[1, 2], delta<list<i64>>(updated: {2: 5}), delta<list<i64>>(size_modified: -2)])
+        == [[2, 4], [2, 4, 10], [2]]
+}
+
+# MAP-7: a position that stays keeps its state, and one that returns is fresh.
+fn visits(x: i64) -> i64 {
+    state n: i64 = 0
+    when {
+        n += 1
+        return n * 100 + x
+    }
+}
+fn visited(values: list<i64>) -> list<i64> => map(visits, values)
+test state_by_position {
+    assert eval visited([[1, 2], [3, 4], [5], [6, 7]]) == [[101, 102], [203, 204], [305], [406, 107]]
+}
+
+# MAP-9, MAP-2: the position, and what all share.
+fn placed(key: i64, x: i64, by: i64) -> i64 => key * by + x
+fn positioned(values: list<i64>, by: i64) -> list<i64> => map(placed, values, by)
+test positions_and_shared {
+    assert eval positioned([[10, 20, 30], _, [10, 20]], [100, 200, _]) == [[10, 120, 230], [10, 220, 430], [10, 220]]
+}
+
+# MAP-6: the shortest, the longest and the first of two lists.
+fn sum_there(x: i64, y: i64) -> i64 {
+    when valid([]) {
+        if valid(x) && valid(y) { return x + y }
+        if valid(x) { return x }
+        if valid(y) { return y }
+    }
+}
+fn shortest(xs: list<i64>, ys: list<i64>) -> list<i64> => map(sum_there, xs, ys)
+fn longest(xs: list<i64>, ys: list<i64>) -> list<i64> => map{join: .outer}(sum_there, xs, ys)
+fn firsts(xs: list<i64>, ys: list<i64>) -> list<i64> => map{join: .left}(sum_there, xs, ys)
+test joins {
+    assert eval shortest([[1, 2]], [[10, 20, 30]]) == [[11, 22]]
+    assert eval longest([[1, 2]], [[10, 20, 30]]) == [[11, 22, 30]]
+    assert eval firsts([[1, 2]], [[10]]) == [[11, 2]]
+}
+
+# MAP-10: a position that fails ends the `map`.
+fn portion(x: i64) -> i64 { when { return 12 // x } }
+fn portions(values: list<i64>) -> list<i64> => map(portion, values)
+test a_position_fails {
+    assert raises("numeric.division_by_zero") {
+        eval portions([[2], [0]])
+    }
+}
+
+# MAP-7: over a list of a fixed length each position is wired in the graph around.
+fn doubled_pair(values: list<i64, 2>) -> list<i64, 2> => map(twice, values)
+fn placed_pair(values: list<i64, 2>, by: i64) -> list<i64, 2> => map(placed, values, by)
+fn portion_pair(values: list<i64, 2>) -> list<i64, 2> => map(portion, values)
+test a_fixed_list {
+    assert eval doubled_pair([[1, 2], delta<list<i64, 2>>(updated: {1: 5})]) == [[2, 4], [2, 10]]
+    assert eval placed_pair([[10, 20]], [100]) == [[10, 120]]
+    assert raises("numeric.division_by_zero") {
+        eval portion_pair([[2, 0]])
+    }
+}
+
+# eval-run: compiler, 6 tests: `map` over lists that grow, by one record for both targets

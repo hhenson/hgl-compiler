@@ -1,7 +1,7 @@
 // The host of an executable of tests: what the entry unit of one needs, and
 // nothing of hgraph's, so that it compiles in a fraction of the time a unit
 // of generated node and graph code takes. Generated code includes
-// <hglrt/hglrt.h>, which has this too (testing.h).
+// <hglrt/testing.h> in the units that define tests.
 //
 // The compiler writes one executable for each module with tests (TST-1). Its
 // entry unit declares each of the module's tests, registers it by the name
@@ -45,8 +45,6 @@
 // ends, with the status 3, and no test after it is run.
 #pragma once
 
-#include <string_view>
-
 namespace hglrt::testing {
 
 /// A test's body, as the compiler writes it.
@@ -55,9 +53,11 @@ using Body = void (*)();
 /// Registers the test `body` under `name`, `module.path::name` (TST-15),
 /// for `main` to run: the compiler writes one, at namespace scope, for each
 /// test of the module.
+/// The compiler passes a string literal. Keep standard library headers out
+/// of this unit, compiled once per test executable without a precompiled header.
 class Registration {
   public:
-    Registration(std::string_view name, Body body);
+    Registration(const char* name, Body body);
 };
 
 /// The `main` of an executable of tests: `argv` is the executable,

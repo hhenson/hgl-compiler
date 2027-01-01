@@ -245,7 +245,8 @@ test ordinary_callbacks {
     assert apply(double<i64>, 4) == 8
     assert apply(double, 3) == 6
     assert apply(lib::plus<2>, 3) == 5
-    assert apply(lib::with_default, 3) == 7
+    # FN-17d, GEN-2d: the template cannot infer the value parameter.
+    assert apply(lib::with_default<4>, 3) == 7
     assert relay(triple, 4) == 12
     assert through_lambda(increment, 4) == 5
     assert through_lambda(triple, 4) == 12
@@ -287,12 +288,12 @@ test bound_child_captures {
     assert eval delayed_child(parts: [[3, 4]], position: [1], read: [true]) == [5]
     assert eval delayed_child(parts: [[3, 4]], position: [2], read: [false]) == [-1]
     assert raises("value.unset_read") {
-        eval delayed_child(parts: [delta<list<i64, 2>>(updated: [0: 3])], position: [1], read: [true])
+        eval delayed_child(parts: [delta<list<i64, 2>>(updated: {0: 3})], position: [1], read: [true])
     }
     assert eval binds_inside_callback(parts: [[3, 4]]) == [4]
     assert eval binds_inside_nested_callback(parts: [[3, 4]]) == [4]
     assert eval observes_inside_callback(
-        parts: [delta<list<i64, 2>>(updated: [0: 3]), _, _],
+        parts: [delta<list<i64, 2>>(updated: {0: 3}), _, _],
         position: [0, 1, 2],
         inspect: [true, _, false],
     ) == [4, -1, -1]
@@ -357,7 +358,7 @@ test explicit_operator_callbacks {
     assert describe_named(classify_text<str>, 8) == "integer"
     assert widened(exact_result<f64>, 8) == 18.0
     assert apply(signed<false>, 8) == -8
-    assert apply(signed, 8) == 8
+    assert apply(signed<true>, 8) == 8
     assert widened(option_bias<true>, 8) == 3.0
     assert widened(option_bias<true, 3>, 8) == 3.0
     assert widened(list_bias<true>, 8) == 3.0
@@ -388,7 +389,7 @@ fn forward_member<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> 
 
 fn double_forwarded(value: i64) -> i64 => forward_member(double_member<i64>, value)
 
-operator choose_member<R>(value: any) -> R
+operator choose_member<R, T>(value: T) -> R
 impl fn choose_member(value: i64) -> i64 => value + 1
 impl fn choose_member(value: f64) -> i64 => 7
 
@@ -488,7 +489,7 @@ impl fn fixed_whole_operator(items: list<i64, 2>) -> i64 => items[0]
 fn sized_i64_callback<const N: i64, ...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64
     requires each k in arg_keys(As) { As[k] in {Ps[k], list<Ps[k], N>} } => 71
 
-fn fixed_list_binding(items: list<i64, 2>) -> i64 => sized_callback<2>(fixed_list, items)
+fn fixed_list_binding(items: list<i64, 2>) -> i64 => sized_callback<2>(fixed_list<0>, items)
 fn result_list_binding(items: list<i64, 2>) -> i64 => sized_i64_callback<2>(first_item, items)
 fn operator_list_binding(items: list<i64, 2>) -> i64 =>
     sized_callback<2>(fixed_whole_operator, items)
@@ -529,9 +530,9 @@ fn both_list_shapes_fit(items: list<list<i64, 2>, 2>) -> i64 => nested_callback(
 
 test bare_callbacks_keep_known_outer_bindings {
     assert eval list_binding(items: [[5, 6]]) == [70]
-    assert eval dict_binding(items: [["a": 8]]) == [72]
+    assert eval dict_binding(items: [{"a": 8}]) == [72]
     assert eval list_split(items: [[5, 6]]) == [70]
-    assert eval dict_split(items: [["a": 8]]) == [72]
+    assert eval dict_split(items: [{"a": 8}]) == [72]
     assert eval fixed_list_binding(items: [[5, 6]]) == [70]
     assert eval result_list_binding(items: [[5, 6]]) == [71]
     assert eval operator_list_binding(items: [[5, 6]]) == [70]
@@ -613,4 +614,49 @@ test bare_callback_results_from_requirements {
     assert eval equality_choices(items: [[1, 2]]) == [243]
     assert eval candidate_result(value: [5]) == [83]
 }
-# eval-run: compiler, 12 tests: baseline 2026-12-06
+# eval-run: compiler, 15 tests: baseline 2026-12-06
+
+# CTRL-5, CTRL-10, FN-17c (#4425): the 0 after the return is not reached, so
+# the callback gives 3 or null.
+const fn open_result<R>(f: const fn(i64) -> R, x: i64) -> R => f(x)
+const fn before_dead_tail(x: i64) -> i64? =>
+    open_result(fn(v) {
+        return if v > 0 {
+            return 3
+            0
+        }
+    }, x)
+test a_dead_tail_after_a_return { assert eval before_dead_tail(x: [1, 0]) == [3, null] }
+
+# CTRL-5, CTRL-10, FN-17c (#4425): each arm returns, so the outer return has no
+# value and the two inner ones give the callback its type.
+const fn in_each_arm(x: i64) -> i64 =>
+    open_result(fn(v) {
+        return if v > 0 { return 3 } else { return 4 }
+    }, x)
+const fn in_each_arm_of_a_function(x: i64) -> i64 {
+    return if x > 0 { return 3 } else { return 4 }
+}
+test a_return_in_each_arm {
+    assert eval in_each_arm(x: [1, 0]) == [3, 4]
+    assert eval in_each_arm_of_a_function(x: [1, 0]) == [3, 4]
+}
+
+# CTRL-5, CTRL-14 (#4425): the branch returns before each 0, so it does not go on
+# to the last return.
+fn before_dead_tails(const guard: bool, open: bool, x: i64) -> i64 {
+    if open {
+        return if guard {
+            return 3
+            0
+        } else {
+            return 4
+            0
+        }
+    }
+    return x
+}
+test dead_tails_in_a_selected_branch {
+    assert eval before_dead_tails(guard: true, open: [true, false], x: [7, 8]) == [3, 8]
+    assert eval before_dead_tails(guard: false, open: [true, false], x: [7, 8]) == [4, 8]
+}

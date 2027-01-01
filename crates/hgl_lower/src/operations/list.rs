@@ -1,5 +1,5 @@
 //! The rows of the list, in the order core declares them. A test
-//! (`operations_tests.rs`) compares them with the pinned core and says which
+//! (`tests/operations.rs`) compares them with the pinned core and says which
 //! row is missing or stale.
 
 use super::Form::{Candidate, Function, Wired};
@@ -20,6 +20,8 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Candidate, "schedule", &["Alarm", "datetime"], None),
     Operation::new(Candidate, "get", &["dict<K, T>", "K"], Some("result<T, error>")).of(&["K", "T"]),
     Operation::new(Function, "_dict_get", &["dict<K, T>", "K"], Some("result<T, error>")).of(&["K", "T"]),
+    // COLL-3, COLL-6, CORE-11 (hgl_core#950).
+    Operation::new(Function, "_set_has", &["set<T>", "T"], Some("bool")).of(&["T"]).ahead(),
     Operation::new(Candidate, "get", &["GlobalState", "str"], Some("result<V, error>")).of(&["V"]),
     Operation::new(Candidate, "has", &["GlobalState", "str"], Some("bool")),
     Operation::new(Candidate, "put", &["GlobalState", "str", "V"], None).of(&["V"]),
@@ -65,8 +67,12 @@ pub const OPERATIONS: &[Operation] = &[
     // <core>/native/mapping.hgl
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
+    Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
+    Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join", "set<K>?"], Some("dict<K, R>")),
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join"], Some("list<R>")),
     Operation::new(Wired, "map", &["fn(...{Ps}) -> R", "As", "Join"], Some("list<R>")),
+    Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
+    Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join", "set<K>?"], None),
     Operation::new(Wired, "map", &["fn(...{Ps})", "As", "Join"], None),
@@ -90,6 +96,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Candidate, "mul_", &["i64", "i64"], Some("i64")),
     Operation::new(Candidate, "mul_", &["f64", "f64"], Some("f64")),
     Operation::new(Candidate, "mul_", &["i64", "f64"], Some("f64")),
+    Operation::new(Candidate, "sqrt", &["f64"], Some("f64")),
     Operation::new(Candidate, "div_", &["i64", "i64"], Some("f64")),
     Operation::new(Candidate, "div_", &["i64", "i64"], Some("result<f64, error>")),
     Operation::new(Candidate, "div_", &["f64", "f64"], Some("f64")),
@@ -214,7 +221,14 @@ pub const OPERATIONS: &[Operation] = &[
     Operation::new(Function, "same_month", &["date", "date"], Some("bool")),
     Operation::new(Function, "rolling_number", &["Rolling"], Some("i64")),
 
-    // CAP-2 (#2359) and NUM-14 (hgl_core#745).
+    // COLL-1, CORE-11 (#5147).
+    Operation::new(Function, "_list_len", &["list<T>"], Some("i64")).of(&["T"]).with_var(&[]).ahead(),
+    Operation::new(Function, "_set_len", &["set<T>"], Some("i64")).of(&["T"]).with_var(&[]).ahead(),
+    Operation::new(Function, "_dict_len", &["dict<K, V>"], Some("i64")).of(&["K", "V"]).with_var(&[]).ahead(),
+
+    // COLL-8, COLL-11 (#4950).
+    Operation::new(Function, "_set_insert", &["set<T>", "T"], None).of(&["T"]).with_var(&[0]).ahead(),
+
+    // CAP-2 (#2359).
     Operation::new(Function, "log_message", &["Logger", "LogLevel", "str"], None).ahead(),
-    Operation::new(Candidate, "sqrt", &["f64"], Some("f64")).ahead(),
 ];

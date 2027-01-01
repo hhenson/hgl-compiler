@@ -48,22 +48,22 @@ class ComposedGraph {
 void check_graph_body(std::source_location where = std::source_location::current());
 
 namespace detail {
-/// The names of the graphs being wired on this thread, the outermost first.
-[[nodiscard]] std::vector<std::string_view> graphs_being_wired();
-
-/// Stands `within` in place of the thread's graphs being wired, while a child
-/// built later than the graph around it is composed (FN-9): the child is
-/// wired as deep as that graph is.
-class WiredWithin {
+/// While it lives, the graphs being wired are counted from none (GEN-39g.6: "The
+/// bound of FN-3 on graph calls inside one another counts afresh in each
+/// layout"). The check of the stack stays.
+class CountedAfresh {
   public:
-    explicit WiredWithin(std::vector<std::string_view> within);
-    ~WiredWithin();
-    WiredWithin(const WiredWithin&) = delete;
-    WiredWithin& operator=(const WiredWithin&) = delete;
+    CountedAfresh();
+    ~CountedAfresh();
+    CountedAfresh(const CountedAfresh&) = delete;
+    CountedAfresh& operator=(const CountedAfresh&) = delete;
 
   private:
-    std::vector<std::string_view> before_;
+    std::vector<std::string_view> around_;
 };
+
+/// The names of the graphs being wired on this thread, the outermost first.
+[[nodiscard]] std::vector<std::string_view> graphs_being_wired();
 
 /// The addresses a thread's stack lies between. It grows down, from `high`.
 struct Stack {

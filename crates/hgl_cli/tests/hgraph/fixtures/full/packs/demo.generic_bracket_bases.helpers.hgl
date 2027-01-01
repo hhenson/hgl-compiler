@@ -1,7 +1,7 @@
 module demo.generic_bracket_bases part helpers
 # EXPR-7, GEN-7: instantiate generic subscripts across module parts
-const fn part_opt_zero<T>(value: T?) -> i64 => opt_zero(value)
-fn part_node_zero<T>(value: T) -> i64 { when all_valid(value) { return value[0] } }
+const fn part_opt_zero<T>(value: T?) -> i64 requires T in {list<i64>} => opt_zero(value)
+fn part_node_zero<T>(value: T) -> i64 requires T in {list<i64>, list<i64, 1>} { when all_valid(value) { return value[0] } }
 test valid_from_part {
     assert forwarded_zero([16]) == 16
     let xs: list<i64>? = [17]

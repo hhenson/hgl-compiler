@@ -18,7 +18,9 @@
 - Cite the specification rule (for example `LEX-8`) where code implements one
   and where a test checks one. A diagnostic uses the catalogued category and
   code when the specification has one, and is marked local when it has not.
-- Keep `docs/rules.md` and its chapter files under `docs/rules/` current.
+- Keep `docs/rules.md` and the files under `docs/rules/` current: a rule is in
+  `docs/rules/CHAPTER/RULE.md`, a core rule in `docs/rules/core/FAMILY.md`, and
+  a rule of a chapter with no folder in `docs/rules/CHAPTER.md`.
   They list each rule of the pinned specification and core against the stage
   that implements it. Mark an entry `done` in the change that implements the
   rule and tests it, or `partial`, saying what is left, in one that
@@ -28,9 +30,11 @@
   and release notes are checked documents: keep the contract in
   `docs/examples.md`.
 - A pull request that adds or changes something a user writes, or makes a
-  "not yet" row work, updates its row in `docs/cheat-sheet.md` and the row's
-  tested source in `docs/cheat-sheet/` in the same pull request. A reviewer
-  checks this; a missing or stale row is a finding.
+  "not yet" row work, updates its row in the topic's page,
+  `docs/cheat-sheet/TOPIC.md`, and the row's tested source in
+  `docs/cheat-sheet/` in the same pull request. A row holds the spelling, its
+  result and its default. Behaviour belongs to the rule. A reviewer checks
+  this; a missing or stale row is a finding.
 - Document the code for a reader new to Rust: every crate and module says what
   it is for and where it sits in the pipeline; every public item has a doc
   comment; a non-obvious Rust idiom gets one explanatory line.
@@ -41,6 +45,16 @@
 - Stay current. `rust-toolchain.toml` pins the latest stable Rust; merge the
   scheduled toolchain and dependency update pull requests promptly. Declare no
   minimum supported Rust version.
+- **Until the open changes are in** (owner, 31 December 2026 and 1 January
+  2027): the build of a single change checks the format, compiles all code and
+  tests with clippy, and runs the tests and fixtures that the change adds or
+  edits. Review goes on beside it. So add or edit the test that shows your
+  change. The build of a landing group only checks the format and runs clippy.
+  Those tests run only at a Ready. A build of your own has no comparison with
+  main, so a test run on it is refused ("no matching test plan"): hand in the
+  Ready and read its answer. Ask for no other test run. In the Ready name tests
+  outside the change that it can break: the full set runs on main afterwards. This takes the place of
+  the test rules below for that time.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
 - Before each Ready, run `cargo test --locked -p CRATE` for each changed
@@ -52,6 +66,11 @@
 - Also run `cargo run -p hgl_build_tool -- check-source-lists` and the cases
   named in the issue before each Ready. The source checks need no Git store.
   Report unavailable checks and unrelated failures in Ready.
+- For an author who may not build or test, a pass of the release tests on the
+  exact version counts as each of these checks that the run executed, and as no
+  other: its `check-lists` step runs the checks of `check-source-lists`, and its
+  `test` step, where it has one, the tests of each crate (#3449). Ready names
+  each check, and each case named in the issue, that the run left out.
 - Before saying a change can join a train, run
   `cargo run -p hgl_build_tool -- check-lists`: every check of a hand-kept
   count or list (#2694). Name a new such check in

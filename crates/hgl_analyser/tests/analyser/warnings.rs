@@ -182,12 +182,12 @@ fn bad(t: signal, n: i64) -> i64 => drop_one<0>(t, n) #! type/type.not_ordinary 
     }
     let checked = lines(&mixed);
     assert_eq!(checked.findings[0].primary, expression);
-    // TYPE-12: naming signal explicitly adds its own position error.
-    let explicit = mixed.replace("drop_one<0>", "drop_one<0, signal>").replace(
-        "type/type.not_ordinary TYPE-12",
-        "type/type.not_ordinary TYPE-12; type/signal.position TYPE-12",
-    );
-    lines(&explicit);
+    // GEN-1a, GEN-7o, TYPE-12: T is a whole temporal input either way.
+    // Only reading the payload fails, at the call making the instance.
+    let explicit = mixed.replace("drop_one<0>", "drop_one<0, signal>");
+    let checked = lines(&explicit);
+    assert_eq!(checked.findings[0].primary, expression);
+    assert_eq!(checked.findings[1].primary, "drop_one<0, signal>(t, n)");
 }
 
 /// GEN-7, ERR-10: without a generic label the scalar call needs no
@@ -712,6 +712,44 @@ const USED: i64 = selected(1)
     assert_eq!(checked.findings[0].primary, "n + 1");
 }
 
+/// ERR-10, FN-7, UNIT-8, CTRL-16: a callback in a default's selected arm is
+/// typed only for the call that leaves the default out.
+#[test]
+fn a_callback_in_a_default_read_for_a_call_drops_its_tail() {
+    let checked = lines(
+        r#"const fn run_void(f: const fn(i64)) { f(1) }
+const fn run_value(f: const fn(i64) -> i64) -> i64 => f(1)
+const fn chosen<T>(x: T, d: i64 = if T is i64 {
+    run_void(fn(n: i64) { n + 1 }) #! warning/statement.no_effect ERR-10
+    run_value(fn(n: i64) { n + 2 })
+} else { 4 }) -> i64 => d
+const fn use_it() -> i64 => chosen(1)
+"#,
+    );
+    assert_eq!(checked.findings[0].primary, "n + 1");
+}
+
+/// ERR-10, FN-7, FN-17c: a lambda called where it is written returns its last
+/// expression, in a selected generic branch too. A callback inside it that
+/// gives no result still drops its own.
+#[test]
+fn a_directly_called_lambda_in_a_selected_branch_returns_its_tail() {
+    let checked = lines(
+        r#"const fn run_void(f: const fn(i64)) { f(1) }
+const fn selected<T>(x: T) -> i64 {
+    if T is i64 {
+        (fn(n: i64) { if n > 1 { n + 1 } })(1)
+        (fn(n: i64) { run_void(fn(m: i64) { m + 2 }) })(1) #! warning/statement.no_effect ERR-10
+        return (fn(n: i64) { n + 3 })(1)
+    }
+    return 0
+}
+const fn use_it() -> i64 => selected(1)
+"#,
+    );
+    assert_eq!(checked.findings[0].primary, "m + 2");
+}
+
 /// ERR-10, CTRL-5: the `return` in an anonymous function that is written and
 /// not called is no effect of the statement it stands in. One that is called
 /// stands in a call. Where the function itself is checked, that it is read as
@@ -910,25 +948,15 @@ const LIMIT: i64 = 1
 const fn named() {
     let helper = helper #! type/function.value FN-17
 }
+const fn literal() {
+    let helper = fn(y: i64) -> i64 => y #! type/function.value FN-17
+}
 const fn missing() {
     let helper = unknown_symbol #! name/name.unknown UNIT-10
     let LIMIT = unknown_limit #! name/name.unknown UNIT-10
     let named = 1 #! warning/name.hides_declaration UNIT-12
 }
 "#,
-    );
-    // FN-17: the missing function.value on an unannotated anonymous
-    // initializer is #2445. Check only for the spurious UNIT-12 warning.
-    let literal = module(
-        "const fn helper(x: i64) -> i64 => x\nconst fn literal() { let helper = fn(y: i64) -> i64 => y }\n",
-    );
-    assert!(
-        !literal
-            .findings
-            .iter()
-            .any(|finding| finding.code == "warning/name.hides_declaration"),
-        "{}",
-        literal.report
     );
 }
 

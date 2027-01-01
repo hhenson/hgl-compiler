@@ -15,13 +15,13 @@
 //! a client there stands in the child too.
 
 use hgl_analyser::ConstInputs;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hgl_analyser::hir::{
     Argument, Body, Callee, Expr, ExprKind, Node, ReceivingForm, ServiceMember, Stmt,
     TypePackArgument, walk_block_nodes_if,
 };
-use hgl_analyser::monomorphise::{Chosen, Monomorphised};
+use hgl_analyser::monomorphise::{Chosen, Missing, Monomorphised};
 use hgl_analyser::{
     Argument as GenericArgument, CHANNEL_RESET, DeclarationKind, Detail, INTERFACE_PATH,
     InstanceInputs, InstanceKey, InterfaceKind, Phase, Program,
@@ -29,9 +29,10 @@ use hgl_analyser::{
 use hgl_diagnostics::Location;
 
 use crate::calls::{keyed_map_call, ordered_list_reduction};
-use crate::graphs::{argument_arms, may_return, nested_return, returning_temporal_if};
+use crate::graphs::{argument_arms, nested_return, returning_temporal_if, switch_returns};
 
-use super::unmade::{Unmade, Use};
+use super::unmade::{Searched, Unmade, Use};
+use crate::work::{Work, note};
 
 /// A declaration: its module and its place there.
 pub type Id = (usize, usize);
@@ -72,6 +73,8 @@ pub(super) struct Table {
     pub(super) all: Vec<ServiceInstance>,
     /// The number of each, by what it is.
     by_key: HashMap<(InstanceKey, Option<String>), usize>,
+    /// The declarations searched for a call of any.
+    searched: Searched,
 }
 
 impl Table {
@@ -308,7 +311,10 @@ pub struct Child {
     /// The child it is written in, by its place in [`Sites::children`].
     pub parent: Option<usize>,
     /// The instances whose clients stand in it at any depth, those in the
-    /// graphs it composes among them.
+    /// graphs it composes among them. Those that an implementation of a dispatch
+    /// holds are the program's: [`Services::child_clients`] has them too.
+    ///
+    /// [`Services::child_clients`]: super::Services::child_clients
     pub reaches: BTreeSet<usize>,
 }
 
@@ -323,6 +329,8 @@ pub enum Composed {
     /// second one then fails the graph's construction (RUN-4), which is
     /// the target's to do.
     CountedAtConstruction,
+    /// A skipped site retained for its port slot (SVC-13). It never sends or selects a receiving form.
+    MemberOnly,
 }
 
 /// How the arrivals of a channel call are received (SVC-16).
@@ -335,6 +343,15 @@ pub enum Received {
     Burst(Option<Box<Expr>>),
     /// `conflate`.
     Conflate,
+}
+
+impl Received {
+    fn of(form: ReceivingForm, max_burst: Option<&Expr>) -> Self {
+        match form {
+            ReceivingForm::Burst => Self::Burst(max_burst.cloned().map(Box::new)),
+            ReceivingForm::Conflate => Self::Conflate,
+        }
+    }
 }
 
 /// One channel call of an adaptor's body.
@@ -353,6 +370,8 @@ pub struct ChannelCall {
     /// its adaptor is bound at (SVC-12), which each run's
     /// [`Send`](super::Send) says.
     pub path: Option<String>,
+    /// A skipped call can check a written limit without resolving its path.
+    pub(super) unread_path: Option<Location>,
     /// How its arrivals are received.
     pub received: Received,
     /// Its `reset`, a connection (SVC-47).
@@ -361,6 +380,38 @@ pub struct ChannelCall {
     pub child: Option<usize>,
     /// How often it is composed.
     pub composed: Composed,
+}
+
+impl ChannelCall {
+    /// A receiving form and its inner call share one site (SVC-16).
+    fn record(
+        calls: &mut Vec<Self>,
+        at: Location,
+        named: Named<'_>,
+        received: Received,
+        child: Option<usize>,
+        composed: Composed,
+    ) {
+        if calls.iter().any(|call| call.at == at) {
+            return;
+        }
+        let (path, unread_path) = match named.path.known() {
+            Ok(path) => (path, None),
+            Err(value) => (None, Some(value.at)),
+        };
+        calls.push(Self {
+            at,
+            channel: named.interface,
+            generics: named.arguments.0.to_vec(),
+            type_packs: named.arguments.1.to_vec(),
+            path,
+            unread_path,
+            received,
+            reset: named.reset.cloned(),
+            child,
+            composed,
+        });
+    }
 }
 
 /// The `path` that an ask of a mesh writes (MESH-9).
@@ -449,8 +500,8 @@ pub struct Sites {
     /// Its asks of meshes, in the order composed.
     pub asks: Vec<AskSite>,
     /// Of each of its calls of a dispatch, what each program chooses from
-    /// (GEN-39c).
-    pub(crate) dispatched: Vec<(Location, Id, Vec<Chosen>)>,
+    /// (GEN-39c), and the innermost child it stands in.
+    pub(crate) dispatched: Vec<(Location, Id, Vec<Chosen>, Option<usize>)>,
     /// True where a graph that it calls has no instance, whatever that one may
     /// call. [`Sites::unmade`] has those that may call a service.
     pub(crate) calls_unmade: bool,
@@ -468,8 +519,10 @@ pub struct Sites {
     /// True where one of [`Sites::unread`] or [`Sites::unmade`] stands in it
     /// at any depth, or a choice needs the run's view.
     pub(super) reaches_unknown: bool,
-    /// The channel calls of an adaptor's body.
+    /// Channel sites in an adaptor, including any skipped member slots.
     pub channels: Vec<ChannelCall>,
+    /// SVC-16: written bounds to check without registering a caller.
+    pub(super) skipped_bursts: Vec<ChannelCall>,
     /// The members an adaptor's body reads.
     pub inputs: Vec<Input>,
     /// What an adaptor's body assigns.
@@ -504,7 +557,10 @@ impl Sites {
     pub fn alternatives(&self, call: usize) -> Vec<usize> {
         let channel = self.channels[call].channel;
         let all: Vec<usize> = (0..self.channels.len())
-            .filter(|&other| self.channels[other].channel == channel)
+            .filter(|&other| {
+                note(Work::Alternative);
+                self.channels[other].channel == channel
+            })
             .collect();
         if all.len() > 1 { all } else { Vec::new() }
     }
@@ -530,19 +586,47 @@ impl<'a> Bodies<'a> {
     /// The body that a call of `callee` composes. `None` where it is no
     /// graph, or has no instance ([`Bodies::unmade`]).
     pub(super) fn called(self, callee: &Callee, arguments: &[Argument]) -> Option<BodyId> {
-        let (module, declaration) = callee.declaration()?;
-        let unit = &self.program.modules[module];
-        if unit.phases.get(declaration).copied().flatten() != Some(Phase::Graph) {
-            return None;
+        self.resolved(callee, Use::Call(arguments)).ok()
+    }
+
+    /// The body that `callee`, used as `used`, composes, or why it has no
+    /// instance. The error is `None` where it is written once and is no graph,
+    /// has no body of HGL, or is one the pass was never asked for: the child
+    /// of a native `map` or `reduce` that the pass does not read, and what
+    /// that calls.
+    pub(super) fn resolved(
+        self,
+        callee: &Callee,
+        used: Use<'_>,
+    ) -> Result<BodyId, Option<Missing>> {
+        let id = callee.declaration().ok_or(None)?;
+        let bodies = &self.program.modules[id.0].bodies;
+        let written = bodies.get(id.1).is_some_and(Option::is_some);
+        let graph = self.graph(id);
+        if !self.made.instanced_call(self.program, callee) {
+            let once = graph && written;
+            return once.then_some(BodyId::Declared(id)).ok_or(None);
         }
-        if self.made.instanced_call(self.program, callee) {
-            let found = self.made.find_call(self.program, callee, arguments)?;
-            return Some(BodyId::Instance(found));
-        }
-        unit.bodies
-            .get(declaration)?
-            .as_ref()
-            .map(|_| BodyId::Declared((module, declaration)))
+        let resolve = |arguments| {
+            note(Work::Resolved);
+            self.made.resolve_call(self.program, callee, arguments)
+        };
+        let missing = match used {
+            Use::Call(arguments) => match resolve(arguments) {
+                Ok(found) if graph => return Ok(BodyId::Instance(found)),
+                Ok(_) => None,
+                Err(missing) => missing,
+            },
+            // The call that would ask for the instance is not known. One that
+            // is asked for with no argument may be a graph's.
+            Use::Given => {
+                if graph && let Ok(found) = resolve(&[]) {
+                    return Ok(BodyId::Instance(found));
+                }
+                self.made.missing_given(self.program, callee)
+            }
+        };
+        Err(missing.filter(|_| written))
     }
 
     /// The declared or specialized body identified by `body`.
@@ -598,9 +682,12 @@ impl<'a> Bodies<'a> {
         for body in waiting {
             let mut walk = Walk::new(self, table);
             if let Some(mut selected) = self.body(body).cloned() {
-                super::ordinary::select(self.program, &mut selected);
+                super::ordinary::select_for_sites(self.program, &mut selected, &mut |body| {
+                    walk.skipped(body, None);
+                });
                 walk.block(&selected.statements, None);
                 walk.outputs(&selected.statements);
+                walk.keep_member_inputs(&selected);
             }
             read.insert(body, walk.sites);
         }
@@ -617,7 +704,15 @@ impl<'a> Bodies<'a> {
         bodies: &BTreeMap<BodyId, Sites>,
     ) -> Sites {
         let mut walk = Walk::new(self, table);
-        walk.block(&[], Some(call));
+        // SVC-11, CTRL-1: the entry has no local table of its own.
+        let mut entry = Body {
+            locals: Vec::new(),
+            statements: vec![Stmt::Expr(call.clone())],
+        };
+        super::ordinary::select_for_sites(self.program, &mut entry, &mut |body| {
+            walk.skipped(body, None);
+        });
+        walk.block(&entry.statements, None);
         let mut sites = walk.sites;
         reach(&mut sites, |body| {
             let sites = bodies.get(&body)?;
@@ -704,6 +799,8 @@ struct Walk<'a, 't> {
     bodies: Bodies<'a>,
     table: &'t mut Table,
     sites: Sites,
+    /// Calls written in zero-pass loops, before we know which members are read.
+    skipped: Vec<ChannelCall>,
     /// The innermost child the walk is in.
     child: Option<usize>,
     /// Inside a loop, or a branch of a selection over an ordinary value.
@@ -714,6 +811,17 @@ struct Walk<'a, 't> {
     /// Of a function given to a graph that has no instance, the call of that
     /// graph.
     given_to: Option<Unmade>,
+    /// Those in [`Sites::unmade`].
+    unmade: HashSet<Unmade>,
+}
+
+/// What a call composes that the walk knows of.
+enum Composes {
+    /// A client, a channel call, an ask or a graph, which is recorded.
+    Recorded,
+    /// Nothing. Where that is as it is of a graph with no instance, or is
+    /// given to a call of one, that call.
+    Nothing(Option<Unmade>),
 }
 
 impl<'a, 't> Walk<'a, 't> {
@@ -722,10 +830,12 @@ impl<'a, 't> Walk<'a, 't> {
             bodies,
             table,
             sites: Sites::default(),
+            skipped: Vec::new(),
             child: None,
             counted: false,
             returning: None,
             given_to: None,
+            unmade: HashSet::new(),
         }
     }
 
@@ -751,6 +861,10 @@ impl<'a, 't> Walk<'a, 't> {
             let around = self.returning.take();
             self.nodes(alone, None);
             let found = std::mem::replace(&mut self.returning, around);
+            // CTRL-5, CTRL-6: a selected arm can end the enclosing block.
+            if crate::graphs::always_returns(alone) {
+                return;
+            }
             if let Some(child) = found.filter(|_| nested_return(program, alone)) {
                 let outer = self.child.replace(child);
                 self.block(rest, tail);
@@ -804,6 +918,7 @@ impl<'a, 't> Walk<'a, 't> {
                 selector,
                 cases,
                 default,
+                covered,
                 at,
             }) => {
                 self.expression(selector);
@@ -814,8 +929,7 @@ impl<'a, 't> Walk<'a, 't> {
                     walk.block(default.as_deref().unwrap_or_default(), None);
                 };
                 if selector.is_connection() {
-                    let returns = cases.iter().any(|case| may_return(&case.body))
-                        || default.as_deref().is_some_and(may_return);
+                    let returns = switch_returns(cases, default.as_deref(), *covered);
                     let child = self.in_child(ChildKind::Switch, *at, arms);
                     if returns {
                         self.returning.get_or_insert(child);
@@ -834,6 +948,19 @@ impl<'a, 't> Walk<'a, 't> {
                 self.counted(|walk| walk.block(body, None));
                 false
             }
+            // CTRL-15, SVC-13 item 2: both the test and the body
+            // can be repeated during construction.
+            Node::Statement(Stmt::While {
+                condition, body, ..
+            }) => {
+                self.counted(|walk| {
+                    if let Some(condition) = condition {
+                        walk.expression(condition);
+                    }
+                    walk.block(body, None);
+                });
+                false
+            }
             Node::Statement(_) => true,
         }
     }
@@ -842,7 +969,9 @@ impl<'a, 't> Walk<'a, 't> {
         match &value.kind {
             // A run inside a run's arguments is a run of its own.
             ExprKind::Eval { .. } => false,
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 self.block(statements, value.as_deref());
                 false
             }
@@ -873,7 +1002,15 @@ impl<'a, 't> Walk<'a, 't> {
                 sequence, entry, ..
             } => {
                 self.expression(sequence);
-                self.counted(|walk| walk.expression(entry));
+                // EXPR-17: wiring omits the entry at zero extent.
+                if matches!(
+                    crate::wire::comprehension_extent(&value.ty),
+                    Some((_, Some(0)))
+                ) {
+                    self.skipped(&[], Some(entry));
+                } else {
+                    self.counted(|walk| walk.expression(entry));
+                }
                 false
             }
             ExprKind::Capture {
@@ -908,10 +1045,7 @@ impl<'a, 't> Walk<'a, 't> {
                     callee, arguments, ..
                 } = &call.kind
                 {
-                    let received = match form {
-                        ReceivingForm::Burst => Received::Burst(max_burst.clone()),
-                        ReceivingForm::Conflate => Received::Conflate,
-                    };
+                    let received = Received::of(*form, max_burst.as_deref());
                     self.interface(callee, arguments, call.at, received);
                     self.arguments(arguments);
                 }
@@ -947,9 +1081,10 @@ impl<'a, 't> Walk<'a, 't> {
     /// Reads the call `value` itself, its arguments read before it.
     fn call(&mut self, value: &Expr, callee: &Callee, arguments: &[Argument]) {
         let program = self.bodies.program;
-        if self.composes(callee, Use::Call(arguments), value.at) {
-            return;
-        }
+        let unmade = match self.composes(callee, Use::Call(arguments), value.at) {
+            Composes::Recorded => return,
+            Composes::Nothing(unmade) => unmade,
+        };
         // No body of HGL makes the calls of a native `map` or `reduce`:
         // each child is the function given, composed.
         if let Some(Ok(map)) = keyed_map_call(program, value) {
@@ -969,10 +1104,6 @@ impl<'a, 't> Walk<'a, 't> {
                 }
                 _ => ChildKind::Map,
             };
-            let unmade = self
-                .bodies
-                .unmade(callee, Use::Call(arguments), value.at)
-                .or(self.given_to);
             let around = std::mem::replace(&mut self.given_to, unmade);
             for argument in arguments {
                 if let ExprKind::StaticCallable(given) = &argument.value.kind {
@@ -985,9 +1116,8 @@ impl<'a, 't> Walk<'a, 't> {
         }
     }
 
-    /// Records what `callee`, called or given at `at`, composes: a client, a
-    /// channel call, or a graph. False where that is nothing.
-    fn composes(&mut self, callee: &Callee, used: Use<'_>, at: Location) -> bool {
+    /// Records what `callee`, called or given at `at`, composes.
+    fn composes(&mut self, callee: &Callee, used: Use<'_>, at: Location) -> Composes {
         let arguments = match used {
             Use::Call(arguments) => arguments,
             Use::Given => &[],
@@ -997,26 +1127,33 @@ impl<'a, 't> Walk<'a, 't> {
             let around = self.returning.take();
             self.block(&function.body.statements, None);
             self.returning = around;
-            return true;
+            return Composes::Recorded;
         }
         if self.interface(callee, arguments, at, Received::Each) {
-            return true;
+            return Composes::Recorded;
         }
         // GEN-39c, GEN-40: admission must inspect the selected bodies.
         // The public declaration's block may have been replaced.
         if self.chosen(callee, arguments, at) {
-            return true;
+            return Composes::Recorded;
         }
-        let Some(body) = self.bodies.called(callee, arguments) else {
-            let unmade = self.bodies.unmade(callee, used, at).or(self.given_to);
-            self.sites.calls_unmade |= unmade.is_some();
-            if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
-                && !self.sites.unmade.contains(&unmade)
-                && self.bodies.may_call_a_service(declaration)
-            {
-                self.sites.unmade.push(unmade);
+        let body = match self.bodies.resolved(callee, used) {
+            Ok(body) => body,
+            Err(missing) => {
+                let unmade = missing.and_then(|missing| Unmade::of(callee, missing, at));
+                let unmade = unmade.or(self.given_to);
+                self.sites.calls_unmade |= unmade.is_some();
+                if let (Some(unmade), Some(declaration)) = (unmade, callee.declaration())
+                    && !self.unmade.contains(&unmade)
+                    && self
+                        .bodies
+                        .may_call_a_service(&mut self.table.searched, declaration)
+                {
+                    self.unmade.insert(unmade);
+                    self.sites.unmade.push(unmade);
+                }
+                return Composes::Nothing(unmade);
             }
-            return false;
         };
         let call = GraphCall {
             at,
@@ -1028,7 +1165,7 @@ impl<'a, 't> Walk<'a, 't> {
         if !self.sites.calls.contains(&call) {
             self.sites.calls.push(call);
         }
-        true
+        Composes::Recorded
     }
 
     /// Records what a call of a mesh or a dispatch chooses from (GEN-39c,
@@ -1045,7 +1182,7 @@ impl<'a, 't> Walk<'a, 't> {
         }
         let chosen = self.bodies.made.chosen(program, callee, arguments);
         if kind != DeclarationKind::Mesh {
-            self.sites.dispatched.push((at, mesh, chosen));
+            self.sites.dispatched.push((at, mesh, chosen, self.child));
             return true;
         }
         // MESH-9: a mesh given as a function has its path with it.
@@ -1085,6 +1222,112 @@ impl<'a, 't> Walk<'a, 't> {
         true
     }
 
+    /// CTRL-15: no clients or children are composed here. Only channel
+    /// declarations, paths and receiving forms can still be needed.
+    fn skipped(&mut self, statements: &[Stmt], tail: Option<&Expr>) {
+        walk_block_nodes_if(statements, tail, &mut |node| {
+            let Node::Expression(value) = node else {
+                return true;
+            };
+            let (call, received) = match &value.kind {
+                ExprKind::Receive {
+                    form,
+                    max_burst,
+                    call,
+                } => {
+                    let received = Received::of(*form, max_burst.as_deref());
+                    (call.as_ref(), received)
+                }
+                ExprKind::Call { .. } => (value, Received::Each),
+                _ => return true,
+            };
+            if let ExprKind::Call {
+                callee, arguments, ..
+            } = &call.kind
+                && let Some(named) = Named::of(self.bodies.program, callee, arguments)
+                && named.kind == InterfaceKind::Channel
+            {
+                ChannelCall::record(
+                    &mut self.skipped,
+                    call.at,
+                    named,
+                    received,
+                    None,
+                    Composed::MemberOnly,
+                );
+            }
+            true
+        });
+    }
+
+    /// Keep a port for a conditional read. SVC-13 requires wiring to
+    /// reject the read if no call is composed.
+    fn keep_member_inputs(&mut self, body: &Body) {
+        if !self.skipped.is_empty() {
+            self.keep_skipped_sites(body);
+        }
+        // SVC-13: selecting a known if or switch can erase every call
+        // before the site walk. A surviving read still needs a port and
+        // a wiring check, even when the read itself remains conditional.
+        for input in &self.sites.inputs {
+            let channel = input.interface;
+            if !matches!(input.member, ServiceMember::Status | ServiceMember::Error)
+                || self
+                    .sites
+                    .channels
+                    .iter()
+                    .any(|call| call.channel == channel)
+            {
+                continue;
+            }
+            self.sites.channels.push(ChannelCall {
+                at: input.reads[0],
+                channel,
+                generics: Vec::new(),
+                type_packs: Vec::new(),
+                path: None,
+                unread_path: None,
+                received: Received::Each,
+                reset: None,
+                child: None,
+                composed: Composed::MemberOnly,
+            });
+        }
+    }
+
+    fn keep_skipped_sites(&mut self, body: &Body) {
+        // Statement bodies are collected before comprehension entries.
+        self.skipped.sort_by_key(|call| call.at.span.start);
+        // CTRL-15, SVC-13: a repeated site can still be guaranteed.
+        // Construction counts repetitions separately from this proof.
+        let mut settled = super::ordinary::guaranteed_channels(self.bodies.program, body);
+        for call in self.skipped.drain(..) {
+            // SVC-16: the bound is independent of any member input.
+            if matches!(call.received, Received::Burst(Some(_))) {
+                self.sites.skipped_bursts.push(call.clone());
+            }
+            if !settled.insert(call.channel)
+                || ![ServiceMember::Status, ServiceMember::Error]
+                    .iter()
+                    .any(|&member| self.sites.reads(call.channel, member))
+            {
+                continue;
+            }
+            let first = self
+                .sites
+                .channels
+                .iter()
+                .position(|other| other.channel == call.channel);
+            if first.is_some_and(|i| self.sites.channels[i].at.span.start < call.at.span.start) {
+                continue;
+            }
+            // A silent port occupies this slot until wiring checks the read.
+            // SVC-13: no server or path is needed for a skipped site.
+            let place = first.unwrap_or(self.sites.channels.len());
+            self.sites.channels.insert(place, call);
+        }
+    }
+
     /// Records a call of an interface. False where `callee` is none.
     fn interface(
         &mut self,
@@ -1097,40 +1340,34 @@ impl<'a, 't> Walk<'a, 't> {
         let Some(named) = Named::of(program, callee, arguments) else {
             return false;
         };
-        let path = match named.path.known() {
-            Ok(path) => path,
-            Err(unread) => {
-                if !self.sites.unread.contains(&unread.at) {
-                    self.sites.unread.push(unread.at);
-                }
-                return true;
+        if let Path::Unread(unread) = &named.path {
+            if !self.sites.unread.contains(&unread.at) {
+                self.sites.unread.push(unread.at);
             }
-        };
-        if named.kind == InterfaceKind::Channel {
-            if self.sites.channels.iter().any(|call| call.at == at) {
-                return true;
-            }
-            self.sites.channels.push(ChannelCall {
-                at,
-                channel: named.interface,
-                generics: named.arguments.0.to_vec(),
-                type_packs: named.arguments.1.to_vec(),
-                path,
-                received,
-                reset: named.reset.cloned(),
-                child: self.child,
-                composed: if self.counted {
-                    Composed::CountedAtConstruction
-                } else {
-                    Composed::Once
-                },
-            });
             return true;
         }
-        let Some(instance) = self
-            .table
-            .number(program, named.interface, named.arguments, path)
-        else {
+        if named.kind == InterfaceKind::Channel {
+            let composed = if self.counted {
+                Composed::CountedAtConstruction
+            } else {
+                Composed::Once
+            };
+            ChannelCall::record(
+                &mut self.sites.channels,
+                at,
+                named,
+                received,
+                self.child,
+                composed,
+            );
+            return true;
+        }
+        let Some(instance) = self.table.number(
+            program,
+            named.interface,
+            named.arguments,
+            named.path.known().ok().flatten(),
+        ) else {
             return true;
         };
         let known =

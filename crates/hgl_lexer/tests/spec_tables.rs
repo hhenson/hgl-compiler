@@ -10,7 +10,6 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
 
 use hgl_lexer::{TokenKind, codes, literal};
 
@@ -36,9 +35,8 @@ const LEXICAL_CODES: [&str; 16] = [
 
 /// Reads one chapter of the pinned language specification.
 fn chapter(name: &str) -> String {
-    // CARGO_MANIFEST_DIR is this crate's directory, set by Cargo when it
-    // compiles the test. The workspace root is two levels up.
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    // The workspace root is two levels above the crate.
+    let path = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../../spec/hgl_spec/spec/language")
         .join(name);
     fs::read_to_string(&path).unwrap_or_else(|error| {

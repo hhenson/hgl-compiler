@@ -3,13 +3,17 @@
 //! OPS-4, OPS-10, OPS-13). The zoned types are not here yet (#2929).
 //!
 //! Each is a count, of days or of microseconds, and nothing else, so two are
-//! ordered as OPS-2 says by their counts. A count outside the type's range
+//! ordered by their counts (OPS-2). For `civil_datetime`, OPS-2 proposes
+//! that the earlier value comes first. A count outside the type's range
 //! cannot be made: a result outside it is a [`Fault::OutOfRange`].
 //!
 //! What core's operators do here has a name of its own, and not Rust's `+`,
 //! which cannot give a fault but by a panic.
 
-use crate::{Fault, add, divide, floor_divide, modulo, multiply, negate, subtract};
+use crate::{
+    Exact, Fault, add, divide, floor_divide, modulo, multiply, negate, rounded_quotient,
+    rounded_shift, subtract, width,
+};
 
 /// Microseconds in a day: 86,400 seconds each (TYPE-2).
 pub(crate) const DAY: i64 = 24 * HOUR;
@@ -28,6 +32,18 @@ const LAST_DAY: i32 = days_from_civil(9999, 12, 31);
 /// The first and the last microsecond of those years.
 const FIRST_INSTANT: i64 = FIRST_DAY as i64 * DAY;
 const LAST_INSTANT: i64 = (LAST_DAY as i64 + 1) * DAY - 1;
+
+/// The microseconds from 1970-01-01 in UTC to `time`, down to a whole one, also before
+/// that day (TYPE-2, CAP-8). One too far away for the count has its nearest end.
+pub fn utc_micros(time: std::time::SystemTime) -> i64 {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_micros()).unwrap_or(i64::MAX),
+        Err(before) => {
+            let whole = before.duration().as_nanos().div_ceil(1000);
+            i64::try_from(whole).map_or(i64::MIN, |whole| -whole)
+        }
+    }
+}
 
 /// The days from 1970-01-01 to a day of the Gregorian calendar.
 ///
@@ -218,55 +234,6 @@ pub fn zero_as_error<T>(result: Result<T, Fault>) -> Result<Result<T, Fault>, Fa
         Ok(value) => Ok(Ok(value)),
         Err(Fault::ZeroDivisor) => Ok(Err(Fault::ZeroDivisor)),
         Err(fault) => Err(fault),
-    }
-}
-
-/// A finite `f64` exactly: `mantissa` times two to the `exponent`.
-struct Exact {
-    negative: bool,
-    mantissa: u64,
-    exponent: i32,
-}
-
-impl Exact {
-    /// `None` for an infinity or a NaN.
-    fn of(value: f64) -> Option<Self> {
-        if !value.is_finite() {
-            return None;
-        }
-        let bits = value.to_bits();
-        let fraction = bits & ((1 << 52) - 1);
-        // One that keeps the exponent 0 is zero or a subnormal: it has the
-        // exponent of 1 and no leading 1.
-        let kept = (bits >> 52 & 0x7ff) as i32;
-        Some(Self {
-            negative: value.is_sign_negative(),
-            mantissa: fraction | u64::from(kept != 0) << 52,
-            exponent: kept.max(1) - 1075,
-        })
-    }
-}
-
-/// The bits that `value` takes: none for zero.
-fn width(value: u128) -> u32 {
-    u128::BITS - value.leading_zeros()
-}
-
-/// `numerator / denominator`, which is not zero, to the nearest whole number, a
-/// tie to the even one. The denominator has 127 bits at most.
-fn rounded_quotient(numerator: u128, denominator: u128) -> u128 {
-    let (whole, left) = (numerator / denominator, numerator % denominator);
-    let up = 2 * left > denominator || (2 * left == denominator && whole % 2 == 1);
-    whole + u128::from(up)
-}
-
-/// `value / 2^shift`, rounded in the same way.
-fn rounded_shift(value: u128, shift: u32) -> u128 {
-    match shift {
-        0 => value,
-        // Here `value` has 117 bits at most, so this is less than a half.
-        127.. => 0,
-        _ => rounded_quotient(value, 1 << shift),
     }
 }
 

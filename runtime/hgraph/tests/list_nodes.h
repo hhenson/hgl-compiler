@@ -108,7 +108,7 @@ struct ReadWhole {
     static constexpr auto name = "test::read_whole";
 
     static void eval(hgraph::In<"readings", Growing> readings) {
-        const hglrt::result<list<i64>> read = hglrt::checked_whole_result(readings);
+        const hglrt::result<list<i64>> read = hglrt::checked_whole<hglrt::read_as::result>(readings);
         totals_read.push_back(read.has_value() ? std::optional{*read} : std::nullopt);
         CHECK(code_raised([&] { (void)hglrt::checked_whole(readings); }) ==
               (read.has_value() ? std::nullopt : std::optional<std::string>{"value.unset_read"}));
@@ -131,7 +131,7 @@ struct SetOnePosition {
     static void eval(hgraph::In<"slot", hgraph::TS<i64>> slot, hgraph::In<"reading", hgraph::TS<i64>> reading,
                      hgraph::Out<Pair> out_) {
         hglrt::publish(out_, list_delta<std::array<i64, 2>>{
-                                 .updated = {{hglrt::checked_value(slot), hglrt::checked_value(reading)}}});
+                                 .updated = {{hglrt::checked_whole(slot), hglrt::checked_whole(reading)}}});
     }
 };
 

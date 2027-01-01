@@ -1,0 +1,38 @@
+target hgraph
+test desk::a_gap_of_four_is_an_alarm
+passed
+test desk::the_alarm_follows
+eval 17
+cell 0 "quiet"
+cell 1 "ALARM"
+ended
+eval 18
+cell 0 false
+cell 1 true
+ended
+eval 19
+cell 0 20.0
+cell 1 30.0
+ended
+passed
+test desk::a_loop_and_a_switch
+eval 35
+cell 0 3
+cell 1 5
+ended
+eval 37
+broke numeric.division_by_zero
+passed
+test desk::more_scalars
+eval 44
+cell 0 "a string longer than twenty two bytes!"
+cell 1 "β!"
+ended
+eval 45
+cell 0 true
+ended
+passed
+test desk::uncaught
+eval 50
+broke numeric.division_by_zero
+failed 50

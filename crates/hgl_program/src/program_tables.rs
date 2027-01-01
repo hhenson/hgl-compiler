@@ -6,7 +6,8 @@
 //! #1951).
 
 use crate::Program;
-use crate::instance_set::ConstInput;
+use crate::apart::Table;
+use crate::instance_set::{ConstInput, TypeKey};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -14,9 +15,9 @@ use std::sync::{Arc, OnceLock, RwLock};
 use hgl_diagnostics::Location;
 
 use crate::body::{BodyStore, OwnerId, Site, TokenSite, Use, walk};
-use crate::hir::{self, Callee, Expr, Form, PackInput};
+use crate::hir::{self, Answer, BinaryOperator, Callee, Expr, Form, PackInput};
 use crate::program::{Binding, OperatorRef};
-use crate::types::{Argument, Detail, FunctionType, Type};
+use crate::types::{Argument, ConstantValue, Detail, FunctionType, Type};
 
 // Const inputs (FN-1, TIME-12 proposed): filled by `const_inputs`.
 
@@ -38,8 +39,10 @@ pub type ChangingSlots = HashSet<Slot>;
 
 /// Store proofs are keyed without key values, so changing strings never
 /// create more instances. `None` also guards a proof currently being read.
-pub(crate) type StoreRoutes =
-    RefCell<HashMap<(String, Option<crate::TestCandidateScope>), Option<StoreRoute>>>;
+pub(crate) type StoreRoutes = Table<HashMap<RouteKey, Option<StoreRoute>>>;
+
+/// A call route, and the test candidates in view.
+pub type RouteKey = (String, Option<crate::TestCandidateScope>);
 
 /// The store-key slots one concrete call route proves fixed, and those
 /// it changes (TIME-12, proposed).
@@ -62,7 +65,7 @@ pub struct StoreInputContext {
 }
 
 /// Selected value calls or the resolved demand for a generic instance and slot.
-pub(crate) type SelectedDemands = RefCell<HashMap<InstanceSlot, SelectedDemand>>;
+pub(crate) type SelectedDemands = Table<HashMap<InstanceSlot, SelectedDemand>>;
 
 /// An instance, by its key and test candidates, and one of its slots.
 pub type InstanceSlot = (String, Option<crate::TestCandidateScope>, usize);
@@ -155,6 +158,9 @@ pub enum Need {
     /// An instance whose generic arguments bind a type parameter to
     /// `signal` (TYPE-12).
     Signal,
+    /// An instance whose generic arguments bind a type parameter to no
+    /// ordinary value type, whose `?` marks omission (TYPE-14, TYPE-16a).
+    Omission,
     /// An instance given the entries its forwarded packs hold (FN-19).
     PackEntries,
     /// An instance given the const inputs a check reads (FN-1).
@@ -250,9 +256,12 @@ impl RequirementUses {
         }
     }
 
-    /// Undo only what this trial added, leaving earlier uses intact.
+    /// Undo only what this trial added, leaving earlier uses intact. An
+    /// earlier rollback may have gone back past `mark` already, as where a
+    /// reading apart ends after a trial in it was taken back.
     pub(crate) fn truncate(&mut self, mark: usize) {
-        for key in self.inserted.drain(mark..) {
+        let kept = mark.min(self.inserted.len());
+        for key in self.inserted.drain(kept..) {
             match key {
                 RequirementUse::Stated(index) => {
                     self.stated.remove(&index);
@@ -309,6 +318,25 @@ impl Deferred {
         self.read.get(&declaration).cloned()
     }
 
+    /// Puts back the first `recorded` uses of `declaration`, and what was read
+    /// of them.
+    fn restore(
+        &mut self,
+        declaration: OwnerId,
+        recorded: usize,
+        read: Option<Arc<Vec<Obligation>>>,
+    ) {
+        if recorded == 0 {
+            self.by_declaration.remove(&declaration);
+        } else if let Some(uses) = self.by_declaration.get_mut(&declaration) {
+            uses.truncate(recorded);
+        }
+        match read {
+            Some(read) => self.read.insert(declaration, read),
+            None => self.read.remove(&declaration),
+        };
+    }
+
     /// Keeps `obligations` as what `declaration`'s obligations read.
     pub(crate) fn keep_read(&mut self, declaration: OwnerId, obligations: Arc<Vec<Obligation>>) {
         self.read.insert(declaration, obligations);
@@ -342,6 +370,18 @@ impl crate::Program {
         at: Location,
     ) {
         self.defer_with_need(declaration, (owner, Some(used)), entry, at, Need::Lines);
+    }
+
+    /// [`Program::defer_to_instances`] for a use whose type changes only
+    /// where a `T?` marks omission ([`Need::Omission`]).
+    pub fn defer_omission_to_instances(
+        &self,
+        declaration: OwnerId,
+        origin: (OwnerId, Option<Use>),
+        entry: Entry,
+        at: Location,
+    ) {
+        self.defer_with_need(declaration, origin, entry, at, Need::Omission);
     }
 
     /// [`Program::defer_to_instances`] for a fact of the declaration's
@@ -379,6 +419,7 @@ impl crate::Program {
             at,
             need,
         };
+        self.note_deferred(declaration);
         self.deferred_uses
             .borrow_mut()
             .record(declaration, obligation);
@@ -387,7 +428,21 @@ impl crate::Program {
     /// Keeps `read` as the obligations of `declaration`, until one more is
     /// recorded.
     pub fn keep_obligations(&self, declaration: OwnerId, read: Arc<Vec<Obligation>>) {
+        self.note_deferred(declaration);
         self.deferred_uses.borrow_mut().keep_read(declaration, read);
+    }
+
+    /// Notes what `declaration` has deferred, before that is written.
+    fn note_deferred(&self, declaration: OwnerId) {
+        self.note_undo(|| {
+            let deferred = self.deferred_uses.borrow();
+            let recorded = deferred.of(declaration).map_or(0, Vec::len);
+            let read = deferred.read(declaration);
+            move |program: &Program| {
+                let mut deferred = program.deferred_uses.borrow_mut();
+                deferred.restore(declaration, recorded, read);
+            }
+        });
     }
 }
 
@@ -461,6 +516,7 @@ impl Program {
                 locals: locals.to_vec(),
                 query,
             };
+            self.note_length(|program| &program.cold_pool_reads, at);
             let mut reads = self.cold_pool_reads.borrow_mut();
             let kept = reads.entry(at).or_default();
             if !kept.contains(&cold) {
@@ -571,6 +627,124 @@ pub struct TypeStorage {
     pub structs: HashMap<(usize, usize), StoredTypes>,
 }
 
+// Comparisons of constants (OPS-2, OPS-12): selected by `values::part_equalities`.
+
+/// OPS-2, OPS-12: the typing pass supplies scoped selection and evaluation.
+pub type CompareConstants = fn(
+    &Program,
+    &Type,
+    Option<crate::TestCandidateScope>,
+    BinaryOperator,
+    [&ConstantValue; 2],
+    &ComparisonSelections,
+) -> Comparison;
+
+/// A scoped selection reused by all comparisons of one type.
+#[derive(Clone, Debug)]
+pub enum ComparisonSelection {
+    /// Core structural equality compares each part.
+    Structural,
+    /// A selected compare_ candidate and the site of the comparison probe.
+    Selected(Answer, Location),
+}
+
+/// A cached answer, including an unsuccessful selection.
+pub type ComparisonEntry = (Type, BinaryOperator, Option<Arc<ComparisonSelection>>);
+
+/// The selections of one structural comparison, unsuccessful ones too.
+/// Each pair evaluates with its own operands.
+#[derive(Default)]
+pub struct ComparisonSelections {
+    /// The answer for each operand type and operator in the caller's view.
+    pub answers: RefCell<Vec<ComparisonEntry>>,
+}
+
+/// The result of checking a constant comparison in its candidate scope.
+pub enum Comparison {
+    /// Core equality may compare the fields directly.
+    Structural,
+    /// The selected candidate returned a value.
+    Value(ConstantValue),
+    /// The selected candidate failed during evaluation (ERR-9).
+    Failed,
+    /// The selection or its value is still unknown.
+    Deferred,
+}
+
+/// An operator, with the candidates in view.
+type Comparing = (Option<crate::TestCandidateScope>, BinaryOperator);
+
+/// The selections of [`ConstantComparisons`] for types of one key.
+type KeptComparisons = Vec<(Type, Arc<ComparisonSelection>)>;
+
+/// How the program compares two constants. What is selected for a type is
+/// kept for every later comparison once the signatures are read.
+#[derive(Clone, Debug, Default)]
+pub struct ConstantComparisons {
+    /// Given by the pipeline, so that a constant's reader names no later pass.
+    pub compare: Option<CompareConstants>,
+    /// The signatures are read: what is selected from now on stays so.
+    settled: bool,
+    /// By the key of the type too, which finds it among any number of types.
+    selected: RefCell<HashMap<(Comparing, TypeKey), KeptComparisons>>,
+    /// Whether a view has a candidate outside core for an operator.
+    declared: RefCell<HashMap<Comparing, bool>>,
+}
+
+impl ConstantComparisons {
+    /// Keep what is selected from now on.
+    pub fn settle(&mut self) {
+        self.settled = true;
+    }
+
+    /// What was selected for two values of `ty` in `view`.
+    pub fn selected(
+        &self,
+        view: Option<crate::TestCandidateScope>,
+        operator: BinaryOperator,
+        (key, ty): (&TypeKey, &Type),
+    ) -> Option<Arc<ComparisonSelection>> {
+        let selected = self.selected.borrow();
+        let kept = selected.get(&((view, operator), key.clone()))?;
+        (kept.iter().find(|(compared, _)| compared == ty)).map(|(_, selection)| selection.clone())
+    }
+
+    /// Keep a successful selection. A later reading can still settle a
+    /// comparison for which none was found, so that is not kept.
+    pub fn keep(
+        &self,
+        view: Option<crate::TestCandidateScope>,
+        operator: BinaryOperator,
+        (key, ty): (&TypeKey, &Type),
+        selection: &Arc<ComparisonSelection>,
+    ) {
+        if self.settled {
+            (self.selected.borrow_mut())
+                .entry(((view, operator), key.clone()))
+                .or_default()
+                .push((ty.clone(), selection.clone()));
+        }
+    }
+
+    /// Whether `view` has a candidate outside core for `operator`, which
+    /// `find` looks for through every module the first time.
+    pub fn declared(
+        &self,
+        view: Option<crate::TestCandidateScope>,
+        operator: BinaryOperator,
+        find: impl FnOnce() -> bool,
+    ) -> bool {
+        let kept = self.declared.borrow().get(&(view, operator)).copied();
+        kept.unwrap_or_else(|| {
+            let found = find();
+            if self.settled {
+                self.declared.borrow_mut().insert((view, operator), found);
+            }
+            found
+        })
+    }
+}
+
 // Typing's retained sources and sites (GEN-7): filled by `values`.
 
 /// The role of a typed expression whose source a later check still needs.
@@ -608,6 +782,8 @@ pub enum Read {
     Operator,
     /// TYPE-7, TYPE-14, EXPR-9: a leaf that can take its type from its
     /// place later: an implied member, an empty collection or `null`.
+    /// GEN-2e: also a field's tail that took its generic arguments from a
+    /// struct that a later field can still widen.
     Leaf,
     /// CTRL-10, EXPR-2: such a leaf as a tail, below the statement or
     /// argument wrapper that shares its span. Read from the leaf's record.
@@ -617,6 +793,12 @@ pub enum Read {
     Selection,
     /// GEN-8: a call written with explicit generic arguments.
     Generics,
+    /// ERR-3, ERR-12, ERR-14: a temporal input read by the name of a `let`
+    /// that holds it. A null or tag test proves its fact of that name alone.
+    Held,
+    /// EXPR-3, EXPR-18: the unassigned left operand of a compound
+    /// assignment whose first value still awaits graph placement.
+    UnassignedPlace,
 }
 
 impl Read {
@@ -633,6 +815,9 @@ impl Read {
 /// These HIR roles lack a separate identity after cloning.
 pub(crate) type ReadKey = (OwnerId, Read, Location);
 
+/// What is known at each entry kept for its graph instance (GEN-7).
+pub type KeptEntries = HashMap<(OwnerId, Location), Vec<hir::ArgumentFact>>;
+
 /// The sources retained by one body reading. HIR clones keep their typed
 /// location and role. Only the typer keeps the corresponding use. A trial
 /// can fill this table without rollback because the site depends solely
@@ -643,6 +828,11 @@ pub struct ReadSources {
     // shares the lexical records until it reads another operand.
     /// The site of each retained read.
     pub records: Option<Arc<HashMap<ReadKey, Site>>>,
+    /// The entries of dictionaries that the instance reads again in the
+    /// place their column settles (EXPR-9), each with what is known there
+    /// (ERR-3, ERR-12, TIME-4). Two readings of one keep what both know.
+    /// GEN-2e: also the block tails of a field that a later one can widen.
+    pub entries: Option<Arc<KeptEntries>>,
 }
 
 impl ReadSources {
@@ -719,6 +909,11 @@ pub struct Selecting {
     pub operator: OperatorRef,
     /// The generic arguments of the public operator signature.
     pub operator_generics: Vec<Argument>,
+    /// GEN-17: public packs used by inherited defaults after selection.
+    pub operator_type_packs: Vec<hir::TypePackArgument>,
+    /// The public arguments written at the call, with holes for inferred
+    /// ones. GEN-5c.5 asks which types the caller supplied.
+    pub said: Option<Vec<Option<Argument>>>,
     /// How the call is written.
     pub form: Form,
     /// Its arguments as written, each with its name where it is given
@@ -727,9 +922,9 @@ pub struct Selecting {
     /// The output the call asks of a candidate in the generic body
     /// (`values::candidates::Wanted::place`).
     pub place: Option<Type>,
-    /// What the operator's own requirement admits for its result there
-    /// (`values::candidates::Wanted::among`).
-    pub among: Option<Vec<Type>>,
+    /// GEN-3, GEN-7: project each result membership before intersecting
+    /// them in a trial or an instance.
+    pub result_sets: Vec<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
     /// result (`values::candidates::Wanted::explicit_result`).
     pub explicit_result: bool,
@@ -801,6 +996,12 @@ pub struct Given {
     /// True when it is read as the type of the parameter it is given
     /// to: see `values::candidates::typed_by_place`.
     pub by_place: bool,
+    /// The type it has alone, where it is a constructor or a call that
+    /// takes its generic arguments from its place
+    /// (`values::candidates::adapting`). `value` stands where the selected
+    /// candidate takes that type, and is otherwise read again as the type
+    /// of its parameter (GEN-2b, GEN-2e, GEN-5d).
+    pub alone: Option<Type>,
     /// FN-17: read this static argument against the candidate's template.
     pub by_function: bool,
     /// A matching membership can leave this input for other arguments

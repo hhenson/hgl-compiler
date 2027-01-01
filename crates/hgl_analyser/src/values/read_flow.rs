@@ -7,15 +7,22 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
+use super::equal_types::EqualTypes;
 use super::read_state::{BoundPack, ChildOrigin};
 use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     declared::same_type,
-    hir::{Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Local, LocalId, PackKey, Stmt, ValueCategory},
+    hir::{
+        Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Held, HeldEntry, Local, LocalId, PackKey, Stmt,
+        ValueCategory,
+    },
     program::LocalKind,
     substitution::EqualConstants,
     types::{Argument, Type},
 };
+
+/// The declaration index and assignment flags saved across a settled call.
+pub(super) type SettledPath = (Rc<HashMap<Location, LocalId>>, Rc<Vec<bool>>);
 
 /// The local state a read owns. Modes and the requirement solver have separate state.
 /// Other files read it through accessors and change it by the operations below.
@@ -25,12 +32,14 @@ use crate::{
 #[cfg_attr(debug_assertions, derive(Debug))]
 pub(super) struct Flow {
     /// The parameters and locals found so far.
-    locals: Vec<Local>,
+    // Rc::make_mut copies only on a write while a snapshot still exists.
+    // A TIME-3 header probe usually reads earlier locals without editing them.
+    locals: Rc<Vec<Local>>,
     /// The local each declaration is, by where its name is declared.
-    declared: HashMap<Location, LocalId>,
+    declared: Rc<HashMap<Location, LocalId>>,
     /// For each local, whether every path to here has given it a value
     /// (EXPR-3).
-    assigned: Vec<bool>,
+    assigned: Rc<Vec<bool>>,
     /// True when every path to here has returned from the function
     /// (CTRL-5).
     returned: bool,
@@ -47,6 +56,15 @@ pub(super) struct Flow {
     returning_tails: HashMap<Location, Vec<Location>>,
     /// Names of active graph range passes with constant bounds (CTRL-16).
     unrolled_range_bindings: Vec<LocalId>,
+    /// Those of the ranges whose body is read once for all of their passes,
+    /// each with the range it is over (CTRL-16), `None` where how many passes
+    /// that has is not worked out.
+    range_domains: Vec<(LocalId, Option<SourceUse>)>,
+    /// Those of the ranges whose passes only an instance has (GEN-7j).
+    pending_ranges: Vec<LocalId>,
+    /// How many passes each range has that is being read one pass at a time,
+    /// from the outermost (CTRL-16).
+    range_counts: Vec<usize>,
     /// The local that is a node's injected `out`, its result (TIME-7).
     out: Option<LocalId>,
     /// Facts on the current path. Immutable bindings and input validity
@@ -55,6 +73,8 @@ pub(super) struct Flow {
     present: Vec<Fact>,
     /// Inferred bindings whose type depends on per-instance operator selection.
     provisional_locals: HashMap<LocalId, Type>,
+    /// Immutable bindings whose initializer has already been rejected (ERR-9).
+    rejected_locals: HashSet<Location>,
     /// Inferred bindings of a generic value parameter of no one known
     /// type, each with where that is declared (GEN-7d).
     untyped_locals: HashMap<LocalId, Location>,
@@ -91,10 +111,16 @@ pub(super) struct Flow {
     undriven: Vec<Location>,
     /// Active computed-pack passes, from the outermost to the current one.
     pack_passes: Vec<(String, PackKey)>,
-    /// CTRL-16 field names in the currently expanded struct loop passes.
+    /// GEN-17: loop binding and pack during a declaration admission read.
+    symbolic_keys: Vec<(Location, Location)>,
+    /// CTRL-16: the name's constant in each struct field pass and each range
+    /// pass being read.
     field_passes: Vec<(Location, Argument)>,
     /// GEN-10h: the field selected by each pending struct loop.
     fields: Vec<FieldBinding>,
+    /// CTRL-16: first binders that might be field names once a graph
+    /// instance supplies the sequence type. They have no field bounds yet.
+    possible_field_names: Vec<LocalId>,
     /// Packs bound by `let`. Only their individual entries reach lowering.
     bound_packs: HashMap<LocalId, BoundPack>,
     /// Guards and chosen sides of the active declaration admission reads.
@@ -118,15 +144,19 @@ pub(super) struct Flow {
     /// list between the copies of this state.
     stated_trials: Rc<[Vec<Trial>]>,
     /// Exact type relationships used in declaration-time conversions (GEN-7d).
-    conversion_types: Rc<[(Location, Argument)]>,
+    equal_types: Rc<EqualTypes>,
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
 }
 
 /// One combination of what a `requires` leaves for the parameters it bounds,
-/// each where it is declared.
-pub(super) type Trial = Vec<(Location, Argument)>;
+/// each where it is declared. Rc shares choices within a group (GEN-7d, GEN-10).
+pub(super) type Trial = Vec<(Location, Rc<Argument>)>;
+
+/// A conversion map borrows each argument from its group so independent
+/// choices can reuse even a large constant across the product (GEN-7d).
+type BorrowedTrial<'a> = Vec<(Location, &'a Argument)>;
 
 /// GEN-17: a written member and the guard assumptions when it was read.
 #[derive(Clone, PartialEq)]
@@ -185,9 +215,12 @@ impl FieldBinding {
 /// Where the loops being read stand: [`Flow::leave_loop`] cuts back to it.
 pub(super) struct LoopMark {
     ranges: usize,
+    range_domains: usize,
+    pending_ranges: usize,
     fields: usize,
+    possible_field_names: usize,
     stated_trials: Rc<[Vec<Trial>]>,
-    conversion_types: Rc<[(Location, Argument)]>,
+    equal_types: Rc<EqualTypes>,
     nothing_left: bool,
 }
 
@@ -274,6 +307,13 @@ impl Flow {
         &self.bound_children
     }
 
+    /// Whether `local` is a `let` that holds a child endpoint (ERR-14). The
+    /// locals of an instance say so themselves: where the child comes from is
+    /// known only while the body is read (GEN-7).
+    pub(super) fn holds_child(&self, local: LocalId) -> bool {
+        self.locals[local].holds == Some(Held::Child) || self.bound_children.contains_key(&local)
+    }
+
     /// What the `.value` of each bound capture is (ERR-7).
     pub(super) fn captures(&self) -> &HashMap<LocalId, CapturedOutput> {
         &self.captures
@@ -290,7 +330,25 @@ impl Flow {
         &self.pack_passes
     }
 
-    /// The struct field each loop pass being read names (CTRL-16).
+    /// The ranges being read whose passes are read as one, each with the
+    /// name it binds, from the outermost.
+    pub(super) fn range_domains(&self) -> &[(LocalId, Option<SourceUse>)] {
+        &self.range_domains
+    }
+
+    /// The names of the ranges being read whose passes only an instance has
+    /// (GEN-7j, CTRL-16).
+    pub(super) fn pending_ranges(&self) -> &[LocalId] {
+        &self.pending_ranges
+    }
+
+    /// How many passes each range has that is read one pass at a time.
+    pub(super) fn range_counts(&self) -> &[usize] {
+        &self.range_counts
+    }
+
+    /// The constant each loop pass being read gives its name: a struct's
+    /// field, or a range's value (CTRL-16).
     pub(super) fn field_passes(&self) -> &[(Location, Argument)] {
         &self.field_passes
     }
@@ -298,6 +356,11 @@ impl Flow {
     /// Pending field bindings, outermost first.
     pub(super) fn fields(&self) -> &[FieldBinding] {
         &self.fields
+    }
+
+    /// First binders of graph loops whose layout is still unknown.
+    pub(super) fn possible_field_names(&self) -> &[LocalId] {
+        &self.possible_field_names
     }
 
     /// The packs bound by `let`.
@@ -334,38 +397,65 @@ impl Flow {
     /// GEN-7d, GEN-3b.5: each combination that the `requires` leaves for the
     /// parameters `named`, with those related to them. `None` where it bounds
     /// none of them, or where there are more than can be tried.
-    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<Trial>> {
+    pub(super) fn stated_trials(&self, named: &[Location]) -> Option<Vec<BorrowedTrial<'_>>> {
         // Every trial of a group gives the same parameters.
         let groups = self
             .stated_trials
             .iter()
             .filter(|trials| (trials.iter().take(1).flatten()).any(|(at, _)| named.contains(at)));
-        let mut all: Option<Vec<Trial>> = None;
+        let mut all: Option<Vec<BorrowedTrial<'_>>> = None;
         for group in groups {
             let so_far = all.unwrap_or_else(|| vec![Vec::new()]);
-            if so_far.len().saturating_mul(group.len()) > crate::INSTANCES {
+            let count = so_far.len().saturating_mul(group.len());
+            if count > crate::INSTANCES {
                 return None;
             }
-            all = Some(
-                (so_far.iter())
-                    .flat_map(|trial| group.iter().map(move |more| [&trial[..], more].concat()))
-                    .collect(),
-            );
+            let mut combined = Vec::with_capacity(count);
+            for trial in &so_far {
+                for more in group {
+                    let mut map = Vec::with_capacity(trial.len() + more.len());
+                    map.extend_from_slice(trial);
+                    map.extend(more.iter().map(|(at, given)| (*at, given.as_ref())));
+                    combined.push(map);
+                }
+            }
+            all = Some(combined);
         }
         all
     }
 
     /// Symbolic types for conversion checking, unless the bounds rule out every trial.
-    pub(super) fn conversion_types(&self) -> &[(Location, Argument)] {
-        if self.nothing_left {
-            return &[];
-        }
-        &self.conversion_types
+    pub(super) fn equal_types(&self) -> Option<Rc<EqualTypes>> {
+        (!self.nothing_left).then(|| Rc::clone(&self.equal_types))
+    }
+
+    /// GEN-7d: only parameters with finite choices need a trial.
+    pub(super) fn trial_parameters(&self) -> impl Iterator<Item = Location> + '_ {
+        self.stated_trials
+            .iter()
+            .filter_map(|group| group.first())
+            .flatten()
+            .map(|(at, _)| *at)
     }
 
     /// Whether the `requires` rules out all that it lists (GEN-3b.5).
     pub(super) fn nothing_left(&self) -> bool {
         self.nothing_left
+    }
+
+    /// The type of the parameter `at` in each combination that is left
+    /// (GEN-3b.5), none where the `requires` lists none for it.
+    pub(super) fn types_left(&self, at: Location) -> Vec<Type> {
+        let mut types: Vec<Type> = Vec::new();
+        for (of, given) in self.stated_trials.iter().flatten().flatten() {
+            if let Argument::Type(ty) = given.as_ref()
+                && *of == at
+                && !types.contains(ty)
+            {
+                types.push(ty.clone());
+            }
+        }
+        types
     }
 
     /// The type of the parameter `at` in every combination that is left,
@@ -376,7 +466,7 @@ impl Flow {
             .iter()
             .flatten()
             .flatten()
-            .filter_map(|(of, given)| match given {
+            .filter_map(|(of, given)| match given.as_ref() {
                 Argument::Type(ty) if *of == at => Some(ty),
                 _ => None,
             });
@@ -394,7 +484,7 @@ impl Flow {
     pub(super) fn declare(&mut self, local: Local, assigned: bool) -> LocalId {
         let at = local.at;
         let id = self.add_local(local, assigned);
-        self.declared.insert(at, id);
+        Rc::make_mut(&mut self.declared).insert(at, id);
         id
     }
 
@@ -421,6 +511,7 @@ impl Flow {
             kind: LocalKind::Let,
             ty: ty.clone(),
             category,
+            holds: None,
         });
         statements.push(Stmt::Declare {
             local,
@@ -437,31 +528,45 @@ impl Flow {
 
     fn add_local(&mut self, local: Local, assigned: bool) -> LocalId {
         let id = self.locals.len();
-        self.locals.push(local);
-        self.assigned.push(assigned);
+        Rc::make_mut(&mut self.locals).push(local);
+        Rc::make_mut(&mut self.assigned).push(assigned);
         id
     }
 
     /// Reads on with `locals`, another scope's. Their declarations are
     /// found once [`Flow::index_locals`] has read them.
     pub(super) fn replace_locals(&mut self, locals: Vec<Local>) {
-        self.locals = locals;
+        self.locals = Rc::new(locals);
     }
 
     /// Exchanges the locals with a graph's, for one reading in its scope.
     pub(super) fn swap_locals(&mut self, locals: &mut Vec<Local>) {
-        std::mem::swap(&mut self.locals, locals);
+        std::mem::swap(Rc::make_mut(&mut self.locals), locals);
     }
 
     /// Finds each local by its declaration again, all of them assigned.
     pub(super) fn index_locals(&mut self) {
-        self.declared = self
-            .locals
-            .iter()
-            .enumerate()
-            .map(|(id, local)| (local.at, id))
-            .collect();
-        self.assigned = vec![true; self.locals.len()];
+        self.declared = Rc::new(
+            self.locals
+                .iter()
+                .enumerate()
+                .map(|(id, local)| (local.at, id))
+                .collect(),
+        );
+        self.assigned = Rc::new(vec![true; self.locals.len()]);
+    }
+
+    /// What [`Flow::index_locals`] replaces, for a call settled while its
+    /// body is still being read. [`Flow::leave_settled`] puts it back.
+    pub(super) fn settled_path(&self) -> SettledPath {
+        (self.declared.clone(), self.assigned.clone())
+    }
+
+    /// Goes back to the path that [`Flow::settled_path`] kept. A local
+    /// declared since is in scope no more.
+    pub(super) fn leave_settled(&mut self, (declared, assigned): SettledPath) {
+        self.declared = declared;
+        self.assigned = Rc::new(restored(&assigned, self.locals.len(), true));
     }
 
     /// ERR-14: a written type makes this binding a whole read.
@@ -476,35 +581,35 @@ impl Flow {
 
     /// Leaves every local out of scope (UNIT-7).
     pub(super) fn leave_locals_out(&mut self) {
-        self.locals.clear();
-        self.declared.clear();
-        self.assigned.clear();
+        self.locals = Rc::default();
+        self.declared = Rc::default();
+        self.assigned = Rc::default();
         self.held_null_rejections.clear();
         self.typed_lets.clear();
     }
 
     /// Hands over the locals at the end of a read.
     pub(super) fn take_locals(&mut self) -> Vec<Local> {
-        std::mem::take(&mut self.locals)
+        Rc::unwrap_or_clone(std::mem::take(&mut self.locals))
     }
 
     /// Hands over one default's locals and leaves nothing of it to the next
     /// (UNIT-7).
     pub(super) fn take_default_locals(&mut self) -> Vec<Local> {
-        self.declared.clear();
-        self.assigned.clear();
+        self.declared = Rc::default();
+        self.assigned = Rc::default();
         self.returned = false;
         self.take_locals()
     }
 
     /// Says whether a local holds a value or a connection (EXPR-3).
     pub(super) fn settle_category(&mut self, local: LocalId, category: ValueCategory) {
-        self.locals[local].category = category;
+        Rc::make_mut(&mut self.locals)[local].category = category;
     }
 
     /// Gives a local the type its initializer settled to.
     pub(super) fn settle_type(&mut self, local: LocalId, ty: Type) {
-        self.locals[local].ty = ty;
+        Rc::make_mut(&mut self.locals)[local].ty = ty;
     }
 }
 
@@ -517,7 +622,28 @@ impl Flow {
 
     /// The local holds the child endpoint `origin` (ERR-14).
     pub(super) fn record_child(&mut self, local: LocalId, origin: ChildOrigin) {
+        if matches!(self.locals[local].ty, Type::Endpoint(_)) {
+            Rc::make_mut(&mut self.locals)[local].holds = Some(Held::Child);
+        }
         self.bound_children.insert(local, origin);
+    }
+
+    /// The local holds `entry`, a whole entry of a pack of temporal inputs,
+    /// whose identity is `origin` (ERR-14, FN-19).
+    pub(super) fn record_held_entry(
+        &mut self,
+        local: LocalId,
+        entry: HeldEntry,
+        origin: ChildOrigin,
+    ) {
+        Rc::make_mut(&mut self.locals)[local].holds = Some(Held::Entry(entry));
+        self.bound_children.insert(local, origin);
+    }
+
+    /// The local holds the endpoint of the temporal input declared at
+    /// `input` (ERR-14).
+    pub(super) fn record_held_input(&mut self, local: LocalId, input: Location) {
+        Rc::make_mut(&mut self.locals)[local].holds = Some(Held::Input(input));
     }
 
     /// The local holds a capture whose `.value` is `output` (ERR-7).
@@ -528,6 +654,24 @@ impl Flow {
     /// The local's type waits for an instance's selection, `ty` until then.
     pub(super) fn record_provisional(&mut self, local: LocalId, ty: Type) {
         self.provisional_locals.insert(local, ty);
+    }
+
+    /// Remember a rejected initializer while this reading owns the binding.
+    pub(super) fn record_rejected_local(&mut self, local: LocalId) {
+        self.rejected_locals.insert(self.locals[local].at);
+    }
+
+    /// Whether an expression's root reads an already rejected binding.
+    pub(super) fn reads_rejected_local(&self, value: &Expr) -> bool {
+        let root = value.place_root();
+        if let ExprKind::Block {
+            value: Some(tail), ..
+        } = &root.kind
+        {
+            return self.reads_rejected_local(tail);
+        }
+        matches!(root.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
+            if self.locals.get(local).is_some_and(|local| self.rejected_locals.contains(&local.at)))
     }
 
     /// The local holds the generic value parameter declared at `parameter`,
@@ -549,6 +693,24 @@ impl Flow {
     /// The local names a pack (FN-19).
     pub(super) fn record_pack(&mut self, local: LocalId, pack: BoundPack) {
         self.bound_packs.insert(local, pack);
+    }
+
+    /// GEN-7b: this read represents any pass of the pack key loop.
+    /// The surrounding speculative read restores the enclosing bindings.
+    pub(super) fn bind_symbolic_key(&mut self, key: Location, pack: Location) {
+        self.symbolic_keys.push((key, pack));
+    }
+
+    /// GEN-7c.5: the key bindings whose values a pass will supply.
+    pub(super) fn symbolic_key_names(&self) -> impl Iterator<Item = Location> + '_ {
+        self.symbolic_keys.iter().map(|&(key, _)| key)
+    }
+
+    /// The pack whose key this iteration binding represents (GEN-17).
+    pub(super) fn symbolic_pack(&self, key: Location) -> Option<Location> {
+        self.symbolic_keys
+            .iter()
+            .find_map(|(at, pack)| (*at == key).then_some(*pack))
     }
 
     /// A guard assumption holds until its admission read is taken back.
@@ -622,12 +784,12 @@ impl Flow {
 impl Flow {
     /// Gives a local its value (CTRL-11).
     pub(super) fn assign(&mut self, local: LocalId) {
-        self.assigned[local] = true;
+        Rc::make_mut(&mut self.assigned)[local] = true;
     }
 
     /// Takes every local as assigned, after a form that is not read.
     pub(super) fn assign_all(&mut self) {
-        self.assigned.fill(true);
+        Rc::make_mut(&mut self.assigned).fill(true);
     }
 
     /// Begins a path on which nothing has returned.
@@ -639,39 +801,41 @@ impl Flow {
     /// local declared since is `since`: assigned, when its block has ended;
     /// not assigned, when it is a `switch` case's (UNIT-12).
     pub(super) fn resume(&mut self, assigned: &[bool], returned: bool, since: bool) {
-        self.assigned = restored(assigned, self.locals.len(), since);
+        self.assigned = Rc::new(restored(assigned, self.locals.len(), since));
         self.returned = returned;
     }
 
     /// Reads on where two branches meet (CTRL-5, CTRL-11).
     pub(super) fn join(&mut self, first: (&[bool], bool), second: (&[bool], bool)) {
-        self.assigned = joined(first, second, self.locals.len());
+        self.assigned = Rc::new(joined(first, second, self.locals.len()));
         self.returned = first.1 && second.1;
     }
 
     /// Reads on after an operand that may not be evaluated, where this path
     /// meets the one that skipped it (EXPR-6).
     pub(super) fn join_skipped(&mut self, assigned: &[bool], returned: bool) {
-        self.assigned = joined(
+        self.assigned = Rc::new(joined(
             (&self.assigned, self.returned),
             (assigned, returned),
             self.locals.len(),
-        );
+        ));
         self.returned = returned;
     }
 
     /// Reads on after a `switch` that leaves no value out, from the end of
     /// each case (CTRL-11).
     pub(super) fn join_cases(&mut self, ends: &[(Vec<bool>, bool)]) {
-        self.assigned = (0..self.locals.len())
-            .map(|local| {
-                // A local a later case declares is not assigned at the end
-                // of an earlier one.
-                ends.iter().all(|(assigned, returned)| {
-                    *returned || assigned.get(local).copied().unwrap_or(false)
+        self.assigned = Rc::new(
+            (0..self.locals.len())
+                .map(|local| {
+                    // A local a later case declares is not assigned at the end
+                    // of an earlier one.
+                    ends.iter().all(|(assigned, returned)| {
+                        *returned || assigned.get(local).copied().unwrap_or(false)
+                    })
                 })
-            })
-            .collect();
+                .collect(),
+        );
         self.returned = ends.iter().all(|(_, returned)| *returned);
     }
 
@@ -721,8 +885,8 @@ impl Flow {
     }
 
     /// Sets the exact relationships used to check conversions (GEN-7d).
-    pub(super) fn state_conversion_types(&mut self, types: Vec<(Location, Argument)>) {
-        self.conversion_types = types.into();
+    pub(super) fn state_equal_types(&mut self, types: EqualTypes) {
+        self.equal_types = Rc::new(types);
     }
 
     /// Enters the pass of a pack's `key`, which `name` reads as `bound`
@@ -760,10 +924,13 @@ impl Flow {
     pub(super) fn loop_mark(&self) -> LoopMark {
         LoopMark {
             ranges: self.unrolled_range_bindings.len(),
+            range_domains: self.range_domains.len(),
+            pending_ranges: self.pending_ranges.len(),
             fields: self.fields.len(),
+            possible_field_names: self.possible_field_names.len(),
             // Share the outer conversion bounds until a field loop replaces them.
             stated_trials: Rc::clone(&self.stated_trials),
-            conversion_types: Rc::clone(&self.conversion_types),
+            equal_types: Rc::clone(&self.equal_types),
             nothing_left: self.nothing_left,
         }
     }
@@ -773,9 +940,38 @@ impl Flow {
         self.unrolled_range_bindings.extend_from_slice(names);
     }
 
+    /// The range that `name`, bound by [`Flow::bind_range`], is over: its
+    /// passes are read as one.
+    pub(super) fn bind_range_domain(&mut self, name: LocalId, domain: Option<SourceUse>) {
+        self.range_domains.push((name, domain));
+    }
+
+    /// The passes of the range that binds `name` are each instance's (GEN-7j).
+    pub(super) fn bind_pending_range(&mut self, name: LocalId) {
+        self.pending_ranges.push(name);
+    }
+
+    /// Enters one of the `count` passes of a range, which the name declared at
+    /// `at` reads as `value` (CTRL-16).
+    pub(super) fn enter_range_pass(&mut self, at: Location, value: Argument, count: usize) {
+        self.enter_field_pass(at, value);
+        self.range_counts.push(count);
+    }
+
+    /// Leaves the pass [`Flow::enter_range_pass`] entered.
+    pub(super) fn leave_range_pass(&mut self) {
+        self.range_counts.pop();
+        self.leave_field_pass();
+    }
+
     /// Register a selection until the loop ends.
     pub(super) fn bind_field(&mut self, field: FieldBinding) {
         self.fields.push(field);
+    }
+
+    /// Keep a possible field name in scope until the end of its loop.
+    pub(super) fn bind_possible_field_name(&mut self, name: LocalId) {
+        self.possible_field_names.push(name);
     }
 
     /// Keep the finite domain available to type checks below selection.
@@ -788,9 +984,13 @@ impl Flow {
     /// Leaves the loop entered at `outer`.
     pub(super) fn leave_loop(&mut self, outer: LoopMark) {
         self.unrolled_range_bindings.truncate(outer.ranges);
+        self.range_domains.truncate(outer.range_domains);
+        self.pending_ranges.truncate(outer.pending_ranges);
         self.fields.truncate(outer.fields);
+        self.possible_field_names
+            .truncate(outer.possible_field_names);
         self.stated_trials = outer.stated_trials;
-        self.conversion_types = outer.conversion_types;
+        self.equal_types = outer.equal_types;
         self.nothing_left = outer.nothing_left;
     }
 }
@@ -894,8 +1094,12 @@ impl Flow {
             // The retained effects can refer to locals already in scope.
             // New declarations and their aliases go with the discarded read.
             let enclosing = self.locals.len();
-            read.locals.truncate(enclosing);
-            read.assigned.truncate(enclosing);
+            if read.locals.len() > enclosing {
+                Rc::make_mut(&mut read.locals).truncate(enclosing);
+            }
+            if read.assigned.len() > enclosing {
+                Rc::make_mut(&mut read.assigned).truncate(enclosing);
+            }
             read.aliases.retain(|local, _| *local < enclosing);
             self.keep_path(read);
         }
@@ -923,7 +1127,7 @@ impl Flow {
                 || self
                     .locals
                     .iter()
-                    .zip(&current.locals)
+                    .zip(current.locals.iter())
                     .any(|(before, after)| {
                         before.name != after.name
                             || before.at != after.at
@@ -982,6 +1186,31 @@ mod tests {
     use crate::types::Scalar;
     use hgl_source::{SourceMap, Span};
 
+    /// GEN-7d, GEN-10: combining independent trials shares the singleton
+    /// argument across every selection of the other group (#5007).
+    #[test]
+    fn independent_trials_share_the_same_argument() {
+        let file = SourceMap::new().add("m.hgl", "PT").unwrap();
+        let p = Location::new(file, Span::new(0, 1));
+        let t = Location::new(file, Span::new(1, 2));
+        let tag = Rc::new(Argument::Type(crate::values::equal_types::text_tag(
+            350_000,
+        )));
+        let mut flow = Flow::default();
+        let choices = [Scalar::I64, Scalar::Str]
+            .into_iter()
+            .map(|kind| vec![(t, Rc::new(Argument::Type(Type::Scalar(kind))))])
+            .collect();
+        flow.state_trials(Some(vec![vec![vec![(p, Rc::clone(&tag))]], choices]));
+        let trials = flow.stated_trials(&[p, t]).unwrap();
+        assert_eq!(trials.len(), 2);
+        for (trial, choice) in trials.iter().zip(&flow.stated_trials[1]) {
+            assert_eq!(trial.len(), 2);
+            assert!(std::ptr::eq(trial[0].1, tag.as_ref()));
+            assert!(std::ptr::eq(trial[1].1, choice[0].1.as_ref()));
+        }
+    }
+
     // CTRL-5, CTRL-11, EXPR-5 and TIME-8: a reread can keep effects on
     // existing locals while discarding new declarations and their facts.
     #[test]
@@ -996,23 +1225,31 @@ mod tests {
             kind: LocalKind::Var,
             ty: Type::Scalar(Scalar::I64),
             category: ValueCategory::Value,
+            holds: None,
         };
         let saved = Flow {
-            locals: vec![local.clone()],
-            assigned: vec![false],
-            declared: HashMap::from([(at, 0)]),
+            locals: Rc::new(vec![local.clone()]),
+            assigned: Rc::new(vec![false]),
+            declared: Rc::new(HashMap::from([(at, 0)])),
             present: vec![Fact::Present(0)],
             temporal: Some(1),
             ..Flow::default()
         };
         let mut read = saved.clone();
-        read.locals[0].category = ValueCategory::Connection;
-        read.locals.push(Local {
-            at: nested_at,
-            ..local
-        });
-        read.assigned = vec![true, true];
-        read.declared.insert(nested_at, 1);
+        // TIME-3: probing a header shares the preceding handlers' locals
+        // until a write actually needs an independent copy.
+        assert!(Rc::ptr_eq(&read.locals, &saved.locals));
+        assert!(Rc::ptr_eq(&read.declared, &saved.declared));
+        assert!(Rc::ptr_eq(&read.assigned, &saved.assigned));
+        read.settle_category(0, ValueCategory::Connection);
+        read.declare(
+            Local {
+                at: nested_at,
+                ..local
+            },
+            true,
+        );
+        read.assign(0);
         read.aliases = HashMap::from([(0, 0), (1, 0)]);
         read.present = vec![Fact::Valid(1)];
         read.temporal = None;
@@ -1028,7 +1265,7 @@ mod tests {
         read.restore(saved.clone(), true);
         assert_eq!(read.locals.len(), 1);
         assert_eq!(read.locals[0].category, ValueCategory::Connection);
-        assert_eq!(read.assigned, [true]);
+        assert_eq!(read.assigned(), [true]);
         assert_eq!(read.aliases, HashMap::from([(0, 0)]));
         assert!(read.returned);
 

@@ -1,11 +1,11 @@
 === fixture functions/m.hgl
 === instances 13
---- core instance 0 `lt_` @s3:159579..159582 line 4182
+--- core instance 0 `lt_` @s4:168660..168663 line 4374
   suffix:
     "i64"
   key:
     InstanceKey {
-      declaration: (0, 111),
+      declaration: `impl const core::lt_<T>(lhs: T, rhs: T) -> bool "requires compare_(T, T) -> CmpResult"`,
       generics: [Type(Whole("i64"))],
       packs: [],
       functions: [],
@@ -13,8 +13,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
+          operator: `core::compare_<L, R>(lhs: L, rhs: R) -> CmpResult`,
+          declaration: `impl const core::compare_<T>(lhs: T, rhs: T) -> CmpResult "requires T in {i64, f64, str, bool, date, time, datetime, civil_datetime, duration}"`,
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -28,7 +28,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:159586..159589,
+          at: @s4:168667..168670,
           configuration: false,
           constant: false,
           var: false,
@@ -40,7 +40,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:159594..159597,
+          at: @s4:168675..168678,
           configuration: false,
           constant: false,
           var: false,
@@ -56,12 +56,12 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 1 `gt_` @s3:160479..160482 line 4200
+--- core instance 1 `gt_` @s4:169560..169563 line 4392
   suffix:
     "f64"
   key:
     InstanceKey {
-      declaration: (0, 115),
+      declaration: `impl const core::gt_<T>(lhs: T, rhs: T) -> bool "requires compare_(T, T) -> CmpResult"`,
       generics: [Type(Whole("f64"))],
       packs: [],
       functions: [],
@@ -69,8 +69,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
+          operator: `core::compare_<L, R>(lhs: L, rhs: R) -> CmpResult`,
+          declaration: `impl const core::compare_<T>(lhs: T, rhs: T) -> CmpResult "requires T in {i64, f64, str, bool, date, time, datetime, civil_datetime, duration}"`,
           generics: [Type(Whole("f64"))],
           requirements: [],
         },
@@ -84,7 +84,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:160486..160489,
+          at: @s4:169567..169570,
           configuration: false,
           constant: false,
           var: false,
@@ -96,7 +96,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:160494..160497,
+          at: @s4:169575..169578,
           configuration: false,
           constant: false,
           var: false,
@@ -112,12 +112,12 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 2 `gt_` @s3:160479..160482 line 4200
+--- core instance 2 `gt_` @s4:169560..169563 line 4392
   suffix:
     "i64"
   key:
     InstanceKey {
-      declaration: (0, 115),
+      declaration: `impl const core::gt_<T>(lhs: T, rhs: T) -> bool "requires compare_(T, T) -> CmpResult"`,
       generics: [Type(Whole("i64"))],
       packs: [],
       functions: [],
@@ -125,8 +125,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
+          operator: `core::compare_<L, R>(lhs: L, rhs: R) -> CmpResult`,
+          declaration: `impl const core::compare_<T>(lhs: T, rhs: T) -> CmpResult "requires T in {i64, f64, str, bool, date, time, datetime, civil_datetime, duration}"`,
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -140,7 +140,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:160486..160489,
+          at: @s4:169567..169570,
           configuration: false,
           constant: false,
           var: false,
@@ -152,7 +152,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:160494..160497,
+          at: @s4:169575..169578,
           configuration: false,
           constant: false,
           var: false,
@@ -168,12 +168,12 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 3 `ge_` @s3:160838..160841 line 4206
+--- core instance 3 `ge_` @s4:169919..169922 line 4398
   suffix:
     "i64"
   key:
     InstanceKey {
-      declaration: (0, 117),
+      declaration: `impl const core::ge_<T>(lhs: T, rhs: T) -> bool "requires compare_(T, T) -> CmpResult"`,
       generics: [Type(Whole("i64"))],
       packs: [],
       functions: [],
@@ -181,8 +181,8 @@
       constants: [],
       answers: [
         Candidate {
-          operator: (0, 38),
-          declaration: (0, 533),
+          operator: `core::compare_<L, R>(lhs: L, rhs: R) -> CmpResult`,
+          declaration: `impl const core::compare_<T>(lhs: T, rhs: T) -> CmpResult "requires T in {i64, f64, str, bool, date, time, datetime, civil_datetime, duration}"`,
           generics: [Type(Whole("i64"))],
           requirements: [],
         },
@@ -196,7 +196,7 @@
       parameters: [
         Parameter {
           name: "lhs",
-          at: @s3:160845..160848,
+          at: @s4:169926..169929,
           configuration: false,
           constant: false,
           var: false,
@@ -208,7 +208,7 @@
         },
         Parameter {
           name: "rhs",
-          at: @s3:160853..160856,
+          at: @s4:169934..169937,
           configuration: false,
           constant: false,
           var: false,
@@ -224,12 +224,12 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 4 `join` @s3:175969..175973 line 4548
+--- core instance 4 `join` @s4:188979..188983 line 4823
   suffix:
     "arguments_1_0__list_str_"
   key:
     InstanceKey {
-      declaration: (0, 177),
+      declaration: `impl const core::join{separator: str = ...}(pieces: ...list<str>) -> str [pieces{1}]`,
       generics: [],
       packs: [],
       functions: [],
@@ -245,7 +245,7 @@
       parameters: [
         Parameter {
           name: "separator",
-          at: @s3:175974..175983,
+          at: @s4:188984..188993,
           configuration: true,
           constant: false,
           var: false,
@@ -257,7 +257,7 @@
         },
         Parameter {
           name: "pack_1_0",
-          at: @s3:175996..176002,
+          at: @s4:189006..189012,
           configuration: false,
           constant: false,
           var: false,
@@ -273,19 +273,19 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 5 `on_or_after` @s0:9230..9241 line 274
+--- core instance 5 `on_or_after` @s0:9267..9278 line 275
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 184),
+      declaration: `const core::on_or_after<C>(day: date, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -296,7 +296,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:9245..9248,
+          at: @s0:9282..9285,
           configuration: false,
           constant: false,
           var: false,
@@ -308,12 +308,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:9256..9264,
+          at: @s0:9293..9301,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -324,19 +324,19 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 6 `on_or_before` @s0:9497..9509 line 284
+--- core instance 6 `on_or_before` @s0:9534..9546 line 285
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 185),
+      declaration: `const core::on_or_before<C>(day: date, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -347,7 +347,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:9513..9516,
+          at: @s0:9550..9553,
           configuration: false,
           constant: false,
           var: false,
@@ -359,12 +359,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:9524..9532,
+          at: @s0:9561..9569,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -375,19 +375,19 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 7 `business_days_on` @s0:11623..11639 line 339
+--- core instance 7 `business_days_on` @s0:11656..11672 line 340
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 192),
+      declaration: `const core::business_days_on<C>(day: date, count: i64, calendar: C) -> date "requires business_day(C, date) -> bool"`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
       pack_entries: None,
       constants: [],
       answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
       ],
       scope: None,
       whole: true,
@@ -398,70 +398,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:11643..11646,
-          configuration: false,
-          constant: false,
-          var: false,
-          reference: false,
-          ty: Scalar(Date),
-          pack: None,
-          pack_bounds: (0, None),
-          has_default: false,
-        },
-        Parameter {
-          name: "count",
-          at: @s0:11654..11659,
-          configuration: false,
-          constant: false,
-          var: false,
-          reference: false,
-          ty: Scalar(I64),
-          pack: None,
-          pack_bounds: (0, None),
-          has_default: false,
-        },
-        Parameter {
-          name: "calendar",
-          at: @s0:11666..11674,
-          configuration: false,
-          constant: false,
-          var: false,
-          reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
-          pack: None,
-          pack_bounds: (0, None),
-          has_default: false,
-        },
-      ],
-      result: Some(Scalar(Date)),
-      reference: false,
-    }
-  materialized/pack_use:
-    (false, None)
---- core instance 8 `business_days_back` @s0:12063..12081 line 352
-  suffix:
-    "core__Weekdays"
-  key:
-    InstanceKey {
-      declaration: (0, 193),
-      generics: [Type(Whole("core::Weekdays"))],
-      packs: [],
-      functions: [],
-      pack_entries: None,
-      constants: [],
-      answers: [
-        Candidate { operator: (0, 179), declaration: (0, 183), generics: [], requirements: [] },
-      ],
-      scope: None,
-      whole: true,
-    }
-  signature:
-    Signature {
-      generics: [],
-      parameters: [
-        Parameter {
-          name: "day",
-          at: @s0:12085..12088,
+          at: @s0:11676..11679,
           configuration: false,
           constant: false,
           var: false,
@@ -473,7 +410,7 @@
         },
         Parameter {
           name: "count",
-          at: @s0:12096..12101,
+          at: @s0:11687..11692,
           configuration: false,
           constant: false,
           var: false,
@@ -485,12 +422,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:12108..12116,
+          at: @s0:11699..11707,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -501,12 +438,75 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 9 `moved_on` @s0:12416..12424 line 364
+--- core instance 8 `business_days_back` @s0:12096..12114 line 353
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 194),
+      declaration: `const core::business_days_back<C>(day: date, count: i64, calendar: C) -> date "requires business_day(C, date) -> bool"`,
+      generics: [Type(Whole("core::Weekdays"))],
+      packs: [],
+      functions: [],
+      pack_entries: None,
+      constants: [],
+      answers: [
+        Candidate { operator: `core::business_day<C>(calendar: C, day: date) -> bool`, declaration: `impl const core::business_day(calendar: Weekdays, day: date) -> bool`, generics: [], requirements: [] },
+      ],
+      scope: None,
+      whole: true,
+    }
+  signature:
+    Signature {
+      generics: [],
+      parameters: [
+        Parameter {
+          name: "day",
+          at: @s0:12118..12121,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(Date),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "count",
+          at: @s0:12129..12134,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Scalar(I64),
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+        Parameter {
+          name: "calendar",
+          at: @s0:12141..12149,
+          configuration: false,
+          constant: false,
+          var: false,
+          reference: false,
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
+          pack: None,
+          pack_bounds: (0, None),
+          has_default: false,
+        },
+      ],
+      result: Some(Scalar(Date)),
+      reference: false,
+    }
+  materialized/pack_use:
+    (false, None)
+--- core instance 9 `moved_on` @s0:12449..12457 line 365
+  suffix:
+    "core__Weekdays"
+  key:
+    InstanceKey {
+      declaration: `const core::moved_on<C>(day: date, by: tenor, calendar: C) -> date`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -522,7 +522,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:12428..12431,
+          at: @s0:12461..12464,
           configuration: false,
           constant: false,
           var: false,
@@ -534,7 +534,7 @@
         },
         Parameter {
           name: "by",
-          at: @s0:12439..12441,
+          at: @s0:12472..12474,
           configuration: false,
           constant: false,
           var: false,
@@ -546,12 +546,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:12450..12458,
+          at: @s0:12483..12491,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -562,12 +562,12 @@
     }
   materialized/pack_use:
     (false, None)
---- core instance 10 `moved_back` @s0:12738..12748 line 374
+--- core instance 10 `moved_back` @s0:12771..12781 line 375
   suffix:
     "core__Weekdays"
   key:
     InstanceKey {
-      declaration: (0, 195),
+      declaration: `const core::moved_back<C>(day: date, by: tenor, calendar: C) -> date`,
       generics: [Type(Whole("core::Weekdays"))],
       packs: [],
       functions: [],
@@ -583,7 +583,7 @@
       parameters: [
         Parameter {
           name: "day",
-          at: @s0:12752..12755,
+          at: @s0:12785..12788,
           configuration: false,
           constant: false,
           var: false,
@@ -595,7 +595,7 @@
         },
         Parameter {
           name: "by",
-          at: @s0:12763..12765,
+          at: @s0:12796..12798,
           configuration: false,
           constant: false,
           var: false,
@@ -607,12 +607,12 @@
         },
         Parameter {
           name: "calendar",
-          at: @s0:12774..12782,
+          at: @s0:12807..12815,
           configuration: false,
           constant: false,
           var: false,
           reference: false,
-          ty: Named { name: "Weekdays", module: 0, declaration: 182, arguments: [], kind: Struct },
+          ty: Named { name: "Weekdays", declaration: `core::Weekdays`, arguments: [], kind: Struct },
           pack: None,
           pack_bounds: (0, None),
           has_default: false,
@@ -725,7 +725,7 @@
 === runs 0
 === graphs 0
 === nodes 0
-=== functions 15 typed statements 3 values 7
+=== functions 19 typed statements 0 values 7
 --- m function `twice` @0:160..165 line 12
   x#0: i64 Parameter
   gives i64
@@ -773,8 +773,8 @@
       @0:638..640 bool fails call core eq_(i64, i64, f64, f64) hold No
         to 2 Refer @0:636..637 i64 read #0
         to 3 Value @0:641..642 i64 literal Written(Int(0))
-        to 0 Value default @s20:8105..8108 f64 literal Written(Float(0.0))
-        to 1 Value default @s20:8121..8124 f64 literal Written(Float(0.0))
+        to 0 Value default @s23:8290..8293 f64 literal Written(Float(0.0))
+        to 1 Value default @s23:8306..8309 f64 literal Written(Float(0.0))
       @0:643..660 Unknown fails changes do Returning(false)
         @0:645..658 give @0:652..658 str literal Written(Str("none"))
       @0:666..671 i64 fails do Plain
@@ -881,12 +881,80 @@
   item#2: i64
   gives i64
   body
-    @0:1934..1939 typed
-    @0:1948..1983 typed
+    @0:1934..1939 var #1 @0:1942..1943 i64 literal Written(Int(0))
+    @0:1948..1983 for #2 Refer over @0:1960..1965 list<i64> read #0
+      @0:1968..1981 do Store(1) @0:1974..1975 i64 fails call core add_(i64, i64) hold No
+        to 0 Refer last @0:1968..1973 i64 read #1
+        to 1 Refer @0:1977..1981 i64 read #2
     @0:1988..2000 give @0:1995..2000 i64 read #1
 --- m function `raised` @0:2012..2018 line 77
   x#0: i64 Parameter
   gives i64
   body
-    @0:2044..2053 typed
+    @0:2044..2053 set #0 @0:2050..2051 i64 fails call core add_(i64, i64) hold No
+      to 0 Refer @0:2048..2049 i64 read #0
+      to 1 Value @0:2052..2053 i64 literal Written(Int(1))
     @0:2058..2066 give @0:2065..2066 i64 read #0
+--- m function `visit` @0:2145..2150 line 83
+  flag#0: bool Parameter
+  keys#1: set<i64> Parameter
+  pairs#2: dict<i64, i64> Parameter
+  more#3: bool
+  i#4: i64
+  key#5: i64
+  k#6: i64
+  v#7: i64
+  body
+    @0:2212..2216 var #3 @0:2219..2223 bool read #0
+    @0:2228..2255 while @0:2234..2238 bool read #3
+      @0:2241..2253 set #3 @0:2248..2253 bool literal Written(Bool(false))
+    @0:2260..2287 for #4 Own from @0:2269..2270 i64 literal Written(Int(0))
+    to @0:2273..2274 i64 literal Written(Int(3))
+      @0:2277..2285 do Drop @0:2277..2285 i64 fails call m.twice hold No
+        to 0 Refer @0:2283..2284 i64 read #4
+    @0:2292..2322 for #5 Refer over @0:2303..2307 set<i64> read #1
+      @0:2310..2320 do Drop @0:2310..2320 i64 fails call m.twice hold No
+        to 0 Refer @0:2316..2319 i64 read #5
+    @0:2327..2357 for #6 Refer #7 Refer over @0:2339..2344 dict<i64, i64> read #2
+      @0:2347..2355 do Drop @0:2347..2355 i64 fails call m.twice hold No
+        to 0 Refer @0:2353..2354 i64 read #7
+--- m function `select_value` @0:2438..2450 line 92
+  n#0: i64 Parameter
+  kept#1: i64
+  gives i64
+  body
+    @0:2472..2543 switch @0:2479..2480 i64 read #0
+      @0:2503..2507 var #1
+    case @0:2496..2497 i64 literal Written(Int(1))
+      @0:2503..2507 set #1 @0:2510..2511 i64 read #0
+    default
+      @0:2529..2537 give @0:2536..2537 i64 literal Written(Int(0))
+    @0:2548..2595 switch @0:2555..2559 i64 read #1
+    case @0:2575..2576 i64 literal Written(Int(1))
+      @0:2578..2589 give @0:2585..2589 i64 read #1
+    unmatched
+    @0:2600..2608 give @0:2607..2608 i64 read #0
+--- m function `replaced` @0:2690..2698 line 104
+  more#0: bytes Parameter
+  first#1: bytes? Parameter
+  next#2: bytes? Parameter
+  data#3: bytes?
+  gives bytes?
+  body
+    @0:2761..2765 var #3 @0:2768..2773 bytes? read #1
+    @0:2778..2826 append #3 bytes
+      @0:2786..2826 bytes fails changes do Statements
+        @0:2796..2807 set #3 @0:2803..2807 bytes? read #2
+        @0:2816..2820 bytes read #0
+      check non-null @0:2778..2782
+    @0:2831..2842 give @0:2838..2842 bytes? read #3
+--- m function `decorated` @0:2855..2864 line 113
+  piece#0: str Parameter
+  text#1: str
+  gives str
+  body
+    @0:2894..2898 var #1 @0:2901..2903 str literal Written(Str(""))
+    @0:2908..2927 append #1 text
+      @0:2916..2921 str read #0
+      @0:2924..2927 str literal Written(Str("!"))
+    @0:2932..2943 give @0:2939..2943 str read #1

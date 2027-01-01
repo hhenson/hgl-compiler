@@ -74,7 +74,7 @@ fn tuple_negative_indices_work_in_value_graph_hook_and_atomic_places() {
         "    next[-1] = name\n",
         "    return next\n",
         "}\n",
-        "fn tail<T>(x: T) -> str => x[-1]\n",
+        "fn tail<T>(x: T) -> str requires T in {atomic<tuple<i64, str>>} => x[-1]\n",
         "fn atomic_settled(pair: atomic<tuple<i64, str>>) -> str => tail(pair)\n",
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
@@ -116,9 +116,9 @@ fn tuple_negative_index_rejections_and_messages() {
         "    next[-3] = s\n",
         "    return next\n",
         "}\n",
-        "fn tail<T>(x: T) -> str => x[-1]\n",
+        "fn tail<T>(x: T) -> str requires T in {atomic<tuple<str, i64>>} => x[-1]\n",
         "fn settled_wrong(pair: atomic<tuple<str, i64>>) -> str => tail(pair)\n",
-        "fn low3<T>(x: T) -> str => x[-3]\n",
+        "fn low3<T>(x: T) -> str requires T in {atomic<tuple<i64, str>>} => x[-3]\n",
         "fn settled_low(pair: atomic<tuple<i64, str>>) -> str => low3(pair)\n",
     ));
     assert_eq!(
@@ -131,7 +131,7 @@ fn tuple_negative_index_rejections_and_messages() {
             "m.hgl:8:16 type/type.mismatch EXPR-5",
             "m.hgl:13:10 type/tuple.index EXPR-7",
             "m.hgl:17:59 type/type.mismatch EXPR-5",
-            "m.hgl:19:57 type/tuple.index EXPR-7",
+            "m.hgl:18:68 operator/operator.no_candidate GEN-7, GEN-19",
         ],
         "{}",
         checked.report
@@ -401,9 +401,9 @@ fn guard_keys_normalize_negative_positions_for_tuples_and_fixed_lists_only() {
 #[test]
 fn delta_negative_positions_stay_refused() {
     let checked = module(concat!(
-        "const fn growing() -> delta<list<i64>> => delta<list<i64>>(updated: [-1: 5])\n",
-        "const fn fixed() -> delta<list<i64, 3>> => delta<list<i64, 3>>(updated: [-1: 5])\n",
-        "const fn removed_tuple() -> delta<tuple<i64, str>> => delta<tuple<i64, str>>(removed: [-1])\n",
+        "const fn growing() -> delta<list<i64>> => delta<list<i64>>(updated: {-1: 5})\n",
+        "const fn fixed() -> delta<list<i64, 3>> => delta<list<i64, 3>>(updated: {-1: 5})\n",
+        "const fn removed_tuple() -> delta<tuple<i64, str>> => delta<tuple<i64, str>>(removed: {-1,})\n",
     ));
     assert_eq!(
         checked.summary(),
@@ -962,7 +962,7 @@ fn generic_struct_positional_type_packs_resolve_negative_keys() {
         "const fn read_last(p: Pick<-1, i64, str>) -> str => p.value\n",
         "const fn read_penult(p: Pick<-2, i64, str>) -> i64 => p.value\n",
         "const fn stable_set() -> i64 {\n",
-        "    let s: set<Pick<-1, f64, i64>> = [Pick<-1, f64, i64>(value: 7)]\n",
+        "    let s: set<Pick<-1, f64, i64>> = {Pick<-1, f64, i64>(value: 7),}\n",
         "    return len(s)\n",
         "}\n",
         "fn ok_delta(d: delta<Pick<-1, Type, i64>>) -> i64 => 0\n",
@@ -979,7 +979,7 @@ fn generic_struct_positional_type_packs_resolve_negative_keys() {
         "    value: Ts[key]\n",
         "}\n",
         "const fn float_in_set() -> i64 {\n",
-        "    let s: set<Pick<-1, i64, f64>> = []\n",
+        "    let s: set<Pick<-1, i64, f64>> = {,}\n",
         "    return 0\n",
         "}\n",
         "fn type_in_delta(d: delta<Pick<-1, i64, Type>>) -> i64 => 0\n",
@@ -992,7 +992,7 @@ fn generic_struct_positional_type_packs_resolve_negative_keys() {
         [
             "m.hgl:6:16 type/key.unstable TYPE-1",
             "m.hgl:9:21 shape/delta.unsupported_shape TYPE-16",
-            "m.hgl:10:49 type/type.not_ordinary FN-1",
+            "m.hgl:10:35 type/type.not_ordinary FN-1",
             "m.hgl:11:37 local:type/channel.type SVC-41",
             "m.hgl:12:54 type/type.mismatch EXPR-5",
         ],

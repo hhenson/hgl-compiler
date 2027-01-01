@@ -75,10 +75,14 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Module, "test.export"),
     (Category::Operator, "test.implementation"),
     (Category::Operator, "impl.unknown_operator"),
+    // GEN-50
+    (Category::Operator, "impl.foreign"),
     (Category::Operator, "impl.pack"),
     (Category::Operator, "impl.parameter"),
     (Category::Operator, "impl.member"),
     (Category::Operator, "impl.index"),
+    // GEN-46
+    (Category::Operator, "impl.closed"),
     (Category::Operator, "impl.result"),
     (Category::Operator, "impl.requires"),
     (Category::Operator, "impl.option_kind"),
@@ -150,7 +154,7 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "nullable.key"),
     (Category::Type, "key.unstable"),
     (Category::Type, "mesh.result"), // MESH-10
-    (Category::Type, "key.form"),    // TYPE-25, pending #3884
+    (Category::Type, "key.form"),    // TYPE-25
     (Category::Type, "generic.argument_count"),
     (Category::Type, "list.size"),
     (Category::Type, "generic.kind_conflict"),
@@ -208,6 +212,8 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "call.not_callable"),
     (Category::Name, "member.unknown"),
     (Category::Operator, "operator.no_candidate"),
+    // GEN-46
+    (Category::Operator, "operator.unordered"),
     (Category::Operator, "operator.ambiguous"),
     (Category::Type, "default.order"),
     (Category::Type, "list.index"),
@@ -236,6 +242,8 @@ pub const SOURCE_CODES: &[(Category, &str)] = &[
     (Category::Type, "delta.entry_type"),
     (Category::Type, "delta.duplicate_entry"),
     (Category::Type, "delta.index_bounds"),
+    // ERR-18
+    (Category::Type, "delta.size_mismatch"),
     (Category::Type, "delta.overlap"),
     (Category::Phase, "test.statement_phase"),
     (Category::Phase, "yield.in_value"),
@@ -261,6 +269,8 @@ pub const EXECUTION_CODES: &[&str] = &[
     "key.unstable",
     "value.null",
     "value.index_out_of_range",
+    // ERR-18
+    "value.size_mismatch",
     "value.unset_read",
     "value.write_after_invalidate", // TIME-7
     "value.no_field",               // TYPE-16i
@@ -285,6 +295,8 @@ pub const EXECUTION_CODES: &[&str] = &[
     "graph.instance_limit", // GEN-42
     "run.end_and_length",
     "run.bounds",
+    // ERR-19
+    "trace.before_start",
 ];
 
 /// True when the catalogue lists `code` as an execution code.
@@ -298,8 +310,8 @@ pub fn is_execution(code: &str) -> bool {
 pub const WARNING_CODES: &[&str] = &[
     // LEX-12: the run's log has it, from `libhglrt`.
     "date_time.offset_chosen",
-    "key.unstable_struct", // TYPE-1, pending #3878
-    "mesh.key_struct",     // GEN-40, pending #3884
+    "key.unstable_struct", // TYPE-1
+    "mesh.key_struct",     // GEN-40
     "mesh.no_ask",         // MESH-10
     "name.hides_function",
     "name.hides_declaration",

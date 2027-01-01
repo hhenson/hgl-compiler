@@ -4,7 +4,7 @@
 module audit.dict_dynamic_collision
 
 const fn numbers(key: str) -> i64 {
-    let values: dict<str, i64> = [key: 1, "a": 2]
+    let values: dict<str, i64> = {key: 1, "a": 2}
     return values["a"]
 }
 

@@ -3,6 +3,10 @@
 //! asked for (GEN-5c, GEN-1a). Part of [`super`].
 
 use super::*;
+use crate::values::requests::{ordinary_arguments, written_packs};
+use crate::values::requirements::trial_arguments;
+use crate::values::shared_packs::with_written_packs;
+use crate::values::unification::key_mentions;
 
 impl<'a> Typer<'a> {
     /// The requested outputs to try a candidate with, in order. GEN-5c,
@@ -123,6 +127,7 @@ impl<'a> Typer<'a> {
         answer.settled |= self.requires_known(reading, tried, (&generics, &type_packs), &signature);
         // The same candidate, asked for no result: do its arguments fit?
         let wanted = Wanted {
+            named_spread: reading.wanted.named_spread,
             place: None,
             among: None,
             explicit_result: false,
@@ -130,13 +135,14 @@ impl<'a> Typer<'a> {
             said: reading.wanted.said,
             callback: None,
         };
-        answer.ruled_out |= !self.fits_call(
+        answer.ruled_out |= self.fits_call(
             (tried.module, tried.candidate, tried.signature, &signature),
-            (reading.operator_declaration, reading.public),
+            (reading.operator, reading.public),
             &type_packs,
             (&tried.given, &tried.bound, &wanted),
             (reading.widening, reading.converting(), false),
-        );
+            reading.options.lacking,
+        ) == Ok(false);
     }
 }
 
@@ -220,7 +226,7 @@ fn can_be(signature: &Signature, listed: &Type) -> Option<bool> {
 }
 
 /// The one destination that core's two permitted enum results share.
-pub(super) fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a Type> {
+fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> Option<&'a Type> {
     match (one, two) {
         (destination, Type::Result { value, error })
         | (Type::Result { value, error }, destination)
@@ -238,6 +244,27 @@ pub(super) fn enum_conversion_destination<'a>(one: &'a Type, two: &'a Type) -> O
             Some(destination)
         }
         _ => None,
+    }
+}
+
+/// OPS-4, OPS-7: `convert<E>` states the enum even when the result has no
+/// place that says it. The policy still selects `E` or `result<E, error>`.
+pub(super) fn bind_enum_destination(
+    signature: &Signature,
+    wanted: &Wanted,
+    found: &mut [Option<Argument>],
+) {
+    if let Some(result) = signature.result.as_ref()
+        && let Some([one, two]) = wanted.among.as_deref()
+        && let Some(destination) = enum_conversion_destination(one, two)
+    {
+        let success = match result {
+            Type::Result { value, error } if **error == Type::Error => value.as_ref(),
+            other => other,
+        };
+        if bare_parameter(success, &signature.generics).is_some() {
+            infer(success, destination, &signature.generics, found);
+        }
     }
 }
 
@@ -262,4 +289,81 @@ pub(super) fn bind_listed<'t>(
         infer(result, listed, &signature.generics, found);
     }
     Some((open?, listed))
+}
+
+/// GEN-2b.1, GEN-8: what the generic arguments that the call writes make of a
+/// candidate's own, told by the types that the operator and the candidate
+/// give one place. Each is read as a key, so that it keeps the parts written.
+fn written_bindings(
+    program: &Program,
+    signature: &Signature,
+    declaration: &Declaration,
+    said: &[Option<Argument>],
+) -> Vec<Option<Argument>> {
+    let mut found = vec![None; signature.generics.len()];
+    let public = declaration
+        .kind
+        .candidate()
+        .and_then(|(_, operator)| operator)
+        .and_then(|of| program.modules[of.module].details.get(of.declaration));
+    let Some(Detail::Callable(public)) = public else {
+        return found;
+    };
+    let arguments = trial_arguments(&public.generics, said);
+    let map = ordinary_arguments(&public.generics, &arguments);
+    let packs = written_packs(&public.generics, said);
+    let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+    let mut learn = |pattern: &Type, written: &Type| {
+        let key = |ty: &Type| Type::Set(Box::new(ty.clone()));
+        let written = placed(with_written_packs(&key(written), &map, &packs), &own);
+        infer(&key(pattern), &written, &signature.generics, &mut found);
+    };
+    if let (Some(pattern), Some(written)) = (&signature.result, &public.result) {
+        learn(pattern, written);
+    }
+    for (written, slot) in (public.parameters.iter()).zip(public.candidate_parameters(signature)) {
+        if let Some(slot) = slot {
+            learn(&signature.parameters[slot].ty, &written.ty);
+        }
+    }
+    found
+}
+
+/// GEN-2b.8: the parameters whose key takes no parts from an argument, before
+/// one is read: those that the call writes, and those in `found` that the
+/// result has in a key. A type written with parts keeps them in `found`,
+/// where the requested result has none (TYPE-25.8).
+pub(super) fn fix_key_parts(
+    program: &Program,
+    (signature, declaration): (&Signature, &Declaration),
+    said: Option<&[Option<Argument>]>,
+    found: &mut [Option<Argument>],
+) -> Vec<Location> {
+    let writes_type = |said: &&[Option<Argument>]| {
+        (said.iter().flatten()).any(|said| matches!(said, Argument::Type(_)))
+    };
+    let written = said.filter(writes_type).map_or_else(
+        || vec![None; signature.generics.len()],
+        |said| written_bindings(program, signature, declaration, said),
+    );
+    let mut fixed = Vec::new();
+    for ((generic, known), written) in signature.generics.iter().zip(found).zip(written) {
+        let in_result = |result: &Type| key_mentions(program, result, generic.at);
+        if written.is_some() || known.is_some() && signature.result.as_ref().is_some_and(in_result)
+        {
+            fixed.push(generic.at);
+        }
+        if let Some(Argument::Type(written)) = written {
+            let plain = written.without_key_parts();
+            let leaves_open = match &*known {
+                None => true,
+                Some(Argument::Type(known)) => *known == plain,
+                Some(_) => false,
+            };
+            if written != plain && leaves_open {
+                *known = Some(Argument::Type(written));
+            }
+        }
+    }
+    fixed
 }

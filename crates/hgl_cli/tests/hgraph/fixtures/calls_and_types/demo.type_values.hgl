@@ -1,13 +1,13 @@
 module demo.type_values
 
-# TYPE-18: descriptor keys in collection literals written with brackets.
+# TYPE-18: descriptor keys in set and dictionary literals.
 test identity_and_keys {
     let integer: Type = type(1)
-    let keys: set<Type> = [integer, type(2), type(1.0)]
-    let names: dict<Type, str> = [type(1): "integer", type(1.0): "real"]
+    let keys: set<Type> = {integer, type(2), type(1.0)}
+    let names: dict<Type, str> = {type(1): "integer", type(1.0): "real"}
     assert integer == type(2)
     assert integer != type(1.0)
-    assert keys == [type(1), type(1.0)]
+    assert keys == {type(1), type(1.0)}
     assert names[integer] == "integer"
     assert names[type(1.0)] == "real"
 }
@@ -42,4 +42,57 @@ test local_value_arguments {
     assert type(two) != type(Two<"x", "y, z">(value: 2))
 }
 
-# eval-run: compiler, 3 tests: type identities and generic arguments (#1676)
+# TYPE-18, FMT-5 (#1667): a `str` argument has the escapes `{:?}` gives it.
+struct Named<const key: str> { value: i64 }
+test string_arguments_are_written_as_literals {
+    assert convert<str>(type(Named<"cost">(value: 1))) == "Named<" + format("{:?}", "cost") + ">"
+    assert convert<str>(type(Named<"a, b">(value: 1))) == "Named<" + format("{:?}", "a, b") + ">"
+    assert convert<str>(type(Named<"say \"hi\"">(value: 1))) == "Named<" + format("{:?}", "say \"hi\"") + ">"
+    assert convert<str>(type(Named<"a\t\n\r\"\\日">(value: 1))) == "Named<" + format("{:?}", "a\t\n\r\"\\日") + ">"
+    assert convert<str>(type(Named<"\u{1}">(value: 1))) == "Named<" + format("{:?}", "\u{1}") + ">"
+    assert convert<str>(type(Named<"\u{7}">(value: 1))) == "Named<" + format("{:?}", "\u{7}") + ">"
+    assert convert<str>(type(Named<"\u{7f}">(value: 1))) == "Named<" + format("{:?}", "\u{7f}") + ">"
+    assert convert<str>(type(Named<"\u{0}">(value: 1))) == "Named<" + format("{:?}", "\u{0}") + ">"
+    assert convert<str>(type(Named<"\u{85}">(value: 1))) == "Named<" + format("{:?}", "\u{85}") + ">"
+    assert convert<str>(type(Named<"\u{ad}">(value: 1))) == "Named<" + format("{:?}", "\u{ad}") + ">"
+    assert convert<str>(type(Named<"\u{200b}">(value: 1))) == "Named<" + format("{:?}", "\u{200b}") + ">"
+    assert convert<str>(type(Named<"\u{301}">(value: 1))) == "Named<" + format("{:?}", "\u{301}") + ">"
+    assert convert<str>(type(Named<"\u{feff}">(value: 1))) == "Named<" + format("{:?}", "\u{feff}") + ">"
+    assert convert<str>(type(Named<"\u{e000}">(value: 1))) == "Named<" + format("{:?}", "\u{e000}") + ">"
+    assert convert<str>(type(Named<"\u{378}">(value: 1))) == "Named<" + format("{:?}", "\u{378}") + ">"
+    assert convert<str>(type(Named<"\u{0}">(value: 1))) == "Named<\"\\u{0}\">"
+    let named = Named<"\u{0}\u{85}">(value: 1)
+    assert convert<str>(type(named)) == "Named<\"\\u{0}\u{85}\">"
+}
+
+# TYPE-18, TYPE-25.6, FMT-5, TEN-9. Cold operands need no collection comparisons.
+struct Row {
+    z: i64
+    a: i64
+}
+struct Outer { row: Row }
+# Box the arguments so the target needs only its ordinary any layout.
+struct Day<const D: any> { value: i64 }
+struct TimeTag<const T: any> { value: i64 }
+struct Stamp<const D: any> { value: i64 }
+struct Term<const T: any> { value: i64 }
+test reflected_keys_and_temporal_arguments {
+    let rows = type({ var x: set<Row with key {.a, type, .z}>
+        x })
+    let reordered = type({ var x: set<Row with key {.z, .a, type}>
+        x })
+    let nested = type({ var x: set<Outer with key {.row.a, .row.z}>
+        x })
+    assert rows == reordered
+    let descriptors: dict<Type, str> = {rows: "direct", nested: "nested"}
+    assert descriptors[reordered] == "direct"
+    assert convert<str>(rows) == "set<Row with key {type, .z, .a}>"
+    assert convert<str>(nested) == "set<Outer with key {.row.z, .row.a}>"
+    assert convert<str>(type(Day<@2026-01-02>(value: 1))) == "Day<2026-01-02>"
+    assert convert<str>(type(TimeTag<@09:30:00.25>(value: 1))) == "TimeTag<09:30:00.250000>"
+    assert convert<str>(type(Stamp<@2026-01-02T00:30+01:00>(value: 1))) == "Stamp<2026-01-01T23:30:00Z>"
+    assert convert<str>(type(Term<1Y>(value: 1))) == "Term<1Y>"
+    assert type(Term<1Y>(value: 1)) == type(Term<12M>(value: 1))
+}
+
+# eval-run: compiler, 5 tests: type identities and generic arguments (#1676)

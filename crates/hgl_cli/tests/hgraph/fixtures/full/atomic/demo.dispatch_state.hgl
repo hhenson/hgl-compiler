@@ -1,0 +1,76 @@
+# eval-run: compiler, 4 tests: GEN-39e compares switch by implementation with plain wiring.
+module demo.dispatch_state
+
+abstract struct Instrument { id: str }
+
+struct Share : Instrument {}
+
+abstract struct Derivative : Instrument { strike: f64 }
+
+struct Option : Derivative {}
+
+struct Future : Derivative {}
+
+dispatch runs(what: atomic<Instrument>, spot: f64) -> i64 {
+    state count: i64 = 0
+    when valid(spot) {
+        count += 1
+        return count
+    }
+}
+
+impl fn runs(what: atomic<Derivative>, spot: f64) -> i64 {
+    state count: i64 = 10
+    when valid(spot) {
+        count += 1
+        return count
+    }
+}
+
+fn any_kind(what: atomic<Instrument>, spot: f64) -> i64 => runs(what, spot)
+
+fn a_share(what: atomic<Share>, spot: f64) -> i64 => runs(what, spot)
+
+test state_goes_on {
+    let a = Share(id: "a")
+    let b = Share(id: "b")
+    let c = Option(id: "c", strike: 1.0)
+    let d = Future(id: "d", strike: 2.0)
+    assert eval any_kind(what: [a, _, b, c, d, a], spot: [1.0, 2.0, _, _, _, _]) == [
+        1, 2, 3, 11, 12, 1,
+    ]
+}
+
+test before_a_value {
+    let a = Share(id: "a")
+    assert eval any_kind(what: [_, a], spot: [1.0, 2.0]) == [_, 1]
+    assert eval a_share(what: [_, a], spot: [1.0, 2.0]) == [1, 2]
+}
+
+# GEN-39e.3, END-4. A gap in a trace keeps the value. Invalidation loses it.
+fn available(open: bool) -> atomic<Instrument> {
+    inject out
+    when {
+        if open { return Share(id: "a") }
+        else { invalidate(out) }
+    }
+}
+
+fn after_loss(open: bool, spot: f64) -> i64 => any_kind(available(open), spot)
+
+test loss_stops_the_child {
+    assert eval after_loss(open: [true, false, true], spot: [1.0, 2.0, 3.0]) == [1, _, 1]
+}
+
+# GEN-39e.5. A concrete call keeps its state through selector loss.
+fn available_share(open: bool) -> atomic<Share> {
+    inject out
+    when {
+        if open { return Share(id: "a") }
+        else { invalidate(out) }
+    }
+}
+fn plain_loss(open: bool, spot: f64) -> i64 => a_share(available_share(open), spot)
+test still_counting {
+    assert eval plain_loss(open: [true, false, true], spot: [1.0, 2.0, 3.0]) == [1, 2, 3]
+}

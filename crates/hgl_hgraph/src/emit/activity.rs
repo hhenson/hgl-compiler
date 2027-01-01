@@ -73,26 +73,6 @@ impl Family for Activity {
         enumeration(emitter, ty).map(|written| format!("::hgraph::TS<{written}>"))
     }
 
-    // TIME-1: "A payload read requires admission/readability", checked
-    // again when it runs, as a scalar's is.
-    fn read(&self, emitter: &mut Emitter<'_>, ty: &Type, view: &str) -> Option<String> {
-        enumeration(emitter, ty)?;
-        Some(format!("::{}::checked_value({view})", runtime::NAMESPACE))
-    }
-
-    // TIME-7: "Where T publishes whole, as a scalar does, `delta<T>` is T
-    // and the two are one"; TYPE-16 has an enum's delta the enum itself.
-    fn publish(
-        &self,
-        emitter: &mut Emitter<'_>,
-        ty: &Type,
-        view: &str,
-        value: &str,
-    ) -> Option<String> {
-        enumeration(emitter, ty)?;
-        Some(format!("{view}.set({value});"))
-    }
-
     // END-3, ERR-14: the delta read in the form its place takes, which
     // the library's scalar form gives (`endpoint_read<TS<T>>`).
     fn delta(

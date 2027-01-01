@@ -1,0 +1,106 @@
+module demo.trace_choices
+
+# eval-run: compiler, 8 tests: Check trace choices in comparisons and publication reads before boxing.
+# TST-16, CTRL-10, TYPE-8: the selected recording is a publication list
+# before the value function receives it as any.
+fn pass(x: i64) -> i64 => x
+const fn matches_first(x: any) -> bool => x == [(@1970-01-01T00:00:00.000001Z, 1)]
+
+test plain {
+    # TST-7, ERR-19: even literal inputs fail at construction.
+    assert raises("trace.before_start") {
+        eval{start: @2026-01-01T00:00:01Z} pass([@2026-01-01T00:00:00Z: 7])
+    }
+    # TST-4, TST-16 compare recorded instants, even with different starts.
+    let a = eval{start: @2026-01-01T00:00:00Z} pass([7])
+    let b = eval{start: @2026-01-02T00:00:00Z} pass([7])
+    let c = eval{start: @2025-12-31T23:59:59Z} pass([1s: 7])
+    assert a != b
+    assert b != a
+    assert a == c
+    let seen = eval pass([1])
+    assert matches_first(seen)
+}
+
+# CTRL-10, ERR-12, TST-16: preserve the checked read of the missing arm.
+test checked_block {
+    let seen = eval pass([1])
+    assert matches_first({ if true { seen } })
+    assert matches_first(if false { 0 } else { if true { seen } })
+    assert raises("value.null") { matches_first({ if false { seen } }) }
+}
+
+# CTRL-10, TST-16: the inferred binding still holds an optional recording.
+test optional_binding {
+    let seen = eval pass([1])
+    let saved = if true { seen }
+    let absent = if false { seen }
+    assert matches_first(saved)
+    assert raises("value.null") { matches_first(absent) }
+}
+
+# CTRL-10, TST-16, TYPE-11: the window and the scalar both record i64.
+fn keep(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }
+
+test optional_window_and_scalar {
+    let arrivals = if true { eval keep([1]) }
+    let values = if true { eval pass([2]) }
+    let picked = if true { arrivals } else { values }
+    let other = if false { arrivals } else { values }
+    assert matches_first(picked)
+    assert !matches_first(other)
+}
+
+# TST-16, TYPE-9, TYPE-16: the recording retains the result wrapper
+# even when the publication cell alone cannot identify it.
+fn batch(v: i64) -> atomic<list<i64>> { when { return [v, 9] } }
+fn list_change(change: delta<list<i64>>) -> delta<list<i64>> {
+    when modified(change) { return delta_value(change) }
+}
+const fn same_publications(x: any, y: any) -> bool => x == y
+
+test optional_collection_results {
+    let seen = eval batch([1])
+    let saved = if true { seen }
+    let alias = saved
+    assert same_publications(alias, seen)
+    let change = eval list_change([delta<list<i64>>(updated: {0: 3}, size_modified: 1)])
+    let selected = if true { change }
+    assert same_publications(selected, change)
+}
+
+test conditional {
+    let seen = eval pass([1])
+    let other = eval pass([2])
+    assert matches_first(if true { seen } else { other })
+    assert matches_first(if false { other } else { seen })
+    assert !matches_first(if true { other } else { seen })
+}
+
+test nested {
+    let seen = eval pass([1])
+    let fallback: any = 0
+    assert matches_first(if false { fallback } else {
+        let pick = true
+        if pick { seen } else { 2 }
+    })
+    assert !matches_first(if true { fallback } else { seen })
+    assert matches_first({
+        let pick = false
+        if pick { fallback } else { seen }
+    })
+}
+
+# TST-4, CTRL-10: compare the recording from the selected arm.
+test comparison {
+    let seen = eval pass([1, _])
+    let other = eval pass([2, _])
+    var first = true
+    assert (if first { seen } else { other }) == [1, _]
+    assert [1, _] == (if first { seen } else { other })
+    let chosen = if first { seen } else { other }
+    first = false
+    assert (if first { other } else { chosen }) != [2, _]
+    assert ({ if first { seen } else { other } }) == [2, _]
+    assert [2, _] == ({ if first { seen } else { other } })
+}

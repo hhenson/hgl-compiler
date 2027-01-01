@@ -24,7 +24,7 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const HINT: &str = "`std` is missing from `hgl.toml`. Run `hgl add std`";
 
 fn run(dir: &Path, args: &[&str], status: i32) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_hgl"))
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(dir)
         .env("HGL_LIBRARY_CACHE", dir.join("libraries"))
         .env("HGL_PROGRESS", "off")
@@ -417,6 +417,7 @@ fn cached_source_is_selected_by_name_commit_and_test_mark() {
         "hgl/math.hgl",
         "module std.math\nexport fn value() {}\n",
     );
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("std", COMMIT);
     write(dir, "libraries/std/other/invalid.hgl", "invalid");
     write(dir, "src/app.hgl", "module app\nuse std.math::{value}\n");
     locked(dir, false);
@@ -457,6 +458,7 @@ fn a_locked_revision_checks_the_cached_library() {
         "hgl.toml",
         "source = ['lib']\n[library]\nname = 'other'\n",
     );
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("pricing", COMMIT);
     let args = ["check", "--ignore-library-compiler"];
     let error = text(&run(dir, &args, 2).stderr);
     assert!(
@@ -468,8 +470,10 @@ fn a_locked_revision_checks_the_cached_library() {
         "hgl.toml",
         "source = ['lib']\n[library]\nname = 'pricing'\ncompiler = '9999.1.1'",
     );
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("pricing", COMMIT);
     assert!(text(&run(dir, &["check"], 2).stderr).contains("9999.1.1"));
     write(&tree, "lib/p.hgl", "module pricing\n");
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("pricing", COMMIT);
     write(dir, "src/app.hgl", "module app\nuse pricing as p\n");
     run(dir, &args, 0);
 }
@@ -492,8 +496,8 @@ fn refusal(dir: &Path, message: &str) -> String {
     error
 }
 
-/// LIB-10, LIB-11: missing and stale locks, changed path dependencies and
-/// an absent locked commit each give the recovery command (#1929).
+/// LIB-10, LIB-11: missing and stale locks, changed path dependencies and,
+/// under `--offline`, an absent locked commit each give the recovery command.
 #[test]
 fn lock_and_tree_refusals_ask_for_fetch_before_reading_source() {
     let dir = tempdir().unwrap();
@@ -509,9 +513,377 @@ fn lock_and_tree_refusals_ask_for_fetch_before_reading_source() {
     local(dir, "[dependencies]\nstd = '2026.12.1'\n");
     assert!(refusal(dir, "run `hgl fetch`").contains("pricing"));
     locked(dir, false);
-    assert!(refusal(dir, "run `hgl fetch`").contains(COMMIT));
-    let output = run(dir, &["check", "--ignore-library-compiler"], 2);
-    assert!(text(&output.stderr).contains("run `hgl fetch`"));
+    for args in COMMANDS
+        .iter()
+        .copied()
+        .chain([&["check", "--ignore-library-compiler"][..], &["prepare"]])
+    {
+        let output = run(dir, &[args, &["--offline"]].concat(), 2);
+        let error = text(&output.stderr);
+        assert!(
+            error.contains("run `hgl fetch`") && error.contains(COMMIT),
+            "{args:?}: {error}"
+        );
+        assert!(output.stdout.is_empty());
+    }
+    assert!(!dir.join("libraries").exists());
+}
+
+/// LIB-10 to LIB-12: a library that only a path library names is read from
+/// where that library says, and its row is held to what names it.
+#[test]
+fn a_path_librarys_own_library_is_used() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "[dependencies]\nrates = { path = '../rates' }\n");
+    write(
+        dir,
+        "rates/hgl.toml",
+        "source = ['lib']\n[library]\nname = 'rates'\n",
+    );
+    write(
+        dir,
+        "rates/lib/r.hgl",
+        "module rates\nexport fn rate() {}\n",
+    );
+    write(
+        dir,
+        "local/lib/p.hgl",
+        "module pricing\nuse rates::{rate}\nexport fn quote() {}\n",
+    );
+    write(dir, "src/app.hgl", "module app\nuse pricing::{quote}\n");
+    assert!(refusal(dir, "run `hgl fetch`").contains("pricing"));
+    run(dir, &["fetch"], 0);
+    let checked = run(dir, &["check"], 0);
+    assert!(text(&checked.stdout).contains("checked 3 files"));
+
+    let lock = std::fs::read_to_string(dir.join("hgl.lock")).unwrap();
+    assert!(lock.contains("path = \"local/../rates\""), "{lock}");
+    let marked = lock.replace(
+        "path = \"local/../rates\"\n",
+        "path = \"local/../rates\"\ntest = true\n",
+    );
+    assert_ne!(marked, lock);
+    write(dir, "hgl.lock", &marked);
+    assert!(refusal(dir, "run `hgl fetch`").contains("rates"));
+}
+
+/// LIB-16: a library has the modules that begin with its whole name, and a
+/// project adds none to them. LIB-12: roots given are not held to either.
+#[test]
+fn a_module_outside_its_librarys_names_is_refused() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "");
+    write(dir, "src/app.hgl", "module app\n");
+    write(dir, "local/lib/p.hgl", "module pricing.curve\n");
+    run(dir, &["check"], 0);
+
+    write(dir, "local/lib/p.hgl", "module pricingx.curve\n");
+    for args in COMMANDS {
+        let error = text(&run(dir, args, 1).stderr);
+        assert!(
+            error.contains("module.owner")
+                && error.contains("pricingx.curve")
+                && error.contains("p.hgl"),
+            "{args:?}: {error}"
+        );
+    }
+    run(dir, &["check", "src", "local/lib"], 0);
+
+    write(dir, "local/lib/p.hgl", "module pricing.curve\n");
+    for module in ["pricing.extra", "pricing.curve part more"] {
+        write(dir, "src/app.hgl", &format!("module {module}\n"));
+        let error = text(&run(dir, &["check"], 1).stderr);
+        assert!(
+            error.contains("module.owner") && error.contains("a project cannot add"),
+            "{error}"
+        );
+        run(dir, &["check", "src", "local/lib"], 0);
+    }
+    // A library with no source file keeps its names.
+    write(dir, "src/app.hgl", "module pricing.extra\n");
+    write(
+        dir,
+        "local/hgl.toml",
+        "source = []\n[library]\nname = 'pricing'\n",
+    );
+    let error = text(&run(dir, &["check"], 1).stderr);
+    assert!(error.contains("a project cannot add"), "{error}");
+    run(dir, &["check", "src"], 0);
+    // A name that only begins alike is the project's to use.
+    write(dir, "src/app.hgl", "module pricingx.curve\n");
+    run(dir, &["check"], 0);
+}
+
+/// Writes the path library `name` in a directory of its name, with one
+/// source file.
+fn path_library(dir: &Path, name: &str, tables: &str, source: &str) {
+    write(
+        dir,
+        &format!("{name}/hgl.toml"),
+        &format!("source = ['lib']\n[library]\nname = '{name}'\n{tables}"),
+    );
+    write(dir, &format!("{name}/lib/m.hgl"), source);
+}
+
+/// Runs a command that refuses one `use` (LIB-12) and gives what it says.
+fn undeclared(dir: &Path, args: &[&str]) -> String {
+    let error = text(&run(dir, args, 1).stderr);
+    let count = error
+        .matches("error[module/import.undeclared_library]")
+        .count();
+    assert_eq!(count, 1, "{args:?}: {error}");
+    error
+}
+
+/// LIB-12: a library's file uses what that library's own manifest names. That
+/// the project names it too is not enough. Roots given are not checked.
+#[test]
+fn a_library_names_the_libraries_it_uses() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}[dependencies]\na = {{ path = 'a' }}\nb = {{ path = 'b' }}\n"),
+    );
+    write(
+        dir,
+        "src/app.hgl",
+        "module app\nuse a::{twice}\nuse b::{one}\nconst fn two() -> i64 => twice(one())\n",
+    );
+    let source = "module a\nuse b::{one}\nexport const fn twice(x: i64) -> i64 => x + one()\n";
+    path_library(dir, "a", "", source);
+    path_library(
+        dir,
+        "b",
+        "",
+        "module b\nexport const fn one() -> i64 => 1\n",
+    );
+    run(dir, &["fetch"], 0);
+    let manifest = Path::new("a").join("hgl.toml").display().to_string();
+    for args in COMMANDS {
+        let error = undeclared(dir, args);
+        assert!(
+            error.contains(&manifest)
+                && error.contains("the library `b`")
+                && error.contains("through the project")
+                && error.contains("a `path` to "),
+            "{args:?}: {error}"
+        );
+    }
+    run(dir, &["check", "src", "a/lib", "b/lib"], 0);
+
+    path_library(dir, "a", "[dependencies]\nb = { path = '../b' }\n", source);
+    run(dir, &["fetch"], 0);
+    run(dir, &["check"], 0);
+}
+
+/// LIB-12: `[test-dependencies]` are for the files under `tests` only.
+#[test]
+fn a_test_dependency_is_used_in_tests_only() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}tests = ['cases']\n[test-dependencies]\na = {{ path = 'a' }}\n"),
+    );
+    path_library(
+        dir,
+        "a",
+        "",
+        "module a\nexport const fn one() -> i64 => 1\n",
+    );
+    write(dir, "src/app.hgl", "module app\n");
+    write(dir, "cases/t.hgl", "module cases\nuse a::{one}\n");
+    run(dir, &["fetch"], 0);
+    run(dir, &["test"], 0);
+
+    write(dir, "src/app.hgl", "module app\nuse a::{one}\n");
+    let error = undeclared(dir, &["test"]);
+    assert!(
+        error.contains("app.hgl") && error.contains("`[test-dependencies]` only"),
+        "{error}"
+    );
+    // Without the tests the library is in no root (UNIT-2).
+    let error = text(&run(dir, &["check"], 1).stderr);
+    assert!(
+        error.contains("import.unknown_module") && !error.contains("undeclared_library"),
+        "{error}"
+    );
+
+    // A `source` root may reach the tests too. They are tests all the same,
+    // and what is not under `tests` is none.
+    write(
+        dir,
+        "hgl.toml",
+        "source = ['.']\ntests = ['cases']\n[test-dependencies]\na = { path = 'a' }\n",
+    );
+    let error = undeclared(dir, &["test"]);
+    assert!(error.contains("app.hgl"), "{error}");
+    write(dir, "src/app.hgl", "module app\n");
+    run(dir, &["test"], 0);
+}
+
+/// LIB-12, TST-18, UNIT-2: a module that only a rejection case's file declares
+/// is no module of the program, whichever library it is in.
+#[test]
+fn a_rejection_cases_module_is_unknown_and_not_undeclared() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}[dependencies]\na = {{ path = 'a' }}\n"),
+    );
+    write(dir, "src/app.hgl", "module app\nuse b::{one}\n");
+    path_library(
+        dir,
+        "a",
+        "[dependencies]\nb = { path = '../b' }\n",
+        "module a\n",
+    );
+    path_library(
+        dir,
+        "b",
+        "",
+        "# expect-error(module, \"import.unknown_module\")\nmodule b\nuse b.missing::{one}\n",
+    );
+    run(dir, &["fetch"], 0);
+    let error = text(&run(dir, &["check"], 1).stderr);
+    assert_eq!(
+        error.matches("error[module/import.unknown_module]").count(),
+        1,
+        "{error}"
+    );
+    assert!(!error.contains("undeclared_library"), "{error}");
+}
+
+/// LIB-12, UNIT-11: a file's own tree and the prelude need no entry.
+#[test]
+fn a_projects_own_modules_and_the_prelude_need_no_entry() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    write(dir, "hgl.toml", SOURCE);
+    write(
+        dir,
+        "src/own.hgl",
+        "module own.piece\nexport const fn one() -> i64 => 1\n",
+    );
+    write(
+        dir,
+        "src/app.hgl",
+        "module app\nuse own.piece::{one}\nconst fn two() -> i64 => one() + 1\n",
+    );
+    write(
+        dir,
+        "src/prelude.hgl",
+        "module plain\nconst fn size(x: i64) -> i64 => abs(x)\n",
+    );
+    run(dir, &["check"], 0);
+}
+
+/// LIB-12, LIB-14, UNIT-3: what an exported signature reaches is used with no
+/// entry for its library. A `use` of that library needs one.
+#[test]
+fn a_librarys_types_are_used_without_naming_their_library() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "[dependencies]\nstd = { path = '../std' }\n");
+    path_library(
+        dir,
+        "std",
+        "",
+        "module std.stream\nexport struct Reading { value: i64 }\n\
+         export const fn reading(x: i64) -> Reading => Reading(value: x)\n",
+    );
+    write(
+        dir,
+        "local/lib/p.hgl",
+        "module pricing.curve\nuse std.stream::{Reading, reading}\n\
+         export const fn mid(x: i64) -> Reading => reading(x)\n\
+         export const fn spread(from: Reading) -> i64 => from.value\n",
+    );
+    let app = "module app\nuse pricing.curve::{mid, spread}\n";
+    let body = "const fn both() -> i64 => spread(mid(1)) + mid(2).value\n";
+    write(dir, "src/app.hgl", &format!("{app}{body}"));
+    run(dir, &["fetch"], 0);
+    run(dir, &["check"], 0);
+
+    write(
+        dir,
+        "src/app.hgl",
+        &format!("{app}use std.stream::{{reading}}\n{body}"),
+    );
+    // `hgl add std` would write a release, which this source is not.
+    let entry = "std = { path = \"local/../std\" }";
+    for args in COMMANDS {
+        let error = undeclared(dir, args);
+        assert!(
+            error.contains("the build has `std` through the library `pricing`")
+                && error.contains(&format!("by hand: `{entry}`")),
+            "{error}"
+        );
+        assert_eq!(error.matches(HINT).count(), 1, "{error}");
+    }
+    // Each `use` is refused, and LIB-14's advice is given once for them all.
+    write(dir, "src/more.hgl", "module more\nuse std.stream as s\n");
+    let error = text(&run(dir, &["check"], 1).stderr);
+    let refused = "error[module/import.undeclared_library]";
+    assert_eq!(error.matches(refused).count(), 2, "{error}");
+    assert_eq!(error.matches(HINT).count(), 1, "{error}");
+    let json = run(dir, &["check", "--json"], 1);
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 2);
+    assert_eq!(text(&json.stdout).matches(HINT).count(), 1);
+    run(dir, &["check", "src", "local/lib", "std/lib"], 0);
+
+    write(
+        dir,
+        "hgl.toml",
+        &format!("{SOURCE}[dependencies]\npricing = {{ path = 'local' }}\n{entry}\n"),
+    );
+    run(dir, &["fetch"], 0);
+    run(dir, &["check"], 0);
+}
+
+/// LIB-12, LIB-14: the project's advice is not for a library that lacks the
+/// entry, whatever its directory is called.
+#[test]
+fn a_library_that_lacks_std_gets_no_advice_for_the_project() {
+    let dir = tempdir().unwrap();
+    let dir = dir.path();
+    local(dir, "[dependencies]\nstd = { path = '../std' }\n");
+    let named = "which the project's a";
+    write(
+        dir,
+        "hgl.toml",
+        &format!(
+            "{SOURCE}[dependencies]\npricing = {{ path = 'local' }}\na = {{ path = \"{named}\" }}\n"
+        ),
+    );
+    write(dir, "src/app.hgl", "module app\n");
+    write(dir, "local/lib/p.hgl", "module pricing\n");
+    path_library(dir, "std", "", "module std.stream\n");
+    write(
+        dir,
+        &format!("{named}/hgl.toml"),
+        "source = ['lib']\n[library]\nname = 'a'\n",
+    );
+    write(
+        dir,
+        &format!("{named}/lib/m.hgl"),
+        "module a\nuse std.stream as s\n",
+    );
+    run(dir, &["fetch"], 0);
+    let error = undeclared(dir, &["check"]);
+    assert!(
+        error.contains(named) && error.contains("Run `hgl add std` in that directory"),
+        "{error}"
+    );
+    assert!(!error.contains(HINT), "{error}");
 }
 
 /// LIB-6, LIB-10, LIB-11: fetch cannot repair an invalid lock or an
@@ -529,8 +901,10 @@ fn invalid_locks_and_library_manifests_do_not_suggest_fetch() {
     locked(dir, false);
     let tree = dir.join("libraries/std").join(COMMIT);
     std::fs::create_dir_all(&tree).unwrap();
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("std", COMMIT);
     let missing = refusal(dir, "hgl.toml");
     write(&tree, "hgl.toml", "source = 42");
+    hgl_fetch::Cache::new(dir.join("libraries")).index_fixture("std", COMMIT);
     let cached = refusal(dir, "`source`");
 
     for error in [path, lock, missing, cached] {

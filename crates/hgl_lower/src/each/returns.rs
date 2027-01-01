@@ -13,20 +13,107 @@ use hgl_analyser::{LocalKind, Program, Scalar, Type};
 use hgl_diagnostics::Location;
 
 use super::positions;
-use crate::graphs::{always_returns, temporal_return};
+use crate::graphs::{always_returns, held_argument, returning_temporal_if, temporal_return};
 use crate::reasons;
 use crate::selection::{Unwritten, continuation_arms};
+use crate::work::{Work, note_all};
+
+/// FN-3, CTRL-5: gives each returning `if` that is an argument, and has to be
+/// held ([`held_argument`]), a `let` of its own before its statement. A graph
+/// with none stays borrowed.
+fn hold_arguments<'a>(program: &Program, body: &'a Body) -> Cow<'a, Body> {
+    let mut held = Cow::Borrowed(body);
+    // Looks first, as few graphs have one and each body is asked about.
+    let mut candidate = false;
+    walk_statement_nodes(&body.statements, &mut |node| {
+        if let Node::Expression(Expr {
+            kind: ExprKind::Call { arguments, .. },
+            ..
+        }) = node
+        {
+            candidate |= arguments
+                .iter()
+                .any(|argument| returning_temporal_if(&argument.value));
+        }
+    });
+    if !candidate {
+        return held;
+    }
+    let mut changed = false;
+    let mut whole = body.clone();
+    let Body {
+        locals, statements, ..
+    } = &mut whole;
+    each_run(statements, &mut |run, tail| {
+        let mut out = Vec::new();
+        let mut hold = |mut statement: Stmt, out: &mut Vec<Stmt>| {
+            while let Some([value, rest]) =
+                held_argument(program, &statement, &mut |local| fresh(locals, local))
+            {
+                changed = true;
+                out.push(value);
+                statement = rest;
+            }
+            statement
+        };
+        for statement in std::mem::take(run) {
+            let statement = hold(statement, &mut out);
+            out.push(statement);
+        }
+        if let Some(tail) = tail {
+            let Stmt::Expr(value) = hold(Stmt::Expr(tail.clone()), &mut out) else {
+                unreachable!("a held argument leaves its statement as it was")
+            };
+            *tail = value;
+        }
+        *run = out;
+    });
+    if changed {
+        held = Cow::Owned(whole);
+    }
+    held
+}
+
+/// Calls `visit` with each run of statements of a graph, an outer one before
+/// those in it, and with the value of the block that it is of.
+fn each_run(statements: &mut Vec<Stmt>, visit: &mut dyn FnMut(&mut Vec<Stmt>, Option<&mut Expr>)) {
+    visit(statements, None);
+    walk_statement_nodes_mut(statements, &mut |node| match node {
+        NodeMut::Expression(Expr {
+            kind: ExprKind::Block {
+                statements, value, ..
+            },
+            ..
+        }) => visit(statements, value.as_deref_mut()),
+        NodeMut::Statement(
+            Stmt::For {
+                body: statements, ..
+            }
+            | Stmt::While {
+                body: statements, ..
+            },
+        ) => visit(statements, None),
+        NodeMut::Statement(Stmt::Switch { cases, default, .. }) => cases
+            .iter_mut()
+            .map(|case| &mut case.body)
+            .chain(default.iter_mut())
+            .for_each(|body| visit(body, None)),
+        _ => {}
+    });
+}
 
 /// CTRL-5: put each enumerable pass in source order before the loop's tail.
 /// Selection lowering can then take everything following a return into the
 /// arm that continues. A graph without such loops stays borrowed. The target
 /// supplies a budget for the passes its nested selection writer can print,
-/// a pass counting once for each continuation that writes it (#1503).
+/// a pass counting once for each continuation that writes it (#1503). The
+/// arguments that return are held first, so that a pass has a copy of each `let`.
 pub(crate) fn expand_returning_loops<'a>(
     program: &Program,
     body: &'a Body,
     pass_budget: usize,
 ) -> Result<Cow<'a, Body>, Unwritten> {
+    let body = hold_arguments(program, body);
     let mut needed = false;
     walk_statement_nodes(&body.statements, &mut |node| {
         if let Node::Statement(Stmt::For { body, .. }) = node {
@@ -34,9 +121,9 @@ pub(crate) fn expand_returning_loops<'a>(
         }
     });
     if !needed {
-        return Ok(Cow::Borrowed(body));
+        return Ok(body);
     }
-    let mut body = body.clone();
+    let mut body = body.into_owned();
     let mut expansion = Expansion {
         program,
         locals: &mut body.locals,
@@ -69,10 +156,9 @@ pub(crate) fn expand_returning_loops<'a>(
     let fits = |upto: &usize| {
         Written {
             program,
-            passes: &passes,
-            upto: *upto,
+            charge: Charge::Passes(&passes, *upto),
         }
-        .run(&body.statements)
+        .run(&body.statements, false)
         .fixed
             <= pass_budget
     };
@@ -98,7 +184,7 @@ struct Expansion<'a> {
     refused: Option<Location>,
 }
 
-/// Passes written by a run of statements as a function of those written by
+/// Work written by a run of statements as a function of that written by
 /// what follows it: `fixed + per * after`. The count is affine because each
 /// arm that reaches its end holds one copy of the continuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,35 +216,85 @@ impl Affine {
     }
 }
 
-/// How many passes selection lowering writes for a run of statements,
-/// counting a pass once for each continuation copy that holds it
-/// (CTRL-5, CTRL-14). Only passes of the first `upto` loops count.
+/// CTRL-5, CTRL-14 (#1571): bound the extra continuations before lowering
+/// builds them, even in a graph with no loops. Report the first top-level
+/// statement that takes the graph over budget.
+pub(crate) fn check_continuations(
+    program: &Program,
+    body: &Body,
+    budget: usize,
+) -> Result<(), Unwritten> {
+    // FN-3: include nested work in a covered temporal default, even
+    // where no return reaches the enclosing graph (CTRL-6).
+    let mut has_return = false;
+    walk_statement_nodes(&body.statements, &mut |node| {
+        has_return |= matches!(node, Node::Statement(Stmt::Return { .. }));
+    });
+    if !has_return {
+        return Ok(());
+    }
+    let written = Written {
+        program,
+        charge: Charge::Copies,
+    };
+    let mut total = Affine::AFTER;
+    for (index, statement) in body.statements.iter().enumerate() {
+        total = total.then(written.statement(statement, index + 1 < body.statements.len()));
+        if total.fixed > budget {
+            return Err(Unwritten {
+                at: crate::statement::statement_at(statement, &body.locals),
+                reason: &reasons::CONTINUATION_LIMIT,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The two independent budgets use the same continuation multiplicities.
+enum Charge<'a> {
+    /// Item locals of passes and how many of the first loops to count (#1503).
+    Passes(&'a HashMap<LocalId, usize>, usize),
+    /// Each extra arm that receives the remaining statements (#1571).
+    Copies,
+}
+
+/// Count what selection lowering writes without constructing the copies.
 struct Written<'a> {
     program: &'a Program,
-    passes: &'a HashMap<LocalId, usize>,
-    upto: usize,
+    charge: Charge<'a>,
 }
 
 impl Written<'_> {
-    /// `statements`, followed by what follows them.
-    fn run(&self, statements: &[Stmt]) -> Affine {
+    /// An arm can inherit a continuation even at its last statement.
+    fn run(&self, statements: &[Stmt], followed: bool) -> Affine {
         statements
             .iter()
-            .rev()
-            .fold(Affine::AFTER, |after, statement| {
-                self.statement(statement).then(after)
+            .enumerate()
+            .fold(Affine::AFTER, |before, (index, statement)| {
+                before.then(self.statement(statement, followed || index + 1 < statements.len()))
             })
     }
 
-    fn statement(&self, statement: &Stmt) -> Affine {
+    fn statement(&self, statement: &Stmt, followed: bool) -> Affine {
         if let Some(arms) = continuation_arms(self.program, statement) {
-            return arms.iter().fold(Affine { fixed: 0, per: 0 }, |sum, arm| {
-                let mut arm_written = self.run(arm);
-                if always_returns(self.program, arm) {
+            let mut sum = Affine { fixed: 0, per: 0 };
+            let mut continuing = 0usize;
+            for arm in &arms {
+                let returns = always_returns(arm);
+                let mut arm_written = self.run(arm, followed && !returns);
+                if returns {
                     arm_written.per = 0;
+                } else {
+                    continuing += 1;
                 }
-                sum.plus(arm_written)
-            });
+                sum = sum.plus(arm_written);
+            }
+            // CTRL-5: the first continuing arm needs the original tail.
+            // Nested splits already charged their own additional copies.
+            if followed && matches!(self.charge, Charge::Copies) {
+                sum.fixed = sum.fixed.saturating_add(continuing.saturating_sub(1));
+            }
+            return sum;
         }
         // The writer goes on past a direct `return` (`Statement::ends` is
         // false), so what follows one is written and counted too.
@@ -168,33 +304,49 @@ impl Written<'_> {
         }
     }
 
-    /// The passes `statement` holds, each statement list in it written once.
+    /// The work `statement` holds, each statement list in it written once.
     fn within(&self, statement: &Stmt) -> usize {
-        let mut count = match statement {
-            Stmt::Declare { local, .. } => {
-                usize::from(self.passes.get(local).is_some_and(|&at| at < self.upto))
+        let mut count = match (&self.charge, statement) {
+            (Charge::Passes(passes, upto), Stmt::Declare { local, .. }) => {
+                usize::from(passes.get(local).is_some_and(|at| at < upto))
             }
             _ => 0,
         };
+        let wired;
         let lists: Vec<&[Stmt]> = match statement {
             Stmt::For { body, .. }
             | Stmt::While { body, .. }
             | Stmt::Hook { body, .. }
             | Stmt::AssertRaises { body, .. } => vec![body],
-            Stmt::Switch { cases, default, .. } => cases
-                .iter()
-                .map(|case| case.body.as_slice())
-                .chain(default.as_deref())
-                .collect(),
+            Stmt::Switch {
+                selector,
+                cases,
+                default,
+                covered,
+                at,
+            } => {
+                let other = match default {
+                    Some(body) if *covered && selector.is_connection() => {
+                        wired = crate::selection::wired_default(body, false, *at);
+                        Some(wired.as_slice())
+                    }
+                    _ => default.as_deref().filter(|_| !covered),
+                };
+                cases
+                    .iter()
+                    .map(|case| case.body.as_slice())
+                    .chain(other)
+                    .collect()
+            }
             _ => Vec::new(),
         };
         for list in lists {
-            count = count.saturating_add(self.run(list).fixed);
+            count = count.saturating_add(self.run(list, false).fixed);
         }
         count.saturating_add(self.blocks(std::slice::from_ref(statement), None))
     }
 
-    /// The passes in the statement blocks of the expressions of `statements`
+    /// The work in the statement blocks of the expressions of `statements`
     /// and of `tail`. The statement lists of `statements` themselves are runs.
     fn blocks(&self, statements: &[Stmt], tail: Option<&Expr>) -> usize {
         let mut count = 0usize;
@@ -202,11 +354,13 @@ impl Written<'_> {
             // Only the root's own expressions: its statement lists are counted as runs.
             Node::Statement(statement) => statements.iter().any(|own| std::ptr::eq(own, statement)),
             Node::Expression(Expr {
-                kind: ExprKind::Block { statements, value },
+                kind: ExprKind::Block {
+                    statements, value, ..
+                },
                 ..
             }) => {
                 count = count
-                    .saturating_add(self.run(statements).fixed)
+                    .saturating_add(self.run(statements, false).fixed)
                     .saturating_add(self.blocks(&[], value.as_deref()));
                 false
             }
@@ -218,27 +372,7 @@ impl Written<'_> {
 
 impl Expansion<'_> {
     fn run(&mut self, statements: &mut Vec<Stmt>) {
-        self.expand_adjacent(statements);
-        walk_statement_nodes_mut(statements, &mut |node| match node {
-            NodeMut::Expression(Expr {
-                kind: ExprKind::Block { statements, .. },
-                ..
-            })
-            | NodeMut::Statement(
-                Stmt::For {
-                    body: statements, ..
-                }
-                | Stmt::While {
-                    body: statements, ..
-                },
-            ) => self.expand_adjacent(statements),
-            NodeMut::Statement(Stmt::Switch { cases, default, .. }) => cases
-                .iter_mut()
-                .map(|case| &mut case.body)
-                .chain(default.iter_mut())
-                .for_each(|body| self.expand_adjacent(body)),
-            _ => {}
-        });
+        each_run(statements, &mut |run, _| self.expand_adjacent(run));
     }
 
     fn expand_adjacent(&mut self, statements: &mut Vec<Stmt>) {
@@ -328,6 +462,11 @@ impl Expansion<'_> {
             return false;
         };
         self.remaining = remaining;
+        // CTRL-15: a loop of no pass composes nothing.
+        if count == 0 {
+            self.loops.push(at);
+            return true;
+        }
         let mut declared = vec![item];
         walk_statement_nodes(body, &mut |node| match node {
             Node::Statement(Stmt::Declare { local, .. } | Stmt::Inject { local, .. }) => {
@@ -342,6 +481,7 @@ impl Expansion<'_> {
         });
         let expanded = self.loops.len();
         self.loops.push(at);
+        note_all(Work::RemappedLocal, self.locals.len());
         let mut slots: Vec<_> = (0..self.locals.len()).collect();
         for value in values {
             for &id in &declared {
@@ -371,6 +511,7 @@ impl Expansion<'_> {
             ty: value.ty.clone(),
             at: value.at,
             category: ValueCategory::Connection,
+            holds: None,
         });
         let read = Expr {
             kind: ExprKind::Local(local),
@@ -386,15 +527,20 @@ impl Expansion<'_> {
         read
     }
 
-    fn fresh(&mut self, mut local: Local) -> LocalId {
-        let id = self.locals.len();
-        local.name = format!("pass_{id}");
-        while self.locals.iter().any(|other| other.name == local.name) {
-            local.name.push('_');
-        }
-        self.locals.push(local);
-        id
+    fn fresh(&mut self, local: Local) -> LocalId {
+        fresh(self.locals, local)
     }
+}
+
+/// Adds `local` to `locals` under a name that none has.
+fn fresh(locals: &mut Vec<Local>, mut local: Local) -> LocalId {
+    let id = locals.len();
+    local.name = format!("pass_{id}");
+    while locals.iter().any(|other| other.name == local.name) {
+        local.name.push('_');
+    }
+    locals.push(local);
+    id
 }
 
 fn integer(value: i64, at: Location) -> Expr {

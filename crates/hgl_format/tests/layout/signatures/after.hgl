@@ -1,0 +1,62 @@
+module layout.signatures
+
+const fn spread<T>(bid: T, ask: T) -> T
+    requires T in {i64, f64}
+    => ask - bid
+
+const fn at<T>(values: list<T>, i: i64) -> T
+    requires T in {i64, f64}
+{
+    if i < 0 { return values[0] }
+    return values[i]
+}
+
+const fn placed(value: i64, places: i64) -> i64
+    expect places >= 0 raises "numeric.out_of_range"
+    => value
+
+operator joined<T>(left: T, right: T) -> T
+    requires T in {str, bytes}
+    properties<T> { associative, identity = "" }
+
+const fn checked(
+    order: Order,
+    mid: i64,
+    position: i64,
+    limits: Limits,
+    venue: Venue,
+    day: date,
+) -> result<Order, error> { return ok(order) }
+
+# The settings break first, and the parameters only where they must.
+const fn quoted{
+    first_setting: i64 = 0,
+    second_setting: i64 = 0,
+    third_setting: i64 = 0,
+}(quote: Quote, position: i64) -> i64 => 0
+
+# A body stays on the line of `=>`, or below it, as the author wrote it.
+const fn beside(price: i64) -> i64 => price * 2
+
+const fn below(price: i64) -> i64 =>
+    price * 2
+
+# One that does not fit goes below, or opens its last brackets.
+const fn moved(price: i64, quantity: i64, multiplier: i64) -> i64 =>
+    price * quantity * multiplier + commission(quantity)
+
+const fn opened(price: i64) -> Row => Row(
+    price: price,
+    quantity: 100,
+    venue: "XNAS",
+    currency: "USD",
+    comment: "opened by hand",
+    trader: "nobody",
+    desk: "none",
+)
+
+adaptor venue_link{host: str}
+    serves market_data::quotes, market_data::trades, reference_data::instruments, orders::sent
+{
+    start { connect(host) }
+}

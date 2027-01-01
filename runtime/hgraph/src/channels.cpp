@@ -39,8 +39,8 @@ constexpr const char* stop_phase = "stop";
     }
     if (!carried.context.has_value()) {
         std::string who = std::format("{} serving {}", names.adaptor, names.channel);
-        if (!names.path.empty()) {
-            who += std::format(" at \"{}\"", names.path);
+        if (names.path.has_value()) {
+            who += std::format(" at \"{}\"", *names.path);
         }
         carried.context = hgraph::ErrorContext{std::move(who), phase, now};
     }
@@ -52,6 +52,7 @@ constexpr const char* stop_phase = "stop";
 // ---- An instance -------------------------------------------------------------
 
 Instance::Instance(Settings settings) : settings_(std::move(settings)) {
+    const hglrt::CallSite site{bind_site()};
     // SVC-20, SVC-44: admission judges a bound whose value it knows.
     if (settings_.max_pending.has_value() && *settings_.max_pending <= 0) {
         fail_uncoded(std::format("`max_pending` is more than zero, and this is {}", *settings_.max_pending));
@@ -109,6 +110,9 @@ void Instance::open_and_start(Lock& held, const char* phase, datetime now) {
 void Instance::call(Lock& held, const char* phase, datetime now, const std::function<void()>& made) {
     caller_ = std::this_thread::get_id();
     held.unlock();
+    // ERR-17.5: a native adaptor operation is at its bind, including
+    // errors the provider raises before the SDK attaches a context.
+    const hglrt::CallSite site{settings_.names.bind};
     try {
         made();
     } catch (...) {
@@ -128,8 +132,7 @@ void Instance::stop_where_due(Lock& held, const char* phase, datetime now) {
     }
 }
 
-void Instance::begin_cycle() {
-    const Lock held = locked();
+void Instance::begin_cycle(const Lock&) {
     in_cycle_ = true;
     reset_now_ = false;
     delivered_.reset();
@@ -334,10 +337,18 @@ void Adaptors::start(datetime now) {
 }
 
 void Adaptors::begin_cycle(datetime now) {
-    // A `stop` may offer other instances an arrival or a setting, which joins no
-    // cycle under way (CSVC-1): the cycle is fixed for all of them first.
-    for (const auto& instance : instances_) {
-        instance->begin_cycle();
+    // SVC-19, CSVC-1, CSVC-3: taking the last lock in bind order gives
+    // all queues one cutoff, even for offers from another thread. Release
+    // every lock before a stop callback can offer to another instance.
+    {
+        std::vector<Instance::Lock> locks;
+        locks.reserve(instances_.size());
+        for (const auto& instance : instances_) {
+            locks.push_back(instance->locked());
+        }
+        for (std::size_t i = 0; i < instances_.size(); ++i) {
+            instances_[i]->begin_cycle(locks[i]);
+        }
     }
     for (const auto& instance : instances_) {
         instance->stop_ended(now);
@@ -537,9 +548,8 @@ services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::strin
                                         std::type_index types, std::size_t place) {
     services::detail::ChannelSite& site = found(name, types);
     const bool several = services::detail::composed_site(name, place) != nullptr;
-    const std::size_t composition = services::detail::composing()->compositions;
     const bool root = wiring.kind() == hgraph::WiringKind::TopLevel;
-    if (std::exchange(site.composed_in, composition) == composition || (root && site.child != nullptr)) {
+    if (std::exchange(site.composed, true) || (root && site.child != nullptr)) {
         fail_uncoded(std::format("a graph has a second call of the channel {}", name));
     }
     if (!root) {
@@ -558,6 +568,14 @@ services::detail::ChannelSite& composed(const hgraph::Wiring& wiring, std::strin
 }
 
 } // namespace detail
+
+void check_burst(std::string_view name, i64 max_burst) {
+    if (name.empty() || detail::served_in_hgl(name)) {
+        services::detail::check_max_burst(max_burst);
+    } else {
+        detail::site_of(name).instance->judge(max_burst);
+    }
+}
 
 void receives(std::string_view name, Form form, std::optional<i64> max_burst) {
     if (detail::served_in_hgl(name)) {
@@ -578,6 +596,12 @@ CallSites::CallSites(std::initializer_list<CallSite> sites)
     : sites_(std::make_shared<services::detail::CallSites>()) {
     const auto set = services::detail::composing();
     for (const CallSite& site : sites) {
+        // SVC-13, SVC-17: keep a silent member slot without
+        // taking a site belonging to another adaptor's actual call.
+        if (site.member_only) {
+            sites_->all.push_back({.name = std::string{site.name}, .form = site.form});
+            continue;
+        }
         if (!detail::served_in_hgl(site.name)) {
             detail::site_of(site.name).instance->judge(site.max_burst);
         } else if (site.max_burst.has_value()) {
@@ -587,6 +611,12 @@ CallSites::CallSites(std::initializer_list<CallSite> sites)
         sites_->all.push_back(
             {.name = std::string{site.name}, .form = site.form, .max_burst = site.max_burst});
         set->sites[{std::string{site.name}, place}] = sites_;
+    }
+}
+
+void CallSites::check_members() const {
+    if (sites_->members && std::ranges::none_of(sites_->all, [](const auto& site) { return site.composed; })) {
+        fail_uncoded("a channel member is read without a composed call");
     }
 }
 

@@ -5,7 +5,7 @@
 //!
 //! A default is cold: it is read in its defining scope, apart from any
 //! body. A default a selected operator leaves out is read in
-//! `operator_defaults`.
+//! `omitted_defaults`.
 
 use crate::values::operator_defaults::FieldDefaultReads;
 use crate::values::written::OperandUses;
@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use hgl_diagnostics::{Category, Diagnostics, Location};
 
 use super::Written;
-use super::candidates::settled_operator_error;
+use super::candidates::{declared_arguments, settled_operator_error};
 use super::constants::{field_initializer, parameter_default_type, shaped};
 use super::fit::{fixed_list_for_parameter, placed};
 use super::operands::{written_default_at, written_generic_default};
@@ -37,7 +37,8 @@ use crate::{codes, error};
 /// UNIT-8, TYPE-7: keep the selected calls in generic defaults and enum
 /// numbers for UNIT-13. CORE-11 can also observe these and law identities.
 /// GEN-8: publish operator failures in concrete generic defaults even
-/// when the constant reader folded the enclosing expression.
+/// when the constant reader folded the enclosing expression. ERR-9: one
+/// that is refused as a whole, for it is no constant, is reported already.
 pub(super) fn header_constants<'a>(
     (program, module, declaration): (&'a Program, &'a Module, &'a Declaration),
     signature: &'a Signature,
@@ -93,6 +94,11 @@ pub(super) fn header_constants<'a>(
         );
         let mut typer = typer.report_calls(reports, Part::Default);
         let value = typer.expression_use(written, ty);
+        if declaration.kind == DeclarationKind::Enum {
+            // TYPE-7, ERR-9: selection can now resolve calls and configuration
+            // that were unknown when the members were numbered.
+            typer.report_failed_constant(written, &integer, written.at(), "an enum number");
+        }
         (value, diagnostics)
     };
     for (index, written, ty) in numbers.chain(generics) {
@@ -115,11 +121,40 @@ pub(super) fn header_constants<'a>(
         } else {
             None
         };
-        let (value, diagnostics) = read(written, place);
-        if diagnostics.has_errors() && declaration.kind != DeclarationKind::Enum {
+        let (value, mut diagnostics) = read(written, place);
+        // EXPR-9: the constant reader does not enter each call and `if` of a
+        // computed default, and this reading does.
+        for warning in diagnostics.take_warnings() {
+            sink.defer_warning(warning);
+        }
+        let refused = (sink.as_slice().iter()).any(|previous| previous.primary == written.at());
+        if declaration.kind == DeclarationKind::Enum {
+            // ERR-9: keep the original report when numbering already failed.
+            if !super::read_results::has_error_in(sink, written.at()) {
+                if diagnostics.has_errors() {
+                    for report in diagnostics.as_slice() {
+                        sink.emit(report.clone());
+                    }
+                } else if value.ty != integer && value.ty != Type::Unknown {
+                    crate::declared::not_an_integer(written.at(), &format!("`{}`", value.ty), sink);
+                }
+            }
+        } else if diagnostics.has_errors() && !refused {
             let default = written.retain();
             for report in diagnostics.as_slice() {
-                if settled_operator_error(program, &signature.generics, &default, ty, report)
+                // FN-17d.3–4: a bare callback needs a binding even when
+                // the enclosing default is never used (GEN-2d).
+                let unresolved = report.rule == Some("FN-17")
+                    && report.code.as_str() == codes::GENERIC_UNRESOLVED;
+                if (unresolved
+                    || settled_operator_error(
+                        program,
+                        &signature.generics,
+                        &default,
+                        ty,
+                        report,
+                        &|call| declared_arguments(program, call),
+                    ))
                     && !sink.as_slice().iter().any(|previous| {
                         previous.code == report.code && previous.primary == report.primary
                     })
@@ -551,6 +586,8 @@ pub(crate) enum ParameterDefaultRead<'a> {
     Specialization {
         arguments: &'a [Argument],
         type_packs: &'a [TypePackArgument],
+        /// The view of a test that calls the function (TST-1).
+        test_candidates: Option<crate::TestCandidateScope>,
         expected: &'a Type,
         project: &'a dyn Fn(&Type) -> Type,
     },
@@ -589,14 +626,21 @@ pub(crate) fn reread_parameter_default(
     let no_arguments: &[Argument] = &[];
     let no_packs: &[TypePackArgument] = &[];
     let lexical = matches!(reading, ParameterDefaultRead::LexicalDependencies);
-    let (arguments, type_packs, expected, project) = match reading {
+    let (arguments, type_packs, view, expected, project) = match reading {
         ParameterDefaultRead::Specialization {
             arguments,
             type_packs,
+            test_candidates,
             expected,
             project,
-        } => (arguments, type_packs, Some(expected), project),
-        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, identity),
+        } => (
+            arguments,
+            type_packs,
+            test_candidates,
+            Some(expected),
+            project,
+        ),
+        ParameterDefaultRead::LexicalDependencies => (no_arguments, no_packs, None, None, identity),
     };
     let map: Vec<_> = read
         .generics
@@ -611,9 +655,10 @@ pub(crate) fn reread_parameter_default(
     // parameter type when available, rather than the operator's projected type
     // (which remains `Unknown` for an unbound parameter or `any` on a
     // non-generic operator).
-    // GEN-6b.4, TYPE-8: keep the operator's concrete context when the candidate
-    // only boxes the value into `any` / `any?`, so rereading does not erase an
-    // empty aggregate's element type or re-infer `[1]` as `list<i64>`.
+    // TYPE-8: keep the operator's concrete context when the candidate only
+    // boxes the value, so rereading does not erase an empty aggregate's element
+    // type or re-infer `[1]` as `list<i64>`. A candidate can take any type as
+    // `any` (GEN-6b.4), and as an `any?` only what the operator gives as one.
     let projected = project(&read.parameters[index].ty);
     let ty = expected
         .filter(|ty| {
@@ -663,7 +708,7 @@ pub(crate) fn reread_parameter_default(
             }),
             ..Default::default()
         },
-        ..super::Env::new(program, owner, declared, &signature, found)
+        ..super::Env::new(program, owner, declared, &signature, found).with_test_candidates(view)
     };
     let mut typer = Typer::from_env(env, found.selecting, diagnostics);
     if lexical {

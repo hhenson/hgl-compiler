@@ -416,7 +416,7 @@ fn an_instance_settles_a_local_that_a_value_declares() {
 fn ordinary_iterables_keep_values_and_size_connections() {
     let checked = module(concat!(
         "const fn fixed_items() -> list<i64, 2> => [10, 20]\n",
-        "const S: set<i64> = [1, 2]\n",
+        "const S: set<i64> = {1, 2}\n",
         "const D: dict<str, i64> = {\"a\": 1, \"b\": 2}\n",
         "fn first_fixed<N>(items: list<i64, N>) -> i64 => items[0]\n",
         "fn shifted(offset: i64) -> i64 {\n",
@@ -464,8 +464,34 @@ fn ordinary_iterables_keep_values_and_size_connections() {
     ));
 }
 
+/// GEN-8c.3, EXPR-17: a constant call supplies a fixed pass count.
+#[test]
+fn a_constant_collection_call_has_a_count() {
+    let checked = module(concat!(
+        "const fn items() -> list<i64> => [1, 2]\n",
+        // FN-18, GEN-8c.3: named configuration leaves position zero free.
+        "const fn configured{n: i64}() -> list<i64> => [n, 2]\n",
+        "fn shifted(x: i64) -> list<i64, 2> => [for v in configured{n: 1}(): x + v]\n",
+        "const fn mixed{both: bool = true}(x: i64) -> list<i64> =>\n",
+        "    if both { [x, 2] } else { [x] }\n",
+        "const SHORT: list<i64> = mixed{both: false}(1)\n",
+        "const fn single() -> list<i64, 1> => [for v in SHORT: v]\n",
+        "const fn defaulted() -> list<i64, 2> => [for v in mixed(x: 1): v]\n",
+        "const L: list<i64> = items()\n",
+        "const fn copy() -> list<i64, 2> => [for n in items(): n]\n",
+        "const fn copied() -> list<i64, 2> => [for n in L: n]\n",
+        "fn named(x: i64) -> list<i64, 2> => [for n in L: x + n]\n",
+        "fn plus(x: i64) -> list<i64, 2> => [for n in items(): x + n]\n",
+        "const fn some_keys(x: i64) -> set<i64> => {x, 3}\n",
+        "fn over_keys(x: i64) -> list<i64, 2> => [for n in some_keys(1): x + n]\n",
+        "const fn pairs() -> dict<str, i64> => {\"a\": 1, \"b\": 2}\n",
+        "fn over_pairs(x: i64) -> list<i64, 2> => [for k, n in pairs(): x + n]\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// EXPR-17, TYPE-10: over a `const` parameter of `list<T>`, `set<T>` or
-/// `dict<K, V>`, or a call of a value function that gives one, the count
+/// `dict<K, V>`, or a nonconstant call that gives one, the count
 /// is known only when the graph is built. The connected result is
 /// `list<T>` with no size; ordinary entries give the ordinary `list<T>`.
 /// A place that takes `list<T, N>` rejects with `type.mismatch` (#1637).
@@ -478,8 +504,8 @@ fn composition_loops_counted_when_built_give_unsized_lists() {
         "fn over_set(const xs: set<i64>, offset: i64) -> list<i64> => [for x in xs: x + offset]\n",
         "fn over_dict(const prices: dict<str, i64>, offset: i64) -> list<i64> =>\n",
         "    [for name, price in prices: price + offset]\n",
-        "const fn items() -> list<i64> => [1, 2]\n",
-        "fn over_call(offset: i64) -> list<i64> => [for x in items(): x + offset]\n",
+        "const fn items(x: i64) -> list<i64> => [x, 2]\n",
+        "fn over_call(const n: i64, offset: i64) -> list<i64> => [for x in items(n): x + offset]\n",
         "fn ordinary(const xs: list<i64>) -> list<i64> => [for x in xs: x * 2]\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
@@ -554,7 +580,8 @@ fn comprehension_results(graph: &Body) -> Vec<(String, ValueCategory)> {
 /// EXPR-16, EXPR-17, GEN-8c (#2605): a range with a bound that is no
 /// compile-time constant, a local or a `const` parameter among them, has a
 /// count known only when the graph is built, so the loop gives `list<T>`.
-/// A generic value parameter and a module constant keep the count.
+/// A generic value parameter, module constant or call on constants keeps
+/// the count. The tuple index also needs a constant in each pass (CTRL-16).
 #[test]
 fn composition_ranges_counted_when_built_give_unsized_lists() {
     let checked = module(concat!(
@@ -566,7 +593,10 @@ fn composition_ranges_counted_when_built_give_unsized_lists() {
         "    let n = 3\n",
         "    return [for i in 0..<n: offset + i]\n",
         "}\n",
-        "fn called(offset: i64) -> list<i64> => [for i in 0..<two(): offset + i]\n",
+        "fn called(offset: i64) -> list<i64, 2> => [for i in 0..<two(): offset + i]\n",
+        "const fn echo(n: i64) -> i64 => n\n",
+        "fn dynamic(x: i64, const n: i64) -> list<i64> => [for i in 0..<echo(n): x + i]\n",
+        "fn positions(p: tuple<i64, i64>) -> list<i64, 2> => [for i in 0..<two(): p[i]]\n",
         "fn ordinary(x: i64) -> i64 {\n",
         "    let n = 3\n",
         "    let _xs = [for i in 0..<n: i]\n",
@@ -585,7 +615,8 @@ fn composition_ranges_counted_when_built_give_unsized_lists() {
         ("ladder", "list<i64>", ValueCategory::Connection),
         ("lower", "list<i64>", ValueCategory::Connection),
         ("local", "list<i64>", ValueCategory::Connection),
-        ("called", "list<i64>", ValueCategory::Connection),
+        ("called", "list<i64, 2>", ValueCategory::Connection),
+        ("dynamic", "list<i64>", ValueCategory::Connection),
         ("ordinary", "list<i64>", ValueCategory::Value),
         ("nested", "list<i64>", ValueCategory::Connection),
         ("named", "list<i64, 2>", ValueCategory::Connection),
@@ -601,8 +632,8 @@ fn composition_ranges_counted_when_built_give_unsized_lists() {
 /// EXPR-16, EXPR-17, TYPE-10, CTRL-16 (#2605): a place that takes
 /// `list<T, N>` rejects a range counted when the graph is built, whatever
 /// the initializer of its bound. A connection is no bound (FN-3). The name
-/// of a pass over a compile-time range is a constant, which gives no
-/// `list<T>`: that count is not worked out yet, and is reported alone.
+/// of a pass over a compile-time range is a constant, so a range that it
+/// bounds has a known count in each pass (#1277).
 #[test]
 fn a_range_counted_when_built_has_no_size_and_an_ordinary_name() {
     let checked = module(concat!(
@@ -635,7 +666,6 @@ fn a_range_counted_when_built_has_no_size_and_an_ordinary_name() {
             ("[for i in 0..<n: i + offset]", "type/type.mismatch"),
             ("[for i in 0..<n: offset + i]", "type/type.mismatch"),
             ("n", "phase/connection.as_constant"),
-            ("0..<i", "type/list.size"),
             ("i == 0", "type/type.mismatch"),
         ],
         "{}",
@@ -861,20 +891,21 @@ fn a_generic_collection_sizes_each_composition_loop_instance() {
 }
 
 /// EXPR-9, UNIT-13, EXPR-17: only known member and key identities
-/// justify counting the written entries. A list keeps both positions.
+/// justify counting the written entries. A list keeps both positions. The
+/// constant reader does not follow a generic function's call.
 #[test]
 fn a_module_collection_counts_positions_or_distinct_keys() {
     let checked = module(
         r#"
-const fn one() -> i64 => 1
-const fn k() -> str => "a"
-const ONE: i64 = one()
-const S: set<i64> = [one(), 1]
+const fn one<T>(x: T) -> T => x
+const fn k<T>(x: T) -> T => x
+const ONE: i64 = one(1)
+const S: set<i64> = {one(1), 1}
 const ALIAS: set<i64> = S
-const INDIRECT: set<i64> = [ONE, 1]
-const D: dict<str, i64> = {k(): 1, "a": 2}
-const L: list<i64> = [one(), 1]
-const DISTINCT: set<i64> = [1, 2]
+const INDIRECT: set<i64> = {ONE, 1}
+const D: dict<str, i64> = {k("a"): 1, "a": 2}
+const L: list<i64> = [one(1), 1]
+const DISTINCT: set<i64> = {1, 2}
 const KNOWN: set<i64> = DISTINCT
 fn shifted(x: i64) -> list<i64, 2> => [for item in L: item + x]
 fn known(x: i64) -> list<i64, 2> => [for item in KNOWN: item + x]
@@ -906,8 +937,8 @@ fn a_named_argument_cannot_defer_the_instances_size_check() {
     let checked = module(
         r#"
 const D: dict<str, i64> = {"a": 1, "b": 2}
-const fn make() -> list<i64> => [10, 20]
-const L: list<i64> = make()
+const fn make<T>(x: T) -> list<T> => [x, x]
+const L: list<i64> = make(10)
 fn pairs<const d: dict<str, i64>>(x: i64) -> list<i64, 2> => [for k, v in d: v + x]
 fn triple<const d: dict<str, i64>>(x: i64) -> list<i64, 3> => [for k, v in d: v + x]
 fn items<const xs: list<i64>>(x: i64) -> list<i64, 3> => [for v in xs: v + x]
@@ -1040,4 +1071,39 @@ fn wrong(x: i64) -> list<i64, 3> => [for i in {10, 20}: i + x]
         "{}",
         checked.report
     );
+}
+
+/// ERR-12, EXPR-6: a graph's test of a var does not refine the read
+/// after an operand rebinds it. Lowering needs the contextual read.
+#[test]
+fn a_rebound_connection_keeps_its_nullable_read() {
+    let checked = module(
+        r#"fn step(c: i64, a: i64?, b: i64?) -> tuple<bool, i64?> {
+    var x: i64? = a
+    let fine = x != null && ({
+        x = b
+        c > 0
+    }) && x > 3
+    return (fine, x)
+}
+"#,
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let body = body(&checked, "step");
+    let x = body
+        .locals
+        .iter()
+        .position(|local| local.name == "x")
+        .unwrap();
+    let mut reads = 0;
+    walk_statements(&body.statements, &mut |expr| {
+        assert!(!matches!(expr.kind, ExprKind::Narrowed(id) if id == x));
+        if let ExprKind::NullRead { value, .. } = &expr.kind
+            && value.local_read() == Some(x)
+        {
+            assert!(value.is_connection());
+            reads += 1;
+        }
+    });
+    assert_eq!(reads, 1);
 }

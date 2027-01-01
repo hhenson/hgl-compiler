@@ -12,25 +12,29 @@ use super::fit::{
 };
 use super::held::held_type;
 use super::inference::{
-    default_fails, defaulted_argument, failing_default, infer_from_place, mentions, widening_input,
+    Misfit, defaulted_argument, infer_from_place, known_arguments, mentions,
+    settle_argument_tuples, widen_inputs,
 };
 use super::operands::argument_place;
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
-use super::requirements::{result_sets, trial_arguments};
+use super::requirements::{intersect_results, result_sets, trial_arguments};
 use super::shared_packs::with_written_packs;
 use super::slots::Takes;
 use super::unification::{
-    bare_parameter, has_tuple_equation, infer, settle_tuple_inputs, type_pack,
+    already_found, atomic_result_input, bare_parameter, has_tuple_equation, infer, infer_key_parts,
+    settle_atomic_result, settle_tuple_inputs, type_pack,
 };
 use super::{SourceUse, Typer};
 use crate::body::TokenSite;
+use crate::constant::NoDefault;
 use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
 use crate::program::OperatorRef;
 use crate::program_tables::{LiftedPlace, ReflectedCall};
-use crate::types::{Argument, GenericKind, GenericParameter, Signature, Type};
+use crate::substitution::Specialization;
+use crate::types::{Argument, GenericKind, GenericParameter, Pack, Signature, Type};
 use crate::values::call_terms::CallKeys;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::DeclarationOperands;
@@ -42,10 +46,12 @@ use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 /// [`Typer::output_requested`].
 pub(super) struct Requested {
     /// The operator's result with what is known of its generic
-    /// parameters in place, when the call says something of it.
+    /// parameters in place, when the call says something of it. For a
+    /// reflected call it is the result projected through `type_packs`,
+    /// where the result names a pack member or a newly bound generic.
     pub(super) place: Option<Type>,
-    /// The types the operator's own requirement admits for its result.
-    pub(super) among: Option<Vec<Type>>,
+    /// Complete result memberships, in declaration order (GEN-5c.5).
+    pub(super) result_sets: Vec<Vec<Type>>,
     /// GEN-8: source slots for the optional selection report.
     pub(super) origins: ResultOrigins,
     /// Complete public inference, used by reflected pack constraints.
@@ -56,7 +62,9 @@ pub(super) struct Requested {
     /// GEN-8d: bindings supplied by reflected requirements that the
     /// candidate signature alone cannot reconstruct for the public guard.
     reflected_bindings: Vec<usize>,
-    /// Public keyed packs resolved by the same callback trial (GEN-6, GEN-17).
+    /// Public keyed packs resolved by the same callback trial (GEN-6, GEN-17),
+    /// in the order of their generic parameters. Empty for a call that
+    /// reflects none.
     pub(super) type_packs: Vec<hir::TypePackArgument>,
     /// Failure to specialize or fit a default the call takes (GEN-8, GEN-13).
     pub(super) unfit: Option<Unfit>,
@@ -87,7 +95,7 @@ impl Requested {
     fn rejected(unfit: Unfit) -> Self {
         Self {
             place: None,
-            among: None,
+            result_sets: Vec::new(),
             origins: ResultOrigins::default(),
             generics: Vec::new(),
             call_generics: Vec::new(),
@@ -98,12 +106,19 @@ impl Requested {
     }
 }
 
-/// A generic value default the operator call cannot take.
+/// A request that cannot be completed for this operator call.
 pub(super) enum Unfit {
+    /// GEN-13: a listed result exceeded the type storage bound.
+    StorageLimit,
     /// GEN-8: an argument referenced by the default has no binding.
     Unresolved { generic: usize },
-    /// GEN-2d, GEN-8c: the default, `text`, fails for what the call gives.
-    Fails { generic: usize, text: String },
+    /// GEN-2d, GEN-8c: the default, `text`, has no value for what the call
+    /// gives.
+    Fails {
+        generic: usize,
+        text: String,
+        why: NoDefault,
+    },
     /// GEN-13: the default does not fit the parameter's concrete type.
     Mismatch {
         generic: usize,
@@ -113,9 +128,10 @@ pub(super) enum Unfit {
 }
 
 impl Unfit {
-    /// Report the failed default at the operator call.
+    /// Report the failed request at the operator call.
     pub(super) fn diagnostic(&self, public: &Signature, at: Location) -> Diagnostic {
         match self {
+            Self::StorageLimit => crate::key_types::storage_limit(at),
             Self::Unresolved { generic } => {
                 let parameter = &public.generics[*generic].name;
                 error(
@@ -128,8 +144,8 @@ impl Unfit {
                     "GEN-8",
                 )
             }
-            Self::Fails { generic, text } => {
-                failing_default(&public.generics[*generic].name, text, at)
+            Self::Fails { generic, text, why } => {
+                why.report((&public.generics[*generic].name, text), "call", at)
             }
             Self::Mismatch {
                 generic,
@@ -172,7 +188,7 @@ pub(super) enum PlaceBinding {
 
 /// What `arguments` put in place of the `generics` in a type, but for a type
 /// pack, which is no one type (GEN-10).
-fn ordinary_arguments<'a>(
+pub(super) fn ordinary_arguments<'a>(
     generics: &[GenericParameter],
     arguments: &'a [Argument],
 ) -> Vec<(Location, &'a Argument)> {
@@ -184,7 +200,7 @@ fn ordinary_arguments<'a>(
 
 /// The type packs that `requested` gives, each with its types. A pack the
 /// call writes, or its place gives, is held as a tuple of them (GEN-8b).
-fn written_packs(
+pub(super) fn written_packs(
     generics: &[GenericParameter],
     requested: &[Option<Argument>],
 ) -> Vec<(Location, Vec<Type>)> {
@@ -204,17 +220,55 @@ fn written_packs(
 
 /// What the place a call stands in says of the operator's generic
 /// parameters (GEN-2). The candidate can resolve a result parameter
-/// from its own inputs where the place leaves its type open.
+/// from its own inputs where the place leaves its type open. Of `supplied`,
+/// the type of each input known, one that decides the `T` of an `atomic<T>`
+/// result as a nullable goes before an `i64?` place (TYPE-9).
 pub(super) fn from_place(
     public: &Signature,
     expected: Option<&Type>,
+    supplied: &[Option<&Type>],
     found: &mut [Option<Argument>],
 ) {
-    if let (Some(result), Some(expected)) = (&public.result, expected)
-        && !no_context(expected)
-    {
-        let _ = infer_from_place(result, expected, false, &public.generics, found);
+    let (Some(result), Some(expected)) = (&public.result, expected) else {
+        return;
+    };
+    if no_context(expected) {
+        return;
     }
+    if let Some(index) = atomic_result_input(public, expected, found) {
+        let mut said = found.to_vec();
+        for (parameter, actual) in public.parameters.iter().zip(supplied) {
+            if let Some(actual) = actual
+                && said[index].is_none()
+            {
+                infer(&parameter.ty, actual, &public.generics, &mut said);
+            }
+        }
+        settle_tuple_inputs(
+            &public_tuples(public, supplied),
+            &public.generics,
+            &mut said,
+        );
+        found[index] = said.swap_remove(index);
+        settle_atomic_result(public, expected, index, found);
+        return;
+    }
+    let _ = infer_from_place(result, expected, false, &public.generics, found);
+}
+
+/// GEN-3, GEN-10: a later input can settle a pack that an earlier tuple
+/// could not split.
+fn public_tuples<'a>(
+    public: &'a Signature,
+    supplied: &[Option<&'a Type>],
+) -> Vec<(&'a Type, &'a Type)> {
+    public
+        .parameters
+        .iter()
+        .zip(supplied)
+        .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
+        .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
+        .collect()
 }
 
 /// The type given to each public parameter, where the call gives it one.
@@ -226,6 +280,47 @@ pub(super) fn public_inputs<'a>(public: &Signature, given: &'a [Given]) -> Vec<O
         }
     }
     inputs
+}
+
+/// The parameters of `public` with a homogeneous pack written out, one for
+/// each entry the call gives it, and what `type_of` says each is given, in
+/// declaration order (GEN-2b, FN-8). The first entry of `xs: ...T` then says
+/// what T is, as an argument of a fixed parameter does, whether it is written
+/// or a spread gives it (FN-19).
+pub(super) fn each_public_input<'a>(
+    public: &Signature,
+    given: &'a [Given],
+    type_of: impl Fn(usize, &'a Given) -> &'a Type,
+) -> (Signature, Vec<Option<&'a Type>>) {
+    let pack = public.parameters.iter().position(|parameter| {
+        parameter.pack == Some(Pack::Positional) && parameter.type_pack(&public.generics).is_none()
+    });
+    let input = |key: &Key| match key {
+        Key::ForwardedPosition(None) => pack,
+        key => key.input_parameter(public),
+    };
+    let mut parameters = Vec::new();
+    let mut supplied = Vec::new();
+    for (index, parameter) in public.parameters.iter().enumerate() {
+        let before = parameters.len();
+        for (position, argument) in given.iter().enumerate() {
+            if input(&argument.key) == Some(index) {
+                parameters.push(parameter.clone());
+                supplied.push(Some(type_of(position, argument)));
+            }
+        }
+        if parameters.len() == before {
+            parameters.push(parameter.clone());
+            supplied.push(None);
+        }
+    }
+    let inputs = Signature {
+        generics: public.generics.clone(),
+        parameters,
+        result: public.result.clone(),
+        reference: public.reference,
+    };
+    (inputs, supplied)
 }
 
 /// GEN-8: the same destination can occur directly or as a fallible
@@ -257,34 +352,33 @@ impl<'a> Typer<'a> {
         // The generic parameters an argument decided: what the call
         // writes, or its place expects, is not widened (GEN-2).
         let mut by_argument = vec![false; public.generics.len()];
+        let generics = &public.generics;
+        let fixed = already_found(generics, found);
         for (parameter, actual) in public.parameters.iter().zip(supplied) {
             let Some(actual) = *actual else {
                 continue;
             };
-            if let Some((generic, actual)) = widening_input(&parameter.ty, actual, &public.generics)
-                && by_argument[generic]
-                && let Some(Argument::Type(decided)) = &found[generic]
-                && self.widens(decided, actual)
-            {
-                found[generic] = Some(Argument::Type(actual.clone()));
-                continue;
-            }
+            widen_inputs(
+                &[(&parameter.ty, actual)],
+                generics,
+                &by_argument,
+                found,
+                &|a, b| self.widens(a, b),
+            );
             let before: Vec<bool> = found.iter().map(Option::is_some).collect();
-            infer(&parameter.ty, actual, &public.generics, found);
+            // GEN-2b.8: one argument leaves the parts of a key open for another.
+            let pattern = &parameter.ty;
+            infer_key_parts(self.env.program, pattern, actual, generics, &fixed, found);
+            infer(pattern, actual, generics, found);
             for (generic, was) in before.into_iter().enumerate() {
                 by_argument[generic] |= !was && found[generic].is_some();
             }
         }
-        // GEN-3, GEN-10: a later input can settle a pack that an earlier
-        // tuple could not split.
-        let tuples: Vec<(&Type, &Type)> = public
-            .parameters
-            .iter()
-            .zip(supplied)
-            .filter_map(|(parameter, actual)| Some((&parameter.ty, (*actual)?)))
-            .filter(|(pattern, _)| has_tuple_equation(pattern, &public.generics))
-            .collect();
-        settle_tuple_inputs(&tuples, &public.generics, found);
+        let tuples = public_tuples(public, supplied);
+        settle_argument_tuples(&tuples, generics, found, &mut by_argument);
+        widen_inputs(&tuples, generics, &by_argument, found, &|a, b| {
+            self.widens(a, b)
+        });
     }
 
     /// GEN-5: compare the known parts of the requested output. A place
@@ -323,7 +417,7 @@ impl<'a> Typer<'a> {
 
     /// Whether a result of type `result` meets a request for `expected`, a
     /// `probe` of a requirement taking it as written (GEN-16).
-    fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
+    pub(super) fn result_meets(&self, expected: &Type, result: &Type, probe: bool) -> bool {
         self.admits(expected, result)
             || !probe
                 && (matches!(result, Type::Nullable(_))
@@ -379,7 +473,11 @@ impl<'a> Typer<'a> {
             .map(|set| {
                 let members = set.parts();
                 members
-                    .map(|member| self.listed_type(&member, &map, &own)?.1)
+                    .filter_map(|member| match self.listed_type(&member, &map, &own) {
+                        Ok(Some((_, ty))) => ty.map(Some),
+                        // The actual request reports a bound. This probe waits.
+                        Ok(None) | Err(_) => Some(None),
+                    })
                     .collect()
             })
             .collect();
@@ -426,7 +524,7 @@ impl<'a> Typer<'a> {
     /// The same for a symbol, which writes no type of its operator's result.
     pub(super) fn lifted_symbol_place(&self, public: &Signature, expected: &Type) -> LiftedPlace {
         let mut found = vec![None; public.generics.len()];
-        from_place(public, Some(expected), &mut found);
+        from_place(public, Some(expected), &[], &mut found);
         self.lifted_place(public, expected, &found)
     }
 
@@ -439,6 +537,7 @@ impl<'a> Typer<'a> {
         own: &[Location],
         packs: &[hir::TypePackArgument],
         found: &mut [Option<Argument>],
+        law: impl Fn(&SourceUse) -> Option<crate::types::Constant>,
     ) -> Vec<usize> {
         let mut defaulted = Vec::new();
         self.bind_by_requirement(declaration, &public.generics, packs, found);
@@ -450,8 +549,10 @@ impl<'a> Typer<'a> {
                     return None;
                 };
                 let default = generic_default(self.env.program, declaration, generic)?;
-                let read = self.read_default(&default, ty, (own, found));
-                let value = defaulted_argument(self.env.program, read.constant, index, own, found)?;
+                // GEN-18a: settle predicates before reading dependent defaults.
+                let constant = law(&default)
+                    .unwrap_or_else(|| self.read_default(&default, ty, (own, found)).constant);
+                let value = defaulted_argument(self, constant, index, own, found)?;
                 defaulted.push(index);
                 Some(value)
             },
@@ -499,6 +600,7 @@ impl<'a> Typer<'a> {
             &own_generics,
             packs,
             &mut found,
+            |_| None,
         );
         let mut reflected_bindings = Vec::new();
         let mut asked = said;
@@ -536,10 +638,12 @@ impl<'a> Typer<'a> {
                 .is_some_and(|ty| mentions(ty, &[generic.at]))
             {
                 let read = self.read_default(default, ty, (&own_generics, &found));
-                if default_fails(&read.constant, &own_generics, &found) {
+                let known = (self.env.program, &self.constants);
+                if let Some(why) = read.fault_of_constant(&own_generics, &found, known) {
                     return Requested::rejected(Unfit::Fails {
                         generic: *index,
                         text: read.constant.text,
+                        why,
                     });
                 }
             }
@@ -556,12 +660,16 @@ impl<'a> Typer<'a> {
         // as the call resolves it. One that is not of the type as it is
         // declared is reported where it is declared, and is none of the
         // call's.
+        let given = known_arguments(&public.generics, &found, None);
+        let scope = (public.generics.as_slice(), given.as_slice());
         for (index, default) in defaulted {
             let GenericKind::Value(declared) = &public.generics[index].kind else {
                 continue;
             };
             let resolved = placed(substitute_within(declared, &map), &own_generics);
-            if let Some(Err(described)) = self.unfit_default(&default, &resolved, declared) {
+            if let Some(Err(Misfit::Type(described))) =
+                self.unfit_default(&default, &resolved, declared, scope)
+            {
                 return Requested::rejected(Unfit::Mismatch {
                     generic: index,
                     described,
@@ -592,7 +700,7 @@ impl<'a> Typer<'a> {
                     .as_ref()
                     .map(|result| {
                         let result = with_written_packs(result, &output_map, &written_packs);
-                        placed(result, &own_generics)
+                        placed(program.normalize_keys(result), &own_generics)
                     })
                     .filter(|requested| !matches!(requested, Type::Unknown))
             })
@@ -601,13 +709,15 @@ impl<'a> Typer<'a> {
         // requirements". Where its requirement says what its result may
         // be, a candidate's result is one of those.
         let mut origins = ResultOrigins::default();
-        let among = self.result_intersection(
+        let Ok(result_sets) = self.listed_sets(
             operator,
             public,
             &map,
             &own_generics,
             (said && self.results.reports().is_some()).then_some(&mut origins),
-        );
+        ) else {
+            return Requested::rejected(Unfit::StorageLimit);
+        };
         // GEN-6g: a candidate can take the default of any parameter.
         let keeps_call_arguments = public
             .parameters
@@ -616,7 +726,7 @@ impl<'a> Typer<'a> {
             || reflects(&program.modules[operator.module], public);
         Requested {
             place,
-            among,
+            result_sets,
             origins,
             generics: if witness || keeps_call_arguments {
                 explicit
@@ -705,7 +815,10 @@ impl<'a> Typer<'a> {
         let mut fixed = supplied.clone();
         for argument in given {
             if argument.explicit.is_none()
-                && (argument.by_place || argument.by_function || literal_input(&argument.value))
+                && (argument.by_place
+                    || argument.alone.is_some()
+                    || argument.by_function
+                    || literal_input(&argument.value))
                 && let Some(index) = argument.key.public_parameter(public)
             {
                 fixed[index] = None;
@@ -743,9 +856,17 @@ impl<'a> Typer<'a> {
     }
 
     /// Binds the packs that the functions given to the operator reflect, and the
-    /// result they project (FN-8, GEN-17). `Err` holds the positions of
-    /// the functions that still fit, where a pack a function reflects is at
-    /// fault; it is empty for any other reason.
+    /// result they project (FN-8, GEN-17). Before any candidate is read it
+    /// checks that the functions, tuples and values sharing a pack agree on
+    /// its keys and types, that each key the signature writes is in its pack
+    /// (GEN-17b), and that the operator's `requires` holds for the packs.
+    /// `Ok` holds the request, with the packs in `type_packs`; an `unfit`
+    /// default in it is the caller's to report.
+    ///
+    /// `Err(fitting)` holds the positions in `given` of the callbacks still
+    /// eligible for their own checks: where the pack of one callback is at
+    /// fault, those whose packs hold without it. It is empty for any other
+    /// failure.
     pub(super) fn reflected_operator_call(
         &mut self,
         (operator, public, dependent): (OperatorRef, &Signature, Option<usize>),
@@ -930,6 +1051,7 @@ impl<'a> Typer<'a> {
                 return Err(Vec::new());
             }
             let wanted = super::call_terms::Wanted {
+                named_spread: None,
                 said: None,
                 place: None,
                 among: None,
@@ -995,8 +1117,9 @@ impl<'a> Typer<'a> {
             &[],
             |typer, requirement| {
                 let wanted = Wanted {
+                    named_spread: None,
                     place: request.place.as_ref(),
-                    among: request.among.clone(),
+                    among: intersect_results(request.result_sets.iter().cloned()),
                     explicit_result: said,
                     lifted: None,
                     said: None,
@@ -1046,8 +1169,6 @@ impl<'a> Typer<'a> {
         name: &TokenSite,
         given: &[Given],
     ) {
-        let declaration =
-            &self.env.program.modules[operator.module].declarations[operator.declaration];
         let candidates = self.value_candidates(operator);
         if candidates.iter().any(|&(module, _, signature)| {
             let unit = &self.env.program.modules[module];
@@ -1055,8 +1176,8 @@ impl<'a> Typer<'a> {
             bound(signature, public, given, dependent).is_some_and(|places| {
                 self.fixed_candidate_inputs_supplied(
                     (signature, signature),
-                    (declaration, public),
-                    &places,
+                    (operator, public),
+                    (given, &places, None),
                     None,
                 )
             })
@@ -1064,6 +1185,7 @@ impl<'a> Typer<'a> {
             return;
         }
         let wanted = Wanted {
+            named_spread: None,
             place: None,
             among: None,
             explicit_result: false,
@@ -1258,7 +1380,7 @@ impl<'a> Typer<'a> {
             return true;
         }
         let mark = self.mark();
-        let value = if argument.retried {
+        let value = if argument.retried || argument.alone.is_some() {
             self.read_source_with_fit(
                 argument.source(),
                 argument_place(ty, argument.source()),

@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::numbers::{ByNumber, NumberHasher};
 use crate::stored::registered;
-use crate::views::News;
+use crate::views::{Edited, News, Stamp};
 use crate::{NEVER, Stored, Time};
 use blocks::Blocks;
 use index::{Index, NONE};
@@ -182,6 +182,9 @@ struct Visit {
     cycle: u32,
     walk: u32,
     marks: u32,
+    // CTRL-13. Initial stamps of leaves edited on this walk. Of the result of a
+    // `map` only which they are: its stamps lie in the members.
+    parts: Vec<Option<Stamp>>,
 }
 
 impl Default for Visit {
@@ -190,6 +193,7 @@ impl Default for Visit {
             cycle: NONE,
             walk: NONE,
             marks: 0,
+            parts: Vec::new(),
         }
     }
 }
@@ -297,13 +301,15 @@ pub struct Table<K, E = ()> {
     again: bool,
     wrote: bool,
     invalidated: bool,
+    /// Whether this evaluation invalidated an entry, so that a write asks for it.
+    barred: bool,
 }
 
 registered! {
     [K: 'static + Send + Sync, E: 'static + Send + Sync] Table<K, E> {
         Self {
             identity, revision, slots, index, free, vacated, held, valid, open, keys_at,
-            entries_at, touched, net, keyed, later, again, wrote, invalidated,
+            entries_at, touched, net, keyed, later, again, wrote, invalidated, barred,
         }
     }
 }
@@ -369,6 +375,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             again: false,
             wrote: false,
             invalidated: false,
+            barred: false,
         }
     }
 
@@ -399,6 +406,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             again: self.again,
             wrote: self.wrote,
             invalidated: self.invalidated,
+            barred: self.barred,
         }
     }
 
@@ -424,12 +432,14 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
                 let visit = self.later.visits.get_mut(at).unwrap();
                 visit.walk = NONE;
                 visit.marks = 0;
+                visit.parts.clear();
             }
             self.later.touched.clear();
         }
         (self.later.net, self.later.keyed) = (Net::default(), 0);
         self.wrote = false;
         self.invalidated = false;
+        self.barred = false;
     }
 
     fn drain(&mut self, mut release: impl FnMut(&mut E, bool)) {
@@ -737,6 +747,25 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         }
     }
 
+    /// CTRL-13. Which leaves of that entry the walk edited, once it is [noted](Self::note).
+    /// In the first walk of a cycle the stamps say so.
+    pub(crate) fn note_parts(&mut self, at: u32, edited: impl Iterator<Item = bool>) {
+        if self.again
+            && let Some(visit) = self.later.visits.get_mut(&at)
+        {
+            visit.parts.clear();
+            let edited = edited.map(|edited| edited.then(Stamp::default));
+            visit.parts.extend(edited);
+        }
+    }
+
+    /// The leaves that a later walk of this cycle edited in a slot.
+    pub(crate) fn edited(&self, at: u32) -> Edited<'_> {
+        let visit = self.again.then(|| self.later.visits.get(&at)).flatten();
+        let parts = visit.map(|visit| visit.parts.as_slice());
+        parts.filter(|parts| !parts.is_empty())
+    }
+
     /// CTRL-2. A returning map can touch every slot in one turn.
     pub(crate) fn reserve_for_flip(&mut self) {
         // It takes an additional count. Each slot occurs at most once.
@@ -871,6 +900,23 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         } else {
             Ok(())
         }
+    }
+
+    /// TIME-7. Checks a whole write that gives each of `keys` a value, before any of
+    /// it is applied. Without an invalidated entry it looks no key up.
+    fn admit<'k>(&self, keys: impl Iterator<Item = &'k K>) -> Result<(), &'static str>
+    where
+        K: 'k,
+    {
+        self.check_write()?;
+        if self.barred {
+            for key in keys {
+                if let Some(at) = self.locate(key, hash(key)) {
+                    self.check_entry(at)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// TYPE-16h, END-3. Even a delta with no effective edits gives the

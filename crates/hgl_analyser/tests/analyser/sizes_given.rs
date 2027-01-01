@@ -142,25 +142,25 @@ fn a_size_worked_out_from_an_unmarked_parameter_is_one_size() {
 fn a_struct_application_that_gives_a_window_a_size_it_cannot_have_is_rejected() {
     let checked = module(concat!(
         "struct Ticks<const N: i64> { w: rolling_window<f64, N> }\n",
-        "const fn ticks(w: Ticks<0>) -> i64 => 0\n",
+        "fn ticks(w: Ticks<0>) -> i64 => 0\n",
         "struct Aged<const D: duration> { w: rolling_window<f64, D> }\n",
-        "const fn aged(w: Aged<0s>) -> i64 => 0\n",
+        "fn aged(w: Aged<0s>) -> i64 => 0\n",
         "struct Bounded<const N: i64, const M: i64> { w: rolling_window<f64, N, M> }\n",
-        "const fn bounded(w: Bounded<3, 5>) -> i64 => 0\n",
+        "fn bounded(w: Bounded<3, 5>) -> i64 => 0\n",
         "struct Kinded<N> { w: rolling_window<f64, N> }\n",
-        "const fn kinded(w: Kinded<\"x\">) -> i64 => 0\n",
+        "fn kinded(w: Kinded<\"x\">) -> i64 => 0\n",
         "struct Floor<const M: duration> { w: rolling_window<f64, 5m, M> }\n",
-        "const fn floor(w: Floor<-1s>) -> i64 => 0\n",
-        "const fn admitted(a: Ticks<1>, b: Aged<5m>, c: Bounded<5, 3>, d: Floor<0s>, e: Kinded<2s>) -> i64 => 0\n",
+        "fn floor(w: Floor<-1s>) -> i64 => 0\n",
+        "fn admitted(a: Ticks<1>, b: Aged<5m>, c: Bounded<5, 3>, d: Floor<0s>, e: Kinded<2s>) -> i64 => 0\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:3:19 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:5:18 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:7:21 type/rolling_window.size_bounds TYPE-11",
-            "m.hgl:9:20 type/rolling_window.size_kind TYPE-11",
-            "m.hgl:11:19 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:3:13 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:5:12 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:7:15 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:9:14 type/rolling_window.size_kind TYPE-11",
+            "m.hgl:11:13 type/rolling_window.size_bounds TYPE-11",
         ]
     );
     let messages = messages(&checked);
@@ -830,6 +830,689 @@ fn a_call_written_in_a_size_is_rejected_at_the_size() {
     );
 }
 
+/// GEN-17, UNIT-13, TYPE-10, TYPE-11: a pack-key predicate can select a
+/// constant entry for a list size and for either window extent.
+#[test]
+fn a_size_can_test_for_a_pack_key() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    let pair: tuple<list<i64, WIDTHS[FIRST in arg_keys(Ps)]>?, i64> = (row, 0)\n",
+        "    return 0\n}\n",
+        "fn windows<...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], WIDTHS[FIRST in arg_keys(Ps)]> {\n",
+        "    when { return 1 }\n}\n",
+        "const fn row_for<...Ps>(xs: ...Ps) -> list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
+        "const fn concrete() -> list<i64, 2>? => row_for(1)\n",
+        "const BOXED_WIDTHS: dict<any, i64> = {true: 2, false: 4}\n",
+        "const fn boxed_row<...Ps>(xs: ...Ps) -> list<i64, BOXED_WIDTHS[FIRST in arg_keys(Ps)]>? => null\n",
+        "const fn present() -> list<i64, 2>? => boxed_row(1)\n",
+        "const fn absent() -> list<i64, 4>? => boxed_row()\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-17c, TYPE-10: two pack-key tests in a tuple select one entry, and the
+/// size it gives is the result's and is held at the call. A list written out
+/// for the open size still rejects where it is declared (GEN-7).
+#[test]
+fn a_size_can_test_for_two_pack_keys_in_a_tuple() {
+    let shared = concat!(
+        "const FIRST: str = \"first\"\n",
+        "const SECOND: str = \"second\"\n",
+        "const WIDTHS: dict<tuple<bool, bool>, i64> = {(true, true): 4, (true, false): 2, ",
+        "(false, true): -1, (false, false): 3}\n",
+        "const ALONE: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const fn pair<...Ps>(values: ...{Ps}) -> ",
+        "list<i64, WIDTHS[(FIRST in arg_keys(Ps), SECOND in arg_keys(Ps))]>? => null\n",
+        "const fn single<...Ps>(values: ...{Ps}) -> list<i64, ALONE[FIRST in arg_keys(Ps)]>? => null\n",
+    );
+    let checked = module(&format!(
+        "{shared}\
+         const fn first() -> list<i64, 2>? => pair(first: 9)\n\
+         const fn both() -> list<i64, 4>? => pair(first: 9, second: 8)\n\
+         const fn neither() -> list<i64, 3>? => pair()\n\
+         const fn alone() -> list<i64, 2>? => single(first: 9)\n"
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+
+    for (source, code) in [
+        (
+            "const fn wrong() -> list<i64, 4>? => pair(first: 9)\n",
+            "type/type.mismatch",
+        ),
+        (
+            "const fn negative() -> i64 => if pair(second: 9) == null { 0 } else { 1 }\n",
+            "type/list.size",
+        ),
+        (
+            "const fn built<...Ps>(values: ...{Ps}) -> \
+             list<i64, WIDTHS[(FIRST in arg_keys(Ps), SECOND in arg_keys(Ps))]> => [1, 2]\n",
+            "type/type.mismatch",
+        ),
+    ] {
+        let checked = module(&format!("{shared}{source}"));
+        let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(codes, [code], "{source}{}", checked.report);
+    }
+}
+
+/// GEN-17c, GEN-10d, TYPE-4, TYPE-10, TYPE-11: a struct's field has the size
+/// that the keys of the application's pack select, held where the application
+/// is written, through a field's own application and a call's result.
+#[test]
+fn a_fields_size_can_test_for_a_key_of_its_structs_pack() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const SECOND: i64 = 1\n",
+        "const WIDTHS: dict<bool, i64> = {true: -1, false: 2}\n",
+        "const TICKS: dict<bool, i64> = {true: 0, false: 3}\n",
+        "const LEAST: dict<bool, i64> = {true: 5, false: 1}\n",
+        "struct Row<...Ps> { items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "struct Later<...Ps> { items: list<i64, WIDTHS[SECOND in arg_keys(Ps)]> }\n",
+        "struct Recent<...Ps> { ticks: rolling_window<i64, TICKS[FIRST in arg_keys(Ps)]> }\n",
+        "struct Ready<...Ps> { ticks: rolling_window<i64, 4, LEAST[FIRST in arg_keys(Ps)]> }\n",
+        "struct Outer<...Us> { row: Row<...Us> }\n",
+        "struct After<...Us> { later: Later<bool, ...Us> }\n",
+        "const fn made<...Us>(xs: ...Us) -> Row<...Us>? => null\n",
+        // The empty pack has no key, so each of these is accepted.
+        "fn accepted(a: Row, b: Recent, c: Ready, d: Outer, e: After, f: Later<i64>) {}\n",
+        "const fn items(x: Row) -> list<i64, 2> => x.items\n",
+        "const fn later(x: After) -> list<i64, 2> => x.later.items\n",
+        "const fn none() -> i64 => if made() == null { 0 } else { 1 }\n",
+        "fn row(x: Row<i64>) {}\n",
+        "fn recent(x: Recent<i64>) {}\n",
+        "fn ready(x: Ready<i64>) {}\n",
+        "fn outer(x: Outer<i64>) {}\n",
+        "fn after(x: After<i64>) {}\n",
+        "const fn one() -> i64 => if made(1) == null { 0 } else { 1 }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:18:11 type/list.size TYPE-10",
+            "m.hgl:19:14 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:20:13 type/rolling_window.size_bounds TYPE-11",
+            "m.hgl:21:13 type/list.size TYPE-10",
+            "m.hgl:22:13 type/list.size TYPE-10",
+            "m.hgl:23:29 type/list.size TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+    assert_eq!(
+        messages(&checked)[0],
+        "`Row<i64>` makes `items` a `list<i64, -1>`: a list's size is not negative"
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-10: a pack passed on over a fixed parameter and the
+/// struct's own pack says which keys that pack has only once an instance gives
+/// its types.
+#[test]
+fn a_size_waits_for_a_pack_passed_on_past_the_structs_own() {
+    let source = |present: i64, absent: i64| {
+        format!(
+            "const FIRST: i64 = 0\n\
+             const WIDTHS: dict<bool, i64> = {{true: {present}, false: {absent}}}\n\
+             struct First<A, ...Ps> requires A != bool {{ items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }}\n\
+             const fn held<...Us{{2}}>(x: First<...Us>) -> i64 => 1\n\
+             const fn made<...Us{{2}}>(xs: tuple<...Us>) -> First<...Us>? => null\n\
+             const fn two() -> i64 => if made((1, 2)) == null {{ 0 }} else {{ 1 }}\n"
+        )
+    };
+    let checked = module(&source(2, -1));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+
+    // A body reads the field with the size that the pack's one width gives.
+    let reads = |size: i64| {
+        let given = source(2, -1);
+        module(&format!(
+            "{given}const fn read<...Us{{2}}>(x: First<...Us>) -> list<i64, {size}> => x.items\n"
+        ))
+    };
+    let checked = reads(2);
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let checked = reads(3);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+
+    let checked = module(&source(-1, 2));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [found]
+            if found.starts_with("m.hgl:7:") && found.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: an inherited field's size keeps what its
+/// parent's pack is given, with a pack passed on twice or a key still open,
+/// until the child's own arguments tell it.
+#[test]
+fn an_inherited_size_can_test_for_a_key_of_its_parents_pack() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const THIRD: i64 = 2\n",
+        "const WIDTHS: dict<bool, i64> = {true: -1, false: 2}\n",
+        "abstract struct Base<...Ps> { items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "abstract struct Third<...Ps> { items: list<i64, WIDTHS[THIRD in arg_keys(Ps)]> }\n",
+        "abstract struct Keyed<const K: i64, ...Ps> { items: list<i64, WIDTHS[K in arg_keys(Ps)]> }\n",
+        "struct Child<...Us> : Base<...Us, ...Us> { n: i64 = 0 }\n",
+        "struct Twice<...Us> : Third<...Us, ...Us> { n: i64 = 0 }\n",
+        "struct Picked<const K: i64> : Keyed<K, i64> { n: i64 = 0 }\n",
+        "fn accepted(a: Child, b: Twice<i64>, c: Picked<1>) {}\n",
+        "const fn child(x: Child) -> list<i64, 2> => x.items\n",
+        "const fn twice(x: Twice<i64>) -> list<i64, 2> => x.items\n",
+        "const fn picked(x: Picked<1>) -> list<i64, 2> => x.items\n",
+        "fn one(x: Child<i64>) {}\n",
+        "fn four(x: Twice<i64, str>) {}\n",
+        "fn first(x: Picked<0>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:15:11 type/list.size TYPE-10",
+            "m.hgl:16:12 type/list.size TYPE-10",
+            "m.hgl:17:13 type/list.size TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: a child that passes its pack on over the
+/// parent's fixed parameter and pack has the parent's sizes once its own
+/// arguments are given, where the field names that parameter too.
+#[test]
+fn an_inherited_size_waits_for_a_pack_passed_on_past_the_parents_own() {
+    for element in ["i64", "A"] {
+        let checked = module(&format!(
+            "const FIRST: i64 = 0\n\
+             const WIDTHS: dict<bool, i64> = {{true: 2, false: -1}}\n\
+             abstract struct First<A, ...Ps> {{\n    \
+             first: A\n    \
+             items: list<{element}, WIDTHS[FIRST in arg_keys(Ps)]>\n}}\n\
+             struct One<...Us{{1}}> : First<...Us> {{ n: i64 = 0 }}\n\
+             struct Two<...Us{{2}}> : First<...Us> {{ n: i64 = 0 }}\n\
+             fn two(x: Two<i64, str>) {{}}\n\
+             const fn read(x: Two<i64, str>) -> list<i64, 2> => x.items\n\
+             fn one(x: One<i64>) {{}}\n"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:12:11 type/list.size TYPE-10"],
+            "{element}: {}",
+            checked.report
+        );
+        assert_eq!(
+            messages(&checked),
+            ["`One<i64>` makes `items` a `list<i64, -1>`: a list's size is not negative"]
+        );
+    }
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10, ERR-9: an inherited size that the pack
+/// alone selects is held where the element's type is still open, and one that
+/// another parent gives is reported at that parent and not at each use.
+#[test]
+fn a_deferred_size_is_held_apart_from_its_element_and_other_parents() {
+    let shared = concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: -1}\n",
+        "abstract struct First<A, ...Ps> {\n    first: A\n",
+        "    items: list<A, WIDTHS[FIRST in arg_keys(Ps)]>\n}\n",
+    );
+    let checked = module(&format!(
+        "{shared}struct One<...Us{{1}}> : First<...Us> {{ n: i64 = 0 }}\n\
+         fn bad<T>(x: One<T>) {{}}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:14 type/list.size TYPE-10"],
+        "{}",
+        checked.report
+    );
+
+    let checked = module(&format!(
+        "{shared}abstract struct Fixed<const N: i64> {{ other: list<i64, N> }}\n\
+         struct Two<...Us{{2}}> : First<...Us>, Fixed<-1> {{ n: i64 = 0 }}\n\
+         fn once(x: Two<i64, str>) {{}}\n\
+         fn again(x: Two<str, i64>) {{}}\n"
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [found]
+            if found.starts_with("m.hgl:9:") && found.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-10, ERR-9: a size that a parent's application tells
+/// before the pack passed on in it is given is held there, and once.
+#[test]
+fn a_size_told_beside_a_pack_passed_on_is_held_at_the_parent() {
+    let checked = module(concat!(
+        "const WIDTHS: dict<bool, i64> = {true: -1, false: 2}\n",
+        "abstract struct S<A, const K: i64, ...Ps> {\n    first: A\n",
+        "    items: list<i64, WIDTHS[K in arg_keys(Ps)]>\n}\n",
+        "struct Child<...Us{1}> : S<...Us, 0, str, bool> { n: i64 = 0 }\n",
+        "fn once(x: Child<i64>) {}\n",
+        "fn again(x: Child<str>) {}\n",
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [found]
+            if found.starts_with("m.hgl:7:") && found.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: two paths to one field can give its
+/// struct's pack other lengths, and each is held: in either order of the
+/// parents, beside one that tells the field's type or declares another of the
+/// name, and whether or not the element's type is known.
+#[test]
+fn a_deferred_size_is_held_on_each_path_to_its_field() {
+    for element in ["i64", "A"] {
+        for (one, other) in [
+            ("Left<...Us, str>", "Right<...Us>"),
+            ("Told", "Right<...Us>"),
+            ("Same", "Right<...Us>"),
+        ] {
+            for parents in [format!("{one}, {other}"), format!("{other}, {one}")] {
+                let checked = module(&format!(
+                    "const FIRST: i64 = 0\n\
+                     const WIDTHS: dict<bool, i64> = {{true: 2, false: -1}}\n\
+                     abstract struct First<A, ...Ps> {{\n    first: A\n    \
+                     items: list<{element}, WIDTHS[FIRST in arg_keys(Ps)]>\n}}\n\
+                     abstract struct Left<...Ls{{2}}> : First<...Ls> {{ }}\n\
+                     abstract struct Right<...Rs{{1}}> : First<...Rs> {{ }}\n\
+                     abstract struct Told : First<i64, str> {{ }}\n\
+                     abstract struct Same {{ items: list<i64, 2> }}\n\
+                     struct Both<...Us{{1}}> : {parents} {{ n: i64 = 0 }}\n\
+                     fn bad(x: Both<i64>) {{}}\n"
+                ));
+                assert_eq!(
+                    checked.summary(),
+                    ["m.hgl:13:11 type/list.size TYPE-10"],
+                    "{element}, {parents}: {}",
+                    checked.report
+                );
+            }
+        }
+    }
+}
+
+/// GEN-10d, TYPE-4, TYPE-10: a long line of parents on one path does not keep
+/// the next path from being held.
+#[test]
+fn a_deferred_size_is_held_past_a_long_line_of_parents() {
+    const LINKS: usize = 300;
+    let mut text = String::from(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: -1}\n",
+        "abstract struct First<A, ...Ps> {\n    first: A\n",
+        "    items: list<A, WIDTHS[FIRST in arg_keys(Ps)]>\n}\n",
+        "abstract struct Right<...Rs{1}> : First<...Rs> { }\n",
+        "abstract struct Told0 : First<i64, str> { }\n",
+    ));
+    for link in 1..=LINKS {
+        text.push_str(&format!(
+            "abstract struct Told{link} : Told{} {{ }}\n",
+            link - 1
+        ));
+    }
+    text.push_str(&format!(
+        "struct Both<...Us{{1}}> : Told{LINKS}, Right<...Us> {{ n: i64 = 0 }}\n\
+         fn bad(x: Both<i64>) {{}}\n"
+    ));
+    let checked = module(&text);
+    assert_eq!(
+        checked.summary(),
+        [format!("m.hgl:{}:11 type/list.size TYPE-10", LINKS + 11)],
+        "{}",
+        checked.report
+    );
+}
+
+/// Structs `A` and `B` of each level up to `levels` that inherit from both of the
+/// level before, each with another first argument, and `rest` passed on.
+fn ladder(levels: usize, generics: &str, rest: &str) -> String {
+    let mut text = String::new();
+    for level in 1..=levels {
+        let below = level - 1;
+        for side in ["A", "B"] {
+            text.push_str(&format!(
+                "abstract struct {side}{level}<const N: i64, {generics}> : \
+                 A{below}<N * 2, {rest}>, B{below}<N * 2 + 1, {rest}> {{ }}\n"
+            ));
+        }
+    }
+    text
+}
+
+/// TYPE-4, TYPE-10: an argument that a field's size does not ask for makes no
+/// work of its own, however many paths of inheritance change it.
+#[test]
+fn a_size_is_held_once_for_paths_that_differ_in_other_arguments() {
+    // The paths apply about a thousand parents: more than are followed for a
+    // field left unknown, and fewer than the instances that the check of
+    // `requires` follows (GEN-13).
+    const LEVELS: usize = 8;
+    let ladder = ladder(LEVELS, "const M: i64", "M");
+    let checked = module(&format!(
+        "abstract struct Root<const M: i64> {{ items: list<i64, M> }}\n\
+         abstract struct A0<const N: i64, const M: i64> : Root<M> {{ }}\n\
+         abstract struct B0<const N: i64, const M: i64> : Root<M> {{ }}\n\
+         {ladder}\
+         struct Top<const N: i64, const M: i64> : A{LEVELS}<N, M>, B{LEVELS}<N, M> {{ \
+         n: i64 = 0 }}\n\
+         fn good(x: Top<0, 2>) {{}}\n\
+         fn bad(x: Top<0, -2>) {{}}\n"
+    ));
+    assert_eq!(
+        checked.summary(),
+        [format!(
+            "m.hgl:{}:11 type/list.size TYPE-10",
+            2 * LEVELS + 7
+        )],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-13, TYPE-4: a field that each path leaves unknown is followed on
+/// each, and past the bound that is reported and not left out.
+#[test]
+fn too_many_paths_to_a_deferred_size_are_reported() {
+    const LEVELS: usize = 10;
+    let ladder = ladder(LEVELS, "...Us{1}", "...Us");
+    let checked = module(&format!(
+        "const FIRST: i64 = 0\n\
+         const WIDTHS: dict<bool, i64> = {{true: 2, false: 1}}\n\
+         abstract struct First<A, ...Ps> {{ items: list<A, WIDTHS[FIRST in arg_keys(Ps)]> }}\n\
+         abstract struct A0<const N: i64, ...Us{{1}}> : First<...Us> {{ }}\n\
+         abstract struct B0<const N: i64, ...Us{{1}}> : First<...Us> {{ }}\n\
+         {ladder}\
+         struct Top<...Us{{1}}> : A{LEVELS}<0, ...Us>, B{LEVELS}<1, ...Us> {{ n: i64 = 0 }}\n\
+         fn read(x: Top<i64>) {{}}\n"
+    ));
+    let summary = checked.summary();
+    assert!(!summary.is_empty(), "{}", checked.report);
+    assert!(
+        (summary.iter()).all(|found| found.ends_with("type/generic.instance_limit GEN-13")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-13, TYPE-4: a field left unknown on as many paths is no work for
+/// the check of sizes where none of them comes to a size.
+#[test]
+fn many_paths_to_a_deferred_field_without_a_size_are_accepted() {
+    const LEVELS: usize = 8;
+    let ladder = ladder(LEVELS, "...Us{1}", "...Us");
+    for items in ["A", "Held<A>"] {
+        let checked = module(&format!(
+            "struct Held<T> {{ value: T }}\n\
+             abstract struct First<A, ...Ps> {{ items: {items} }}\n\
+             abstract struct A0<const N: i64, ...Us{{1}}> : First<...Us> {{ }}\n\
+             abstract struct B0<const N: i64, ...Us{{1}}> : First<...Us> {{ }}\n\
+             {ladder}\
+             struct Top<...Us{{1}}> : A{LEVELS}<0, ...Us>, B{LEVELS}<1, ...Us> {{ n: i64 = 0 }}\n\
+             fn read(x: Top<i64>) {{}}\n"
+        ));
+        assert_eq!(checked.summary(), [""; 0], "{items}: {}", checked.report);
+    }
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: a pack of two types passed on over a fixed
+/// parameter and the struct's own pack gives each one, so what the pack
+/// passes on to a parent waits until the types are given.
+#[test]
+fn a_deferred_size_waits_for_a_pack_that_fills_two_places() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: -1}\n",
+        "abstract struct First<A, ...Ps> { items: list<A, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "abstract struct Middle<B, ...Ms{1}> : First<...Ms, i64> { b: B }\n",
+        "abstract struct Empty<B, ...Ms{1}> : First<...Ms> { b: B }\n",
+        "fn good<...Us{2}>(x: Middle<...Us>) {}\n",
+        "fn given(x: Middle<i64, str>) {}\n",
+        "fn open<...Us{2}>(x: Empty<...Us>) {}\n",
+        "fn bad(x: Empty<i64, str>) {}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:10:11 type/list.size TYPE-10"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-10d, GEN-17c, TYPE-4, TYPE-10: a pack that fills fixed parameters and ends
+/// with them leaves the struct's own pack the arguments behind it, so a field
+/// from a parent that takes that pack is read with its size.
+#[test]
+fn a_deferred_size_is_read_behind_a_pack_that_fills_the_fixed_places() {
+    let reads = |size: i64| {
+        module(&format!(
+            "const FIRST: i64 = 0\n\
+             const WIDTHS: dict<bool, i64> = {{true: 2, false: -1}}\n\
+             abstract struct First<A, ...Ps> {{\n    \
+             items: list<A, WIDTHS[FIRST in arg_keys(Ps)]>\n}}\n\
+             abstract struct Middle<B, C, ...Ms{{2}}> : First<...Ms, i64> {{\n    \
+             b: B\n    c: C\n}}\n\
+             const fn read<...Us{{2}}>(x: Middle<...Us, i64, i64>) -> list<i64, {size}> \
+             => x.items\n"
+        ))
+    };
+    let checked = reads(2);
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let checked = reads(3);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+}
+
+/// GEN-10d, GEN-17c, TYPE-10: a constant behind a pack of an exact width is the
+/// parameter's that stands there, so a size that asks for it is told.
+#[test]
+fn a_size_reads_a_key_behind_a_spread_of_exact_width() {
+    let reads = |size: i64| {
+        module(&format!(
+            "const WIDTHS: dict<bool, i64> = {{true: 2, false: 3}}\n\
+             struct S<A, const K: i64, ...Ps> {{\n    first: A\n    \
+             items: list<i64, WIDTHS[K in arg_keys(Ps)]>\n}}\n\
+             const fn read<...Us{{1}}>(x: S<...Us, 0, str>) -> list<i64, {size}> => x.items\n"
+        ))
+    };
+    let checked = reads(2);
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+    let checked = reads(3);
+    let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/type.mismatch"], "{}", checked.report);
+}
+
+/// GEN-10d, GEN-17c, TYPE-10: two applications that pass the same packs on in
+/// another order have fields of one size.
+#[test]
+fn the_order_of_packs_passed_on_does_not_change_a_size() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 4, false: 2}\n",
+        "struct Row<...Ps> { items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "const fn same<T>(a: T, b: T) -> i64 => 1\n",
+        "const fn swapped<...As, ...Bs>(a: tuple<...As>, b: tuple<...Bs>, ",
+        "x: Row<...As, ...Bs>, y: Row<...Bs, ...As>) -> i64 => same(x.items, y.items)\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// GEN-2, GEN-10, GEN-17c, TYPE-10: a call that settles one pack is held to the
+/// sizes that pack selects, though it passes on another whose types are open.
+#[test]
+fn a_settled_pack_selects_a_size_beside_an_open_one() {
+    let shared = concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: -1, false: 2}\n",
+        "struct Row<...Ps> { items: list<i64, WIDTHS[FIRST in arg_keys(Ps)]> }\n",
+        "const fn make<...As, ...Bs>(a: tuple<...As>, b: tuple<...Bs>) -> Row<...As>? => null\n",
+        "const fn beside<...As, ...Bs>(a: tuple<...As>, b: tuple<...Bs>) -> ",
+        "list<tuple<...Bs>, WIDTHS[FIRST in arg_keys(As)]>? => null\n",
+    );
+    for name in ["make", "beside"] {
+        let source = |given: &str| {
+            format!(
+                "{shared}const fn wraps<...Us>(xs: tuple<...Us>) -> i64 => \
+                 if {name}({given}, xs) == null {{ 0 }} else {{ 1 }}\n"
+            )
+        };
+        let checked = module(&source("()"));
+        assert_eq!(checked.summary(), [""; 0], "{name}{}", checked.report);
+        let checked = module(&source("(1,)"));
+        let summary = checked.summary();
+        assert!(
+            matches!(summary.as_slice(), [found]
+                if found.starts_with("m.hgl:7:") && found.ends_with("type/list.size TYPE-10")),
+            "{name}{}",
+            checked.report
+        );
+    }
+}
+
+/// GEN-8c, GEN-17, UNIT-13: the same entry is read in braces that a type is
+/// given, so a pack with that key gives the type its members say.
+#[test]
+fn braces_in_a_type_can_test_for_a_pack_key() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "struct Bag<const S: set<i64>> { v: i64 }\n",
+        "struct Book<const D: dict<str, i64>> { v: i64 }\n",
+        "const fn bag<...Ps>(xs: ...Ps) -> Bag<{WIDTHS[FIRST in arg_keys(Ps)], 9}>? => null\n",
+        "const fn book<...Ps>(xs: ...Ps) -> Book<{\"a\": WIDTHS[FIRST in arg_keys(Ps)]}>? => null\n",
+        "const fn a() -> Bag<{9, 2}>? => bag(1)\n",
+        "const fn b() -> Book<{\"a\": 2}>? => book(1)\n",
+        "const fn c() -> Bag<{9, 4}>? => bag(1)\n",
+        "const fn d() -> Book<{\"a\": 4}>? => book(1)\n",
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [bag, book]
+            if bag.starts_with("m.hgl:10:") && bag.contains("type/type.mismatch")
+                && book.starts_with("m.hgl:11:") && book.contains("type/type.mismatch")),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-17c: an open pack still requires an i64 or str key.
+#[test]
+fn a_size_rejects_a_boolean_pack_membership_key() {
+    let checked = module(concat!(
+        "const FIRST: bool = true\n",
+        "const WIDTHS: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[FIRST in arg_keys(Ps)]>? = null\n",
+        "    return 0\n}\n",
+    ));
+    assert!(
+        checked
+            .report
+            .contains("a pack membership key needs an `i64` index or a `str` name"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-17c, GEN-7, TYPE-10: use the selected dictionary entry when
+/// checking a concrete instance's local list size.
+#[test]
+fn a_pack_key_can_select_an_invalid_size_in_an_instance() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const INDICES: dict<bool, i64> = {true: 2, false: 4}\n",
+        "const WIDTHS: dict<i64, i64> = {2: -1, 4: 4}\n",
+        "const fn width<...Ps>(xs: ...Ps) -> i64 {\n",
+        "    let row: list<i64, WIDTHS[INDICES[FIRST in arg_keys(Ps)]]>? = null\n",
+        "    return 0\n}\n",
+        "const fn concrete() -> i64 => width(1)\n",
+    ));
+    assert!(
+        checked.report.contains("a list's size is not negative")
+            && checked
+                .summary()
+                .iter()
+                .any(|line| line.ends_with("type/list.size TYPE-10")),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-11, GEN-7, ERR-9: judge the maximum first even when only pack
+/// projection reveals its failure and value substitution reveals the minimum's.
+#[test]
+fn a_projected_window_maximum_failure_precedes_a_minimum_failure() {
+    let checked = module(concat!(
+        "const FIRST: i64 = 0\n",
+        "const WIDTHS: dict<bool, i64> = {false: 4}\n",
+        "fn windows<const N: i64, ...Ps>(xs: ...Ps) -> rolling_window<i64, WIDTHS[FIRST in arg_keys(Ps)], (10 // N)> {\n",
+        "    when { return 1 }\n}\n",
+        "fn concrete(x: i64) -> i64 => len(windows<0>(x))\n",
+    ));
+    let summary = checked.summary();
+    assert!(
+        matches!(summary.as_slice(), [finding] if finding.ends_with("type/constant.failure TYPE-11")),
+        "{}",
+        checked.report
+    );
+    assert!(
+        checked
+            .report
+            .contains("evaluating a window's size, `WIDTHS[")
+            && !checked.report.contains("evaluating a window's size, `(10"),
+        "{}",
+        checked.report
+    );
+}
+
+/// TYPE-10, TYPE-11, EXPR-9, ERR-9: a size that compares braces fails where a
+/// call makes two members the same, and a maximum that does is told before a
+/// minimum that fails too.
+#[test]
+fn a_size_whose_braces_repeat_a_member_fails() {
+    for size in ["WIDTHS[{N, 1} == {1,}]", "WIDTHS[N > 0 && {N, 1} == {1,}]"] {
+        let source = |given: i64| {
+            format!(
+                "const WIDTHS: dict<bool, i64> = {{true: 2, false: 4}}\n\
+                 const fn row<const N: i64>() -> list<i64, {size}>? => null\n\
+                 fn windows<const N: i64>(x: i64) -> rolling_window<i64, {size}, (4 // (N - 1))> {{\n    \
+                 when {{ return 1 }}\n}}\n\
+                 const fn a() -> i64 => if row<{given}>() == null {{ 0 }} else {{ 1 }}\n\
+                 fn b(x: i64) -> i64 => len(windows<{given}>(x))\n"
+            )
+        };
+        let checked = module(&source(2));
+        assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+        let checked = module(&source(1));
+        let summary = checked.summary();
+        assert!(
+            matches!(summary.as_slice(), [list, window]
+                if list.ends_with("type/constant.failure TYPE-10")
+                    && window.ends_with("type/constant.failure TYPE-11")),
+            "{}",
+            checked.report
+        );
+        let maximum = format!("evaluating a window's size, `{size}`");
+        assert!(checked.report.contains(&maximum), "{}", checked.report);
+    }
+}
+
 /// UNIT-13, TYPE-18: a named constant that a call gives is a size, as an
 /// operator on constants and an entry of one are, and the `type(e)` that
 /// says which entry calls nothing.
@@ -849,6 +1532,61 @@ fn a_size_names_a_constant_that_a_call_gives() {
         "    return x\n}\n",
     ));
     assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// UNIT-13, TYPE-10, TYPE-11: a size admits no `if`, which is reported where
+/// it stands, once, whatever its condition asks. A constant that an `if`
+/// gives is a size, and one inside `type(e)` is not evaluated (TYPE-18).
+#[test]
+fn an_if_written_in_a_size_is_rejected() {
+    let shared = concat!(
+        "const W: i64 = 2\n",
+        "const CHOSEN: i64 = if W > 1 { 2 } else { 1 }\n",
+        "const WIDTHS: dict<Type, i64> = {type(0): 2, type(\"a\"): 3}\n",
+    );
+    let checked = module(&format!(
+        "{shared}\
+         fn named(x: list<i64, CHOSEN>, y: rolling_window<i64, CHOSEN>) {{}}\n\
+         fn queried(input: i64) -> i64 {{\n    \
+         var held: list<i64, WIDTHS[type(if W > 1 {{ 1 }} else {{ 2 }})]>\n    \
+         return input\n}}\n"
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+
+    for (source, code) in [
+        (
+            "fn local(input: i64) -> i64 {\n    \
+             var held: list<i64, if type(input) == type(0) { 2 } else { 1 }>\n    \
+             return input\n}\n",
+            "type/list.size",
+        ),
+        (
+            "fn grouped(x: list<i64, (if W > 1 { 2 } else { 1 })>) {}\n",
+            "type/list.size",
+        ),
+        (
+            "fn within(x: list<i64, 1 + (if W > 1 { 2 } else { 1 })>) {}\n",
+            "type/list.size",
+        ),
+        (
+            "struct Held { items: list<i64, if W == 2 { 2 } else { 1 }> }\n",
+            "type/list.size",
+        ),
+        (
+            "fn most(x: rolling_window<i64, if W == 2 { 2 } else { 1 }>) {}\n",
+            "type/rolling_window.size_kind",
+        ),
+        (
+            "fn least(x: rolling_window<i64, 4, if W == 2 { 2 } else { 1 }>) {}\n",
+            "type/rolling_window.size_kind",
+        ),
+    ] {
+        let checked = module(&format!("{shared}{source}"));
+        let found: Vec<_> = (checked.findings.iter())
+            .map(|found| (found.code.as_str(), found.primary.starts_with("if ")))
+            .collect();
+        assert_eq!(found, [(code, true)], "{source}{}", checked.report);
+    }
 }
 
 /// ERR-9, GEN-7l and GEN-7p: a size that fails with what an instance, a

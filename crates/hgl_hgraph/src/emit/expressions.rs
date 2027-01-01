@@ -27,11 +27,12 @@ use hgl_analyser::hir::{BinaryOperator, ErrorPart, Expr, ExprKind, Raise, Tenor,
 use hgl_analyser::{Detail, Scalar, Type};
 use hgl_diagnostics::Location;
 pub(super) use hgl_lower::code::null_only;
-use hgl_lower::code::{Calls, Constant, Flow, Taken, Tested, Value as Code, ValueKind, Values};
+use hgl_lower::code::{
+    Calls, Constant, Element, ElementHold, Flow, Taken, Tested, Value as Code, ValueKind, Values,
+};
 use hgl_lower::wire::property;
 
 use super::Emitter;
-use super::calls::changes;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
@@ -56,6 +57,7 @@ impl Emitter<'_> {
             program: self.program,
             locals: &scope.body.locals,
             reads: self,
+            shown: &scope.shown,
             selected_empty: self
                 .temporal
                 .as_ref()
@@ -94,10 +96,21 @@ impl Emitter<'_> {
         let boolean = Type::Scalar(Scalar::Bool);
         match &value.kind {
             K::Typed(expr) => self.typed_value(scope, expr),
+            K::Element(of) => self.element(scope, of, &value.ty, at),
+            K::Format(plan) => self.format_call(scope, plan, at),
             K::Call(call) => {
                 let written = self.call(scope, call, at);
                 scope.acted = true;
                 written
+            }
+            // GEN-8, TYPE-14. A specialized null must select the optional
+            // overload even when its payload is read in an untaken branch.
+            K::Literal(Constant::PlacedNull) => {
+                scope.acted |= value.fails;
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
+                };
+                format!("{ty}{{::std::nullopt}}")
             }
             K::Literal(Constant::Written(literal)) => {
                 scope.acted |= value.fails;
@@ -121,10 +134,24 @@ impl Emitter<'_> {
                 // even though argument ordering counts every named read.
                 scope.acted |= !Constant::simple_initializer(self.program, *module, *declaration);
                 self.piece.reach.uses.insert((*module, *declaration, None));
-                format!(
-                    "{}()",
-                    names::function(self.program, *module, *declaration, None)
-                )
+                let name = names::function(self.program, *module, *declaration, None);
+                // GEN-13, TYPE-10: a generic slot may know more list sizes
+                // than the named initializer. Keep the single UNIT-13 read.
+                let payload = match &value.ty {
+                    Type::Nullable(inner) => inner.as_ref(),
+                    ty => ty,
+                };
+                if matches!(payload, Type::List { .. })
+                    && let Detail::Constant(declared) =
+                        &self.program.modules[*module].details[*declaration]
+                    && declared != &value.ty
+                {
+                    let Some(target) = self.written_type(&value.ty, at) else {
+                        return "0".to_string();
+                    };
+                    return format!("::hglrt::sized_constant<{target}>({name}())");
+                }
+                format!("{name}()")
             }
             K::Literal(Constant::Member(module, declaration, member)) => {
                 let Some(Detail::Enum(read)) =
@@ -170,21 +197,54 @@ impl Emitter<'_> {
                 scope.acted = true;
                 written.unwrap_or_else(|| self.missing_reason(at, &reasons::VALUE_EXPRESSION))
             }
+            // GEN-6d, TYPE-14: construct the promised optional or success
+            // before a surrounding expression deduces its operand type.
+            K::Convert(of) if matches!(value.ty, Type::Nullable(_) | Type::Result { .. }) => {
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return "0".to_string();
+                };
+                // TYPE-8, TYPE-14: widen only a present payload to any.
+                if hgl_lower::types::is_nullable_any(&value.ty)
+                    && let Type::Nullable(payload) = &of.ty
+                    && payload.contains_window_delta()
+                {
+                    if !self.check_boxed_equality(payload, of.at) {
+                        return "0".to_string();
+                    }
+                    if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
+                        return format!("{ty}{{}}");
+                    }
+                    let Some(identity) = payload.identity() else {
+                        return self.missing_reason(at, &reasons::UNRESOLVED_TYPE_VALUE);
+                    };
+                    let operand = self.code_value(scope, of);
+                    return format!(
+                        "::hglrt::any::box_present<{}>({operand})",
+                        names::string(&identity)
+                    );
+                }
+                format!("{ty}{{{}}}", self.code_value(scope, of))
+            }
             K::Convert(of) if value.ty == Type::Scalar(Scalar::Any) => {
                 if !self.check_boxed_equality(&of.ty, of.at) {
                     return "0".to_string();
                 }
-                // GEN-8, TYPE-8: a specialized null has the parameter's
-                // nullable type. Template deduction cannot recover it
-                // from std::nullopt alone.
+                // TYPE-8. Template deduction needs a type for a bare null.
                 let mut operand = self.code_value(scope, of);
+                if !hgl_lower::types::is_nullable(&of.ty) {
+                    return self
+                        .window_box(&of.ty, &operand, of.at)
+                        .unwrap_or_else(|| format!("::{}::any{{{operand}}}", runtime::NAMESPACE));
+                }
                 if matches!(&of.kind, K::Literal(Constant::Written(Value::Null))) {
                     let Some(ty) = self.written_type(&of.ty, of.at) else {
                         return self.missing_reason(at, &reasons::VALUE_EXPRESSION);
                     };
                     operand = format!("{ty}{{{operand}}}");
                 }
-                format!("::{}::any::box_nullable({operand})", runtime::NAMESPACE)
+                self.window_box(&of.ty, &operand, of.at).unwrap_or_else(|| {
+                    format!("::{}::any::box_nullable({operand})", runtime::NAMESPACE)
+                })
             }
             K::Convert(of) => format!(
                 "static_cast<::hgraph::Float>({})",
@@ -245,14 +305,17 @@ impl Emitter<'_> {
                 format!("({left} {symbol} {right})")
             }
             K::Do(block, tail, _) if block.statements.is_empty() => match tail {
-                Some(tail) => self.code_value(scope, tail),
+                Some(tail) if self.accepts(&value.ty, tail) => self.code_value(scope, tail),
+                Some(_) => "0".to_string(),
                 None => self.missing_reason(at, &reasons::EMPTY_VALUE_BLOCK),
             },
             K::If(arms, Flow::Plain) => {
                 if !self.accepts(&boolean, &arms.cond) {
                     return "0".to_string();
                 }
-                let Some(ty) = self.written_type(&value.ty, at) else {
+                let Some(ty) = self.storage_type(&value.ty, at, |plan| {
+                    plan.recording_origins(value, &scope.body.locals)
+                }) else {
                     return "0".to_string();
                 };
                 let condition = self.code_value(scope, &arms.cond);
@@ -286,10 +349,22 @@ impl Emitter<'_> {
 
     /// ERR-12. The optional tested may live in a port or in configuration.
     fn test_null(&mut self, scope: &mut Scope, of: &Code, equal: bool, test: Tested) -> String {
+        let endpoint = match (test, of.expression()) {
+            (Tested::Binding(local), _) => Some(leaf(of, ExprKind::Local(local))),
+            (Tested::Optional, Some(expr)) => Some(expr.clone()),
+            _ => None,
+        };
+        if let Some(endpoint) = endpoint
+            && let Some(null) = self.null_mark(scope, &endpoint)
+        {
+            return if equal { null } else { format!("(!{null})") };
+        }
         let name = match test {
             Tested::Null | Tested::Present => {
                 let result = (test == Tested::Null) == equal;
-                if let ValueKind::Literal(Constant::Written(Value::Null)) = of.kind {
+                if let ValueKind::Literal(Constant::Written(Value::Null) | Constant::PlacedNull) =
+                    of.kind
+                {
                     return result.to_string();
                 }
                 let tested = match &of.kind {
@@ -314,8 +389,14 @@ impl Emitter<'_> {
                         scope.acted = true;
                         self.reader_value(scope, local, false, of.at)
                             .unwrap_or_else(|| {
-                                format!("::{}::nullable_value({name})", runtime::NAMESPACE)
+                                format!("::{}::checked_whole({name})", runtime::NAMESPACE)
                             })
+                    }
+                    // TIME-1, TIME-7: test the current optional, including
+                    // a null staged by an earlier write to the result.
+                    super::nodes::Role::Out => {
+                        scope.acted = true;
+                        self.temporal_read(&scope.body.locals[local].ty, super::nodes::OUT, of.at)
                     }
                     super::nodes::Role::Config => super::configuration::read(
                         self.program,
@@ -339,6 +420,30 @@ impl Emitter<'_> {
     }
 
     fn typed_value(&mut self, scope: &mut Scope, value: &Expr) -> String {
+        if let Some((place, written)) = &scope.read_as
+            && place == value
+        {
+            // EXPR-18: use the target bound after evaluating the right
+            // operand. Indexing and nullable receiver checks can fail
+            // (EXPR-7, GEN-20g).
+            scope.read = true;
+            if reads_an_element(place) || place.has_nullable_receiver() || !self.certain(value) {
+                scope.acted = true;
+            }
+            return written.clone();
+        }
+        // TYPE-14, GEN-8. Only evaluating the payload can have effects.
+        if let ExprKind::NullableValue(inner) = &value.kind {
+            let Some(ty) = self.written_type(&value.ty, value.at) else {
+                return "0".to_string();
+            };
+            // TYPE-8, OPS-2: a `T?` lifted to an `any?` boxes its payload.
+            if !self.check_any_conversion(&value.ty, inner) {
+                return "0".to_string();
+            }
+            let inner = self.expression(scope, inner);
+            return format!("{ty}({inner})");
+        }
         let written = self.expression_text(scope, value);
         if !self.certain(value) {
             scope.acted = true;
@@ -380,17 +485,6 @@ impl Emitter<'_> {
 
     /// The text of [`Self::expression`].
     fn expression_text(&mut self, scope: &mut Scope, value: &Expr) -> String {
-        if let Some((place, written)) = &scope.read_as
-            && place == value
-        {
-            // EXPR-18: use the target bound after evaluating the right
-            // operand. Looking up a list element can fail (EXPR-7).
-            scope.read = true;
-            if reads_an_element(place) || place.has_nullable_receiver() {
-                scope.acted = true;
-            }
-            return written.clone();
-        }
         if let Some(inner) = hgl_lower::code::struct_operand(value) {
             return self.struct_question(scope, value, inner);
         }
@@ -428,13 +522,7 @@ impl Emitter<'_> {
             return written;
         }
         match &value.kind {
-            // FMT-3: lowering leaves formatted text as it is written.
-            ExprKind::Call {
-                callee,
-                arguments,
-                text,
-                ..
-            } => self.format_call(scope, callee, arguments, text.as_deref(), value),
+            ExprKind::Call { .. } => self.missing_reason(value.at, &reasons::VALUE_CALL),
             ExprKind::Tuple(entries) => {
                 let Some(ty) = self.written_type(&value.ty, value.at) else {
                     return "0".to_string();
@@ -504,45 +592,9 @@ impl Emitter<'_> {
                         runtime::NAMESPACE
                     )
                 }
-                // EXPR-2: the list, then the index. Where they are held
-                // (`held_read`), the list is held first, and the element
-                // read is a value of its own. The list is held by
-                // reference only where it is what a local or a constant
-                // holds (`refers`) and the index changes nothing: any
-                // other may be part of a value that ends with its
-                // declaration, `[[7]][0]`.
-                of @ (Type::List { .. } | Type::Scalar(Scalar::Str | Scalar::Bytes))
-                    if self.held_read(base, index) =>
-                {
-                    if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
-                        return "0".to_string();
-                    }
-                    let Some(ty) = self.written_type(&value.ty, value.at) else {
-                        return "0".to_string();
-                    };
-                    let held = if self.refers(base) && !changes(index) {
-                        "const auto&"
-                    } else {
-                        "const auto"
-                    };
-                    let base = self.expression(scope, base);
-                    let index = self.expression(scope, index);
-                    scope.acted = true;
-                    let list = names::temporary("list", self.temporary());
-                    let at = names::temporary("index", self.temporary());
-                    format!(
-                        "[&]() -> {ty} {{ {held} {list} = {base}; const auto {at} = {index}; return {}({list}, {at}); }}()",
-                        element_read(of)
-                    )
-                }
-                of @ (Type::List { .. } | Type::Scalar(Scalar::Str | Scalar::Bytes)) => {
-                    if !self.check_any_conversion(&Type::Scalar(Scalar::I64), index) {
-                        return "0".to_string();
-                    }
-                    let base = self.expression(scope, base);
-                    let index = self.expression(scope, index);
-                    scope.acted = true;
-                    format!("{}({base}, {index})", element_read(of))
+                Type::List { .. } | Type::Scalar(Scalar::Str | Scalar::Bytes) => {
+                    let of = self.values(scope).indexed(base, index);
+                    self.element(scope, &of, &value.ty, value.at)
                 }
                 // ERR-6: a dictionary's value for a key (`composites`).
                 Type::Dict { .. } => self.dict_read(scope, value, base, index),
@@ -585,7 +637,7 @@ impl Emitter<'_> {
             }
             // ERR-4: `error(message: text, code: code)`, with no context.
             // EXPR-2: the two in the order written, named arguments in
-            // any order; where both may fail, or one runs statements,
+            // any order. Where both may fail or one may assign,
             // each is held in turn first.
             ExprKind::Error { message, code } => {
                 if !self.check_any_conversion(&Type::Scalar(Scalar::Str), message)
@@ -598,8 +650,10 @@ impl Emitter<'_> {
                 {
                     return "0".to_string();
                 }
-                let ordered = changes(message)
-                    || code.as_deref().is_some_and(changes)
+                let ordered = self.changes(scope, message)
+                    || code
+                        .as_deref()
+                        .is_some_and(|code| self.changes(scope, code))
                     || (self.may_fail_here(message)
                         && code.as_deref().is_some_and(|code| self.may_fail_here(code)));
                 let code_first = code
@@ -658,13 +712,6 @@ impl Emitter<'_> {
             ExprKind::Delta { arguments } => self.delta(scope, value, arguments),
             ExprKind::Sequence(entries) => self.set_literal(scope, value, entries),
             ExprKind::Pairs(entries) => self.dict_literal(scope, value, entries),
-            ExprKind::NullableValue(inner) => {
-                let Some(ty) = self.written_type(&value.ty, value.at) else {
-                    return "0".to_string();
-                };
-                let inner = self.expression(scope, inner);
-                format!("{ty}({inner})")
-            }
             ExprKind::ParentList(inner) => self.parent_list(scope, value, inner),
             // TYPE-7: `Side(1)`, `Side("buy")`.
             ExprKind::EnumFrom {
@@ -676,17 +723,15 @@ impl Emitter<'_> {
         }
     }
 
-    /// The entries of a tuple or a list, each as its place expects, in
-    /// the order written: C++ evaluates the entries of a braced list in
-    /// order (EXPR-13).
-    /// `ty{entries...}`, a tuple or a list, its entries evaluated in
-    /// the order written (EXPR-2). Where an entry after the first runs
-    /// statements, which may change what an earlier one reads, each is
-    /// first held as a value of its own, of its own type: `std::tuple`'s
-    /// constructor would copy an earlier entry only after the later ones
-    /// had run.
+    /// EXPR-2, EXPR-13, FN-15: C++ evaluates braced entries in order,
+    /// but a tuple constructor can copy references after the last entry
+    /// runs. Snapshot each value if a later entry can change it.
     pub(super) fn constructed(&mut self, scope: &mut Scope, ty: &str, entries: &[Expr]) -> String {
-        if !entries.iter().skip(1).any(changes) {
+        if !entries
+            .iter()
+            .skip(1)
+            .any(|value| self.changes(scope, value))
+        {
             let written: Vec<String> = entries
                 .iter()
                 .map(|entry| self.expression(scope, entry))
@@ -731,7 +776,9 @@ impl Emitter<'_> {
         if !complete && !matches!(expected, Type::Nullable(_)) {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_STATEMENTS);
         };
-        let Some(ty) = self.written_type(expected, value.at) else {
+        let Some(ty) = self.storage_type(expected, value.at, |plan| {
+            plan.recording_origins(value, &scope.body.locals)
+        }) else {
             return "0".to_string();
         };
         let mut text = format!("[&]() -> {ty} {{\n");
@@ -775,14 +822,16 @@ impl Emitter<'_> {
         {
             return self.missing_reason(value.at, &reasons::VALUE_BLOCK_RETURN);
         }
-        let Some(ty) = self.written_type(expected, value.at) else {
+        let Some(ty) = self.storage_type(expected, value.at, |plan| {
+            plan.recording_origins(value, &scope.body.locals)
+        }) else {
             return "0".to_string();
         };
         let held = names::temporary("chosen", self.temporary());
         let mut text = format!("::std::optional<{ty}> {held};\n");
         // The place an assignment writes is not what these statements write.
         let assigning = scope.assigning.take();
-        self.settled(scope, value, Some((&ty, &held)), 0, &mut text);
+        self.settled(scope, value, Some((expected, &ty, &held)), 0, &mut text);
         scope.assigning = assigning;
         scope.before.push(text);
         format!("{ty}(*::std::move({held}))")
@@ -842,6 +891,15 @@ impl Emitter<'_> {
         ty: &Type,
         at: Location,
     ) -> String {
+        // ERR-12, TST-16: the optional supplies the recording's exact
+        // type. A recording has no ordinary HGL type to name here.
+        if matches!(ty, Type::Trace { .. }) {
+            let place = self.source_location(at);
+            return format!(
+                "::{}::require_non_null({value}, {place})",
+                runtime::NAMESPACE
+            );
+        }
         let Some(ty) = self.written_type(ty, at) else {
             return "0".to_string();
         };
@@ -853,6 +911,44 @@ impl Emitter<'_> {
                 format!("::{library}::require_non_null<{ty}>({value}, {place})")
             }
         }
+    }
+
+    /// ERR-17.3: an index can be on a different line from its base.
+    pub(super) fn index_location(&mut self, index: &Expr) -> String {
+        self.location_argument(index.at)
+    }
+
+    /// An optional location for runtime operations with a default site.
+    pub(super) fn location_argument(&mut self, at: Location) -> String {
+        if self.position.is_some() {
+            format!(", {}", self.source_location(at))
+        } else {
+            String::new()
+        }
+    }
+
+    /// ERR-17.3-5. Enter the operation only when it is evaluated. Core
+    /// inherits the external call, including across nested core calls.
+    pub(super) fn located_call(&mut self, at: Location, call: String) -> String {
+        // ERR-17.3, FN-17: core may emit a helper for a user callback.
+        // Only operations written in core inherit the caller's location.
+        if self.position.is_none()
+            || self.program.core().is_some_and(|core| {
+                self.program.modules[core]
+                    .files
+                    .iter()
+                    .any(|file| file.file == at.file)
+            })
+        {
+            return call;
+        }
+        let Some(line) = self.line_directive(at) else {
+            return call;
+        };
+        format!(
+            "[&]() -> decltype(auto) {{\n{line}const ::hglrt::CallSite call_site_{{::std::source_location::current()}}; return {call};\n{}\n}}()",
+            super::RESTORE
+        )
     }
 
     /// GEN-20g, ERR-12: check the receiver at lookup and keep its payload writable.
@@ -884,7 +980,7 @@ impl Emitter<'_> {
                 Some(identity) => format!(
                     "::hglrt::type_value{{{}, {}}}",
                     names::string(&identity),
-                    names::string(&ty.canonical_spelling()),
+                    names::string(&ty.reflected_spelling(self.program)),
                 ),
                 None => self.missing_reason(at, &reasons::UNRESOLVED_TYPE_VALUE),
             },
@@ -985,6 +1081,21 @@ impl Emitter<'_> {
         ))
     }
 
+    /// TYPE-8, TYPE-11, TYPE-16b: the C++ sample list cannot distinguish
+    /// window bounds. Use the same normalized identity as a Type value.
+    fn window_box(&mut self, ty: &Type, operand: &str, at: Location) -> Option<String> {
+        if !ty.contains_window_delta() {
+            return None;
+        }
+        let Some(identity) = ty.identity() else {
+            return Some(self.missing_reason(at, &reasons::UNRESOLVED_TYPE_VALUE));
+        };
+        Some(format!(
+            "::hglrt::any::box_typed<{}>({operand})",
+            names::string(&identity)
+        ))
+    }
+
     /// Guard against ill-typed input when emission continues after an
     /// analyser error (TYPE-8, TYPE-14).
     pub(super) fn check_any_conversion(&mut self, expected: &Type, value: &Expr) -> bool {
@@ -1001,12 +1112,11 @@ impl Emitter<'_> {
         at: Location,
     ) -> bool {
         let any = Type::Scalar(Scalar::Any);
-        let nullable_any = |ty: &Type| matches!(ty, Type::Nullable(inner) if **inner == any);
-        let delta = |ty: &Type| matches!(ty, Type::Delta(inner) if nullable_any(inner));
+        let delta = |ty: &Type| matches!(ty, Type::Delta(inner) if hgl_lower::types::is_nullable_any(inner));
         let boxed = |ty: &Type| *ty == any || delta(ty);
         let optional = matches!(expected, Type::Nullable(inner) if boxed(inner));
-        if boxed(expected) && (is_null || matches!(value_ty, Type::Nullable(_)))
-            || (*value_ty == any || nullable_any(value_ty))
+        if boxed(expected) && (is_null || hgl_lower::types::is_nullable(value_ty))
+            || (*value_ty == any || hgl_lower::types::is_nullable_any(value_ty))
                 && *expected != Type::Unknown
                 && !boxed(expected)
                 && !optional
@@ -1018,12 +1128,18 @@ impl Emitter<'_> {
             );
             return false;
         }
-        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(value_ty, at)
+        // TYPE-8, TYPE-14: widening to any? boxes only a present payload.
+        // A whole nullable going into any has its own Convert expression.
+        let payload = match value_ty {
+            Type::Nullable(inner) if optional => inner.as_ref(),
+            _ => value_ty,
+        };
+        !(boxed(expected) || optional) || is_null || self.check_boxed_equality(payload, at)
     }
 
     /// `left == right` or `left != right` where at least one operand is
     /// `any` and neither is `null` or nullable (TYPE-8, OPS-2). Evaluation
-    /// order follows EXPR-2: when either side runs statements or both may
+    /// order follows EXPR-2: when either side may assign or both may
     /// fail, both operands are held in source order first.
     fn any_equality(
         &mut self,
@@ -1045,24 +1161,27 @@ impl Emitter<'_> {
             || self.written_type(&right.ty, right.at).is_none()
             || !self.check_boxed_equality(&left.ty, left.at)
             || !self.check_boxed_equality(&right.ty, right.at)
+            || (Self::compares_argument_boxes(left, right)
+                && !self.check_argument_boxes(left, right))
         {
             return Some("0".to_string());
         }
         let symbol = if equal { "==" } else { "!=" };
-        let ordered = changes(left)
-            || changes(right)
+        let ordered = self.changes(scope, left)
+            || self.changes(scope, right)
             || (self.may_fail_here(left) && self.may_fail_here(right));
         let left_text = self.expression(scope, left);
         let right_text = self.expression(scope, right);
-        let boxed = |ty: &Type, text: String| {
-            if is_any(ty) {
+        let mut boxed = |value: &Expr, text: String| {
+            if is_any(&value.ty) {
                 text
             } else {
-                format!("::{}::any({text})", runtime::NAMESPACE)
+                self.window_box(&value.ty, &text, value.at)
+                    .unwrap_or_else(|| format!("::{}::any({text})", runtime::NAMESPACE))
             }
         };
-        let left_boxed = boxed(&left.ty, left_text);
-        let right_boxed = boxed(&right.ty, right_text);
+        let left_boxed = boxed(left, left_text);
+        let right_boxed = boxed(right, right_text);
         if !ordered {
             return Some(format!("({left_boxed} {symbol} {right_boxed})"));
         }
@@ -1075,13 +1194,72 @@ impl Emitter<'_> {
         ))
     }
 
-    /// True where an element read of the list `base` at `index` holds the
-    /// list, then the index, before it reads, so that they are evaluated in
-    /// that order (EXPR-2): where either runs statements, which may change
-    /// what the other reads, and where both may fail, which C++ would
-    /// evaluate in either order. The element read is then a value of its own.
-    pub(super) fn held_read(&self, base: &Expr, index: &Expr) -> bool {
-        hgl_lower::code::Reads::held_read(self, base, index)
+    /// EXPR-2, EXPR-7. A held read returns a copy, since its container
+    /// may be a temporary. A borrowed window parameter needs a snapshot
+    /// when the index can change what it reads (TYPE-11).
+    fn element(&mut self, scope: &mut Scope, of: &Element, result: &Type, at: Location) -> String {
+        if !self.check_any_type(
+            &Type::Scalar(Scalar::I64),
+            &of.index.ty,
+            of.index.null_only,
+            of.site,
+        ) {
+            return "0".to_string();
+        }
+        let read = element_read(&of.list.ty);
+        let site = self.location_argument(of.site);
+        if of.hold == ElementHold::Inline {
+            let base = self.index_operand(scope, &of.list);
+            let index = self.code_value(scope, &of.index);
+            scope.acted = true;
+            return format!("{read}({base}, {index}{site})");
+        }
+        let Some(ty) = self.written_type(result, at) else {
+            return "0".to_string();
+        };
+        let (mut base, index) = if of.index_first {
+            let index = self.code_value(scope, &of.index);
+            (self.index_operand(scope, &of.list), index)
+        } else {
+            (
+                self.index_operand(scope, &of.list),
+                self.code_value(scope, &of.index),
+            )
+        };
+        scope.acted = true;
+        let held = if of.hold == ElementHold::Borrow {
+            "const auto&"
+        } else if of
+            .list
+            .local()
+            .is_some_and(|local| scope.window_lists.contains(&local))
+        {
+            base = format!("::{}::list_operand_snapshot({base})", runtime::NAMESPACE);
+            "const auto&"
+        } else {
+            "const auto"
+        };
+        let list = names::temporary("list", self.temporary());
+        let position = names::temporary("index", self.temporary());
+        let container = format!("{held} {list} = {base};");
+        let key = format!("const auto {position} = {index};");
+        let (first, second) = if of.index_first {
+            (key, container)
+        } else {
+            (container, key)
+        };
+        format!("[&]() -> {ty} {{ {first} {second} return {read}({list}, {position}{site}); }}()")
+    }
+
+    /// EXPR-2, FN-15: use the same effects as lowered value code.
+    pub(super) fn changes(&self, scope: &Scope, value: &Expr) -> bool {
+        hgl_lower::calls::changes_in_scope(self.program, &scope.body.locals, value)
+    }
+
+    /// EXPR-2, EXPR-7: evaluate the operands in order when one can
+    /// change what the other reads or both can fail.
+    pub(super) fn held_read(&self, scope: &Scope, base: &Expr, index: &Expr) -> bool {
+        hgl_lower::code::Reads::held_read(self, self.program, &scope.body.locals, base, index)
     }
 }
 
@@ -1149,7 +1327,7 @@ fn temporal_literal(temporal: &hgl_analyser::hir::Temporal, ty: &Type) -> Option
             ))
         }
         Type::Scalar(Scalar::Datetime) => {
-            let micros = instant(temporal)?;
+            let micros = temporal.epoch_micros()?;
             Some(format!(
                 "::hgraph::DateTime{{::std::chrono::microseconds{{{micros}}}}}"
             ))
@@ -1176,7 +1354,7 @@ fn temporal_literal(temporal: &hgl_analyser::hir::Temporal, ty: &Type) -> Option
             ))
         }
         Type::Scalar(Scalar::ZonedDatetime) => {
-            let micros = instant(temporal)?;
+            let micros = temporal.epoch_micros()?;
             let zone = temporal.zone.as_deref()?;
             let offset = i64::from(temporal.offset?) * 60;
             Some(format!(
@@ -1186,48 +1364,5 @@ fn temporal_literal(temporal: &hgl_analyser::hir::Temporal, ty: &Type) -> Option
             ))
         }
         _ => None,
-    }
-}
-
-/// The instant a literal with a date, a time and an offset writes, in
-/// microseconds from the epoch in UTC.
-fn instant(temporal: &hgl_analyser::hir::Temporal) -> Option<i64> {
-    let date = temporal.date?;
-    let time = temporal.time?;
-    let offset = i64::from(temporal.offset?);
-    let days = days_from_civil(
-        i64::from(date.year),
-        i64::from(date.month),
-        i64::from(date.day),
-    );
-    let seconds = days * 86_400
-        + i64::from(time.hour) * 3_600
-        + i64::from(time.minute) * 60
-        + i64::from(time.second)
-        - offset * 60;
-    Some(seconds * 1_000_000 + i64::from(time.microsecond))
-}
-
-/// The days from 1970-01-01 to the Gregorian date `year-month-day`
-/// (Howard Hinnant's `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let of_era = year - era * 400;
-    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    era * 146_097 + of_cycle - 719_468
-}
-
-#[cfg(test)]
-mod tests {
-    use super::days_from_civil;
-
-    #[test]
-    fn days_are_counted_from_the_epoch() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
-        assert_eq!(days_from_civil(1969, 12, 31), -1);
-        assert_eq!(days_from_civil(2026, 9, 3), 20_699);
     }
 }

@@ -5,6 +5,7 @@
 use std::{marker::PhantomData, mem::offset_of};
 
 use super::{LayoutId, Off, Stamped, Stored};
+use crate::composite::{Both, InPlace, Row};
 use crate::table::endpoint::{Dict, Key};
 
 /// What a node has in a frame: its output, which others read, and its own.
@@ -54,6 +55,13 @@ impl<T: Stored> Link<T> {
         self.split
     }
 
+    /// The value of the output, beside its stamp.
+    pub(crate) fn inside(self) -> Spot<T> {
+        let value = self.at + Stamped::<T>::VALUE as u32;
+        let link = Link::new(self.layout, value, self.levels, self.split);
+        Spot(link, PhantomData)
+    }
+
     /// The same place, for a reader in a graph inside this one.
     pub(crate) fn inner(self) -> Self {
         let levels = self.levels.checked_add(1);
@@ -94,5 +102,47 @@ impl<T: Stored, U: Stored, S: Stored> Off<ResolverNode<T, U, S>> {
         let stop = self.at + offset_of!(ResolverNode<T, U, S>, own.own.out) as u32;
         let stamp = |at| Link::new(Some(self.layout), at, 0, None);
         (stamp(self.second().at), stamp(stop))
+    }
+}
+
+/// Where a `T` lies inside an output: its value or a part of that (TYPE-5).
+pub struct Spot<T>(Link<()>, PhantomData<fn(T) -> T>);
+
+impl<T> Spot<T> {
+    /// A field of it, whose offset the caller has from the type of `T`.
+    fn field<U>(self, offset: usize) -> Spot<U> {
+        let at = self.0.at + offset as u32;
+        Spot(Link { at, ..self.0 }, PhantomData)
+    }
+}
+
+impl<P> Spot<InPlace<P>> {
+    pub(crate) fn parts(self) -> Spot<P> {
+        self.field(offset_of!(InPlace<P>, 0))
+    }
+}
+
+impl<A, B> Spot<Both<A, B>> {
+    pub(crate) fn first(self) -> Spot<A> {
+        self.field(offset_of!(Both<A, B>, first))
+    }
+
+    pub(crate) fn rest(self) -> Spot<B> {
+        self.field(offset_of!(Both<A, B>, rest))
+    }
+}
+
+impl<T, const N: usize> Spot<Row<T, N>> {
+    pub(crate) fn nth(self, nth: usize) -> Spot<T> {
+        assert!(nth < N, "a row has no such element");
+        self.field(offset_of!(Row<T, N>, 0) + nth * size_of::<T>())
+    }
+}
+
+impl<T: Stored> Spot<Stamped<T>> {
+    /// The part as an output of its own.
+    pub(crate) fn link(self) -> Link<T> {
+        let Spot(at, _) = self;
+        Link::new(at.layout, at.at, at.levels, at.split)
     }
 }

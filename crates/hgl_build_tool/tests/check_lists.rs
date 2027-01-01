@@ -3,6 +3,8 @@
 
 #[path = "../src/list_checks/checkout.rs"]
 mod checkout;
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 #[path = "support/repository.rs"]
 mod repository;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -45,6 +47,25 @@ fn a_staged_pin_selects_the_checks_and_names_the_stale_checkout() -> Result<()> 
     Ok(())
 }
 
+/// #2847: even a readable base in the enclosing repository is unrelated.
+#[test]
+fn a_packed_tree_never_uses_the_parent_checkout() -> Result<()> {
+    let parent = repository()?;
+    let root = parent.path();
+    std::fs::write(root.join("layers.toml"), "parent")?;
+    git(root, &["add", "layers.toml"]);
+    git(root, &["commit", "-qm", "base"]);
+    git(root, &["branch", "-M", "main"]);
+    assert_eq!(
+        checkout::base_file(root, "main", "layers.toml")?.1,
+        "parent"
+    );
+    let packed = tempfile::tempdir_in(root)?;
+    let error = checkout::base_file(packed.path(), "main", "layers.toml").unwrap_err();
+    assert!(error.contains("--pins or --no-pins"), "{error}");
+    Ok(())
+}
+
 mod sources {
     //! Run the real tool in a source tree. Only Cargo and Git are stand-ins.
 
@@ -54,8 +75,11 @@ mod sources {
     use std::process::{Command, Output};
 
     fn script(path: &Path, body: &str) {
-        fs::write(path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::executable::publish_executable(
+            path,
+            format!("#!/bin/sh\nset -eu\n{body}\n").as_bytes(),
+            fs::Permissions::from_mode(0o755),
+        );
     }
 
     fn check(root: &Path, names: &[&str], cargo: &str) -> Output {
@@ -64,14 +88,7 @@ mod sources {
             &root.join("cargo"),
             &format!("echo \"$@\" >> args\n{cargo}"),
         );
-        // The tester puts the relocated tool one directory above the harness.
-        let exe = std::env::current_exe().unwrap();
-        let packed = exe.parent().unwrap().join("../hgl_build_tool");
-        let tool = if packed.is_file() {
-            packed
-        } else {
-            env!("CARGO_BIN_EXE_hgl_build_tool").into()
-        };
+        let tool = hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool");
         let git_log = root.join("git.calls");
         let output = Command::new(tool)
             .current_dir(root)
@@ -92,6 +109,37 @@ mod sources {
         shift
         for name do echo "test $name ... ok"; done
     "#;
+
+    /// #2548: cargo run sets the tool's manifest directory. Each local
+    /// prebuilt harness needs its own compiled fallback instead.
+    #[test]
+    fn prebuilt_checks_do_not_inherit_the_tools_manifest() {
+        let tree = tempfile::tempdir().unwrap();
+        let root = tree.path();
+        let manifest = root.join("crates/hgl_build_tool");
+        fs::create_dir_all(&manifest).unwrap();
+        for (krate, target) in [
+            ("hgl_analyser", "analyser_declarations"),
+            ("hgl_cli", "check"),
+        ] {
+            fs::create_dir(root.join("crates").join(krate)).unwrap();
+            script(
+                &root.join(format!("{krate}-test-{target}")),
+                &format!(
+                    r#"test -z "${{CARGO_MANIFEST_DIR+x}}"
+{PASS}"#
+                ),
+            );
+        }
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"))
+            .env_remove("HGL_TEST_ROOT")
+            .env("CARGO_MANIFEST_DIR", manifest)
+            .args(["check-lists", "--pins", "--programs"])
+            .arg(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 
     #[test]
     fn without_git_mixed_targets_stay_with_their_packages() {

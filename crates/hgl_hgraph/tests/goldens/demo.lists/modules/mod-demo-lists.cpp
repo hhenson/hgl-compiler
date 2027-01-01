@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-lists.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::lists_hgl::m_
@@ -16,19 +17,19 @@ struct impl_
     {
         // when, line 11 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(count_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(count_hgl), 0, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::hglrt::list<::hgraph::Int>{});
                 return;
             }
-            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(::hglrt::checked_value(count_hgl), 0))
+            if (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d113_::of_i64_hgl(::hglrt::checked_whole(count_hgl), 0))
             {
-                ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict<::hgraph::Int, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}, ::hglrt::checked_value(count_hgl)));
+                ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict<::hgraph::Int, ::hgraph::Int>{}, ::hglrt::set<::hgraph::Int>{}, ::hglrt::checked_whole(count_hgl)));
                 return;
             }
             [[maybe_unused]] ::hglrt::list<::hgraph::Int> made_hgl = ::hglrt::list<::hgraph::Int>{};
             [[maybe_unused]] ::hgraph::Int next_hgl = 0;
-            while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d111_::of_i64_hgl(next_hgl, ::hglrt::checked_value(count_hgl)))
+            while (::hgl::core_hgl::m_::c_::i_::lt_1_1T_1T_1hgl_d113_::of_i64_hgl(next_hgl, ::hglrt::checked_whole(count_hgl)))
             {
                 ::hglrt::fn_append<::hgraph::Int>(made_hgl, ::hglrt::add__i64_i64(next_hgl, 1));
                 next_hgl = ::hglrt::add__i64_i64(next_hgl, 1);
@@ -44,7 +45,7 @@ namespace w_
 // readings(count: i64) -> list<i64> (node), module demo.lists, line 10
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> readings_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> count_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::readings_hgl::impl_>(wiring_, count_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::readings_hgl::impl_>(wiring_, count_hgl);
 }
 }  // namespace w_
 
@@ -129,10 +130,11 @@ struct impl_
     // The call of `sum` on line 51, lifted (FN-6).
     struct lifted_01_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lists:sum";
         static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::lists_hgl::m_::sum_hgl(::hglrt::checked_whole(values_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::lists_hgl::m_::sum_hgl(::hglrt::checked_whole(values_hgl)));
             return;
         }
     };
@@ -147,7 +149,7 @@ struct impl_
     {
         ::hglrt::check_graph_body(call_site_);
         const auto port_00_ = ::hgl::demo_hgl::lists_hgl::m_::w_::readings_hgl(wiring_, count_hgl);
-        return ::hgraph::wire<lifted_01_>(wiring_, port_00_);
+        return ::hglrt::shared_node<lifted_01_>(wiring_, port_00_);
     }
 };
 }  // namespace n_::total_hgl
@@ -182,7 +184,7 @@ namespace w_
 // changes(values: list<i64>) -> list<i64> (node), module demo.lists, line 54
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> changes_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::changes_hgl::impl_>(wiring_, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::changes_hgl::impl_>(wiring_, values_hgl);
 }
 }  // namespace w_
 
@@ -225,7 +227,7 @@ struct impl_
     {
         // when, line 62 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::hgraph::Int, 2>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{::hglrt::checked_value(slot_hgl), ::hglrt::checked_value(reading_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
+            ::hglrt::publish(out_, ::hglrt::list_delta_of<::std::array<::hgraph::Int, 2>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{::hglrt::checked_whole(slot_hgl), ::hglrt::checked_whole(reading_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
             return;
         }
     }
@@ -236,7 +238,7 @@ namespace w_
 // set_slot(slot: i64, reading: i64) -> list<i64, 2> (node), module demo.lists, line 61
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> set_slot_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> slot_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> reading_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::set_slot_hgl::impl_>(wiring_, slot_hgl, reading_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::set_slot_hgl::impl_>(wiring_, slot_hgl, reading_hgl);
 }
 }  // namespace w_
 
@@ -252,7 +254,7 @@ struct impl_
         // when, line 67 (TIME-3)
         if (::hglrt::fn_modified(probe_hgl))
         {
-            ::hglrt::publish(out_, ::std::array<::hgraph::Bool, 3>{::hglrt::fn_valid(pair_hgl), ::hglrt::fn_all_valid(pair_hgl), ::hglrt::fn_valid(::hglrt::child(pair_hgl, ::hglrt::checked_value(slot_hgl)))});
+            ::hglrt::publish(out_, ::std::array<::hgraph::Bool, 3>{::hglrt::fn_valid(pair_hgl), ::hglrt::fn_all_valid(pair_hgl), ::hglrt::fn_valid(::hglrt::child(pair_hgl, ::hglrt::checked_whole(slot_hgl)))});
             return;
         }
     }
@@ -263,7 +265,7 @@ namespace w_
 // probe_pair(probe: bool, pair: list<i64, 2>, slot: i64) -> list<bool, 3> (node), module demo.lists, line 66
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Bool>, 3>> probe_pair_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> slot_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::probe_pair_hgl::impl_>(wiring_, probe_hgl, pair_hgl, slot_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::probe_pair_hgl::impl_>(wiring_, probe_hgl, pair_hgl, slot_hgl);
 }
 }  // namespace w_
 
@@ -310,10 +312,10 @@ struct impl_
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::In<"slot", ::hgraph::TS<::hgraph::Int>> slot_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.0", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_0_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         [[maybe_unused]] const bool input_held_0_ = ((input_count_0_.valid() ? static_cast<::hgraph::Int>(input_count_0_.value()) : ::hgraph::Int{0}) - (input_observer_0_.modified() ? 1 : 0)) > 0;
-        if ((input_observer_0_.modified()) && !((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)) || (::hglrt::fn_is_active(slot_hgl) && ::hglrt::ticked(slot_hgl)))) return;
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)) || (::hglrt::fn_is_active(slot_hgl) && ::hglrt::ticked(slot_hgl)))) return;
         // when, line 77 (TIME-3)
         {
-            out_.set(::hglrt::checked_whole(::hglrt::child(pair_hgl, ::hglrt::checked_value(slot_hgl))));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(::hglrt::child(pair_hgl, ::hglrt::checked_whole(slot_hgl))));
             return;
         }
     }
@@ -324,7 +326,7 @@ namespace w_
 // read_slot(pair: list<i64, 2>, slot: i64) -> i64 (node), module demo.lists, line 76
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> read_slot_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> slot_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::read_slot_hgl::impl_>(wiring_, pair_hgl, slot_hgl, pair_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>::wire(wiring_, pair_hgl));
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::read_slot_hgl::impl_>(wiring_, pair_hgl, slot_hgl, pair_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>::wire(wiring_, pair_hgl));
 }
 }  // namespace w_
 
@@ -370,10 +372,11 @@ struct impl_
     // The call of `span` on line 87, lifted (FN-6).
     struct lifted_02_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lists:span";
         static void eval([[maybe_unused]] ::hgraph::In<"low", ::hgraph::TS<::hgraph::Int>> low_hgl, [[maybe_unused]] ::hgraph::In<"high", ::hgraph::TS<::hgraph::Int>> high_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::lists_hgl::m_::span_hgl(::hglrt::checked_value(low_hgl), ::hglrt::checked_value(high_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::lists_hgl::m_::span_hgl(::hglrt::checked_whole(low_hgl), ::hglrt::checked_whole(high_hgl)));
             return;
         }
     };
@@ -390,7 +393,7 @@ struct impl_
         [[maybe_unused]] const ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl = ::hgl::demo_hgl::lists_hgl::m_::w_::set_slot_hgl(wiring_, slot_hgl, reading_hgl);
         const auto port_00_ = ::hglrt::element_port(pair_hgl, 0);
         const auto port_01_ = ::hglrt::element_port(pair_hgl, 1);
-        return ::hgraph::wire<lifted_02_>(wiring_, port_00_, port_01_);
+        return ::hglrt::shared_node<lifted_02_>(wiring_, port_00_, port_01_);
     }
 };
 }  // namespace n_::span_of_hgl
@@ -414,9 +417,9 @@ struct impl_
     {
         // when, line 92 (TIME-3)
         {
-            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_first_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::hglrt::checked_value(value_hgl), ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
-            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
-            if (::hglrt::checked_value(first_hgl))
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_first_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::hglrt::checked_whole(value_hgl), ::std::nullopt}, ::hglrt::set<::hgraph::Int>{});
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_whole(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
+            if (::hglrt::checked_whole(first_hgl))
             {
                 ::hglrt::publish(out_, only_first_hgl);
                 return;
@@ -432,7 +435,7 @@ namespace w_
 // set_part(first: bool, value: i64) -> tuple<i64, i64> (node), module demo.lists, line 91
 ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> set_part_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> first_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::set_part_hgl::impl_>(wiring_, first_hgl, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::set_part_hgl::impl_>(wiring_, first_hgl, value_hgl);
 }
 }  // namespace w_
 
@@ -459,7 +462,7 @@ namespace w_
 // part_validity(probe: bool, parts: tuple<i64, i64>) -> list<bool, 2> (node), module demo.lists, line 100
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Bool>, 2>> part_validity_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> probe_hgl, ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> parts_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::part_validity_hgl::impl_>(wiring_, probe_hgl, parts_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::part_validity_hgl::impl_>(wiring_, probe_hgl, parts_hgl);
 }
 }  // namespace w_
 
@@ -506,11 +509,11 @@ struct impl_
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.0", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_0_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
         [[maybe_unused]] const bool input_held_0_ = ((input_count_0_.valid() ? static_cast<::hgraph::Int>(input_count_0_.value()) : ::hgraph::Int{0}) - (input_observer_0_.modified() ? 1 : 0)) > 0;
-        if ((input_observer_0_.modified()) && !((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
         // when, line 109 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child(pair_hgl, 0)))
         {
-            out_.set(::hglrt::checked_whole(::hglrt::child(pair_hgl, 0)));
+            ::hglrt::publish(out_, ::hglrt::checked_whole(::hglrt::child(pair_hgl, 0)));
             return;
         }
     }
@@ -521,7 +524,7 @@ namespace w_
 // first_of(pair: list<i64, 2>) -> i64 (node), module demo.lists, line 108
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> first_of_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::first_of_hgl::impl_>(wiring_, pair_hgl, pair_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>::wire(wiring_, pair_hgl));
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::first_of_hgl::impl_>(wiring_, pair_hgl, pair_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>::wire(wiring_, pair_hgl));
 }
 }  // namespace w_
 
@@ -568,12 +571,12 @@ struct impl_
     static void eval([[maybe_unused]] ::hgraph::In<"pair", ::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl, [[maybe_unused]] ::hgraph::In<"hgl.designation.input.0", ::hgraph::REF<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_observer_0_, [[maybe_unused]] ::hgraph::In<"hgl.designation.count.0", ::hgraph::TS<::hgraph::Int>, ::hgraph::InputActivity::Passive, ::hgraph::InputValidity::Unchecked> input_count_0_, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
         [[maybe_unused]] const bool input_held_0_ = ((input_count_0_.valid() ? static_cast<::hgraph::Int>(input_count_0_.value()) : ::hgraph::Int{0}) - (input_observer_0_.modified() ? 1 : 0)) > 0;
-        if ((input_observer_0_.modified()) && !((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
+        if (!((::hglrt::fn_is_active(pair_hgl) && ::hglrt::fn_modified(pair_hgl, input_observer_0_, input_held_0_)))) return;
         // when, line 116 (TIME-3)
         if (::hglrt::fn_valid(::hglrt::child(pair_hgl, 1)))
         {
             [[maybe_unused]] const ::hglrt::result<::hgraph::Int> change_hgl = ::hglrt::fn_delta_value_checked(::hglrt::child(pair_hgl, 1), input_observer_0_, input_held_0_);
-            out_.set(((change_hgl).has_value() && (::hglrt::fn_last_modified(::hglrt::child(pair_hgl, 1))).has_value()));
+            ::hglrt::publish(out_, ((change_hgl).has_value() && (::hglrt::fn_last_modified(::hglrt::child(pair_hgl, 1))).has_value()));
             return;
         }
     }
@@ -584,7 +587,7 @@ namespace w_
 // second_delta(pair: list<i64, 2>) -> bool (node), module demo.lists, line 115
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> second_delta_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> pair_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::second_delta_hgl::impl_>(wiring_, pair_hgl, pair_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>::wire(wiring_, pair_hgl));
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::second_delta_hgl::impl_>(wiring_, pair_hgl, pair_hgl, ::hglrt::DesignationCount<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>>::wire(wiring_, pair_hgl));
 }
 }  // namespace w_
 
@@ -627,12 +630,12 @@ struct impl_
     {
         // when, line 127 (TIME-3)
         {
-            if (::hglrt::checked_value(head_hgl))
+            if (::hglrt::checked_whole(head_hgl))
             {
-                ::hglrt::publish(out_, ::std::tuple<::hgraph::Int, ::hgraph::Int>{::hglrt::checked_value(value_hgl), 0});
+                ::hglrt::publish(out_, ::std::tuple<::hgraph::Int, ::hgraph::Int>{::hglrt::checked_whole(value_hgl), 0});
                 return;
             }
-            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_value(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
+            [[maybe_unused]] const ::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int> only_second_hgl = ::hglrt::tuple_delta_of<::hglrt::tuple_delta<::std::tuple<::hgraph::Int, ::hgraph::Int>, ::hgraph::Int, ::hgraph::Int>>(::std::tuple<::std::optional<::hgraph::Int>, ::std::optional<::hgraph::Int>>{::std::nullopt, ::hglrt::checked_whole(value_hgl)}, ::hglrt::set<::hgraph::Int>{});
             ::hglrt::publish(out_, only_second_hgl);
             return;
         }
@@ -644,7 +647,7 @@ namespace w_
 // whole_or_part(head: bool, value: i64) -> tuple<i64, i64> (node), module demo.lists, line 126
 ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> whole_or_part_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> head_hgl, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> value_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::whole_or_part_hgl::impl_>(wiring_, head_hgl, value_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::whole_or_part_hgl::impl_>(wiring_, head_hgl, value_hgl);
 }
 }  // namespace w_
 
@@ -657,11 +660,12 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"parts", ::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> parts_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
     {
+        if (!((::hglrt::fn_is_active(parts_hgl) && ::hglrt::ticked(parts_hgl)))) return;
         // when, line 135 (TIME-3)
         if (::hglrt::fn_all_valid(parts_hgl))
         {
-            [[maybe_unused]] const ::std::tuple<::hgraph::Int, ::hgraph::Int> whole_hgl = ::hglrt::whole_value(parts_hgl);
-            out_.set([&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_value(::hglrt::child<1>(parts_hgl)); const ::hgraph::Int& argument_01_ = ::hglrt::tuple_position<0>(whole_hgl); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
+            [[maybe_unused]] const ::std::tuple<::hgraph::Int, ::hgraph::Int> whole_hgl = ::hglrt::checked_whole(parts_hgl);
+            ::hglrt::publish(out_, [&] { const ::hgraph::Int argument_00_ = ::hglrt::checked_whole(::hglrt::child<1>(parts_hgl)); const ::hgraph::Int& argument_01_ = ::hglrt::tuple_position<0>(whole_hgl); return ::hglrt::add__i64_i64(argument_00_, argument_01_); }());
             return;
         }
     }
@@ -672,7 +676,7 @@ namespace w_
 // part_sum(parts: tuple<i64, i64>) -> i64 (node), module demo.lists, line 134
 ::hgraph::Port<::hgraph::TS<::hgraph::Int>> part_sum_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::UnNamedTSB<::hgraph::Field<"0", ::hgraph::TS<::hgraph::Int>>, ::hgraph::Field<"1", ::hgraph::TS<::hgraph::Int>>>> parts_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::part_sum_hgl::impl_>(wiring_, parts_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::part_sum_hgl::impl_>(wiring_, parts_hgl);
 }
 }  // namespace w_
 
@@ -715,12 +719,12 @@ struct impl_
     {
         // when, line 145 (TIME-3)
         {
-            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_value(count_hgl), 0, 0.0, 0.0))
+            if (::hglrt::eq__i64_i64_f64_f64(::hglrt::checked_whole(count_hgl), 0, 0.0, 0.0))
             {
                 ::hglrt::publish(out_, ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1}, ::hglrt::list<::hgraph::Int>{}});
                 return;
             }
-            ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hglrt::list<::hgraph::Int>>>(::hglrt::dict_of<::hgraph::Int, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>({{1, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{0, ::hglrt::checked_value(count_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
+            ::hglrt::publish(out_, ::hglrt::list_delta_of<::hglrt::list<::hglrt::list<::hgraph::Int>>>(::hglrt::dict_of<::hgraph::Int, ::hglrt::list_delta<::hglrt::list<::hgraph::Int>>>({{1, ::hglrt::list_delta_of<::hglrt::list<::hgraph::Int>>(::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{0, ::hglrt::checked_whole(count_hgl)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt)}}), ::hglrt::set<::hgraph::Int>{}, ::std::nullopt));
             return;
         }
     }
@@ -731,7 +735,7 @@ namespace w_
 // nested(count: i64) -> list<list<i64>> (node), module demo.lists, line 144
 ::hgraph::Port<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> nested_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> count_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::nested_hgl::impl_>(wiring_, count_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::nested_hgl::impl_>(wiring_, count_hgl);
 }
 }  // namespace w_
 
@@ -744,6 +748,7 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TSL<::hgraph::TS<::hgraph::Bool>, 3>> out_)
     {
+        if (!((::hglrt::fn_is_active(values_hgl) && ::hglrt::ticked(values_hgl)))) return;
         // when, line 152 (TIME-3)
         {
             ::hglrt::publish(out_, ::std::array<::hgraph::Bool, 3>{::hglrt::fn_valid(::hglrt::child(values_hgl, 1)), ::hglrt::fn_all_valid(values_hgl), ::hglrt::fn_valid(::hglrt::child(::hglrt::child(values_hgl, 1), 0))});
@@ -757,7 +762,7 @@ namespace w_
 // nested_valid(values: list<list<i64>>) -> list<bool, 3> (node), module demo.lists, line 151
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Bool>, 3>> nested_valid_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::nested_valid_hgl::impl_>(wiring_, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::nested_valid_hgl::impl_>(wiring_, values_hgl);
 }
 }  // namespace w_
 
@@ -798,10 +803,11 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
+        if (!((::hglrt::fn_is_active(values_hgl) && ::hglrt::ticked(values_hgl)))) return;
         // when, line 160 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int at_hgl = 0;
-            out_.set(::hglrt::fn_valid([&]() { const auto parent_00_ = ::hglrt::child(values_hgl, at_hgl); const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
+            ::hglrt::publish(out_, ::hglrt::fn_valid([&]() { const auto parent_00_ = ::hglrt::child(values_hgl, at_hgl); const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
     at_hgl = 1;
     return 0;
 }(); return ::hglrt::child(parent_00_, index_01_); }()));
@@ -815,7 +821,7 @@ namespace w_
 // ordered_child(values: list<list<i64>>) -> bool (node), module demo.lists, line 159
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> ordered_child_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::ordered_child_hgl::impl_>(wiring_, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::ordered_child_hgl::impl_>(wiring_, values_hgl);
 }
 }  // namespace w_
 
@@ -856,10 +862,11 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"values", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Bool>> out_)
     {
+        if (!((::hglrt::fn_is_active(values_hgl) && ::hglrt::ticked(values_hgl)))) return;
         // when, line 173 (TIME-3)
         {
             [[maybe_unused]] ::hgraph::Int at_hgl = 0;
-            out_.set(::hglrt::fn_valid([&]() { const auto parent_02_ = [&]() { const auto& parent_00_ = values_hgl; const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
+            ::hglrt::publish(out_, ::hglrt::fn_valid([&]() { const auto parent_02_ = [&]() { const auto& parent_00_ = values_hgl; const ::hgraph::Int index_01_ = [&]() -> ::hgraph::Int {
     at_hgl = 1;
     return 0;
 }(); return ::hglrt::child(parent_00_, index_01_); }(); const ::hgraph::Int index_03_ = at_hgl; return ::hglrt::child(parent_02_, index_03_); }()));
@@ -873,7 +880,7 @@ namespace w_
 // ordered_row(values: list<list<i64>>) -> bool (node), module demo.lists, line 172
 ::hgraph::Port<::hgraph::TS<::hgraph::Bool>> ordered_row_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::ordered_row_hgl::impl_>(wiring_, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::ordered_row_hgl::impl_>(wiring_, values_hgl);
 }
 }  // namespace w_
 
@@ -927,7 +934,7 @@ namespace w_
 // shifted_pair(trigger: i64, const first: i64) -> list<i64, 2> (node), module demo.lists, line 186
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>> shifted_pair_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> trigger_hgl, ::hgraph::Int first_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::shifted_pair_hgl::impl_>(wiring_, trigger_hgl, first_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::shifted_pair_hgl::impl_>(wiring_, trigger_hgl, first_hgl);
 }
 }  // namespace w_
 
@@ -1012,7 +1019,7 @@ struct impl_
     {
         // when, line 210 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(values_hgl));
+            ::hglrt::pass_on(out_, values_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -1023,7 +1030,7 @@ namespace w_
 // relay(values: list<i64>) -> list<i64> (node), module demo.lists, line 209
 ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> relay_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>> values_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::relay_hgl::impl_>(wiring_, values_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::relay_hgl::impl_>(wiring_, values_hgl);
 }
 }  // namespace w_
 
@@ -1091,9 +1098,10 @@ struct impl_
 
     static void eval([[maybe_unused]] ::hgraph::In<"rows", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> rows_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> out_)
     {
+        if (!((::hglrt::fn_is_active(rows_hgl) && ::hglrt::ticked(rows_hgl)))) return;
         // when, line 280 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(rows_hgl));
+            ::hglrt::pass_on(out_, rows_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -1104,7 +1112,7 @@ namespace w_
 // relay_rows(rows: list<list<i64>>) -> list<list<i64>> (node), module demo.lists, line 279
 ::hgraph::Port<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> relay_rows_hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> rows_hgl)
 {
-    return ::hgraph::wire<::hgl::demo_hgl::lists_hgl::m_::n_::relay_rows_hgl::impl_>(wiring_, rows_hgl);
+    return ::hglrt::shared_node<::hgl::demo_hgl::lists_hgl::m_::n_::relay_rows_hgl::impl_>(wiring_, rows_hgl);
 }
 }  // namespace w_
 
@@ -1130,10 +1138,11 @@ struct impl_
     // The call of `total_rows` on line 291, lifted (FN-6).
     struct lifted_00_
     {
+        static constexpr auto specialization = "<selection>";
         static constexpr auto name = "demo.lists:total_rows";
         static void eval([[maybe_unused]] ::hgraph::In<"rows", ::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> rows_hgl, [[maybe_unused]] ::hgraph::Out<::hgraph::TS<::hgraph::Int>> out_)
         {
-            out_.set(::hgl::demo_hgl::lists_hgl::m_::total_rows_hgl(::hglrt::checked_whole(rows_hgl)));
+            ::hglrt::publish(out_, ::hgl::demo_hgl::lists_hgl::m_::total_rows_hgl(::hglrt::checked_whole(rows_hgl)));
             return;
         }
     };
@@ -1147,7 +1156,7 @@ struct impl_
     [[gnu::noinline]] static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> body_(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TSL<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>> rows_hgl, ::std::source_location call_site_)
     {
         ::hglrt::check_graph_body(call_site_);
-        return ::hgraph::wire<lifted_00_>(wiring_, rows_hgl);
+        return ::hglrt::shared_node<lifted_00_>(wiring_, rows_hgl);
     }
 };
 }  // namespace n_::rows_total_hgl
@@ -1191,12 +1200,14 @@ void published_whole_and_by_delta_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1237,12 +1248,14 @@ void fixed_list_children_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 3>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 3>>(now_, ::std::move(whole_));
             }
@@ -1382,12 +1395,14 @@ void children_named_in_a_hook_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 3>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 3>>(now_, ::std::move(whole_));
             }
@@ -1465,12 +1480,14 @@ void tuple_positions_hgl()
                     return;
                 }
                 ::std::optional<::std::array<::hgraph::Bool, 2>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::std::array<::hgraph::Bool, 2>>(now_, ::std::move(whole_));
             }
@@ -1500,12 +1517,14 @@ void a_list_input_replays_its_cells_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hgraph::Int>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hgraph::Int>>(now_, ::std::move(whole_));
             }
@@ -1569,12 +1588,14 @@ void a_list_of_lists_is_replayed_hgl()
                     return;
                 }
                 ::std::optional<::hglrt::list<::hglrt::list<::hgraph::Int>>> whole_;
+                const auto before_ = ::hglrt::failures_raised();
                 try
                 {
                     whole_.emplace(::hglrt::checked_whole(result_));
                 }
                 catch (const ::hglrt::Failure&)
                 {
+                    ::hglrt::discard_handled_failure(before_);
                 }
                 ::hglrt::testing::hold<::hglrt::list<::hglrt::list<::hgraph::Int>>>(now_, ::std::move(whole_));
             }

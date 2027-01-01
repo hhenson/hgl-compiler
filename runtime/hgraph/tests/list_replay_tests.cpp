@@ -198,7 +198,7 @@ struct NamesWritten {
 struct NamesRead {
     static constexpr auto name = "test::names_read";
     static void eval(hgraph::In<"names", Names> names) {
-        const hglrt::result<list<Named>> read = hglrt::checked_whole_result(names);
+        const hglrt::result<list<Named>> read = hglrt::checked_whole<hglrt::read_as::result>(names);
         names_read.push_back(read.has_value() ? std::optional{*read} : std::nullopt);
         names_changed.push_back(hglrt::fn_delta_value(names));
     }
@@ -438,16 +438,17 @@ TEST_CASE("a sampled fixed list omits prior removals until a later loss (CTRL-2,
                         });
 }
 
-/// `fn select_pair(go: bool, ref a: list<i64, 2>, ref b: list<i64, 2>) -> ref list<i64, 2>`:
+/// `fn select_pair(go: bool, ref a: S, ref b: S) -> ref S`, for a list `S`:
 /// designates `b` where `go` is nonzero and `a` otherwise, and designates
 /// again at each tick of `go`, as the generated `pick` does.
-struct SelectPair {
-    static constexpr auto name = "test::select_pair";
+template <class S>
+struct SelectList {
+    static constexpr auto name = "test::select_list";
 
     static void eval(hgraph::In<"go", hgraph::TS<i64>> go,
-                     hgraph::In<"a", Pair, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> a,
-                     hgraph::In<"b", Pair, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> b,
-                     hgraph::Out<hgraph::REF<Pair>> out) {
+                     hgraph::In<"a", S, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> a,
+                     hgraph::In<"b", S, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> b,
+                     hgraph::Out<hgraph::REF<S>> out) {
         out.set(go.value() != 0 ? b.base().reference() : a.base().reference());
     }
 };
@@ -462,7 +463,7 @@ TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept on
         (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
             const auto a = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, a_steps));
             const auto b = hgraph::wire<SampledFixedSource>(wiring, replayed(wiring, b_steps));
-            const auto chosen = hgraph::wire<SelectPair>(wiring, replayed(wiring, go), a, b);
+            const auto chosen = hgraph::wire<SelectList<Pair>>(wiring, replayed(wiring, go), a, b);
             hgraph::wire<Sink<hgraph::TS<i64>>>(
                 wiring, hgraph::wire<RecordObservedFixed>(
                            wiring, chosen.as<Pair>(), chosen.as<Pair>(),
@@ -474,15 +475,74 @@ TEST_CASE("a fixed list taken whole holds no removal it never had, and a kept on
     // First selection, as the book loses its ask: the bid alone (the removal is not the reader's).
     CHECK(run_case(Dense<i64>{std::nullopt, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
           Seen{D{.updated = {{0, 10}}}});
-    // Selecting it again from a list that held both: the sample is again the held bid.
+    // From a list that held both, the reader loses the ask it held there (CTRL-13.2),
+    // in the cycle in which the new list loses its own and in a later one.
     CHECK(run_case(Dense<i64>{0, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
-          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}}});
+          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}, .removed = {1}}});
+    CHECK(run_case(Dense<i64>{0, std::nullopt, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
+          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.updated = {{0, 10}}, .removed = {1}}});
+    // From a list that lost its ask before, nothing is lost. The two sources differ in
+    // their steps: hgraph makes one node of two alike, and there is then no switch.
+    CHECK(run_case(Dense<i64>{0, std::nullopt, std::nullopt, 1}, Dense<i64>{0, 1},
+                   Dense<i64>{0, std::nullopt, 1}) ==
+          Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.removed = {1}}, D{.updated = {{0, 10}}}});
     // Keeping the list throughout: the removal is the reader's own loss.
     CHECK(run_case(Dense<i64>{1, 1}, Dense<i64>{0}, Dense<i64>{0, 1}) ==
           Seen{D{.updated = {{0, 10}, {1, 20}}}, D{.removed = {1}}});
     // After a refill the next loss reaches the reader.
     CHECK(run_case(Dense<i64>{std::nullopt, 1, std::nullopt, 1}, Dense<i64>{0}, Dense<i64>{0, 1, 2, 1}) ==
           Seen{D{.updated = {{0, 10}}}, D{.updated = {{0, 10}, {1, 21}}}, D{.removed = {1}}});
+}
+
+/// A list of two positions of which only the first has a value: 0 publishes it with
+/// 1 there, 1 with 2 there, and 2 gives the second position its first value.
+template <class S>
+struct SparseSource {
+    static constexpr auto name = "test::sparse_source";
+    using L = hglrt::schema_value_t<S>;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<S> out_) {
+        if (step.value() == 2) {
+            hglrt::publish(out_, list_delta<L>{.updated = {{1, 9}}});
+            return;
+        }
+        list_delta<L> first{.updated = {{0, step.value() + 1}}};
+        if constexpr (std::is_same_v<S, Growing>) {
+            first.size_modified = 2;
+        }
+        hglrt::publish(out_, first);
+    }
+};
+
+template <class S>
+std::vector<list_delta<hglrt::schema_value_t<S>>> sparse_seen;
+
+template <class S>
+struct RecordSparse {
+    static constexpr auto name = "test::record_sparse";
+
+    static void eval(hgraph::In<"values", S, hgraph::InputValidity::Unchecked> values) {
+        if (hglrt::fn_modified(values)) {
+            sparse_seen<S>.push_back(hglrt::fn_delta_value(values));
+        }
+    }
+};
+
+TEST_CASE_TEMPLATE("a position first given a value as the reader leaves was never held (CTRL-13.2, CTRL-13.6)", S,
+                   Growing, Pair) {
+    using D = list_delta<hglrt::schema_value_t<S>>;
+    sparse_seen<S>.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto a = hgraph::wire<SparseSource<S>>(wiring, replayed(wiring, Dense<i64>{0, 2}));
+        const auto b = hgraph::wire<SparseSource<S>>(wiring, replayed(wiring, Dense<i64>{1}));
+        const auto chosen = hgraph::wire<SelectList<S>>(wiring, replayed(wiring, Dense<i64>{0, 1}), a, b);
+        hgraph::wire<RecordSparse<S>>(wiring, chosen.template as<S>());
+    });
+    D first{.updated = {{0, 1}}};
+    if constexpr (std::is_same_v<S, Growing>) {
+        first.size_modified = 2;
+    }
+    CHECK(sparse_seen<S> == std::vector<D>{first, D{.updated = {{0, 2}}}});
 }
 
 } // namespace

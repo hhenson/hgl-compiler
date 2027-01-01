@@ -1,12 +1,12 @@
 //! GEN-7c, conditions 5 and 6, and GEN-7g: the conjuncts of a callee's
-//! `requires` that a generic body leaves to field passes, to operator
+//! `requires` that a generic body leaves to loop passes, to operator
 //! selection, or to the type a selected candidate gives.
 
 use super::{
     LawAnswer, TrialFacts, arguments_by_slot, conjoined_terms, named_operator, open_parameters,
     packs_pass_on, passes_on, reflects, required,
 };
-use crate::body::{Site, terms::Predicate};
+use crate::body::terms::Predicate;
 use crate::hir;
 use crate::program::Program;
 use crate::program_tables::Entry;
@@ -88,7 +88,45 @@ pub(super) fn conjuncts_of_spreads(
 }
 
 impl Typer<'_> {
-    /// GEN-7c.5: a field name can decide a constant argument or a
+    /// Rejects the call at `at`, whose `requires`, `condition`, is false.
+    pub(in crate::values) fn reject_unmet(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        condition: &SourceUse,
+    ) {
+        let report = super::unmet(self.env.program, callee, at, condition);
+        self.reject(report, callee, generics, type_packs);
+    }
+
+    /// Rejects the call at `at`, whose `requires`, `condition`, is not known to
+    /// hold for `reason`.
+    pub(in crate::values) fn reject_untold(
+        &mut self,
+        at: Location,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+        (condition, reason): (&SourceUse, &str),
+    ) {
+        let report = super::untold_with_reason(self.env.program, callee, at, condition, reason);
+        self.reject(report, callee, generics, type_packs);
+    }
+
+    /// `judge`, with the conjuncts at `sites` of the condition it judges left
+    /// to the instance, which knows what they name.
+    pub(in crate::values) fn leaving_to_instance<R>(
+        &mut self,
+        sites: Vec<crate::body::Site>,
+        judge: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = std::mem::replace(&mut self.left_to_instance, sites);
+        let judged = judge(self);
+        self.left_to_instance = outer;
+        judged
+    }
+
+    /// GEN-7c.5: a loop's name can decide a constant argument or a
     /// constant nested in a type. A projected pack member is still a type
     /// the body must prove from its stated bounds (GEN-17b).
     pub(super) fn conjuncts_of_field_names(
@@ -96,7 +134,10 @@ impl Typer<'_> {
         callee: (usize, usize),
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
     ) -> Vec<SourceUse> {
-        let pending: Vec<_> = self.pending_field_names().collect();
+        let pending: Vec<_> = self
+            .pending_pass_names()
+            .chain(self.flow.symbolic_key_names())
+            .collect();
         if pending.is_empty() {
             return Vec::new();
         }
@@ -208,7 +249,9 @@ impl Typer<'_> {
     ) -> Option<ToldOfCallee> {
         let left = self.conjuncts_of_operators(callee, (generics, type_packs));
         let field = self.conjuncts_of_field_names(callee, (generics, type_packs));
-        let stated: Vec<Site> = left.iter().chain(&field).map(SourceUse::site).collect();
+        let sites = (left.iter().chain(&field).map(SourceUse::site))
+            .chain(self.left_to_instance.iter().copied());
+        let stated: Vec<_> = super::stated_to_hold(sites).collect();
         for conjunct in &left {
             self.defer_use(conjunct, Entry::Select, at);
         }
@@ -221,6 +264,9 @@ impl Typer<'_> {
             member_fault,
             TrialFacts {
                 laws,
+                // GEN-16, GEN-17b: project direct member operands just
+                // as for a candidate's requirements.
+                supplied_packs: true,
                 stated: &stated,
                 ..TrialFacts::default()
             },

@@ -48,6 +48,29 @@ fn missing_case_colon_preserves_parameter_resolution() {
     );
 }
 
+/// CTRL-6, LEX-10: a later arm still owns its return after a missing colon.
+#[test]
+fn missing_second_colon_keeps_the_arms_separate() {
+    let text = concat!(
+        "module m\n",
+        "const fn f(x: i64) -> i64 {\n",
+        "    switch x { case 1: return 1\n",
+        "        case 2\n",
+        "        return 2 }\n",
+        "    return 0\n",
+        "}\n",
+    );
+    let checked = check_broken(&[("m.hgl", text)]);
+    assert_eq!(checked.front_end_errors, 1, "{}", checked.report);
+    let Stmt::Switch { cases, .. } = &common::body(&checked, "f").statements[0] else {
+        panic!("expected the switch");
+    };
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        assert!(matches!(case.body.as_slice(), [Stmt::Return { .. }]));
+    }
+}
+
 /// LEX-7: 2^63 is out of range without a direct unary minus, including
 /// in a return recovered after a missing case colon.
 #[test]
