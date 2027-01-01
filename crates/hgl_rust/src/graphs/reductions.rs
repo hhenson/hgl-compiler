@@ -222,7 +222,7 @@ impl Writer<'_> {
     /// What the graph around gives for `binding`.
     fn supplied(&mut self, binding: &Binding) -> String {
         match &binding.from {
-            Ok(from) => self.operand(from, binding.at),
+            Ok(from) => self.bound(from, &binding.ty, binding.at),
             Err(unwritten) => {
                 self.refuse(unwritten);
                 String::new()

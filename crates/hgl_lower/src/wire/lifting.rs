@@ -349,7 +349,9 @@ impl Builder<'_, '_> {
                     && !matches!(asked.omission_removed(), Type::Nullable(_));
                 let omitted = omitted.filter(|_| !waits);
                 let fallback = omitted.map(|omitted| match omitted {
-                    LeftOut::Default(default) => default_operand(original(index), default),
+                    LeftOut::Default(default) => {
+                        default_operand(original(index), default, self.steps.len())
+                    }
                     LeftOut::Null => Operand::Null {},
                 });
                 let mut entries = None;
@@ -449,7 +451,7 @@ impl Builder<'_, '_> {
                         input
                     } else {
                         order.failing += usize::from(may_fail(&default));
-                        configuration(default_operand(declared, default))
+                        configuration(default_operand(declared, default, self.steps.len()))
                     };
                     (ty, input)
                 }

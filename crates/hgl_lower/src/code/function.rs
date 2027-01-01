@@ -175,18 +175,12 @@ impl Functions {
                 }
                 let at = constant.value.at;
                 let body = constant.clone().into_body();
-                let copies = Copies::of(program, &body);
+                let calls = (instances, operations, &pending);
                 // CTRL-10. The statements of a block in it are those of a value function.
-                let signature = Signature {
-                    generics: Vec::new(),
-                    parameters: Vec::new(),
-                    result: Some(ty.clone()),
-                    reference: false,
-                };
-                let plans = crate::optimise::Optimisations::of(&body);
-                let calls = Calls::of(instances, operations, &copies, &pending);
-                let lower = Lower::gives(program, (&signature, &body), &plans, calls);
-                let given = StatementKind::Give(Some(lower.values().value(&constant.value)));
+                let value = standing_alone(program, calls, &body, Some(ty), |lower| {
+                    lower.values().value(&constant.value)
+                });
+                let given = StatementKind::Give(Some(value));
                 constants.push(Function {
                     of: FunctionId {
                         declaration: (module, index),
@@ -324,6 +318,28 @@ impl super::Call {
             body: lower.block(&body.statements),
         })
     }
+}
+
+/// Gives `look` the context in which `body` is lowered as value code that is of no function: a
+/// constant, or a part of a graph (UNIT-13, FN-3). Its locals are its own and none is a
+/// parameter. `result` is the type of what it gives, where it gives something.
+pub(crate) fn standing_alone<T>(
+    program: &Program,
+    (instances, operations, pending): (&Instances, &Operations, &Pending),
+    body: &Body,
+    result: Option<&Type>,
+    look: impl FnOnce(&Lower) -> T,
+) -> T {
+    let copies = Copies::of(program, body);
+    let plans = crate::optimise::Optimisations::of(body);
+    let signature = Signature {
+        generics: Vec::new(),
+        parameters: Vec::new(),
+        result: result.cloned(),
+        reference: false,
+    };
+    let calls = Calls::of(instances, operations, &copies, pending);
+    look(&Lower::gives(program, (&signature, body), &plans, calls))
 }
 
 /// FN-20. Gives `look` the context in which the conditions of `lines` are lowered: value

@@ -2,7 +2,8 @@
 
 use super::*;
 
-const SOURCE: &str = include_str!("../../../tests/goldens/sinks/sinks.hgl");
+const SOURCE: &str =
+    hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/sinks/sinks.hgl");
 
 /// Compare the cells and fault from #3103, plus the direct-graph case of
 /// hgl_spec#643. The `three` case wires one generic sink with three scalar
@@ -13,11 +14,10 @@ fn scalar_sink_records_match_hgraph() {
     let directory = scratch();
     let (status, made) = ran(directory.path(), &[("sinks.hgl", SOURCE)]);
     assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::FAILURE));
-    let expected = include_str!("../../../tests/goldens/sinks/hgraph.txt").replacen(
-        "target hgraph\n",
-        "target hgl-rust\n",
-        1,
-    );
+    let expected = hgl_test_paths::fixture!(
+        "crates/hgl_rust_driver/tests/goldens/sinks/hgraph.txt"
+    )
+    .replacen("target hgraph\n", "target hgl-rust\n", 1);
     let three = "test bench.sinks::three\neval 43\ncell 0 1\ncell 1 0\nended\npassed\n";
     let late = "test bench.sinks::late_fault\neval 50\ncell 0 0\ncell 1 -1\nbroke numeric.division_by_zero\nfailed 50\n";
     assert_eq!(made, expected + three + late);

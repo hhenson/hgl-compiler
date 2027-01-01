@@ -8,11 +8,8 @@ analyser: partial
 - Where the generic arguments that a call writes give the parameter's type, a constructor that writes none, or a call that takes its type from its place, is that type before the candidates are ranked. Left: where the written type names a pack member, `Pair<Ts[k], f64>`, such an argument is ranked by the type it has alone.
 - The mixed `ne_` candidate keeps unlike parent/child argument types where that avoids widening (GEN-2, EXPR-5).
 - Equally specific candidates stay tied when their admitted cardinalities overlap.
-- Left: an argument that is itself a call only its requested output selects
 
 hgraph: done
-
-- Named and symbol calls use the selected candidate's module, declaration and instance to name its value function or temporal wiring. C++ sees the selected candidate's own name (`emit::names::placed`).
 
 hgl-rust: partial
 
