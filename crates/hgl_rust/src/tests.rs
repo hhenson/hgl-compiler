@@ -223,7 +223,9 @@ fn turned(side: Side) -> Side {
         "let last: ::hgl_engine::types::Member = ::hgl_engine::types::Member::new(0, \"Side.buy\");",
         "self.seen = ",
         "&self.seen",
-        "self.seen.get_mut(",
+        // The cell itself is borrowed for the write, and not a copy of it.
+        "let temp3 = &mut self.seen;",
+        "::hgl_engine::collections::element_mut(temp3, temp10)",
         // The arms write the output, whose name the selector does not take.
         "temp1 if temp1 == ::hgl_engine::types::Member::new(0, \"Side.buy\") => {",
         "type Out = ::hgl_engine::types::Member;",
