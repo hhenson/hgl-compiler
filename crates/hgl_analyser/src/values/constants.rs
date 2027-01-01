@@ -1089,7 +1089,11 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Option<Refused> {
+        let block = expected
+            .and_then(|expected| crate::brackets::one_member(node, expected))
+            .map(|_| Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET));
         match read {
+            Err(Fault::NotConstant) if block.is_some() => block,
             Err(Fault::NotConstant) => Some(Refused::NoConstant(
                 "the compiler does not know its value here",
             )),
@@ -1101,6 +1105,9 @@ impl<'a> Typer<'a> {
                     .typed_value(node, expected)
                     .or_else(|_| self.computed_value(node, expected))
                     .is_ok_and(|read| read.evaluation_failed());
+                if block.is_some() && !failed {
+                    return block;
+                }
                 let used = (node.owner, node.used);
                 Some(Refused::unvalued(
                     self.env.program,

@@ -6,6 +6,9 @@
 //! and warns. Two readers settle what a literal is: the typing pass, for an
 //! expression, and the constant reader (`constant.rs`), for a generic value
 //! parameter's default and argument. Both ask here for the report.
+//!
+//! Both ask here too whether braces round one expression, which are a block
+//! (CTRL-10), stand where a set of one member, `{a,}`, may have been meant.
 
 use hgl_diagnostics::{Category, Diagnostic};
 use hgl_source::Span;
@@ -152,6 +155,43 @@ fn replaced(node: Written<'_>, span: Span, parts: Vec<(Span, String)>) -> String
         from = part.end;
     }
     text + spelling(node, from, span.end)
+}
+
+/// EXPR-9, CTRL-10: why a block that stands for a set is no constant, where
+/// [`one_member`] finds one.
+pub(crate) const BLOCK_FOR_A_SET: &str =
+    "braces round one expression are a block, and a set of one member ends in a comma, `{a,}`";
+
+/// EXPR-9: the expression alone in the braces `node`, where they are an
+/// argument or an initializer and `ty` is a set, with the type of its members.
+/// Such braces are a block, and no place makes them a set. An arm of an `if`
+/// and the body of a function are blocks that nobody writes as a set.
+pub(crate) fn one_member<'a, 't>(
+    node: Written<'a>,
+    ty: &'t Type,
+) -> Option<(Written<'a>, &'t Type)> {
+    let Type::Set(member) = present(ty) else {
+        return None;
+    };
+    let node = node.ungrouped();
+    let Term::Region {
+        steps,
+        tail: Some(tail),
+    } = node.term()
+    else {
+        return None;
+    };
+    let body = node.body();
+    let (parent, edge) = body.parents.parent(node.used.term)?;
+    let given = match (body.term(parent.term), edge) {
+        (Term::Bind { .. }, Edge::Initializer) => true,
+        (Term::Apply { inputs, .. }, Edge::Input(index)) => matches!(
+            inputs[index].role,
+            Role::Positional | Role::Labelled(_) | Role::Configuration(_) | Role::Generic
+        ),
+        _ => false,
+    };
+    (given && steps.is_empty()).then(|| (node.to(*tail), &**member))
 }
 
 /// Whether a token of the role `wanted` stands directly in the literal `node`.

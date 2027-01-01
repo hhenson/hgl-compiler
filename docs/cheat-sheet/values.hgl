@@ -1535,6 +1535,7 @@ test braces_as_generic_values {
     assert price_of("bid", book: {"bid": 3}) == 3
     assert levels<{1, 2}>() == 2
     assert levels<{1,}>() == 1
+    assert levels{sizes: {1,}}() == 1 && levels{sizes: {1, 2}}() == 2
 }
 
 test collections_in_value_code {
