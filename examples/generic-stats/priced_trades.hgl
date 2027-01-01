@@ -254,3 +254,23 @@ fn hedge_size<T>(const input: T, const deferred: bool) -> i64 {
     return trades.hedge.quantity
 }
 fn forward_hedge() -> i64 => hedge_size(1, true)
+
+/** A trade valued at a mark: a fraction, or a whole number. */
+struct MarkedTrade<M> : Trade {
+    mark: M
+}
+
+# GEN-2e, EXPR-5, CTRL-10. The hedge's whole mark stays whole beside a fractional one.
+fn marked_hedge_size<T>(const input: T) -> i64 {
+    let late = if quoting(input) { late_trade() }
+    let trades = TradeSet(
+        opening: MarkedTrade(book: "metals", quantity: 10, mark: 99.5),
+        hedge: {
+            let lots = -10
+            MarkedTrade(book: "metals", quantity: lots, mark: 100)
+        },
+        late: late,
+    )
+    return trades.hedge.quantity
+}
+fn marked_hedge() -> i64 => marked_hedge_size(1)

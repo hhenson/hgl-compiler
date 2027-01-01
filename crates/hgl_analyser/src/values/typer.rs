@@ -162,6 +162,10 @@ pub(super) struct Typer<'a> {
     pub(super) env: Rc<Env<'a>>,
     /// Typed operands whose written uses survive a trial or settlement.
     pub(super) sources: ReadSources,
+    /// What is known at each block tail read in a generic graph, by where the
+    /// tail is written ([`Typer::note_tail_facts`]). Like `sources`, it
+    /// survives a trial: two readings of a tail keep what both know.
+    pub(super) tail_facts: HashMap<Location, Vec<crate::hir::ArgumentFact>>,
     /// The outputs produced by the read and their rollback journal.
     pub(super) results: Results<'a>,
     /// Immediate-call values and observations local to an anonymous body.
@@ -382,6 +386,7 @@ impl<'a> Typer<'a> {
                 .with_warning_reads(&env.module.warning_reads),
             env: Rc::new(env),
             sources: ReadSources::default(),
+            tail_facts: HashMap::new(),
             anonymous_flow: None,
             called_channels: OnceCell::new(),
             graph_immediate_values: OnceCell::new(),
