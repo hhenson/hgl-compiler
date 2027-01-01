@@ -809,27 +809,29 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
         }
     }
 
-    // #5317: on each host a pull request builds the C++ test files that it changes.
+    // #5317, #5426: on each host a pull request builds and runs the C++ test files that it changes.
     for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
-        let name = format!("{prefix}runtime-changed");
-        let mut steps = build["step"].as_array().unwrap().iter();
-        let step = steps.find(|s| s["name"].as_str() == Some(&name));
-        let step = step.unwrap_or_else(|| panic!("the step {name}"));
-        for (key, wanted) in [
-            ("platforms", &[host][..]),
-            ("on", &["pull-request"]),
-            (
-                "paths",
-                &[
-                    "runtime/hgraph/tests/*_tests.cpp",
-                    "scripts/pack/build-changed-runtime",
-                    "scripts/pack/changed-runtime-tests",
-                ],
-            ),
-        ] {
-            let found = step[key].as_array().unwrap().iter();
-            let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
-            assert_eq!(found, wanted, "{name}: {key}");
+        for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
+            let name = format!("{prefix}runtime-changed{suffix}");
+            let mut steps = plan["step"].as_array().unwrap().iter();
+            let step = steps.find(|s| s["name"].as_str() == Some(&name));
+            let step = step.unwrap_or_else(|| panic!("the step {name}"));
+            for (key, wanted) in [
+                ("platforms", &[host][..]),
+                ("on", &["pull-request"]),
+                (
+                    "paths",
+                    &[
+                        "runtime/hgraph/tests/*_tests.cpp",
+                        "scripts/pack/build-changed-runtime",
+                        "scripts/pack/changed-runtime-tests",
+                    ],
+                ),
+            ] {
+                let found = step[key].as_array().unwrap().iter();
+                let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
+                assert_eq!(found, wanted, "{name}: {key}");
+            }
         }
     }
 }
