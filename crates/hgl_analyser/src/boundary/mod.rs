@@ -64,7 +64,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("constant/left_out.rs", 2),
     // TYPE-5, UNIT-13: detect keyed struct literals when recording folded
     // constants, including when an enclosing expression groups the braces.
-    ("constant/parts.rs", 19),
+    // EXPR-7, GEN-3: an index is judged by the sequence or the tuple written
+    // before it, also before the argument that it names is known.
+    ("constant/parts.rs", 25),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
     ("declared.rs", 2),
@@ -78,7 +80,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
-    ("read.rs", 3),
+    ("read.rs", 4),
     // GEN-14: a rejected application is the first comparison of a
     // written run, stopping at a grouped operand.
     ("read/applications.rs", 4),
@@ -99,7 +101,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
-    ("values/written.rs", 2),
+    ("values/written.rs", 3),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -129,8 +131,9 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/evals.rs", 2),
     ("src/values/expectations.rs", 1),
     ("src/values/operands.rs", 1),
+    ("src/values/requirements/options.rs", 2),
     ("src/values/results.rs", 1),
-    ("src/values/written.rs", 3),
+    ("src/values/written.rs", 5),
 ];
 
 /// Collect the predicate names from the implementation so adding a
@@ -242,9 +245,12 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     // TYPE-7 replays a case label. EXPR-18 locates the read of a compound place.
     ("values/graph_instance.rs", [2, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
-    ("values/members.rs", [1, 0, 0, 0]),
+    ("values/members.rs", [2, 0, 0, 0]),
     // ERR-12: a test proves its fact of the name its typed operand was read by.
     ("values/operands.rs", [1, 0, 0, 0]),
+    // `x[i]` and a written call of `getitem_` select one callee, and only the
+    // first is a place.
+    ("values/places.rs", [1, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
     ("values/results.rs", [1, 0, 0, 0]),
@@ -1179,6 +1185,14 @@ mod tests {
                         | "pack_branch_reports"
                         | "inferred_key_exprs",
                     )
+                    // It names each field of `Program` once and reads none of these.
+                    | (
+                        "hgl_program/apart.rs",
+                        "unplanned_module_patterns"
+                        | "inferred_key_exprs"
+                        | "runtime_store_keys"
+                        | "pack_branch_reports",
+                    )
                     | ("read.rs", "annotation_slots")
                     | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
                         continue;
@@ -1242,11 +1256,16 @@ mod tests {
                 .iter()
                 .any(|(file, _)| file == "hgl_program/src/body.rs")
         );
+        let mut report = Vec::new();
         for (file, path) in files {
             let expected = rows.remove(row(&file).as_ref()).unwrap_or_default();
             let text = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(source_reads(&text), expected, "{file}");
+            let count = source_reads(&text);
+            if count != expected {
+                report.push(format!("{file}: {count:?}, and its row says {expected:?}"));
+            }
         }
+        assert!(report.is_empty(), "{}", report.join("\n"));
         assert!(rows.is_empty(), "missing readers {rows:?}");
     }
 

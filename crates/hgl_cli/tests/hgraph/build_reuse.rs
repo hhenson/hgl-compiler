@@ -10,7 +10,9 @@ use std::fs::{self, File, FileTimes};
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -1058,7 +1060,7 @@ fn failed_ordinary_build_after_legacy_debug_then_release_preserves_provenance() 
     let (ws_int, ws_int_arg) = setup_legacy_debug_then_release("interrupted-ordinary");
     let calls = ninja.calls();
     let release = root.join("release");
-    let mut building = ninja
+    let building = ninja
         .hgl(&["build", &other_sources, "--out", &ws_int_arg])
         .env("HGL_TEST_BUILD_WORKSPACE", &ws_int)
         .env("HGL_TEST_BUILD_HOLD", &release)
@@ -1067,9 +1069,8 @@ fn failed_ordinary_build_after_legacy_debug_then_release_preserves_provenance() 
         .spawn()
         .unwrap();
     assert!(wait_until(|| ninja.calls() > calls));
-    let said = interrupt_held(&mut building, &release);
-    let interrupted = building.wait_with_output().unwrap();
-    assert_eq!(interrupted.status.code(), Some(2), "{said}");
+    let interrupted = interrupt_held(building, &release);
+    assert_eq!(interrupted.status.code(), Some(2));
     assert!(!ws_int.join(".hgl-built.json").exists());
     assert!(ws_int.join(".hgl-previous-build.json").is_file());
 
@@ -1420,43 +1421,75 @@ const STOPPING: &str = "hgl: stopping when the native tool has ended";
 /// What hgl says once another command has kept it from the workspace's lock.
 const WAITING: &str = "hgl: waiting for another command that uses";
 
-/// The standard error of a running hgl, read as it comes.
+/// The output of a running hgl. Each stream is read on a thread of its own as it comes, so
+/// that hgl can fill neither pipe while the test waits on the other.
 struct Heard {
-    stderr: BufReader<ChildStderr>,
-    text: String,
+    stdout: Option<JoinHandle<Vec<u8>>>,
+    lines: Receiver<Vec<u8>>,
+    stderr: Vec<u8>,
 }
 
 impl Heard {
+    /// Takes the piped streams of `hgl`; its standard output may be piped or not.
     fn of(hgl: &mut Child) -> Self {
+        let stdout = hgl.stdout.take().map(|mut stdout| {
+            std::thread::spawn(move || {
+                let mut all = Vec::new();
+                stdout.read_to_end(&mut all).unwrap();
+                all
+            })
+        });
+        let mut stderr = BufReader::new(hgl.stderr.take().expect("standard error is piped"));
+        let (send, lines) = channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut line = Vec::new();
+                let read = stderr.read_until(b'\n', &mut line);
+                if matches!(read, Ok(0) | Err(_)) || send.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Heard {
-            stderr: BufReader::new(hgl.stderr.take().expect("standard error is piped")),
-            text: String::new(),
+            stdout,
+            lines,
+            stderr: Vec::new(),
         }
     }
 
-    /// Waits for the line that has `notice`. False where hgl ends without it.
+    /// Waits for the line that has `notice`. False where hgl ends without it, or it has not
+    /// come within the limit for a hang.
     fn until(&mut self, notice: &str) -> bool {
-        loop {
-            let start = self.text.len();
-            match self.stderr.read_line(&mut self.text) {
-                Ok(0) | Err(_) => return false,
-                Ok(_) if self.text[start..].contains(notice) => return true,
-                Ok(_) => {}
+        let deadline = Instant::now() + HANG;
+        while let Ok(line) = self
+            .lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            let found = text(&line).contains(notice);
+            self.stderr.extend(line);
+            if found {
+                return true;
             }
         }
+        false
     }
 
-    /// All that hgl wrote, once it has ended.
-    fn all(mut self) -> String {
-        self.stderr.read_to_string(&mut self.text).unwrap();
-        self.text
+    /// Waits for `hgl` to end, and gives all that it wrote.
+    fn ended(mut self, mut hgl: Child) -> Output {
+        self.stderr.extend(self.lines.iter().flatten());
+        let stdout = self.stdout.map(|reader| reader.join().unwrap());
+        Output {
+            status: hgl.wait().unwrap(),
+            stdout: stdout.unwrap_or_default(),
+            stderr: self.stderr,
+        }
     }
 }
 
 /// Interrupts hgl alone while its native child is held, lets the child go on once hgl has
-/// counted the stop, and gives what hgl wrote to standard error until it ended.
-fn interrupt_held(hgl: &mut Child, release: &Path) -> String {
-    let mut heard = Heard::of(hgl);
+/// counted the stop, and gives what hgl wrote until it ended.
+fn interrupt_held(mut hgl: Child, release: &Path) -> Output {
+    let mut heard = Heard::of(&mut hgl);
     let sent = Command::new("kill")
         .args(["-INT", &hgl.id().to_string()])
         .status();
@@ -1464,10 +1497,11 @@ fn interrupt_held(hgl: &mut Child, release: &Path) -> String {
     let waiting = hgl.try_wait().unwrap().is_none();
     // Before the checks, so that a failure leaves no child held.
     fs::write(release, "").unwrap();
+    let output = heard.ended(hgl);
     assert!(sent.unwrap().success());
-    assert!(counted, "hgl counted the stop: {}", heard.text);
+    assert!(counted, "hgl counted the stop: {}", text(&output.stderr));
     assert!(waiting, "the first stop waits for the native child");
-    heard.all()
+    output
 }
 
 /// Waits until the kernel has the process `hgl` among those blocked on a file lock. It then
@@ -1486,10 +1520,13 @@ fn blocked_on_lock(hgl: &Child) -> bool {
     })
 }
 
+/// How long a test waits for an event: a limit for a hang.
+const HANG: Duration = Duration::from_secs(30);
+
 /// Waits for `condition`, and no longer than a limit for a hang.
 fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
-    while !condition() && start.elapsed() < Duration::from_secs(30) {
+    while !condition() && start.elapsed() < HANG {
         std::thread::sleep(Duration::from_millis(10));
     }
     condition()
@@ -1582,7 +1619,7 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
 
     let calls = ninja.calls();
     let release = root.join("release");
-    let mut building = ninja
+    let building = ninja
         .hgl(&build)
         .args(["--tree-depth-limit", "501"])
         .env("HGL_TEST_BUILD_HOLD", &release)
@@ -1591,10 +1628,9 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
         .spawn()
         .unwrap();
     assert!(wait_until(|| ninja.calls() == calls + 1));
-    let said = interrupt_held(&mut building, &release);
-    let interrupted = building.wait_with_output().unwrap();
+    let interrupted = interrupt_held(building, &release);
     assert_eq!(interrupted.status.code(), Some(2));
-    assert!(said.contains("build was interrupted"), "{said}");
+    assert!(text(&interrupted.stderr).contains("build was interrupted"));
     recover();
 
     let calls = ninja.calls();
@@ -1821,18 +1857,17 @@ exec "$HGL_TEST_REAL_CXX" "$@"
     let prior: Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
     fs::write(&app, APP.replace("51", "52")).unwrap();
 
-    let mut building = build()
+    let building = build()
         .env("HGL_TEST_PROBE", &probe)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let started = wait_until(|| probe.is_file());
-    let said = interrupt_held(&mut building, &probe.with_extension("release"));
-    let interrupted = building.wait_with_output().unwrap();
+    let interrupted = interrupt_held(building, &probe.with_extension("release"));
     assert!(started);
     assert_eq!(interrupted.status.code(), Some(2));
-    assert!(said.contains("build was interrupted"), "{said}");
+    assert!(text(&interrupted.stderr).contains("build was interrupted"));
     assert!(!active.exists());
     let saved: Value = serde_json::from_slice(&fs::read(previous).unwrap()).unwrap();
     assert_eq!(prior["artifacts"], saved["artifacts"]);
@@ -2628,10 +2663,14 @@ fn a_test_waits_for_its_workspaces_build() {
     let mut heard = Heard::of(&mut test);
     let refused = heard.until(WAITING);
     fs::write(release, "").unwrap();
-    let said = heard.all();
-    assert!(refused, "the test waits for the workspace: {said}");
+    let tested = heard.ended(test);
     success(build.wait_with_output().unwrap());
-    assert!(success(test.wait_with_output().unwrap()).contains("demo.calc::sums"));
+    assert!(
+        refused,
+        "the test waits for the workspace: {}",
+        text(&tested.stderr)
+    );
+    assert!(success(tested).contains("demo.calc::sums"));
     let selected = "demo.calc::[module]#example-1";
     let example = ninja
         .hgl(&[
@@ -2706,7 +2745,7 @@ fn an_interrupted_build_leaves_no_stamp() {
     )
     .unwrap();
     let release = root.join("release");
-    let mut build = ninja
+    let build = ninja
         .hgl(&arguments)
         .env("HGL_TEST_BUILD_HOLD", &release)
         .stdout(Stdio::piped())
@@ -2714,11 +2753,10 @@ fn an_interrupted_build_leaves_no_stamp() {
         .spawn()
         .unwrap();
     assert!(wait_until(|| ninja.calls() == 2));
-    let said = interrupt_held(&mut build, &release);
-    let output = build.wait_with_output().unwrap();
+    let output = interrupt_held(build, &release);
     assert_eq!(ninja.calls_to("ended"), 1, "the first stop waits for Ninja");
     assert_eq!(output.status.code(), Some(2));
-    assert!(said.contains("build was interrupted"), "{said}");
+    assert!(text(&output.stderr).contains("build was interrupted"));
     assert!(!stamp.exists());
     success(ninja.hgl(&arguments).output().unwrap());
     assert!(stamp.is_file());
@@ -2748,7 +2786,7 @@ fn a_run_interrupted_during_the_build_leaves_no_stamp() {
     assert!(stamp.is_file());
     fs::write(app, APP.replace("51", "52")).unwrap();
     let release = root.join("release");
-    let mut run = ninja
+    let run = ninja
         .hgl(&arguments)
         .env("HGL_TEST_BUILD_HOLD", &release)
         .stdout(Stdio::piped())
@@ -2756,10 +2794,9 @@ fn a_run_interrupted_during_the_build_leaves_no_stamp() {
         .spawn()
         .unwrap();
     assert!(wait_until(|| ninja.calls() == 2));
-    let said = interrupt_held(&mut run, &release);
-    let stopped = run.wait_with_output().unwrap();
+    let stopped = interrupt_held(run, &release);
     assert_eq!(stopped.status.code(), Some(2));
-    assert!(said.contains("build was interrupted"), "{said}");
+    assert!(text(&stopped.stderr).contains("build was interrupted"));
     assert!(stopped.stdout.is_empty());
     assert!(!stamp.exists());
     assert!(success(ninja.hgl(&arguments).output().unwrap()).contains("Z  52\n"));
@@ -2806,8 +2843,8 @@ fn a_second_stop_exits_while_waiting_for_ninja() {
     if !exited {
         let _ = build.kill();
     }
-    let output = build.wait_with_output().unwrap();
-    let said = heard.all();
+    let output = heard.ended(build);
+    let said = text(&output.stderr);
     let child_exited = started && wait_until(|| stopped.is_file());
     fs::write(stopped.with_extension("release"), "").unwrap();
     assert!(waiting, "the first stop waits for Ninja: {said}");
@@ -2900,8 +2937,9 @@ exit 1
     let refused = heard.until(WAITING);
     let blocked = refused && blocked_on_lock(&retry);
     write(&ninja.workspace, "job-release", "");
-    let said = heard.all();
-    let stdout = success(retry.wait_with_output().unwrap());
+    let retried = heard.ended(retry);
+    let said = text(&retried.stderr).to_string();
+    let stdout = success(retried);
     assert!(wait_until(|| ninja.workspace.join("job-done").is_file()));
     assert_eq!(first.wait().unwrap().code(), Some(2));
     assert!(

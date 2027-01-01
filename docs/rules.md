@@ -37,17 +37,20 @@ External packages (LIB-15c, #2355) and the digest in `hgl.lock` (LIB-15d, #2356)
 
 ## What an entry holds
 
-Keep the stage, the state and what is left. An entry does not have to say
-what the rule means: a reading of the rule is best an issue of the repository
-that owns the rule, `hgl_spec` or `hgl_core`, one for each rule. Until the
-rule says it, the entry can name the issue in a line of its own:
+An entry holds its stage, its state and what is left. It does not say what
+the rule means, nor retell how the rule was built: the code's documentation
+and the tests hold that. Before a fact is cut from an entry, see that one of
+them holds it. A fact that nothing holds stays, or becomes an issue.
+
+A reading of the rule is an issue of the repository that owns the rule,
+`hgl_spec` or `hgl_core`, one for each rule. While the issue is open, the
+entry names it in a line of its own:
 
 ```text
 - Reading: hgl_spec#N
 ```
 
-An entry longer than its rule often repeats the rule or another entry. This
-is advice: no check measures an entry.
+No check measures an entry: a reviewer holds it to this rule.
 
 ## Stages
 
@@ -66,13 +69,13 @@ is advice: no check measures an entry.
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 
-A `lowering` entry says what `hgl_lower` decides for a rule, which every
-target takes; an `hgraph` entry says what the hgraph target writes and its
+A `lowering` entry is for what `hgl_lower` decides for a rule, which every
+target takes; an `hgraph` entry is for what the hgraph target writes and its
 runtime library does, which another engine implements again. A rule with an
 `hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
-nothing of its own: another engine implements what the `hgraph` entry says,
+nothing of its own: another engine implements what the hgraph target does,
 beside what the analyser records. A `lowering` entry names lowering's own
-refusals. What a check has already rejected is no such form: lowering reports
+refusals where they are left. What a check has already rejected is no such form: lowering reports
 it as `RULED_OUT`, with the rule and the code `compiler.fault`. A `partial` entry says what is left, or points to the other stage's
 entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
@@ -179,8 +182,7 @@ for each family, such as [`NUM.md`](rules/core/NUM.md). A new rule of such a
 chapter goes in the folder. The other chapters hold their rules themselves.
 
 A rule is a `## RULE` heading, given once; under it, each stage's entry is a
-line `stage: state`, then a line `- ...` for each fact of what the stage
-does. Two changes to one rule, made apart, then merge as long as they change
+line `stage: state`, then a line `- ...` for each part that is left. Two changes to one rule, made apart, then merge as long as they change
 different lines.
 
 The units and names chapter records nearest lexical binding and callable
