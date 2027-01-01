@@ -1,8 +1,6 @@
 //! Which scalar has which role, as the compiler sees it. `roles!` writes these
 //! implementations, so the table here is written by hand and shows a change of it.
 
-use std::marker::PhantomData;
-
 use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 use hgl_value_rules::tenors::Tenor;
@@ -10,34 +8,18 @@ use hgl_value_rules::tenors::Tenor;
 use super::lifted::Scalar;
 use crate::mesh::Moving;
 use crate::types::{Member, Str};
-use crate::{BranchResult, Selector, Stored};
-
-/// Whether `$ty` implements `$role`. A constant of the type itself is found before one of
-/// a trait, and it is there only where the bound holds.
-macro_rules! has {
-    ($ty:ty: $role:ident) => {{
-        struct Probe<T>(PhantomData<T>);
-        trait Otherwise {
-            const HAS: bool = false;
-        }
-        impl<T> Otherwise for Probe<T> {}
-        impl<T: $role> Probe<T> {
-            const HAS: bool = true;
-        }
-        <Probe<$ty>>::HAS
-    }};
-}
+use crate::{BranchResult, Selector, Stored, implements};
 
 /// A line for each type, with the roles it has.
 macro_rules! table {
     ($($ty:ty),* $(,)?) => {
         [$((stringify!($ty), [
-            ("Stored", has!($ty: Stored)),
-            ("Moving", has!($ty: Moving)),
-            ("Scalar", has!($ty: Scalar)),
-            ("Selector", has!($ty: Selector)),
-            ("BranchResult", has!($ty: BranchResult)),
-            ("nullable", has!(Option<$ty>: BranchResult)),
+            ("Stored", implements!($ty: Stored)),
+            ("Moving", implements!($ty: Moving)),
+            ("Scalar", implements!($ty: Scalar)),
+            ("Selector", implements!($ty: Selector)),
+            ("BranchResult", implements!($ty: BranchResult)),
+            ("nullable", implements!(Option<$ty>: BranchResult)),
         ])),*]
         .map(|(name, roles)| {
             let has = roles.iter().filter(|(_, has)| *has);
@@ -49,7 +31,6 @@ macro_rules! table {
 }
 
 #[test]
-#[allow(dead_code, reason = "a probe is only asked for its constant")]
 fn each_scalar_has_its_roles() {
     let table = table!(
         (),

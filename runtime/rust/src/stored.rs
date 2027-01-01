@@ -11,12 +11,10 @@ use hgl_value_rules::tenors::Tenor;
 use crate::memory::{Frame, Link, Slab, Stored};
 use crate::numbers::ByNumber;
 
-/// Writes a struct and its [`Stored`](crate::memory::Stored), and refuses
-/// one with a field that is not `Stored`.
+/// Writes a struct and its [`Stored`](crate::memory::Stored), and refuses a field that is not.
 ///
-/// Generated code forbids `unsafe`, so it cannot write the `impl` itself.
-/// The compiler does not apply that lint to what another crate's macro
-/// writes.
+/// Generated code forbids `unsafe`, so it cannot write the `impl` itself. The compiler
+/// does not apply that lint to what another crate's macro writes.
 ///
 /// ```no_run,standalone_crate
 /// #![forbid(unsafe_code)]
@@ -65,7 +63,8 @@ macro_rules! stored {
 /// A part must meet the safety requirements of [`Stored`].
 pub(crate) unsafe trait Part: 'static + Send + Sync {}
 
-/// Writes [`Stored`] for each `frame` of `roles!`.
+/// Claims for types whose fields the registration macro cannot check: each `frame` of
+/// `roles!`, and the parts of the engine's own types.
 macro_rules! role {
     ($ty:tt frame) => {
         // SAFETY: a scalar changes only through `&mut` and owns nothing.
@@ -73,21 +72,15 @@ macro_rules! role {
         impl crate::mesh::Moving for $ty {}
     };
     ($ty:tt $other:ident) => {};
-}
-// TYPE-2. Calendar values contain only an integer. Like the other scalars,
-// they can move between frames without retaining a reference to either.
-// TYPE-17. A tenor has two integers. No connection carries one: a node keeps it.
-crate::roles!(role);
-
-/// Claims for types whose fields the registration macro cannot check.
-macro_rules! given {
-    ($($name:ty),*) => {$(
-        // SAFETY: these values change only through `&mut`, and any owned
-        // allocation has a destructor.
-        unsafe impl Part for $name {}
+    (parts: $($ty:ty),*) => {$(
+        // SAFETY: it changes only through `&mut`, and what it owns has a destructor.
+        unsafe impl Part for $ty {}
     )*};
 }
-given! {u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
+// TYPE-2, TYPE-17. Calendar values and tenors contain only integers: they move between
+// frames with no reference to either. No connection carries a tenor: a node keeps it.
+crate::roles!(role);
+role! {parts: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
 std::sync::Arc<dyn crate::refs::AnyKey>, std::collections::BTreeSet<(i64, u32)> }
 
 // SAFETY: the same requirements as `Stored`.
@@ -97,8 +90,7 @@ unsafe impl<T: 'static + Send + Sync> Stored for Vec<T> {}
 // SAFETY: as for `Vec`. A downstream crate could implement `Stored` for
 // `Box` of its own type, so a separate `Part` impl would overlap.
 unsafe impl<T: 'static + Send + Sync + ?Sized> Stored for Box<T> {}
-// SAFETY: the entries lie in the map's allocation and are dropped by it.
-// Its hasher is stateless.
+// SAFETY: the map's allocation holds the entries and drops them. Its hasher is stateless.
 unsafe impl<K: 'static + Send + Sync, V: 'static + Send + Sync> Part for ByNumber<K, V> {}
 // SAFETY: one `Part` or none.
 unsafe impl<T: Part> Stored for Option<T> {

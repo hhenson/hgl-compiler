@@ -105,6 +105,7 @@ mod pending;
 mod piece;
 mod places;
 mod plan;
+mod probe;
 mod publications;
 mod refs;
 #[cfg(doctest)]

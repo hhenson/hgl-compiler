@@ -159,7 +159,7 @@ host put there for this walk; values are made only by the start routine, whose g
 a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
 
 The four files that implement `memory` have the 1070-line limit. The other file
-that writes `unsafe`, `stored.rs`, has its own 160-line limit. It defines
+that writes `unsafe`, `stored.rs`, has its own 150-line limit. It defines
 `registered!`, which implements `Stored` for engine types beside their
 definitions. An exhaustive match checks every variant and field, and each field
 must be a `Part`. The same file records the primitive and container guarantees

@@ -2,10 +2,8 @@
 //! a test ends the process is checked with a built program, in
 //! `crates/hgl_rust_driver`.
 
-use std::marker::PhantomData;
-
 use hgl_engine::types::{Member, Str};
-use hgl_engine::{Cx, Fault, NodeDesc, Out, Piece, Place, Wakes, stored};
+use hgl_engine::{Cx, Fault, NodeDesc, Out, Piece, Place, Wakes, implements, stored};
 use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 use hgl_value_rules::tenors::Tenor;
@@ -631,29 +629,12 @@ fn a_kept_run_has_its_record() {
     assert!(text.contains("failed 0 2 "), "{text}");
 }
 
-/// Whether a test records `$ty`. A constant of the type itself is found before one of a
-/// trait, and it is there only where the bound holds.
-macro_rules! recorded {
-    ($ty:ty) => {{
-        struct Probe<T>(PhantomData<T>);
-        trait Otherwise {
-            const HAS: bool = false;
-        }
-        impl<T> Otherwise for Probe<T> {}
-        impl<T: Recorded> Probe<T> {
-            const HAS: bool = true;
-        }
-        <Probe<$ty>>::HAS
-    }};
-}
-
 /// TST-4, TYPE-14. The engine's `roles!` writes these, so they are named here by hand.
 #[test]
-#[allow(dead_code, reason = "a probe is only asked for its constant")]
 fn each_scalar_is_recorded_as_its_role_says() {
     macro_rules! table {
         ($($ty:ty),*) => {
-            [$((stringify!($ty), recorded!($ty), recorded!(Option<$ty>))),*]
+            [$((stringify!($ty), implements!($ty: Recorded), implements!(Option<$ty>: Recorded))),*]
         };
     }
     let table = table!(
