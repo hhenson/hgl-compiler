@@ -2,26 +2,13 @@
 
 use std::sync::OnceLock;
 
-use super::emit_with;
-
-/// Emit a fixture and take its generated module for the wiring checks.
-fn emit_fixture(name: &str, source: &str, module: &str) -> String {
-    let emitted = emit_with(&[(name, source)], &hgl_hgraph::runtime::provides);
-    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    emitted
-        .output
-        .files
-        .into_iter()
-        .find(|file| file.path == module)
-        .expect("the module is written")
-        .text
-}
+use super::module_at;
 
 // Both wiring tests share one emission, including when run in parallel.
 fn ordered_bindings() -> &'static str {
     static CODE: OnceLock<String> = OnceLock::new();
     CODE.get_or_init(|| {
-        emit_fixture(
+        module_at(
             "demo.ordered_bindings.hgl",
             include_str!(
                 "../../../hgl_cli/tests/hgraph/fixtures/selection/demo.ordered_bindings.hgl"
@@ -34,7 +21,7 @@ fn ordered_bindings() -> &'static str {
 fn graph_calls() -> &'static str {
     static CODE: OnceLock<String> = OnceLock::new();
     CODE.get_or_init(|| {
-        emit_fixture(
+        module_at(
             "demo.graph_calls.hgl",
             include_str!("../../../hgl_cli/tests/fixtures/demo.graph_calls.hgl"),
             "modules/mod-demo-graph_calls.cpp",

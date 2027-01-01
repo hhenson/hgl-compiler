@@ -238,13 +238,19 @@ fn emit_with(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool) -> Emitted
 /// The C++ unit for module `m` when the runtime supports the whole program.
 #[track_caller]
 fn module(text: &str) -> String {
-    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
+    module_at("m.hgl", text, "modules/mod-m.cpp")
+}
+
+/// The C++ unit at the given output path for a single source file.
+#[track_caller]
+fn module_at(source_name: &str, text: &str, output_path: &str) -> String {
+    let emitted = emit_with(&[(source_name, text)], &hgl_hgraph::runtime::provides);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     emitted
         .output
         .files
         .into_iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
+        .find(|file| file.path == output_path)
         .expect("the module is written")
         .text
 }
