@@ -68,6 +68,14 @@ const STATIC: &[Check] = &[
         tests: &["shared_value_pairs"],
     },
     Check {
+        krate: "hgl_io",
+        program: Program::Lib,
+        tests: &[
+            "the_kernel_boundary_is_at_most_650_lines",
+            "unsafe_stays_in_kernel",
+        ],
+    },
+    Check {
         krate: "hgl_net",
         program: Program::Test("layers"),
         tests: &[
@@ -347,12 +355,12 @@ const PINS: &[Check] = &[
 /// `constant/tests` are not counted.
 #[cfg(test)]
 const CONSTANT_READER: &[(&str, usize)] = &[
-    ("constant.rs", 4447),
-    ("constant/computed.rs", 2246),
+    ("constant.rs", 4602),
+    ("constant/computed.rs", 2264),
     ("constant/configuration.rs", 212),
     ("constant/left_out.rs", 374),
-    ("constant/operator_calls.rs", 795),
-    ("constant/parts.rs", 2668),
+    ("constant/operator_calls.rs", 858),
+    ("constant/parts.rs", 2713),
     ("constant/refusals.rs", 209),
 ];
 
@@ -530,6 +538,7 @@ fn run_cargo(mut command: Command, checks: &[Check], options: &[OsString]) -> Re
 fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
+        "hgl_io" => root.join("runtime/rust/io"),
         "hgl_net" => root.join("runtime/rust/net"),
         _ => root.join("crates").join(krate),
     }

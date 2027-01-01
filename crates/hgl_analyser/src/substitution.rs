@@ -446,7 +446,7 @@ fn substitute_in(
                 Some(Type::Parameter { at, .. }) => !map.iter().any(|(parameter, argument)| {
                     parameter == at && !matches!(argument, Argument::Type(Type::Unknown))
                 }),
-                Some(Type::Unknown) => true,
+                Some(Type::Unknown | Type::Hole) => true,
                 _ => false,
             };
             function.result = bind_result(function.result.as_ref(), map)
@@ -486,7 +486,8 @@ fn substitute_in(
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => ty.clone(),
+        | Type::Unknown
+        | Type::Hole => ty.clone(),
     }
 }
 
@@ -841,7 +842,8 @@ fn weight_with(ty: &Type, sizes: bool, replacements: &[(Location, usize)]) -> us
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => own,
+        | Type::Unknown
+        | Type::Hole => own,
     }
 }
 
@@ -935,6 +937,7 @@ fn projected_constant_weight(
         | ConstantValue::Field(part, _, _)
         | ConstantValue::Octets { read: part, .. }
         | ConstantValue::BoxRead(_, part)
+        | ConstantValue::Compared(part)
         | ConstantValue::Unary(_, part) => sum(&mut std::iter::once(constant_weight(part))),
         ConstantValue::Binary(_, first, second)
         | ConstantValue::Entry(first, second, _)
@@ -1044,6 +1047,19 @@ fn normalize_named_keys(program: &Program, ty: &mut Type) {
     });
 }
 
+/// Puts what `rewrite` gives in the place of each constant in `ty`, at any
+/// depth. `None` leaves a constant as it is.
+fn rewrite_constants(ty: &mut Type, rewrite: &dyn Fn(&ConstantValue) -> Option<ConstantValue>) {
+    for_each_part(ty, &mut |part| match part {
+        TypePart::Type(ty) | TypePart::Key(ty) => rewrite_constants(ty, rewrite),
+        TypePart::Constant(constant) => {
+            if let Some(value) = rewrite(&constant.value) {
+                constant.value = value;
+            }
+        }
+    });
+}
+
 /// A type or constant with arguments in the place of parameters.
 #[ext(Specialization)]
 impl Program {
@@ -1062,6 +1078,11 @@ impl Program {
         }) {
             self.fold_entries(&mut ty);
         }
+        if ty.any_part(&|_| false, &|constant| {
+            crate::constant::awaits_selection(&constant.value)
+        }) {
+            self.settle_comparisons(&mut ty);
+        }
         self.normalize_keys(ty)
     }
 
@@ -1078,15 +1099,15 @@ impl Program {
     /// GEN-17, UNIT-13: read each constant's entry in `ty` whose boolean
     /// key a pack has supplied.
     pub(crate) fn fold_entries(&self, ty: &mut Type) {
-        for_each_part(ty, &mut |part| match part {
-            TypePart::Type(ty) | TypePart::Key(ty) => self.fold_entries(ty),
-            TypePart::Constant(constant) => {
-                if let Some(value) = crate::constant::fold_projected_entries(&constant.value, self)
-                {
-                    constant.value = value;
-                }
-            }
+        rewrite_constants(ty, &|value| {
+            crate::constant::fold_projected_entries(value, self)
         });
+    }
+
+    /// GEN-5, OPS-12: compare the scalars in each constant of `ty` whose
+    /// parameters an instance has supplied, by the candidate selected.
+    pub(crate) fn settle_comparisons(&self, ty: &mut Type) {
+        rewrite_constants(ty, &|value| crate::constant::settled_in_type(value, self));
     }
 
     pub(crate) fn resolve_query_types(&self, ty: Type, resolve: &QueryResolver<'_>) -> Type {
@@ -1409,7 +1430,8 @@ fn substituted_weight(
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => 1,
+        | Type::Unknown
+        | Type::Hole => 1,
     }
 }
 
@@ -1600,6 +1622,7 @@ fn simplicity(value: &ConstantValue) -> (usize, String) {
         }
         match value {
             ConstantValue::BoxRead(_, part)
+            | ConstantValue::Compared(part)
             | ConstantValue::Unary(_, part)
             | ConstantValue::Field(part, _, _)
             | ConstantValue::PackKeyMembership { key: part, .. }
@@ -1847,6 +1870,9 @@ fn with_simplest_parts(
     Ok(match value {
         ConstantValue::BoxRead(required, value) => simplest_within(value, rules, room)?
             .map(|value| crate::constant_values::box_read(*required, value)),
+        ConstantValue::Compared(operand) => {
+            simplest_within(operand, rules, room)?.map(ConstantValue::compared_operand)
+        }
         ConstantValue::Unary(operator, operand) => {
             let (operand, true) = simplest_operand(operand, rules, room)? else {
                 return Ok(None);
@@ -2312,7 +2338,8 @@ pub(crate) fn for_each_part(ty: &mut Type, visit: &mut dyn FnMut(TypePart<'_>)) 
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => {}
+        | Type::Unknown
+        | Type::Hole => {}
     }
 }
 
@@ -2507,7 +2534,7 @@ fn infer_noting(
     notes: &mut InferenceNotes<'_>,
 ) {
     match (pattern, actual) {
-        (_, Type::Unknown) => {}
+        (_, Type::Unknown | Type::Hole) => {}
         (Type::Parameter { at, .. }, actual) => {
             // GEN-2: a pack is a sequence. Its tuple capture is bound by
             // infer_tuple; one ordinary type is never its whole binding.
@@ -3141,7 +3168,7 @@ pub(crate) fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> b
                 .all(|(left, right)| agree(left, right))
     };
     match (left, right) {
-        (Type::Unknown, _) | (_, Type::Unknown) => true,
+        (Type::Unknown | Type::Hole, _) | (_, Type::Unknown | Type::Hole) => true,
         (Type::PackMember { sequence: Some(_), .. }, _)
         | (_, Type::PackMember { sequence: Some(_), .. })
             if matches!(agreement, Agreement::Possible | Agreement::FixedParameters) => true,

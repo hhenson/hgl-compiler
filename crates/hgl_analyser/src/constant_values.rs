@@ -394,6 +394,7 @@ pub(crate) fn needs_evaluation(value: &ConstantValue) -> bool {
     use ConstantValue as V;
     match value {
         V::BoxRead(..)
+        | V::Compared(..)
         | V::PackKeyMembership { .. }
         | V::Choice(..)
         | V::Parameter { .. }
@@ -718,6 +719,7 @@ fn every_part(value: &ConstantValue, holds: &dyn Fn(&ConstantValue) -> bool) -> 
         }
         ConstantValue::Type(ty) => !type_has_deferred_query(ty),
         ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -798,6 +800,7 @@ pub(crate) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &Const
             ConstantValue::Unary(_, of)
             | ConstantValue::Boxed(_, of, _)
             | ConstantValue::BoxRead(_, of)
+            | ConstantValue::Compared(of)
             | ConstantValue::Field(of, _, _)
             | ConstantValue::Octets { read: of, .. }
             | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
@@ -1050,9 +1053,9 @@ pub(crate) fn fails_when_given(
             fails_when_given(from, given)
                 || *required && matches!(from.substituted(given), ConstantValue::Null)
         }
-        ConstantValue::Boxed(_, from, _) | ConstantValue::Field(from, _, _) => {
-            fails_when_given(from, given)
-        }
+        ConstantValue::Boxed(_, from, _)
+        | ConstantValue::Field(from, _, _)
+        | ConstantValue::Compared(from) => fails_when_given(from, given),
         // EXPR-7: an index outside a list "fails where it is evaluated".
         ConstantValue::Entry(of, key, _) => {
             fails_when_given(of, given)
@@ -1223,6 +1226,7 @@ impl ConstantValue {
 
         match self {
             ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
+            ConstantValue::Compared(operand) => part(operand).compared_operand(),
             ConstantValue::Boxed(ty, value, lifted) => {
                 let ConstantValue::Type(ty) = descriptor(&ConstantValue::Type(ty.clone())) else {
                     return ConstantValue::Unevaluated;

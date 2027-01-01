@@ -24,6 +24,8 @@ pub enum CaseOutcome {
     Unsupported {
         /// Unwritten form.
         form: String,
+        /// The refusal's name in its catalogue, where it has one.
+        reason: Option<String>,
         /// Full source-located message.
         details: String,
     },
@@ -77,6 +79,7 @@ impl CaseOutcome {
         match &diagnostic.unsupported_form {
             Some(form) => Self::Unsupported {
                 form: form.to_string(),
+                reason: diagnostic.unsupported_reason.map(str::to_owned),
                 details,
             },
             None => Self::NotRun(details),
@@ -156,8 +159,15 @@ mod tests {
             CaseOutcome::blocked(&diagnostic, &sources),
             CaseOutcome::Unsupported {
                 form: "a form".to_string(),
+                reason: None,
                 details: "m.hgl:1:1: not written (tracked by an issue)".to_string(),
             }
+        );
+        diagnostic.unsupported_reason = Some("A_FORM");
+        let named = CaseOutcome::blocked(&diagnostic, &sources);
+        assert!(
+            matches!(&named, CaseOutcome::Unsupported { reason: Some(name), .. } if name == "A_FORM"),
+            "{named:?}"
         );
     }
 }
