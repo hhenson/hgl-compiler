@@ -39,7 +39,7 @@ struct Returning {
             }
             mutation.push(reading.view());
         }
-        const hgraph::Value beside{next};
+        const hgraph::Value beside{i64{next}};
         static_cast<void>(view.indexed_child_at(1).begin_mutation(now).copy_value_from(beside.view()));
     }
 };
