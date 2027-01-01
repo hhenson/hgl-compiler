@@ -80,10 +80,9 @@ pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>, profile: Pro
         .args(["--message-format", "json", "--target-dir"])
         .arg(directory.join("target"))
         .args(OWN_BUILD_DIRECTORY)
-        // We run the executable here, and the engine needs unwinding.
-        .args(["--target", "host-tuple", "--profile", profile.name])
-        .arg("--config")
-        .arg(format!("profile.{}.panic='unwind'", profile.name))
+        // We run the executable here.
+        .args(["--target", "host-tuple"])
+        .args(profile.arguments())
         // Even empty, the highest-priority flags mask Cargo's build and target flags.
         .env("CARGO_ENCODED_RUSTFLAGS", "");
     if let Some(jobs) = jobs {
@@ -423,10 +422,12 @@ mod tests {
     /// number of jobs does reach Cargo.
     #[test]
     fn cargo_is_started_offline_with_the_jobs_and_without_the_flags() {
-        for (optimisation, name) in [
-            (Optimisation::None, "dev"),
-            (Optimisation::Normal, "dev"),
-            (Optimisation::Full, "release"),
+        let dev: &[&str] = &["lto=false", "debug-assertions=true"];
+        let release: &[&str] = &["lto=true", "debug-assertions=false", "codegen-units=1"];
+        for (optimisation, name, level, others) in [
+            (Optimisation::None, "dev", 0, dev),
+            (Optimisation::Normal, "dev", 2, dev),
+            (Optimisation::Full, "release", 3, release),
         ] {
             let profile = Profile::of(optimisation);
             let command = command(Path::new("/w"), NonZeroUsize::new(3), profile);
@@ -434,16 +435,26 @@ mod tests {
             let arguments: Vec<_> = arguments.into_iter().flatten().collect();
             assert_eq!(arguments[..2], ["build", "--offline"]);
             assert_eq!(arguments[arguments.len() - 2..], ["--jobs", "3"]);
-            let unwinding = format!("profile.{name}.panic='unwind'");
             for expected in [
                 OWN_BUILD_DIRECTORY,
                 ["--target", "host-tuple"],
                 ["--profile", name],
-                ["--config", unwinding.as_str()],
             ] {
                 assert!(
                     arguments.windows(2).any(|two| two == expected),
                     "{expected:?}"
+                );
+            }
+            // What a configuration file or a variable could change otherwise.
+            let level = format!("opt-level={level}");
+            let every = [level.as_str(), "panic=\"unwind\"", "overflow-checks=true"];
+            for setting in every.iter().chain(others) {
+                let setting = format!("profile.{name}.{setting}");
+                assert!(
+                    arguments
+                        .windows(2)
+                        .any(|two| two == ["--config", setting.as_str()]),
+                    "{setting}"
                 );
             }
             assert!(command.get_envs().any(|(key, value)| {
@@ -469,7 +480,8 @@ mod tests {
     }
 
     /// Both the environment and ancestor configuration can set options
-    /// that would stop the locally launched program from building or running.
+    /// that would stop the locally launched program from building or running,
+    /// or take away its level or its checks.
     #[test]
     #[ignore = "needs Cargo, which builds a crate"]
     fn cargo_builds_for_the_host_with_unwinding_despite_ambient_settings() {
@@ -498,30 +510,61 @@ rustflags = ["--invalid-target-flag"]
 
 [profile.dev]
 panic = "abort"
+opt-level = 1
+overflow-checks = false
+debug-assertions = false
 
 [profile.release]
 panic = "abort"
+opt-level = 1
+lto = "off"
+overflow-checks = false
+debug-assertions = true
 "#,
         )
         .unwrap();
-        for (by_variable, optimisation) in [
-            (false, Optimisation::None),
-            (true, Optimisation::None),
-            (false, Optimisation::Full),
-            (true, Optimisation::Full),
+        for (by_variable, optimisation, level) in [
+            (false, Optimisation::None, "0"),
+            (true, Optimisation::None, "0"),
+            (false, Optimisation::Normal, "2"),
+            (true, Optimisation::Normal, "2"),
+            (false, Optimisation::Full, "3"),
+            (true, Optimisation::Full, "3"),
         ] {
             let mut command = command(&directory, None, Profile::of(optimisation));
             if by_variable {
                 command
                     .env("CARGO_BUILD_TARGET", "also-not-a-target")
                     .env("CARGO_BUILD_RUSTFLAGS", "--invalid-env-build-flag")
-                    .env("CARGO_PROFILE_DEV_PANIC", "abort")
-                    .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
                     .env("RUSTFLAGS", "--invalid-env-flag");
+                for (setting, value) in [
+                    ("PANIC", "abort"),
+                    ("OPT_LEVEL", "1"),
+                    ("OVERFLOW_CHECKS", "false"),
+                ] {
+                    for name in ["DEV", "RELEASE"] {
+                        command.env(format!("CARGO_PROFILE_{name}_{setting}"), value);
+                    }
+                }
+                command
+                    .env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false")
+                    .env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true");
             }
             let output = command.output().unwrap();
             let printed = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{printed}");
+            // Cargo says what it compiled the program with.
+            let messages = String::from_utf8(output.stdout.clone()).unwrap();
+            let messages = messages.lines().map(serde_json::from_str::<Value>);
+            let made = messages
+                .map(Result::unwrap)
+                .find(|message| message["reason"] == "compiler-artifact")
+                .unwrap();
+            let used = &made["profile"];
+            assert_eq!(used["opt_level"], level, "{used}");
+            assert_eq!(used["overflow_checks"], true, "{used}");
+            let asserts = optimisation != Optimisation::Full;
+            assert_eq!(used["debug_assertions"], asserts, "{used}");
             let said = Said::read(&output.stdout, &output.stderr);
             assert!(
                 Command::new(said.executable.unwrap())

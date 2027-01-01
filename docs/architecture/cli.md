@@ -131,7 +131,9 @@ The [plan](../design/hgl-rust/PLAN.md) tracks further forms.
   Cargo's `dev` profile with generated crates at `opt-level` 0 or 2 and carried
   crates at 3. `full` is a `release` build: level 3 for every crate, link-time
   optimisation, one codegen unit and no debug assertions. Overflow checks,
-  unwinding and line tables are on at each level.
+  unwinding and line tables are on at each level. All but the line tables are
+  also passed to Cargo as `--config` options, so neither a Cargo configuration
+  file nor a `CARGO_PROFILE_*` variable changes them.
 - **Rust.** The oldest is the one that `rust-toolchain.toml` pinned as `hgl` was
   built, the `rust-version` of the carried crates. A newer one is accepted.
 

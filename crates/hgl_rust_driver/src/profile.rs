@@ -1,6 +1,6 @@
 //! How a generated workspace is compiled, as one value.
 //!
-//! The manifests write it (`manifests`) and the build names it to Cargo
+//! The manifests write it (`manifests`) and the build hands it to Cargo
 //! (`cargo`), so the two cannot disagree. Each setting that a program's speed or
 //! its checks rest on is written, and none of them is left to Cargo's defaults.
 
@@ -15,13 +15,16 @@ pub(crate) struct Profile {
     /// The profile of Cargo's that is built with: `dev` or `release`. The two
     /// have directories of their own under `target`.
     pub(crate) name: &'static str,
+    /// Cargo's `opt-level`, from 0 to 3, of each crate with no level of its own.
     pub(crate) opt_level: u8,
     /// Whether the crates are optimised as one when they are linked.
     pub(crate) lto: bool,
     /// Into how many parts a crate is compiled at once. `None` is Cargo's
     /// choice, which only the time of a `dev` build depends on.
     pub(crate) codegen_units: Option<u32>,
+    /// Whether Rust's own integer arithmetic panics where it overflows.
     pub(crate) overflow_checks: bool,
+    /// Whether `debug_assert!` checks, which the carried crates have.
     pub(crate) debug_assertions: bool,
 }
 
@@ -51,26 +54,46 @@ impl Profile {
         }
     }
 
-    /// Appends the profile's table to the workspace's `manifest`.
-    pub(crate) fn write(&self, manifest: &mut String) {
-        let Self {
-            name,
-            opt_level,
-            lto,
-            codegen_units,
-            overflow_checks,
-            debug_assertions,
-        } = self;
-        // Writing to a `String` cannot fail. The engine needs unwinding. With
-        // line tables a panic names its lines, and Cargo strips nothing.
-        let _ = write!(
-            manifest,
-            "\n[profile.{name}]\nopt-level = {opt_level}\nlto = {lto}\npanic = \"unwind\"\n\
-             overflow-checks = {overflow_checks}\ndebug-assertions = {debug_assertions}\n\
-             debug = \"line-tables-only\"\n"
-        );
-        if let Some(units) = codegen_units {
-            let _ = writeln!(manifest, "codegen-units = {units}");
+    /// Each setting that a program's speed or its checks rest on, by its name
+    /// in Cargo and its value in TOML.
+    fn settings(&self) -> Vec<(&'static str, String)> {
+        let mut settings = vec![
+            ("opt-level", self.opt_level.to_string()),
+            ("lto", self.lto.to_string()),
+            // The engine needs unwinding.
+            ("panic", "\"unwind\"".to_string()),
+            ("overflow-checks", self.overflow_checks.to_string()),
+            ("debug-assertions", self.debug_assertions.to_string()),
+        ];
+        if let Some(units) = self.codegen_units {
+            settings.push(("codegen-units", units.to_string()));
         }
+        settings
+    }
+
+    /// Appends the profile's table to the workspace's `manifest`, for a build
+    /// by hand too.
+    pub(crate) fn write(&self, manifest: &mut String) {
+        // Writing to a `String` cannot fail.
+        let _ = writeln!(manifest, "\n[profile.{}]", self.name);
+        for (setting, value) in self.settings() {
+            let _ = writeln!(manifest, "{setting} = {value}");
+        }
+        // With line tables a panic names its lines, and Cargo strips nothing.
+        // No check rests on them, so the user's environment may change them.
+        manifest.push_str("debug = \"line-tables-only\"\n");
+    }
+
+    /// Cargo's options that choose the profile and hold it to its settings. A
+    /// Cargo configuration file or a variable such as
+    /// `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS` goes before a manifest, and
+    /// `--config` before both. A crate's own level in the manifest stays.
+    pub(crate) fn arguments(&self) -> Vec<String> {
+        let mut arguments = vec!["--profile".to_string(), self.name.to_string()];
+        for (setting, value) in self.settings() {
+            arguments.push("--config".to_string());
+            arguments.push(format!("profile.{}.{setting}={value}", self.name));
+        }
+        arguments
     }
 }

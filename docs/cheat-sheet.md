@@ -8,6 +8,10 @@ For somebody who has forgotten the spelling. Each topic has a page, and the code
 Use `hgl run . --optimise full` to build and run at the highest optimisation
 level. See the [checked payments desk example](../examples/payments-desk/README.md).
 
+Use `hgl test . --target hgl-rust --optimise full` to run tests on the experimental
+Rust target as a release build, with overflow checks on. The default is `none`. See the
+[order validation example](../examples/order-validation/README.md#how-it-works).
+
 ## Which spelling
 
 [Which spelling](cheat-sheet/spelling-and-options.md#which-spelling).
