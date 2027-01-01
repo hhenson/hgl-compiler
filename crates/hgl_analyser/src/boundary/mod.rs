@@ -306,7 +306,7 @@ const ENTRIES: &[&str] = &[
     "use crate::ParsedFile;",
     "pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
     "pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
-    "pub fn analyse_errors(files: &[ParsedFile], diagnostics: &mut Diagnostics) {",
+    "pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) {",
     "files: &[ParsedFile],",
     "files: &'a [ParsedFile],",
 ];

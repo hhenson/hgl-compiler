@@ -17,6 +17,8 @@ use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
 
 use crate::ParsedFile;
+use crate::rejection_cases::Surviving;
+use crate::store_keys::KeyTypes;
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
     expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
@@ -37,13 +39,34 @@ enum View {
     TestErrors,
 }
 
+/// What a caller asks of an analysis.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    view: View,
+    /// Where the calls that the bodies make are observed.
+    reports: Option<&'a values::Reports>,
+    /// For a rejection case, the surviving source beside it: a body that the
+    /// case cannot change is left unread ([`Surviving::left_out`]).
+    surviving: Option<&'a Surviving>,
+}
+
+impl From<View> for Asked<'_> {
+    fn from(view: View) -> Self {
+        Self {
+            view,
+            reports: None,
+            surviving: None,
+        }
+    }
+}
+
 /// Analyses a program: every file of every module it is made of.
 ///
 /// The files may be given in any order; the result does not depend on it
 /// (UNIT-1). A file whose `module` line the parser could not read belongs
 /// to no module and is left out; the parser has reported it.
 pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_in(files, diagnostics, View::Tests, None).0
+    analyse_in(files, diagnostics, View::Tests.into()).0
 }
 
 /// Analyse the same program as [`analyse`], retaining GEN-5 decisions
@@ -85,7 +108,11 @@ fn analyse_reported(
     diagnostics: &mut Diagnostics,
     reports: values::Reports,
 ) -> (Program, Vec<selections::Call>) {
-    let (mut program, _) = analyse_in(files, diagnostics, View::Tests, Some(&reports));
+    let asked = Asked {
+        reports: Some(&reports),
+        ..View::Tests.into()
+    };
+    let (mut program, _) = analyse_in(files, diagnostics, asked);
     let equalities = program.instance_set.get_mut().test_equalities.take();
     let mut calls = reports.finish(equalities.as_deref());
     calls.retain(|call| {
@@ -99,23 +126,17 @@ fn analyse_reported(
 /// Analyse for a production build or run, retaining diagnostics from every body.
 /// Test-view instances are kept out of the resulting production units (TST-1).
 pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {
-    analyse_in(files, diagnostics, View::Production, None).0
-}
-
-/// The errors of [`analyse`], the same ones in the same order, for a
-/// rejection case that is a whole file (TST-18): a case is judged by its
-/// errors (TST-13). The warnings that come with them are not all there.
-pub fn analyse_errors(files: &[ParsedFile], diagnostics: &mut Diagnostics) {
-    analyse_in(files, diagnostics, View::TestErrors, None);
+    analyse_in(files, diagnostics, View::Production.into()).0
 }
 
 /// Analyse the surviving source and retain the unbound bodies for TST-13.
-/// Whole-file cases (TST-18) still need a fresh build with that file present.
+/// A whole-file case (TST-18) still needs a fresh build with that file present:
+/// [`RejectionChecks::check_file_errors`].
 pub fn analyse_for_rejections<'a>(
     files: &'a [ParsedFile],
     diagnostics: &mut Diagnostics,
 ) -> (Program, RejectionChecks<'a>) {
-    analyse_in(files, diagnostics, View::Tests, None)
+    analyse_in(files, diagnostics, View::Tests.into())
 }
 
 /// The original builder output, before name resolution and GEN-14 choices.
@@ -125,6 +146,7 @@ pub struct RejectionChecks<'a> {
     core: Option<&'static ResolvedCore>,
     omitted: Vec<&'a [Span]>,
     rejection_owners: Vec<bool>,
+    surviving: Surviving,
 }
 
 impl RejectionChecks<'_> {
@@ -132,18 +154,58 @@ impl RejectionChecks<'_> {
     /// source (TST-13). The location must name an entry in `ParsedFile::omit`.
     /// Reports all diagnostics of a fresh analysis, in its order.
     pub fn check(&self, owner: Location, diagnostics: &mut Diagnostics) {
-        self.check_in(View::Tests, owner, diagnostics);
+        self.check_in(View::Tests.into(), owner, diagnostics);
     }
 
     /// The errors of [`RejectionChecks::check`], the same ones in the same
-    /// order, in about half its time where core is in the source: a case is
-    /// judged by its errors (TST-13). The warnings that come with them are
-    /// not all there.
+    /// order: a case is judged by its errors (TST-13). The surviving bodies
+    /// that the item cannot change are left unread, so a case costs about
+    /// what its item does. The warnings that come with the errors are not all
+    /// there.
     pub fn check_errors(&self, owner: Location, diagnostics: &mut Diagnostics) {
-        self.check_in(View::TestErrors, owner, diagnostics);
+        self.errors_in(diagnostics, |asked, found| {
+            self.check_in(asked, owner, found)
+        });
     }
 
-    fn check_in(&self, view: View, owner: Location, diagnostics: &mut Diagnostics) {
+    /// The errors of [`analyse`] for a rejection case that is a whole file
+    /// (TST-18), as [`RejectionChecks::check_errors`] gives an item's. `files`
+    /// are the surviving source with that file put back.
+    pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) {
+        self.errors_in(diagnostics, |asked, found| {
+            let (program, checks) = analyse_in(files, found, asked);
+            (program, checks.surviving.into_keys())
+        });
+    }
+
+    /// Runs the check of a case with the bodies it cannot change left unread,
+    /// and once more with all of them where a store key it uses may have
+    /// another type in one of those (TIME-12).
+    fn errors_in(
+        &self,
+        diagnostics: &mut Diagnostics,
+        check: impl Fn(Asked<'_>, &mut Diagnostics) -> (Program, KeyTypes),
+    ) {
+        let asked = Asked {
+            surviving: Some(&self.surviving),
+            ..View::TestErrors.into()
+        };
+        let mut found = diagnostics.clone();
+        let (program, keys) = check(asked, &mut found);
+        let mut views = std::iter::once(&program).chain(&program.application_views);
+        if views.all(|view| view.left_out.is_empty()) || self.surviving.agrees(&keys) {
+            *diagnostics = found;
+        } else {
+            check(View::TestErrors.into(), diagnostics);
+        }
+    }
+
+    fn check_in(
+        &self,
+        asked: Asked<'_>,
+        owner: Location,
+        diagnostics: &mut Diagnostics,
+    ) -> (Program, KeyTypes) {
         let index = self
             .store
             .file_index(owner.file)
@@ -170,17 +232,15 @@ impl RejectionChecks<'_> {
             &self.rejection_owners,
             self.core.filter(|_| owner.file.supplied_index().is_none()),
             diagnostics,
-            view,
-            None,
-        );
+            asked,
+        )
     }
 }
 
 fn analyse_in<'a>(
     files: &'a [ParsedFile],
     diagnostics: &mut Diagnostics,
-    view: View,
-    reports: Option<&values::Reports>,
+    asked: Asked<'_>,
 ) -> (Program, RejectionChecks<'a>) {
     // UNIT-1, UNIT-11: reserve the same headers and preorder owner ids for
     // core in every program. Stable sorting preserves the caller's user
@@ -210,20 +270,21 @@ fn analyse_in<'a>(
             .as_ref()
             .filter(|core| core.matches(&store))
     });
-    let program = analyse_store(
+    let (program, keys) = analyse_store(
         &store,
         &omitted,
         &rejection_owners,
         core,
         diagnostics,
-        view,
-        reports,
+        asked,
     );
+    let surviving = Surviving::of(&program, keys, !diagnostics.has_errors());
     let checks = RejectionChecks {
         store,
         core,
         omitted,
         rejection_owners,
+        surviving,
     };
     (program, checks)
 }
@@ -446,23 +507,26 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
-/// and TST-20 file-owner flags.
+/// and TST-20 file-owner flags. Gives the types of each store key too (TIME-12).
 fn analyse_store(
     store: &Arc<body::BodyStore>,
     omitted: &[&[Span]],
     rejection_owners: &[bool],
     core: Option<&ResolvedCore>,
     diagnostics: &mut Diagnostics,
-    view: View,
-    reports: Option<&values::Reports>,
-) -> Program {
+    asked: Asked<'_>,
+) -> (Program, KeyTypes) {
     let unbound = store;
+    let view = asked.view;
     let tests = view != View::Production;
     let (mut program, before_bodies) =
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
     prepare_signatures(&mut program, diagnostics, tests);
+    if let Some(surviving) = asked.surviving {
+        program.left_out = surviving.left_out(&program);
+    }
     values::check_candidate_contracts(&program, diagnostics);
     if view != View::TestErrors {
         // UNIT-11: core alone, merged modules and restored collisions get
@@ -476,7 +540,7 @@ fn analyse_store(
     services::check(&program, store, diagnostics);
     documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
-    let headers = values::check(&mut program, diagnostics, reports);
+    let headers = values::check(&mut program, diagnostics, asked.reports);
     let (mut store_key_uses, separate) = values::instance_checks::check(&mut program, diagnostics);
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
@@ -494,7 +558,7 @@ fn analyse_store(
     trace_order::check(&program, diagnostics);
     // TIME-12: "a use of another type rejects where the two uses are in
     // one program", asked of every typed body of the program at once.
-    store_keys::key_types(&program, store_key_uses, diagnostics);
+    let mut keys = store_keys::key_types(&program, store_key_uses, diagnostics);
     // FN-20: asked of the typed program, where each call has the
     // definition it selected and each `expect` line is read.
     expected_calls::check(&program, diagnostics);
@@ -527,15 +591,20 @@ fn analyse_store(
                 }
             }
             let mut local = Diagnostics::new();
-            let typed = analyse_store(
+            let (typed, its_keys) = analyse_store(
                 &Arc::new(single),
                 omitted,
                 rejection_owners,
                 core,
                 &mut local,
-                view,
-                None,
+                Asked {
+                    reports: None,
+                    ..asked
+                },
             );
+            for (key, types) in its_keys {
+                keys.entry(key).or_default().extend(types);
+            }
             for report in local.as_slice() {
                 if !diagnostics.as_slice().contains(report) {
                     diagnostics.emit(report.clone());
@@ -544,7 +613,7 @@ fn analyse_store(
             program.application_views.push(typed);
         }
     }
-    program
+    (program, keys)
 }
 
 /// GEN-6h, UNIT-11: the fast path relies on this exact embedded bundle.
@@ -625,14 +694,13 @@ fn resolved_core_requires_all_unchanged_inputs() {
     // Time the same semantic passes against the same unbound store with
     // just scope reuse disabled. Timing is informational on a busy host.
     let start = std::time::Instant::now();
-    let fresh = analyse_store(
+    let (fresh, _) = analyse_store(
         &checks.store,
         &checks.omitted,
         &checks.rejection_owners,
         None,
         &mut Diagnostics::new(),
-        View::Tests,
-        None,
+        View::Tests.into(),
     );
     eprintln!(
         "one-function analysis cold {cold:?}, warm {warm:?}, fresh semantics {:?}",
@@ -704,8 +772,7 @@ fn core_ties_follow_witnesses_and_requirements() {
             &[false, false, false],
             cache,
             &mut diagnostics,
-            View::Tests,
-            None,
+            View::Tests.into(),
         );
         (diagnostics, values::take_core_searches())
     };

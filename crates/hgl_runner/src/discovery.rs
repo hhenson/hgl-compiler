@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse, analyse_errors, codes};
+use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, SourceMap};
 
@@ -524,7 +524,7 @@ impl Discovery {
         let front_end = |owner: usize| self.front_end_of[owner].clone();
         let mut results = Vec::new();
         for owner in whole_files {
-            let case = Restored::File(self.without(files, Some(owner)));
+            let case = Restored::File(checks, self.without(files, Some(owner)));
             results.push(read(owner, &case, front_end(owner)));
         }
         let next = AtomicUsize::new(0);
@@ -630,8 +630,9 @@ pub struct CheckedCases {
 
 /// A case put back beside the surviving source, not yet analysed.
 enum Restored<'a> {
-    /// The source with the file that is the case (TST-18).
-    File(Vec<ParsedFile>),
+    /// The analysed surviving source, and the same source with the file that
+    /// is the case (TST-18).
+    File(&'a RejectionChecks<'a>, Vec<ParsedFile>),
     /// The analysed surviving source, and the item that is the case.
     Item(&'a RejectionChecks<'a>, Location),
 }
@@ -643,7 +644,7 @@ impl Restored<'_> {
     /// it adds.
     fn errors(&self, reported: &mut Diagnostics) {
         match self {
-            Restored::File(files) => analyse_errors(files, reported),
+            Restored::File(checks, files) => checks.check_file_errors(files, reported),
             Restored::Item(checks, at) => checks.check_errors(*at, reported),
         }
     }

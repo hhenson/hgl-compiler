@@ -38,7 +38,7 @@ fn compare(parsed: &Parsed, threads: usize) -> Vec<Compared> {
         // The reference: every diagnostic, by the analyser's public checks.
         let mut full = front_end;
         match case {
-            Restored::File(files) => {
+            Restored::File(_, files) => {
                 analyse(files, &mut full);
             }
             Restored::Item(checks, at) => checks.check(*at, &mut full),
@@ -157,6 +157,97 @@ fn compare_the_sample() {
             "extra.hgl:2 module other part same: module.duplicate_part, ties [2, 0]",
         ]
     );
+}
+
+/// Fails unless each case of `program` has an error, the same both ways.
+fn compare_cases(program: &Parsed, count: usize) {
+    let cases = compare(program, 2);
+    assert_eq!(cases.len(), count);
+    for case in cases {
+        assert!(!case.errors.is_empty(), "{} has no error", case.identity);
+    }
+}
+
+/// TST-13: an item is the cause of an error in a surviving body, which the
+/// check for errors must read: a name it takes from core (UNIT-12), a second
+/// candidate (GEN-5), a store key's other type (TIME-12), and each of these
+/// where a test or another function is between them.
+#[test]
+fn a_case_keeps_the_errors_it_causes_in_surviving_bodies() {
+    on_analyser_stack(|| compare_cases(&parsed(&SURVIVING_BODIES), 5));
+}
+
+const SURVIVING_BODIES: [(&str, &str); 2] = [
+    (
+        "cases.hgl",
+        concat!(
+            "module cases\n",
+            "export operator sized(x: i64) -> i64\n",
+            "impl const fn sized(x: i64) -> i64 => x\n",
+            "const fn calls(x: i64) -> i64 => sized(x)\n",
+            "test through { assert calls(1) == 1 }\n",
+            "const fn counted(xs: list<i64>) -> i64 => len(xs)\n",
+            "fn stored(x: i64) -> i64 {\n",
+            "    inject global_state\n",
+            "    when {\n",
+            "        put(global_state, \"count\", x)\n",
+            "        return x\n",
+            "    }\n",
+            "}\n",
+            // `calls`, and the module beside this one, have two to select.
+            "# expect-error(operator, \"operator.ambiguous\")\n",
+            "impl const fn sized(x: i64) -> i64 => x + 1\n",
+            // `counted` calls this one.
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn len(x: i64) -> i64 => x\n",
+            "fn stored_text(x: str) -> str {\n",
+            "    inject global_state\n",
+            "    when {\n",
+            "        # expect-error(injectable, \"store.key_type\")\n",
+            "        put(global_state, \"count\", x)\n",
+            "        return x\n",
+            "    }\n",
+            "}\n",
+            // TST-1: the module's other tests see the candidate.
+            "test second {\n",
+            "    # expect-error(operator, \"operator.ambiguous\")\n",
+            "    impl const fn sized(x: i64) -> i64 => x + 2\n",
+            "    assert calls(1) == 1\n",
+            "}\n",
+            "test apart {\n",
+            "    # expect-error(type, \"type.mismatch\")\n",
+            "    let text: str = calls(1)\n",
+            "    assert text == \"\"\n",
+            "}\n",
+        ),
+    ),
+    (
+        "other.hgl",
+        concat!(
+            "module other\n",
+            "use cases::{sized}\n",
+            "const fn also(x: i64) -> i64 => sized(x)\n",
+        ),
+    ),
+];
+
+/// TST-13, TST-18: every rejection case of the cheat sheet, which are of many
+/// kinds: functions, constants, tests, imports, candidates, statements of an
+/// application and whole files.
+#[cfg_attr(
+    not(all(feature = "nightly", target_os = "linux")),
+    ignore = "nightly: slow analysis"
+)]
+#[test]
+fn the_errors_of_the_cheat_sheets_cases_are_those_of_their_full_checks() {
+    on_analyser_stack(|| {
+        let sheet = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../docs/cheat-sheet");
+        let inputs = ProgramSources::read(&[SourcePath::given(sheet)]);
+        let inputs = inputs.expect("the sheet's sources are read");
+        let program = parse_sources(&inputs, Limits::DEFAULT, None, true);
+        let cases = compare(&program.expect("the sheet is parsed"), 2);
+        assert!(cases.len() > 90, "{} cases", cases.len());
+    });
 }
 
 /// TST-13: every rejection case of core's conformance tree, beside core as

@@ -166,13 +166,28 @@ documentation examples, then runs the semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
 
 A case is judged by its errors, so the runner asks for those alone
-(`RejectionChecks::check_errors`, `analyse_errors`). That leaves out the
-search for candidates that tie, which can only warn (GEN-6h) and is about
-half the work where core is in the source. The runner reports a case's
-bracket warnings too (EXPR-9), which this check keeps.
-`RejectionChecks::check` gives every diagnostic. The two are compared on a
-sample by the tests of `hgl_runner`, and on core's conformance tree by its
-nightly ones.
+(`RejectionChecks::check_errors` and `check_file_errors`). That leaves out
+the search for candidates that tie, which can only warn (GEN-6h). It also
+leaves unread the body of each surviving function and test that the item
+neither reaches nor changes, so a case costs about what its item does (#5260).
+Names, signatures, constants, defaults and the bodies of candidates are read
+in every case. `rejection_cases` of `hgl_analyser` says which bodies those
+are and by which rules none of them can have an error. A case is read whole
+where its item is, or changes:
+
+- an item of core, an operator of core, a dispatch or a mesh
+- a struct with a parent, or what reaches one in a program with a dispatch or
+  a mesh (GEN-39d)
+- an interface, an adaptor, a part of a native declaration, a run statement,
+  an application's file, or an `errors` block beside another
+- a name that an import or a candidate of the same module has too
+- a store key that the surviving source uses with another type (TIME-12):
+  this case is read twice
+
+The runner reports a case's bracket warnings too (EXPR-9), which this check
+keeps. `RejectionChecks::check` gives every diagnostic. The two are compared
+on samples by the tests of `hgl_runner`, and on the cheat sheet and core's
+conformance tree by its nightly ones.
 
 ## Case results
 
