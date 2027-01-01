@@ -26,7 +26,7 @@ use hgl_lower::store::Keys;
 
 use super::repr::{MEMBER, Repr};
 use super::values::evaluation;
-use super::{Cells, Writer};
+use super::{Cells, Cycle, Writer};
 use crate::composites::PATH;
 use crate::graphs::scalar_type;
 use crate::program::place;
@@ -290,6 +290,8 @@ impl Writer<'_> {
     /// binds its settings, and `inputs` is the pattern of its views.
     pub(super) fn lifecycle(&mut self, node: &Node, given: &str, inputs: &str) -> String {
         let mut text = String::new();
+        // FMT-9. Neither hook binds the time of the cycle for a text.
+        self.cycle = Cycle::None;
         if let Some(start) = &node.start {
             self.within = Within::Start;
             let body = self.block(&start.code, 3);

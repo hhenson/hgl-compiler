@@ -22,7 +22,7 @@ impl Writer<'_> {
     /// An ordinary statement of a graph at `at`. Only one that uses the store is written.
     pub(super) fn evaluated(&mut self, evaluate: &Evaluate, at: Location, depth: usize) -> String {
         let pad = indent(depth);
-        match evaluate.stored(self.lowered, &self.written) {
+        match evaluate.stored(self.lowered, &self.bindings) {
             Some(Stored::Injected) => String::new(),
             Some(Stored::Effect(locals, value)) => {
                 format!("{pad}let _ = {};\n", self.computed(&locals, &value))
@@ -45,7 +45,7 @@ impl Writer<'_> {
         let Operand::Value { value, .. } = from else {
             return None;
         };
-        let (locals, value) = value.stored(self.lowered, &self.written)?;
+        let (locals, value) = value.stored(self.lowered, &self.bindings)?;
         Some(self.computed(&locals, &value))
     }
 

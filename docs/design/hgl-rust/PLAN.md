@@ -168,8 +168,17 @@ Of 2c.3, generated nodes have `scheduler`, `alarm`, `clock`, `logger` and the st
 function that is lent one, in a branch and in a member of a `map`, and they switch their inputs. Lowering says what
 woke a node and what it uses (`hgl_lower::capabilities`), and the marks `DROPS`, `CLOCKED` and `SWITCHED` come from
 that. A graph puts values in the store and reads it as it is built. A bound of an `eval` is any ordinary value, and an
-integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a text
-setting (so a key that one gives), `buffer_pool`, a `let` of a trace, a switched `ref` input, and a capability of a source.
+integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a store
+key that a setting gives, `buffer_pool`, a `let` of a trace, a switched `ref` input, and a capability of a source.
+
+Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
+dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` also takes a
+struct, by its own `convert`. In a graph both take scalars, with `require_valid` and `sample`, and `format` also
+`not_valid` and `ticked`. There both take an enum, a set, a dictionary of scalars or of tuples, a tuple and a fixed
+list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
+result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
+call the program's; in a graph, a call with a `trigger` or with no connection, and a dictionary whose entries are or
+hold a fixed list; the text of an `error`, a result, a `Type` or a tenor; and every zone.
 
 Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
 of 4a need one to show that they start fresh. Cells of other types are left.

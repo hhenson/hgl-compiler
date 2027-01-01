@@ -17,8 +17,7 @@ use hgl_analyser::hir::{
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, Program, Role, Scalar, Type};
 
 use crate::Lowered;
-use crate::code::{Pending, Value, Values};
-use crate::copies::Copies;
+use crate::code::Value;
 use crate::instances::Instances;
 use crate::nodes::Local;
 use crate::statement::{Evaluate, Ordinary};
@@ -242,13 +241,6 @@ impl Ordinary {
         let alone = self.inside.is_empty();
         alone.then(|| stored(lowered, locals, &self.value))?
     }
-
-    /// The value, lowered as ordinary code of a body whose locals are `locals`, such as
-    /// that of a test. `None` where a part of it wires.
-    pub fn lowered(&self, lowered: &Lowered, locals: &[HirLocal]) -> Option<(Vec<Local>, Value)> {
-        let alone = self.inside.is_empty();
-        alone.then(|| ordinary(lowered, locals, &self.value))
-    }
 }
 
 /// `value`, where a part of it is the store or uses it.
@@ -256,19 +248,12 @@ fn stored(lowered: &Lowered, locals: &[HirLocal], value: &Expr) -> Option<(Vec<L
     let store = lowered.program.capability_type("global_state")?;
     let mut uses = false;
     value.walk(&mut |part| uses |= part.ty == store);
-    uses.then(|| ordinary(lowered, locals, value))
-}
-
-fn ordinary(lowered: &Lowered, locals: &[HirLocal], value: &Expr) -> (Vec<Local>, Value) {
-    let program = lowered.program;
-    let body = Body {
-        locals: locals.to_vec(),
-        statements: Vec::new(),
+    if !uses {
+        return None;
+    }
+    let value = Ordinary {
+        value: value.clone(),
+        inside: Vec::new(),
     };
-    let copies = Copies::of(program, &body);
-    let pending = Pending::default();
-    let (instances, operations) = (&lowered.instances, &lowered.operations);
-    let values = Values::settled(program, &body, instances, operations, &copies, &pending);
-    let value = values.value(value);
-    (crate::code::locals(&body), value)
+    value.lowered(lowered, locals)
 }

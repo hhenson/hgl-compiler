@@ -377,7 +377,7 @@ impl Writer<'_> {
     /// RUN-6, UNIT-13. A bound that the test works out, in microseconds or null.
     fn computed_bound(&mut self, operand: &Operand, at: Location) -> String {
         let bound = match operand {
-            Operand::Value { value, .. } => value.lowered(self.lowered, &self.written),
+            Operand::Value { value, .. } => value.lowered(self.lowered, &self.bindings),
             _ => None,
         };
         let Some((locals, value)) = bound else {

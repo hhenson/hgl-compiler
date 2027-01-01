@@ -29,13 +29,14 @@ const ACTIVITY: &str = "Written in value code (`nodes::capabilities`)";
 #[cfg(test)]
 const FORMAT: &str = "Written from the plan of each call (`nodes::format`)";
 #[cfg(test)]
-const LIVE_FORMAT: &str = "Text of endpoints and the cycle time (3c)";
+const LIVE_FORMAT: &str =
+    "Written from the plan of each call, which reads its inputs (`nodes::format`)";
 #[cfg(test)]
 const MAP: &str = "Dynamic child graphs (4b)";
 #[cfg(test)]
 const REDUCE: &str = "Tree and ordered reduction (4c)";
 #[cfg(test)]
-const OUTPUT: &str = "Value calls and run output (2b)";
+const OUTPUT: &str = "Written where it is called (`nodes::texts`), and lifted (`graphs::texts`)";
 #[cfg(test)]
 const ZONES: &str = "Time zone data (V3b)";
 #[cfg(test)]
@@ -46,6 +47,8 @@ const STRUCTURAL: &str = "The order of abstract structs (3a, 3c)";
 const TYPES: &str = "Enum and Type representation (3c)";
 #[cfg(test)]
 const NUMBER: &str = "Written in value code (`nodes::capabilities`). A lifted call waits";
+#[cfg(test)]
+const MEMBER_TEXT: &str = "Written by the name of the member (`nodes::texts`). A lifted call waits";
 #[cfg(test)]
 const SERVICES: &str = "Service IDs (6b)";
 
@@ -253,7 +256,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     requires S in abstract struct"#, STRUCTURAL),
     ("native impl const fn convert(value: Type) -> str", TYPES),
     (r#"native impl const fn convert<E>(value: E) -> str
-    requires E in enum"#, TYPES),
+    requires E in enum"#, MEMBER_TEXT),
     (r#"native impl const fn convert<E>(value: E) -> i64
     requires E in enum"#, NUMBER),
     (r#"native impl const fn convert<E, const invalid: InvalidPolicy = .error>(value: i64) -> result<E, error>

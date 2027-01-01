@@ -168,7 +168,7 @@ hgl-rust: partial
   a `put`, a `let` and an argument of a call (`graphs::store`). Types that share a Rust
   type keep keys of their own (`Store::get_of`).
 - Left: in a graph, a store read in an `if`, a loop or a lifted call. A key that a node's
-  settings give, as a text setting is not written.
+  settings give, which has to be checked as the graph is built.
 
 ## CAP-7
 
