@@ -1011,6 +1011,57 @@ test far {
     );
 }
 
+/// TST-3, TST-4, CTRL-10. A comparison is a value too: under a `let`, in `&&`, as the
+/// condition of an `if` and in a branch. One that is not evaluated makes no run, and a
+/// failure of one is that of its statement.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_comparison_of_traces_is_a_value() {
+    let directory = scratch();
+    let file = directory.path().join("close.hgl");
+    let source = r#"module demo.close
+fn pass(x: f64) -> f64 => x
+fn divides(x: i64) -> i64 => 12 // x
+fn booked(book: dict<str, f64>) -> dict<str, f64> => book
+test close_enough {
+    let seen = eval pass([1.0])
+    let close = seen =={abs: 0.5} [1.5]
+    assert close
+    assert (seen !={abs: 0.1} [1.5]) && close
+    assert !(seen == [1.5]) && seen == eval pass([1.0])
+    if seen =={abs: 0.5} [1.5] { assert close } else { assert false }
+    assert (if close { eval pass([2.0]) =={rel: 0.5} [3.0] } else { false })
+    assert close || eval divides([0]) == [1]
+    var near = 0
+    for expected in [1.0, 1.5, 2.0] {
+        if seen =={abs: 0.5} [expected] { near += 1 }
+    }
+    assert near == 2
+}
+test collections {
+    let close = eval booked([{"a": 1.0}, {"a": 1.0, "b": 2.0}]) =={abs: 0.5} [
+        delta<dict<str, f64>>(updated: {"a": 1.5}), {"a": 1.5, "b": 2.5},
+    ]
+    assert close
+}
+test failures {
+    assert raises("numeric.invalid_tolerance") { assert eval pass([]) =={abs: -1.0} [] || true }
+    assert raises("numeric.division_by_zero") { let same = eval divides([0]) == [1] }
+}
+test far {
+    let seen = eval pass([1.0])
+    assert seen =={abs: 0.1} [1.5] || false
+}
+"#;
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let (last, passed) = outcomes.split_last().unwrap();
+    assert_eq!(passed, [const { CaseOutcome::Passed }; 3]);
+    let said = said(last);
+    assert!(said.contains("close.hgl:32:"), "{said}");
+    assert!(said.contains("the assertion is false"), "{said}");
+}
+
 /// TST-3, TST-4, EXPR-13. What an option does comes after the left trace, before the right
 /// one, and not where the left one fails. hgraph runs the same file.
 #[test]

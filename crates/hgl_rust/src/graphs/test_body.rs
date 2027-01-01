@@ -8,8 +8,8 @@ use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::Value;
 use hgl_lower::runs::{
-    Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Tolerance, Trace,
-    TraceKind,
+    Compared, Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement,
+    Tolerance, Trace, TraceKind,
 };
 use hgl_lower::simple::{self, Simple};
 use hgl_lower::statement::statement_at;
@@ -20,7 +20,7 @@ use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed, listed};
 use crate::composites::{PATH, Shape, atomic_type, nullable_scalar};
 use crate::names::{self, STARTED};
-use crate::nodes::{Code, ordinary_type};
+use crate::nodes::{Code, Inside, ordinary_type};
 use crate::program::place;
 use crate::reasons;
 use crate::windows::Window;
@@ -72,7 +72,7 @@ enum Use<'a> {
     Compared(Written<'a>),
     /// TST-16. It is bound to this Rust name, and `kept` is the host's word for how much
     /// of it is needed.
-    Kept { name: String, kept: &'static str },
+    Kept { name: String, kept: String },
 }
 
 /// A trace written out beside `==` or `!=` (TST-4).
@@ -89,9 +89,9 @@ struct HeldTo {
     cells: String,
     /// The statements that work out their values.
     before: String,
-    /// The statement that holds their times to an order, where that is known only as the
-    /// test runs. It reads the start of the recording.
-    order: String,
+    /// Their times, each with its place, where only the test knows whether these rise. They
+    /// read the start of the recording.
+    times: String,
 }
 
 /// TST-16. The Rust type of what a recording of a result of the type `ty` holds, where that
@@ -124,6 +124,8 @@ struct Comparison<'a> {
     within: &'a [(Tolerance, Value)],
     right: &'a Side,
     negated: bool,
+    /// It is a value, and no assertion.
+    valued: bool,
 }
 
 /// The test that is written.
@@ -206,6 +208,7 @@ impl Writer<'_> {
                     within,
                     right,
                     negated: *negated,
+                    valued: false,
                 };
                 self.compare(test, source, compared, statement, depth);
             }
@@ -249,7 +252,7 @@ impl Writer<'_> {
                         // What reads it later can be a whole cell (TST-5).
                         let used = Use::Kept {
                             name,
-                            kept: "Whole",
+                            kept: "Whole".to_owned(),
                         };
                         self.run(test, source, *run, statement, used, depth);
                     }
@@ -312,7 +315,8 @@ impl Writer<'_> {
 
     /// TST-4, EXPR-13. A comparison of two traces: the left one, the options, the right one,
     /// each in its turn, and then the check. An eval that is compared exactly with a trace
-    /// written out is checked as it runs where nothing has to wait for it.
+    /// written out is checked as it runs where nothing has to wait for it. One that is a value
+    /// is a block that gives it.
     fn compare(
         &mut self,
         test: Test<'_>,
@@ -327,6 +331,7 @@ impl Writer<'_> {
             within,
             right,
             negated,
+            valued,
         } = compared;
         let written = |cells, left| Written {
             cells,
@@ -343,6 +348,7 @@ impl Writer<'_> {
         };
         if let Some((run, written)) = alone
             && within.is_empty()
+            && !valued
         {
             return self.run(test, source, run, statement, Use::Compared(written), depth);
         }
@@ -374,10 +380,13 @@ impl Writer<'_> {
             match side {
                 Side::Eval(run) => {
                     let name = ["_left", "_right"][place].to_owned();
-                    let cells = matches!(sides[1 - place], Side::Cells { .. });
+                    let kept = match sides[1 - place] {
+                        Side::Cells { cells, .. } => self.kept_for(cells, types[place].as_ref()),
+                        _ => "Change".to_owned(),
+                    };
                     let used = Use::Kept {
                         name: name.clone(),
-                        kept: if cells { "Whole" } else { "Change" },
+                        kept,
                     };
                     self.run(test, source, *run, statement, used, depth + 1);
                     recordings.push(name);
@@ -393,30 +402,85 @@ impl Writer<'_> {
                 }
             }
         }
-        let compared = if let Some((mut trace, left)) = held {
-            if !within.is_empty() && !trace.order.is_empty() {
-                // NUM-4. A bad option is found before the times are, as on hgraph.
-                let checked = format!(
-                    "{pad}let _within = {options};\n\
-                     {pad}::hgl_test_host::Within::check(_within.as_ref())?;\n"
-                );
-                trace.order.insert_str(0, &checked);
-                options = "_within".to_owned();
-            }
+        let (start, compared) = if let Some((trace, left)) = held {
             let expected = expected(&trace.cells, negated, left, &options);
-            comparison(&recordings[0], &trace.order, &expected, &pad)
+            comparison(&recordings[0], &trace.times, &expected, &pad)
         } else {
             let records = [0, 1].map(|place| self.record_of(types[place].as_ref(), at));
             if records[0] != records[1] {
                 self.decline_for(at, &reasons::COMPARED_RECORDINGS, None);
             }
             let (ours, theirs) = (&recordings[0], &recordings[1]);
-            format!("{pad}{ours}.compare(&{theirs}, {negated}, {options})?;\n")
+            let compared = format!("{ours}.compare(&{theirs}, {negated}, {options})");
+            (String::new(), compared)
+        };
+        let compared = if valued {
+            format!("::hgl_test_host::holds({compared})?")
+        } else {
+            format!("{compared}?;")
         };
         let _ = writeln!(
             self.piece.text,
-            "{pad}test.reach({statement});\n{compared}{outer}}}"
+            "{pad}test.reach({statement});\n{start}{pad}{compared}\n{outer}}}"
         );
+    }
+
+    /// TST-4. The comparison `compared` that is a value, written as `source`: a Rust block
+    /// that gives a `bool`.
+    fn compared_value(
+        &mut self,
+        test: Test<'_>,
+        source: &Expr,
+        compared: &Compared,
+        statement: usize,
+        depth: usize,
+    ) {
+        if self.piece.reach.broken.is_some() {
+            return;
+        }
+        let compared = Comparison {
+            at: source.at,
+            left: &compared.left,
+            within: &compared.within,
+            right: &compared.right,
+            negated: compared.negated,
+            valued: true,
+        };
+        // CTRL-12. The plan finds the run of a pass anywhere in a statement.
+        let source = Stmt::Expr(source.clone());
+        self.compare(test, &source, compared, statement, depth);
+        self.piece.text = self.piece.text.trim().to_owned();
+    }
+
+    /// TST-5. The host's word for how much of each publication of a result of the type `ty` a
+    /// comparison with `cells` reads. What a collection holds is a copy of the whole, and so
+    /// is kept at the times of the whole cells alone, where these are written out.
+    fn kept_for(&self, cells: &[Cell], ty: Option<&Type>) -> String {
+        let collection = ty.is_some_and(|ty| {
+            Keyed::of(ty).is_some()
+                || listed(ty).is_some()
+                || Entries::of(self.lowered.program, ty).is_some()
+        });
+        if !collection {
+            return "Whole".to_owned();
+        }
+        let whole = (0..)
+            .zip(cells)
+            .filter(|(_, cell)| cell.value.is_some() && !cell.publication.is_delta());
+        let times = whole.map(|(place, cell)| match &cell.time {
+            None => Some(place),
+            // TST-7. An instant counts from a start that the run may set.
+            Some(time) if time.ty == Type::Scalar(Scalar::Datetime) => None,
+            Some(time) => simple::micros(time, 0),
+        });
+        match times.collect::<Option<Vec<i64>>>() {
+            None => "Whole".to_owned(),
+            Some(times) if times.is_empty() => "Change".to_owned(),
+            Some(mut times) => {
+                times.sort_unstable();
+                format!("At(&{times:?})")
+            }
+        }
     }
 
     /// TST-4, EXPR-13. Evaluates the options `within` of the comparison at `at`, in the order
@@ -500,15 +564,14 @@ impl Writer<'_> {
                 self.cells(cells, start, nullable, &rust)
             }
         };
-        let mut order = String::new();
+        let mut times = String::new();
         if std::mem::take(&mut self.computed.late) {
-            let (pad, times) = (indent(depth), self.times());
-            order = format!("{pad}::hgl_test_host::ordered_times(&[{times}])?;\n");
+            times = self.times();
         }
         HeldTo {
             cells,
             before: std::mem::take(&mut self.computed.before),
-            order,
+            times,
         }
     }
 
@@ -557,9 +620,9 @@ impl Writer<'_> {
         name
     }
 
-    /// TST-3. Ordinary code, by the writer of value functions. It gives back each
-    /// statement in it that is the test's own, such as an `eval` in a loop. The flag
-    /// says whether there is one.
+    /// TST-3. Ordinary code, by the writer of value functions. It gives back what is the
+    /// test's own in it: a statement, such as an `eval` in a loop, and a comparison of two
+    /// traces. The flag says whether there is one.
     fn code(
         &mut self,
         test: Test<'_>,
@@ -569,10 +632,15 @@ impl Writer<'_> {
     ) -> (String, bool) {
         let mut nests = false;
         let (lowered, names, module) = (self.lowered, self.names, self.module);
-        let mut nested = |source: &Stmt, depth: usize| -> String {
+        let mut nested = |inside: Inside<'_>, depth: usize| -> String {
             nests = true;
             let around = std::mem::take(&mut self.piece.text);
-            self.action(test, source, statement, depth);
+            match inside {
+                Inside::Statement(source) => self.action(test, source, statement, depth),
+                Inside::Compared(source, compared) => {
+                    self.compared_value(test, source, compared, statement, depth);
+                }
+            }
             std::mem::replace(&mut self.piece.text, around)
         };
         let locals = (module, test.plan.locals.as_slice());
@@ -678,7 +746,7 @@ impl Writer<'_> {
         };
         let trace = match used {
             Use::Kept { name, kept } => {
-                let kept = recording(kept);
+                let kept = recording(&kept);
                 let _ = writeln!(self.piece.text, "{pad}let {name} = {kept};");
                 return;
             }
@@ -691,11 +759,13 @@ impl Writer<'_> {
                 let trace = self.held_to(written.cells, recorded, start, depth + 1);
                 let (negated, left) = (written.negated, written.left);
                 let expected = expected(&trace.cells, negated, left, "None");
-                if started || !trace.order.is_empty() || !trace.before.is_empty() {
+                if started || !trace.times.is_empty() || !trace.before.is_empty() {
                     // EXPR-2. Cells to the right of the run are worked out once it has ended.
                     let inner = indent(depth + 1);
-                    let run = format!("{inner}let _seen = {};\n", recording("Whole"));
-                    let compared = comparison("_seen", &trace.order, &expected, &inner);
+                    let kept = self.kept_for(written.cells, recorded);
+                    let run = format!("{inner}let _seen = {};\n", recording(&kept));
+                    let (start, compared) = comparison("_seen", &trace.times, &expected, &inner);
+                    let compared = format!("{start}{inner}{compared}?;\n");
                     let before = trace.before;
                     let steps = if left {
                         format!("{inner}test.reach({statement});\n{before}{run}")
@@ -1322,10 +1392,16 @@ impl Writer<'_> {
     }
 }
 
-/// TST-4. The statements that hold the recording `name` to `expected`. An instant in this
-/// counts from the start of the run (TST-7), as those of `order` do.
-fn comparison(name: &str, order: &str, expected: &str, pad: &str) -> String {
-    format!("{pad}let {STARTED} = {name}.start();\n{order}{pad}{name}.expect({expected})?;\n")
+/// TST-4. What holds the recording `name` to `expected`: the statement that comes first, and
+/// the `Result` of it. An instant in `expected` counts from the start of the run, as one in
+/// `times` does, which are there where only the test knows whether they rise (TST-7).
+fn comparison(name: &str, times: &str, expected: &str, pad: &str) -> (String, String) {
+    let compared = if times.is_empty() {
+        format!("{name}.expect({expected})")
+    } else {
+        format!("{name}.expect_timed(&[{times}], {expected})")
+    };
+    (format!("{pad}let {STARTED} = {name}.start();\n"), compared)
 }
 
 /// RUN-4, ERR-17. The value of `tried`, a `Result`, where a run is wired. A failure is that

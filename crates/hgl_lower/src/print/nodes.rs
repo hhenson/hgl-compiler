@@ -621,6 +621,7 @@ impl Printer<'_> {
                 inside(message);
                 code.iter().for_each(|code| inside(code));
             }
+            Some(ResultOp::Compared(of)) => of.within.iter().for_each(|(_, value)| inside(value)),
             Some(ResultOp::Arrival(_) | ResultOp::Departure(_) | ResultOp::Recorded(_)) | None => {}
         }
         if let Some(of) = value.compare() {

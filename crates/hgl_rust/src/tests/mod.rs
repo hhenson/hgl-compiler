@@ -32,6 +32,7 @@ use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
+use self::traces::in_order;
 use crate::names::{Names, ProgramNames, crates, locals, type_name};
 use crate::program::{TestPiece, krate, main, pieces};
 use crate::{CALLABLE_LIMITS, Output, RETURNING_PASSES, transpile};
@@ -1138,15 +1139,6 @@ test nullable {
     );
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
-}
-
-/// The `parts` are in `text`, each after the one before it.
-fn in_order(text: &str, parts: &[&str]) {
-    let mut from = 0;
-    for part in parts {
-        let found = text[from..].find(part);
-        from += found.unwrap_or_else(|| panic!("{part}\n{text}")) + part.len();
-    }
 }
 
 /// TST-4, EXPR-13. The left trace, the options as they are written, and the right trace are

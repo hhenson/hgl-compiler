@@ -42,8 +42,8 @@
 mod assertions;
 mod recordings;
 
-pub use assertions::{Expected, TestFailure, TestResult, Within};
-pub use recordings::{Publication, Recording, input_times, ordered_times};
+pub use assertions::{Expected, TestFailure, TestResult, Within, holds};
+pub use recordings::{Publication, Recording, input_times};
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -359,12 +359,27 @@ recorded_collection!(
 /// What a [`Recording`] keeps of each publication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
-    /// Its change alone, for a comparison with another recording (TST-16). What a
-    /// collection holds would be a copy of the whole for each publication.
+    /// Its change alone, for a comparison with another recording (TST-16), or with a trace
+    /// written out that has no whole cell. What a collection holds would be a copy of the
+    /// whole for each publication.
     Change,
-    /// What it holds too, for a trace written out, whose cells can be whole (TST-5), and
-    /// for a recording that a `let` keeps.
+    /// At these times after the start, which rise, what it holds too, and its change alone
+    /// at any other: for a trace written out, whose whole cells are at these (TST-5).
+    At(&'static [Time]),
+    /// What it holds too, for a trace written out whose times only the test knows, and for a
+    /// recording that a `let` keeps.
     Whole,
+}
+
+impl Kept {
+    /// Whether what a publication holds is kept, at `time` after the start.
+    fn holds_at(self, time: Time) -> bool {
+        match self {
+            Self::Change => false,
+            Self::At(times) => times.binary_search(&time).is_ok(),
+            Self::Whole => true,
+        }
+    }
 }
 
 /// A test of the program.
@@ -552,14 +567,16 @@ impl Running<'_> {
         let mut cells = Vec::new();
         // A run that is written out observes what is held, whatever is kept of it.
         let keep = |time: Time, value: &T| {
-            let value = match kept {
-                Kept::Change => value.change_alone(),
-                Kept::Whole => value.clone(),
+            let value = if kept.holds_at(time) {
+                value.clone()
+            } else {
+                value.change_alone()
             };
             cells.push((time, value));
         };
         let whole = match kept {
             Kept::Change => Some(Vec::new()),
+            Kept::At(times) => Some(times.to_vec()),
             Kept::Whole => None,
         };
         let start = self.observe::<T>(mode, run, whole, wire, keep)?;
@@ -591,7 +608,10 @@ impl Running<'_> {
         let wire = |wiring: &mut Wiring, _: Time| wire(wiring);
         self.observe::<T>(mode, (statement, config), Some(whole), wire, compare)?;
         match expected {
-            Some(trace) => trace.finish(mismatch),
+            Some(trace) => {
+                Within::check(trace.within.as_ref())?;
+                trace.finish(mismatch)
+            }
             None => Ok(()),
         }
     }

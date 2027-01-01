@@ -115,7 +115,7 @@ fn a_computed_time_counts_from_the_start_of_the_run() {
             "vec![((cell0.micros() - _started), 1), ((cell1.micros() - _started), 2)]",
             "let cell2: ::hgl_value_rules::temporal::DateTime = (||",
             "let _started = _seen.start();",
-            "::hgl_test_host::ordered_times(&[((cell2.micros() - _started), crate::at(",
+            "_seen.expect_timed(&[((cell2.micros() - _started), crate::at(",
             "cells: &[((cell2.micros() - _started), 1)]",
             "test.keep::<i64>(3, None, ::hgl_test_host::Kept::Change, |wiring, _started| {",
             "let cell3: ::hgl_value_rules::temporal::Duration = match",
@@ -405,16 +405,84 @@ test times {
             "pub fn times(",
             "let temp1: f64 = 0.5_f64;",
             "let _started = _left.start();",
-            "let _within = Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
-            "::hgl_test_host::Within::check(_within.as_ref())?;",
-            "::hgl_test_host::ordered_times(&[(",
-            "_left.expect(::hgl_test_host::Expected {",
-            "within: _within })?;",
+            "_left.expect_timed(&[(",
+            "::hgl_test_host::Expected {",
+            "within: Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
         ],
     );
     let parts = text.split_once("pub fn parts(").unwrap().1;
     let parts = parts.split_once("pub fn times(").unwrap().0;
     assert_eq!(parts.matches("struct Entry").count(), 1, "{parts}");
+}
+
+/// TST-3, TST-4, CTRL-10: a comparison that is a value is a block that gives it, under a
+/// `let`, in a condition and in the branch that it selects. Its runs are made there.
+#[test]
+fn a_comparison_of_traces_is_a_value() {
+    let text = written(
+        "fn price(x: f64) -> f64 => x
+test values {
+    let seen = eval price(x: [1.0])
+    let close = seen =={abs: 0.5} [1.5]
+    assert close && seen != [1.5]
+    if [2.0] == eval price(x: [2.0]) { assert close }
+    assert (if close { seen == eval price(x: [1.0]) } else { false })
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let close: bool = {",
+            "test.reach(2);",
+            "let temp1: f64 = 0.5_f64;",
+            "::hgl_test_host::holds(seen.expect(::hgl_test_host::Expected { cells: &[(0, 1.5)], \
+             negated: false, left: false, within: Some(::hgl_test_host::Within { abs: temp1,",
+            "let temp0: bool = (close && {",
+            "::hgl_test_host::holds(seen.expect(::hgl_test_host::Expected { cells: &[(0, 1.5)], \
+             negated: true, left: false, within: None }))?",
+            "test.check(3, || Ok(temp0))?;",
+            "if {",
+            "let _right = test.keep::<f64>(4, None, ::hgl_test_host::Kept::Whole,",
+            "::hgl_test_host::holds(_right.expect(",
+            "let temp0: bool = (if close {",
+            "let _right = test.keep::<f64>(5, None, ::hgl_test_host::Kept::Change,",
+            "::hgl_test_host::holds(seen.compare(&_right, false, None))?",
+        ],
+    );
+}
+
+/// TST-5, TST-7. With a tolerance what a dictionary holds is kept at the times of the whole
+/// cells alone, or nowhere. Where only the test knows a time it is kept at each.
+#[test]
+fn a_tolerance_keeps_no_more_than_the_cells_read() {
+    let text = written(
+        "fn booked(book: dict<i64, f64>) -> dict<i64, f64> { when { return book } }
+test changes {
+    assert eval booked(book: [{1: 1.0}]) =={abs: 0.5} [delta<dict<i64, f64>>(updated: {1: 1.5})]
+}
+test whole {
+    assert [_, {1: 1.0}] !={abs: 0.5} eval booked(book: [{1: 1.0}])
+    assert eval booked(book: [{1: 1.0}]) =={abs: 0.5} [0us: {1: 1.0}, 7us: {1: 2.0}]
+}
+test late {
+    let t = 1us
+    assert eval booked(book: [{1: 1.0}]) =={abs: 0.5} [t: {1: 1.0}]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "pub fn changes(",
+            "::hgl_test_host::Kept::Change,",
+            "pub fn whole(",
+            "::hgl_test_host::Kept::At(&[1]),",
+            "::hgl_test_host::Kept::At(&[0, 7]),",
+            "pub fn late(",
+            "::hgl_test_host::Kept::Whole,",
+        ],
+    );
 }
 
 /// TST-4, TST-5, TST-16 and CEVAL-2: each form that stays is named where it stands, with its

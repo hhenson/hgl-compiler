@@ -284,7 +284,7 @@ pub(crate) enum Code<'a> {
 }
 
 /// TST-3. The ordinary code `code` of a test of `module`, whose locals are `locals`.
-/// `nested` writes each statement of the test itself inside it.
+/// `nested` writes what is the test's own inside it.
 pub(crate) fn test_code<'a>(
     lowered: &'a Lowered<'a>,
     names: &'a ProgramNames,

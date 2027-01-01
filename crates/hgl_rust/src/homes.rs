@@ -12,8 +12,9 @@
 //! parameters of its own to fill calls only what its module imports, so its home is that
 //! module. An instance of a generic function (GEN-2, FN-17) can call a function of a module
 //! that its own does not import (GEN-16). Its home is its own module where that makes no
-//! circle, and else one whose functions it reaches. No type ties an instance to a crate:
-//! the engine has a type for each struct and enum ([`crate::composites`]).
+//! circle, and else one whose functions it reaches, or one that calls it. No type ties an
+//! instance to a crate: the engine has a type for each struct and enum
+//! ([`crate::composites`]).
 //!
 //! Nothing here reads the program: it is a graph of numbers, so a test can give any.
 
@@ -45,30 +46,42 @@ pub(crate) struct Homes {
 /// The home of each of `stands`. `imports` has the modules that each module imports, which
 /// make no circle (UNIT-3), and the module `core` for each but core.
 ///
-/// An import that no call needs holds no instance back from its own module. Where one that
-/// stays so closes the circle for another, every import counts: then the crates use each
-/// other as the modules do, and only functions that call each other can be refused.
+/// An import that no call needs holds no instance back from its own module. One that a call
+/// needs is kept first, so that an instance goes to the module that uses its own. Where that
+/// refuses a program, only what every plan has to have counts, and then a program is refused
+/// only where functions that cannot move make the circle.
 pub(crate) fn homes(imports: Vec<BTreeSet<usize>>, core: Option<usize>, stands: &[Stand]) -> Homes {
     let mut called = vec![BTreeSet::new(); imports.len()];
     for stand in stands {
         called[stand.module].extend(stand.uses.iter().map(|&used| stands[used].module));
     }
-    for (called, imports) in called.iter_mut().zip(&imports) {
-        // Core is never to use a crate of the program, so each counts as one that uses core.
+    // Core is never to use a crate of the program, so each counts as one that uses core.
+    let mut least = vec![BTreeSet::new(); imports.len()];
+    for ((called, least), imports) in called.iter_mut().zip(&mut least).zip(&imports) {
         called.extend(core);
         called.retain(|used| imports.contains(used));
+        least.extend(core.filter(|core| imports.contains(core)));
     }
     let made = planned(called, stands);
     if made.refused.is_empty() {
         return made;
     }
-    planned(imports, stands)
+    planned(least, stands)
 }
 
 /// The home of each of `stands`, where the crates use each other as in `uses` at least.
 ///
 /// Those called have theirs first, and those that call each other have theirs together. So
 /// an instance goes with one that it calls and that has left its module, and no other does.
+///
+/// A function that cannot move has to reach all that it calls through instances, wherever
+/// these stand. So that counts before the first instance has a home, and each home is one
+/// that those who call the instance can use:
+///
+/// ```text
+/// test in b --> instance --> function in a     b uses a in every plan
+///                       \--> function in b     so the instance stands in b, and not in a
+/// ```
 fn planned(mut uses: Vec<BTreeSet<usize>>, stands: &[Stand]) -> Homes {
     let mut graph = DiGraph::<(), ()>::new();
     let nodes: Vec<_> = stands.iter().map(|_| graph.add_node(())).collect();
@@ -77,29 +90,44 @@ fn planned(mut uses: Vec<BTreeSet<usize>>, stands: &[Stand]) -> Homes {
             graph.add_edge(node, nodes[used], ());
         }
     }
-    let mut of: Vec<usize> = stands.iter().map(|stand| stand.module).collect();
-    let mut refused = Vec::new();
     // petgraph gives the groups that call each other, those called before their callers.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
     for group in kosaraju_scc(&graph) {
         let mut group: Vec<usize> = group.into_iter().map(|node| node.index()).collect();
         group.sort_unstable();
-        let Err(closing) = admit(&mut uses, stands, &of, &group) else {
+        groups.push(group);
+    }
+    let callers = callers(stands, &groups);
+    for (stand, callers) in stands.iter().zip(&callers) {
+        for &from in callers.iter().filter(|_| !stand.moves) {
+            // Where this closes a circle no plan holds them all, and `admit` finds whom.
+            if from != stand.module && !leads(&uses, stand.module, from) {
+                uses[from].insert(stand.module);
+            }
+        }
+    }
+    let mut of: Vec<usize> = stands.iter().map(|stand| stand.module).collect();
+    let mut refused = Vec::new();
+    for group in &groups {
+        let Err(closing) = admit(&mut uses, stands, &callers, &of, group) else {
             continue;
         };
         // No instance of the group has left its module yet, so these are also theirs.
         let called = group.iter().flat_map(|&place| &stands[place].uses);
-        let called: Vec<usize> = called.map(|&used| of[used]).collect();
+        let mut homes: Vec<usize> = called.map(|&used| of[used]).collect();
+        // One that calls nothing can still have to leave, and goes to a caller.
+        homes.extend(group.iter().flat_map(|&place| &callers[place]));
         let mut tried = BTreeSet::new();
-        let found = called.into_iter().any(|home| {
+        let found = homes.into_iter().any(|home| {
             tried.insert(home) && {
                 for &place in group.iter().filter(|&&place| stands[place].moves) {
                     of[place] = home;
                 }
-                admit(&mut uses, stands, &of, &group).is_ok()
+                admit(&mut uses, stands, &callers, &of, group).is_ok()
             }
         });
         if !found {
-            for &place in &group {
+            for &place in group {
                 of[place] = stands[place].module;
             }
             refused.push(closing);
@@ -108,31 +136,65 @@ fn planned(mut uses: Vec<BTreeSet<usize>>, stands: &[Stand]) -> Homes {
     Homes { of, refused }
 }
 
+/// The modules of the functions that cannot move and that call each of `stands`, itself or
+/// through instances. `groups` has those that call each other, those called first.
+fn callers(stands: &[Stand], groups: &[Vec<usize>]) -> Vec<BTreeSet<usize>> {
+    let mut callers = vec![BTreeSet::new(); stands.len()];
+    for group in groups.iter().rev() {
+        let mut all = BTreeSet::new();
+        for &place in group {
+            all.append(&mut callers[place]);
+            all.extend((!stands[place].moves).then_some(stands[place].module));
+        }
+        for &place in group {
+            for &used in &stands[place].uses {
+                if stands[place].moves {
+                    callers[used].extend(&all);
+                } else {
+                    callers[used].insert(stands[place].module);
+                }
+            }
+        }
+        for &place in group {
+            callers[place].clone_from(&all);
+        }
+    }
+    callers
+}
+
 /// Adds to `uses` what the crates use of each other where those of `group` stand at their
-/// homes in `of`. Where that closes a circle it adds nothing, and gives the first call that
-/// does: who calls, and who is called.
+/// homes in `of`, and what those in `callers` then use. Where that closes a circle it adds
+/// nothing, and gives a call that does: who calls, and who is called.
 fn admit(
     uses: &mut [BTreeSet<usize>],
     stands: &[Stand],
+    callers: &[BTreeSet<usize>],
     of: &[usize],
     group: &[usize],
 ) -> Result<(), (usize, usize)> {
+    let calls = group.iter().flat_map(|&place| {
+        let used = stands[place].uses.iter();
+        used.map(move |&used| (of[place], of[used], (place, used)))
+    });
+    let called = group.iter().flat_map(|&place| {
+        // A caller's circle is closed by what the group calls, if it calls anything.
+        let closing = stands[place].uses.first().copied().unwrap_or(place);
+        let from = callers[place].iter();
+        from.map(move |&from| (from, of[place], (place, closing)))
+    });
     let mut added: Vec<(usize, usize)> = Vec::new();
-    for &place in group {
-        for &used in &stands[place].uses {
-            let (from, to) = (of[place], of[used]);
-            if from == to || uses[from].contains(&to) {
-                continue;
-            }
-            if leads(uses, to, from) {
-                for (from, to) in added {
-                    uses[from].remove(&to);
-                }
-                return Err((place, used));
-            }
-            uses[from].insert(to);
-            added.push((from, to));
+    for (from, to, closing) in calls.chain(called) {
+        if from == to || uses[from].contains(&to) {
+            continue;
         }
+        if leads(uses, to, from) {
+            for (from, to) in added {
+                uses[from].remove(&to);
+            }
+            return Err(closing);
+        }
+        uses[from].insert(to);
+        added.push((from, to));
     }
     Ok(())
 }
@@ -234,6 +296,55 @@ mod tests {
         ]);
         let made = found(&imports, &stands);
         assert_eq!(made.of, [2, 2, 1, 1, 2]);
+        assert_eq!(made.refused, []);
+    }
+
+    /// An instance of module 0 calls a function of 1 and one of 2, and a test of 2 calls it.
+    /// So 2 uses 1 in every plan, and the instance stands in 2, in whichever order it calls.
+    #[test]
+    fn a_home_can_be_used_by_those_that_call_the_instance() {
+        for calls in [[1, 2], [2, 1]] {
+            let stands = [
+                stand(0, true, &calls),
+                stand(1, false, &[]),
+                stand(2, false, &[]),
+                stand(2, false, &[0]),
+            ];
+            let imports = [&[][..], &[0], &[0]].map(|of| of.iter().copied().collect());
+            let made = homes(imports.into(), None, &stands);
+            assert_eq!(made.of, [2, 1, 2, 2]);
+            assert_eq!(made.refused, []);
+        }
+    }
+
+    /// The instance of 1 calls 1, which imports 2. But 2 has to use 1, through an instance of
+    /// core. So the first goes along to where nothing makes a circle: its caller is of 3.
+    #[test]
+    fn a_call_that_can_move_gives_way_to_one_that_cannot() {
+        let stands = [
+            stand(1, true, &[1]),
+            stand(2, false, &[]),
+            stand(1, false, &[]),
+            stand(0, true, &[2]),
+            stand(2, false, &[3]),
+            stand(3, false, &[0]),
+        ];
+        let made = found(&[&[], &[0, 2], &[0], &[0, 1]], &stands);
+        assert_eq!(made.of, [2, 2, 1, 1, 2, 3]);
+        assert_eq!(made.refused, []);
+    }
+
+    /// An instance that calls nothing leaves its module too, where that uses its caller's.
+    #[test]
+    fn an_instance_that_calls_nothing_goes_to_its_caller() {
+        let stands = [
+            stand(1, true, &[]),
+            stand(2, false, &[0]),
+            stand(1, false, &[3]),
+            stand(2, false, &[]),
+        ];
+        let made = found(&[&[], &[0, 2], &[0]], &stands);
+        assert_eq!(made.of, [2, 2, 1, 2]);
         assert_eq!(made.refused, []);
     }
 

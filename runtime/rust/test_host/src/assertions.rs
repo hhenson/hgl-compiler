@@ -146,9 +146,8 @@ impl Within {
         within.map_or_else(Tolerance::default, |of| Tolerance::new(of.abs, of.rel))
     }
 
-    /// NUM-4: a bad option fails even where there is nothing to compare. A test calls it
-    /// where it holds the times of a trace to an order, which comes after this.
-    pub fn check(within: Option<&Self>) -> Result<(), Fault> {
+    /// NUM-4: a bad option fails even where there is nothing to compare.
+    pub(super) fn check(within: Option<&Self>) -> Result<(), Fault> {
         let Some(Self { at, .. }) = within else {
             return Ok(());
         };
@@ -175,6 +174,16 @@ pub(super) fn settle(negated: bool, difference: Option<String>) -> TestResult {
         (false, Some(message)) => Err(TestFailure::Difference(message)),
         (true, None) => Err(TestFailure::Assertion("the two traces are the same".into())),
         _ => Ok(()),
+    }
+}
+
+/// TST-4. Whether a comparison that is a value holds: what `compared` says of it as an
+/// assertion. A failure to compare, as by a bad option, stays one.
+pub fn holds(compared: TestResult) -> Result<bool, TestFailure> {
+    match compared {
+        Ok(()) => Ok(true),
+        Err(TestFailure::Assertion(_) | TestFailure::Difference(_)) => Ok(false),
+        Err(failure) => Err(failure),
     }
 }
 
@@ -210,9 +219,8 @@ impl<C: Cell> Expected<'_, C> {
         }
     }
 
-    /// The result, once the run has ended.
+    /// The result, once the run has ended. The caller has checked the options.
     pub(super) fn finish(self, mismatch: Option<String>) -> TestResult {
-        Within::check(self.within.as_ref())?;
         let difference = mismatch.or_else(|| {
             let (time, value) = self.cells.first()?;
             Some(self.difference(*time, None, Some(value)))

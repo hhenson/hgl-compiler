@@ -7,6 +7,7 @@ use super::{
 };
 use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
+use crate::runs::Compared;
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, ErrorPart, Expr, ExprKind, Local, LocalId, Node, Raise,
     Stmt, UnaryOperator, Value as Literal,
@@ -70,7 +71,7 @@ pub enum Waking {
 }
 
 /// ERR-2 to ERR-4, END-9, TST-16. An operation on a result or an error, what a window
-/// published or lost, or what an `eval` recorded.
+/// published or lost, or what an `eval` recorded and how that compares (TST-4).
 #[derive(Debug, Clone)]
 pub enum ResultOp {
     /// Test success when true, failure otherwise.
@@ -95,6 +96,8 @@ pub enum ResultOp {
     /// TST-16. The publications of the trace that a test binds to this local, each with
     /// its time, for a `const fn`.
     Recorded(LocalId),
+    /// TST-4. Whether two traces of a test are the same, where that is a value.
+    Compared(Box<Compared>),
 }
 
 impl Value {
@@ -516,6 +519,9 @@ impl Values<'_> {
                 return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
             }
             ExprKind::Publications(trace) => return trace.local_read().map(ResultOp::Recorded),
+            ExprKind::TraceCompare { .. } => {
+                return Compared::of(expr, self).map(|of| ResultOp::Compared(Box::new(of)));
+            }
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,
         };
