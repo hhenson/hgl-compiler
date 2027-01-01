@@ -59,6 +59,12 @@ pub trait Reads {
         None
     }
 
+    /// CTRL-5. Whether an expression that stays typed as a statement leaves where its
+    /// typed form always returns, whatever its plan does.
+    fn exits_typed(&self) -> bool {
+        false
+    }
+
     /// TIME-1. An input read gives a new value.
     fn input(&self, local: LocalId) -> bool;
 

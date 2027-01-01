@@ -1,6 +1,6 @@
 //! Statements of value functions, including concrete instances.
 
-use super::{Bind, Block, Flow, Lower, Reads, Returns, Statement, StatementKind as K, Value};
+use super::{Bind, Block, Lower, Reads, Returns, Statement, StatementKind as K, Value};
 use crate::endpoints::{Root, read_path};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Type};
@@ -148,13 +148,9 @@ impl Lower<'_> {
     /// CTRL-5): it is evaluated, with its effects and failures, and its value is
     /// dropped. A test has none: what stays typed there is a run (TST-8).
     pub(super) fn expression_plan(&self, expr: &Expr) -> Option<K> {
-        let flow = match self.returns {
-            Returns::Tests => return None,
-            Returns::Publishes => Flow::Statements,
-            // FN-7. A `return` in the block ends the function, so what follows a
-            // block that always returns is not reached, as in the typed form.
-            Returns::Gives => self.values().flow(expr, false),
-        };
+        if self.returns == Returns::Tests {
+            return None;
+        }
         // As in `hook_action`, no call in it is the one the target itself lowers.
         let pending = self.calls.pending;
         let (selected, updating) = (pending.selected.take(), pending.updating.take());
@@ -164,7 +160,7 @@ impl Lower<'_> {
                 effect: Effect::of(self.program, callee),
             },
             ExprKind::Block { .. } => K::Do {
-                value: self.values().discarded_block(expr, flow),
+                value: self.values().discarded_block(expr),
                 effect: Effect::Void,
             },
             _ => K::Do {
@@ -205,18 +201,7 @@ impl Lower<'_> {
         if binding.kind != LocalKind::Iteration || matches!(binding.ty, Type::Endpoint(_)) {
             return None;
         }
-        Some(K::Let {
-            local: *local,
-            bind: self.bind(
-                self.program,
-                &self.body.locals,
-                self.copies,
-                *local,
-                &binding.ty,
-                value,
-            ),
-            value: self.values().value(value),
-        })
+        Some(self.binding(*local, value))
     }
 
     /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`

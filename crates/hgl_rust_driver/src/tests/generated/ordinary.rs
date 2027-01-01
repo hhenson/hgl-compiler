@@ -286,3 +286,12 @@ test blocks {
     let made = record(directory.path(), &[("m.hgl", source)]);
     assert_eq!(made, "target hgl-rust\ntest m::blocks\npassed\n");
 }
+
+/// CTRL-15, CTRL-16: the part of the audit records example that loops over the fields of a
+/// trade and the names of a row.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_audit_records_example_writes_its_fields() {
+    let source = include_str!("../../../../../examples/audit-records/audit_fields.hgl");
+    record(scratch().path(), &[("audit_fields.hgl", source)]);
+}

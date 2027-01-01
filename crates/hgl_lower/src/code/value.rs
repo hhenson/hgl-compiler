@@ -553,13 +553,12 @@ impl Values<'_> {
     }
 
     /// CTRL-10. `expr`, a block that stands as a statement, whose value is dropped.
-    /// `flow` is how it can end.
-    pub(super) fn discarded_block(&self, expr: &Expr, flow: Flow) -> Value {
+    pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
         let block = self.discarded(expr);
-        self.finish(expr, ValueKind::Do(block, None, flow))
+        self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
     }
 
-    pub(super) fn flow(&self, expr: &Expr, simple: bool) -> Flow {
+    fn flow(&self, expr: &Expr, simple: bool) -> Flow {
         if returning(Some(expr)) {
             Flow::Returning(assigns_outside(self.program, self.locals, expr))
         } else if simple {

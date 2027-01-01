@@ -1498,6 +1498,19 @@ test collections_in_value_code {
     assert lots == {1: "a"}
 }
 
+# TIME-1, COLL-1, COLL-2. Both questions read the whole dictionary in a node.
+fn quote_count(book: dict<str, Quote>) -> i64 { when { return len(book) } }
+fn has_quoted_key(book: dict<str, Quote>) -> bool { when { return has(book, "a") } }
+
+test incomplete_quotes {
+    assert raises("value.unset_read") {
+        eval quote_count(book: [delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 7)})])
+    }
+    assert raises("value.unset_read") {
+        eval has_quoted_key(book: [delta<dict<str, Quote>>(updated: {"b": delta<Quote>(bid: 7)})])
+    }
+}
+
 const fn nullable_sum(a: i64?, b: i64?) -> i64? {
     if a == null || b == null { return null }
     return a + b

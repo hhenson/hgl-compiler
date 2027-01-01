@@ -60,7 +60,8 @@ pub struct Block {
 impl Block {
     /// CTRL-5. A tail following a leave on every path is a discarded expression.
     /// A typed statement of a hook leaves where its plan does. One without a plan,
-    /// as the `return` of a designation (FN-16), leaves where it always returns.
+    /// as the `return` of a designation (FN-16), leaves where it always returns, and so
+    /// does an expression statement of a value function.
     pub fn leaves(&self) -> bool {
         self.statements
             .iter()
@@ -127,6 +128,10 @@ pub struct Statement {
     /// Of a hook or a value function, the binding of a name of such a loop in its pass.
     /// `None` for one that is lowered, and for a form that has no such plan yet.
     pub plan: Option<Box<StatementKind>>,
+    /// CTRL-5. Whether it leaves where its typed form always returns, though it has a
+    /// plan: an expression statement of a value function. hgraph writes that form, and
+    /// drops what follows it only there.
+    exits_typed: bool,
 }
 
 impl Statement {
@@ -136,13 +141,15 @@ impl Statement {
             at,
             kind,
             plan: None,
+            exits_typed: false,
         }
     }
 
-    /// What it does: the plan of one that stays typed, where it has one.
+    /// What decides where it leaves: the plan of one that stays typed, where it has one
+    /// that says so.
     fn action(&self) -> &StatementKind {
         match (&self.kind, &self.plan) {
-            (StatementKind::Typed(_), Some(plan)) => plan,
+            (StatementKind::Typed(_), Some(plan)) if !self.exits_typed => plan,
             (kind, _) => kind,
         }
     }
@@ -361,10 +368,7 @@ impl Reads for Lower<'_> {
             ExprKind::Eval { .. } => return None,
             _ if self.returns != Returns::Tests => return None,
             // CTRL-10. Its tail is a statement too, which can be a run.
-            ExprKind::Block { .. } => (
-                self.values().discarded_block(expr, Flow::Statements),
-                Effect::Void,
-            ),
+            ExprKind::Block { .. } => (self.values().discarded_block(expr), Effect::Void),
             _ => (self.values().value(expr), Effect::Drop),
         };
         Some(StatementKind::Do { value, effect })
@@ -372,6 +376,10 @@ impl Reads for Lower<'_> {
 
     fn effect_plan(&self, expr: &Expr) -> Option<StatementKind> {
         self.expression_plan(expr)
+    }
+
+    fn exits_typed(&self) -> bool {
+        self.returns == Returns::Gives
     }
 
     fn input(&self, local: LocalId) -> bool {
@@ -468,19 +476,7 @@ impl Lower<'_> {
                     && !matches!(self.body.locals[*local].ty, Type::Endpoint(_))
                     && !self.binds_trace(*local) =>
                 {
-                    let ty = &self.body.locals[*local].ty;
-                    StatementKind::Let {
-                        local: *local,
-                        bind: self.bind(
-                            self.program,
-                            &self.body.locals,
-                            self.copies,
-                            *local,
-                            ty,
-                            value,
-                        ),
-                        value: self.values().value(value),
-                    }
+                    self.binding(*local, value)
                 }
                 Stmt::Expr(expr) => self
                     .values()
@@ -500,10 +496,22 @@ impl Lower<'_> {
                 .flatten();
             block.statements.push(Statement {
                 plan: plan.map(Box::new),
+                exits_typed: matches!(statement, Stmt::Expr(_)) && self.exits_typed(),
                 ..Statement::new(at, kind)
             });
         }
         block
+    }
+
+    /// EXPR-3. `local`, which names `value` from here on.
+    fn binding(&self, local: LocalId, value: &Expr) -> StatementKind {
+        let locals = &self.body.locals;
+        let ty = &locals[local].ty;
+        StatementKind::Let {
+            local,
+            bind: self.bind(self.program, locals, self.copies, local, ty, value),
+            value: self.values().value(value),
+        }
     }
 
     /// TST-16. Whether `local` is a trace that a test binds.
@@ -556,6 +564,7 @@ impl Values<'_> {
             let typed = || StatementKind::Typed(Box::new(Stmt::Expr(value.clone())));
             block.statements.push(Statement {
                 plan: plan.map(Box::new),
+                exits_typed: self.reads.exits_typed(),
                 ..Statement::new(value.at, kind.unwrap_or_else(typed))
             });
         }

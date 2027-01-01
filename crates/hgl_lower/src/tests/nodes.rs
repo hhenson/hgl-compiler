@@ -418,6 +418,10 @@ const fn fields(p: Point) -> i64 {
     for name, v in p { n += v }
     return n
 }
+const fn bound(x: i64) -> i64 {
+    { let y: i64 = { return x } }
+    return 0
+}
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
@@ -456,6 +460,11 @@ const fn fields(p: Point) -> i64 {
         Block { statements }.leaves()
     };
     assert!(leaves(leaving) && !leaves(block));
+    // The typed form decides that, and it does not look into a `let`: what hgraph writes
+    // after such a block is not changed by the plan.
+    let bound = &body("bound").statements[0];
+    planned_block(bound);
+    assert!(!leaves(bound));
 
     let [_, each, _] = body("fields").statements.as_slice() else {
         panic!("three statements");
