@@ -2,10 +2,13 @@
 //! that pause anywhere, and how many nodes a tick reaches.
 
 use super::InstanceKey;
+use super::graph_tests::moving_reader;
 use crate::common::members::Act::Set;
 use crate::common::members::{Both, Div, MAP, dict, drive, said};
 use crate::common::refs::{row, shows};
-use crate::{Dict, In, Join, Wiring, trial};
+use crate::memory::Stamped;
+use crate::refs::To;
+use crate::{Dict, In, Join, Out, Time, Wiring, trial};
 
 fn id() -> InstanceKey {
     InstanceKey::default()
@@ -89,4 +92,59 @@ fn a_tick_reaches_the_asker_of_its_member_alone() {
         reached,
         [(0, None, all), (1, Some(7), all), (2, Some(8), 1)]
     );
+}
+
+/// A graph without a mesh does no work for one: graphs of every host, with
+/// references, collections and a `capture` that restarts. That the count sees the
+/// work where there is a mesh is the second half.
+#[test]
+fn a_graph_without_a_mesh_does_no_work_for_one() {
+    let steps = if cfg!(miri) { 10 } else { 300 };
+    trial::counts();
+    crate::common::members::random(1, steps);
+    crate::common::members::random_nested(1, steps);
+    crate::common::branches::random(1, steps);
+    crate::common::refs_model::random_refs(1, steps);
+    let mut w = Wiring::new();
+    let by = row(&mut w, "2 0 1 4");
+    let kept = w.capture(MAP, |part| {
+        let by = part.outer(by);
+        part.node::<Div>((), (by,))
+    });
+    w.result(kept.value);
+    drive(w, |_| {}, |_, _: In<'_, i64>| {}).unwrap();
+    let counts = trial::counts();
+    assert!(counts.nodes > 0 && counts.members > 0);
+    assert_eq!(counts.mesh, 0);
+
+    // The reader moves from 1, which ticks, to 2, so the first value of 1 is kept.
+    let mut host = moving_reader(|now: &i64, old| now - old.copied().unwrap_or(0));
+    host.wire(|w, _| w.replay(vec![(0, 3_i64), (1, 30)]), |_| -1);
+    host.wire(|w, _| w.replay(vec![(0, 5_i64)]), |_| -1);
+    host.cycle(1).unwrap();
+    trial::counts();
+    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    assert!(trial::counts().mesh > 0);
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
+    host.end().unwrap();
+    said();
+}
+
+/// Nor does it hold memory for one: an output in evaluation has what a collection
+/// needs to end its edit, and no more. What a run, a plan and a frame allocate is
+/// counted in `tests/counts.rs`.
+#[test]
+fn an_output_has_no_room_for_a_mesh() {
+    #[expect(dead_code, reason = "only its size is asked")]
+    struct Plain<'c, T> {
+        place: &'c mut Stamped<T>,
+        now: Time,
+        entry: Time,
+        last: Time,
+        changed: bool,
+        keyed: bool,
+        finish: Option<fn(&mut T)>,
+        named: Option<To<i64>>,
+    }
+    assert_eq!(size_of::<Out<'_, i64>>(), size_of::<Plain<'_, i64>>());
 }

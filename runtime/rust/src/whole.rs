@@ -41,7 +41,6 @@ pub(crate) fn up<'a>(
         stops,
         mesh: None,
         step: (cx.node, 0),
-        others: None,
     }
 }
 

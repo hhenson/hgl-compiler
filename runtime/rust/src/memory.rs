@@ -224,6 +224,12 @@ impl Layout {
         }
     }
 
+    /// The number of the value that has the byte at `offset`, in the order of
+    /// the places. One of no size has none.
+    pub(crate) fn holder(&self, offset: u32) -> usize {
+        self.places.partition_point(|at| *at <= offset) - 1
+    }
+
     /// The values that need a `drop`, by their numbers in the order of the
     /// places: those that are still to be made in a copy.
     pub(crate) fn owners(&self) -> Box<[u32]> {

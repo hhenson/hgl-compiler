@@ -300,7 +300,6 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
             stops,
             mesh: None,
             step: (turn.node, seat),
-            others: None,
         }
     }
 
@@ -683,7 +682,10 @@ impl<K: Key, V: Stored + Clone + Default> Called for Host<K, V> {
             }
             // The steps start in its evaluations.
             Job::Start(..) => {}
-            Job::Run(frame, cx) => return self.run(frame, readers, cx),
+            // It keeps no value: it stands in no member of a mesh yet.
+            Job::Run(frame, cx) | Job::Keep(frame, cx, _) => {
+                return self.run(frame, readers, cx);
+            }
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 let turn = self.turn(host, cx);

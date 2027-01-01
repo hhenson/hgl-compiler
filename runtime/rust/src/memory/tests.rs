@@ -641,7 +641,7 @@ impl<T> Stamped<T> {
 impl Called for Loud {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
-            Job::Run(..) => Flow::Ran(readers),
+            Job::Run(..) | Job::Keep(..) => Flow::Ran(readers),
             Job::Init(_)
             | Job::Start(..)
             | Job::Stop(..)
@@ -780,7 +780,6 @@ fn up(host: Lower<'_>) -> Up<'_> {
         stops: false,
         mesh: None,
         step: (0, 0),
-        others: None,
     }
 }
 
@@ -1127,10 +1126,7 @@ fn one_member_is_written_while_others_are_read() {
     let (mut leaf, _, leaf_node) = host(0);
 
     let (frame, others) = members.slab.one(3);
-    let in_root = Up {
-        others: Some(others),
-        ..up(root.read())
-    };
+    let in_root = up(root.read());
     let (lower, upper) = frame.inside(&in_root).split(flag);
     let in_member = up(lower);
     let (lower, _) = inner.write().inside(&in_member).split(inner_node);
@@ -1141,8 +1137,7 @@ fn one_member_is_written_while_others_are_read() {
     fn host_of<'c>(lower: &Lower<'c>) -> Lower<'c> {
         lower.up.expect("a host").host
     }
-    let around = host_of(&host_of(&lower)).up.expect("a host");
-    let others = around.others.expect("the other members");
+    assert!(host_of(&host_of(&lower)).up.is_some());
     let (flag, own) = (upper, leaf_upper);
     for slot in [0, 2, 4, 69] {
         *flag = !*flag;

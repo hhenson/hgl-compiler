@@ -2,6 +2,7 @@
 //! engine's own: generated code sees neither.
 
 use crate::failure::Failure;
+use crate::keep::Kept;
 use crate::memory::{FrameMut, Start};
 use crate::piece::{Cx, NodeDesc};
 use crate::views::Time;
@@ -15,11 +16,15 @@ pub(crate) enum Job<'a, 'r> {
     Start(FrameMut<'a>, &'a mut Cx<'r>),
     /// Evaluate it.
     Run(FrameMut<'a>, &'a mut Cx<'r>),
+    /// The same for the one node that gives a member's result, where a reader in
+    /// its mesh wants the value that goes (CTRL-13). Only a mesh's host asks it.
+    Keep(FrameMut<'a>, &'a mut Cx<'r>, &'a Kept),
     /// Call its `stop`.
     Stop(FrameMut<'a>, &'a mut Cx<'r>),
     /// Compare its wake with a hint for that time.
     Find(FrameMut<'a>, Time, &'a mut Found),
-    /// Follow the remaining steps to a nested mesh selection (MESH-5).
+    /// Follow the remaining steps to a nested mesh selection (MESH-5). Only a
+    /// mesh's host asks it.
     Mesh(FrameMut<'a>, &'a [(u32, u32)]),
     /// Say which node it is.
     Describe(&'a mut Option<&'static NodeDesc>),

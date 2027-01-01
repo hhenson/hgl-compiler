@@ -44,6 +44,9 @@ pub(crate) struct Counts {
     pub(crate) touches: usize,
     /// Slots of sets and dictionaries that a walk over a whole one gave.
     pub(crate) walked: usize,
+    /// What was done for a mesh: a value to keep, a journal that was lent, an ask
+    /// or its end, and each step to a selection that is woken.
+    pub(crate) mesh: usize,
 }
 
 thread_local! {
@@ -51,7 +54,7 @@ thread_local! {
     static COUNTS: Cell<Counts> = const {
         Cell::new(Counts {
             words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
-            member_hints: 0, hint_lookups: 0, touches: 0, walked: 0,
+            member_hints: 0, hint_lookups: 0, touches: 0, walked: 0, mesh: 0,
             pending_words: 0, cleared_words: 0, end_accesses: 0,
         })
     };

@@ -104,7 +104,10 @@ impl<K: Key> Called for Host<K> {
             }
             // Its members start in its turns.
             Job::Start(..) => {}
-            Job::Run(frame, cx) => return self.run(frame, readers, cx),
+            // It is in the root, and gives no member's result.
+            Job::Run(frame, cx) | Job::Keep(frame, cx, _) => {
+                return self.run(frame, readers, cx);
+            }
             Job::Stop(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);
                 *own = Wakes::new();
@@ -213,7 +216,10 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                     },
                 },
             ),
-            Job::Run(frame, cx) => return self.run(frame, readers, cx),
+            // It is in no member of a mesh.
+            Job::Run(frame, cx) | Job::Keep(frame, cx, _) => {
+                return self.run(frame, readers, cx);
+            }
             Job::Stop(frame, cx) => send(self.book, &mut frame.split(self.at).1.own.held, None, cx),
             Job::Describe(node) => *node = Some(DESC),
             Job::Start(..) | Job::Find(..) | Job::Mesh(..) => {}

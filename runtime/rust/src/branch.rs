@@ -5,6 +5,7 @@ use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
+use crate::keep::After;
 use crate::memory::{
     Called, Frame, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
@@ -314,6 +315,38 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         cx.given().stops_inside(failed_stops, || self.step(key));
         walked.map_err(|failure| self.inside(failure, key))
     }
+
+    /// One entry of the host in the walk of the graph around.
+    fn run<'p>(
+        &self,
+        frame: FrameMut<'_>,
+        readers: &'p [u32],
+        cx: &mut Cx<'_>,
+        after: Option<&After<V>>,
+    ) -> Flow<'p> {
+        let (host, Node { out, own }) = frame.split(self.at);
+        let mut told = Told::new(cx.report().is_some());
+        let walked = {
+            let mut out = Evaluation::with(out, cx.now(), after);
+            self.walk(host, own, (&mut out, &mut told), cx)
+        };
+        if V::PARTS {
+            cx.record_parts(&told.parts);
+        } else if told.news != News::None {
+            cx.record(self.at.link(), told.news);
+        }
+        match walked {
+            Ok(Walked::Waits) => return Flow::Waits,
+            Err(failure) => return Flow::Fail(failure),
+            Ok(Walked::Done) => {}
+        }
+        own.wakes.after(cx.now() + 1, cx);
+        match told.news {
+            News::Value => Flow::Ran(readers),
+            News::Keys if self.splitters > 0 => Flow::Ran(&readers[..self.splitters]),
+            News::Keys | News::None => Flow::Idle,
+        }
+    }
 }
 
 impl<K: Selector, V: BranchResult> Called for Host<K, V> {
@@ -327,32 +360,9 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
                 },
             ),
             Job::Start(..) => {}
-            Job::Run(frame, cx) => {
-                let (host, Node { out, own }) = frame.split(self.at);
-                let mut told = Told::new(cx.report().is_some());
-                let walked = {
-                    let mut out = Evaluation::new(out, cx.now());
-                    out.mesh_result(&host, self.at.link());
-                    self.walk(host, own, (&mut out, &mut told), cx)
-                };
-                if V::PARTS {
-                    cx.record_parts(&told.parts);
-                } else if told.news != News::None {
-                    cx.record(self.at.link(), told.news);
-                }
-                match walked {
-                    Ok(Walked::Waits) => return Flow::Waits,
-                    Err(failure) => return Flow::Fail(failure),
-                    Ok(Walked::Done) => {}
-                }
-                own.wakes.after(cx.now() + 1, cx);
-                match told.news {
-                    News::Value => return Flow::Ran(readers),
-                    News::Keys if self.splitters > 0 => {
-                        return Flow::Ran(&readers[..self.splitters]);
-                    }
-                    News::Keys | News::None => {}
-                }
+            Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => {
+                return self.run(frame, readers, cx, kept.at(self.at.link()));
             }
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);

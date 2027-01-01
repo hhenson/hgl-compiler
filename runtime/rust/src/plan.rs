@@ -20,7 +20,10 @@ use std::sync::Arc;
 use crate::due::Levels;
 use crate::failure::{Failure, Phase, caught};
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time};
+use crate::keep::After;
+use crate::memory::{
+    Called, FrameMut, In, Layout, Link, Node, Off, Records, Room, Stamped, Stored, Time,
+};
 use crate::numbers::ByNumber;
 use crate::piece::{Cx, Fault, Inputs, Piece, Reader, Says};
 use crate::store::Entries;
@@ -199,6 +202,12 @@ impl Plan {
         found.map_or(0, |at| self.splitters[at].1)
     }
 
+    /// The `seq` of the node that holds the output at `offset`. It looks through
+    /// them all: the host of a mesh asks once, as it is made.
+    pub(crate) fn holder(&self, offset: u32) -> u32 {
+        self.records.number(self.layout.holder(offset))
+    }
+
     /// A mesh result may instead be a designation of another member.
     pub(crate) fn result_is<T: Stored>(&self) -> bool {
         self.result
@@ -270,7 +279,7 @@ impl<P: Piece> Record<P> {
         resolution: Option<(Link<()>, Link<()>)>,
     ) -> Flow<'p> {
         let Record { at, links, consts } = self;
-        let (mut changed, mut keyed, mut phase) = (false, false, Phase::Run);
+        let mut phase = Phase::Run;
         let done = match job {
             Job::Init(start) => {
                 phase = Phase::Init;
@@ -298,51 +307,7 @@ impl<P: Piece> Record<P> {
                 }
                 done
             }
-            Job::Run(frame, cx) => {
-                // END-6, TIME-10. The resolver runs later. Read its previous
-                // stamp before splitting the frame for this evaluation.
-                let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
-                cx.says = Says::of::<P>();
-                let (lower, Node { out, own }) = frame.split(*at);
-                #[cfg(test)]
-                let by_hand = cx.woken_by_hand();
-                let reader = Reader::new(&lower, cx);
-                let inputs = P::In::view(links, reader);
-                if let Some(timer) = own.timer() {
-                    timer.before(cx.now());
-                }
-                #[cfg(test)]
-                crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
-                    let active = crate::activity::initial::<P>();
-                    P::In::woke(links, &inputs, reader, active) || is_due(own)
-                });
-                if let Some(activity) = own.activity() {
-                    let input_woke = P::In::woke(links, &inputs, reader, activity.active());
-                    activity.before(input_woke);
-                    // A tick of a passive input alone (TIME-3). Nothing has changed: a
-                    // wake that is pending has its hint still.
-                    if !input_woke && !is_due(own) {
-                        #[cfg(test)]
-                        crate::trial::count(|counts| counts.filtered += 1);
-                        return Flow::Idle;
-                    }
-                }
-                let mut out = Evaluation::new(out, cx.now());
-                out.mesh_result(&lower, at.link());
-                if let Some(stamp) = resolved {
-                    out.last = stamp;
-                }
-                let done = own.run(consts, inputs, &mut out, cx);
-                changed = out.changed();
-                keyed = !changed && out.keyed;
-                if changed {
-                    cx.record(at.link(), News::Value);
-                } else if keyed {
-                    cx.record(at.link(), News::Keys);
-                }
-                after(own, &done, cx.now() + 1, cx);
-                done
-            }
+            Job::Run(frame, cx) => return self.run(readers, (frame, cx), resolution, None),
             Job::Stop(frame, cx) => {
                 phase = Phase::Stop;
                 // ERR-5, END-6. The resolver prepared this stamp before the hook.
@@ -385,6 +350,10 @@ impl<P: Piece> Record<P> {
                 }
                 Ok(())
             }
+            Job::Keep(frame, cx, kept) => {
+                let then = kept.at(at.link());
+                return self.run(readers, (frame, cx), resolution, then);
+            }
             Job::Mesh(..) => unreachable!("a piece has no child plan"),
             Job::Describe(node) => {
                 *node = Some(P::DESC);
@@ -393,6 +362,63 @@ impl<P: Piece> Record<P> {
         };
         match done {
             Err(fault) => Flow::Fail(Box::new(Failure::new(fault, P::DESC, phase))),
+            Ok(()) => Flow::Idle,
+        }
+    }
+
+    /// Evaluates the node. Only for a [`Job::Keep`] there is a `then`.
+    #[inline]
+    fn run<'p>(
+        &'p self,
+        readers: &'p [u32],
+        (frame, cx): (FrameMut<'_>, &mut Cx<'_>),
+        resolution: Option<(Link<()>, Link<()>)>,
+        then: Option<&After<P::Out>>,
+    ) -> Flow<'p> {
+        let Record { at, links, consts } = self;
+        // END-6, TIME-10. The resolver runs later. Read its previous
+        // stamp before splitting the frame for this evaluation.
+        let resolved = resolution.map(|(name, _)| frame.read().output(name).stamp());
+        cx.says = Says::of::<P>();
+        let (lower, Node { out, own }) = frame.split(*at);
+        #[cfg(test)]
+        let by_hand = cx.woken_by_hand();
+        let reader = Reader::new(&lower, cx);
+        let inputs = P::In::view(links, reader);
+        if let Some(timer) = own.timer() {
+            timer.before(cx.now());
+        }
+        #[cfg(test)]
+        crate::trial::was_woken(by_hand, P::DESC, P::SWITCHED != 0, || {
+            let active = crate::activity::initial::<P>();
+            P::In::woke(links, &inputs, reader, active) || is_due(own)
+        });
+        if let Some(activity) = own.activity() {
+            let input_woke = P::In::woke(links, &inputs, reader, activity.active());
+            activity.before(input_woke);
+            // A tick of a passive input alone (TIME-3). Nothing has changed: a
+            // wake that is pending has its hint still.
+            if !input_woke && !is_due(own) {
+                #[cfg(test)]
+                crate::trial::count(|counts| counts.filtered += 1);
+                return Flow::Idle;
+            }
+        }
+        let mut out = Evaluation::with(out, cx.now(), then);
+        if let Some(stamp) = resolved {
+            out.last = stamp;
+        }
+        let done = own.run(consts, inputs, &mut out, cx);
+        let changed = out.changed();
+        let keyed = !changed && out.keyed;
+        if changed {
+            cx.record(at.link(), News::Value);
+        } else if keyed {
+            cx.record(at.link(), News::Keys);
+        }
+        after(own, &done, cx.now() + 1, cx);
+        match done {
+            Err(fault) => Flow::Fail(Box::new(Failure::new(fault, P::DESC, Phase::Run))),
             Ok(()) if changed => Flow::Ran(readers),
             Ok(()) if keyed => Flow::Keyed(readers),
             Ok(()) => Flow::Idle,

@@ -10,7 +10,7 @@ mod plans;
 pub use crate::reserve::Limit;
 pub(crate) use outside::{Ask, Asker, Board, Host};
 pub(crate) use plans::{
-    Access, Address, Dispatch, Lease, Port, Ports, Retention, SnapshotField, Template, wake,
+    Access, Address, Dispatch, Port, Ports, Retention, SnapshotField, Template, wake,
 };
 pub use plans::{Alias, Graphs, InstanceKey, Instances, Moving, Work};
 

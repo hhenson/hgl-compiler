@@ -149,6 +149,13 @@ impl Records {
         self.sorted = order.iter().map(place).collect();
     }
 
+    /// The number in the second order of the record that was added as `added`.
+    pub(crate) fn number(&self, added: usize) -> u32 {
+        let at = self.places[added];
+        let found = self.sorted.iter().position(|place| *place == at);
+        found.expect("every record has its place in the order") as u32
+    }
+
     /// How many there are.
     pub(crate) fn len(&self) -> usize {
         self.places.len()

@@ -36,9 +36,9 @@ Studies, not rules. The plan and the discussion are on hgl-compiler#2929. A stud
 19. A failure ends the part that `capture` holds: it stops and its state is gone. A new part starts when an input ticks
     again, unless `restart: false` (hgl_spec#645).
 20. A node whose result nothing uses is wired out, as in hgraph; `null_sink` keeps one (hgl_spec#643).
-21. `mesh` will come. It is not in version 1, and the design keeps room for it. Since then its rules are written (MESH-1
-    to MESH-10), and the engine has a mesh wired by hand (`runtime/rust/src/host/mesh.rs`; #3857, #3903, #3904). The
-    target does not write one yet and declines an ask (#3905).
+21. `mesh` is in the engine, wired by hand (MESH-1 to MESH-10; `runtime/rust/src/host/mesh.rs`; #3857, #3903, #3904). The
+    target does not write one yet and declines an ask (#3905). Evaluating a node does nothing for a mesh: its host makes the
+    walk that keeps a replaced value and lends the journal of the asks (#5542). `outside_tests.rs` beside it counts that.
 22. Where hgraph and a rule differ, the owner validates each case, since the rule may be the bad one.
 23. A change from one endpoint to another always gives the whole difference, lost keys and children as removed. `if` has no
     option to leave the tick out (hgl_spec#648).
