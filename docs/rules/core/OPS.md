@@ -91,6 +91,9 @@ hgl-rust: partial
   and zoned equality remain open.
 - Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
   members part by part, each by the `==` that its type selects (#4683).
+- A `T?` and a `delta<T?>?`, on either side, are compared as the latter, `==` and `!=` alike.
+  A null `T?` equals no change, and differs from a published null (TYPE-16g, #5732,
+  `a_nullable_is_compared_with_a_change_as_one`, `a_compared_change` in `deltas.hgl`).
 - Left: the lifted `==` of these, a result, an abstract struct, and a comparison in an
   instance of another module's generic function, core's `!=` among them, that would have to
   call an `==` of a module whose crate uses its own.
