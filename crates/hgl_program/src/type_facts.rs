@@ -175,7 +175,7 @@ pub fn held_value(
         Type::Atomic(payload) => payload.as_ref().clone(),
         Type::RollingWindow { .. } => window(ty),
         Type::Nullable(inner) => match value(inner) {
-            held @ (Type::Unknown | Type::Nullable(_)) => held,
+            held @ (Type::Unknown | Type::Hole | Type::Nullable(_)) => held,
             held => Type::Nullable(Box::new(held)),
         },
         Type::Tuple(elements) => Type::Tuple(elements.iter().map(value).collect()),
@@ -1652,7 +1652,8 @@ impl Type {
             | Type::PackMember { .. }
             | Type::StripNull(_)
             | Type::Expansion { .. }
-            | Type::Unknown => return None,
+            | Type::Unknown
+            | Type::Hole => return None,
         })
     }
 }
