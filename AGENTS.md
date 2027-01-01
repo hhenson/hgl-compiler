@@ -73,10 +73,11 @@
   other: its `check-lists` step runs the checks of `check-source-lists`, and its
   `test` step, where it has one, the tests of each crate (#3449). Ready names
   each check, and each case named in the issue, that the run left out.
-- Before saying a change can join a train, run
-  `cargo run -p hgl_build_tool -- check-lists`: every check of a hand-kept
-  count or list (#2694). Name a new such check in
-  `crates/hgl_build_tool/src/list_checks.rs`.
+- Before saying a change can join a train, run both
+  `cargo test -p hgl_source_checks` and
+  `cargo run -p hgl_build_tool -- check-lists`: together every check of a
+  hand-kept count or list (#2694, #5594). Name a new such check in
+  `crates/hgl_build_tool/src/list_checks.rs` only where it runs compiler code.
 - Edit `docs/releases/` only in a release cut, which sets a new workspace version and collects the notes: put other text in the page of its rule or guide. To correct a published note, record the corrected version and reason in `docs/release-note-corrections.txt`.
 - Report the exact tests run, skipped scope, and unsupported rules. Passing
   implementation tests is not conformance.

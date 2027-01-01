@@ -1293,6 +1293,7 @@ cargo run -p hgl_build_tool -- check-lists
 
 The first needs no crate of the compiler and ends in seconds. It holds the checks
 that only read source files, and the builder runs it as the step `source-checks`.
+The steps that compile the compiler wait for it.
 The rest of this section is about the second.
 
 `check-lists` first fails where a submodule under `spec/` is not checked out at its pin.

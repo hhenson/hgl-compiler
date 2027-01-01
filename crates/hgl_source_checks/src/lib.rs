@@ -15,19 +15,9 @@
 
 pub mod file_length;
 
-// `cfg(test)`: these modules are compiled for the tests alone.
+// `cfg(test)`: the checks are compiled for the tests alone.
 #[cfg(test)]
-mod analyser_layers;
-#[cfg(test)]
-mod cli_targets;
-#[cfg(test)]
-mod format_dependencies;
-#[cfg(test)]
-mod hgraph_boundary;
-#[cfg(test)]
-mod net_layers;
-#[cfg(test)]
-mod rust_boundary;
+mod tests;
 
 /// The directory `path` of the workspace, in the checkout or an unpacked tree.
 #[cfg(test)]

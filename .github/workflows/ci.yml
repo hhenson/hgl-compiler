@@ -44,7 +44,9 @@ jobs:
       - run: scripts/check-release-tap.sh
       - run: scripts/check-python.sh
       - run: cargo fmt --check
-      - run: cargo run --locked --quiet -p hgl_build_tool -- check-file-length
+      # The checks that only read source files, with the line limits. They use
+      # no crate of the compiler, so they come before any is built.
+      - run: cargo test --locked -p hgl_source_checks
       # The analyser's layer table may only fall against the pull request's
       # base (#1957). A base with no table yet has nothing to fall from.
       - name: Analyser layers only fall
@@ -113,6 +115,8 @@ jobs:
             ~/.cargo/git/db/
             target/
           key: cargo-${{ runner.os }}-${{ runner.arch }}-rust-${{ steps.rust.outputs.version }}-${{ steps.rust.outputs.dependencies }}
+      # First what only reads source files, before the compiler is built.
+      - run: cargo test --locked -p hgl_source_checks
       # Set HGL_TEST_SHARDS to 2 or 3 to share the built programs across runners.
       - name: Run workspace tests or prepare shards
         env:

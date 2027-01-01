@@ -169,7 +169,9 @@ fn variants(input: &str, names: &[&str]) -> Result<String> {
             output.push('\n');
         }
         output.push_str("needs = ");
-        output.push_str(&needs.replace("step:", "step:pr-"));
+        // `source-checks` runs for each trigger, so it has no copy for pull requests.
+        let needs = needs.replace("step:", "step:pr-");
+        output.push_str(&needs.replace("step:pr-source-checks", "step:source-checks"));
         output.push('\n');
     }
     output.push_str(END);

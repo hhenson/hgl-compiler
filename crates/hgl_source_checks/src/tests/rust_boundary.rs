@@ -1,11 +1,11 @@
 //! The boundary between lowering and the hgl-rust transpiler: it reads no expression
 //! and no callee of the typed tree, so every decision about them is
 //! lowering's (`docs/design/hgl-rust/DESIGN.md` 4). The counter is that of
-//! [`crate::hgraph_boundary`], whose counts only fall.
+//! [`super::hgraph_boundary`], whose counts only fall.
 
 use std::fs;
 
-use crate::hgraph_boundary::{Access, reads};
+use super::hgraph_boundary::{Access, reads};
 
 /// The two enums of the typed tree that the transpiler may not name.
 const TYPED_TREE: Access = Access::Path(&["ExprKind", "Callee"]);

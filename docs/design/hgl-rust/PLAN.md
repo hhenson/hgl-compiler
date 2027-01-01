@@ -272,7 +272,7 @@ R4 compares the scalar pack on both targets.
 ### Portability alongside N3 and N4
 
 Move one language decision at a time to `hgl_lower`. Keep C++ representation and refusals in hgraph.
-Run `scripts/compare-emit.sh` against the base and record the exact counts in `crates/hgl_source_checks/src/hgraph_boundary.rs`.
+Run `scripts/compare-emit.sh` against the base and record the exact counts in `crates/hgl_source_checks/src/tests/hgraph_boundary.rs`.
 The first three moves reduced expression and callee reads in `keyed.rs` from 86 to 17 (#3283),
 `store.rs` from 32 to 2 (#3284) and `tests.rs` from 9 to 4 (#3285).
 
