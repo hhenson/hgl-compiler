@@ -896,7 +896,7 @@ fn a_node_reads_the_entry_of_its_key() {
 
     let (host, _) = root.write().split(node);
     let split = host.input(dict.link(), 12).place().map(|dict| dict as _);
-    let splits = [split, None];
+    let splits = [split, None, None, None];
     let (leaf, ..) = self::host(0);
     // `valid` says in which dictionaries the entry had a value before.
     let seen_with = |valid, splits: &Splits<'_>, slot, (started, stops), split| {

@@ -97,9 +97,12 @@ impl KeyedMap {
     /// MAP-5: the join, where the source says it. `None` where `keys` are given, and
     /// where only wiring knows the option's value.
     pub fn known_join(&self) -> Option<Join> {
-        if self.keys.is_some() {
-            return None;
-        }
+        self.keys.is_none().then(|| self.written_join())?
+    }
+
+    /// MAP-5: the same where `keys` are given too. They take precedence, and the option
+    /// is still evaluated (EXPR-2).
+    pub fn written_join(&self) -> Option<Join> {
         let Some(join) = &self.join else {
             return Some(Join::Inner);
         };

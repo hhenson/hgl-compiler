@@ -12,8 +12,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Generated code has the keyed form over dictionaries of scalars, with a scalar result: one child graph, wired once (`hgl_rust`'s `graphs::maps`, #4736). Tests: `maps_tests` and `generated::maps`.
-- Left: the forms by position, over a set, and of a function with no result. A struct or a collection as a value or a result.
+- Generated code has the keyed form, over dictionaries and sets, of a function with a result or with none: one child graph, wired once (`hgl_rust`'s `graphs::maps` and `graphs::map_forms`, #4736, #5192). Tests: `maps_tests` and `generated::maps`.
+- Left: the forms by position.
 
 ## MAP-2
 
@@ -48,8 +48,10 @@ hgraph: partial
 
 hgl-rust: partial
 
-- One or two arguments are split. The others are given whole, as scalar connections, windows (#4524) or ordinary settings (#4736). The callback is named or written in place.
-- Left: more than two split dictionaries, a split set, and a collection or a struct given whole.
+- Up to four arguments are split, `keys` counted with them. The others are given whole, as any connection that a graph has (#4524, #5192) or as an ordinary scalar (#4736). The callback is named or written in place.
+- An entry is a scalar, a struct, a tuple, a fixed list, or a set or a dictionary of scalars. Each part of an entry ticks alone (TIME-1, #5192).
+- A split set is the dictionary of its members, a node's own (`Wiring::members`, #5192). Tests: `graph::map_forms`, the golden `map_forms`.
+- Left: more than four splits, and other types of an entry.
 
 ## MAP-3
 
@@ -84,8 +86,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- All three literal joins of one dictionary use its keys (#4818). Two dictionaries support inner and outer joins (#4736).
-- Left: `.left` with two dictionaries, `keys`, and a join that only wiring knows.
+- All three literal joins of one dictionary use its keys (#4818). Several dictionaries and sets support each of them (#4736, #5192).
+- Explicit `keys` are the first split of a left join, which no child reads. There are no children before they have a value (#5192).
+- Left: a join that only wiring knows.
 
 ## MAP-6
 
@@ -141,8 +144,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- With an outer join a child sees an entry that is not there as invalid (#4736). Tests: the golden `maps`.
-- Left: `.left`, explicit keys and lists.
+- With an outer join, a left join or explicit keys a child sees an entry that is not there as invalid (#4736, #5192). Tests: the goldens `maps` and `map_forms`.
+- Left: lists.
 
 ## MAP-9
 
@@ -195,8 +198,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The hand-wired dictionary tracks membership separately from value publication and loss. The hand-wired `map` publishes its result in it, for keys of `i64`, `str` and a struct. Tests: `host::tests`, `graph::keys`, and `keys.hgl` against hgraph's record.
-- Generated code gives an entry for each child of a scalar result, with no value until the child gives one (#4736). A child that gives on an input as it is has a node that copies it.
-- Left: results that are no scalars.
+- Generated code gives an entry for each child, with no value until the child gives one (#4736). A child that gives on an input as it is has a node that copies it. A result with parts is put together by a node, and its parts tick and lose their values alone (`Wiring::owned_parts`, #5192).
+- A function with no result runs in each child, and the map gives nothing (#5192).
+- Left: lists that grow as results, and a trace of a dictionary of sets or dictionaries.
 
 ## MAP-11
 

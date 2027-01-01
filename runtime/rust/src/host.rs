@@ -49,13 +49,16 @@ use crate::views::{NEVER, News, Time};
 use crate::wakes::Found as Wake;
 use crate::wants::{Wantable, Wants};
 
-/// Which keys have a member, where a `map` splits two dictionaries (MAP-5).
+/// Which keys have a member, where a `map` splits several dictionaries (MAP-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Join {
     /// Those that every one has: `.inner`.
     Inner,
     /// Those that any has: `.outer`.
     Outer,
+    /// Those of the first: `.left`. One of explicit keys is given as the first too, and
+    /// the members then read only the others.
+    Left,
 }
 
 /// A slot of a host: what it knows of one key, beside what the table of the
@@ -64,20 +67,20 @@ pub enum Join {
 struct Member {
     /// One bit per split for current validity, then the same bits for
     /// cycle entry (CTRL-13). The next bits mark a live member and a
-    /// slot in [`State::look`]. The top two count dictionaries with the key.
-    flags: u8,
+    /// slot in [`State::look`]. The top ones count dictionaries with the key.
+    flags: u16,
 }
 
 impl Member {
-    const CURRENT: u8 = (1 << MOST_SPLITS) - 1;
-    const LIVE: u8 = 1 << (2 * MOST_SPLITS);
-    const LOOKED_AT: u8 = Self::LIVE << 1;
-    const ONE_SOURCE: u8 = Self::LOOKED_AT << 1;
-    const SOURCES: u8 = !(Self::ONE_SOURCE - 1);
+    const CURRENT: u16 = (1 << MOST_SPLITS) - 1;
+    const LIVE: u16 = 1 << (2 * MOST_SPLITS);
+    const LOOKED_AT: u16 = Self::LIVE << 1;
+    const ONE_SOURCE: u16 = Self::LOOKED_AT << 1;
+    const SOURCES: u16 = !(Self::ONE_SOURCE - 1);
 
-    /// Up to two dictionaries can have this key, even without a value.
+    /// How many dictionaries have this key, even without a value.
     fn sources(&self) -> u8 {
-        self.flags / Self::ONE_SOURCE
+        (self.flags / Self::ONE_SOURCE) as u8
     }
 
     /// A live member of a `mesh` need not be a key of the result.
@@ -86,18 +89,18 @@ impl Member {
     }
 
     fn current(&self) -> u8 {
-        self.flags & Self::CURRENT
+        (self.flags & Self::CURRENT) as u8
     }
 
     /// Save current validity for the next cycle without changing it.
     fn remember(&mut self) {
         let before = Self::CURRENT << MOST_SPLITS;
-        self.flags = (self.flags & !before) | (self.current() << MOST_SPLITS);
+        self.flags = (self.flags & !before) | ((self.flags & Self::CURRENT) << MOST_SPLITS);
     }
 
     /// The two sets of split bits for Up, without lifecycle flags.
     fn validity(&self) -> u8 {
-        self.flags & (Self::LIVE - 1)
+        (self.flags & (Self::LIVE - 1)) as u8
     }
 }
 
@@ -449,12 +452,21 @@ impl<K: Key> Template<K> {
         }
     }
 
-    /// Whether a key that so many dictionaries have gets a member.
-    fn wants(&self, sources: u8) -> bool {
+    /// Whether a key that so many dictionaries have gets a member. `first` says whether
+    /// the first of them does.
+    fn wants(&self, sources: u8, first: bool) -> bool {
         match self.join {
             Join::Inner => usize::from(sources) == self.splits.len(),
             Join::Outer => sources > 0,
+            Join::Left => first,
         }
+    }
+
+    /// The same for the key of a slot.
+    fn wanted(&self, own: &State<K>, slot: u32) -> bool {
+        let first = own.slots.get(slot as usize * self.splits.len());
+        let sources = own.members[slot as usize].sources();
+        self.wants(sources, first.is_some_and(|at| is_slot(*at)))
     }
 
     /// Adds to a failure in a member that it was this host's, and the key.
@@ -497,7 +509,8 @@ impl<K: Key> Template<K> {
             let sources = (0..self.splits.len())
                 .filter_map(|split| found[split]?.keys().member(&key))
                 .count();
-            if self.wants(sources as u8) {
+            let first = found[0].is_some_and(|dict| dict.keys().member(&key).is_some());
+            if self.wants(sources as u8, first) {
                 let slot = turn.keys.reserve(key) as usize;
                 debug_assert!(slot <= old);
                 hosts.swap(old, slot);
@@ -533,7 +546,9 @@ impl<K: Key> Template<K> {
 
     /// What one split dictionary touched.
     fn gather_split(&self, turn: &mut Turn<'_, K>, split: usize) {
-        if !turn.own.begun && turn.found[split].is_some_and(|dict| dict.begun()) {
+        // MAP-5. Without the first there is no set of keys to join to.
+        let counts = self.join != Join::Left || split == 0;
+        if counts && !turn.own.begun && turn.found[split].is_some_and(|dict| dict.begun()) {
             turn.own.begun = true;
             turn.own.changed = true;
         }
@@ -745,9 +760,10 @@ impl<K: Key> Template<K> {
     fn replace(&self, turn: &mut Turn<'_, K>) -> Result<(), Box<Failure>> {
         for nth in 0..turn.own.look.len() {
             let slot = turn.own.look[nth];
+            let wanted = self.wanted(turn.own, slot);
             let member = &mut turn.own.members[slot as usize];
             member.flags &= !Member::LOOKED_AT;
-            if member.live() && !self.wants(member.sources()) {
+            if member.live() && !wanted {
                 turn.own.changed = true;
                 // Only removals need to keep values until the next turn.
                 turn.own.ended.push(slot);
@@ -759,7 +775,7 @@ impl<K: Key> Template<K> {
         for nth in 0..turn.own.look.len() {
             let slot = turn.own.look[nth];
             let member = &turn.own.members[slot as usize];
-            if !member.live() && self.wants(member.sources()) {
+            if !member.live() && self.wanted(turn.own, slot) {
                 turn.own.changed = true;
                 match self.start_member(turn, slot) {
                     // From now on it is a key of the result (MAP-10).
@@ -819,9 +835,9 @@ impl<K: Key> Template<K> {
         made.map_err(|failure| self.of_member(*failure, key))?;
 
         let own = &mut *turn.own;
-        // A two-way inner join can leave gaps in the slab. Subscriptions
+        // An inner or a left join can leave gaps in the slab. Subscriptions
         // and nested hosts may also be present for only some members.
-        let sparse = self.join == Join::Inner && self.splits.len() > 1;
+        let sparse = self.join != Join::Outer && self.splits.len() > 1;
         let match_slots = !self.nested.is_empty()
             || (!self.sources.is_empty() && (sparse || !self.by_key.is_empty()));
         if match_slots && own.member_hosts.len() <= slot as usize {

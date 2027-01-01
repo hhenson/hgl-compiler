@@ -19,8 +19,9 @@
 //! a change          DictDelta<Str, Both<Moved<f64>, Both<Moved<f64>, ()>>>
 //! ```
 //!
-//! A set of anything but scalars, and a dictionary of sets, of dictionaries or of
-//! lists that grow, has no form here yet.
+//! A dictionary of sets or of dictionaries of scalars ([`nested`]) is a connection of a
+//! graph that a `map` gives and another one splits. A node and a trace have no form for
+//! one yet, nor is there one for a set of anything but scalars or a list that grows.
 
 use hgl_analyser::{Program, Type};
 
@@ -88,6 +89,17 @@ impl Keyed {
         let made = self.made("Delta");
         format!("{made} {{ {property}: {given}, removed: {removed} }}")
     }
+}
+
+/// MAP-10. The Rust type of what a connection of `ty` carries, where that is a dictionary
+/// of sets or of dictionaries of scalars. `None` for any other type.
+pub(crate) fn nested(ty: &Type) -> Option<String> {
+    let Type::Dict { key, value } = ty else {
+        return None;
+    };
+    let key = scalar_type(key).filter(|&key| key != CMP)?;
+    let value = Keyed::of(value)?.endpoint();
+    Some(format!("::hgl_engine::Dict<{key}, {value}>"))
 }
 
 /// A dictionary whose entries have parts (TYPE-9): structs, tuples or fixed lists.

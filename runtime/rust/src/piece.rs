@@ -486,12 +486,17 @@ impl<'a, 'c> Reader<'a, 'c> {
     }
 }
 
+/// A `T` as the type of one input that wakes the node also where only keys without a
+/// value came or went (MAP-10), for a node that gives a collection on. There is no value
+/// of this type.
+pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
+
 /// What keeps other crates from implementing [`Inputs`]: they cannot name the
 /// traits of this module.
 mod sealed {
     use super::{
         Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
-        Stored, Wire,
+        Stored, Wire, WithKeys,
     };
     use crate::composite::{Group, Placed};
     use crate::table::endpoint::{Dict, Key};
@@ -519,6 +524,28 @@ mod sealed {
 
         fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
             to.add(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> Link<T> {
+            from.next()
+        }
+
+        fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> In<'c, T> {
+            reader.view(*link)
+        }
+
+        fn woke(link: &Link<T>, view: &In<'_, T>, reader: Reader<'_, '_>) -> bool {
+            reader.woke(*link, *view)
+        }
+    }
+
+    impl<T: Stored> Input for WithKeys<T> {
+        type View<'c> = In<'c, T>;
+        type Wire = Wire<T>;
+        type Links = Link<T>;
+
+        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+            to.add_with_keys(wire);
         }
 
         fn link(from: &mut Sources<'_>) -> Link<T> {

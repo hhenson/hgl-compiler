@@ -36,7 +36,7 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed};
+use crate::collections::{Entries, Keyed, nested};
 use crate::composites::{self, PATH, Shape, together};
 use crate::names::ProgramNames;
 use crate::natives;
@@ -521,6 +521,7 @@ impl Writer<'_> {
             None if let Some(entries) = Entries::of(self.lowered.program, ty) => {
                 entries_replay(&entries, "")
             }
+            None if let Some(nested) = nested(ty) => format!("wiring.silent::<{nested}>()"),
             None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
         }
     }

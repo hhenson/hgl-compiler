@@ -36,7 +36,7 @@ fn highs(xs: dict<str, i64>, const low: i64) -> dict<str, i64> => map(above, xs,
 ::hgl_engine::Join::Inner, (member1, ), |wiring, (member1, )| {
         let member0 = wiring.key::<::hgl_engine::types::Str>();
         let member2 = wiring.outer(member2);
-        let result = { let Some(_graph) = wiring.enter_graph(crate::at(4)) else { return wiring.replay::<i64>(vec![]); }; crate::placed(wiring, member0, member1, member2) };
+        let result = { let Some(_graph) = wiring.enter_graph(crate::at(4)) else { return wiring.silent::<i64>(); }; crate::placed(wiring, member0, member1, member2) };
         wiring.owned(result)
     });
     if wiring.failure().is_some() {
@@ -105,41 +105,84 @@ fn outer(xs: dict<str, i64>, ys: dict<str, i64>) -> dict<str, i64> => map{join: 
     );
 }
 
-/// Each form that is not written is named where it stands.
+/// MAP-2, MAP-5: a set is split as the dictionary of its members, and explicit keys are
+/// the first split of a left join, which the member does not have.
 #[test]
-fn the_other_maps_are_named() {
-    let (_, said) = written(
-        "struct Quote { bid: i64 }
-fn bid(q: Quote) -> i64 => q.bid
-fn quoted(x: i64) -> Quote { when valid(x) { return Quote(bid: x) } }
+fn sets_and_keys_are_splits() {
+    let (text, said) = written(
+        "fn same(x: i64) -> i64 => x
 fn both(x: i64, y: i64) -> i64 => x + y
 fn three(x: i64, y: i64, z: i64) -> i64 => x + y + z
-fn found(x: i64, book: dict<str, i64>) -> i64 { when { return x + len(book) } }
-fn check(x: i64) { when { let quotient = 7 // x } }
-fn same(x: i64) -> i64 => x
-fn listed(xs: list<i64>) -> list<i64> => map(same, xs)
 fn members(xs: set<i64>) -> dict<i64, i64> => map(same, xs)
 fn keyed(xs: dict<str, i64>, ks: set<str>) -> dict<str, i64> => map{keys: ks}(same, xs)
 fn left(xs: dict<str, i64>, ys: dict<str, i64>) -> dict<str, i64> => map{join: .left}(both, xs, ys)
 fn many(xs: dict<str, i64>) -> dict<str, i64> => map(three, xs, xs, xs)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "    let member0 = xs;\n    let member0 = wiring.members(member0);\n",
+            "    let member1 = ks;\n    let member1 = wiring.members(member1);\n    let member0 = xs;\n",
+            "Join::Left, (member1, member0, ), |wiring, (_, member0, )|",
+            "Join::Left, (member0, member1, ), |",
+            "Join::Inner, (member0, member1, member2, ), |",
+        ],
+    );
+}
+
+/// TYPE-5, MAP-2, MAP-10: an entry, a result and what all share can have parts or be a
+/// collection, and a function can give nothing.
+#[test]
+fn a_member_has_and_gives_any_connection() {
+    let (text, said) = written(
+        "struct Quote { bid: i64 }
+fn bid(q: Quote) -> i64 => q.bid
+fn quoted(x: i64) -> Quote { when valid(x) { return Quote(bid: x) } }
+fn found(x: i64, book: dict<str, i64>) -> i64 { when { return x + len(book) } }
+fn check(x: i64) { when { let quotient = 7 // x } }
+fn row(x: i64) -> dict<i64, i64> { inject out
+    when { out[x] = x } }
+fn size(xs: dict<i64, i64>) -> i64 { when { return len(xs) } }
 fn bids(xs: dict<str, Quote>) -> dict<str, i64> => map(bid, xs)
 fn quotes(xs: dict<str, i64>) -> dict<str, Quote> => map(quoted, xs)
 fn shared(xs: dict<str, i64>, book: dict<str, i64>) -> dict<str, i64> => map(found, xs, book)
 fn checks(xs: dict<str, i64>) { map(check, xs) }
+fn rows(xs: dict<str, i64>) -> dict<str, dict<i64, i64>> => map(row, xs)
+fn sizes(xs: dict<str, dict<i64, i64>>) -> dict<str, i64> => map(size, xs)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "let member0 = wiring.entry_parts(member0);",
+            "wiring.owned_parts::<::hgl_engine::composite::Both<",
+            "let member1 = wiring.outer(member1);",
+            "crate::check(wiring, member0);\n        wiring.silent::<()>()\n",
+            "-> Wire<::hgl_engine::Dict<::hgl_engine::types::Str, ::hgl_engine::Dict<i64, i64>>>",
+        ],
+    );
+}
+
+/// Each form that is not written is named where it stands.
+#[test]
+fn the_other_maps_are_named() {
+    let (_, said) = written(
+        "fn same(x: i64) -> i64 => x
+fn five(a: i64, b: i64, c: i64, d: i64, e: i64) -> i64 => a + b + c + d + e
+fn listed(xs: list<i64>) -> list<i64> => map(same, xs)
+fn many(xs: dict<str, i64>) -> dict<str, i64> => map(five, xs, xs, xs, xs, xs)
+fn total(rows: dict<str, dict<i64, i64>>) -> i64 { when { return len(rows) } }
 ",
     );
     assert_eq!(
         said,
         [
-            "11: the type `list<i64>`",
-            "12: a `map` over a set",
-            "13: a `map` with `keys`",
-            "14: a `map` with the join `.left`",
-            "15: a `map` over more than two dictionaries",
-            "16: a `map` over a connection of `dict<str, Quote>`",
-            "17: a `map` that gives a connection of `dict<str, Quote>`",
-            "18: a `map` whose members share a `dict<str, i64>`",
-            "19: a `map` of a function with no result",
+            "5: the type `list<i64>`",
+            "6: a `map` over more than 4 dictionaries, sets and `keys`",
+            "7: the type `dict<str, dict<i64, i64>>` of the input `rows`",
         ]
     );
 }

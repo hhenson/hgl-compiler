@@ -36,6 +36,7 @@ mod capture;
 mod connection;
 mod lifted;
 mod map;
+mod members;
 mod mesh;
 mod parts;
 mod reduce;
@@ -245,6 +246,11 @@ pub struct Edges<'w> {
 impl Edges<'_> {
     pub(crate) fn add<T>(&mut self, wire: Wire<T>) {
         self.add_marked(wire.node.of(self.wiring), 0);
+    }
+
+    /// The same for an input that hears also of keys without a value (MAP-10).
+    pub(crate) fn add_with_keys<T>(&mut self, wire: Wire<T>) {
+        self.add_marked(wire.node.of(self.wiring), Edge::KEYS);
     }
 
     /// Adds the connection of the input at hand.

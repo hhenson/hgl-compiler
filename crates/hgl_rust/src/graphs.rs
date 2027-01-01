@@ -36,6 +36,7 @@ use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Ordinary, Statement};
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
+use crate::collections::nested;
 use crate::composites::{Shape, port_type};
 use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
@@ -44,6 +45,7 @@ use crate::{TARGET, codes};
 
 mod branches;
 mod lifted;
+mod map_forms;
 mod maps;
 mod structs;
 mod test_body;
@@ -419,7 +421,9 @@ impl<'a> Writer<'a> {
 
     /// The Rust of what a connection of `ty` carries, which has no parts.
     fn port(&mut self, ty: &Type, at: Location) -> String {
-        port_type(self.lowered.program, ty).unwrap_or_else(|| self.single(ty, at).to_string())
+        port_type(self.lowered.program, ty)
+            .or_else(|| nested(ty))
+            .unwrap_or_else(|| self.single(ty, at).to_string())
     }
 
     /// The Rust of a connection's scalar or enum.

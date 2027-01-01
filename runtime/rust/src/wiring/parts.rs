@@ -121,7 +121,7 @@ impl Wiring {
 }
 
 /// The number of a leaf among those of its entry.
-struct Nth(u32);
+pub(super) struct Nth(pub(super) u32);
 
 registered! {
     [] Nth { Self(nth) }
