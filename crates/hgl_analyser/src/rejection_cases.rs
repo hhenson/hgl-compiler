@@ -83,10 +83,10 @@ impl Surviving {
 
     /// TIME-12: whether the key uses of a case that left bodies unread say
     /// all that the whole case would: each key that the surviving source uses
-    /// too has the type it has there.
+    /// too has the type it has there, apart from uses of two applications
+    /// (UNIT-14).
     pub(crate) fn agrees(&self, case: &KeyTypes) -> bool {
-        case.iter()
-            .all(|(key, types)| (self.keys.get(key)).is_none_or(|known| known == types))
+        crate::store_keys::same_types(&self.keys, case)
     }
 
     /// [`Self::left_out`], or `None` where the whole case is to be read.

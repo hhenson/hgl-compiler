@@ -68,7 +68,6 @@ pub(crate) use requirements::{
 // The bodies of anonymous functions and their direct calls (FN-7, FN-14).
 mod anonymous;
 pub(crate) use anonymous::{remap_locals, used_function_parameters};
-// The modules' declarations as each application sees them (UNIT-14).
 // Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).

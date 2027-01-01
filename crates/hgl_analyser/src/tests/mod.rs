@@ -830,6 +830,59 @@ fn constant_reads_use_the_retained_application() {
     assert_eq!(queries, (true, false));
 }
 
+/// UNIT-13, TST-1 (#5575): a constant of a test that names one of the module
+/// reads the module's own value. That one is worked out once, and never with
+/// the candidates of the test.
+#[test]
+fn a_tests_constant_reads_the_modules_once() {
+    use crate::constant::{Constants, EVALUATED, Scope, fails_to_evaluate};
+
+    let text = concat!(
+        "module demo\n",
+        "operator pick<T>(x: T) -> i64\n",
+        "impl const fn pick(x: i64?) -> i64 => 3\n",
+        "const BASE: i64 = pick(1)\n",
+        "const K: i64 = BASE\n",
+        "test own {\n",
+        "    impl const fn pick(x: i64) -> i64 => 1\n",
+        "    const COPY: i64 = K\n",
+        "    const AGAIN: i64 = COPY\n",
+        "    assert true\n",
+        "}\n",
+    );
+    let mut sources = SourceMap::new();
+    let files = [parsed(&mut sources, "demo.hgl", text)];
+    let program = analyse(&files, &mut Diagnostics::new());
+    let index = program.module_index("demo").unwrap();
+    let module = &program.modules[index];
+    let constant = |name: &str| {
+        let named = |declared: &crate::Declaration| declared.name == name;
+        (index, module.declarations.iter().position(named).unwrap())
+    };
+    let (base, k, copy) = (constant("BASE"), constant("K"), constant("COPY"));
+    let tests = crate::TestCandidateScope::of(&program, module, true);
+    assert!(tests.is_some());
+    let constants = Constants::default();
+    constants.see(tests);
+    let scope = Scope {
+        program: &program,
+        file: files[0].file,
+        parameter: &|_| None,
+        arguments: &[],
+        type_packs: &[],
+        present: &[],
+        constants: &constants,
+    };
+    EVALUATED.take();
+    assert!(!fails_to_evaluate(&scope, constant("AGAIN")));
+    let evaluated = EVALUATED.take();
+    assert!(evaluated.contains(&(copy, tests)), "{evaluated:?}");
+    let of_module: Vec<_> = (evaluated.iter().copied())
+        .filter(|(key, _)| [base, k].contains(key))
+        .collect();
+    assert_eq!(of_module, [(base, None), (k, None)]);
+}
+
 /// #1653: the analysed program can outlive its parser inputs and move
 /// to another thread. Check the four written views after dropping them.
 #[test]
@@ -1086,6 +1139,7 @@ fn readings_do_not_multiply_with_nesting() {
 /// are counted and stop at its allowance. A value read before a generic
 /// struct's arguments are found is read again once they are (GEN-2), and an
 /// argument whose place decides its type is read for each candidate (GEN-5).
+/// A statement whose readings stop is rejected: it is never left unjudged.
 #[test]
 fn readings_of_one_statement_are_bounded() {
     use crate::values::READS;
@@ -1114,6 +1168,12 @@ fn readings_of_one_statement_are_bounded() {
         assert!(
             (diagnostics.as_slice().iter()).all(|report| report.category != Category::Parse),
             "{diagnostics:?}"
+        );
+        assert!(
+            (diagnostics.as_slice().iter()).any(|report| {
+                report.severity == Severity::Error && report.code.as_str() == codes::READING_LIMIT
+            }),
+            "{level}: the readings stopped with no report: {diagnostics:?}"
         );
         let reads = reads - core;
         assert!(

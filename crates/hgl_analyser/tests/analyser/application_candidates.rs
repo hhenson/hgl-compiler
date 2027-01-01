@@ -182,9 +182,11 @@ const fn inside() -> i64 {{
 }}
 test own {{
     impl const fn pick(x: i64) -> i64 => 1
+    const COPY: i64 = {read}
     let xs: list<i64, {read}> = [{items}]
+    let ys: list<i64, COPY> = [{items}]
     assert inside() == 7
-    assert xs[0] == 7
+    assert xs[0] == ys[0]
 }}
 "
         )
@@ -213,6 +215,118 @@ fn a_tests_candidate_changes_no_entry_of_a_constant() {
 #[test]
 fn a_tests_candidate_changes_no_field_of_a_constant() {
     keeps_its_value("HELD.v");
+}
+
+/// An application with a function that puts `value` under the key `k`.
+fn keeping(name: &str, value: &str) -> String {
+    let put = format!("    inject global_state\n    put(global_state, \"k\", {value})");
+    application(name, &format!("fn keep() {{\n{put}\n}}"))
+}
+
+/// TIME-12, UNIT-14: each application is a program of its own, so two of them
+/// may give one key two types.
+#[test]
+fn two_applications_give_a_key_their_own_types() {
+    let (p, q) = (keeping("p", "7"), keeping("q", "\"text\""));
+    let checked = check(&[("p.hgl", &p), ("q.hgl", &q)]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // One application has one type for it.
+    let twice = "fn keep() {\n    inject global_state\n    put(global_state, \"k\", 7)\n    put(global_state, \"k\", \"text\")\n}";
+    assert_eq!(
+        found(twice),
+        ["p.hgl:5:5 injectable/store.key_type TIME-12"]
+    );
+}
+
+/// TIME-12, UNIT-14, GEN-7: an instance of a module's function is a use of the
+/// application whose call makes it.
+#[test]
+fn an_instance_gives_a_key_the_type_of_its_application() {
+    let lib = "module lib\nexport fn save<V>(const key: str, const value: V) {\n    inject global_state\n    put(global_state, key, value)\n}\n";
+    let saving = |name: &str, calls: &str| {
+        application(
+            name,
+            &format!("use lib::{{save}}\nfn keep() {{\n{calls}\n}}"),
+        )
+    };
+    let text = "    save(key: \"k\", value: \"text\")";
+    let number = "    save(key: \"k\", value: 7)";
+    let (p, q) = (saving("p", number), saving("q", text));
+    let checked = check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let both = saving("q", &format!("{number}\n{text}"));
+    assert_eq!(
+        check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &both)]).summary(),
+        ["q.hgl:5:5 injectable/store.key_type TIME-12"]
+    );
+}
+
+/// TIME-12, UNIT-14: what a module or its test puts is compared with each
+/// application.
+#[test]
+fn a_module_and_each_application_give_a_key_one_type() {
+    let own =
+        "module lib\nfn own() {\n    inject global_state\n    put(global_state, \"k\", 7)\n}\n";
+    let in_test = "module lib\nfn save(const key: str) {\n    inject global_state\n    put(global_state, key, 7)\n}\ntest own { eval save(key: \"k\") }\n";
+    let (same, other) = (keeping("p", "7"), keeping("q", "\"text\""));
+    let last = keeping("r", "true");
+    for lib in [own, in_test] {
+        let alone = check(&[("lib.hgl", lib), ("p.hgl", &same)]);
+        assert_eq!(alone.summary(), NONE, "{}", alone.report);
+        let all = check(&[
+            ("lib.hgl", lib),
+            ("p.hgl", &same),
+            ("q.hgl", &other),
+            ("r.hgl", &last),
+        ]);
+        assert_eq!(
+            all.summary(),
+            [
+                "q.hgl:4:5 injectable/store.key_type TIME-12",
+                "r.hgl:4:5 injectable/store.key_type TIME-12",
+            ],
+            "{lib}"
+        );
+    }
+}
+
+/// Checks that `base` of a module with the items `text` is `size`, as the size
+/// of a list shows (TYPE-10), and no other number.
+fn base_is(text: &str, size: usize) {
+    let with = |size: usize| {
+        let items = vec!["7"; size].join(", ");
+        module(&format!(
+            "{text}const fn first(xs: list<i64, base>) -> i64 => xs[0]\ntest own {{ assert first([{items}]) == 7 }}\n"
+        ))
+    };
+    let checked = with(size);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert!(!with(size + 1).summary().is_empty(), "{text}");
+}
+
+/// GEN-6g, UNIT-13, TYPE-10: a nullable implementation inherits the operator's
+/// default by position, before its implicit null.
+#[test]
+fn an_inherited_argument_sets_the_list_size() {
+    base_is(
+        "const seed: i64 = 3\noperator o(x: i64? = seed) -> i64\nimpl const fn o(x: i64?) -> i64 => if x == null { 1 } else { 7 }\nconst base: i64 = o()\n",
+        7,
+    );
+}
+
+/// GEN-4, GEN-6a, GEN-6g, UNIT-13: the call names the public input and gives
+/// one option. The other is inherited by name, or has the implementation's own
+/// default.
+#[test]
+fn a_configured_operator_sets_the_list_size() {
+    for (default, size) in [("", 7), (" = 4", 9)] {
+        base_is(
+            &format!(
+                "const seed: i64 = 3\noperator o{{by: i64 = seed, offset: i64 = 0}}(x: i64) -> i64\nimpl const fn o{{offset: i64, by: i64{default}}}(v: i64) -> i64 => v * by + offset\nconst base: i64 = o{{offset: 1}}(x: 2)\n"
+            ),
+            size,
+        );
+    }
 }
 
 /// TST-24, GEN-6: a production build reports the option to which two tests of

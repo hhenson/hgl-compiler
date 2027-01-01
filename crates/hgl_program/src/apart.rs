@@ -436,6 +436,7 @@ mod tests {
             generics: Vec::new(),
             type_packs: Vec::new(),
             arguments: None,
+            reported_in_callee: false,
         });
         let ty = Type::Tuple(vec![Type::Signal; n as usize]);
         assert!(program.enter_equality(&ty, None));

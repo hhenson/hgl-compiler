@@ -9,6 +9,10 @@
 //! catalogue says what a use is, and where the report goes: "a `put` or
 //! a `get` of another type than an earlier use of the key has (TIME-12,
 //! core's CAP-6); the later use".
+//!
+//! UNIT-14: each application is a program of its own, made of the modules and
+//! that application. So the uses of two applications are not compared with each
+//! other, and those of the modules are compared with each application's.
 
 use crate::const_inputs::StoreRouteReads;
 use crate::known_constants::KnownBindings;
@@ -18,6 +22,7 @@ use easy_ext::ext;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_source::FileId;
 
 use crate::body::OwnerId;
 use crate::declared::substitute_within;
@@ -117,8 +122,92 @@ impl KeyUses {
 }
 
 /// The types each known store key is used with, as text that no other type is
-/// written as (TIME-12).
-pub(crate) type KeyTypes = BTreeMap<String, BTreeSet<String>>;
+/// written as (TIME-12): by the key, and by the path of the application whose
+/// use it is, `None` for one of the modules (UNIT-14).
+pub(crate) type KeyTypes = BTreeMap<String, BTreeMap<Option<String>, BTreeSet<String>>>;
+
+/// Whether each key of `case` has the types that `known` gives it, in every
+/// program that has a use of both (TIME-12, UNIT-14).
+pub(crate) fn same_types(known: &KeyTypes, case: &KeyTypes) -> bool {
+    case.iter().all(|(key, uses)| {
+        let Some(before) = known.get(key) else {
+            return true;
+        };
+        uses.iter().all(|(application, types)| {
+            before.iter().all(|(other, known)| {
+                let apart = application.is_some() && other.is_some() && application != other;
+                apart || known == types
+            })
+        })
+    })
+}
+
+/// The applications of a program, by their files (UNIT-14).
+struct Applications(HashMap<FileId, usize>);
+
+impl Applications {
+    fn of(program: &Program) -> Self {
+        let modules = program.modules.iter().enumerate();
+        let files = modules
+            .filter(|(_, module)| module.application)
+            .flat_map(|(index, module)| module.files.iter().map(move |file| (file.file, index)));
+        Self(files.collect())
+    }
+
+    /// How many applications the program has.
+    fn count(&self) -> usize {
+        self.0.values().collect::<HashSet<_>>().len()
+    }
+
+    /// The application that a use is of: the one it is written in, or the one
+    /// with a call that makes its instance. `None` for a use of the modules,
+    /// which every application has.
+    fn of_use(&self, used: &KeyUse) -> Option<usize> {
+        let calls = used.made_by.iter().map(MakingCall::at);
+        std::iter::once(used.at)
+            .chain(calls)
+            .find_map(|at| self.0.get(&at.file).copied())
+    }
+}
+
+/// The first use of one key, of the modules and of each application.
+#[derive(Default)]
+struct FirstUses {
+    shared: Option<usize>,
+    own: BTreeMap<usize, usize>,
+}
+
+impl FirstUses {
+    /// Records the use at `index`, of `application`, where it is the first.
+    fn add(&mut self, application: Option<usize>, index: usize) {
+        match application {
+            Some(application) => {
+                self.own.entry(application).or_insert(index);
+            }
+            None => {
+                self.shared.get_or_insert(index);
+            }
+        }
+    }
+
+    /// The first use in each program that has the uses of `application`, or
+    /// those of the modules where `None`, of `applications` in all.
+    fn in_programs(&self, application: Option<usize>, applications: usize) -> Vec<usize> {
+        let with = |own: Option<usize>| self.shared.into_iter().chain(own).min();
+        match application {
+            Some(application) => with(self.own.get(&application).copied())
+                .into_iter()
+                .collect(),
+            None => {
+                // An application with no use of its own has the modules' alone.
+                let plain = applications == 0 || self.own.len() < applications;
+                let plain = plain.then(|| with(None)).flatten();
+                let own = self.own.values().filter_map(|&own| with(Some(own)));
+                own.chain(plain).collect()
+            }
+        }
+    }
+}
 
 /// A use of a key, told without the program it was read in.
 struct SeenUse {
@@ -274,21 +363,33 @@ pub(crate) fn key_types(
         .map(|used| SeenUse::of(program, used))
         .collect();
     let mut types = KeyTypes::new();
-    for used in &seen {
+    let applications = Applications::of(program);
+    let count = applications.count();
+    let owners: Vec<_> = (key_uses.iter())
+        .map(|used| applications.of_use(used))
+        .collect();
+    for (used, owner) in seen.iter().zip(&owners) {
+        let path = owner.map(|index| program.modules[index].path.clone());
         let known = types.entry(used.key.clone()).or_default();
-        known.insert(used.ty.clone());
+        known.entry(path).or_default().insert(used.ty.clone());
     }
-    // The type each key has so far, and the use that gave it.
-    let mut first: HashMap<&str, usize> = HashMap::new();
+    // The uses that gave each key its type so far, one in each program.
+    let mut first: HashMap<&str, FirstUses> = HashMap::new();
     let mut reported = HashSet::new();
     // The uses rejected where they are declared, which no instance repeats.
     let mut declared: Vec<&KeyUse> = Vec::new();
     for (index, found) in key_uses.iter().enumerate() {
-        let earlier = *first.entry(found.key.as_str()).or_insert(index);
-        if key_uses[earlier].ty == found.ty
-            || declared
-                .iter()
-                .any(|told| told.at == found.at && told.key == found.key && told.ty == found.ty)
+        let uses = first.entry(found.key.as_str()).or_default();
+        uses.add(owners[index], index);
+        let earlier = (uses.in_programs(owners[index], count).into_iter())
+            .filter(|&earlier| key_uses[earlier].ty != found.ty)
+            .min();
+        let Some(earlier) = earlier else {
+            continue;
+        };
+        if declared
+            .iter()
+            .any(|told| told.at == found.at && told.key == found.key && told.ty == found.ty)
         {
             continue;
         }
@@ -519,4 +620,40 @@ fn key_use(
         at: expression.at,
         made_by: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyTypes, same_types};
+
+    /// The types of the key `k`, by the application that uses it.
+    fn types(uses: &[(Option<&str>, &str)]) -> KeyTypes {
+        let mut all = KeyTypes::new();
+        for (application, ty) in uses {
+            let known = all.entry("k".into()).or_default();
+            let known = known.entry(application.map(String::from)).or_default();
+            known.insert((*ty).into());
+        }
+        all
+    }
+
+    /// TIME-12, UNIT-14, TST-13: a case agrees with the surviving source where
+    /// no program of the two has a key with two types.
+    #[test]
+    fn a_case_is_compared_in_each_program() {
+        let (p, q) = (Some("p"), Some("q"));
+        let known = types(&[(p, "i64"), (q, "str")]);
+        for (case, same) in [
+            (types(&[(p, "i64")]), true),
+            (types(&[(q, "str")]), true),
+            (types(&[(p, "str")]), false),
+            // The sets are equal, and `p` has both.
+            (types(&[(p, "i64"), (p, "str")]), false),
+            (types(&[(None, "i64")]), false),
+            (types(&[(Some("r"), "bool")]), true),
+        ] {
+            assert_eq!(same_types(&known, &case), same, "{case:?}");
+        }
+        assert!(!same_types(&types(&[(None, "i64")]), &types(&[(p, "str")])));
+    }
 }

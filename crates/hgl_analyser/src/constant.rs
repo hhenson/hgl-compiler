@@ -256,6 +256,7 @@ impl Constants {
         let apart = Self {
             defer_type_queries: self.defer_type_queries,
             folded_structs: self.folded_structs.clone(),
+            released: self.released.clone(),
             ..Self::default()
         };
         apart.see(view);
@@ -2150,6 +2151,14 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The constants worked out on this test thread, by module and
+    /// declaration, each with the view it was worked out in.
+    pub(crate) static EVALUATED: RefCell<Vec<((usize, usize), Option<crate::TestCandidateScope>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
 /// The constant of a module that `at` names.
 fn names_constant_of(at: At, scope: &Scope) -> Option<(usize, usize)> {
     if !matches!(at.term(), Term::Ref(_)) {
@@ -2184,7 +2193,8 @@ fn names_constant_of(at: At, scope: &Scope) -> Option<(usize, usize)> {
 /// of constants however long is followed on no call stack, and each is
 /// read once.
 ///
-/// It has the value of the module as released, whichever view reads it (TST-1).
+/// It has the value of the module as released, whichever view reads it (TST-1),
+/// also where a constant of a test names it.
 fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
     if let Some(constants) = scope.constants.released(scope.program, key) {
         return module_constant(
@@ -2223,12 +2233,23 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
                 !constants.known.borrow().contains_key(named)
                     && !constants.following.borrow().contains(named)
             })
+            .filter(|&named| {
+                let released = constants.released(scope.program, named).is_some();
+                if released {
+                    // Kept by the reader of the modules' constants, which
+                    // has no other, so this goes one call deep.
+                    let _ = module_constant(scope, named);
+                }
+                !released
+            })
             .collect();
         if !named.is_empty() {
             pending.extend(named);
             continue;
         }
         // What it names is known, or is in a cycle with it.
+        #[cfg(test)]
+        EVALUATED.with_borrow_mut(|all| all.push((top, constants.left_out.borrow().view())));
         let read = computed::by_name(scope, || constant_expression(scope, top));
         constants.known.borrow_mut().insert(top, read);
         constants
