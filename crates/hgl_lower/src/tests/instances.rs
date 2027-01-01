@@ -6,7 +6,7 @@ use std::ptr;
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
 use hgl_analyser::{Detail, Program, Scalar, Type};
 
-use crate::instances::{CallableLimits, Suffixes};
+use crate::instances::{CallableLimit, CallableLimits, Suffixes};
 
 use super::{PASSES, body, declaration, program, returned};
 
@@ -698,6 +698,141 @@ const fn again() -> i64 => outer(identity, 5)
         returned(&made.instances()[outer].body).at,
         hgl_analyser::CallableLimit::Total,
     )));
+}
+
+/// FN-17, CEVAL-1: the target of a generic eval spends the budget of the pass
+/// as any other call does. Where it is declined, wiring the eval copies no
+/// function for it, and its trace is still replayed as what the input is.
+#[test]
+fn a_generic_evals_target_spends_the_budget_of_the_pass() {
+    let fixture = || {
+        program(&[(
+            "m.hgl",
+            r#"module m
+fn applied<T>(f: const fn(T) -> T, x: atomic<T>) -> atomic<T> { when { return f(x) } }
+const fn same(xs: list<i64>) -> list<i64> => xs
+const fn other(xs: list<i64>) -> list<i64> => xs
+test budget {
+    assert eval applied(same, [[1, 2]]) == [[1, 2]]
+    assert eval applied(other, [[3, 4]]) == [[3, 4]]
+    assert eval applied(same, [[5, 6]]) == [[5, 6]]
+}
+"#,
+        )])
+    };
+    // The evals of the test, each with its type and its target's call.
+    let evals = |program: &Program| {
+        let unit = program.module("m").expect("fixture module");
+        let body = unit.test_bodies[0].as_ref().expect("a test body");
+        let mut found = Vec::new();
+        walk_statements(&body.statements, &mut |value| {
+            if let ExprKind::Eval { call, .. } = &value.kind {
+                found.push((value.ty.clone(), (**call).clone()));
+            }
+        });
+        assert_eq!(found.len(), 3);
+        found
+    };
+    // How many instances of `applied` with its function the table has.
+    let copies = |program: &Program| {
+        let module = program.module_index("m").expect("fixture module");
+        let applied = declaration(&program.modules[module], "applied");
+        let table = program.instances();
+        let made = table.instances().iter();
+        made.filter(|made| {
+            let key = made.key();
+            key.declaration == (module, applied) && !key.functions.is_empty()
+        })
+        .count()
+    };
+    // The instance that each eval's target has in a pass with `total` nodes to
+    // spend, and where the pass declined one.
+    let pass = |program: &Program, total: usize| {
+        let limits = CallableLimits {
+            size: 1000,
+            total,
+            depth: 64,
+            growth: 4,
+        };
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let made = hgl_analyser::monomorphise(program, limits, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let (core, replay) =
+            crate::instances::core_function(program, "replay").expect("core has a replay");
+        let (_, record) =
+            crate::instances::core_function(program, "record").expect("core has a record");
+        let whole = Type::Atomic(Box::new(Type::List {
+            element: Box::new(Type::Scalar(Scalar::I64)),
+            size: None,
+        }));
+        let targets: Vec<_> = evals(program)
+            .iter()
+            .map(|(ty, call)| {
+                let wiring = crate::instances::run_wiring(program, call, ty).expect("a wiring");
+                let [(_, input)] = wiring.inputs.as_slice() else {
+                    panic!("one trace is replayed")
+                };
+                assert_eq!(*input, whole);
+                assert_eq!(wiring.result.as_ref(), Some(&whole));
+                for function in [replay, record] {
+                    let generics = [hgl_analyser::Argument::Type(whole.clone())];
+                    assert!(made.find(program, (core, function), &generics).is_some());
+                }
+                let ExprKind::Call {
+                    callee, arguments, ..
+                } = &call.kind
+                else {
+                    panic!("an eval takes a call")
+                };
+                made.find_call(program, callee, arguments)
+            })
+            .collect();
+        (targets, made.declined())
+    };
+    let total = CallableLimit::Total;
+    let places = |program: &Program| -> Vec<_> {
+        let calls = evals(program).into_iter();
+        calls.map(|(_, call)| (call.at, total)).collect()
+    };
+
+    // The least total that admits a target is what one costs. Each pass below
+    // it declines all three and leaves no copy in the table.
+    let searched = fixture();
+    let cost = (0..1000)
+        .find(|&nodes| {
+            let (targets, declined) = pass(&searched, nodes);
+            if targets.iter().any(Option::is_some) {
+                return true;
+            }
+            assert_eq!(copies(&searched), 0, "{nodes} nodes");
+            assert_eq!(declined, places(&searched));
+            false
+        })
+        .expect("a total that admits the target");
+    assert!(cost > 1);
+
+    // One node short, in a program that no pass has run on.
+    let short = fixture();
+    let (targets, declined) = pass(&short, cost - 1);
+    assert_eq!(targets, [None; 3]);
+    assert_eq!(declined, places(&short));
+    assert_eq!(copies(&short), 0);
+
+    // The exact fit: the first target takes the whole budget, the second has
+    // none left, and the third is the first again, which is free.
+    let exact = fixture();
+    let (targets, declined) = pass(&exact, cost);
+    assert!(targets[0].is_some());
+    assert_eq!(targets, [targets[0], None, targets[0]]);
+    assert_eq!(declined, [places(&exact)[1]]);
+    assert_eq!(copies(&exact), 1);
+
+    // Twice that admits both, each charged once.
+    let (targets, declined) = pass(&fixture(), 2 * cost);
+    assert!(targets.iter().all(Option::is_some));
+    assert_eq!(targets[0], targets[2]);
+    assert_ne!(targets[0], targets[1]);
+    assert!(declined.is_empty());
 }
 
 /// GEN-7, FN-17: the monomorphisation pass records the call outside every

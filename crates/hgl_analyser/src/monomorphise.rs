@@ -79,7 +79,7 @@ use crate::hir::{
 };
 use crate::hir::{walk_statement_nodes_at, walk_statements};
 use crate::instance_set::{
-    ConstKey, FunctionKey, GenericArg, Instance, InstanceId, InstanceKey, InstanceState,
+    ConstKey, FunctionKey, GenericArg, InstanceId, InstanceKey, InstanceState,
 };
 use crate::pack_slots::{Captures, Slot};
 use crate::signals::is_signal;
@@ -932,16 +932,9 @@ impl Monomorphised {
             return found;
         }
         if let ExprKind::Eval { call, .. } = &value.kind {
-            let made = |request: &crate::instance_set::Request<'_>| {
-                let id = program.make_instance(
-                    request.declaration,
-                    request.generics,
-                    request.requirements,
-                    request.inputs,
-                )?;
-                Some(program.instance(id))
-            };
-            let Some(wiring) = wiring(program, call, &value.ty, &made) else {
+            // FN-17: the walk meets the call of the target next, and asks for
+            // its instance there, under the limits that every call has.
+            let Some(wiring) = run_wiring(program, call, &value.ty) else {
                 return Vec::new();
             };
             let of = |function: Option<(usize, usize)>, ty: &Type| {
@@ -1751,44 +1744,23 @@ pub fn trace_payload(trace: &Type) -> Option<Type> {
 /// where `call` is no call of a function.
 ///
 /// A target with no generic parameter says the type of each input and
-/// of its result: they are its own. A generic one's are read back from
-/// its traces, since a trace's cell is the delta of what is published
-/// (the language's TST-5): a scalar is its own delta, and a set's and a
+/// of its result: they are its own. A generic one with a body has those
+/// its instance is read with: its signature with the generic arguments
+/// of the call in place. No instance is made or looked up for them, and
+/// they are the same where the limits of the target decline it (FN-17).
+///
+/// The types of any other generic target are read back from its traces,
+/// since a trace's cell is the delta of what is published (the
+/// language's TST-5): a scalar is its own delta, and a set's and a
 /// nullable's delta name the type they are of. A delta does not say
 /// that a part of it was an `atomic<V>`, whose delta is V.
-///
-/// The target's instance is the one the monomorphisation pass made
-/// ([`monomorphise`]).
 pub fn run_wiring(program: &Program, call: &Expr, eval: &Type) -> Option<Wiring> {
-    wiring(program, call, eval, &|request| {
-        let key = program.instance_key(
-            request.declaration,
-            request.generics,
-            request.requirements,
-            request.inputs,
-        );
-        let id = program.instances().find(&key)?;
-        Some(program.instance(id))
-    })
-}
-
-/// The target's instance a wiring reads: made by the pass, or found.
-type TargetInstance<'a> = dyn Fn(&crate::instance_set::Request<'_>) -> Option<Arc<Instance>> + 'a;
-
-/// [`run_wiring`], with `instance` giving the target's instance.
-fn wiring(
-    program: &Program,
-    call: &Expr,
-    eval: &Type,
-    instance: &TargetInstance<'_>,
-) -> Option<Wiring> {
     let ExprKind::Call {
         callee:
             callee @ Callee::Function {
                 module,
                 declaration,
                 generics,
-                requirements,
                 ..
             },
         arguments,
@@ -1803,31 +1775,24 @@ fn wiring(
     };
     // A generic target's parameters as this call takes them (GEN-2).
     let captures = Captures::of(program, callee, signature, arguments);
-    let instance = if generics.is_empty() {
-        None
-    } else {
-        let functions = owned_functions(&functions_of(arguments));
-        let pack_inputs = captures.inputs();
-        let request = crate::instance_set::Request {
-            declaration: (*module, *declaration),
-            generics,
-            requirements,
-            inputs: crate::InstanceInputs {
-                functions: &functions,
-                type_packs: callee.type_packs(),
-                pack_inputs: Some(&pack_inputs),
-                test_candidates: callee.test_candidates(),
-                ..crate::InstanceInputs::default()
-            },
-        };
-        instance(&request)
-    };
+    let has_body = matches!(
+        program.modules[*module].bodies.get(*declaration),
+        Some(Some(_))
+    );
+    let taken = (has_body && !generics.is_empty()).then(|| {
+        let map: Vec<(Location, &GenericArgument)> = signature
+            .generics
+            .iter()
+            .map(|generic| generic.at)
+            .zip(generics)
+            .collect();
+        crate::pack_types::PackTypes::new(&signature.generics, callee.type_packs())
+            .signature_in_instance(program, signature, generics, &map)
+    });
     // Where the target's own types are known, its inputs and result are
     // of them; otherwise they are read back from the traces.
-    let known = signature.generics.is_empty() || instance.is_some();
-    let parameters = instance
-        .as_ref()
-        .map_or(&signature.parameters, |taken| &taken.signature().parameters);
+    let known = signature.generics.is_empty() || taken.is_some();
+    let parameters = &taken.as_ref().unwrap_or(signature).parameters;
     let inputs = runtime_arguments(arguments)
         .filter_map(|(position, argument)| {
             let replayed = |ty: Type| (position, if is_signal(&ty) { TICK } else { ty });
