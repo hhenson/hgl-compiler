@@ -1153,7 +1153,9 @@ impl InstanceWalk<'_> {
         // GEN-7j: of the branches that a test of a type selects, only the
         // one this instance selects is judged, after the rest of the body.
         let places: Vec<_> = inner.iter().map(|call| call.at).collect();
-        let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs, &places);
+        // UNIT-8: one in a default is judged for the calls that take it.
+        let branches = InstanceBranches::of(program, made.callee, &map, &enclosing_packs, &places)
+            .without_defaults(program, made.callee);
         let judged = |key| branches.leave_to_each_instance(program, key);
         let project = |ty: &Type| enclosing_packs.project(ty, &map).ok();
         if chain.rejects_types(program, &branches, project, reports.diagnostics)
