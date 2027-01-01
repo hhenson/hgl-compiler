@@ -13,7 +13,7 @@
 #
 # The `requires` codes are warnings, which the text says beside each (GEN-16i).
 # `examples.whole_keys` is TYPE-1: "Each `set<Instrument>` here is warned of".
-# CTRL-6: examples.return_labels lacks switch.return_value at line 17 (#3882).
+# `examples.return_labels` is CTRL-6: "The `return` in `chosen` is warned of".
 stated_in_prose = [
     "examples.eval_placement | 12 | phase/run.position",
     "examples.eval_placement | 6 | phase/run.position",
@@ -27,6 +27,7 @@ stated_in_prose = [
     "examples.requirement_matches_body | 23 | warning/requires.excluded",
     "examples.requirement_matches_body | 8 | warning/requires.unused",
     "examples.requirement_repeat | 19 | warning/requires.unused",
+    "examples.return_labels | 17 | warning/switch.return_value",
     "examples.test_value_code | 8 | function-kind/call.role",
     "examples.whole_keys | 17 | warning/key.unstable_struct",
     "examples.whole_keys | 23 | warning/key.unstable_struct",

@@ -28,6 +28,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const FIRST: bool = 0 =={forced: true} 0`<br>`switch b { case FIRST: return 1 case false: return 2 }` | With an `eq_` implementation that returns `forced`, `FIRST` is true. Both values return, so no default is needed. | [CTRL-6][ctrl] |
 | `var case = 0`<br>`switch true { case true: case = 1 }` | The arm assigns 1 to the local named `case`. | [LEX-10][lex], [CTRL-6][ctrl] |
 | `switch muted { case true: return default: return x }` | The next label can follow a bare `return` on the same line. This graph publishes nothing while muted. | [LEX-6][lex], [CTRL-6][ctrl], [CTRL-14][ctrl] |
+| `switch x { case 1: return (case) default: return 0 }` | Returns the value named `case`. In a hook, `return case default:` returns it too, and is warned of (`switch.return_value`) where `default` is also a constant that `case default:` could name. | [CTRL-6][ctrl], [LEX-10][lex] |
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
 | `switch side { case .buy: { return 1 } case .sell: { return -1 } default: {} }` | Both sides return. The compiler checks the default, but no side can select it. | [CTRL-6][ctrl], [CTRL-11][ctrl] |
 | `default: switch choice { case 1: return x }` | A temporal switch wires even a default that no value selects. The ordinary switch inside it fails at wiring if `choice` is 2. With both named arms empty, execution continues in the parent graph. | [FN-3][fn], [CTRL-6][ctrl] |

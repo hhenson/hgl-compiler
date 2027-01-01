@@ -3,15 +3,18 @@
 //! the whole program is typed ([`crate::analyse`]): an error reported before
 //! then is not followed by a warning about the same source (ERR-9).
 //!
+//! [`return_value`] is asked apart: it needs a second analysis.
+//!
 //! A warning that needs a name, a type or a selected call is given where
 //! that is found: `name.hides_declaration` and `name.hides_function` in
 //! [`crate::resolve`], `node.no_activation` in the typing pass.
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostics, Location, Severity, catalogue};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity, catalogue};
 use hgl_source::FileId;
 
+use crate::body::return_labels::LabelledReturn;
 use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role as InputRole};
 use crate::body::walk::Edge;
 use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
@@ -353,6 +356,41 @@ fn no_effect(
             ),
         );
     }
+}
+
+/// CTRL-6: the warning at the name that `found`, a `return` in `file`,
+/// returns. `None` where its function acknowledges it (ERR-10). The caller
+/// has yet to ask whether the other reading is accepted.
+pub(crate) fn return_value(
+    store: &BodyStore,
+    file: FileId,
+    found: &LabelledReturn,
+) -> Option<Diagnostic> {
+    let index = store.file_index(file)?;
+    let acknowledged = store.owners.iter().any(|body| {
+        let span = body.span();
+        body.key.file as usize == index
+            && span.start <= found.name.start
+            && found.name.end <= span.end
+            && suppresses_warning(body, codes::SWITCH_RETURN_VALUE)
+    });
+    if acknowledged {
+        return None;
+    }
+    let label = &found.label;
+    Some(
+        warning(
+            Category::Type,
+            codes::SWITCH_RETURN_VALUE,
+            Location::new(file, found.name),
+            format!("this returns `case`, and `{label}` is the next label"),
+            "CTRL-6",
+        )
+        .with_note(format!(
+            "without that value, `case {label}` would be a label here: write \
+             `return (case) {label}` to return `case`",
+        )),
+    )
 }
 
 /// True where the term is an expression that has a value: no declaration,

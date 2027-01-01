@@ -36,7 +36,8 @@
 //! `hgl_analyser`, checks both crates outside the builder. Debug builds verify the store against the parser's tree
 //! before TST-13 item checks reuse it. Unchanged bundled files can reuse
 //! local verification, and at fixed positions their unbound bodies (#3221).
-//! `dump` prints the store for goldens.
+//! `dump` prints the store for goldens. `return_labels` finds each `return`
+//! that CTRL-6 reads in two ways, for its warning.
 
 mod build;
 pub mod clean;
@@ -45,6 +46,7 @@ pub mod input;
 pub mod operators;
 pub mod origin;
 pub mod owner;
+pub mod return_labels;
 mod selected;
 pub use selected::{select, select_after};
 mod sites;

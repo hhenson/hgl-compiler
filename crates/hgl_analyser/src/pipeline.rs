@@ -238,7 +238,50 @@ impl RejectionChecks<'_> {
     }
 }
 
+/// One analysis of `files`, and the warning that needs another (CTRL-6).
 fn analyse_in<'a>(
+    files: &'a [ParsedFile],
+    diagnostics: &mut Diagnostics,
+    asked: Asked<'_>,
+) -> (Program, RejectionChecks<'a>) {
+    let analysed = analyse_once(files, diagnostics, asked);
+    if asked.view != View::TestErrors {
+        warn_return_labels(files, &analysed.1.store, asked.view, diagnostics);
+    }
+    analysed
+}
+
+/// CTRL-6: `return case default:` takes the value, and is warned of where the
+/// program would be accepted too with the `return` ended before the name. Each
+/// such `return` is judged by an analysis of that whole program. Few programs
+/// write one, and no other pays for it.
+fn warn_return_labels(
+    files: &[ParsedFile],
+    store: &body::BodyStore,
+    view: View,
+    diagnostics: &mut Diagnostics,
+) {
+    // A program with an error is accepted in neither reading.
+    if diagnostics.has_errors() {
+        return;
+    }
+    for found in body::return_labels::labelled_returns(files) {
+        let Some(report) = warnings::return_value(store, files[found.file].file, &found) else {
+            continue;
+        };
+        let Some(ended) = body::return_labels::with_return_ended(files, &found) else {
+            continue;
+        };
+        let mut other = Diagnostics::new();
+        analyse_once(&ended, &mut other, view.into());
+        if !other.has_errors() {
+            diagnostics.emit(report);
+        }
+    }
+}
+
+/// The store of `files`, the passes over it, and what a case starts from.
+fn analyse_once<'a>(
     files: &'a [ParsedFile],
     diagnostics: &mut Diagnostics,
     asked: Asked<'_>,
