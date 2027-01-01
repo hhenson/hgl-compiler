@@ -329,7 +329,8 @@ hgl-rust: partial
 
 - An engine dictionary keeps the slot identity across removal and restoration within an evaluation. A key that returns on a later walk of one cycle is a new entry. What a stopped member of a `map` held stays until the next cycle. Retired dictionary payloads, including those in exhausted slots, are released when the dictionary begins its first in-place edit in a later cycle. Removing an absent key leaves cleanup pending (#3741, #3959).
 - Hand-wired references name an entry of a dictionary by its table, slot and generation, whatever type its keys have (#3724). A saved position expires when a list shrinks past it. See `graph::refs`, `graph::keys`, `graph::selections` and `table::endpoint`.
-- Left: generated code.
+- Generated nodes name an entry by its key, and keep one that a `ref` parameter designated until it expires (#5301).
+- Left: what the `hgl-rust` entry of FN-16 lists.
 
 ## END-11
 
