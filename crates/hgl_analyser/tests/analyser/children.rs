@@ -2400,6 +2400,21 @@ fn missing(d: ...Outer) -> Recent {
         let b = v.r
         return b #! phase/payload.unguarded TIME-1
     }
+}
+fn guarded_later(d: ...Outer) -> Recent {
+    when valid([]) {
+        let v = d[0]
+        if all_valid(d[0]) {
+            let b = v.r
+            return b
+        }
+    }
+}
+fn unguarded(d: ...Outer) -> Outer {
+    when valid([]) {
+        let v = d[0]
+        return v #! phase/payload.unguarded TIME-4
+    }
 }"#;
     for index in ["0", "-1"] {
         // ERR-14: the `let` holds the endpoint, and its use is judged (#5218).

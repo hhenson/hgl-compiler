@@ -944,6 +944,7 @@ impl<'a> Typer<'a> {
             }
             return value;
         }
+        self.held_entry_read(local, node.view());
         if self.is_temporal_input(local)
             && (self.modes.hook().is_some() || self.modes.initializer().is_some())
         {

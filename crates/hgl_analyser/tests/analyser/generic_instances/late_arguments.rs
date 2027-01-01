@@ -1941,29 +1941,33 @@ fn a_late_place_keeps_independent_errors() {
 /// instance, also where it is the same parameter of the same function.
 #[test]
 fn a_nested_call_does_not_hide_what_the_outer_one_leaves_open() {
-    for (inner, left) in [("pair", "W"), ("other", "X")] {
-        let checked = super::late_graph_body(
-            "const fn pair<V, U, W>(a: V, b: U) -> V => a\n\
-             const fn other<V, U, X>(a: V, b: U) -> V => a",
-            "1.5",
-            "bool",
-            &format!("let y = pair(chosen, {inner}(1, 1))\nreturn true"),
-        );
-        let mut found: Vec<_> = (checked.findings.iter())
-            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
-            .collect();
-        found.sort_unstable();
-        // No argument of `pair` names `W`, whatever became of the inner call (#5218).
-        let code = "type/generic.unresolved";
-        assert_eq!(
-            found,
-            [(code, inner), (code, "wrapper(1)")],
-            "{}",
-            checked.report
-        );
-        for name in [left, "W"] {
-            let message = format!("leaves `{name}` unresolved");
-            assert!(checked.report.contains(&message), "{}", checked.report);
+    for first in ["chosen", "id(chosen)", "{ id(chosen) }"] {
+        for (inner, left) in [("pair", "W"), ("other", "X")] {
+            let checked = super::late_graph_body(
+                "const fn pair<V, U, W>(a: V, b: U) -> V => a\n\
+                 const fn other<V, U, X>(a: V, b: U) -> V => a\n\
+                 const fn id<T>(x: T) -> T => x",
+                "1.5",
+                "bool",
+                &format!("let y = pair({first}, {inner}(1, 1))\nreturn true"),
+            );
+            let mut found: Vec<_> = (checked.findings.iter())
+                .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+                .collect();
+            found.sort_unstable();
+            // No argument of `pair` names `W`, whatever became of the inner
+            // call, and also where another argument still waits (#5218).
+            let code = "type/generic.unresolved";
+            assert_eq!(
+                found,
+                [(code, inner), (code, "wrapper(1)")],
+                "{first}\n{}",
+                checked.report
+            );
+            for name in [left, "W"] {
+                let message = format!("leaves `{name}` unresolved");
+                assert!(checked.report.contains(&message), "{}", checked.report);
+            }
         }
     }
 }

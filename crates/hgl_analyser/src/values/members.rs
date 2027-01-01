@@ -1237,13 +1237,17 @@ impl<'a> Typer<'a> {
                     let passes_on = self.reads_children()
                         && !self.is_reference(pack)
                         && fixed_list_result == Some(&ty);
+                    let needs_all_valid = !passes_on && super::children::read_whole_all_valid(&ty);
                     // ERR-14: an inferred `let` that keeps the entry's endpoint
-                    // reads no whole value. Each use of the name is judged.
+                    // reads nothing. Each use of the name is judged
+                    // ([`Typer::held_entry_read`]).
                     let holds_endpoint = self.modes.binding_child() == Some(at)
+                        && key.is_some()
+                        && !self.is_reference(pack)
                         && !matches!(struct_with_a_window(self.env.program, &ty), Ok(None));
-                    let needs_all_valid =
-                        !passes_on && !holds_endpoint && super::children::read_whole_all_valid(&ty);
-                    self.pack_input_read(pack, key, node, needs_all_valid);
+                    if !holds_endpoint {
+                        self.pack_input_read(pack, key, node, needs_all_valid);
+                    }
                 }
                 self.signal_read(pack, at, Some((&ty, node.text())));
             }
