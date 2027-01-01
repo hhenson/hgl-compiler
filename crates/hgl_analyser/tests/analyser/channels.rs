@@ -812,18 +812,25 @@ channel stops<const k: i64, ...Ts{1:*}>(send: Stops<k, ...tuple<Ts, atomic<Pair>
 /// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
 #[test]
 fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
-    let pack = |ordinary_at| {
-        let mut arguments = ["atomic<Pair>"; 17];
-        arguments[ordinary_at] = "i64";
+    let pack = |length, ordinary_at: &[usize]| {
+        let mut arguments = vec!["atomic<Pair>"; length];
+        for &at in ordinary_at {
+            arguments[at] = "i64";
+        }
         arguments.join(", ")
     };
-    let first = pack(1);
-    let second = pack(2);
-    let last = pack(16);
+    let first = pack(17, &[1]);
+    let second = pack(17, &[2]);
+    let last = pack(17, &[16]);
+    // Neither end rules these out before the whole length is tried (GEN-13).
+    let (even, odd) = (pack(40, &[0, 38]), pack(40, &[1, 39]));
+    let middle = pack(40, &[1, 20, 39]);
     channels(&format!(
         r#"struct Pick<const k: i64, ...Us> {{ value: Us[k] }}
 channel conflict<const k: i64>(send: tuple<Pick<k, {first}>, Pick<k, {second}>>?) #! local:type/channel.type SVC-41
 channel shared_last<const k: i64>(send: tuple<Pick<k, {last}>, Pick<k, {last}>>?)
+channel far_apart<const k: i64>(send: tuple<Pick<k, {even}>, Pick<k, {odd}>>?) #! local:type/channel.type SVC-41
+channel shared_middle<const k: i64>(send: tuple<Pick<k, {middle}>, Pick<k, {odd}>>?)
 "#
     ));
 }

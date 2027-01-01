@@ -46,39 +46,12 @@ impl Null {
     }
 }
 
-/// TYPE-12, TYPE-14, TST-5: only an ordinary `V?` publishes a null, and only
-/// a `?` that marks omission takes a bare one.
-#[test]
-fn the_shape_of_an_input_says_what_its_null_is() {
-    use Null::{Either, LeftOut, Published};
-
-    let mut source = SHARED.to_string();
-    for (index, (ty, null)) in [
-        ("list<rolling_window<i64, 2>>?", LeftOut),
-        ("dict<i64, rolling_window<i64, 2>>?", LeftOut),
-        ("tuple<i64, rolling_window<i64, 2>>?", LeftOut),
-        ("list<atomic<list<i64>>>?", LeftOut),
-        ("list<i64>?", Published),
-        ("list<delta<dict<i64, rolling_window<i64, 2>>>>?", Published),
-        ("atomic<list<i64>?>?", Either),
-        ("Quote?", LeftOut),
-        ("list<Box<Quote>>?", LeftOut),
-        ("list<Box<i64>>?", Published),
-        ("list<Box<Receipt>>?", Published),
-        ("Box<rolling_window<i64, 2>>?", LeftOut),
-        ("Box<atomic<list<i64>>>?", LeftOut),
-        ("list<Live<i64>>?", LeftOut),
-        ("list<Saved<i64>>?", Published),
-        ("list<Child<i64>>?", LeftOut),
-        ("list<Link<i64>>?", Published),
-        ("list<LiveLink<i64>>?", LeftOut),
-        ("tuple<Box<i64>, Box<Quote>>?", LeftOut),
-        ("tuple<Box<Quote>, Box<i64>>?", LeftOut),
-        ("tuple<Box<i64>, Box<str>>?", Published),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+/// Checks an input of each type in `cases`, after the module `shared`, given a
+/// published null and given a bare one.
+#[track_caller]
+fn inputs_take(shared: &str, cases: &[(&str, Null)]) {
+    let mut source = shared.to_string();
+    for (index, (ty, null)) in cases.iter().enumerate() {
         let [cell, bare] = null.marks();
         source.push_str(&format!(
             "fn seen{index}(xs: {ty}) -> bool {{ when valid([]) {{ return valid(xs) }} }}\n\
@@ -89,6 +62,40 @@ fn the_shape_of_an_input_says_what_its_null_is() {
     marked(&[("m.hgl", &source)]);
 }
 
+/// TYPE-12, TYPE-14, TST-5: only an ordinary `V?` publishes a null, and only
+/// a `?` that marks omission takes a bare one.
+#[test]
+fn the_shape_of_an_input_says_what_its_null_is() {
+    use Null::{Either, LeftOut, Published};
+
+    inputs_take(
+        SHARED,
+        &[
+            ("list<rolling_window<i64, 2>>?", LeftOut),
+            ("dict<i64, rolling_window<i64, 2>>?", LeftOut),
+            ("tuple<i64, rolling_window<i64, 2>>?", LeftOut),
+            ("list<atomic<list<i64>>>?", LeftOut),
+            ("list<i64>?", Published),
+            ("list<delta<dict<i64, rolling_window<i64, 2>>>>?", Published),
+            ("atomic<list<i64>?>?", Either),
+            ("Quote?", LeftOut),
+            ("list<Box<Quote>>?", LeftOut),
+            ("list<Box<i64>>?", Published),
+            ("list<Box<Receipt>>?", Published),
+            ("Box<rolling_window<i64, 2>>?", LeftOut),
+            ("Box<atomic<list<i64>>>?", LeftOut),
+            ("list<Live<i64>>?", LeftOut),
+            ("list<Saved<i64>>?", Published),
+            ("list<Child<i64>>?", LeftOut),
+            ("list<Link<i64>>?", Published),
+            ("list<LiveLink<i64>>?", LeftOut),
+            ("tuple<Box<i64>, Box<Quote>>?", LeftOut),
+            ("tuple<Box<Quote>, Box<i64>>?", LeftOut),
+            ("tuple<Box<i64>, Box<str>>?", Published),
+        ],
+    );
+}
+
 /// UNIT-8, TYPE-12, TYPE-14, GEN-17: a key says which type a struct shows, at
 /// any depth. Where it selects the `atomic` that a struct writes itself, the
 /// argument beside it is not shown, and a null is a value of the input.
@@ -96,7 +103,7 @@ fn the_shape_of_an_input_says_what_its_null_is() {
 fn a_key_in_a_struct_says_what_a_null_is() {
     use Null::{LeftOut, Published};
 
-    let mut source = String::from(
+    inputs_take(
         r#"module m
 struct Pick<const k: i64, ...Us> { value: Us[k] }
 struct First<const k: i64, ...Us> { inner: Pick<k, atomic<list<i64>>, ...Us> }
@@ -105,29 +112,18 @@ struct Given<T> { held: First<1, T> }
 struct Keyed<const k: i64, T> { held: First<k, T> }
 struct Nested<T> { held: Own<T> }
 "#,
+        &[
+            ("First<0, atomic<list<i64>>>?", Published),
+            ("First<1, atomic<list<i64>>>?", LeftOut),
+            ("Own<atomic<list<i64>>>?", Published),
+            ("Given<atomic<list<i64>>>?", LeftOut),
+            ("Keyed<0, atomic<list<i64>>>?", Published),
+            ("Keyed<1, atomic<list<i64>>>?", LeftOut),
+            ("Nested<atomic<list<i64>>>?", Published),
+            ("list<Own<atomic<list<i64>>>>?", Published),
+            ("list<Given<atomic<list<i64>>>>?", LeftOut),
+        ],
     );
-    for (index, (ty, null)) in [
-        ("First<0, atomic<list<i64>>>?", Published),
-        ("First<1, atomic<list<i64>>>?", LeftOut),
-        ("Own<atomic<list<i64>>>?", Published),
-        ("Given<atomic<list<i64>>>?", LeftOut),
-        ("Keyed<0, atomic<list<i64>>>?", Published),
-        ("Keyed<1, atomic<list<i64>>>?", LeftOut),
-        ("Nested<atomic<list<i64>>>?", Published),
-        ("list<Own<atomic<list<i64>>>>?", Published),
-        ("list<Given<atomic<list<i64>>>>?", LeftOut),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let [cell, bare] = null.marks();
-        source.push_str(&format!(
-            "fn seen{index}(xs: {ty}) -> bool {{ when valid([]) {{ return valid(xs) }} }}\n\
-             test cell{index} {{\n    assert eval seen{index}(xs: [null]) == [true]{cell}\n}}\n\
-             test bare{index} {{\n    assert eval seen{index}(xs: null) == [_]{bare}\n}}\n"
-        ));
-    }
-    marked(&[("m.hgl", &source)]);
 }
 
 /// TYPE-9, TYPE-14, GEN-2b: a generic input's null is read once the call's

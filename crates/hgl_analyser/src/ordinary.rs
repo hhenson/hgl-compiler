@@ -131,28 +131,41 @@ fn try_keys(
 
     let mut rejected = false;
     for from_front in [true, false] {
+        // GEN-17a: the untried indices of this end are ruled out together, by
+        // the pack lengths they need and the types they leave out. That is
+        // asked at doubling offsets, and past an index that no length has, so
+        // that most of the budget goes to the indices.
+        let mut next = 0;
+        let mut ruled_out = false;
         for offset in 0..KEY_TRIAL_LIMIT as u64 {
-            // GEN-17a: rule out the untried indices of this end together, by
-            // the pack lengths they need and the types they leave out.
             let (beyond, index) = if from_front {
                 (KeyTrial::Front(offset), offset as i64)
             } else {
                 (KeyTrial::Back(offset), -1 - offset as i64)
             };
-            trials.push((key, beyond));
-            let beyond = try_keys(program, asked, beside, strict, trials, budget);
-            trials.pop();
-            // Establish a fitting key before reporting a channel fault.
-            if beyond == Evidence::Impossible || (beyond == Evidence::Rejected && rejected) {
-                break;
+            if offset == next {
+                next = (2 * offset).max(1);
+                trials.push((key, beyond));
+                let evidence = try_keys(program, asked, beside, strict, trials, budget);
+                trials.pop();
+                ruled_out |= evidence == Evidence::Rejected;
+                // Establish a fitting key before reporting a channel fault.
+                if evidence == Evidence::Impossible || (ruled_out && rejected) {
+                    break;
+                }
             }
             trials.push((key, KeyTrial::Index(index)));
             let evidence = try_keys(program, asked, beside, strict, trials, budget);
             trials.pop();
             match evidence {
                 Evidence::Possible => return Evidence::Possible,
-                Evidence::Rejected => rejected = true,
-                Evidence::Impossible => {}
+                Evidence::Rejected => {
+                    rejected = true;
+                    if ruled_out {
+                        break;
+                    }
+                }
+                Evidence::Impossible => next = offset + 1,
             }
         }
     }
