@@ -6,7 +6,6 @@
 //! value code has of its type (`nodes::repr`):
 //!
 //! ```text
-//! set<str>         Wire<Set<Str>>    Vec<Str>
 //! struct, tuple    a wire a part     Both<f64, Both<f64, ()>>, once every part is valid
 //! an enum          Wire<Member>      the place of the member
 //! ```
@@ -17,7 +16,6 @@ use hgl_lower::simple::{enum_member, scalar_literal};
 use hgl_lower::wire::{Admits, Lifted, Operand};
 
 use super::{MEMBER, STR, Writer, given_apart, scalar_type};
-use crate::collections::Keyed;
 use crate::composites::{PATH, Shape};
 use crate::natives;
 use crate::nodes::{self, Cycle};
@@ -46,7 +44,8 @@ impl Writer<'_> {
     }
 
     /// FN-11, FN-12. The input at `slot`, of the type `ty`, read whole. `None` for a
-    /// scalar and for a type that is not written.
+    /// scalar, for a set or a dictionary, which every lifted call takes
+    /// (`lifted::collections`), and for a type that is not written.
     pub(super) fn whole_input(
         &mut self,
         ty: &Type,
@@ -58,25 +57,14 @@ impl Writer<'_> {
         }
         let ordinary = nodes::ordinary_type(self.lowered.program, ty)?;
         let guard = |read: String| format!("let Some(p{slot}) = {read}");
-        let whole = |ty: String, read: String| Whole {
-            ty,
-            guard: guard(read),
-            apart: None,
-            leaves: vec![String::new()],
-        };
-        if let Some(keyed) = Keyed::of(ty) {
-            let each = match keyed {
-                Keyed::Set(_) => "members",
-                Keyed::Dict(..) => "entries",
-            };
-            let read = format!(
-                "p{slot}.value().map(|held| held.{each}().collect::<::std::vec::Vec<_>>())"
-            );
-            return Some(whole(keyed.endpoint(), read));
-        }
         if matches!(ty, Type::Named { kind, .. } if *kind == NamedKind::Enum) {
             let read = format!("p{slot}.value().map(|held| held.index() as usize)");
-            return Some(whole(MEMBER.to_owned(), read));
+            return Some(Whole {
+                ty: MEMBER.to_owned(),
+                guard: guard(read),
+                apart: None,
+                leaves: vec![String::new()],
+            });
         }
         // FN-12. A value with parts is given once each of them is valid.
         let shape = Shape::of(self.lowered.program, ty).filter(Shape::is_kept)?;
@@ -190,6 +178,7 @@ pub(super) fn named(ty: &Type) -> String {
             declaration,
             ..
         } => format!("{ty}@{module}.{declaration}"),
+        Type::Dict { key, value } => format!("dict<{key}, {}>", named(value)),
         _ => ty.to_string(),
     }
 }

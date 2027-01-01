@@ -23,7 +23,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Writes a line in each cycle an argument ticks, over scalars, and over a set, a dictionary of scalars, a struct, a tuple or a fixed list.
+- Writes a line in each cycle an argument ticks, over scalars, and over a set, a dictionary of scalars or of structs, a struct, a tuple or a fixed list.
 - Left: a call with no arguments, as the graph is built and with an option.
 
 ## DBG-3

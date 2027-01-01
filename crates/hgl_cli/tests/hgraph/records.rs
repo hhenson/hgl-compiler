@@ -465,6 +465,16 @@ fn keyed_parts_on_the_sdk() {
     }
 }
 
+/// TYPE-16c, FN-6, FN-15, COLL-5, COLL-11, EXPR-3. Same record as the generated Rust
+/// runner's `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn collection_changes_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("changes", "", 0);
+    }
+}
+
 /// FN-1, OPS-2, TYPE-14, UNIT-13. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]

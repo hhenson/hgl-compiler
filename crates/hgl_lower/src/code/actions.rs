@@ -119,8 +119,7 @@ impl Lower<'_> {
                 if let ExprKind::Call { callee, .. } = &value.kind
                     && let Ok(super::Target::Operation(id)) =
                         super::Target::of(self.calls.operations, callee)
-                    && id.get().var_parameters.is_some()
-                    && id.get().result.is_none() =>
+                    && id.get().changes_place() =>
             {
                 Some(K::Do {
                     value: self.values().value(value),

@@ -152,9 +152,11 @@ the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
 one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
-lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). Left of
-slice 3b on generated code: a dictionary of sets, of dictionaries or of growing lists, a key that is an `atomic` struct or has chosen
-fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
+lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). A node reads
+the properties of a change, a call lifts over a set or a dictionary, and value code changes a local in place and has
+keys with parts (#5199). Left of slice 3b on generated code: a connection of a list that grows or of a dictionary of
+sets, of dictionaries or of such lists, a key of a connection that has parts or is an enum, a key that has chosen
+fields (TYPE-25, #3966), and the `updated` of a dictionary of structs.
 
 Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
 and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
@@ -165,7 +167,7 @@ result, a lifted call over such a value, and a connection of a nullable or of a 
 Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
 dates, times, durations, enums, and lists, sets, dictionaries and tuples of these, and a struct by its own
 `convert` (#5201). In a graph it has them over scalars, with `require_valid`, `sample`, `not_valid` and
-`ticked`, and over a set, a dictionary of scalars, an enum, a struct, a tuple and a fixed list. A `convert` that can
+`ticked`, and over a set, a dictionary of scalars or of structs, an enum, a struct, a tuple and a fixed list. A `convert` that can
 fail gives its error where the result is read. Reported with their place: a call with a `trigger` or with no
 connection in a graph, the text of a delta, an `error`, a result, a `Type` or a tenor, and every zone.
 
