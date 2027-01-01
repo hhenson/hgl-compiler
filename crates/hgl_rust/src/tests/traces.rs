@@ -1,5 +1,5 @@
 //! What a test works out for a trace, and the recordings that it keeps (TST-5, TST-7,
-//! TST-16). The driver's `record_fixtures_match_hgraph` and
+//! TST-16). The driver's `recordings_match_the_sdk` and
 //! `computed_traces_run_and_fail_in_place` compile and run programs of these forms.
 
 use super::module;

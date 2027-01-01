@@ -41,8 +41,8 @@ test computed_times {
 
 test kept_recordings {
     let monday = @2026-01-05T09:30:00Z
-    let first = eval{start: monday} passed(x: [7, _, 8])
-    assert first == [7, _, 8]
+    let first = eval{start: monday} passed(x: [0us: 7, 2us: 8])
+    assert first == [0us: 7, 2us: 8]
     assert first == [monday: 7, monday + 2us: 8]
     assert listed(first) == [(monday, 7), (monday + 2us, 8)]
     assert eval{start: monday - 1us} passed(x: first) == [1us: 7, 3us: 8]

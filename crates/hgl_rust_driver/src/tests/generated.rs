@@ -219,7 +219,7 @@ fn ends_uncaught(
     assert_eq!(record, expected);
 }
 
-/// Builds the record fixtures in one workspace, with one crate per
+/// Builds the seven record fixtures in one workspace, with one crate per
 /// module. Each module's complete record is checked against its own golden.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -300,16 +300,6 @@ fn record_fixtures_match_hgraph() {
             "demo.places_and_changes",
             include_str!("../../tests/goldens/places.hgl"),
             include_str!("../../tests/goldens/places.txt"),
-        ),
-        // TST-4, TST-5, TST-7, TST-16, CEVAL-2, EXPR-2, RUN-4: what a test works out for a
-        // trace, when that fails, and a recording that is compared, replayed and given to a
-        // value function. The test `recordings_on_the_sdk` of `hgl_cli` holds hgraph to the
-        // same file.
-        (
-            "recordings.hgl",
-            "demo.recordings",
-            include_str!("../../tests/goldens/recordings.hgl"),
-            include_str!("../../tests/goldens/recordings.txt"),
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.
@@ -583,6 +573,17 @@ test wrong_code {
         record,
         "target hgl-rust\ntest m::wrong_code\neval 4\nbroke run.bounds\nfailed 4\n"
     );
+}
+
+/// TST-4, TST-5, TST-7, TST-16, CEVAL-2, EXPR-2, RUN-4: what a test works out for a trace,
+/// when that fails, and a recording that is compared, replayed and given to a value
+/// function. The test `recordings_on_the_sdk` of `hgl_cli` holds hgraph to the same record.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn recordings_match_the_sdk() {
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/recordings");
+    let read = |name: &str| fs::read_to_string(goldens.join(name)).unwrap();
+    one_record_on_both_targets(&read("recordings.hgl"), &read("hgraph.txt"));
 }
 
 /// TST-3, TST-5, TST-7, RUN-6, ERR-17: a whole value that a test works out is given to each
