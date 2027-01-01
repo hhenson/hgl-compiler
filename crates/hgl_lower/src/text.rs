@@ -59,9 +59,9 @@ pub struct Each {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
     /// An element or a member.
-    Member(Text),
+    Member(Box<Text>),
     /// A key, what follows it, and its value.
-    Pair(Text, &'static str, Text),
+    Pair(Box<Text>, &'static str, Box<Text>),
 }
 
 /// A piece of the text of a tuple.
@@ -70,7 +70,7 @@ pub enum Part {
     /// These characters.
     Literal(&'static str),
     /// The position with this number.
-    Position(usize, Text),
+    Position(usize, Box<Text>),
 }
 
 /// FMT-5. The text of a nullable with no value.
@@ -79,7 +79,8 @@ const NULL: &str = "null";
 const BETWEEN: &str = ", ";
 
 impl Each {
-    fn new(open: &'static str, entry: Entry, ends: [&'static str; 3]) -> Text {
+    /// The text of a collection with a comma between two entries.
+    fn text(open: &'static str, entry: Entry, ends: [&'static str; 3]) -> Text {
         Text::Each(Box::new(Self {
             open,
             entry,
@@ -97,7 +98,7 @@ fn tuple(positions: Vec<Text>) -> Text {
         if nth > 0 {
             parts.push(Part::Literal(BETWEEN));
         }
-        parts.push(Part::Position(nth, position));
+        parts.push(Part::Position(nth, Box::new(position)));
     }
     parts.push(Part::Literal(end));
     Text::Parts(parts)
@@ -159,19 +160,19 @@ impl<'a> Reader<'a> {
             let body = self.body(declaration, instance).ok_or_else(unplanned)?;
             match ty {
                 Type::List { element, .. } => {
-                    let entry = Entry::Member(self.part(body, element)?);
-                    return Ok(Each::new("[", entry, ["]"; 3]));
+                    let entry = Entry::Member(Box::new(self.part(body, element)?));
+                    return Ok(Each::text("[", entry, ["]"; 3]));
                 }
                 // EXPR-9. The comma tells `{1,}` and `{,}` from a block, and the colon
                 // `{:}` from a set.
                 Type::Set(member) => {
-                    let entry = Entry::Member(self.part(body, member)?);
-                    return Ok(Each::new("{", entry, [",}", ",}", "}"]));
+                    let entry = Entry::Member(Box::new(self.part(body, member)?));
+                    return Ok(Each::text("{", entry, [",}", ",}", "}"]));
                 }
                 Type::Dict { key, value } => {
                     let (key, value) = (self.part(body, key)?, self.part(body, value)?);
-                    let entry = Entry::Pair(key, ": ", value);
-                    return Ok(Each::new("{", entry, [":}", "}", "}"]));
+                    let entry = Entry::Pair(Box::new(key), ": ", Box::new(value));
+                    return Ok(Each::text("{", entry, [":}", "}", "}"]));
                 }
                 Type::Tuple(positions) => {
                     let parts = positions.iter().map(|ty| self.part(body, ty));
