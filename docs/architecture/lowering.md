@@ -10,9 +10,10 @@ Further passes belong beside it in `hgl_lower::optimise`.
 The one entry is `Lowered::of(program, &limits, diagnostics)`. Its caller gives
 the `Limits` (FN-17, CTRL-5), whose defaults are in `limits`, and a transpiler
 reads them from `Lowered::limits()`. `limits::check` is for a program that no
-target writes. The target drivers give the limits of the command's arguments.
-`lower` and `check_program` are the same two with the limits apart, for the
-commands that do not pass theirs yet: `hgl check` and the dumps. `Lowered`
+target writes. Each command that lowers gives the limits of its own
+[options](cli.md#limits-of-lowering), and a target's driver those of the
+command's arguments. `lower` and `check_program` are the same two with the limits
+apart, for tests. `Lowered`
 (`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`,
 its `Runs`, `Services`, `Graphs` and `Nodes`.
 A transpiler reads these from `&Lowered`.
@@ -367,7 +368,7 @@ what lowering gives without a target (#1949, #1942 stage 1).
   run, plan and node invariants.
 
 The hidden `hgl dump-lowered ROOT...` prints `print::lowered` for a
-program, lowered under the default limits. It prints nothing
+program, lowered under the command's [limits](cli.md#limits-of-lowering). It prints nothing
 where analysis or lowering reports an error. Then it prints
 `print::graphs`: the body of each graph, by module, declaration and
 suffix (`=== graphs`). An anonymous function's follows its call.
