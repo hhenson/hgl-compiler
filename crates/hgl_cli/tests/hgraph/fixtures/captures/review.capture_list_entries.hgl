@@ -1,0 +1,55 @@
+module review.capture_list_entries
+
+# ERR-7, RED-3, RED-5, MAP-1 (#5365): `.value` of a `capture` is a connection,
+# so a list written out with one in it is a list of connections,
+# which `reduce` and `map` take as they take the same list bound with `let`.
+# RED-5: `dig` is not associative, so its fold starts at the 0.
+fn neg(a: i64) -> i64 { when { return 0 - a } }
+fn dig(t: i64, d: i64) -> i64 { when { return t * 10 + d } }
+
+fn folded(a: i64) -> i64 {
+    let v = capture(neg, a)
+    return reduce(dig, [v.value, a], 0)
+}
+fn direct(a: i64) -> i64 => reduce(dig, [capture(neg, a).value, a], 0)
+fn called(a: i64) -> i64 {
+    let v = capture(neg, a)
+    return reduce(dig, [neg(v.value), a], 0)
+}
+fn selected(c: bool, a: i64) -> i64 {
+    let v = capture(neg, a)
+    return reduce(dig, [if c { v.value } else { a }, a], 0)
+}
+fn added(a: i64, b: i64) -> i64 {
+    let v = capture(neg, a)
+    return reduce(add_, [v.value, b], 0)
+}
+fn mapped(a: i64) -> list<i64, 2> {
+    let v = capture(neg, a)
+    return map(neg, [v.value, a])
+}
+
+test a_value_in_a_list {
+    assert eval folded([1, 2]) == [-9, -18]
+    assert eval direct([1, 2]) == [-9, -18]
+    assert eval called([1, 2]) == [11, 22]
+    assert eval selected([true, _, false], [1, 2, 3]) == [-9, -18, 33]
+    assert eval added([1, 2], [10, 30]) == [9, 28]
+    assert eval mapped([1, 2]) == [[1, -1], [2, -2]]
+}
+
+# The same list, its entry or the whole of it bound first.
+fn entry_bound(a: i64) -> i64 {
+    let v = capture(neg, a)
+    let w = v.value
+    return reduce(dig, [w, a], 0)
+}
+fn list_bound(a: i64) -> i64 {
+    let v = capture(neg, a)
+    let w = [v.value, a]
+    return reduce(dig, w, 0)
+}
+test control {
+    assert eval entry_bound([1, 2]) == [-9, -18]
+    assert eval list_bound([1, 2]) == [-9, -18]
+}

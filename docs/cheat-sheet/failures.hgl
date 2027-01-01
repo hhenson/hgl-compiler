@@ -61,6 +61,22 @@ fn shown_failure(show: bool, value: i64) -> str {
     return if show { code_seen(seen.error) } else { "hidden" }
 }
 
+# ERR-7, RED-5, MAP-1: `.value` in a list written out.
+const fn larger(a: i64, b: i64) -> i64 => if a > b { a } else { b }
+fn larger_seen(value: i64) -> i64 {
+    let seen = capture(attempt_number, value)
+    return reduce(larger, [seen.value, value], 0)
+}
+fn both_increased(value: i64) -> list<i64, 2> {
+    let seen = capture(attempt_number, value)
+    return map(increment, [seen.value, value])
+}
+
+test a_capture_read_in_a_list {
+    assert eval larger_seen(value: [8, -1, _, 9]) == [8, 1, _, 9]
+    assert eval both_increased(value: [8]) == [[2, 9]]
+}
+
 # ERR-7, FN-16: `.value` of a call with a `ref` result passes its connection on.
 fn best(side: i64, bid: i64, ask: i64) -> ref i64 {
     when modified(side) && valid([]) {
