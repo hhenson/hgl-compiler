@@ -451,6 +451,16 @@ pub(super) fn pack_cases(
     pack_cases_for_diff(tree, source, pack, &diff, &files)
 }
 
+/// Whether the program is a libtest harness that can list its cases: one of
+/// a compiler crate or of the Rust engine. Some of the engine's benchmarks
+/// have a `main` of their own, which knows no `--list`.
+fn lists_cases(program: &Program) -> bool {
+    !matches!(program.kind.as_str(), "doc" | "bench")
+        && ["crates", "runtime/rust"]
+            .iter()
+            .any(|dir| program.crate_dir.starts_with(dir))
+}
+
 fn pack_cases_for_diff(
     tree: &Path,
     source: &Path,
@@ -471,7 +481,7 @@ fn pack_cases_for_diff(
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = 0;
     for (index, program) in pack.programs.iter().enumerate() {
-        if files.is_empty() || program.kind == "doc" || !program.crate_dir.starts_with("crates") {
+        if files.is_empty() || !lists_cases(program) {
             continue;
         }
         if Instant::now() >= discovery_end {
@@ -835,6 +845,27 @@ mod tests {
         assert!(content_paths(b"")?.is_empty());
         assert!(content_paths(b":100644 100644 aa bb M\0").is_err());
         Ok(())
+    }
+
+    /// #5371: a changed test of the engine is run as one of a crate is.
+    #[test]
+    fn engine_tests_are_listed_and_its_benchmarks_are_not() {
+        for (dir, kind, listed) in [
+            ("crates/hgl_doc", "test", true),
+            ("runtime/rust", "test", true),
+            ("runtime/rust/net", "lib", true),
+            ("runtime/rust", "bench", false),
+            ("runtime/rust", "doc", false),
+            ("crates/hgl_doc", "doc", false),
+        ] {
+            let program = Program {
+                crate_dir: dir.into(),
+                kind: kind.into(),
+                label: String::new(),
+                path: PathBuf::new(),
+            };
+            assert_eq!(lists_cases(&program), listed, "{kind} of {dir}");
+        }
     }
 
     #[test]

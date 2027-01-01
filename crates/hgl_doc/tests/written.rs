@@ -324,18 +324,10 @@ fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[Parse
     } else {
         &[]
     };
-    let told: String = errors()
-        .map(|d| {
-            let file = sources.file(d.primary.file);
-            let line = file.line_number(d.primary.span.start);
-            format!(
-                "{}:{line}: {}: {}\n",
-                file.name(),
-                d.code.as_str(),
-                d.message
-            )
-        })
-        .collect();
+    let mut told = String::new();
+    for error in errors() {
+        hgl_diagnostics::render::append(sources, error, &mut told);
+    }
     assert_eq!(codes, expected, "{label}:\n{told}");
     let counts = check_inputs(&program, &parsed);
     assert_eq!(counts.files, files.len());
