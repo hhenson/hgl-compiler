@@ -306,7 +306,7 @@ pub struct Running<'h> {
     /// The statement under way, 0 before the first.
     statement: usize,
     recording: bool,
-    /// Where the stack of the thread starts, from which graph calls are counted (FN-3).
+    /// Taken as the thread's work began. The stack of graph calls is counted from it (FN-3).
     stack: StackStart,
 }
 

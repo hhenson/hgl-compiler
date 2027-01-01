@@ -344,6 +344,45 @@ zoned_datetime zoned_datetime_from_local(civil_datetime local, std::string_view 
                                          OffsetChoice choice,
                                          std::source_location where = std::source_location::current());
 
+// ---- Conversions to a time and in a zone (TYPE-2, LEX-12) --------------------
+//
+// The natives that core's conversions of these types are written with
+// (hgl_core#1046). They ask the provider that the literals above ask. A zone
+// that it does not have fails with `date_time.zone_resolution`, and a result
+// whose instant or wall clock is outside the years 1 to 9999 with
+// `numeric.out_of_range`.
+
+/// `time_after_midnight(since: duration) -> time`: the time of day `since`
+/// after midnight. Core calls it with 0us to 23:59:59.999999 only.
+time fn_time_after_midnight(duration since);
+
+/// `zoned_at(instant: datetime, zone: timezone) -> zoned_datetime`: that
+/// instant, at the offset `zone` has then.
+zoned_datetime fn_zoned_at(datetime instant, const timezone& zone,
+                           std::source_location where = std::source_location::current());
+
+/// `zoned_from_local(local: civil_datetime, zone: timezone) -> zoned_datetime`:
+/// the wall clock `local` in `zone`, by the rule of a literal with no offset
+/// (LEX-12): the first of two, and one that does not occur moved forward by
+/// the length of the gap. It warns of neither: ERR-10's warning is a literal's.
+zoned_datetime fn_zoned_from_local(civil_datetime local, const timezone& zone,
+                                   std::source_location where = std::source_location::current());
+
+/// `zoned_instant(value: zoned_datetime) -> datetime`: its instant.
+datetime fn_zoned_instant(const zoned_datetime& value);
+
+/// `zoned_zone(value: zoned_datetime) -> timezone`: its zone, by the name it
+/// was made with.
+timezone fn_zoned_zone(const zoned_datetime& value);
+
+/// `timezone_name(zone: timezone) -> str`: the name, `Europe/London`.
+str fn_timezone_name(const timezone& zone);
+
+/// `timezone_named(name: str) -> result<timezone, error>`: the zone `name`. An
+/// Err with `convert.invalid` for a name that LEX-12 does not admit, or that
+/// the provider does not have.
+result<timezone> fn_timezone_named(std::string_view name);
+
 /// `eq_(lhs: zoned_datetime, rhs: zoned_datetime, utc: bool = false) -> bool`
 /// (OPS-2, TYPE-2): "equal when their instants and their zone names both
 /// are; compared as UTC, they are equal when their instants are". Two

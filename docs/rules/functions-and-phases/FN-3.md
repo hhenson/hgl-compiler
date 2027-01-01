@@ -71,12 +71,14 @@ hgl-rust: partial
 
 - Before each graph call, wiring reports `graph.depth_limit` if 512 calls are
   active, as on hgraph, or half of `Settings::host_stack_bytes`, 16 MiB by default,
-  is used (RUN-4). `Wiring::on_stack` counts from the start of the thread's stack, so
-  what a test's body holds counts too (#5784); `Wiring::new` and `Wiring::with` count
+  is used (RUN-4). `Wiring::on_stack` counts from a mark, `StackStart::here()`, that
+  the host takes as its thread begins, so what a test's body holds counts too (#5784).
+  The few frames above the mark do not: hgraph reads the system's stack bounds instead.
+  `Wiring::new` and `Wiring::with` count
   from the first active call. `Wiring::new`, which
   is told no stack, takes 2 MiB for it, that of a thread as Rust makes it.
   Child wiring shares both bounds. A completed call releases its slot.
-  The generated test host gives its thread the default, and wiring its start. Tested in
+  The generated test host gives its thread the default, and wiring the mark. Tested in
   `graphs_nested_100_deep_run`, `a_program_nested_100_deep_runs`, `wiring_bounds_active_graph_calls`,
   `half_the_host_stack_bounds_graph_calls`, `large_frames_may_use_half_of_a_default_stack`, `large_graph_frames_stop_before_the_call_limit`,
   `the_stack_in_use_before_the_first_graph_counts`, `the_stack_that_a_test_body_holds_counts`

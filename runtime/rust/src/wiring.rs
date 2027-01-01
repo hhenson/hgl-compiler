@@ -730,13 +730,13 @@ pub struct Wiring {
 const GRAPH_DEPTH_LIMIT: usize = 512;
 
 /// FN-3. Large fixed lists can use the stack long before the count runs out.
-/// Measure from the start of the stack where the host gave it, and otherwise from the
+/// Measure from the host's [`StackStart`] where it gave one, and otherwise from the
 /// first active call, including any intervening branch frames.
 #[derive(Default)]
 struct GraphDepth {
     active: Cell<usize>,
     base: Cell<usize>,
-    /// Whether `base` is the start that the host gave.
+    /// Whether `base` is the mark that the host gave.
     given: bool,
 }
 
@@ -816,9 +816,9 @@ impl Wiring {
         }
     }
 
-    /// As [`Wiring::with`], on a thread whose stack starts at `start`. What the thread
-    /// uses before the first graph call counts against the half that calls may use
-    /// (FN-3, RUN-4), as on hgraph.
+    /// As [`Wiring::with`], on the thread where `start` was taken. What the thread uses
+    /// from that mark to the first graph call counts against the half that calls may use
+    /// (FN-3, RUN-4). The frames above the mark do not.
     pub fn on_stack(settings: Settings, start: StackStart) -> Self {
         Wiring {
             depth: Rc::new(GraphDepth {
@@ -1258,8 +1258,8 @@ fn half_the_host_stack_bounds_graph_calls() {
     assert!(root.enter_graph(at).is_none());
 }
 
-/// FN-3, RUN-4. Where the host gives the start of its stack, what it used before the first
-/// graph counts, in a child too. Without the start, only the calls themselves do.
+/// FN-3, RUN-4. Where the host gives a mark, what it used from there to the first
+/// graph counts, in a child too. Without one, only the calls themselves do.
 #[test]
 fn the_stack_in_use_before_the_first_graph_counts() {
     #[inline(never)]

@@ -52,9 +52,10 @@ impl Settings {
     }
 }
 
-/// Where the stack of a thread starts (FN-3, RUN-4). Whoever makes the thread takes it first
-/// thing there, and gives it to [`crate::Wiring::on_stack`], so that what the thread already
-/// uses when a graph is wired counts too.
+/// A mark near the start of a thread's stack (FN-3, RUN-4). Whoever makes the thread takes
+/// it first thing there, and gives it to [`crate::Wiring::on_stack`], so that what the
+/// thread uses from there on counts when a graph is wired. The frames above the mark do not
+/// count: hgraph asks the system for the bounds of the stack, and this does not.
 #[derive(Clone, Copy, Debug)]
 pub struct StackStart {
     /// An address, which is only measured from and never read through.
@@ -64,7 +65,7 @@ pub struct StackStart {
 }
 
 impl StackStart {
-    /// The place in the stack where this is called.
+    /// Marks the place in the stack where this is called, and not where the stack begins.
     #[inline(never)]
     pub fn here() -> Self {
         let marker = 0_u8;
