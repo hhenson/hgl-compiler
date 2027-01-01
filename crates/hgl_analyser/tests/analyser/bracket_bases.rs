@@ -628,6 +628,101 @@ fn a_graph_fault_reached_by_two_routes_names_both() {
     }
 }
 
+/// GEN-7p, condition 3, ERR-9 (#5809): both wrappers make the same instance.
+/// It is judged once, and the report names both routes to it.
+#[test]
+fn a_graph_fault_of_one_instance_names_both_routes_to_it() {
+    let checked = module(concat!(
+        "operator build<T>() -> T\n",
+        "impl const fn build<T>() -> list<bool> requires T == list<bool> => [false]\n",
+        "fn sink<T, U>(i: i64) -> i64 requires T == list<bool> => build<T>()[i]\n",
+        "fn left<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n",
+        "fn right<T>(i: i64) -> i64 requires T == list<bool> => sink<T, i64>(i)\n",
+        "fn both<T>(i: i64) -> i64 requires T == list<bool> => left<T>(i) + right<T>(i)\n",
+        "fn probe(i: i64) -> i64 => both<list<bool>>(i)\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:28 type/type.mismatch EXPR-5"],
+        "{}",
+        checked.report
+    );
+    for (instance, calls) in [
+        ("both<list<bool>>", 1),
+        ("left<list<bool>>", 1),
+        ("right<list<bool>>", 1),
+        ("sink<list<bool>, i64>", 2),
+    ] {
+        let named = format!("this call makes the instance `{instance}`");
+        assert_eq!(
+            checked.report.matches(&named).count(),
+            calls,
+            "{instance}: {}",
+            checked.report
+        );
+    }
+}
+
+/// CTRL-6, GEN-7e, GEN-10, GEN-19 (#5809): a call whose own arguments are
+/// settled is checked where the body is declared, whatever else in the body
+/// waits for an instance. It is told once where an instance is made too.
+#[test]
+fn a_bracket_hides_no_settled_call_of_its_body() {
+    let pick = "const fn pick<const K: i64, ...Ts>(x: i64, t: tuple<...Ts>) -> i64 {\n\
+                switch x {\ncase K: return 1\ncase 0: return 2\ndefault: return 3\n}\n}\n\
+                const fn count<...Vs>(vs: ...Vs) -> i64 => 0\n";
+    let sized = "const fn outer<const N: i64>(xs: list<i64, N>, x: i64) -> i64";
+    let used = "const fn user(xs: list<i64, 2>) -> i64 => outer<2>(xs, 0)\n";
+    let open = "const fn outer<T>(xs: T, x: i64) -> i64 requires T in {list<i64>}";
+    let forwards = "const fn outer<...Us>(x: i64, us: ...Us) -> i64";
+    for (header, body, bad) in [
+        (sized, "=> pick<0>(x, (1,)) + 0", "pick<0>(x, (1,))"),
+        (sized, "=> pick<0>(x, (1,)) + xs[0]", "pick<0>(x, (1,))"),
+        (
+            sized,
+            "{\nlet first = xs[0]\nreturn pick<0>(x, (1,)) + first\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (
+            sized,
+            "{\nif x > 0 { return xs[0] }\nreturn pick<0>(x, (1,))\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (
+            sized,
+            "{\nif x > 0 { return pick<0>(x, (1,)) }\nreturn xs[0]\n}",
+            "pick<0>(x, (1,))",
+        ),
+        (sized, "=> pick<0>(xs[0], (1,))", "pick<0>(xs[0], (1,))"),
+        (sized, "=> pick<0>(x, (xs[0],))", "pick<0>(x, (xs[0],))"),
+        (open, "=> pick<0>(x, (1,)) + xs[0]", "pick<0>(x, (1,))"),
+        (
+            forwards,
+            "=> pick<0>(x, (1,)) + count(...us)",
+            "pick<0>(x, (1,))",
+        ),
+    ] {
+        for user in ["", used] {
+            if header != sized && !user.is_empty() {
+                continue;
+            }
+            let rejected = module(&format!("{pick}{header} {body}\n{user}"));
+            let found: Vec<_> = (rejected.findings.iter())
+                .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+                .collect();
+            assert_eq!(
+                found,
+                [("type/switch.duplicate_label", bad)],
+                "{header} {body}: {}",
+                rejected.report
+            );
+            let valid = body.replace("pick<0>", "pick<1>");
+            let valid = module(&format!("{pick}{header} {valid}\n{user}"));
+            assert!(valid.findings.is_empty(), "{}", valid.report);
+        }
+    }
+}
+
 /// GEN-7e, GEN-7p, GEN-19: a call given an element of a `T` has its type in
 /// each instance, and no instance is made where it is declared. One with no
 /// candidate rejects at the call outside, naming both instances (#5549).

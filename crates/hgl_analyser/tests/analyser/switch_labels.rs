@@ -416,6 +416,83 @@ fn one_instance_made_through_two_paths_reports_at_each_call() {
     );
 }
 
+/// CTRL-6, GEN-7p, condition 3, ERR-9 (#5809): one outer call that leads to
+/// the same repeated label by two routes is told of it once, with both: two
+/// instances, one instance, and one that a longer route reaches later. A
+/// recursion is no route of its own.
+#[test]
+fn a_repeated_label_reached_by_two_routes_is_reported_once() {
+    let sink = |generics: &str| {
+        format!(
+            "const fn sink<{generics}>(x: i64) -> i64 {{\nswitch x {{\ncase K: return 1\n\
+             case 0: return 2\ndefault: return 3\n}}\n}}\n"
+        )
+    };
+    let wrapper =
+        |name: &str, body: &str| format!("const fn {name}<const K: i64>(x: i64) -> i64 {body}\n");
+    let two_instances =
+        sink("const K: i64, U") + &wrapper("both", "=> sink<K, i64>(x) + sink<K, str>(x)");
+    let left = sink("const K: i64") + &wrapper("left", "=> sink<K>(x)");
+    let right = wrapper("right", "=> sink<K>(x)");
+    let one_instance = format!("{left}{right}") + &wrapper("both", "=> left<K>(x) + right<K>(x)");
+    let longer = format!("{left}{right}")
+        + &wrapper("far", "=> right<K>(x)")
+        + &wrapper("both", "=> left<K>(x) + far<K>(x)");
+    let recursion = sink("const K: i64")
+        + &wrapper(
+            "both",
+            "{\nif x > 0 { return both<K>(x - 1) }\nreturn sink<K>(x)\n}",
+        );
+    for (source, named) in [
+        (
+            two_instances,
+            vec![("both<0>", 1), ("sink<0, i64>", 1), ("sink<0, str>", 1)],
+        ),
+        (
+            one_instance,
+            vec![
+                ("both<0>", 1),
+                ("left<0>", 1),
+                ("right<0>", 1),
+                ("sink<0>", 2),
+            ],
+        ),
+        (
+            longer,
+            vec![
+                ("both<0>", 1),
+                ("left<0>", 1),
+                ("far<0>", 1),
+                ("right<0>", 1),
+                ("sink<0>", 2),
+            ],
+        ),
+        (recursion, vec![("both<0>", 1), ("sink<0>", 1)]),
+    ] {
+        let checked = module(&format!(
+            "{source}const fn user(x: i64) -> i64 => both<0>(x)\n"
+        ));
+        let found: Vec<_> = (checked.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [("type/switch.duplicate_label", "both<0>(x)")],
+            "{}",
+            checked.report
+        );
+        for (instance, calls) in named {
+            let made = format!("this call makes the instance `{instance}`");
+            assert_eq!(
+                checked.report.matches(&made).count(),
+                calls,
+                "{instance}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// CTRL-6, FN-20: an `expect` line each instance reads again does not
 /// make the body read again: the repeated label is still reported once at
 /// each of the two calls that make the instance (#1919, #1355).

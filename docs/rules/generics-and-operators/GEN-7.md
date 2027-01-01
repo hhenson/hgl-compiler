@@ -3,6 +3,8 @@
 analyser: partial
 
 - GEN-7a, EXPR-9. A dictionary entry can supply a fixed tuple position while another position waits for a graph instance.
+- GEN-7e, GEN-10: a call whose own arguments are settled, a tuple pack among them, is checked where the body is declared, whatever else in the body waits for an instance. Tested in `bracket_bases`.
+- GEN-7p: a report names every route from its outside call to the instance, also where two routes make the same instance. Tested in `bracket_bases` and `switch_labels`.
 - Left: a type equated with one that holds it, `P == T && P == list<T>`, which is not found to leave nothing, an equality of two types neither of which is a parameter, `list<T> == list<U>`, equal sizes or value arguments that are both computed, `N + 1` and `M + 1`, or are an `f64`, a conversion whose own parameters have more than 4096 combinations of equal types, which is refused, a bound stated only of a pack member, and an operator's candidate, which GEN-7b judges.
 - In an undecided run (a call whose argument types settle only after an earlier operator selects), an unqualified named call whose constructor arm supplies its name is selected, and its result typed, once its arguments settle; one with no constructor arm stays deferred.
 - A part of a callee's `requires` fails where the caller's `requires` states its opposite: `requires N != 0` proves `!(N == 0 && M == 0)` of a function it calls. Left: an opposite stated only inside an `each` over a struct's fields is not read so (GEN-7c, GEN-15, #5244).

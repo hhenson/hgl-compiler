@@ -734,8 +734,9 @@ pub(super) fn instance_constants(program: &Program, body: &Body) -> Diagnostics 
 /// Whether the first report tells the second one already at a call.
 type ToldAt = fn(&Diagnostic, &Diagnostic, Location) -> bool;
 
-/// Adds to a report the instances that the call at an index makes (GEN-7p).
-type NamesInstances<'n> = &'n dyn Fn(Diagnostic, usize) -> Diagnostic;
+/// Tells a report at the call at an index, with the instances that the call
+/// makes (GEN-7p).
+type NamesInstances<'n> = &'n dyn Fn(Diagnostic, usize, &mut Diagnostics);
 
 /// Reports each of `reports`, what an instance's graph is rejected for, at
 /// each call in `from` that makes the instance. `message` labels the place
@@ -762,19 +763,7 @@ pub(super) fn report_instance_checks(
             }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
-            // GEN-7p, condition 3: two instances that one call leads to can
-            // have the same fault. It is told once, naming both routes.
-            let repeats = |existing: &Diagnostic| {
-                (&existing.code, existing.rule) == (&here.code, here.rule)
-                    && (existing.primary, &existing.message) == (here.primary, &here.message)
-                    && existing.related.starts_with(&here.related)
-                    && existing.notes.starts_with(&here.notes)
-            };
-            let repeated = diagnostics.as_slice().iter().position(repeats);
-            if let Some(index) = repeated {
-                here = diagnostics.remove(index);
-            }
-            diagnostics.emit(named(here, index));
+            named(here, index, diagnostics);
         }
     }
 }
