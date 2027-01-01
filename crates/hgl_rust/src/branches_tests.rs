@@ -455,10 +455,10 @@ fn leaves(x: i64) -> i64? => left(x)
     );
     assert_eq!(said, [""; 0]);
     let option = "::std::option::Option<i64>";
-    let null = format!("wiring.replay::<{option}>(vec![(0, None)])");
+    let null = "wiring.replay(vec![(0, ::std::option::Option::<i64>::None)])";
     let silent = format!("wiring.replay::<{option}>(vec![])");
-    holds(&text, &[&null, &silent, "wiring.nullable(y)"]);
-    assert_eq!(text.matches(&null).count(), 1, "{text}");
+    holds(&text, &[null, &silent, "wiring.nullable(y)"]);
+    assert_eq!(text.matches(null).count(), 1, "{text}");
 }
 
 /// CTRL-5, CTRL-6, FN-3: the default wires a return of its own, while

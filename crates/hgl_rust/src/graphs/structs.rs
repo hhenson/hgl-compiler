@@ -311,13 +311,14 @@ impl Writer<'_> {
             }
             Wired::Made { .. } => return Err("a connection made of parts"),
             Wired::Silent { ty, .. } => return Ok(self.silent(ty, at)),
+            // UNIT-8: a null default of a `T?` leaves the connection without a value.
             Wired::Constant {
                 value,
                 ty,
-                silent_null,
+                silent_null: true,
                 ..
-            } if let Some(held) = nullable_scalar(ty) => {
-                return self.nullable_constant(value, (ty, &held), *silent_null, at);
+            } if is_null(value) => {
+                return Ok(self.silent(ty, at));
             }
             Wired::Constant { value, ty, .. } => return self.constant(value, ty, at),
             _ => return Err("this connection"),
@@ -540,36 +541,6 @@ impl Writer<'_> {
         }
     }
 
-    /// FN-3, TYPE-15: the same of a nullable `ty`, whose Rust type is `held`. A null is
-    /// published as any other value is. `silent` says that a null is an optional argument
-    /// left out, which has no value at all (UNIT-8).
-    fn nullable_constant(
-        &mut self,
-        value: &Operand,
-        (ty, held): (&Type, &str),
-        silent: bool,
-        at: Location,
-    ) -> Result<String, &'static str> {
-        let value = match value {
-            Operand::Value { value, .. } => &value.value,
-            Operand::Default { value, .. } => &value.value,
-            _ => return Err(ORDINARY),
-        };
-        let plain = simple::nullable_payload(value);
-        if let Some(plain) = &plain {
-            let written = simple::fitted_literal(plain).is_some()
-                || simple::scalar_literal(plain).is_some()
-                || self.member_literal(plain).is_some();
-            if !written {
-                return Err(ORDINARY);
-            }
-        } else if silent {
-            return Ok(self.silent(ty, at));
-        }
-        let value = self.nullable_cell(value);
-        Ok(format!("wiring.replay::<{held}>(vec![(0, {value})])"))
-    }
-
     /// FN-3: an ordinary value as a connection publishes once, at the start.
     fn constant(
         &mut self,
@@ -594,6 +565,18 @@ impl Writer<'_> {
             return Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"));
         }
         let given = value.fitted_literal().or_else(|| value.simple());
+        // TYPE-14: an ordinary `T` where a connection of a `T?` is taken.
+        if let Type::Nullable(payload) = ty
+            && nullable_scalar(ty).is_some()
+            && let Some(scalar) = super::single_type(payload)
+        {
+            if is_null(value) {
+                let none = format!("::std::option::Option::<{scalar}>::None");
+                return Ok(format!("wiring.replay(vec![(0, {none})])"));
+            }
+            let made = self.constant(value, payload, at)?;
+            return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
+        }
         if struct_of(ty).is_some() {
             return match given {
                 Some(Simple::Null) => Ok(self.silent(ty, at)),
@@ -1180,6 +1163,15 @@ impl Writer<'_> {
                 format!("{WIRE}::new({struct_type}, [{fields}])")
             }
         }
+    }
+}
+
+/// Whether `value` is a null that is written out, also as the value of a block (TYPE-14).
+fn is_null(value: &Operand) -> bool {
+    match value {
+        Operand::Value { value, .. } => simple::nullable_payload(&value.value).is_none(),
+        Operand::Default { value, .. } => simple::nullable_payload(&value.value).is_none(),
+        _ => false,
     }
 }
 

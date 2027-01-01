@@ -16,8 +16,10 @@ mod keyed;
 mod maps;
 mod nodes;
 mod ordinary;
+mod reductions;
 mod shapes;
 mod sinks;
+mod sources;
 mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.

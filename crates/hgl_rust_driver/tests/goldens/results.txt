@@ -133,3 +133,7 @@ eval 287
 cell 0 21
 broke switch.unmatched
 passed
+test demo.results::uncaught
+eval 292
+broke value.index_out_of_range
+failed 292

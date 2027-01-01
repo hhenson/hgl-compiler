@@ -271,7 +271,7 @@ analyser: partial
 
 lowering: partial
 
-- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
+- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426). That of a hook has the same beside the typed statement (#5200).
 - A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
   A covered default contributes no exit or assignment, including to an
   enclosing temporal selection. Its writes still wire within the default
@@ -303,6 +303,7 @@ hgl-rust: partial
 
 - A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
 - A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed. An unmatched value fails at the `switch`.
+- A `switch` in a hook of a node does as one in a value function, and each arm can publish and leave (#5200).
 - Left: a graph `switch` over an ordinary value.
 
 ## CTRL-7
@@ -743,7 +744,8 @@ hgraph: done
 
 hgl-rust: partial
 
-- A hand-written source uses the piece's hooks. Stop sees the state before the first yield, during suspension and after completion. Source emission is left.
+- A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`.
+- Left: `clock`, `logger` and `global_state` in a source, a setting that is no scalar, an `expect` line, and a result that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 
@@ -760,7 +762,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Emitting the expressions in order is left.
+- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Generated code evaluates the time and then the payload. Each generic instance has the form of its own time type.
 
 ## SOURCE-3
 
@@ -771,7 +773,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Capture and source emission are left.
+- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Generated code gives each yield with its place. `capture` in generated graphs is left.
 
 ## SOURCE-4
 
@@ -790,4 +792,4 @@ hgraph: done
 
 hgl-rust: partial
 
-- The hand-written machine keeps locals in the frame, ends on return or completion and starts fresh in a new instance. Restore and source emission are left.
+- Lowering cuts the body into stages at each yield, and generated code is a state machine of them. The locals that two stages share lie in the frame. It ends on return or completion and starts fresh in a new instance. Restore is left.

@@ -172,7 +172,7 @@ impl Writer<'_> {
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
-                    let _ = writeln!(text, "{tab}return Ok(());");
+                    let _ = writeln!(text, "{tab}return {};", self.leaves);
                 }
                 StatementKind::Give(value) => {
                     let result = self.result.and_then(|ty| self.repr(ty));
@@ -188,6 +188,14 @@ impl Writer<'_> {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
+                    // SOURCE-4. One that outlives a stage of a source is a field already.
+                    if self.is_field(*local) {
+                        if let Some(value) = value {
+                            let from = self.fitted(value, repr.as_ref(), depth);
+                            let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
+                        }
+                        continue;
+                    }
                     // EXPR-18. Keep mutable text in one allocation across appends.
                     if ty == crate::graphs::STR && appended.contains(local) {
                         self.buffers.insert(*local);

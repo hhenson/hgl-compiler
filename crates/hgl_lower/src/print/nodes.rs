@@ -11,7 +11,7 @@ use crate::code::{
     Append, Block, Call, Change, Function, Instance, Otherwise, Over, Raises, Source,
     StatementKind, Target, Value, ValueKind,
 };
-use crate::nodes::{Demand, Guard, Local, Node, Role, Selects, Work};
+use crate::nodes::{Demand, Guard, Local, Next, Node, Role, Selects, Stages, Work};
 
 /// Print each node, optionally restricted to one module. Only non-default
 /// flags and nonempty lists appear (TIME-3, TIME-4, FN-20).
@@ -224,7 +224,13 @@ impl Printer<'_> {
                 self.actions(out, &start.code, 4, values);
             }
         }
-        let Work::Handlers(handlers) = &node.work;
+        let handlers: &[crate::nodes::Handler] = match &node.work {
+            Work::Handlers(handlers) => handlers.as_slice(),
+            Work::Source(body) => {
+                self.stages(out, body, code, values);
+                &[]
+            }
+        };
         for handler in handlers {
             let _ = write!(out, "  when {}", at(handler.body.source.at));
             if handler.selects != Selects::Every {
@@ -266,6 +272,85 @@ impl Printer<'_> {
         }
         if let Some(refusal) = node.refusal {
             let _ = writeln!(out, "  refused {:?} {}", refusal.reason, at(refusal.at));
+        }
+    }
+
+    /// The body of a source, each stage by its number with what follows it.
+    fn stages(&self, out: &mut String, body: &Stages, code: bool, values: bool) {
+        let _ = writeln!(
+            out,
+            "  source stages {} held {:?}",
+            body.stages.len(),
+            body.held
+        );
+        if let Some(refusal) = body.refusal {
+            let _ = writeln!(out, "  refused {:?} {}", refusal.why, at(refusal.at));
+        }
+        if !code {
+            return;
+        }
+        for (number, stage) in body.stages.iter().enumerate() {
+            let _ = writeln!(out, "    stage {number}");
+            self.actions(out, &stage.code, 6, values);
+            out.push_str("      ");
+            match &stage.next {
+                Next::End => out.push_str("end\n"),
+                Next::Go(next) => {
+                    let _ = writeln!(out, "go {next}");
+                }
+                Next::Choose {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    let _ = write!(out, "choose {then} else {otherwise} ");
+                    self.site(out, cond, 8, values);
+                }
+                Next::Yield {
+                    moment,
+                    time,
+                    publication,
+                    change,
+                    at: site,
+                    then,
+                } => {
+                    let _ = write!(out, "yield {} then {then} {moment:?} ", at(*site));
+                    self.site(out, time, 8, values);
+                    let _ = write!(out, "        {publication:?} ");
+                    self.site(out, change, 8, values);
+                }
+                Next::Enter {
+                    nth,
+                    over,
+                    in_place,
+                    pass,
+                } => {
+                    let _ = write!(out, "enter loop {nth} then {pass}");
+                    if let Some(local) = in_place {
+                        let _ = write!(out, " in place #{local}");
+                    }
+                    match over {
+                        Over::Range { from, to } => {
+                            out.push_str(" from ");
+                            self.site(out, from, 8, values);
+                            out.push_str("        to ");
+                            self.site(out, to, 8, values);
+                        }
+                        Over::Values { value, .. } => {
+                            out.push_str(" over ");
+                            self.site(out, value, 8, values);
+                        }
+                    }
+                }
+                Next::Pass {
+                    nth,
+                    binds,
+                    body,
+                    after,
+                } => {
+                    let _ = writeln!(out, "pass loop {nth} {binds:?} then {body} after {after}");
+                }
+            }
         }
     }
 

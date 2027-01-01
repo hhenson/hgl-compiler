@@ -378,6 +378,41 @@ fn maps_on_the_sdk() {
     }
 }
 
+/// SOURCE-1 to SOURCE-4. Same record as the generated Rust runner's
+/// `sources_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn sources_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("sources", "", 0);
+    }
+}
+
+/// ERR-17, SOURCE-2, SOURCE-3. The same lines and record as the generated Rust runner's
+/// `a_failure_in_a_source_names_its_line`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn failures_in_a_source_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let said = golden_on_the_sdk("source_failures", "", 1);
+    for line in [6, 10] {
+        let site = format!("source_failures.hgl:{line}\n");
+        assert!(said.contains(&site), "{said}");
+    }
+}
+
+/// RED-1 to RED-3, RED-5, RED-6, RED-9. Same record as the generated Rust runner's
+/// `fixed_reductions_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn reductions_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("reductions", "", 0);
+    }
+}
+
 /// TIME-7, TIME-10, END-5, TYPE-16. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]

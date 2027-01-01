@@ -481,7 +481,7 @@ impl Writer<'_> {
     }
 
     /// TYPE-14, TST-5. A null is a publication in either spelling.
-    pub(super) fn nullable_cell(&mut self, value: &Expr) -> String {
+    fn nullable_cell(&mut self, value: &Expr) -> String {
         let Some(plain) = simple::nullable_payload(value) else {
             return "None".into();
         };
