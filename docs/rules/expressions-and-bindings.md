@@ -436,7 +436,8 @@ hgraph: partial
   once, before the value assigned (GEN-21e); one outside the list fails as the
   graph is built, `value.index_out_of_range` (`hglrt::replaced_element`, #1577).
 - A plain write to a dictionary or growing list rebinds the variable to a node that follows the key and the value (`hglrt::replaced_index`, IDX-7).
-- Live indices of fixed lists and fields of atomic parents remain unsupported.
+- So does a plain write at a live index of a fixed list. One whose elements have an abstract struct in them is unsupported, as are fields of atomic parents.
+- A place in a connection of a `T?` is written as one in the T (GEN-21c.7, `hglrt::replaced_held`, #2598).
 
 ## EXPR-16
 

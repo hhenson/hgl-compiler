@@ -362,15 +362,6 @@ pub const CONNECTION_HERE: Reason = Reason {
     untracked: Some("no issue known: a dropped connection is a warning by ERR-10"),
 };
 
-/// EXPR-3, GEN-21c: an assignment to a place in a connection of a `T?`.
-pub const PLACE_ASSIGNMENT: Reason = Reason {
-    name: "PLACE_ASSIGNMENT",
-    text: "an assignment to this place",
-    rule: Some("EXPR-3"),
-    issue: Some(2598),
-    untracked: None,
-};
-
 /// What a check before lowering rejects. A site gives the rule: see
 /// `wire::Unwritten::ruled_out`.
 pub const RULED_OUT: Reason = Reason {
@@ -417,6 +408,5 @@ pub const WIRE: &[&Reason] = &[
     &WIRE_INSTANCE,
     &WIRE_FIXED_LIST,
     &CONNECTION_HERE,
-    &PLACE_ASSIGNMENT,
     &RULED_OUT,
 ];

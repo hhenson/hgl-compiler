@@ -180,7 +180,7 @@ impl Flow<'_, '_> {
                 Stmt::AssignPlace { place, value, .. } => {
                     self.expression(place, controlled)?;
                     self.expression(value, controlled)?;
-                    if let Some(local) = place.place_root().local_read()
+                    if let Some(local) = place.assigned_root().local_read()
                         && (controlled || self.reads_live(place) || self.reads_live(value))
                     {
                         self.reached.set(local, Connection);

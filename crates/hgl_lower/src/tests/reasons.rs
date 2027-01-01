@@ -164,16 +164,6 @@ fn g(xs: list<i64, 2>) -> i64 => first(xs)",
     return x
 }",
     ),
-    // EXPR-3, GEN-21c.
-    (
-        "PLACE_ASSIGNMENT",
-        "struct Pair { a: i64 }
-fn g(x: i64) -> i64 {
-    var pair: Pair? = Pair(a: x)
-    pair.a = x
-    return x
-}",
-    ),
 ];
 
 /// Reasons of `WIRE` and `RUNS` that [`PROGRAMS`] has no program for.

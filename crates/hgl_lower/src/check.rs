@@ -607,7 +607,7 @@ impl Checker {
                         self.result(space, key);
                     }
                     Selector::At { index, .. } => self.value(space, index),
-                    Selector::Member { .. } | Selector::Payload => {}
+                    Selector::Member { .. } | Selector::Payload { .. } => {}
                 }
             }
             Wired::Made { parts, .. } => match &**parts {

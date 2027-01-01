@@ -474,6 +474,7 @@ impl Emitter<'_> {
     /// replaced (GEN-21g).
     pub(super) fn rebound_parent(&mut self, ty: &Type) -> bool {
         self.structural_parent(ty)
+            || super::nullables::with_parts(self, ty)
             || self.list_parent(ty)
             || (matches!(ty, Type::Dict { .. }) && self.temporal_schema_of(ty).is_some())
     }

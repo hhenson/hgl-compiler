@@ -561,7 +561,7 @@ pub(crate) fn statement(
             value,
             at,
         } => {
-            let root = place.place_root();
+            let root = place.assigned_root();
             let Some(local) = root.local_read() else {
                 return Ok(None);
             };
