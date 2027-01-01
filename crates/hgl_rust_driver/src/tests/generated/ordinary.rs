@@ -261,7 +261,7 @@ const fn rows(book: dict<str, list<i64>>, id: str) -> list<i64> => get(book, id)
 const fn held(book: dict<str, i64?>, id: str) -> bool => is_ok(get(book, id))
 const fn above(a: set<i64>, b: set<i64>) -> bool => a > b
 const fn sum(a: tenor, b: tenor) -> tenor => a + b
-const fn cut(text: str, begin: i64?, end: i64?, step: i64) -> str => text[begin:end:step]
+const fn cut(text: str, begin: i64?, end: i64?, step: i64 = 1) -> str => text[begin:end:step]
 fn kept(x: date) -> date {
     state by: tenor = 1M
     when {
