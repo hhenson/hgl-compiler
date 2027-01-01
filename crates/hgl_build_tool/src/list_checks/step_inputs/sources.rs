@@ -471,43 +471,8 @@ impl File<'_, '_> {
     /// A text that leads out of the crate and is no part of a path read above.
     fn text(&mut self, text: &str) {
         if let Some(folder) = self.walk.reads_from {
-            // Command strings can contain paths among other arguments.
-            let mut arguments = text.split_whitespace();
-            let program = arguments
-                .next()
-                .map(|word| word.rsplit('/').next().unwrap());
-            let command = arguments.clone().next().is_some();
-            if program == Some("find") {
-                // Starting paths precede the expression, whose operands can
-                // be patterns. Only the starting paths imply a tree walk.
-                let starts = arguments
-                    .skip_while(|arg| matches!(*arg, "-H" | "-L" | "-P"))
-                    .take_while(|arg| !arg.starts_with(['-', '!', '(', ';', '|', '&']));
-                for start in starts {
-                    let start = start.trim_matches(['\'', '"']);
-                    if let Some(place) = resolve("", start) {
-                        self.open(&place);
-                    }
-                }
-            } else if program == Some("grep")
-                && let Some(words) = shlex::split(text)
-            {
-                self.grep_inputs(words.iter().skip(1).map(String::as_str));
-                return;
-            }
-            let words = text.split(|c: char| !c.is_alphanumeric() && !"/_.-".contains(c));
-            for word in words {
-                let word = word.replacen("runtime/engine/tests", "runtime/rust/tests", 1);
-                for root in ["", self.walk.krate] {
-                    if let Some(place) = resolve(root, &word)
-                        && (Path::new(&place).starts_with(folder)
-                            || (command
-                                && word.contains('/')
-                                && Path::new(folder).starts_with(&place)))
-                    {
-                        self.open(&place);
-                    }
-                }
+            for command in shell_commands(text) {
+                self.command_text(command, folder);
             }
             return;
         }
@@ -516,6 +481,45 @@ impl File<'_, '_> {
             && let Some(place) = resolve(self.walk.krate, text)
         {
             self.open(&place);
+        }
+    }
+
+    fn command_text(&mut self, text: &str, folder: &str) {
+        // Command strings can contain paths among other arguments.
+        let mut arguments = text.split_whitespace();
+        let program = arguments
+            .next()
+            .map(|word| word.rsplit('/').next().unwrap());
+        let command = arguments.clone().next().is_some();
+        if program == Some("find") {
+            // Starting paths precede the expression, whose operands can
+            // be patterns. Only the starting paths imply a tree walk.
+            let starts = arguments
+                .skip_while(|arg| matches!(*arg, "-H" | "-L" | "-P"))
+                .take_while(|arg| !arg.starts_with(['-', '!', '(', ';', '|', '&']));
+            for start in starts {
+                let start = start.trim_matches(['\'', '"']);
+                if let Some(place) = resolve("", start) {
+                    self.open(&place);
+                }
+            }
+        } else if program == Some("grep")
+            && let Some(words) = shlex::split(text)
+        {
+            self.grep_inputs(words.iter().skip(1).map(String::as_str));
+            return;
+        }
+        let words = text.split(|c: char| !c.is_alphanumeric() && !"/_.-".contains(c));
+        for word in words {
+            let word = word.replacen("runtime/engine/tests", "runtime/rust/tests", 1);
+            for root in ["", self.walk.krate] {
+                if let Some(place) = resolve(root, &word)
+                    && (Path::new(&place).starts_with(folder)
+                        || (command && word.contains('/') && Path::new(folder).starts_with(&place)))
+                {
+                    self.open(&place);
+                }
+            }
         }
     }
 
@@ -529,15 +533,32 @@ impl File<'_, '_> {
                 "--recursive" | "--dereference-recursive" => recursive = true,
                 "--regexp" | "--file" => {
                     explicit_pattern = true;
-                    arguments.next();
+                    if let Some(path) = arguments.next()
+                        && option == "--file"
+                    {
+                        self.grep_file(path);
+                    }
                 }
                 "--" => break,
                 long if long.starts_with("--") => {
-                    match long.split_once('=').map_or(long, |(name, _)| name) {
-                        "--regexp" | "--file" => explicit_pattern = true,
+                    let (name, value) = long.split_once('=').unwrap_or((long, ""));
+                    match name {
+                        "--regexp" => explicit_pattern = true,
+                        "--file" => {
+                            explicit_pattern = true;
+                            self.grep_file(value);
+                        }
+                        "--exclude-from" => {
+                            let path = if value.is_empty() {
+                                arguments.next().unwrap_or_default()
+                            } else {
+                                value
+                            };
+                            self.grep_file(path);
+                        }
                         "--after-context" | "--before-context" | "--context" | "--max-count"
-                        | "--exclude" | "--exclude-dir" | "--exclude-from" | "--include"
-                        | "--binary-files" | "--directories" | "--devices" | "--label"
+                        | "--exclude" | "--exclude-dir" | "--include" | "--binary-files"
+                        | "--directories" | "--devices" | "--label"
                             if !long.contains('=') =>
                         {
                             arguments.next();
@@ -546,14 +567,20 @@ impl File<'_, '_> {
                     }
                 }
                 short => {
-                    let mut flags = short[1..].chars().peekable();
-                    while let Some(flag) = flags.next() {
+                    let short = &short[1..];
+                    for (index, flag) in short.char_indices() {
                         match flag {
                             'r' | 'R' => recursive = true,
                             'e' | 'f' | 'A' | 'B' | 'C' | 'D' | 'd' | 'm' => {
                                 explicit_pattern |= matches!(flag, 'e' | 'f');
-                                if flags.peek().is_none() {
-                                    arguments.next();
+                                let attached = &short[index + flag.len_utf8()..];
+                                let value = if attached.is_empty() {
+                                    arguments.next().unwrap_or_default()
+                                } else {
+                                    attached
+                                };
+                                if flag == 'f' {
+                                    self.grep_file(value);
                                 }
                                 break;
                             }
@@ -566,12 +593,20 @@ impl File<'_, '_> {
         if !explicit_pattern {
             arguments.next();
         }
-        for path in arguments.take_while(|arg| !matches!(*arg, ";" | "&&" | "||" | "|")) {
+        for path in arguments {
             if let Some(place) = resolve("", path)
                 && (recursive || !self.walk.tree.is_folder(&place))
             {
                 self.open(&place);
             }
+        }
+    }
+
+    fn grep_file(&mut self, path: &str) {
+        if let Some(place) = resolve("", path)
+            && !self.walk.tree.is_folder(&place)
+        {
+            self.open(&place);
         }
     }
 
@@ -838,6 +873,26 @@ pub(super) fn named_by_build_script(tree: &Tree, krate: &str, script: &str) -> B
         inputs.extend(files.filter(|file| file.ends_with(ending)));
     }
     inputs
+}
+
+/// Split command lists at unquoted control operators. Shlex splits each
+/// command into words afterwards, including quoted and escaped arguments.
+fn shell_commands(text: &str) -> impl Iterator<Item = &str> {
+    let mut quote = None;
+    let mut escaped = false;
+    text.split(move |character| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match (quote, character) {
+            (Some(open), close) if open == close => quote = None,
+            (None, '\'' | '"') => quote = Some(character),
+            (None | Some('"'), '\\') => escaped = true,
+            (None, ';' | '|' | '&' | '\n') => return true,
+            _ => {}
+        }
+        false
+    })
 }
 
 /// What an expression of a build script holds.

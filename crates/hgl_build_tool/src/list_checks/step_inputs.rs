@@ -642,6 +642,38 @@ fn the_native_reader_follows_external_modules_and_reads() {
             true,
         ),
         (
+            r#"Command::new("sh").args(["-c", "grep 'extra/nested/input.txt' README.md;cat extra/nested/input.txt"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep 'marker'; grep -r marker extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep --regexp='marker; cat extra/nested/input.txt' README.md"]);"#,
+            false,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -f extra/nested/input.txt README.md"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -nfextra/nested/input.txt README.md"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep --file extra/nested/input.txt README.md"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep --file=extra/nested/input.txt README.md"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -eextra/nested/input.txt README.md"]);"#,
+            false,
+        ),
+        (
             r#"Command::new("sh").args(["-c", "find a -name extra"]);"#,
             false,
         ),
