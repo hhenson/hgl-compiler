@@ -12,6 +12,7 @@ use super::fit::{
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
+use crate::near_names::among_names;
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
@@ -870,16 +871,27 @@ impl<'a> Typer<'a> {
                     && argument.key.public_parameter(public).is_none()
                     && !options.accepts_name(&argument.key)
                 {
-                    self.results.diagnostics.emit(error(
-                        Category::Name,
-                        codes::ARGUMENT_UNKNOWN,
-                        argument.value.at,
-                        format!(
-                            "`{}` has no parameter named `{unknown}`",
-                            name.text.as_ref()
-                        ),
-                        "EXPR-2",
-                    ));
+                    let parameters = public.parameters.iter().filter(|parameter| {
+                        let name = Some(parameter.name.as_str());
+                        parameter.pack.is_none()
+                            && !parameter.configuration
+                            && !given.iter().any(|other| other.key.name() == name)
+                    });
+                    let names = parameters.map(|parameter| &parameter.name);
+                    let of = format!("`{}`", name.text);
+                    self.results.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::ARGUMENT_UNKNOWN,
+                            argument.value.at,
+                            format!(
+                                "`{}` has no parameter named `{unknown}`",
+                                name.text.as_ref()
+                            ),
+                            "EXPR-2",
+                        )
+                        .seeking(unknown, among_names(of, "a parameter", names)),
+                    );
                     return None;
                 }
             }
@@ -1555,7 +1567,13 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|input| input.name() == Some(text))
         };
+        let near = std::cell::OnceCell::new();
         let unknown = |text: &str, at| {
+            let near = near.get_or_init(|| {
+                let inputs = template.parameters.iter();
+                let names = inputs.filter_map(|input| input.name());
+                among_names(format!("`{}`", name.text), "a parameter", names)
+            });
             error(
                 Category::Name,
                 codes::ARGUMENT_UNKNOWN,
@@ -1566,6 +1584,7 @@ impl<'a> Typer<'a> {
                 ),
                 "FN-17",
             )
+            .seeking(text, near.clone())
         };
         let before = self.results.diagnostics.len();
         for (_, given, _) in self.call_entries(list) {

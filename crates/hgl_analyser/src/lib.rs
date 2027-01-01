@@ -97,7 +97,8 @@ pub use hgl_program::{
 };
 use hgl_program::{
     FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, local_warning,
-    program, program_tables, resolve, signals, test_candidates, type_facts, types, warning,
+    near_names, program, program_tables, resolve, signals, test_candidates, type_facts, types,
+    warning,
 };
 
 #[cfg(test)]

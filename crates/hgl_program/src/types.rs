@@ -61,7 +61,7 @@ pub enum Scalar {
 
 impl Scalar {
     /// Every scalar, in the order the language lists them.
-    const ALL: [Scalar; 15] = [
+    pub(crate) const ALL: [Scalar; 15] = [
         Scalar::Bool,
         Scalar::I64,
         Scalar::F64,

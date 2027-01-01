@@ -14,6 +14,7 @@
 //! key.
 
 pub mod catalogue;
+pub mod nearest;
 pub mod render;
 
 use std::collections::HashSet;
@@ -176,6 +177,50 @@ pub struct Related {
     pub message: String,
 }
 
+/// A name that nothing has, and where the one that was probably meant is
+/// looked for. A stage only says this much as it reports: many a report is
+/// made in a reading that is then taken back. The search waits until the
+/// reports are final ([`Diagnostics::settle_suggestions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sought {
+    /// The name as written.
+    pub name: Box<str>,
+    /// What could stand in its place.
+    pub among: Among,
+}
+
+/// The names that could stand where an unknown one is written. A module or a
+/// declaration is given by its position in the analysed program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Among {
+    /// What is in scope at the report's place, of the kind the place takes.
+    Scope,
+    /// The modules a `use` can name.
+    Modules,
+    /// What a module exports.
+    Exports(usize),
+    /// The fields, members or properties of a declaration of a module.
+    Members(usize, usize),
+    /// These names.
+    Names {
+        /// What has them, as the note writes it: `` `total` ``.
+        of: String,
+        /// What each is: `a parameter`.
+        noun: &'static str,
+        /// The names. `Arc` shares one list between the reports of a call.
+        names: Arc<[String]>,
+    },
+}
+
+/// The name that was probably meant, before and after it is looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Suggestion {
+    /// Still to be looked for.
+    Sought(Sought),
+    /// Found: this line is one of the report's notes.
+    Note(String),
+}
+
 /// One reported problem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -205,6 +250,9 @@ pub struct Diagnostic {
     /// Other places worth showing with the problem. They help a reader
     /// and are not what an `expect-error` annotation matches (TST-13).
     pub related: Vec<Related>,
+    /// Of a report of an unknown name: the one that was probably meant.
+    /// Boxed, as few reports have one.
+    pub suggestion: Option<Box<Suggestion>>,
 }
 
 impl Diagnostic {
@@ -228,6 +276,7 @@ impl Diagnostic {
             rule: None,
             notes: Vec::new(),
             related: Vec::new(),
+            suggestion: None,
         }
     }
 
@@ -268,6 +317,67 @@ impl Diagnostic {
             message: message.into(),
         });
         self
+    }
+
+    /// Says that `name`, which nothing has, may be a misspelling of one of
+    /// `among`. `None` leaves the report as it is.
+    pub fn seeking(mut self, name: &str, among: impl Into<Option<Among>>) -> Diagnostic {
+        self.suggestion = among.into().map(|among| {
+            Box::new(Suggestion::Sought(Sought {
+                name: name.into(),
+                among,
+            }))
+        });
+        self
+    }
+
+    /// The name still to be looked for, where there is one.
+    pub fn sought(&self) -> Option<&Sought> {
+        match self.suggestion.as_deref() {
+            Some(Suggestion::Sought(sought)) => Some(sought),
+            _ => None,
+        }
+    }
+
+    /// True where `other` reports the same problem in the same words,
+    /// whatever name each suggests.
+    pub fn same_report(&self, other: &Diagnostic) -> bool {
+        // Destructuring without `..` makes a new field a compile error until
+        // the comparison includes it.
+        let Diagnostic {
+            severity,
+            category,
+            code,
+            primary,
+            message,
+            unsupported_form,
+            project_lacks_entry,
+            rule,
+            notes: _,
+            related,
+            suggestion: _,
+        } = self;
+        *primary == other.primary
+            && *code == other.code
+            && *severity == other.severity
+            && *category == other.category
+            && *message == other.message
+            && *unsupported_form == other.unsupported_form
+            && *project_lacks_entry == other.project_lacks_entry
+            && *rule == other.rule
+            && *related == other.related
+            && self.own_notes().eq(other.own_notes())
+    }
+
+    /// The notes, without the one that suggests a name.
+    fn own_notes(&self) -> impl Iterator<Item = &String> {
+        let suggested = match self.suggestion.as_deref() {
+            Some(Suggestion::Note(note)) => Some(note),
+            _ => None,
+        };
+        self.notes
+            .iter()
+            .filter(move |note| Some(*note) != suggested)
     }
 }
 
@@ -364,6 +474,22 @@ impl Diagnostics {
     /// rollback, takes the reported one out this way.
     pub fn remove(&mut self, index: usize) -> Diagnostic {
         self.items.remove(index)
+    }
+
+    /// Looks for each name still sought, and adds what `find` says of it to
+    /// the notes of its report. `find` is given the report's place.
+    pub fn settle_suggestions(
+        &mut self,
+        mut find: impl FnMut(Location, &Sought) -> Option<String>,
+    ) {
+        for item in &mut self.items {
+            let Some(sought) = item.sought() else {
+                continue;
+            };
+            let note = find(item.primary, sought);
+            item.notes.extend(note.clone());
+            item.suggestion = note.map(|note| Box::new(Suggestion::Note(note)));
+        }
     }
 
     /// The diagnostics in the order they were reported.
@@ -497,6 +623,31 @@ mod tests {
         diagnostics.publish_warnings();
         assert_eq!(diagnostics.len(), mark + 2);
         assert_eq!(diagnostics.as_slice()[mark + 1], unused(0));
+    }
+
+    /// A suggestion is a note of its report, and two readings that differ in
+    /// it alone made one report.
+    #[test]
+    fn a_suggestion_settles_to_a_note_and_makes_no_other_report() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("a.hgl", "abc").unwrap();
+        let plain = sample(file, 0, Severity::Error).with_note("help");
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.emit(plain.clone().seeking("totl", Among::Scope));
+        diagnostics.emit(plain.clone().seeking("x", Among::Modules));
+        diagnostics.emit(plain.clone().seeking("x", None));
+        diagnostics.settle_suggestions(|at, sought| {
+            assert_eq!(at, plain.primary);
+            (sought.among == Among::Scope).then(|| format!("not `{}`", sought.name))
+        });
+        let [found, unfound, unsought] = diagnostics.as_slice() else {
+            panic!("no report is added or lost");
+        };
+        assert_eq!(found.notes, ["help", "not `totl`"]);
+        assert!(found.sought().is_none());
+        assert!(*found != plain && found.same_report(&plain) && plain.same_report(found));
+        assert_eq!((unfound, unsought), (&plain, &plain));
+        assert!(!found.same_report(&plain.clone().with_note("more")));
     }
 
     #[test]

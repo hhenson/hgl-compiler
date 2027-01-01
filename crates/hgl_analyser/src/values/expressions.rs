@@ -5,7 +5,7 @@
 //! proves.
 
 use super::candidates::Given;
-use super::deltas::listed;
+use super::deltas::{among_properties, listed};
 use super::endpoints::EndpointShapes;
 use super::fit::PackFacts;
 use super::part_equalities::compare_constants;
@@ -2493,7 +2493,8 @@ impl<'a> Typer<'a> {
                             format!("`{ty}` has no property `{}`", name.text.as_ref()),
                             "TYPE-16",
                         )
-                        .with_note(format!("it has {}", listed(&properties))),
+                        .with_note(format!("it has {}", listed(&properties)))
+                        .seeking(&name.text, among_properties(&ty, &properties)),
                     );
                 }
                 arguments.push(hir::Argument {

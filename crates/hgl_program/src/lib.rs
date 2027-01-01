@@ -32,6 +32,7 @@ pub mod hir;
 pub mod imports;
 pub mod instance_set;
 pub mod lookup;
+pub mod near_names;
 pub mod octets;
 pub mod program;
 pub mod program_tables;

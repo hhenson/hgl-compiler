@@ -27,14 +27,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::nearest::{Allowance, nearest};
+use hgl_diagnostics::{Among, Category, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::RUN_CONFIG;
 use crate::body::origin::Origin;
 use crate::body::terms::{
-    Binder, CollectionMode, Head, Input, IterationKind, Match, NameKey, Operand, Policy, Predicate,
-    Primitive, Role as InputRole, StaticChoice, TypeConstructor,
+    Binder, CollectionMode, CoreName, Head, Input, IterationKind, Match, NameKey, Operand, Policy,
+    Predicate, Primitive, Role as InputRole, StaticChoice, TypeConstructor,
 };
 use crate::body::walk::{self, own};
 use crate::body::{
@@ -48,7 +49,8 @@ use crate::program::{
 };
 use crate::struct_lines::{StructId, StructLines, Written};
 use crate::{
-    BUFFER_POOL, Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Type, codes, error, warning,
+    BUFFER_POOL, Detail, FIELD_TYPES, INJECTABLES, RESULT_FORMS, Scalar, Type, codes, error,
+    warning,
 };
 
 /// Resolves the names of every module, filling in [`Module::uses`],
@@ -75,37 +77,7 @@ pub fn resolve_except(
         };
         // The resolver reads the whole program and so cannot change it.
         // What it finds is taken out when it is done, and written back.
-        let mut resolver = Resolver {
-            program,
-            store,
-            module: &program.modules[index],
-            index,
-            file: 0,
-            file_id: first.file,
-            // No owner until `enter` points the walk at one.
-            owner: None,
-            in_test: false,
-            test_owner: None,
-            configures: false,
-            frames: Vec::new(),
-            hidden: HashMap::new(),
-            held_names: Vec::new(),
-            struct_lines: StructLines::default(),
-            struct_fields: HashMap::new(),
-            diagnostics,
-            uses: Vec::new(),
-            bindings: HashMap::new(),
-            pack_key_loops: HashSet::new(),
-            decided: HashMap::new(),
-            guards: HashMap::new(),
-            contextual_type_reports: HashMap::new(),
-            default_type_reports: HashMap::new(),
-            hidden_callables: Vec::new(),
-            hidden_callable_sites: HashMap::new(),
-            hidden_declarations: Vec::new(),
-            prelude: Vec::new(),
-            decisions: Vec::new(),
-        };
+        let mut resolver = Resolver::new(program, store, (index, first.file), diagnostics);
         resolver.module();
         let Resolver {
             mut uses,
@@ -594,6 +566,141 @@ struct Resolver<'a> {
     hidden_declarations: Vec<HiddenDeclaration>,
     prelude: Vec<PreludeName>,
     decisions: Vec<Decision>,
+    /// In the second walk, of [`near_in_scope`], what it looks for. `None` as
+    /// names are resolved.
+    search: Option<Search<'a>>,
+}
+
+/// What [`near_in_scope`] looks for, and what it has found.
+struct Search<'a> {
+    /// Where the unknown names are.
+    wanted: &'a HashSet<Location>,
+    allowance: &'a Allowance,
+    /// The note for each that has a near name.
+    found: HashMap<Location, String>,
+}
+
+impl Search<'_> {
+    /// True where the name at `at` is still to be looked for.
+    fn wants(&self, at: Location) -> bool {
+        self.wanted.contains(&at) && !self.found.contains_key(&at) && !self.allowance.spent()
+    }
+}
+
+/// What can stand where a name is written, as far as the form around it says:
+/// whether a type fits there is for the passes that know types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// An ordinary value is read: a local or a constant (UNIT-13).
+    Value,
+    /// The receiver of `.member`: a value, or an enum (TYPE-7).
+    Receiver,
+    /// An argument: a value, or a function or an operator (FN-17).
+    Argument,
+    /// What a call calls or a construction constructs.
+    Callee,
+    /// A function or an operator, where nothing else can be named: `f<...>`
+    /// as a value, and the callee of a constraint call.
+    Function,
+    /// What an `instantiate` item asks for (GEN-8).
+    Instantiation,
+    /// A written type with no generic arguments.
+    Type,
+    /// A written type with generic arguments.
+    AppliedType,
+    /// A generic argument: a type or a constant (GEN-14).
+    Generic,
+    /// A parent of a struct (TYPE-5).
+    Parent,
+    /// What a `bind` names (SVC-11).
+    Adaptor,
+    /// What an adaptor serves (SVC-10).
+    Interface,
+}
+
+impl Place {
+    /// True where a declaration of `kind` can stand here.
+    fn takes(self, kind: DeclarationKind) -> bool {
+        let ty = matches!(
+            kind,
+            DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
+        );
+        let constant = kind == DeclarationKind::Constant;
+        match self {
+            Place::Value => constant,
+            Place::Receiver => constant || kind == DeclarationKind::Enum,
+            Place::Argument => constant || names_callable(kind),
+            Place::Callee => {
+                names_callable(kind)
+                    || matches!(kind, DeclarationKind::Struct | DeclarationKind::Enum)
+            }
+            Place::Function => names_callable(kind),
+            Place::Instantiation => names_callable(kind) || kind == DeclarationKind::Struct,
+            Place::Type => ty,
+            // An enum has no generic parameters.
+            Place::AppliedType => ty && kind != DeclarationKind::Enum,
+            Place::Generic => ty || constant,
+            Place::Parent => kind == DeclarationKind::Struct,
+            Place::Adaptor => kind.is_adaptor(),
+            Place::Interface => kind.interface().is_some(),
+        }
+    }
+
+    /// The reserved words that name a type here (TYPE-1). Left out are those
+    /// that only some places take, `signal` and `endpoint` among them.
+    fn words(self) -> Vec<&'static str> {
+        match self {
+            Place::Type | Place::Generic => Scalar::ALL.into_iter().map(Scalar::as_str).collect(),
+            Place::AppliedType => vec![
+                "atomic",
+                "tuple",
+                "list",
+                "set",
+                "dict",
+                "rolling_window",
+                "result",
+                "delta",
+            ],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// For each unknown name at a place of `wanted`, the note that says which
+/// name in scope there was probably meant, where one is near.
+///
+/// The scopes of a body are gone once it is resolved, so the modules with
+/// such a name are walked once more, as [`resolve`] walked them: no program
+/// without one pays for keeping them. What the second walk reports and binds
+/// is dropped.
+pub(crate) fn near_in_scope(
+    program: &Program,
+    store: &BodyStore,
+    wanted: &HashSet<Location>,
+    allowance: &Allowance,
+) -> HashMap<Location, String> {
+    let files: HashSet<FileId> = wanted.iter().map(|at| at.file).collect();
+    let mut found = HashMap::new();
+    for (index, module) in program.modules.iter().enumerate() {
+        let Some(first) = module.files.first() else {
+            continue;
+        };
+        if !module.files.iter().any(|file| files.contains(&file.file)) {
+            continue;
+        }
+        let mut dropped = Diagnostics::new();
+        let mut resolver = Resolver::new(program, store, (index, first.file), &mut dropped);
+        resolver.search = Some(Search {
+            wanted,
+            allowance,
+            found: HashMap::new(),
+        });
+        resolver.module();
+        if let Some(search) = resolver.search {
+            found.extend(search.found);
+        }
+    }
+    found
 }
 
 /// Resolution looks ahead only to choose a subtree. Earlier operands
@@ -1003,6 +1110,47 @@ fn parameters(body: &OwnerBody) -> Vec<&Binder> {
 }
 
 impl<'a> Resolver<'a> {
+    /// A resolver of the module at `index`, whose first file is `file_id`.
+    fn new(
+        program: &'a Program,
+        store: &'a BodyStore,
+        (index, file_id): (usize, FileId),
+        diagnostics: &'a mut Diagnostics,
+    ) -> Resolver<'a> {
+        Resolver {
+            program,
+            store,
+            module: &program.modules[index],
+            index,
+            file: 0,
+            file_id,
+            // No owner until `enter` points the walk at one.
+            owner: None,
+            in_test: false,
+            test_owner: None,
+            configures: false,
+            frames: Vec::new(),
+            hidden: HashMap::new(),
+            held_names: Vec::new(),
+            struct_lines: StructLines::default(),
+            struct_fields: HashMap::new(),
+            diagnostics,
+            uses: Vec::new(),
+            bindings: HashMap::new(),
+            pack_key_loops: HashSet::new(),
+            decided: HashMap::new(),
+            guards: HashMap::new(),
+            contextual_type_reports: HashMap::new(),
+            default_type_reports: HashMap::new(),
+            hidden_callables: Vec::new(),
+            hidden_callable_sites: HashMap::new(),
+            hidden_declarations: Vec::new(),
+            prelude: Vec::new(),
+            decisions: Vec::new(),
+            search: None,
+        }
+    }
+
     // ---- Reporting ----
 
     fn at(&self, token: &TokenSite) -> Location {
@@ -3532,13 +3680,17 @@ impl<'a> Resolver<'a> {
         // program that has none is no whole program, and what its
         // prelude would bind is not known.
         if self.program.core().is_some() && matches!(missing, MissingName::Unknown) {
-            self.diagnostics.emit(error(
-                Category::Name,
-                codes::NAME_UNKNOWN,
-                at,
-                format!("nothing binds `{name}` here"),
-                "UNIT-10",
-            ));
+            self.seek_name(token, key);
+            self.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::NAME_UNKNOWN,
+                    at,
+                    format!("nothing binds `{name}` here"),
+                    "UNIT-10",
+                )
+                .seeking(name, Among::Scope),
+            );
         }
         None
     }
@@ -3586,6 +3738,7 @@ impl<'a> Resolver<'a> {
         }
         let import = self.module.files[self.file].alias(&alias.text);
         let Some(import) = import else {
+            self.seek_alias(alias);
             self.diagnostics.emit(
                 error(
                     Category::Name,
@@ -3594,7 +3747,8 @@ impl<'a> Resolver<'a> {
                     format!("`{}` is not a module alias of this file", alias.text),
                     "UNIT-2",
                 )
-                .with_note(format!("declare one with `use <module> as {}`", alias.text)),
+                .with_note(format!("declare one with `use <module> as {}`", alias.text))
+                .seeking(&alias.text, Among::Scope),
             );
             return None;
         };
@@ -3616,13 +3770,17 @@ impl<'a> Resolver<'a> {
         let target = import.module?;
         let module = &self.program.modules[target];
         if module.lookup(&name.text).next().is_none() {
-            self.diagnostics.emit(error(
-                Category::Name,
-                codes::IMPORT_UNKNOWN_NAME,
-                self.at(name),
-                format!("module `{}` declares no `{}`", module.path, name.text),
-                "UNIT-2",
-            ));
+            self.seek_export(name, key, target);
+            self.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::IMPORT_UNKNOWN_NAME,
+                    self.at(name),
+                    format!("module `{}` declares no `{}`", module.path, name.text),
+                    "UNIT-2",
+                )
+                .seeking(&name.text, Among::Scope),
+            );
             return None;
         }
         let declarations = self.public(target, &name.text);
@@ -3663,6 +3821,260 @@ impl<'a> Resolver<'a> {
             .copied()
             .filter(|&index| module.declarations[index].is_public())
             .collect()
+    }
+
+    // ---- The name that was probably meant ----
+
+    /// In the second walk, finds the name in scope that `token`, which
+    /// nothing binds, is near to. `key` is the reference's term.
+    fn seek_name(&mut self, token: &TokenSite, key: Option<TermKey>) {
+        let at = self.at(token);
+        let Some(search) = self.search.as_ref().filter(|search| search.wants(at)) else {
+            return;
+        };
+        let place = self.place_of(key);
+        let words = place.words();
+        let test = self.test_owner.and_then(|test| self.module.tests.get(test));
+        let core = self.program.core().filter(|core| *core != self.index);
+        let core = core.map(|core| &self.program.modules[core]);
+        let bound = self.frames.iter().flat_map(|frame| frame.bound.keys());
+        let imports = &self.module.files[self.file].imports;
+        let candidates = bound
+            .chain(imports.iter().map(|import| &import.name))
+            .chain(test.into_iter().flat_map(|test| test.scope.keys()))
+            .chain(self.module.scope.keys())
+            .chain(core.into_iter().flat_map(|core| core.scope.keys()))
+            .map(String::as_str)
+            .chain(words.iter().copied());
+        let note = nearest(&token.text, candidates, search.allowance, |name| {
+            self.standing(name, place).is_some()
+        })
+        .and_then(|near| self.standing(near, place));
+        self.found_near(at, note);
+    }
+
+    /// In the second walk, finds the module alias of this file that `alias`,
+    /// which is none, is near to (UNIT-2).
+    fn seek_alias(&mut self, alias: &TokenSite) {
+        let at = self.at(alias);
+        let Some(search) = self.search.as_ref().filter(|search| search.wants(at)) else {
+            return;
+        };
+        let file = &self.module.files[self.file];
+        let aliases = file.imports.iter().map(|import| import.name.as_str());
+        let note = nearest(&alias.text, aliases, search.allowance, |name| {
+            // A local of the name hides the alias.
+            file.alias(name).is_some()
+                && !self
+                    .frames
+                    .iter()
+                    .any(|frame| frame.bound.contains_key(name))
+        })
+        .and_then(|near| file.alias(near))
+        .map(|import| format!("`{}` is an alias of module `{}`", import.name, import.from));
+        self.found_near(at, note);
+    }
+
+    /// In the second walk, finds the export of module `target` that `name`,
+    /// of `alias::name`, is near to (UNIT-2, UNIT-3).
+    fn seek_export(&mut self, name: &TokenSite, key: Option<TermKey>, target: usize) {
+        let at = self.at(name);
+        let Some(search) = self.search.as_ref().filter(|search| search.wants(at)) else {
+            return;
+        };
+        let place = self.place_of(key);
+        let note = crate::near_names::exported(
+            self.program,
+            target,
+            &name.text,
+            search.allowance,
+            |declared| place.takes(declared.kind),
+        );
+        self.found_near(at, note);
+    }
+
+    /// Keeps the note for the unknown name at `at`.
+    fn found_near(&mut self, at: Location, note: Option<String>) {
+        if let (Some(search), Some(note)) = (&mut self.search, note) {
+            search.found.insert(at, note);
+        }
+    }
+
+    /// What `name` is where it is looked up now, as a note says it. `None`
+    /// where it binds nothing, or nothing that can stand at `place`. The
+    /// order is that of [`Resolver::lookup_name`] (UNIT-10): what a nearer
+    /// binding hides is not in scope.
+    fn standing(&self, name: &str, place: Place) -> Option<String> {
+        let mut captured = false;
+        for frame in self.frames.iter().rev() {
+            if let Some(&(at, _, kind)) = frame.bound.get(name) {
+                let stands =
+                    (!captured || kind.capture_allowed()) && self.local_stands(at, kind, place);
+                return stands
+                    .then(|| format!("`{name}` is {}{}", kind.describe(), self.at_line(at)));
+            }
+            captured |= frame.lambda;
+        }
+        if self.hidden.contains_key(name) {
+            return None;
+        }
+        if let Some(import) = self.module.files[self.file].import(name) {
+            let target = import.module.filter(|_| import.kind != ImportKind::Alias)?;
+            let declarations = &self.program.modules[target].declarations;
+            return self
+                .public(target, name)
+                .iter()
+                .any(|&index| place.takes(declarations[index].kind))
+                .then(|| format!("`{name}` is imported from module `{}`", import.from));
+        }
+        let of_test = self.test_declarations(name);
+        let of_module = || self.module.scope.get(name).map(Vec::as_slice);
+        if let Some(bound) = of_test.or_else(of_module) {
+            let declared = bound
+                .iter()
+                .map(|&index| &self.module.declarations[index])
+                .find(|declared| {
+                    (self.in_test || !declared.test_only) && place.takes(declared.kind)
+                })?;
+            let scope = if of_test.is_some() { "test" } else { "module" };
+            let line = self.at_line(declared.at);
+            return Some(format!("`{name}` is declared in this {scope}{line}"));
+        }
+        if let Some(core) = self.program.core().filter(|core| *core != self.index) {
+            let declarations = &self.program.modules[core].declarations;
+            let public = self.public(core, name);
+            if !public.is_empty() {
+                return public
+                    .iter()
+                    .any(|&index| place.takes(declarations[index].kind))
+                    .then(|| format!("`{name}` is declared in module `{}`", Program::CORE));
+            }
+        }
+        place
+            .words()
+            .contains(&name)
+            .then(|| format!("`{name}` is a type of the language"))
+    }
+
+    /// `, at line 8`, and the file where it is another than the one being
+    /// resolved.
+    fn at_line(&self, at: Location) -> String {
+        let Some(line) = self.program.line_of(at) else {
+            return String::new();
+        };
+        match self.program.source(at.file) {
+            Some(file) if at.file != self.file_id => {
+                format!(", at line {line} of `{}`", file.name())
+            }
+            _ => format!(", at line {line}"),
+        }
+    }
+
+    /// True where the local bound at `at` can stand at `place`.
+    fn local_stands(&self, at: Location, kind: LocalKind, place: Place) -> bool {
+        let generic = kind == LocalKind::GenericParameter;
+        match place {
+            Place::Value | Place::Receiver | Place::Argument => {
+                !generic || self.generic_policy(at) == Some(Policy::GenericValue)
+            }
+            Place::Callee | Place::Function => !generic && self.binds_function(at),
+            Place::Type => generic && self.generic_policy(at) != Some(Policy::GenericValue),
+            Place::Generic => generic,
+            Place::AppliedType
+            | Place::Instantiation
+            | Place::Parent
+            | Place::Adaptor
+            | Place::Interface => false,
+        }
+    }
+
+    /// FN-17: whether the local bound at `at` is written as a function: with
+    /// a function type, or as an anonymous function.
+    fn binds_function(&self, at: Location) -> bool {
+        let body = self.body();
+        let parameter = parameters(body).into_iter().find(|parameter| {
+            parameter
+                .parameter_name()
+                .is_some_and(|name| name.span == at.span)
+        });
+        let Some(binder) = parameter.or_else(|| local_at(body, at)) else {
+            return false;
+        };
+        match (binder.annotation, binder.default) {
+            (Some(written), _) => matches!(
+                body.term(own(body, written).term),
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Type(TypeConstructor::Function(_))),
+                    ..
+                }
+            ),
+            (None, Some(initializer)) => matches!(
+                body.term(walk::ungrouped(body, initializer).term),
+                Term::Lambda { .. }
+            ),
+            (None, None) => false,
+        }
+    }
+
+    /// What the form around the reference `key` lets stand there.
+    fn place_of(&self, key: Option<TermKey>) -> Place {
+        use walk::{Edge, Holder};
+        let Some(term) = key.map(TermKey::term) else {
+            return Place::Value;
+        };
+        let body = self.body();
+        let site = Use {
+            term,
+            at: body.term_site(term),
+        };
+        let written = if type_position(body, site) {
+            Place::Type
+        } else {
+            Place::Value
+        };
+        let (parent, edge) = match body.parents.holder(walk::outer_term(body, term)) {
+            Some((Holder::Root(Slot::Base(_)), _)) => return Place::Parent,
+            Some((Holder::Root(Slot::Served(_)), _)) => return Place::Interface,
+            Some((Holder::Term { parent, edge }, _)) => (parent, edge),
+            _ => return written,
+        };
+        let Term::Apply { head, inputs } = body.term(parent.term) else {
+            return written;
+        };
+        let role = match edge {
+            Edge::Callee if self.term_form(parent.term) == WrittenForm::BindTarget => {
+                return Place::Adaptor;
+            }
+            Edge::Callee => return Place::Callee,
+            Edge::Input(input) => &inputs[input].role,
+            _ => return written,
+        };
+        match (head, role) {
+            (_, InputRole::Generic) => Place::Generic,
+            (Head::Primitive(Primitive::Specialize), InputRole::Operand(Operand::Callee)) => {
+                if written == Place::Type {
+                    Place::AppliedType
+                } else {
+                    Place::Function
+                }
+            }
+            (Head::Primitive(Primitive::Instantiate), InputRole::Operand(Operand::Target)) => {
+                // A `serves` is lowered as an `instantiate` item is.
+                match body.parents.holder(parent.term) {
+                    Some((Holder::Root(Slot::Served(_)), _)) => Place::Interface,
+                    _ => Place::Instantiation,
+                }
+            }
+            (
+                Head::Primitive(Primitive::Predicate(Predicate::Call)),
+                InputRole::Operand(Operand::Callee),
+            ) => Place::Function,
+            (Head::Identity(CoreName::GetAttr), InputRole::Operand(Operand::Base)) => {
+                Place::Receiver
+            }
+            (Head::Callable(_), _) if written == Place::Value => Place::Argument,
+            _ => written,
+        }
     }
 
     // ---- Generic types (GEN-14) ----

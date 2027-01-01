@@ -16,6 +16,7 @@ use crate::body::{
     origin::TokenRole,
     terms::{Aggregate, CoreName, Head, Operand, Policy, Primitive},
 };
+use crate::near_names::among_names;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
@@ -661,16 +662,20 @@ impl<'a> Typer<'a> {
         for (name, value) in config.configuration() {
             let text = name.text.as_ref();
             if !matches!(text, "abs" | "rel") {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    Location::new(self.env.file, name.span),
-                    format!(
-                        "`{}` has no trace comparison option `{text}`",
-                        operator.symbol()
-                    ),
-                    "TST-4",
-                ));
+                let of = format!("`{}`", operator.symbol());
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        Location::new(self.env.file, name.span),
+                        format!(
+                            "`{}` has no trace comparison option `{text}`",
+                            operator.symbol()
+                        ),
+                        "TST-4",
+                    )
+                    .seeking(text, among_names(of, "an option", ["abs", "rel"])),
+                );
             } else if !names.insert(name.text.clone()) {
                 self.results.diagnostics.emit(error(
                     Category::Name,
@@ -2420,6 +2425,7 @@ impl<'a> Typer<'a> {
         let declaring = self.requirement_candidates(operator, true);
         let options = options_of(public, &declaring);
         let reported = self.results.diagnostics.len();
+        let near = std::cell::OnceCell::new();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut given = Vec::new();
         for (name, value) in config.configuration() {
@@ -2432,13 +2438,22 @@ impl<'a> Typer<'a> {
             let operand =
                 key.public_parameter(public).is_some() && !matches!(key, Key::Configuration(_));
             if key.public_parameter(public).is_none() && !options.accepts_name(&key) {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{symbol}` has no option `{text}`"),
-                    "EXPR-10",
-                ));
+                let near = near.get_or_init(|| {
+                    let written = config.configuration();
+                    let written = written.map(|(name, _)| name.text.to_string()).collect();
+                    // The operands give the ordinary parameters.
+                    options.near(symbol, &written, None, true)
+                });
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{symbol}` has no option `{text}`"),
+                        "EXPR-10",
+                    )
+                    .seeking(text, near.clone()),
+                );
             } else if operand || !names.insert(text.to_string()) {
                 self.results.diagnostics.emit(error(
                     Category::Name,

@@ -6,9 +6,12 @@
 //! where an output is assigned, is [`crate::services`]'s.
 
 use crate::constant::ConstantSubstitution;
+use crate::near_names::among_names;
 use crate::values::operands::SourceOperands;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostics, Location};
+use std::cell::OnceCell;
+use std::collections::HashSet;
 
 use super::lifting::reference_connection;
 use super::operands::SourceUse;
@@ -832,6 +835,23 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mut given: Vec<(String, Location)> = Vec::new();
         let mut options = ServiceOptions::default();
+        // The options not given, listed once for the reports of this reference.
+        let names = OnceCell::new();
+        let names_of = || {
+            let written: HashSet<String> = node
+                .configuration()
+                .map(|(option, _)| option.text.to_string())
+                .collect();
+            let options = signature
+                .parameters
+                .iter()
+                .filter(|parameter| parameter.configuration && !written.contains(&parameter.name));
+            among_names(
+                format!("`{}`", name.text),
+                "an option",
+                options.map(|parameter| &parameter.name),
+            )
+        };
         for (option, value) in node.configuration() {
             let at = Location::new(self.env.file, option.span);
             let word = option.text.as_ref();
@@ -840,13 +860,16 @@ impl<'a> Typer<'a> {
                 .iter()
                 .find(|parameter| parameter.configuration && parameter.name == word)
             else {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{}` has no option `{word}`", name.text),
-                    "EXPR-2",
-                ));
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{}` has no option `{word}`", name.text),
+                        "EXPR-2",
+                    )
+                    .seeking(word, names.get_or_init(names_of).clone()),
+                );
                 continue;
             };
             if let Some((_, first)) = given.iter().find(|(earlier, _)| earlier == word) {

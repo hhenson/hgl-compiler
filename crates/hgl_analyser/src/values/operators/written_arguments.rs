@@ -50,6 +50,8 @@ impl<'a> Typer<'a> {
         };
         let mut positional = Vec::new();
         let mut named = Vec::new();
+        // What an unknown name may be, in parentheses and in braces.
+        let near = [std::cell::OnceCell::new(), std::cell::OnceCell::new()];
         let spreads = if before_spread {
             Vec::new()
         } else if let Some(entries) = supposed {
@@ -199,17 +201,35 @@ impl<'a> Typer<'a> {
                         !(options.configuration.contains(text) && !brace)
                     };
                 if !known && !captured {
-                    self.results.diagnostics.emit(error(
-                        Category::Name,
-                        codes::ARGUMENT_UNKNOWN,
-                        at,
-                        format!("`{}` has no parameter `{text}`", callee.text.as_ref()),
-                        if brace || options.configuration.contains(text) {
-                            "FN-18"
-                        } else {
-                            "EXPR-2"
-                        },
-                    ));
+                    // After the function a name is one of the function's.
+                    let among = (brace || !function_given).then(|| {
+                        near[usize::from(brace)]
+                            .get_or_init(|| {
+                                let written = self.call_entries(list);
+                                let written = written
+                                    .iter()
+                                    .filter_map(|(_, name, _)| {
+                                        Some(name.as_ref()?.text.to_string())
+                                    })
+                                    .collect();
+                                options.near(&callee.text, &written, Some(public), brace)
+                            })
+                            .clone()
+                    });
+                    self.results.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::ARGUMENT_UNKNOWN,
+                            at,
+                            format!("`{}` has no parameter `{text}`", callee.text.as_ref()),
+                            if brace || options.configuration.contains(text) {
+                                "FN-18"
+                            } else {
+                                "EXPR-2"
+                            },
+                        )
+                        .seeking(text, among),
+                    );
                 } else {
                     let callback_name = captured && dependent.is_some();
                     duplicate |= !names.insert((callback_name, text.to_string()));

@@ -465,6 +465,7 @@ dependencies = [
  "codespan-reporting",
  "hgl_source",
  "hgl_test_paths",
+ "strsim",
 ]
 
 [[package]]

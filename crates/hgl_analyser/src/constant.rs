@@ -79,6 +79,7 @@ use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
+use crate::near_names::among_members;
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -558,6 +559,13 @@ impl Fault {
                 at,
                 format!("`{expected}` has no member {what}"),
                 "TYPE-7",
+            )
+            // `what` has a name between backquotes, and a number in none.
+            .seeking(
+                what.split('`').nth(1).unwrap_or_default(),
+                what.contains('`')
+                    .then(|| among_members(expected))
+                    .flatten(),
             ),
             Fault::NoEnum => crate::error(
                 Category::Type,

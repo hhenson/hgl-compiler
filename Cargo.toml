@@ -61,6 +61,8 @@ shlex = "2"
 sha2 = "0.11"
 toml = "1"
 codespan-reporting = "0.13"
+# How alike two names are, for the note of an unknown one.
+strsim = "0.11"
 # `termination`: a request to end is taken as an interrupt is.
 ctrlc = { version = "3.5", features = ["termination"] }
 # Writes a trait from the `impl` that a later stage has for a type of an earlier one.

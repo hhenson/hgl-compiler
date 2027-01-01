@@ -20,8 +20,8 @@ use crate::ParsedFile;
 use crate::rejection_cases::{ProgramKeys, Surviving};
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
-    services, signatures, store_keys, test_candidates, trace_order, values, warnings,
+    expected_calls, forms, imports, laws, near_names, open_calls, phases, pools, read, resolve,
+    selections, services, signatures, store_keys, test_candidates, trace_order, values, warnings,
 };
 
 /// What an analysis is made for: whose candidates it sees (TST-1), and
@@ -573,6 +573,9 @@ fn analyse_store(
     values::warn_unmatched(&program, diagnostics);
     crate::key_types::warn_unstable_keys(&program, diagnostics);
     diagnostics.publish_warnings();
+    // Every report of this analysis is made. The names are looked for in the
+    // store they were resolved in, before the test declarations go.
+    near_names::suggest(&program, unbound, diagnostics);
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
     }
@@ -609,7 +612,9 @@ fn analyse_store(
             let file = module.files[0].file;
             keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
             for report in local.as_slice() {
-                if !diagnostics.as_slice().contains(report) {
+                // Each reading has looked for its unknown names itself.
+                let mut known = diagnostics.as_slice().iter();
+                if !known.any(|known| known.same_report(report)) {
                     diagnostics.emit(report.clone());
                 }
             }

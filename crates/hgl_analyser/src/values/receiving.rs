@@ -3,6 +3,7 @@
 //! gives a channel it serves (SVC-49). Part of the typing pass
 //! ([`super`]). Where a channel is called is [`super::channels`]'s.
 
+use crate::near_names::among_names;
 use crate::values::operands::SourceOperands;
 use hgl_diagnostics::{Category, Location};
 
@@ -181,13 +182,18 @@ impl Typer<'_> {
             let known = form == ReceivingForm::Burst && option.text.as_ref() == MAX_BURST;
             let first = read.as_ref().map(|(_, first)| *first);
             if !known {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{}` has no option `{}`", form.as_str(), option.text),
-                    "SVC-16",
-                ));
+                let names = (form == ReceivingForm::Burst && first.is_none()).then_some(MAX_BURST);
+                let of = format!("`{}`", form.as_str());
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{}` has no option `{}`", form.as_str(), option.text),
+                        "SVC-16",
+                    )
+                    .seeking(&option.text, among_names(of, "an option", names)),
+                );
             } else if let Some(first) = first {
                 self.results.diagnostics.emit(
                     error(

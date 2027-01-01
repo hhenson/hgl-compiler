@@ -8,6 +8,7 @@
 
 use super::Written;
 use crate::body::TokenSite;
+use crate::near_names::among_members;
 use crate::values::operands::SourceOperands;
 
 use super::Typer;
@@ -602,13 +603,16 @@ impl<'a> Typer<'a> {
             && self.struct_member(read, name)
             && !self.struct_member(shape, name)
         {
-            self.results.diagnostics.emit(error(
-                Category::Name,
-                codes::MEMBER_UNKNOWN,
-                at,
-                format!("`{shape}` has no field `{field}`"),
-                "EXPR-7",
-            ));
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::MEMBER_UNKNOWN,
+                    at,
+                    format!("`{shape}` has no field `{field}`"),
+                    "EXPR-7",
+                )
+                .seeking(field, among_members(shape)),
+            );
             return false;
         }
         true

@@ -9,13 +9,15 @@ use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
 use crate::declared::MemberTypes;
 use crate::hir::{self, Expr, ExprKind, Hook, Value, ValueCategory};
+use crate::near_names::among_names;
 use crate::program::Program;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
-use hgl_diagnostics::{Category, Location, Severity};
+use hgl_diagnostics::{Among, Category, Location, Severity};
 
 use super::Typer;
 use super::dependent_packs::given_generic;
@@ -670,6 +672,39 @@ impl<'a> Typer<'a> {
             .0
     }
 
+    /// What an unknown name of the call `list` may be, written in its braces
+    /// or not: one of `slots` that takes a name there, or a generic value
+    /// parameter, `aside`, that the call does not name elsewhere.
+    fn near_slots(
+        &self,
+        callee: &TokenSite,
+        list: &SourceUse,
+        slots: &[Slot],
+        aside: &[&str],
+        (takes, brace): (Takes, bool),
+    ) -> Among {
+        let entries = self.call_entries(list);
+        let written: HashSet<&str> = entries
+            .iter()
+            .filter_map(|(_, name, _)| name.as_ref().map(|name| &*name.text))
+            .collect();
+        let fields = takes == Takes::Fields;
+        // No brace entry names a field (TYPE-5).
+        let none = fields && brace;
+        let names = slots
+            .iter()
+            .filter(|slot| slot.pack.is_none() && (brace || !slot.configuration))
+            .map(|slot| slot.name)
+            .chain(aside.iter().copied())
+            .filter(|name| !none && !written.contains(name));
+        let noun = match (fields, brace) {
+            (true, _) => "a field",
+            (false, true) => "an option",
+            (false, false) => "a parameter",
+        };
+        among_names(format!("`{}`", callee.text), noun, names)
+    }
+
     /// A dependent named pack takes the remaining positional arguments
     /// as well as names. Their callback slots are settled separately (FN-8).
     /// `dependent` is that pack's slot and its function's.
@@ -720,6 +755,8 @@ impl<'a> Typer<'a> {
         // reported as missing (ERR-9).
         let mut unnamed_field = false;
         let mut arguments = Vec::new();
+        // What an unknown name may be, in parentheses and in braces.
+        let near = [OnceCell::new(), OnceCell::new()];
         let entries = self.call_entries(list);
         // EXPR-2 and EXPR-10: braces can name an ordinary slot, but the
         // parentheses' positional arguments still start at the first
@@ -901,13 +938,29 @@ impl<'a> Typer<'a> {
                             }
                         }
                         None => {
-                            self.results.diagnostics.emit(error(
-                                Category::Name,
-                                codes::ARGUMENT_UNKNOWN,
-                                name_at,
-                                format!("`{}` has no {what} `{text}`", callee.text.as_ref()),
-                                if configuration { "FN-18" } else { "EXPR-2" },
-                            ));
+                            // After the function a name is one of its own.
+                            let among = (brace || !function_given).then(|| {
+                                let aside = if brace || dependent.is_none() {
+                                    aside
+                                } else {
+                                    &[]
+                                };
+                                near[usize::from(brace)]
+                                    .get_or_init(|| {
+                                        self.near_slots(callee, list, slots, aside, (takes, brace))
+                                    })
+                                    .clone()
+                            });
+                            self.results.diagnostics.emit(
+                                error(
+                                    Category::Name,
+                                    codes::ARGUMENT_UNKNOWN,
+                                    name_at,
+                                    format!("`{}` has no {what} `{text}`", callee.text.as_ref()),
+                                    if configuration { "FN-18" } else { "EXPR-2" },
+                                )
+                                .seeking(text, among),
+                            );
                             None
                         }
                     }

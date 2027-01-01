@@ -3,6 +3,7 @@
 //! temporal inputs, and what the node publishes (FN-2, SOURCE-1, TIME-1,
 //! TIME-3, TIME-5, TIME-7). Part of the typing pass ([`super`]).
 
+use crate::near_names::among_names;
 use std::collections::HashMap;
 
 use super::read_state::Step;
@@ -628,7 +629,8 @@ impl<'a> Typer<'a> {
                         .with_note(format!(
                             "its fields are `{}`, core's `RunConfig`'s",
                             known.join("`, `")
-                        )),
+                        ))
+                        .seeking(&field, among_names("`RunConfig`", "a field", known)),
                     );
                 }
                 // The value is read all the same, with nothing expected

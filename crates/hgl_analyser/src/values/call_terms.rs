@@ -1,10 +1,12 @@
 //! The words of a call: what is given, what is wanted, and by what key (GEN-5, FN-17).
 
 use crate::hir::{Expr, ExprKind};
+use crate::near_names::among_names;
 use crate::program_tables::{Given, Key, LiftedPlace, Selecting};
 use crate::types::{Argument, Constant, GenericKind, GenericParameter, Pack, Signature, Type};
 use crate::values::SourceUse;
 use easy_ext::ext;
+use hgl_diagnostics::Among;
 use std::collections::HashSet;
 
 /// What an argument of a call is given to in a candidate.
@@ -336,6 +338,29 @@ impl OperatorOptions<'_> {
         } else {
             Key::Name(name.to_string())
         }
+    }
+
+    /// What an unknown name of a call of `operator` may be, written in its
+    /// braces or not: a parameter that `public`, where it is given, declares,
+    /// or an option. `written` are the names the call has.
+    pub(super) fn near(
+        &self,
+        operator: &str,
+        written: &HashSet<String>,
+        public: Option<&Signature>,
+        brace: bool,
+    ) -> Among {
+        let parameters = public.into_iter().flat_map(|public| &public.parameters);
+        let names: HashSet<&str> = parameters
+            .filter(|parameter| parameter.pack.is_none() && !parameter.configuration)
+            .map(|parameter| parameter.name.as_str())
+            .chain(self.selecting.iter().copied())
+            .chain(self.ordinary.iter().copied())
+            .chain(self.configuration.iter().copied().filter(|_| brace))
+            .filter(|name| !written.contains(*name))
+            .collect();
+        let noun = if brace { "an option" } else { "a parameter" };
+        among_names(format!("`{operator}`"), noun, names)
     }
 
     /// Whether the name belongs to an option in the argument's section.
