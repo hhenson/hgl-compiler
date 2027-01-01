@@ -31,4 +31,4 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The scheduler drops past requests and equal-time requests outside `start` before reading the wall clock. Generated nodes inject `scheduler`, `alarm`, `clock`, `logger` and `global_state`, and lend each to a value function (CAP-1 to CAP-6). Left: a capability bound to a `let`, a timer given twice in one call, `buffer_pool`, and any capability of a source.
+- The scheduler drops past requests and equal-time requests outside `start` before reading the wall clock. Generated nodes inject `scheduler`, `alarm`, `clock`, `logger` and `global_state`, and sources the last three. They lend each to a value function (CAP-1 to CAP-6). Left: a capability bound to a `let`, a timer given twice in one call, and `buffer_pool`.

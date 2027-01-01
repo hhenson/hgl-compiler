@@ -586,7 +586,18 @@ impl Parser<'_> {
         let before = self.snapshot();
         self.bump();
         let next_is_label = self.complete_switch_label();
+        let on_its_line = !self.nl();
         self.rollback(&before);
+        if next_is_label && on_its_line {
+            // CTRL-6: with no value, `case` would begin a label here.
+            self.retain_label(|parser| {
+                parser.start(SwitchCase);
+                parser.bump();
+                parser.expression();
+                parser.eat(Colon);
+                parser.finish();
+            });
+        }
         !next_is_label
     }
 
