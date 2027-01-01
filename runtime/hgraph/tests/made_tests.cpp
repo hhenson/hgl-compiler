@@ -144,11 +144,13 @@ hgraph::Port<Item> second(hgraph::Wiring& wiring) {
         .template as<Item>();
 }
 
-TEST_CASE("a growing list made of connections has each once one is valid, and follows it (EXPR-17, TIME-9)") {
+/// What a node sees of the growing list that `build` makes of `first` and
+/// `second`: each position has its own validity and ticks.
+template <class Build>
+void check_follows_each_position(Build build) {
     seen.clear();
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
-        hgraph::wire<ObserveList>(
-            wiring, hglrt::made_list<Item>(wiring, {first(wiring).erased(), second(wiring).erased()}));
+    (void)hglrt::testing::run([&build](hgraph::Wiring& wiring, hglrt::datetime) {
+        hgraph::wire<ObserveList>(wiring, build(wiring));
     });
     CHECK(seen == std::vector<Seen>{
                       {true, true, 2, {1}},
@@ -156,6 +158,21 @@ TEST_CASE("a growing list made of connections has each once one is valid, and fo
                       {true, true, 2, {2}},
                       {false, false, 2, {}},
                   });
+}
+
+TEST_CASE("a growing list made of connections has each once one is valid, and follows it (EXPR-17, TIME-9)") {
+    check_follows_each_position([](hgraph::Wiring& wiring) {
+        return hglrt::made_list<Item>(wiring, {first(wiring).erased(), second(wiring).erased()});
+    });
+}
+
+TEST_CASE("a fixed list taken as an unsized one has its positions, each with its own validity (TYPE-10, TIME-9)") {
+    check_follows_each_position([](hgraph::Wiring& wiring) {
+        using Fixed = hgraph::TSL<Item, 2>;
+        const auto fixed =
+            hglrt::detail::structural<Fixed>(wiring, {first(wiring).erased(), second(wiring).erased()});
+        return hglrt::unsized_list<Grown, Fixed>(wiring, fixed);
+    });
 }
 
 TEST_CASE("a growing list made of no connection is the empty list, from the start (EXPR-17, FN-3)") {
