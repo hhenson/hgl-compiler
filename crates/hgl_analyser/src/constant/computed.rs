@@ -185,6 +185,16 @@ fn compute(
     .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
 }
 
+/// EXPR-9: look inside calls too, even if the callee discards the argument.
+pub(crate) fn contains_braces(body: &OwnerBody, root: Use) -> bool {
+    walk::written(body, [root]).into_iter().any(|entry| {
+        matches!(
+            body.origin(entry.site).form,
+            super::WrittenForm::Set | super::WrittenForm::Keyed
+        )
+    })
+}
+
 /// GEN-8c, CTRL-10, EXPR-6: follow the whole argument so guards see
 /// preceding lets. Only explicit decisions exclude a subtree, even if
 /// evaluation stops later at an error or an unknown value.
@@ -195,12 +205,7 @@ pub(crate) fn skipped_in_argument(
 ) -> Vec<Location> {
     // Only braces need this second reading alongside the type check.
     let body = scope.program.body_tree.owner(used.0);
-    if !walk::written(body, [used.1]).into_iter().any(|entry| {
-        matches!(
-            body.origin(entry.site).form,
-            super::WrittenForm::Set | super::WrittenForm::Keyed
-        )
-    }) {
+    if !contains_braces(body, used.1) {
         return Vec::new();
     }
     let skipped = Rc::new(RefCell::new(Vec::new()));

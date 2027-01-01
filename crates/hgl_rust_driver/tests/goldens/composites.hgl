@@ -116,7 +116,8 @@ fn ask_seen(p: f64) -> f64 {
     let q = half_quote(p)
     return q.ask
 }
-fn forward(q: Quote) -> Quote { when { return q } }
+# TIME-1. Returning the whole quote needs both fields.
+fn forward(q: Quote) -> Quote { when all_valid(q) { return q } }
 fn relayed(p: f64) -> f64 {
     let q = forward(half_quote(p))
     return q.ask

@@ -373,8 +373,10 @@ impl<'a> Typer<'a> {
             self.remember_type_queries_in(node);
             // GEN-8c, CTRL-10: a named option can compute its value with an if.
             let read = self.computed_constant(node, expected);
-            if let (Some(ty @ Type::Set(element)), Err(fault)) = (expected, &read)
-                && **element == Type::Scalar(Scalar::Str)
+            // EXPR-9: a duplicate leaves no value for the ranking read.
+            if let (Some(ty), Err(fault)) = (expected, &read)
+                && (matches!(fault, crate::constant::Fault::Duplicate { .. })
+                    || matches!(ty, Type::Set(element) if **element == Type::Scalar(Scalar::Str)))
                 && let Some(report) = fault.report(
                     node.at(),
                     &format!("the generic value parameter `{}`", generic.name),
