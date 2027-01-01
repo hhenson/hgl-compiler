@@ -934,16 +934,19 @@ impl Typer<'_> {
                         .filter(|(entry, _)| entry.slot == Some(slot))
                         .map(|(entry, value)| {
                             if let Some(value) = value {
-                                return Cow::Borrowed(&value.ty);
+                                return self
+                                    .deferred_entry_type(&entry.value, value)
+                                    .map_or(Cow::Borrowed(&value.ty), Cow::Owned);
                             }
                             // Pack arguments can still be waiting for their place.
                             if takes_its_type(&entry.value) || !self.may_reread() {
                                 return Cow::Owned(Type::Unknown);
                             }
                             let mark = self.mark();
-                            let ty = self.read_source(&entry.value, None).ty;
+                            let value = self.read_source(&entry.value, None);
+                            let entry = self.deferred_entry_type(&entry.value, &value);
                             self.take_back(mark, false);
-                            Cow::Owned(ty)
+                            Cow::Owned(entry.unwrap_or(value.ty))
                         });
                     let Some(index) = source.shape.tail_mismatch(values) else {
                         continue;
@@ -2310,9 +2313,15 @@ impl Typer<'_> {
                         || shape.range.1.is_some_and(|high| count > high)
                         || shape.open
                             && shape
-                                .tail_mismatch(
-                                    values.clone().map(|value| Cow::Borrowed(value.ty())),
-                                )
+                                .tail_mismatch(values.clone().map(|value| {
+                                    value
+                                        .node
+                                        .as_ref()
+                                        .and_then(|node| {
+                                            self.deferred_entry_type(node, &value.value)
+                                        })
+                                        .map_or(Cow::Borrowed(value.ty()), Cow::Owned)
+                                }))
                                 .is_some()
                     {
                         return Err(PackConflict::Candidate);

@@ -11,6 +11,17 @@ fn accepts(source: &str) {
     assert!(!checked.rejected, "{}", checked.report);
 }
 
+/// [`accepts`] of each of `sources`, with every one that is refused told.
+fn accepts_each(sources: &[String]) {
+    let refused: Vec<_> = sources
+        .iter()
+        .map(|source| check(&[("m.hgl", source.as_str())]))
+        .filter(|checked| checked.rejected)
+        .map(|checked| checked.report)
+        .collect();
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
 fn rejects(source: &str, code: &str) {
     let checked = check(&[("m.hgl", source)]);
     assert!(
@@ -1454,6 +1465,7 @@ fn an_instance_forwards_its_callback_and_its_arguments_to_an_operator() {
     let values = "f: const fn(...{Ps}) -> f64, xs: ...Ps";
     let whole = "f: const fn(...{Ps}) -> f64, xs: tuple<...Ps>";
     let first = "xs: tuple<...Ps>, f: const fn(...{Ps}) -> f64";
+    let mut sources = Vec::new();
     for (inputs, wrapper, call) in [
         (
             values,
@@ -1495,9 +1507,42 @@ fn an_instance_forwards_its_callback_and_its_arguments_to_an_operator() {
             "<...Us{1}>(g: const fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, (rest[0],))",
             one,
         ),
+        (
+            values,
+            "<...Us{1}>(g: const fn(...{Us}) -> f64, rest: tuple<...Us>) -> f64 => osam(g, rest[0])",
+            tuple,
+        ),
+        (
+            whole,
+            "<...Us{1}>(g: const fn(...{Us}) -> f64, rest: tuple<...Us>) -> f64 => osam(g, (rest[0],))",
+            tuple,
+        ),
+        (
+            whole,
+            "<...Us>(g: const fn(...{Us}) -> f64, rest: tuple<...Us>) -> f64\n    requires tuple<...Us> == tuple<i64> => osam(g, rest)",
+            tuple,
+        ),
     ] {
-        accepts(&forwarding_wrapper("const fn", inputs, wrapper, call));
+        sources.push(forwarding_wrapper("const fn", inputs, wrapper, call));
     }
+    accepts_each(&sources);
+}
+
+#[test]
+fn an_entry_of_a_value_pack_proves_only_its_own_position() {
+    // GEN-7a.1, GEN-17a (#5283): `rest[1]` is the second input of `g`, so it
+    // proves nothing of the first, at a function and at an operator.
+    let signature = "many<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...Ps) -> bool";
+    let relay = "const fn relay<...Us{2}>(g: const fn(...{Us}) -> bool, rest: ...Us) -> bool => many(g, rest[0], rest[1])\n";
+    let swapped = relay.replace("rest[0], rest[1]", "rest[1], rest[0]");
+    let function = format!("module m\nconst fn {signature} => true\n");
+    let operator = format!("module m\noperator {signature}\nimpl const fn {signature} => true\n");
+    accepts_each(&[format!("{function}{relay}"), format!("{operator}{relay}")]);
+    rejects(&format!("{function}{swapped}"), "type/type.mismatch");
+    rejects(
+        &format!("{operator}{swapped}"),
+        "operator/operator.no_candidate",
+    );
 }
 
 #[test]
@@ -1515,12 +1560,20 @@ fn an_instance_forwards_unnamed_callback_inputs_to_an_operator() {
 #[test]
 fn a_temporal_instance_forwards_its_callback_and_its_arguments_to_an_operator() {
     // GEN-7e, GEN-17 (#5283): the same for `fn`s, whose body reads the spread.
-    accepts(&forwarding_wrapper(
-        "fn",
-        "f: fn(...{Ps}) -> f64, xs: ...Ps",
-        "<...Us>(g: fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, ...rest)",
-        "fn same(a: f64) -> f64 => a\nexport fn call(x: f64) -> f64 => orel(same, x)",
-    ));
+    accepts_each(
+        &[
+            "<...Us>(g: fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, ...rest)",
+            "<...Us{1}>(g: fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, rest[0])",
+        ]
+        .map(|wrapper| {
+            forwarding_wrapper(
+                "fn",
+                "f: fn(...{Ps}) -> f64, xs: ...Ps",
+                wrapper,
+                "fn same(a: f64) -> f64 => a\nexport fn call(x: f64) -> f64 => orel(same, x)",
+            )
+        }),
+    );
 }
 
 #[test]
@@ -1545,14 +1598,17 @@ fn a_function_call_beside_an_operator_call_is_checked_in_the_instance() {
             "module m\noperator osam<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...Ps) -> bool\nimpl const fn osam<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...Ps) -> bool => true\nconst fn listed<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...Ps) -> bool => true\nconst fn whole<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: tuple<...Ps>) -> bool => true\nconst fn orel<...Us{{1}}>(g: const fn(...{{Us}}) -> f64, pair: tuple<...Us>, rest: ...Us) -> bool => osam(g, ...rest) && {call}\nexport const fn call() -> bool => orel(fn(a: i64) -> f64 => 1.0, (5,), 5)\n"
         )
     };
-    for call in [
-        "listed(g, rest[0])",
-        "listed(g, ...rest)",
-        "whole(g, pair)",
-        "whole(g, (rest[0],))",
-    ] {
-        accepts(&program(call));
-    }
+    accepts_each(
+        &[
+            "listed(g, rest[0])",
+            "listed(g, pair[0])",
+            "listed(g, ...rest)",
+            "whole(g, pair)",
+            "whole(g, (pair[0],))",
+            "whole(g, (rest[0],))",
+        ]
+        .map(program),
+    );
 }
 
 #[test]
