@@ -63,30 +63,7 @@ impl Typer<'_> {
         let whole = ordinary_place(self.env.program, result).into_owned();
         let delta = Type::delta(result.clone());
         let mark = self.mark();
-        // TIME-7, TIME-9a.3: forwarding a plain endpoint publishes
-        // the declared children. It does not read a whole abstract value.
-        let source = node.ungrouped();
-        let value = if self.reads_children()
-            && let Some(local) = self.source_local(&source)
-            && self.is_temporal_input(local)
-            && !self.is_reference(local)
-            && self.flow.locals()[local].ty == *result
-            && super::held::has_abstract_child(self.env.program, result)
-        {
-            self.input_read(local, source.at(), false);
-            self.with_position(Modes::NAMING, Some(source.at()), |typer| {
-                typer.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
-            })
-        } else if self.reads_children() && self.requires_whole_admission(result) {
-            // TIME-1, TIME-7: a matching endpoint supplies its delta. A
-            // conversion or a nested operand still reads the whole value.
-            let relay = Some(std::rc::Rc::new((source.at(), result.clone())));
-            self.with_position(Modes::RELAY, relay, |typer| {
-                typer.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
-            })
-        } else {
-            self.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
-        };
+        let value = self.read_publication(node, result, &whole);
         // TIME-9a.3, TYPE-12: atomic publication requires the whole value.
         if self.results.diagnostics.len() == mark.results.diagnostics
             && (self.reject_window_publication(&value, result)
@@ -140,11 +117,46 @@ impl Typer<'_> {
                 return (as_delta, form);
             }
             self.take_back(mark, false);
-            let value = self.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication);
+            let value = self.read_publication(node, result, &whole);
             let value = self.relayed(value, &whole);
             return (self.fit(value, &whole, what), Publication::Whole);
         }
         (self.fit(value, &whole, what), Publication::Whole)
+    }
+
+    /// TIME-7: the initial read and any retry use the same admission.
+    /// The declared output type decides forwarding, while its ordinary
+    /// value type supplies the expression context (TYPE-9).
+    pub(super) fn read_publication(
+        &mut self,
+        node: &SourceUse,
+        result: &Type,
+        whole: &Type,
+    ) -> Expr {
+        // TIME-7, TIME-9a.3: forwarding a plain endpoint publishes
+        // the declared children. It does not read a whole abstract value.
+        let source = node.ungrouped();
+        if self.reads_children()
+            && let Some(local) = self.source_local(&source)
+            && self.is_temporal_input(local)
+            && !self.is_reference(local)
+            && self.flow.locals()[local].ty == *result
+            && super::held::has_abstract_child(self.env.program, result)
+        {
+            self.input_read(local, source.at(), false);
+            self.with_position(Modes::NAMING, Some(source.at()), |typer| {
+                typer.read_source_with_fit(node, Some(whole), ExpressionFit::Publication)
+            })
+        } else if self.reads_children() && self.requires_whole_admission(result) {
+            // TIME-1, TIME-7: a matching endpoint supplies its delta. A
+            // conversion or a nested operand still reads the whole value.
+            let relay = Some(std::rc::Rc::new((source.at(), result.clone())));
+            self.with_position(Modes::RELAY, relay, |typer| {
+                typer.read_source_with_fit(node, Some(whole), ExpressionFit::Publication)
+            })
+        } else {
+            self.read_source_with_fit(node, Some(whole), ExpressionFit::Publication)
+        }
     }
 
     /// GEN-2 and TIME-7: keep a nullable publication's unresolved bare

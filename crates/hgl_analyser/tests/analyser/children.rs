@@ -2719,6 +2719,8 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
         "fn f<T>(q: T?) -> bool requires T in struct { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
         "fn f<T>(q: T?) -> bool { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
         "fn f<T>(q: T?) -> bool { when {\n var held: T? = q\n return held == null } }\nfn used(q: i64?) -> bool => f(q)",
+        // TIME-1, TIME-7: forwarding the nullable endpoint reads no whole value.
+        "fn f(q: Quote?) -> Quote? { when { return q } }",
     ] {
         assert_eq!(summary(accepted), NONE, "{accepted}");
     }
@@ -2736,7 +2738,7 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
             "payload.unguarded",
         ),
         (
-            "fn f(q: Quote?) -> Quote? { when { return q } }",
+            "fn f(q: Quote?) -> Quote? { when { var held: Quote? = q\n return held } }",
             "payload.unguarded",
         ),
         (

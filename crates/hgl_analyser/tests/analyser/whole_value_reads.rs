@@ -64,6 +64,31 @@ fn a_composite_input_passes_on_its_delta() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// TIME-1, TIME-7: a Quote can pass its delta to a nullable field.
+/// TYPE-9: an atomic field takes the whole Quote instead.
+#[test]
+fn output_fields_pass_on_matching_inputs() {
+    let checked = module(
+        "struct Quote { bid: i64\n ask: i64 }
+struct Book { quote: Quote? }
+struct Snapshot { quote: atomic<Quote> }
+fn forward(q: Quote) -> Book {
+    inject out
+    when { out.quote = q }
+}
+fn snapshot(q: Quote) -> Snapshot {
+    inject out
+    when { out.quote = q }
+}",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:12:24 phase/payload.unguarded TIME-1"],
+        "{}",
+        checked.report
+    );
+}
+
 /// TIME-1: "A dictionary and an unsized list hold what they hold: a read
 /// of one whole requires its `valid` and no more." TIME-9: "`atomic<V>`
 /// stops expansion", so an atomic struct is no collection.
