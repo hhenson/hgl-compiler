@@ -23,7 +23,7 @@ mod windows;
 use std::fs;
 
 use hgl_analyser::core_base::supply_core;
-use hgl_analyser::{ParsedFile, Program, analyse};
+use hgl_analyser::{Kept, ParsedFile, Program, analyse_with};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lower::Lowered;
 use hgl_parser::documentation::parse_examples;
@@ -47,6 +47,9 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
     analysed_with(files, true)
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 /// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
 /// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
 fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, SourceMap), String> {
@@ -65,7 +68,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
     if supplied {
         parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     }
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
     }
@@ -689,9 +692,9 @@ test unbound { eval client(1) }
     assert!(main.contains("::m::tests::runs"), "{main}");
 }
 
-/// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written. A refusal of
-/// `graphs.rs` carries its name in the catalogue, and one in free text has none.
+/// TYPE-14, UNIT-8, CTRL-12 and EXPR-17: label the unsupported argument or graph construct
+/// at the location it was written, by its name in the catalogue. FN-8, FN-17: `apply` and
+/// `collect`, which nothing calls, have no function of their own and are not refused.
 #[test]
 fn graph_refusals_name_the_construct() {
     let source = "module m
@@ -722,8 +725,6 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
     assert_eq!(
         said,
         [
-            (None, "2: the callable parameter `callback` of `apply`"),
-            (None, "3: the pack parameter `items` of `collect`"),
             (Some("NULL_VALUE"), "5: a `null` value"),
             (Some("VALUE_TYPE"), "5: the type `i64?`"),
             (
