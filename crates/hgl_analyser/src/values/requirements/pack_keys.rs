@@ -8,7 +8,7 @@ use super::{ConstraintKey, PackScope, conjoined_terms, guaranteed_member, pack_v
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::body::walk;
-use crate::constant::{Constants, OutsideTuple};
+use crate::constant::{Constants, OutsideTuple, literal_tuple_reads};
 use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, PendingPackKeys, TypePackArgument};
 use crate::program::{Binding, Module, Program};
@@ -302,48 +302,74 @@ pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
 /// each key of `packs` that a quantifier over `arg_keys` binds (GEN-10a,
 /// GEN-17a). A tuple's index selects a type, so a key counts also where an
 /// earlier one settles the quantifier, or another operand settles its pass.
+///
+/// Each read is tried with the keys that it names alone: a quantifier around
+/// it that it does not name cannot change its index.
 pub(super) fn outside_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
     (given, packs): (&[(Location, &Argument)], &[TypePackArgument]),
     constants: (&Program, &Constants),
 ) -> Option<OutsideTuple> {
-    let mut outside = requirement_tuple_index(condition, generics, given, constants);
-    condition.visit(|node| {
-        if outside.is_some() {
-            return false;
-        }
-        if node.quantifier().is_none() {
-            return true;
-        }
-        // The body is read with the key in place, quantifiers in it included.
-        outside = outside_on_a_pass(node, generics, (given, packs), constants);
-        false
-    });
-    outside
+    requirement_tuple_index(condition, generics, given, constants).or_else(|| {
+        literal_tuple_reads(constants.0, (condition.owner, condition.used))
+            .into_iter()
+            .find_map(|read| {
+                let read = condition.to(read);
+                let keys = keys_named(constants.0, condition, &read, (generics, packs));
+                // One that names no key is judged above.
+                (!keys.is_empty())
+                    .then(|| outside_with_keys(&read, generics, (given, &keys), constants))?
+            })
+    })
 }
 
-/// [`outside_tuple_index`] of the body of the quantifier `node`, on each of its
-/// passes. One over types binds no index, so its body is read once.
-fn outside_on_a_pass(
+/// A quantifier's key, by where it is declared, and the values it takes.
+type KeyValues = (Location, Vec<Argument>);
+
+/// The keys that `read` names of the quantifiers in `condition` around it. One
+/// whose pack is not known is left out, and its index is not told.
+fn keys_named(
+    program: &Program,
+    condition: &SourceUse,
+    read: &SourceUse,
+    of: (&[GenericParameter], &[TypePackArgument]),
+) -> Vec<KeyValues> {
+    let mut named: Vec<KeyValues> = Vec::new();
+    for name in walk::references(read.body(), read.used) {
+        if let Some(Binding::Local { at, .. }) = program.binding_of(read.owner, name)
+            && named.iter().all(|(known, _)| known != at)
+            && let Some(values) = condition
+                .operations()
+                .find(|node| binds_at(node) == Some(*at))
+                .and_then(|node| key_values(program, &node, of))
+        {
+            named.push((*at, values));
+        }
+    }
+    named
+}
+
+/// Where the quantifier `node` declares its name.
+fn binds_at(node: &SourceUse) -> Option<Location> {
+    node.quantifier()?;
+    Some(Location::new(node.at().file, node.quantifier_name()?.span))
+}
+
+/// GEN-17a: the keys that the quantifier `node` visits. `None` for one that is
+/// over no `arg_keys` view, or over that of a pack that is not known.
+fn key_values(
+    program: &Program,
     node: &SourceUse,
-    generics: &[GenericParameter],
-    (given, packs): (&[(Location, &Argument)], &[TypePackArgument]),
-    constants: (&Program, &Constants),
-) -> Option<OutsideTuple> {
-    let program = constants.0;
-    let body = node.iteration_body()?;
+    (generics, packs): (&[GenericParameter], &[TypePackArgument]),
+) -> Option<Vec<Argument>> {
+    let (view, pack) = pack_view(node.iteration_domain()?)?;
     // A program's own `arg_keys` is no pack view.
-    let keyed = pack_view(node.iteration_domain()?).filter(|(view, _)| {
-        view.bare_name() == Some("arg_keys") && program.binding_of(view.owner, view.used).is_none()
-    });
-    let Some((_, pack)) = keyed else {
-        return outside_tuple_index(&body, generics, (given, packs), constants);
-    };
-    let Binding::Local { at, .. } = program.binding_of(pack.owner, pack.used)? else {
+    if view.bare_name() != Some("arg_keys") || program.binding_of(view.owner, view.used).is_some() {
         return None;
-    };
-    let slot = generics.iter().position(|generic| generic.at == *at)?;
+    }
+    let declared = declared_at(program, &pack)?;
+    let slot = generics.iter().position(|generic| generic.at == declared)?;
     let pack = packs.iter().find(|pack| pack.parameter == slot)?;
     // A key that only an instance settles is judged there (GEN-7).
     let keys: &[PackKey] = if exact(pack) {
@@ -351,20 +377,36 @@ fn outside_on_a_pass(
     } else {
         reflected_prefix(pack)
     };
-    let bound = Location::new(node.at().file, node.quantifier_name()?.span);
-    keys.iter().find_map(|key| {
-        let value = match key {
-            PackKey::Name(name) => ConstantValue::Str(name.clone()),
-            PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
-        };
-        // The text is for reports of a constant, and none is made of this one.
-        let key = Argument::Constant(Constant {
-            text: String::new(),
-            value,
-        });
+    keys.iter()
+        .map(|key| {
+            let value = match key {
+                PackKey::Name(name) => ConstantValue::Str(name.clone()),
+                PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
+            };
+            // The text is for reports of a constant, and none is made of this one.
+            Some(Argument::Constant(Constant {
+                text: String::new(),
+                value,
+            }))
+        })
+        .collect()
+}
+
+/// The first index of `read` that is outside its tuple with some choice of a
+/// value for each of `keys`.
+fn outside_with_keys(
+    read: &SourceUse,
+    generics: &[GenericParameter],
+    (given, keys): (&[(Location, &Argument)], &[KeyValues]),
+    constants: (&Program, &Constants),
+) -> Option<OutsideTuple> {
+    let Some(((at, values), rest)) = keys.split_first() else {
+        return requirement_tuple_index(read, generics, given, constants);
+    };
+    values.iter().find_map(|value| {
         let mut nested = given.to_vec();
-        nested.push((bound, &key));
-        outside_tuple_index(&body, generics, (&nested, packs), constants)
+        nested.push((*at, value));
+        outside_with_keys(read, generics, (&nested, rest), constants)
     })
 }
 

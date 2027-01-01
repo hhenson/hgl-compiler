@@ -460,6 +460,48 @@ fn a_pack_key_outside_a_written_tuple_is_reported() {
     }
 }
 
+/// EXPR-7, GEN-10a: a read is tried with the keys it names alone. Six
+/// quantifiers over 20 keys have 64 million passes, which a check of each
+/// would not finish. A read behind them is still judged (#5777).
+#[test]
+fn a_tuple_read_is_tried_with_the_keys_it_names_alone() {
+    let numbers = |count: usize| vec!["1"; count].join(", ");
+    for (inside, arguments, expected) in [
+        ("p0 == p0".to_string(), 20, vec![]),
+        (
+            format!("p0 == p0 || ({})[p5] == 8", numbers(20)),
+            20,
+            vec![],
+        ),
+        (
+            format!("p0 == p0 || ({})[p5] == 8", numbers(20)),
+            21,
+            vec!["type/tuple.index"],
+        ),
+        (
+            format!("p0 == p0 || (({0}), ({0}))[p1][p4] == 8", numbers(20)),
+            2,
+            vec![],
+        ),
+        (
+            format!("p0 == p0 || (({0}), ({0}))[p1][p4] == 8", numbers(20)),
+            3,
+            vec!["type/tuple.index"],
+        ),
+    ] {
+        let nested = (0..6).rev().fold(inside, |body, depth| {
+            format!("any p{depth} in arg_keys(Ts) {{ {body} }}")
+        });
+        let source = format!(
+            "const fn f<...Ts>(xs: ...Ts) -> i64 requires {nested} => 1\n\
+             const fn e() -> i64 => f({})\n",
+            numbers(arguments)
+        );
+        let (codes, report) = reported(&source);
+        assert_eq!(codes, expected, "{source}: {report}");
+    }
+}
+
 /// EXPR-7, GEN-10b, GEN-10d, GEN-17a: the same where the equality binds a
 /// generic parameter, for a struct's pack, and for the positions that a
 /// callback's own pack has in a named pack (#5777).

@@ -111,7 +111,9 @@ pub(crate) use given::{default_failure, fails_when_given, given_to, unvalued_whe
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::{declared_result, may_compare};
-pub(crate) use parts::{ConstantParts, OutsideTuple, outside_literal_tuple, position};
+pub(crate) use parts::{
+    ConstantParts, OutsideTuple, literal_tuple_reads, outside_literal_tuple, position,
+};
 pub(crate) use refusals::{NoDefault, Refused, Repeated, Unvalued, unknown_reason};
 use scalars::{
     displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
@@ -4400,11 +4402,7 @@ pub(crate) fn value_offer_eligible(
 /// compile-time constant, or one not worked out.
 pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
     let operator = BinaryOperator::Equal;
-    let read = |used| {
-        let node = at(scope.program, used).ok()?;
-        Some((node, value(node, None, scope).ok()?))
-    };
-    let value = match equated(operator, read(left)?, read(right)?, scope) {
+    let value = match equated_as_written(left, right, scope)? {
         // OPS-12: by the candidate that the operation selects where it is
         // written as one.
         Ok((left, right)) if waits_for_selection(operator, (&left, &right), scope) => {
@@ -4419,6 +4417,39 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
         ConstantValue::Bool(equal) => Some(equal),
         _ => None,
     }
+}
+
+/// [`equated`] of two operands of `==` read where they are written. `None`
+/// where one is no compile-time constant.
+fn equated_as_written(
+    left: (OwnerId, Use),
+    right: (OwnerId, Use),
+    scope: &Scope,
+) -> Option<Result<(Typed, Typed), Box<Typed>>> {
+    let read = |used| {
+        let node = at(scope.program, used).ok()?;
+        Some((node, value(node, None, scope).ok()?))
+    };
+    Some(equated(
+        BinaryOperator::Equal,
+        read(left)?,
+        read(right)?,
+        scope,
+    ))
+}
+
+/// GEN-3: the values that [`equal`] compares, known but for the generic
+/// parameters in them. `None` where either is not, and where no `==` takes the
+/// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
+/// member with no enum yet (TYPE-7).
+pub(crate) fn compared_operands(
+    left: (OwnerId, Use),
+    right: (OwnerId, Use),
+    scope: &Scope,
+) -> Option<(ConstantValue, ConstantValue)> {
+    let (left, right) = equated_as_written(left, right, scope)?.ok()?;
+    let told = |value: &ConstantValue| worked_out(value) && !contains_unknown(value);
+    (told(&left.value) && told(&right.value)).then_some((left.value, right.value))
 }
 
 /// GEN-3: evaluate a Boolean connective. A missing operand is distinct

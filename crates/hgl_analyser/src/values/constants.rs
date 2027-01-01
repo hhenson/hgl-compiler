@@ -78,54 +78,57 @@ fn given_value_type(
     }
 }
 
+/// What `read` makes of the scope that an operand of a `requires`, written in
+/// `file`, is read in: `given` stands for the declaration's `generics` and for
+/// the keys that quantifiers bind. A key has the type of its value (GEN-10b,
+/// GEN-17). The scope borrows a closure, so it is lent and not returned.
+fn with_operand_scope<R>(
+    file: hgl_source::FileId,
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    (program, constants): (&Program, &Constants),
+    read: impl FnOnce(&Scope) -> R,
+) -> R {
+    read(&Scope {
+        program,
+        file,
+        parameter: &|at| {
+            given_value_type(generics, given, at)
+                .or_else(|| bound_constant_type(program, at, given.iter().copied()))
+        },
+        arguments: given,
+        type_packs: &[],
+        present: &[],
+        constants,
+    })
+}
+
 /// GEN-3: whether two operands of the `requires` of a declaration with
 /// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]). A quantifier's key among `given` has the
-/// type of its value (GEN-10b, GEN-17).
+/// ([`crate::constant::equal`]).
 pub(super) fn equal_operands(
     (left, right): (&SourceUse, &SourceUse),
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
-    (program, constants): (&Program, &Constants),
+    constants: (&Program, &Constants),
 ) -> Option<bool> {
-    let scope = Scope {
-        program,
-        file: left.at().file,
-        parameter: &|at| {
-            given_value_type(generics, given, at)
-                .or_else(|| bound_constant_type(program, at, given.iter().copied()))
-        },
-        arguments: given,
-        type_packs: &[],
-        present: &[],
-        constants,
-    };
-    crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+    with_operand_scope(left.at().file, generics, given, constants, |scope| {
+        crate::constant::equal((left.owner, left.used), (right.owner, right.used), scope)
+    })
 }
 
 /// EXPR-7: a known index in the `requires` `condition` that is outside the
 /// tuple written before it, with `given` in place of the declaration's generic
-/// parameters. A quantifier's key among `given` has the type of its value
-/// (GEN-17).
+/// parameters and of the keys that quantifiers bind.
 pub(super) fn requirement_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
-    (program, constants): (&Program, &Constants),
+    constants: (&Program, &Constants),
 ) -> Option<crate::constant::OutsideTuple> {
-    let scope = Scope {
-        program,
-        file: condition.at().file,
-        parameter: &|at| {
-            given_value_type(generics, given, at)
-                .or_else(|| bound_constant_type(program, at, given.iter().copied()))
-        },
-        arguments: given,
-        type_packs: &[],
-        present: &[],
-        constants,
-    };
-    crate::constant::outside_literal_tuple((condition.owner, condition.used), &scope)
+    with_operand_scope(condition.at().file, generics, given, constants, |scope| {
+        crate::constant::outside_literal_tuple((condition.owner, condition.used), scope)
+    })
 }
 
 /// EXPR-7: the rejection of an index at `at` that selects no element of a
