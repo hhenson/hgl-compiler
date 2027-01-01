@@ -245,6 +245,35 @@ fn turned(side: Side) -> Side {
     }
 }
 
+/// CAP-8, OPS-4, TYPE-7: the level of a log is a member of core's enum, and the number of a
+/// member comes of its place.
+#[test]
+fn a_level_and_a_number_are_of_a_member() {
+    let (text, said) = module(
+        "module m
+enum Side { buy = 4, sell = 7 }
+fn told(x: i64) -> i64 {
+    inject logger
+    when {
+        log_message(logger, logger.level, \"at the level\")
+        return x + convert<i64>(logger.level)
+    }
+}
+fn numbered(side: Side) -> i64 { when { return convert<i64>(side) } }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "::hgl_engine::types::Member::new(3, \"LogLevel.error\")][",
+        ".level() as usize]",
+        "i64::from(([",
+        "([4, 7] as [i64; 2])[(",
+        ").index() as usize]",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
 /// TIME-6: a cell is a field of the piece, made at each start from the settings and the
 /// cells before it. One of a type with no form is named where it stands.
 #[test]

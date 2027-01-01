@@ -25,11 +25,11 @@ use hgl_lower::nodes::{Node, Role, Timer};
 use hgl_lower::store::Keys;
 
 use super::cells::Cells;
-use super::repr::{MEMBER, Repr};
+use super::repr::Repr;
 use super::values::evaluation;
 use super::{Cycle, Writer};
 use crate::composites::PATH;
-use crate::graphs::scalar_type;
+use crate::graphs::{MEMBER, enum_member, scalar_type};
 use crate::program::place;
 
 /// The run, as the body of a hook asks it. `names` keeps this name and the next three from
@@ -347,7 +347,7 @@ impl Writer<'_> {
                 if let Some(of) = &value.member
                     && let Some(kind) = Capability::of(self.lowered.program, &of.of.ty) =>
             {
-                Some(self.run_property(kind, of, value.at))
+                Some(self.run_property(kind, of, &value.ty, value.at))
             }
             K::Ask(EndpointOperation::IsActive, Some(inputs))
                 if let [local] = inputs.as_slice()
@@ -452,8 +452,8 @@ impl Writer<'_> {
         }
     }
 
-    /// CAP-8. A property of a capability.
-    fn run_property(&mut self, kind: Capability, of: &Member, at: Location) -> String {
+    /// CAP-8. A property of a capability, which is of the type `ty`.
+    fn run_property(&mut self, kind: Capability, of: &Member, ty: &Type, at: Location) -> String {
         let program = self.lowered.program;
         let Step::Member(index) = of.step else {
             return self.missing(at, "a property that is not named");
@@ -473,7 +473,7 @@ impl Writer<'_> {
         }
         let from = self.lent(kind, &of.of);
         match (kind, name) {
-            (Capability::Logger, "level") => format!("({from}.level() as usize)"),
+            (Capability::Logger, "level") => self.level(&from, ty, at),
             (Capability::Clock, "evaluation_time" | "next_cycle_evaluation_time") => {
                 format!("{DATETIME}::from_micros({from}.{name}()).unwrap()")
             }
@@ -493,6 +493,25 @@ impl Writer<'_> {
             }
             _ => self.missing(at, format_args!("the property `{name}`")),
         }
+    }
+
+    /// CAP-8. The level of the log `from`, as the member of core's enum `ty` in its place.
+    fn level(&mut self, from: &str, ty: &Type, at: Location) -> String {
+        let program = self.lowered.program;
+        if let Type::Named {
+            module,
+            declaration,
+            ..
+        } = ty
+            && let Detail::Enum(read) = &program.modules[*module].details[*declaration]
+        {
+            let of = (*module, *declaration);
+            let members: Vec<_> = (0..read.members.len())
+                .map(|index| enum_member(program, of, index))
+                .collect();
+            return format!("[{}][{from}.level() as usize]", members.join(", "));
+        }
+        self.missing(at, "the property `level`")
     }
 
     /// A call of one of core's operations on a capability, or of `convert` for the number
@@ -516,7 +535,7 @@ impl Writer<'_> {
                 let logger = self.lent(Capability::Logger, given.subject?);
                 let (level, text) = (given.named("level"), given.named("message"));
                 format!(
-                    "{{ {}{logger}.message(::hgl_engine::Level::of({level}), {text}); }}",
+                    "{{ {}{logger}.message(::hgl_engine::Level::of(({level}).index() as usize), {text}); }}",
                     given.before
                 )
             }
@@ -666,7 +685,7 @@ impl Writer<'_> {
         given
     }
 
-    /// OPS-4, TYPE-7. The number of a member of an enum, which the writer holds by its place.
+    /// OPS-4, TYPE-7. The number of a member of an enum, whose place a `Member` has.
     fn member_number(&mut self, call: &Call, depth: usize) -> Option<String> {
         let [argument] = call.arguments.as_slice() else {
             return None;
@@ -689,9 +708,12 @@ impl Writer<'_> {
         let member = self.value(&argument.value, depth);
         Some(
             if (0..).zip(&numbers).all(|(place, number)| place == *number) {
-                format!("(({member}) as i64)")
+                format!("i64::from(({member}).index())")
             } else {
-                format!("({numbers:?} as [i64; {}])[{member}]", numbers.len())
+                format!(
+                    "({numbers:?} as [i64; {}])[({member}).index() as usize]",
+                    numbers.len()
+                )
             },
         )
     }
