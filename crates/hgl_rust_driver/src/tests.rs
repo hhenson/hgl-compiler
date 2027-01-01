@@ -25,6 +25,7 @@ use hgl_rust::{Crate, File, Test};
 use hgl_source::Span;
 
 use super::*;
+use crate::profile::Profile;
 
 mod generated;
 mod packs;
@@ -84,6 +85,7 @@ impl Checked {
         let prepared = hgl_runner::prepare_all(
             &sources,
             &parsed.files,
+            &parsed.kept,
             &parsed.diagnostics,
             &Selection::default(),
             &[],
@@ -154,18 +156,23 @@ impl Checked {
     }
 
     /// Builds `output` and runs its tests: how many crates were compiled, and
-    /// the outcome and record of each test. The error is that of the build.
+    /// the outcome and ending of each test. The error is that of the build.
     fn run(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, String)>), String> {
+        let (compiled, ran) = self.records(output)?;
+        let ran = ran
+            .into_iter()
+            .map(|(outcome, record)| (outcome, record.ending()));
+        Ok((compiled, ran.collect()))
+    }
+
+    /// As [`Self::run`], with the whole record of each test.
+    fn records(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, TestRecord)>), String> {
         let cases = self.report.cases.iter();
         let cases: Vec<_> = cases
             .map(|case| test_case(case, output, &self.sources))
             .collect();
         let chosen: Vec<_> = cases.iter().collect();
-        let (compiled, ran) = build_and_run(&self.arguments, output, &chosen, true)?;
-        let ran = ran
-            .into_iter()
-            .map(|(outcome, record)| (outcome, record.ending()));
-        Ok((compiled, ran.collect()))
+        build_and_run(&self.arguments, output, &chosen, true)
     }
 
     /// The place of the only statement of test `index`, as a report has it.
@@ -209,6 +216,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
         limits: LimitArgs {
             nesting_limit: limits.nesting,
             tree_depth_limit: limits.tree_depth,
+            lowering: hgl_lower::Limits::default(),
         },
         denied: vec![],
         // `CARGO_BUILD_JOBS` says, which the builder sets.
@@ -317,46 +325,72 @@ fn a_device_name_is_safe_in_a_results_file() {
     assert_eq!(test.stem, "test-con");
 }
 
-/// The level changes generated crates and keeps carried crates at level three.
+/// Each level has one profile, with every setting written. The carried crates
+/// are at level three in each.
 #[test]
-fn optimisation_applies_to_generated_rust_packages() {
+fn optimisation_chooses_the_whole_profile() {
     let output = written_by_hand();
-    for (level, expected) in [
-        (Optimisation::None, 0),
-        (Optimisation::Normal, 2),
-        (Optimisation::Full, 3),
+    for (level, name, settings) in [
+        (
+            Optimisation::None,
+            "dev",
+            "opt-level = 0\nlto = false\npanic = \"unwind\"\noverflow-checks = true\n\
+             debug-assertions = true\ndebug = \"line-tables-only\"\n",
+        ),
+        (
+            Optimisation::Normal,
+            "dev",
+            "opt-level = 2\nlto = false\npanic = \"unwind\"\noverflow-checks = true\n\
+             debug-assertions = true\ndebug = \"line-tables-only\"\n",
+        ),
+        (
+            Optimisation::Full,
+            "release",
+            "opt-level = 3\nlto = true\npanic = \"unwind\"\noverflow-checks = true\n\
+             debug-assertions = false\ndebug = \"line-tables-only\"\ncodegen-units = 1\n",
+        ),
     ] {
-        let manifests = crate::manifests::of(&output, &Default::default(), level);
+        let manifests = crate::manifests::of(&output, &Default::default(), Profile::of(level));
         let root = manifests
             .iter()
             .find(|file| file.path == "Cargo.toml")
             .unwrap();
         let manifest: toml::Table = root.text.parse().unwrap();
-        let profile = &manifest["profile"]["dev"];
-        let packages = &profile["package"];
-        for generated in &output.crates {
-            let override_level = packages
-                .get(generated.name.as_str())
-                .and_then(|package| package.get("opt-level"));
-            assert_eq!(
-                override_level.unwrap_or(&profile["opt-level"]).as_integer(),
-                Some(expected)
-            );
+        let profiles = manifest["profile"].as_table().unwrap();
+        assert_eq!(profiles.len(), 1, "{level:?}");
+        let mut profile = profiles[name].as_table().unwrap().clone();
+        let packages = profile.remove("package");
+        assert_eq!(
+            profile,
+            settings.parse::<toml::Table>().unwrap(),
+            "{level:?}"
+        );
+
+        // No generated crate has a level of its own, and no crate has one in a
+        // release build.
+        let mut expected = toml::Table::new();
+        if level != Optimisation::Full {
+            for runtime in hgl_rust::runtime::CRATES {
+                let own = "opt-level = 3".parse().unwrap();
+                expected.insert(runtime.name.to_string(), toml::Value::Table(own));
+            }
         }
-        for runtime in hgl_rust::runtime::CRATES {
-            assert_eq!(packages[runtime.name]["opt-level"].as_integer(), Some(3));
-        }
+        let packages = packages.map_or_else(toml::Table::new, |packages| {
+            packages.as_table().unwrap().clone()
+        });
+        assert_eq!(packages, expected, "{level:?}");
     }
 }
 
-/// Real Cargo builds at each level produce the same test outcomes.
+/// Real Cargo builds at each level give the same record: what each run
+/// published, and how each test ended.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn generated_rust_runs_at_each_optimisation_level() {
     let directory = scratch();
     shared_runtime::write_to(directory.path());
     let mut checked = Checked::new(directory.path());
-    let (_, expected) = checked.run(&checked.output).unwrap();
+    let (_, expected) = checked.records(&checked.output).unwrap();
     assert!(
         expected
             .iter()
@@ -364,15 +398,12 @@ fn generated_rust_runs_at_each_optimisation_level() {
     );
     for level in [Optimisation::Normal, Optimisation::Full] {
         checked.arguments.optimisation = level;
-        let (_, ran) = checked.run(&checked.output).unwrap();
-        // The test endings include each outcome.
-        assert_eq!(
-            ran.iter().map(|(_, ending)| ending).collect::<Vec<_>>(),
-            expected
-                .iter()
-                .map(|(_, ending)| ending)
-                .collect::<Vec<_>>(),
-        );
+        let (_, ran) = checked.records(&checked.output).unwrap();
+        assert_eq!(ran.len(), expected.len());
+        for ((outcome, record), (_, expected)) in ran.iter().zip(&expected) {
+            assert!(matches!(outcome, CaseOutcome::Passed), "{level:?}");
+            assert_eq!(record, expected, "{level:?}");
+        }
         assert_eq!(checked.run(&checked.output).unwrap().0, 0);
     }
 }
@@ -395,7 +426,8 @@ fn the_manifests_name_every_package_and_its_place() {
          [workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/bench_common\",\n    \
          \"crates/bench_scalar\",\n    \"program\",\n    \"runtime/engine\",\n    \
          \"runtime/test_host\",\n    \"runtime/value_rules\",\n]\n\n\
-         [profile.dev]\nopt-level = 0\npanic = \"unwind\"\ndebug = \"line-tables-only\"\n\n\
+         [profile.dev]\nopt-level = 0\nlto = false\npanic = \"unwind\"\n\
+         overflow-checks = true\ndebug-assertions = true\ndebug = \"line-tables-only\"\n\n\
          [profile.dev.package.hgl_engine]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_test_host]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_value_rules]\nopt-level = 3\n"

@@ -102,7 +102,7 @@ that provide them, such as `lookup.rs`.
 
 For UNIT-11 the driver, the analyser's tests and those of the stages after
 it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
-`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
+`hgl_analyser` makes (#4675). It holds bundled source and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 
@@ -122,9 +122,13 @@ current program.
 
 The first complete, unchanged bundle resolves in isolation through FN-2
 classification. A report, an import or a second module disables reuse.
-The process keeps the selected GEN-14 owners and the frozen declaration
-scope, name bindings, decisions and phases. Assembly still runs on every
-input. A changed attachment, restored core item or colliding core module
+A `Kept` holds the selected GEN-14 owners and the frozen declaration
+scope, name bindings, decisions and phases. Its caller owns it. The
+driver owns one for each program it reads (`Parsed::kept`), which that
+program's rejection cases and replacement reads share. The test helpers that
+analyse many programs each hold theirs in a static, for all the programs of
+the test target. `analyse` uses a new one for each call. Assembly still runs
+on every input. A changed attachment, restored core item or colliding core module
 takes the ordinary path. A user-only TST-13 restoration can reuse the same
 scope. Each program copies the tables, adjusting core's module index in
 both forms of name bindings and GEN-4 operator references.
@@ -1016,7 +1020,8 @@ after the analyser read; the syntax tree stays for the formatter.
 
 It is the module `values` (`crates/hgl_analyser/src/values.rs`, the
 driver): its `Typer` reads one body. `values/typer` holds the reader's
-state and its undo (`Typer::mark`, `Typer::take_back`), and each part of
+state and its undo (`Typer::mark`, `Typer::take_back`), `values/trial`
+runs one tentative reading and takes it back (`Typer::trial`), and each part of
 what it reads is a module of `values/`: `statements`, `expressions`, `symbols`, `calls`,
 `arguments`, `inference`, `operators`, `candidates`, `selected_calls`, `requirements`,
 `call_checks`, `constants`, `lifting`, `control`, `members`, `deltas`,
@@ -1599,9 +1604,9 @@ existing consumer checks. For a literal call, rechecking reaches consumers
 that the declaration already admits with its provisional `i64`; the supplied
 sum of calls using a typed seed and a literal seed gives `4.5` in its `f64`
 instance. Literal-free membership-admitted operator chains keep their
-result consumers too. A literal-call result
-used as another call's argument, or multiplied by another literal-call
-result, can still reject in the declaration (#734). A genuine contextual
+result consumers too. A membership trial types a literal-call result given
+to another call or operator through nine calls below the outermost; a
+deeper one can still reject in the declaration. A genuine contextual
 output is retained before the preliminary input-derived type
 (GEN-2). Fully concrete calls lexically inside generic declarations keep
 their existing request; generic configuration-default metadata is unchanged.

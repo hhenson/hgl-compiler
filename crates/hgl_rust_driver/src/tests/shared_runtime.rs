@@ -1,11 +1,11 @@
 //! The crates that `hgl` carries, built once for the driver's explicit host
 //! target and once for standalone Cargo.
 //!
-//! Each workspace has the same three, at `opt-level = 3`: most of what a test's
-//! build costs. A test gets them with what Cargo made of them, and its own
-//! Cargo then finds them fresh and compiles the generated crates alone. Cargo
-//! names a package by its place in the workspace and dates it by its files'
-//! times, so files with the same times are as good as the build.
+//! Each workspace of a `dev` build has the same three, at `opt-level = 3`: most
+//! of what a test's build costs. A test gets them with what Cargo made of them,
+//! and its own Cargo then finds them fresh and compiles the generated crates
+//! alone. Cargo names a package by its place in the workspace and dates it by
+//! its files' times, so files with the same times are as good as the build.
 //!
 //! A test of a first build, or of what an emitted workspace needs, does not
 //! use them.
@@ -49,7 +49,8 @@ fn build() -> Vec<Built> {
     workspace.write(&nothing).unwrap();
     // The driver's build and one by hand have directories of their own. Each has
     // the jobs of one test's Cargo: a test that needs no copy can run beside it.
-    for command in [cargo::command(root, None), by_hand(root, "build")] {
+    let profile = Profile::of(Optimisation::None);
+    for command in [cargo::command(root, None, profile), by_hand(root, "build")] {
         assert_eq!(said_by(command), "");
     }
     let mut files = Vec::new();

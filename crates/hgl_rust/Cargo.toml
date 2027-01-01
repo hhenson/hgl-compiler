@@ -14,6 +14,7 @@ hgl_lower.workspace = true
 hgl_value_rules.workspace = true
 
 [dev-dependencies]
+hgl_lower = { workspace = true, features = ["test_hooks"] }
 hgl_test_paths.workspace = true
 hgl_lexer.workspace = true
 hgl_parser.workspace = true

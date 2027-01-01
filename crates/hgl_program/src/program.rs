@@ -303,7 +303,8 @@ pub struct Program {
     pub application_views: Vec<Program>,
     /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
     pub dispatch_tables: Vec<DispatchTable>,
-    /// GEN-10b: allowance for the current call's witness searches.
+    /// GEN-10b: counter of the current call's witness searches, read as
+    /// [`Program::witness_paths`] says.
     /// Type-only callback probes also read the program by shared reference.
     pub witness_paths: std::cell::Cell<Option<usize>>,
     /// A declaration contains an overload-dependent static type query (TYPE-18).
@@ -332,6 +333,10 @@ pub struct Program {
     pub comparisons: crate::program_tables::ConstantComparisons,
     /// Float-containment summary for structs after fields resolve (TYPE-1).
     pub float_key_storage: crate::program_tables::Summary<crate::program_tables::FloatStorage>,
+    /// UNIT-13, GEN-13: the fields of each struct constant that a declaration
+    /// names where only a generic argument tells that a struct stands there:
+    /// the `C` of `W<T, C>`. An instance gives the type its fields.
+    pub struct_constants: HashMap<(usize, usize), crate::types::ConstantValue>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,
@@ -1174,6 +1179,7 @@ const _: fn(&Program, &Module) = |program, module| {
         sources: _,
         body_tree: _,
         has_dependent_type_queries: _,
+        struct_constants: _,
         rejected_recursive_fields: _,
         // Declared: summaries of the struct fields, made when first asked for.
         type_value_storage: _,
@@ -1304,7 +1310,9 @@ impl Program {
         &self.dispatch_tables
     }
 
-    /// GEN-10b: what is left of the current call's witness allowance, `None` outside a call.
+    /// GEN-10b: the counter of the current call's witness allowance, `None` outside a
+    /// call. It is one more than the paths that may still start: `Some(1)` says that the
+    /// allowance is used exactly, and `Some(0)` that a path beyond it was refused.
     pub fn witness_paths(&self) -> Option<usize> {
         self.witness_paths.get()
     }
@@ -2379,6 +2387,15 @@ mod tests {
         ($of:ident, slice: $($name:ident),*) => {
             $(assert!(std::ptr::eq($of.$name(), $of.$name.as_slice()), stringify!($name));)*
         };
+        // Both are there, so a method that always gives `None` fails.
+        ($of:ident, option: $($name:ident),*) => {
+            $(assert!(
+                $of.$name()
+                    .zip($of.$name.as_ref())
+                    .is_some_and(|(read, field)| std::ptr::eq(read, field)),
+                stringify!($name)
+            );)*
+        };
         ($of:ident, cell: $($name:ident),*) => {
             $(assert!(std::ptr::eq(&*$of.$name(), &*$of.$name.borrow()), stringify!($name));)*
         };
@@ -2404,8 +2421,25 @@ mod tests {
         let deferred = program.all_deferred_uses();
         assert!(std::ptr::eq(&*deferred, &*program.deferred_uses.borrow()));
         assert_eq!(program.witness_paths(), None);
-        program.witness_paths.set(Some(3));
-        assert_eq!(program.witness_paths(), Some(3));
+    }
+
+    /// GEN-10b: the counter is one more than the paths left, and zero once a path
+    /// beyond the allowance was refused.
+    #[test]
+    fn the_witness_counter_tells_a_used_allowance_from_an_overrun() {
+        let program = Program::default();
+        let limit = TEST_WITNESS_LIMIT.replace(2);
+        {
+            let _allowance = WitnessAllowance::enter(&program);
+            assert_eq!(program.witness_paths(), Some(3));
+            assert!(program.start_witness_path());
+            assert!(program.start_witness_path());
+            assert_eq!(program.witness_paths(), Some(1));
+            assert!(!program.start_witness_path());
+            assert_eq!(program.witness_paths(), Some(0));
+        }
+        assert_eq!(program.witness_paths(), None);
+        TEST_WITNESS_LIMIT.set(limit);
     }
 
     #[test]
@@ -2432,8 +2466,18 @@ mod tests {
         ] {
             *calls = vec![Vec::new()];
         }
-        module.store_body = Some(body.clone());
+        module.store_body = Some(body);
         let at = module.files[0].path_at;
+        module.run_body = Some(Run {
+            real_time: false,
+            locals: Vec::new(),
+            call: crate::hir::Expr::unsettled(
+                crate::hir::ExprKind::Literal(crate::hir::Value::Null),
+                Type::Unknown,
+                at,
+            ),
+            at,
+        });
         module.written = vec![WrittenType {
             at,
             ty: Type::Signal,
@@ -2448,8 +2492,7 @@ mod tests {
             default_selecting, direct_anonymous, graph_return_checks
         );
         reads!(module, cell: warning_reads);
-        assert!(module.run_body().is_none());
-        assert_eq!(module.store_body(), Some(&body));
+        reads!(module, option: run_body, store_body);
         // TYPE-18: the type that typing resolved.
         let written: Vec<_> = module.annotations().map(|written| &written.ty).collect();
         assert_eq!(written, [&Type::TypeValue]);

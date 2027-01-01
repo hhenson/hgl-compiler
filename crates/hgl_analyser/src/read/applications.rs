@@ -673,11 +673,7 @@ impl Reader<'_> {
         let list = generic_list(body, node);
         let name = self.name_of(node);
         if let Some(reports) = self.program.default_type_reports_of(self.owner, node) {
-            for report in reports {
-                if !self.diagnostics.as_slice().contains(report) {
-                    self.diagnostics.emit(report.clone());
-                }
-            }
+            self.diagnostics.extend(reports.iter().cloned());
         }
         let binding = self.binding(node);
         // The type the name is bound to, when it is one. A type is one
@@ -1485,8 +1481,10 @@ impl Reader<'_> {
                     "`{target_name}` takes a value for `{name}`, and `{}` passes on types",
                     self.text(argument)
                 );
-                tries.misplaced.push(self.diagnostics.len());
-                self.argument_kind(argument, Some(message));
+                let at = self.diagnostics.len();
+                if self.argument_kind(argument, Some(message)) {
+                    tries.misplaced.push(at);
+                }
             }
             let start = before;
             before = add(before, (at_least, at_most));
@@ -1537,8 +1535,10 @@ impl Reader<'_> {
             } else if !type_position(self.body(), argument) && !self.indexed_pack(argument) {
                 // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
-                    tries.misplaced.push(self.diagnostics.len());
-                    self.value_in_type_slot(argument, target_name, name);
+                    let at = self.diagnostics.len();
+                    if self.value_in_type_slot(argument, target_name, name) {
+                        tries.misplaced.push(at);
+                    }
                 }
                 if type_slot.is_none()
                     && defers
@@ -1585,8 +1585,10 @@ impl Reader<'_> {
                     // it needs a value. Keep the failed argument open for
                     // error recovery.
                     (ValueNameKind::Constant(_), Some((name, _))) => {
-                        tries.misplaced.push(self.diagnostics.len());
-                        self.value_in_type_slot(argument, target_name, name);
+                        let at = self.diagnostics.len();
+                        if self.value_in_type_slot(argument, target_name, name) {
+                            tries.misplaced.push(at);
+                        }
                         arguments.push(Argument::Type(Type::Unknown));
                     }
                     (ValueNameKind::ContextualReport, _) => {
@@ -1665,14 +1667,14 @@ impl Reader<'_> {
                 // value; where the packs before leave several, every
                 // one of them is a value slot (GEN-14).
                 if is_type && let Some((name, _)) = value_slots {
-                    tries.misplaced.push(self.diagnostics.len());
-                    self.argument_kind(
-                        argument,
-                        Some(format!(
-                            "`{target_name}` takes a value for `{name}`, and `{}` is a type",
-                            self.text(argument)
-                        )),
+                    let at = self.diagnostics.len();
+                    let message = format!(
+                        "`{target_name}` takes a value for `{name}`, and `{}` is a type",
+                        self.text(argument)
                     );
+                    if self.argument_kind(argument, Some(message)) {
+                        tries.misplaced.push(at);
+                    }
                 }
                 arguments.push(Argument::Type(ty));
             }
@@ -1889,27 +1891,30 @@ impl Reader<'_> {
         }
     }
 
-    fn argument_kind(&mut self, argument: Use, message: Option<String>) {
-        if let Some(message) = message {
+    /// Reports `message`, where there is one, as the wrong kind of argument
+    /// (GEN-14). True where that added a report.
+    fn argument_kind(&mut self, argument: Use, message: Option<String>) -> bool {
+        message.is_some_and(|message| {
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_KIND,
                 self.location(argument),
                 message,
                 "GEN-14",
-            ));
-        }
+            ))
+        })
     }
 
-    /// Reports a value that can only land in type slots (GEN-14).
-    fn value_in_type_slot(&mut self, argument: Use, target: &str, parameter: &str) {
+    /// Reports a value that can only land in type slots (GEN-14). True
+    /// where that added a report.
+    fn value_in_type_slot(&mut self, argument: Use, target: &str, parameter: &str) -> bool {
         self.argument_kind(
             argument,
             Some(format!(
                 "`{target}` takes a type for `{parameter}`, and `{}` is a value",
                 self.text(argument)
             )),
-        );
+        )
     }
 
     /// True for the lone name of a local or a parameter, which holds what
@@ -2148,11 +2153,13 @@ impl Reader<'_> {
         else {
             return false;
         };
-        self.program.modules[module].declarations[declaration]
-            .kind
-            .binding_role()
-            .is_some()
-            && self.reads_loop_name(node, |_| true)
+        let kind = self.program.modules[module].declarations[declaration].kind;
+        if kind == DeclarationKind::Operator {
+            // GEN-5: each pass selects its own candidate. A field's name
+            // reaches the candidates' requirements first (#2239).
+            return self.reads_range_name(node);
+        }
+        kind.binding_role().is_some() && self.reads_loop_name(node, |_| true)
     }
 
     /// CTRL-16, GEN-7c, condition 5: a generic argument of a struct can read
@@ -2163,15 +2170,35 @@ impl Reader<'_> {
                 .parent_use(node)
                 .and_then(|applied| self.callable_named(applied))
                 .is_none()
-            && self.reads_loop_name(node, |domain| {
-                matches!(
-                    domain,
-                    Term::Apply {
-                        head: Head::Primitive(Primitive::Range),
-                        ..
-                    }
-                )
-            })
+            && self.reads_range_name(node)
+    }
+
+    /// CTRL-16, TYPE-10, TYPE-11: what the size `node` of a list or a window,
+    /// read as `read`, is where it reads the name of a range: open, for the
+    /// pass that reads the type. `None` for any other size.
+    pub(super) fn range_name_size(
+        &self,
+        node: Use,
+        read: &Result<Typed, Fault>,
+    ) -> Option<ConstantValue> {
+        if !matches!(read, Err(Fault::NotConstant)) || !self.reads_range_name(node) {
+            return None;
+        }
+        self.program.keep_query_source(self.owner, node);
+        Some(ConstantValue::DeferredTypeQuery(self.location(node)))
+    }
+
+    /// Whether `node` reads the name of a loop around it over a range.
+    fn reads_range_name(&self, node: Use) -> bool {
+        self.reads_loop_name(node, |domain| {
+            matches!(
+                domain,
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Range),
+                    ..
+                }
+            )
+        })
     }
 
     /// Whether `node` reads the first name of a loop around it, over a domain
@@ -2221,11 +2248,7 @@ impl Reader<'_> {
         if self.named_type(node)
             && let Some(reports) = self.program.contextual_type_reports_of(self.owner, node)
         {
-            for report in reports {
-                if !self.diagnostics.as_slice().contains(report) {
-                    self.diagnostics.emit(report.clone());
-                }
-            }
+            self.diagnostics.extend(reports.iter().cloned());
         }
         self.note_held(node, expected);
         if place.is_some() {

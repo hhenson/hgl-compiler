@@ -38,8 +38,8 @@ fn started(ticks: i64) -> Book {
 }
 
 /// The most allocations of one of [`ROUNDS`] cycles that each compute so many
-/// members, after as many to grow in. Together they hold no more than before.
-fn most(mut book: Book, computed: usize) -> u64 {
+/// members, after as many to grow in, and the bytes that all of them kept.
+fn most(mut book: Book, computed: usize) -> (u64, i64) {
     let mut round = |now| {
         let (work, made) = counted(|| book.host.cycle(now).unwrap());
         assert_eq!((work.completed, work.pauses), (computed, 0));
@@ -49,21 +49,24 @@ fn most(mut book: Book, computed: usize) -> u64 {
         round(now);
     }
     let made: Vec<_> = (2 + ROUNDS..2 + 2 * ROUNDS).map(round).collect();
-    assert_eq!(made.iter().map(|made| made.bytes).sum::<i64>(), 0);
     book.host.end().unwrap();
-    made.iter().map(|made| made.allocations).max().unwrap()
+    let most = made.iter().map(|made| made.allocations).max().unwrap();
+    (most, made.iter().map(|made| made.bytes).sum())
 }
 
 #[test]
 fn a_steady_tick_of_a_mesh_allocates_no_more_than_it_did() {
-    let made = most(started(2 * ROUNDS), 3);
-    assert!(made <= TICK, "{made} allocations for a tick of three");
+    let (made, bytes) = most(started(2 * ROUNDS), 3);
+    assert!(
+        made <= TICK && bytes == 0,
+        "{made} allocations for a tick of three, {bytes} bytes kept"
+    );
 }
 
 /// As in a `map`.
 #[test]
 fn a_quiet_cycle_of_a_mesh_allocates_nothing() {
-    assert_eq!(most(started(0), 0), 0);
+    assert_eq!(most(started(0), 0), (0, 0));
 }
 
 /// MESH-4. A chain loses its only client, and the next one gets its slots.
