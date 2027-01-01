@@ -240,6 +240,54 @@ fn keyed(x: i64) -> i64 {
     );
 }
 
+/// EXPR-3, TIME-7. A typed key on the way to a place counts the same where the assignment
+/// is typed with a plan and where it is lowered itself (#5559). Only the statement leaves.
+#[test]
+fn a_typed_key_of_a_place_counts_in_a_lowered_assignment_too() {
+    use crate::nodes::Work;
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn assigned(x: i64) -> i64 {
+    when {
+        var held: dict<tuple<i64, i64>, i64> = {(1, 2): x}
+        held[(x, 2)] = 4
+        return held[(1, 2)]
+    }
+}
+fn published(x: i64) -> dict<tuple<i64, i64>, i64> {
+    inject out
+    when { out[(x, 2)] = x }
+}
+",
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    // The keys: three of the local, where it is made, assigned and read, and one of `out`.
+    for (name, place, form, keys) in [
+        ("assigned", 1, "statement set part", 3),
+        ("published", 0, "statement publish", 1),
+    ] {
+        let id = (module, super::declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
+        let mut block = handlers[0].body.code.clone();
+        let mut planned = print::typed_forms_of(&lowered, &block);
+        assert!(
+            planned.contains(&("value make".to_owned(), keys)),
+            "{planned:?}"
+        );
+        assert!(planned.contains(&(form.to_owned(), 1)), "{planned:?}");
+        let statement = &mut block.statements[place];
+        statement.kind = *statement.plan.take().expect("a plan");
+        planned.retain(|(name, _)| name != form);
+        assert_eq!(print::typed_forms_of(&lowered, &block), planned);
+    }
+}
+
 /// Printing a fixture twice gives the same text: nothing printed is an
 /// address or a hash order.
 #[test]

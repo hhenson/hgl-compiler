@@ -9,8 +9,8 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Call, Constant, Flow, Function, Hold, Pass, Raises, Source, Taken, Target, Tested, Value,
-    ValueKind,
+    Call, Collection, Constant, Flow, Function, Hold, Pass, Raises, Source, Taken, Target, Tested,
+    Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 use hgl_lower::reasons::Reason;
@@ -191,10 +191,14 @@ impl<'a> Writer<'a> {
             K::Read(local) if composite => self.whole(*local, at),
             K::Read(local) => {
                 let read = self.read(*local, at);
-                // ERR-12. A read that a test proved present has the payload's type.
+                // ERR-12. A read that a test proved present has the payload's type. That can
+                // be a nullable's change, which is an `Option` too (TYPE-16g).
                 let declared = &self.bindings[*local].ty;
                 if matches!(declared, Type::Nullable(_))
-                    && intrinsic.is_some_and(|read| !matches!(read, Repr::Optional(_)))
+                    && intrinsic.is_some_and(|read| {
+                        !matches!(read, Repr::Optional(_))
+                            || self.repr(declared) == Some(Repr::Optional(Box::new(read.clone())))
+                    })
                 {
                     self.take(read, "value.null", at)
                 } else {
@@ -264,6 +268,12 @@ impl<'a> Writer<'a> {
             K::Format(Ok(plan)) => self.format(plan, at, depth),
             K::Take(taken, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 self.take_result(*taken, of, at, depth)
+            }
+            K::OrNull(of)
+                if let Some(Collection::Received(input)) = of.collection()
+                    && !self.publishes_itself(*input, of) =>
+            {
+                self.received_or_null(*input, at)
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 // TYPE-14. A null that is a success is the null of the place.

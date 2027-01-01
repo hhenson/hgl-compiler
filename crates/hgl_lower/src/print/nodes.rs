@@ -9,7 +9,7 @@ use hgl_diagnostics::Location;
 use super::{Forms, Printer, Typed, UNPLANNED, at};
 use crate::Lowered;
 use crate::code::{
-    Append, Block, Call, Change, Collection, Function, Instance, Otherwise, Over, Place, Raises,
+    Append, Block, Call, Change, Collection, Function, Instance, Move, Otherwise, Over, Raises,
     ResultOp, Source, Statement, StatementKind, Step, Target, Value, ValueKind,
 };
 use crate::nodes::{Demand, Guard, Local, Next, Node, Role, Selects, Stages, Work};
@@ -80,6 +80,22 @@ pub(crate) fn typed_forms(lowered: &Lowered, module: usize) -> Vec<(String, usiz
             printer.function(&mut text, function);
         }
     }
+    table(&typed)
+}
+
+/// The same for the statements of `block` alone.
+#[cfg(test)]
+pub(crate) fn typed_forms_of(lowered: &Lowered, block: &Block) -> Vec<(String, usize)> {
+    let typed = Typed::default();
+    let printer = Printer::new(lowered.program).counting(&typed);
+    let printer = printer.with_instances(&lowered.instances);
+    printer.actions(&mut String::new(), block, 0, true);
+    table(&typed)
+}
+
+/// Each form of `typed` with how many there are, the statements first.
+#[cfg(test)]
+fn table(typed: &Typed) -> Vec<(String, usize)> {
     let of = |what: &str, forms: &RefCell<Forms>| -> Vec<_> {
         let forms = forms.borrow();
         let each = forms.iter();
@@ -481,9 +497,12 @@ impl Printer<'_> {
                 let _ = write!(out, "set #{local} ");
                 self.site(out, value, indent + 2, values);
             }
-            StatementKind::SetPart { local, value, .. } => {
+            StatementKind::SetPart {
+                local, path, value, ..
+            } => {
                 let _ = write!(out, "set part of #{local} ");
                 self.site(out, value, indent + 2, values);
+                self.count_steps(path);
             }
             StatementKind::Do { effect, value } => {
                 let _ = write!(out, "do {effect:?} ");
@@ -565,6 +584,7 @@ impl Printer<'_> {
                 let root = to.root.map(|id| format!("#{id}")).unwrap_or_default();
                 let _ = write!(out, "publish out{root} whole ");
                 self.site(out, value, indent + 2, values);
+                self.count_steps(&to.path);
             }
             StatementKind::Let { local, bind, value } => {
                 let _ = write!(out, "let #{local} {bind:?} ");
@@ -585,16 +605,9 @@ impl Printer<'_> {
     /// Count the typed forms in the plan of a typed statement. The dump shows none of it.
     fn count_statement_plan(&self, statement: &Statement) {
         let plan = statement.action();
-        match plan {
-            StatementKind::Typed(_) => return,
-            StatementKind::SetPart { path, .. }
-            | StatementKind::Publish {
-                to: Place { path, .. },
-                ..
-            } => self.count_steps(path),
-            _ => {}
+        if !matches!(plan, StatementKind::Typed(_)) {
+            self.action(&mut String::new(), statement, plan, 0, true);
         }
-        self.action(&mut String::new(), statement, plan, 0, true);
     }
 
     /// The same for the plans of a typed value.
@@ -628,8 +641,25 @@ impl Printer<'_> {
             Some(Collection::Delta(properties)) => {
                 properties.iter().for_each(|(_, from)| inside(from));
             }
-            Some(Collection::Invalidate(Some(key))) => inside(key),
-            Some(Collection::Invalidate(None) | Collection::Received(_)) | None => {}
+            Some(Collection::Moves(moves)) => {
+                for one in moves {
+                    match one {
+                        Move::Part(_, change) => inside(change),
+                        Move::Element(position, change) => {
+                            inside(position);
+                            inside(change);
+                        }
+                        Move::Lost(parts) => inside(parts),
+                    }
+                }
+            }
+            Some(Collection::Published(Some(of)) | Collection::Invalidate(Some(of))) => inside(of),
+            Some(
+                Collection::Published(None)
+                | Collection::Invalidate(None)
+                | Collection::Received(_),
+            )
+            | None => {}
         }
         // A part and a member of one value share its indexes and keys.
         if let Some(member) = value.member() {
@@ -640,7 +670,8 @@ impl Printer<'_> {
         }
     }
 
-    /// The same for the indexes and keys on the way to a part.
+    /// The same for the indexes and keys on the way to a part, which the dump does not
+    /// show.
     fn count_steps(&self, path: &[Step]) {
         for step in path {
             if let Step::Position(value) | Step::Key(value) = step {

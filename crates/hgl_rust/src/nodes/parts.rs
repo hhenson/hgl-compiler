@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{PartEqualities, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Constant, Make, Part, Step, Value, ValueKind};
+use hgl_lower::code::{Collection, Constant, Make, Part, Step, Value, ValueKind};
 use hgl_lower::nodes::{Input, Role};
 use hgl_lower::types::fields_of;
 
@@ -584,7 +584,11 @@ impl Writer<'_> {
             ValueKind::Do(..) | ValueKind::Read(_) => true,
             // EXPR-7, FN-1. A part of a local and what a function gives.
             ValueKind::Call(_) => self.one_form(&value.ty),
-            _ => value.member().is_some() && self.one_form(&value.ty),
+            _ => {
+                // END-3. An `atomic` publishes its whole value.
+                let received = matches!(value.collection(), Some(Collection::Received(_)));
+                (value.member().is_some() || received) && self.one_form(&value.ty)
+            }
         }
     }
 
@@ -806,7 +810,7 @@ fn connection(ty: &Type, shape: &Shape) -> String {
 }
 
 /// Whether `index` is written out.
-fn literal(index: &Value) -> bool {
+pub(super) fn literal(index: &Value) -> bool {
     matches!(
         index.kind,
         ValueKind::Literal(Constant::Written(Literal::Int(_)))

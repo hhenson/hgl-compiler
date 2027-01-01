@@ -80,7 +80,7 @@ mod tests;
 
 pub use nodes::{functions, nodes};
 #[cfg(test)]
-pub(crate) use nodes::{node_actions, node_headers, typed_forms};
+pub(crate) use nodes::{node_actions, node_headers, typed_forms, typed_forms_of};
 
 /// The spaces each level of a child graph adds.
 const INDENT: usize = 2;
