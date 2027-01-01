@@ -171,6 +171,13 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A struct that value code can hold as a whole is written there, though no connection of it
+  is: one with a list, a nullable or a window field, the window as a list (TYPE-11). A
+  connection of it is reported where it stands. A struct is reported at its declaration
+  only where both checks fail: value code cannot hold it as a whole, and a connection of it
+  cannot be written. An abstract struct with a list field fails both; one of scalars alone
+  has a connection, and so has one of scalars past the size limits of a value (#5367).
+  Tested in `every_other_struct_form_is_named` and `a_struct_is_held_as_a_whole`.
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
 - Value code puts together and reads a struct or a tuple of any ordinary values, a
@@ -820,7 +827,8 @@ analyser: partial
 
 lowering: partial
 
-- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark.
+- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark. That mark is for the same T. A connection of a struct that inherits from T has none, and `Builder::connection` finds it by the struct's parents: a `Round` given for a `Shape?` is the same view (TYPE-3, #5369). Tests: `a_composite_connection_is_widened_to_its_nullable` of `emit/nullable_structs.rs`, `given.nullables`.
+- Left: a `Round` that a `map` gives to a child's `Shape?` is not tested.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -1074,6 +1082,7 @@ analyser: partial
 - An inherited operator default reconstructs the public operator’s bound pack from its tuple argument, including for a selected candidate with no generic parameters (GEN-6). Its query agrees with a body query, and explicit configuration bypasses the default.
 - Type constants compare and form collection keys by canonical type identity (GEN-13), independently of their text. The type of a value annotated `any` is `any`.
 - A generic-type diagnostic writes a constant argument by its canonical value, the spelling a Type's conversion gives (FMT-5): `W<5m>` for `W<300s>` (a duration as FMT-5 writes it, in its largest units: `1h30m`, `1s500ms`, `-250ms`, `0s`), `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, and the source text where no value is known (#909).
+- A `str` argument, alone or inside a list, a tuple, a set or a dictionary, is written as its literal with FMT-5's escapes, `Named<"\u{0}">`. Test `str_arguments_have_the_escapes_of_a_literal_in_type_text` (#1667).
 - Constant set arguments use EXPR-9 braces in type text, including `Tab<{"a", "b"}>`, `Tab<{"a",}>` and `Tab<{,}>`. Tested in `hgl_program` (#4620).
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields and parents, native properties, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
 - Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13). A declared type that names a struct without generic arguments depends on the struct's omitted generic defaults (GEN-2), not its field types, the same as the spelled default (#1198).
@@ -1084,7 +1093,7 @@ analyser: partial
 hgraph: partial
 
 - Emits ordinary Type values, equality, inequality, set elements and dictionary keys. Core's native conversion returns canonical diagnostic spelling (FMT-5). Queries in constants, parameter and field defaults, generic functions, node handlers and graph composition execute without evaluating the operand.
-- Emits `Type`-valued generic struct parameters and applications as C++23 structural `hglrt::type_tag` non-type template arguments carrying canonical type identity, preserving distinct cross-module declaration identities and generic forwarding (GEN-13). A `str` or `duration` value parameter takes the same tag, its identity the value's key and its spelling FMT-5's, so a local of `Two<"x, y", "z">` or `Timed<5m>` is written and its type text is the one a direct `type(...)` gives (#1676). Scope: an ordinary value (a local, a `const fn` parameter or return, a field); the connection gate still declines a temporal value of a struct with such an argument (`the hgraph target does not write a temporal value of ...`). Limits: a `str` is written with Rust's `Debug` escapes, which are not HGL's literal writer (U+0000 is `\0`, #1667), in the key and in the text.
+- Emits `Type`-valued generic struct parameters and applications as C++23 structural `hglrt::type_tag` non-type template arguments carrying canonical type identity, preserving distinct cross-module declaration identities and generic forwarding (GEN-13). A `str` or `duration` value parameter takes the same tag, its identity the value's key and its spelling FMT-5's, so a local of `Two<"x, y", "z">` or `Timed<5m>` is written and its type text is the one a direct `type(...)` gives (#1676). Scope: an ordinary value (a local, a `const fn` parameter or return, a field); the connection gate still declines a temporal value of a struct with such an argument (`the hgraph target does not write a temporal value of ...`). The text of a `str` has FMT-5's escapes; its key is not text and may differ. Tested in `demo.type_values`.
 - Ordinary structs holding Type retain their value layout and omit auxiliary delta layouts under the proposed TYPE-16 rule. Storage dependencies are computed once after fields resolve and reused across emitted modules. Indexed dependencies retain their source keys and use concrete generic/pack projection at each application; unselected Type members do not count as stored. The existing GEN-13 instance/type-size bounds produce a checked limit result and a source diagnostic or clean target decline.
 - Reflected types print key paths in declaration order and temporal arguments by value (TYPE-25.6, FMT-5, TEN-9). Tested in `demo.type_values`.
 - Enum generic arguments use their declared enum name in text; qualified identity remains separate, including inside compound constant arguments.
