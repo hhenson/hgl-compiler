@@ -1324,8 +1324,8 @@ test t { eval again([{1,}]) }
 #[test]
 fn a_refusal_of_lowering_names_its_issue() {
     let source = "module m
-const fn sum(a: i64, b: i64) -> i64 => a + b
-fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
+fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
 ";
     let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
     lowered(&[("m.hgl", source)], |lowered| {

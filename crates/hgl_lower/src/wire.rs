@@ -25,7 +25,7 @@ pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub(crate) use mapping::split_set;
-pub use mapping::{Binding, Join, KeyedMap, MapInput, MapSource, Parent, Reduction};
+pub use mapping::{Binding, FixedFold, Join, KeyedMap, MapInput, MapSource, Parent, Reduction};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
@@ -286,6 +286,9 @@ pub struct Call {
     /// GEN-39e: what the call chooses, where its callee is a dispatch. That
     /// has no code of its own: a target runs one of the arms.
     pub dispatch: Option<Box<Dispatched>>,
+    /// RED-3, RED-5: what the callee combines, where that is core's own fold over a list
+    /// of a fixed size. A target that runs the callee's body does not need it.
+    pub fold: Option<Box<FixedFold>>,
 }
 
 impl Call {

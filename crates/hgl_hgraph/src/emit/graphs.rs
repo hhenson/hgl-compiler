@@ -1024,6 +1024,15 @@ impl<'a> Printer<'a> {
             Step::Choice(choice) => return emitter.composed_if(scope, choice, demand),
             Step::Block(block) => Self::block(emitter, scope, block, demand)?,
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, map)),
+            // RED-4: hgraph has no fold over the values of a dictionary here yet (#370).
+            Step::Reduction(fold)
+                if matches!(fold.list.binding.ty.omission_removed(), Type::Dict { .. }) =>
+            {
+                Ports::single(emitter.missing_reason(
+                    fold.at,
+                    reasons::with(&hgl_lower::reasons::COLLECTION_CALL, &[&"reduce"]),
+                ))
+            }
             Step::Reduction(fold)
                 if [&fold.member, fold.gives.ty(&scope.body.locals)]
                     .iter()
