@@ -1050,6 +1050,66 @@ const fn g(x: dict<str, dict<str, str>>) -> i64 => ap(fn(v) => (v, v), x)
     }
 }
 
+/// GEN-34.5, GEN-35.1: a function given by its name takes no type from
+/// `dict<K, Ps[a]>` either, until something else resolves K.
+#[test]
+fn a_bare_function_waits_for_an_alternative_with_two_open_types() {
+    const EACH: &str = "each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} }";
+    let program = |generics: &str, result: &str, condition: &str, call: &str| {
+        module(&format!(
+            "const left: str = \"u\"\n\
+             const fn same<T>(v: T) -> T => v\n\
+             const fn text<T>(v: T) -> str => \"a\"\n\
+             const fn last<T>(u: i64, v: T) -> T => v\n\
+             const fn both<S, T>(u: S, v: T) -> T => v\n\
+             operator pick<T>(v: T) -> T\n\
+             impl const fn pick(v: str) -> str => v\n\
+             const fn ap<{generics}, ...Ps, ...As>(f: const fn(...{{Ps}}) -> {result}, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => 1\n\
+             const fn g(x: dict<str, str>, y: dict<str, i64>, z: dict<str, f64>) -> i64 => {call}\n"
+        ))
+    };
+    // GEN-10b.2: an `any` with an alternative that does not name K binds no K.
+    let unnamed = format!("{EACH} && {}", EACH.replacen("each", "any", 1));
+    for (condition, call) in [
+        (EACH, "ap(same, x)"),
+        (EACH, "ap(pick, x)"),
+        (&*unnamed, "ap(same, x)"),
+    ] {
+        let open = program("K", "K", condition, call);
+        let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+        assert_eq!(
+            codes,
+            ["type/generic.unresolved"],
+            "{condition}: {call}: {}",
+            open.report
+        );
+    }
+
+    let any = format!("{EACH} && any a in arg_keys(As) {{ As[a] == dict<K, Ps[a]> }}");
+    let equal = format!("K == str && {EACH}");
+    // GEN-3c.1: an equality gives no alternatives, and states K for `v`.
+    let stated = format!("As[left] == dict<K, Ps[left]> && {EACH}");
+    for (generics, result, condition, call, expected) in [
+        ("K", "K", &*any, "ap(same, x)", &["str"][..]),
+        ("K", "K", &*equal, "ap(same, x)", &["str"]),
+        ("K", "K", &*equal, "ap(pick, x)", &["str"]),
+        // GEN-34.3: the result that the function declares gives K.
+        ("K", "K", EACH, "ap(text, y)", &["i64"]),
+        // The declared type of `u` leaves K alone to resolve there.
+        ("K, R", "R", EACH, "ap(last, y, z)", &["i64", "f64"]),
+        ("K, R", "R", &*stated, "ap(both, y, z)", &["i64", "f64"]),
+    ] {
+        let checked = program(generics, result, condition, call);
+        assert!(
+            checked.findings.is_empty(),
+            "{condition}: {call}: {}",
+            checked.report
+        );
+        assert_eq!(inputs(&checked, "g"), expected, "{condition}: {call}");
+    }
+}
+
 /// EXPR-5, GEN-34.3: a `map` of many arguments does not try each way to split
 /// them. The candidate for nullable inputs refuses all of them, and so does
 /// every keyed candidate where the written `key` is of another type: 2^24
