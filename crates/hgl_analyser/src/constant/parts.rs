@@ -33,6 +33,7 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
+use super::computed::failure;
 use super::{
     At, Comparison, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Scope, Typed, bound,
     fit, fits, module_constant, name, names_constant_of, operand, value, written_inputs,
@@ -42,7 +43,7 @@ use crate::body::terms::{
     Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
 };
 use crate::body::walk::{self, own};
-use crate::body::{Slot, Term, Use, WrittenForm};
+use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
     Form, constant_expression, constant_type, default_of, generic_forms, type_input, type_parts,
 };
@@ -82,6 +83,33 @@ impl Step {
     /// read that takes it (ERR-9).
     fn fails(&self) -> bool {
         matches!(self, Step::Entry(key) if key.failed)
+    }
+}
+
+/// EXPR-7, TYPE-14: what a read of a part of the type `ty` is known to be
+/// while it is held.
+fn projection_of(ty: &Type) -> ProjectionType {
+    ProjectionType {
+        nullable: matches!(ty, Type::Nullable(_)),
+        boxed: ty.is_any_box(),
+        dictionary: None,
+    }
+}
+
+/// LEX-12: `read`, a part of a base, with whether its evaluation needs the
+/// offset that an index (`keys`) or the base needs. A known part can settle
+/// independently. An unresolved projection still needs its base's offset.
+fn projected(mut read: Typed, (keys, base): (bool, bool)) -> Typed {
+    read.needs_offset |= keys || base && !super::worked_out(&read.value);
+    read
+}
+
+/// The read `held` of a part of the type `ty`, which is no constant where it
+/// has no value.
+fn held_read(held: ConstantValue, ty: Type, offsets: (bool, bool)) -> Result<Typed, Fault> {
+    match held {
+        ConstantValue::Unevaluated => Err(Fault::NotConstant),
+        held => Ok(projected(Typed::of(held, Some(ty)), offsets)),
     }
 }
 
@@ -380,52 +408,75 @@ fn reads_a_required_literal(at: At) -> bool {
 
 /// What the read `at` of [`reads_a_required_literal`] comes to, or the
 /// literal itself where `at` is that. An index or an element that names a
-/// generic parameter with no argument yet keeps the read (GEN-3c).
+/// generic parameter with no argument yet keeps the read (GEN-3c). An index
+/// of a tuple that is not known yet selects no type, and is
+/// [`Fault::NotConstant`]; one outside the tuple fails
+/// ([`outside_literal_tuple`]).
 fn entry_of_literal(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let Some((base, step)) = step(at, scope)? else {
         return value(at, None, scope);
     };
     let of = entry_of_literal(base, scope)?;
-    let Step::Entry(key) = step else {
+    let Step::Entry(key) = &step else {
         return Err(Fault::NotConstant);
     };
-    if !index(&key) {
+    if !index(key) {
         return Err(Fault::NotConstant);
     }
     let ty = match (of.ty(), &key.value) {
-        (Some(Type::List { element, .. }), _) => Some(&**element),
+        (Some(Type::List { element, .. }), _) => &**element,
         // EXPR-7: a tuple's index selects the element's type.
         (Some(Type::Tuple(types)), ConstantValue::Int(index)) => {
-            position(*index, types.len()).map(|index| &types[index])
+            match position(*index, types.len()) {
+                Some(index) => &types[index],
+                None => return Ok(failure(None)),
+            }
         }
-        _ => None,
+        _ => return Err(Fault::NotConstant),
     };
-    let ty = ty
-        .filter(|ty| !super::partly_unknown(ty))
-        .ok_or(Fault::NotConstant)?
-        .clone();
-    // ERR-9: the list and the index are evaluated before the read, which
-    // fails outside the list.
-    if of.failed || key.failed || matches!(of.value.entry(&key.value), Selected::Outside) {
-        return Ok(Typed {
-            failed: true,
-            ..Typed::unevaluated(Some(ty))
-        });
-    }
-    let projection = ProjectionType {
-        nullable: matches!(ty, Type::Nullable(_)),
-        boxed: ty.is_any_box(),
-        dictionary: None,
-    };
-    let read = ConstantValue::entry_of(&of.value, &key.value, projection);
-    if matches!(read, ConstantValue::Unevaluated) {
+    if super::partly_unknown(ty) {
         return Err(Fault::NotConstant);
     }
-    // LEX-12: as for a part of a named constant.
-    let needs_offset = key.needs_offset || of.needs_offset && !super::worked_out(&read);
-    let mut read = Typed::of(read, Some(ty));
-    read.needs_offset |= needs_offset;
-    Ok(read)
+    // ERR-9: the list and the index are evaluated before the read, which
+    // fails outside the list.
+    if of.failed || step.fails() || matches!(of.value.entry(&key.value), Selected::Outside) {
+        return Ok(failure(Some(ty)));
+    }
+    let held = step.project(&of.value, projection_of(ty));
+    held_read(held, ty.clone(), (key.needs_offset, of.needs_offset))
+}
+
+/// EXPR-7: the first index in the `requires` written at `used` that is known
+/// and outside the tuple written before it, and that tuple's length.
+pub(crate) fn outside_literal_tuple(
+    used: (OwnerId, Use),
+    scope: &Scope,
+) -> Option<(Location, u64)> {
+    let root = super::at(scope.program, used).ok()?;
+    walk::written(root.body, [root.used])
+        .into_iter()
+        .find_map(|written| {
+            let at = root.to(Use {
+                term: written.term,
+                at: written.site,
+            });
+            if !reads_a_part(at) || !reads_a_required_literal(at) {
+                return None;
+            }
+            let (base, Step::Entry(key)) = step(at, scope).ok()?? else {
+                return None;
+            };
+            let of = entry_of_literal(base, scope).ok()?;
+            let (Some(Type::Tuple(types)), ConstantValue::Int(position_of)) = (of.ty(), &key.value)
+            else {
+                return None;
+            };
+            if !index(&key) || position(*position_of, types.len()).is_some() {
+                return None;
+            }
+            let written = at.to(operand(at, Operand::Key)?.value);
+            Some((written.location(scope.file), types.len() as u64))
+        })
 }
 
 /// True where the expression `at` names a parameter or another local.
@@ -458,10 +509,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // ERR-9: an index whose evaluation fails, `XS[XS[9]]`, fails the read.
     if steps.iter().any(Step::fails) {
         let ty = type_of_read(declared(base, scope), &mut steps, scope).map(|(ty, _)| ty);
-        return Ok(Typed {
-            failed: true,
-            ..Typed::unevaluated(ty)
-        });
+        return Ok(failure(ty.as_ref()));
     }
     // EXPR-7, LEX-12: every index is evaluated. Keep its dependency
     // before fitting dictionary keys or consuming the steps in followed.
@@ -480,10 +528,9 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // containing list or tuple gave it a nullable place.
     let mut held = root.value.clone();
     for (index, step) in steps.iter().enumerate().rev() {
-        let projection = ProjectionType {
-            nullable: index == 0 && matches!(ty, Type::Nullable(_)),
-            boxed: index == 0 && ty.is_any_box(),
-            dictionary: None,
+        let projection = match index {
+            0 => projection_of(&ty),
+            _ => ProjectionType::default(),
         };
         let mut selected = step.project(&held, projection);
         // GEN-8, EXPR-7: keep the entries for folding once a generic key
@@ -510,20 +557,14 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         }
         held = selected;
     }
-    // LEX-12: a known field can settle independently. An unresolved
-    // projection still needs its base's offset.
-    let projected = |mut read: Typed| {
-        read.needs_offset |=
-            key_needs_offset || (root.needs_offset && !super::worked_out(&read.value));
-        read
-    };
+    let offsets = (key_needs_offset, root.needs_offset);
     let depth = scope.constants.depth.get();
     if depth < DEPTH {
         scope.constants.depth.set(depth + 1);
         let read = followed(root.value, steps, (&ty, &held), scope);
         scope.constants.depth.set(depth);
         if let Some(read) = read? {
-            return Ok(projected(read));
+            return Ok(projected(read, offsets));
         }
     }
     let held = match held {
@@ -536,10 +577,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         }
         held => held,
     };
-    match held {
-        ConstantValue::Unevaluated => Err(Fault::NotConstant),
-        held => Ok(projected(Typed::of(held, Some(ty)))),
-    }
+    held_read(held, ty, offsets)
 }
 
 /// The type of what `steps`, the last first, take of a value whose place has
@@ -1417,10 +1455,7 @@ fn followed(
     scope: &Scope,
 ) -> Result<Option<Typed>, Fault> {
     let program = scope.program;
-    let failed = Typed {
-        failed: true,
-        ..Typed::unevaluated(Some(ty.clone()))
-    };
+    let failed = failure(Some(ty));
     let mut source = Source::Value(root);
     // An expression that is reached again reads itself, through a constant
     // (UNIT-13) or a default (UNIT-8), which is reported there. Any other
@@ -1594,10 +1629,7 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
         Err(_) => return Err(Fault::Reported),
     };
     if read.failed {
-        return Ok(Some(Typed {
-            failed: true,
-            ..Typed::unevaluated(Some(ty.clone()))
-        }));
+        return Ok(Some(failure(Some(ty))));
     }
     let read = super::computed::placed(read, ty, scope).map_err(|_| Fault::Reported)?;
     // The default of a generic struct's field may name the struct's own

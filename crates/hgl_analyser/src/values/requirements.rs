@@ -128,7 +128,7 @@ use hgl_source::FileId;
 use super::Typer;
 use super::call_terms::Wanted;
 use super::candidates::{Given, unreadable};
-use super::constants::equal_operands;
+use super::constants::{equal_operands, outside_tuple, requirement_tuple_index};
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
 use super::forwarded_packs::visit_anonymous_bodies;
@@ -852,6 +852,14 @@ impl<'a> Typer<'a> {
                 LAW_UNKNOWN,
             ));
         }
+        if let Some(parameters) = holds::condition_parameters(program, callee)
+            && parameters.len() == generics.len()
+        {
+            let given: Vec<_> = generics.iter().cloned().map(Some).collect();
+            if let Some(report) = self.outside_written_tuple(at, callee, parameters, &given) {
+                return report;
+            }
+        }
         if let Some(why) = unvalued
             && !passes_on(generics, &self.env.generic_locations())
         {
@@ -861,6 +869,33 @@ impl<'a> Typer<'a> {
             && self.solver.misdeclared() == misdeclared
             && !rejected_where_written(self.results.diagnostics, condition))
         .then(|| unjudged(program, callee, at, condition))
+    }
+
+    /// EXPR-7: whether an index in the `requires` of `callee` is outside the
+    /// tuple written before it, with what the call or application at `at` has
+    /// `found`. It holds the rejection, or `None` where the index names no
+    /// parameter and is rejected where it is written (ERR-9).
+    pub(super) fn outside_written_tuple(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[GenericParameter],
+        found: &[Option<Argument>],
+    ) -> Option<Option<Diagnostic>> {
+        let program = self.env.program;
+        let condition =
+            program.modules[callee.0].declarations[callee.1].written_condition(program)?;
+        let outside = |given: &[(Location, &Argument)]| {
+            requirement_tuple_index(&condition, generics, given, (program, &self.constants))
+        };
+        let arguments = solving::trial_arguments(generics, found);
+        let own = generics.iter().map(|generic| generic.at);
+        let given: Vec<_> = own.zip(&arguments).collect();
+        let (written, length) = outside(&given)?;
+        Some(outside(&[]).is_none().then(|| {
+            outside_tuple(at, Some(length))
+                .with_related(written, "the index, with the arguments given here")
+        }))
     }
 
     /// GEN-7b, GEN-7e: a call at `at` whose `requires`, `condition`, holds
@@ -1589,6 +1624,13 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             });
         for (declaration, generics, clause) in conditions {
             let file = module.files[declaration.file].file;
+            // EXPR-7: an index that names no parameter is judged here.
+            let constants = crate::constant::Constants::default();
+            if let Some((at, length)) =
+                requirement_tuple_index(&clause, generics, &[], (program, &constants))
+            {
+                diagnostics.emit(outside_tuple(at, Some(length)));
+            }
             let uncallable = |name: &TokenSite, rule| {
                 crate::local_error(
                     Category::Constraint,

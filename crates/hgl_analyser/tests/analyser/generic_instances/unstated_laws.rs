@@ -174,6 +174,7 @@ fn a_callback_pack_and_a_stated_law_supply_a_dependent_value() {
         ("[law][m]", true),
         ("[!law, law][m]", false),
         ("([!law, law])[m - 1]", true),
+        ("(1, !law)[m + 1]", false),
         ("[[!law], [law]][m][0]", false),
     ] {
         for requires in [
@@ -222,6 +223,48 @@ fn an_entry_of_a_written_list_binds_and_tests() {
             .map(|finding| finding.code.as_str())
             .collect();
         assert_eq!(codes, [code], "{call}: {}", checked.report);
+    }
+}
+
+/// GEN-3c.1, EXPR-7: an argument the call has resolved is a known position of
+/// a tuple, and selects the element's type. One outside the tuple is rejected
+/// at the call, and where it is written if it names no parameter (#3891).
+#[test]
+fn a_known_index_of_a_written_tuple_selects_its_entry() {
+    let pick =
+        "const fn pick<const m: i64, const k: i64>() -> i64 requires k == (true, 5)[m] => k\n";
+    let flag =
+        "const fn flag<const m: i64, const k: bool>() -> bool requires k == (true, 5)[m] => k\n";
+    let fixed = "const fn fixed<const k: i64>() -> i64 requires k == (true, 5)[2] => k\n";
+    for (source, codes) in [
+        (
+            format!("{pick}const fn a() -> i64 => pick<1>() + pick<-1>() + pick<1, 5>()\n"),
+            vec![],
+        ),
+        (format!("{flag}const fn a() -> bool => flag<0>()\n"), vec![]),
+        (
+            format!("{pick}const fn a() -> i64 => pick<1, 6>()\n"),
+            vec!["constraint/requires.unmet"],
+        ),
+        (
+            format!("{pick}const fn a() -> i64 => pick<2>()\n"),
+            vec!["type/tuple.index"],
+        ),
+        (
+            format!("{pick}const fn a() -> i64 => pick<-3, 5>()\n"),
+            vec!["type/tuple.index"],
+        ),
+        (fixed.to_string(), vec!["type/tuple.index"]),
+        (
+            format!("{fixed}const fn a() -> i64 => fixed() + fixed<5>()\n"),
+            vec!["type/tuple.index"],
+        ),
+    ] {
+        let checked = module(&source);
+        let found: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(found, codes, "{source}: {}", checked.report);
     }
 }
 
