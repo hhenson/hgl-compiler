@@ -238,6 +238,38 @@ pub(super) fn may_compare(
     operands: [&Type; 2],
     candidates: &Candidates,
 ) -> bool {
+    may_compare_by(program, equality, operands, candidates, &|_, _| true)
+}
+
+/// TYPE-8, OPS-2, GEN-5l: whether `==` or `!=` of two required boxes, `any`,
+/// may select a candidate that a program declares, where `operands` are the
+/// types of the boxes or of what they hold. An `eq_` or a `ne_` of two `any?`
+/// widens both boxes, and core's takes them as they are, so it is not selected.
+/// A `compare_` of two `any?` counts: it may give `any` an order, which core's
+/// `==` then reads (OPS-12).
+pub(super) fn may_compare_required_boxes(
+    program: &Program,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    let order = compare_operator(program);
+    // A part that is an `any?` itself is taken as it is.
+    let optional_part = |part: &Type| matches!(part, Type::Nullable(_)) && part.is_any_box();
+    let holds_optional = (operands.iter()).any(|ty| ty.any_part(&optional_part, &|_| false));
+    may_compare_by(program, true, operands, candidates, &|operator, body| {
+        holds_optional || Some(operator) == order || !takes_optional_boxes(body)
+    })
+}
+
+/// [`may_compare`] with the candidates that `counts` keeps, each given with the
+/// operator it implements.
+fn may_compare_by(
+    program: &Program,
+    equality: bool,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+    counts: &dyn Fn(Id, &OwnerBody) -> bool,
+) -> bool {
     let name = match equality {
         // `ne_` and `eq_`, and `compare_` beside them.
         true => BinaryOperator::NotEqual,
@@ -256,6 +288,7 @@ pub(super) fn may_compare(
                 let parameters = &body.declaration.parameters;
                 let alone = takes_with(program, operator, (of, body), &[]);
                 alone
+                    && counts(operator, body)
                     && parameters.iter().zip(operands).all(|(parameter, ty)| {
                         let taken = parameter
                             .annotation
@@ -306,12 +339,7 @@ pub(crate) fn takes_with(
         .collect();
     (packed || further.all(supplied))
         && options_supplied(program, operator, (of, candidate), given) != Some(false)
-        && (declaration.generics.iter()).all(|generic| {
-            generic.policy != Policy::GenericValue
-                || names(given, generic)
-                || default_of(candidate, generic).is_some()
-                || may_resolve(program, (of, candidate), generic, &inputs)
-        })
+        && may_resolve_all(program, (of, candidate), given, &inputs)
 }
 
 /// FN-19, GEN-10: whether the parameter pack `pack` of `candidate` may take no
@@ -335,83 +363,131 @@ fn names(given: &[&str], binder: &Binder) -> bool {
     (binder.name.as_ref()).is_none_or(|name| given.contains(&&*name.text))
 }
 
-/// GEN-2b: whether something other than its name in a call may give the generic
-/// value parameter `generic` of a candidate its value: the type of one of the
-/// `inputs` that the call gives, the result's, or a plain conjunct of the
-/// `requires` that equates it with another generic parameter. The type of a
-/// parameter that the call leaves out says nothing.
+/// GEN-2b: whether each generic value parameter of a candidate may have a value in
+/// a call that gives the names `given` and the `inputs`: by its name, from a default
+/// or from a type ([`says`]), or by a plain conjunct of the `requires` that
+/// equates it with a generic parameter that has one (GEN-3c).
 ///
-/// GEN-6f.3 lets no `requires` give an omitted option its value. One that tests it
-/// against a constant, as `requires forced == true` does, gives none. The typing
-/// pass does bind `forced` by `requires forced == other`, also where `other` takes
-/// its default, and then selects the candidate (#5805). So that one counts here:
-/// without it a comparison would fold to a value that the selected candidate does not give.
-fn may_resolve(
+/// So `requires forced == true` gives an omitted `forced` no value (GEN-6f.3), and
+/// `requires a == b` none to two that are both omitted. Where `b` has a default,
+/// the typing pass does bind `a` and selects the candidate. This has to follow it:
+/// a candidate skipped here alone would leave a comparison with a wrong value.
+fn may_resolve_all(
+    program: &Program,
+    (of, body): (OwnerId, &OwnerBody),
+    given: &[&str],
+    inputs: &[&Binder],
+) -> bool {
+    let mut open: Vec<_> = (body.declaration.generics.iter())
+        .filter(|generic| {
+            generic.policy == Policy::GenericValue
+                && !names(given, generic)
+                && default_of(body, generic).is_none()
+                && !says(program, (of, body), generic, inputs)
+        })
+        .filter_map(|generic| Some(generic.name.as_ref()?.span))
+        .collect();
+    if open.is_empty() {
+        return true;
+    }
+    let equated: Vec<Vec<_>> = binding_conjuncts(body)
+        .map(|used| {
+            let read = generic_reads(program, (of, used));
+            read.map(|at| at.span).collect()
+        })
+        .collect();
+    // What one conjunct gives, another can read (GEN-3c.3).
+    loop {
+        let before = open.clone();
+        open.retain(|own| {
+            !(equated.iter())
+                .any(|read| read.contains(own) && read.iter().any(|other| !before.contains(other)))
+        });
+        if open.is_empty() || open.len() == before.len() {
+            return open.is_empty();
+        }
+    }
+}
+
+/// GEN-2b: whether the type of one of the `inputs` that a call gives, or of the
+/// result, may say what the generic value parameter `generic` is. The type of a
+/// parameter that the call leaves out says nothing.
+fn says(
     program: &Program,
     (of, body): (OwnerId, &OwnerBody),
     generic: &Binder,
     inputs: &[&Binder],
 ) -> bool {
-    let Some(name) = &generic.name else {
-        return true;
+    // Whether the type written at `used` names the generic parameter `one`.
+    let reads = |used: Use, one: &Binder| {
+        (one.name.as_ref())
+            .is_some_and(|name| generic_reads(program, (of, used)).any(|at| at.span == name.span))
     };
-    // Whether the type of `binder` is written with the generic parameter `one`.
-    let writes = |binder: &Binder, one: &Binder| {
-        (binder.annotation.zip(one.name.as_ref())).is_some_and(|(used, name)| {
-            generic_reads(program, (of, used)).any(|at| at.span == name.span)
-        })
-    };
+    let writes =
+        |binder: &Binder, one: &Binder| binder.annotation.is_some_and(|used| reads(used, one));
     let given = |one: &Binder| inputs.iter().any(|input| writes(input, one));
     // `n` of `<const n: i64, const xs: list<i64, n>>` follows from an input
     // whose type says what `xs` is.
-    let typed = given(generic)
+    given(generic)
         || (body.declaration.generics.iter()).any(|other| writes(other, generic) && given(other))
-        || (body.root(Slot::Result).into_iter())
-            .any(|used| generic_reads(program, (of, used)).any(|at| at.span == name.span));
-    if typed {
-        return true;
-    }
+        || (body.root(Slot::Result)).is_some_and(|used| reads(used, generic))
+}
+
+/// GEN-3c.2: the conjuncts of the `requires` of `body` that may bind a generic
+/// parameter: none under a negation or in a disjunction.
+fn binding_conjuncts(body: &OwnerBody) -> impl Iterator<Item = Use> + '_ {
     let mut pending: Vec<Use> = body.root(Slot::Requires).into_iter().collect();
-    while let Some(used) = pending.pop() {
-        let used = walk::ungrouped(body, used);
-        match body.term(used.term) {
-            Term::Apply {
-                head: Head::Primitive(Primitive::Predicate(Predicate::And)),
-                inputs,
-            } => pending.extend(inputs.iter().map(|input| input.value)),
-            // GEN-3c.2: a negation and a disjunction bind nothing.
-            Term::Apply {
-                head:
-                    Head::Primitive(Primitive::Predicate(
-                        Predicate::Not | Predicate::Or | Predicate::NotEqual,
-                    )),
-                ..
-            } => {}
-            _ => {
-                let (own, other): (Vec<_>, Vec<_>) =
-                    generic_reads(program, (of, used)).partition(|at| at.span == name.span);
-                if !own.is_empty() && !other.is_empty() {
-                    return true;
-                }
+    std::iter::from_fn(move || {
+        while let Some(used) = pending.pop() {
+            let used = walk::ungrouped(body, used);
+            match body.term(used.term) {
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Predicate(Predicate::And)),
+                    inputs,
+                } => pending.extend(inputs.iter().map(|input| input.value)),
+                Term::Apply {
+                    head:
+                        Head::Primitive(Primitive::Predicate(
+                            Predicate::Not | Predicate::Or | Predicate::NotEqual,
+                        )),
+                    ..
+                } => {}
+                _ => return Some(used),
             }
         }
-    }
-    false
+        None
+    })
 }
 
 /// GEN-6g.4, UNIT-8: whether `binder` is written `T?`, which has the `null` of
 /// its own where a call leaves it out. A `var` parameter is always given (FN-15.2).
 fn null_of_its_own(body: &OwnerBody, binder: &Binder) -> bool {
-    let typed = binder.annotation.filter(|_| binder.passing != Passing::Var);
-    typed.is_some_and(|ty| {
-        matches!(
-            body.term(walk::own(body, ty).term),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
-                ..
-            }
-        )
-    })
+    binder.passing != Passing::Var && nullable_payload(body, binder).is_some()
+}
+
+/// The `T` of a `binder` written `T?`.
+fn nullable_payload(body: &OwnerBody, binder: &Binder) -> Option<Use> {
+    match body.term(walk::own(body, binder.annotation?).term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+            inputs,
+        } => Some(inputs.first()?.value),
+        _ => None,
+    }
+}
+
+/// TYPE-8: whether both operands of `candidate` are written `any?`.
+fn takes_optional_boxes(candidate: &OwnerBody) -> bool {
+    let optional_box = |binder: &Binder| {
+        nullable_payload(candidate, binder).is_some_and(|payload| {
+            matches!(
+                candidate.term(walk::own(candidate, payload).term),
+                Term::Ref(NameKey::Builtin(word)) if Scalar::from_word(word) == Some(Scalar::Any)
+            )
+        })
+    };
+    matches!(candidate.declaration.parameters.as_slice(),
+        [left, right, ..] if optional_box(left) && optional_box(right))
 }
 
 /// Whether a parameter written with the shape `taken` may take a value of `ty`.

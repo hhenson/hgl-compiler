@@ -341,6 +341,11 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
             "eq_<const forced: bool>(lhs: i64, rhs: i64) requires forced == true",
             false,
         ),
+        // GEN-3c: neither option gives the other a value.
+        (
+            "eq_<const a: bool, const b: bool>(lhs: i64, rhs: i64) requires a == b",
+            false,
+        ),
         // The typing pass selects this one: see the test below.
         (
             "eq_<const forced: bool, const other: bool = true>(lhs: i64, rhs: i64) \
@@ -381,15 +386,63 @@ test joined {{
     }
 }
 
-/// GEN-3c, GEN-2d: the typing pass binds an omitted option from the default of
-/// another and selects the candidate, which GEN-6f.3 does not admit (#5805).
-/// While it does, a comparison of constants has to count such a candidate (#5792).
+/// GEN-3c, GEN-2d: the typing pass binds an omitted option that has no default
+/// from the default of another, and selects the candidate. So a comparison of
+/// constants has to count such a candidate. Should the typing pass leave it out
+/// (GEN-6f.3, #5805), the comparison can skip it too (#5792).
 #[test]
 fn an_equality_with_a_default_still_gives_an_omitted_option() {
     let text = "operator op(x: i64) -> i64\n\
          impl const fn op<const a: i64, const b: i64 = 3>(x: i64) -> i64 requires a == b => a\n\
          const fn used() -> i64 => op(1)\n";
     assert_eq!(codes(text), NONE, "{text}");
+}
+
+/// TYPE-8, OPS-2, GEN-5l: `==` of two `any` with no value here is held for the
+/// run beside an `eq_` of two `any?`, which core's outranks. That `eq_` counts
+/// where an operand is an `any?`, and so does one of two `any`. A `compare_` of
+/// two `any?` decides too, as core's `==` reads it (OPS-12): the comparison has
+/// the value it gives, and is refused where that is not worked out (#5766).
+#[test]
+fn an_equality_of_optional_boxes_decides_no_comparison_of_required_ones() {
+    let truth = "bool => true";
+    let less = "CmpResult => .less";
+    // The reader does not add to a `datetime`, as for `UNREAD`.
+    let unread = "CmpResult => if CLOCK + 1s == CLOCK { .equivalent } else { .less }";
+    for (operator, ty, result, compared, refused) in [
+        ("eq_", "any?", truth, "LEFT == RIGHT", false),
+        ("eq_", "any?", truth, "LEFT != RIGHT", false),
+        ("ne_", "any?", truth, "LEFT != RIGHT", false),
+        ("eq_", "any?", truth, "LEFT == MAYBE", true),
+        ("eq_", "any?", truth, "MAYBE == MAYBE", true),
+        ("eq_", "any", truth, "LEFT == RIGHT", true),
+        ("compare_", "any?", less, "LEFT == RIGHT", false),
+        ("compare_", "any?", unread, "LEFT == RIGHT", true),
+    ] {
+        let text = format!(
+            r#"
+const fn given<T>(value: T) -> T => value
+const NUMBER: i64 = given<i64>(1)
+const TEXT: str = given<str>("a")
+const LEFT: any = NUMBER
+const RIGHT: any = TEXT
+const MAYBE: any? = NUMBER
+const CLOCK: datetime = @2026-01-01T00:00Z
+const fn flag<const enabled: bool>() -> bool => enabled
+test boxes {{
+    impl const fn {operator}(lhs: {ty}, rhs: {ty}) -> {result}
+    assert flag<({compared})>()
+}}
+"#
+        );
+        let found = codes(&text);
+        if refused {
+            let code = "type/generic.argument_constant".to_string();
+            assert!(found.contains(&code), "{found:?}\n{text}");
+        } else {
+            assert_eq!(found, NONE, "{text}");
+        }
+    }
 }
 
 /// GEN-8c: a part that waits for a generic parameter excuses no other part,
@@ -838,7 +891,13 @@ fn a_test_candidate_changes_only_a_body_that_gives_what_it_needs() {
          .equivalent",
         "compare_(lhs.amount, rhs.amount, forced: true)",
     );
-    for (declared, body) in [plain, gives] {
+    // The constants do not reach the call, whose pack has no value here.
+    let packs = (
+        "impl const fn compare_(lhs: i64?, rhs: i64?, more: ...bool) -> CmpResult => .less",
+        "if lhs.amount == rhs.amount { .equivalent } else { \
+         compare_(lhs.amount, rhs.amount, true) }",
+    );
+    for (declared, body) in [plain, gives, packs] {
         let (text, found) = compared_beside(declared, body, None);
         assert_eq!(found, NONE, "{text}");
     }
@@ -872,6 +931,10 @@ fn a_test_candidate_changes_only_a_body_that_gives_what_it_needs() {
             "(lhs: i64, rhs: i64, extra: bool, forced: bool)",
             none,
         ),
+        (packs, "(lhs: i64, rhs: i64, a: bool)", unknown),
+        (packs, "(lhs: i64, rhs: i64, a: bool, b: bool)", none),
+        // FN-18: an argument with no braces gives no brace parameter.
+        (gives, "{forced: bool}(lhs: i64, rhs: i64)", none),
     ] {
         let (declared, body) = of;
         let (text, found) = compared_beside(declared, body, Some(&format!("compare_{needs}")));

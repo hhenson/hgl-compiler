@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use crate::program::{CollectionComparison, Equality, OperatorRef};
 use crate::test_candidates::operator_candidates;
-use crate::types::{Argument, Detail, Signature, Type};
+use crate::types::{Argument, Detail, Pack, Signature, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
 use super::fit::whole;
@@ -505,14 +505,14 @@ fn call_varies(
     else {
         return false;
     };
-    let given = |slot| match &value.kind {
-        ExprKind::Call { arguments, .. } => (arguments.iter())
-            .find(|argument| argument.parameter == Some(slot))
-            .map(|argument| Some(&argument.value.ty)),
-        _ => Some(None),
+    let given = match &value.kind {
+        ExprKind::Call {
+            arguments, braced, ..
+        } => Given::Written(arguments, braced),
+        _ => Given::Taken(&|_| None),
     };
     let selected = (*operator, (*module, *declaration), generics.as_slice());
-    selection_varies(program, selected, &given, views)
+    selection_varies(program, selected, given, views)
 }
 
 /// [`call_varies`] for what answers a requirement, at any depth.
@@ -547,25 +547,41 @@ fn answers_vary(
             }
             _ => None,
         };
-        // Which options the requirement gives is not kept: each may be given.
-        let given = |slot| Some(taken(slot));
+        let given = Given::Taken(&taken);
         let selected = (*operator, (*module, *declaration), generics.as_slice());
-        selection_varies(program, selected, &given, views)
+        selection_varies(program, selected, given, views)
             || answers_vary(program, requirements, views)
     })
 }
 
-/// The type given to a parameter of the selected candidate, by its index:
-/// `None` where the call leaves it out, and `Some(None)` where the type, or
-/// whether it is given, is not known.
-type Given<'g, 't> = dyn Fn(usize) -> Option<Option<&'t Type>> + 'g;
+/// What a use of an operator gives the candidate selected for it.
+#[derive(Clone, Copy)]
+enum Given<'g, 't> {
+    /// The arguments of a call, and where those written in braces are.
+    Written(&'t [hir::Argument], &'t [Location]),
+    /// Arguments that are not kept, as those of a requirement: the type that each
+    /// parameter takes, by its index, where it is known. Any option may be given.
+    Taken(&'g dyn Fn(usize) -> Option<&'t Type>),
+}
+
+impl<'t> Given<'_, 't> {
+    /// The type given to the parameter at `slot`, where it is known.
+    fn ty(self, slot: usize) -> Option<&'t Type> {
+        match self {
+            Self::Written(arguments, _) => (arguments.iter())
+                .find(|argument| argument.parameter == Some(slot))
+                .map(|argument| &argument.value.ty),
+            Self::Taken(taken) => taken(slot),
+        }
+    }
+}
 
 /// Whether the second of `views` lacks the candidate that the first selected
 /// for operands of the types `given`, or has one more that may take them.
 fn selection_varies(
     program: &Program,
     (operator, candidate, generics): ((usize, usize), (usize, usize), &[Argument]),
-    given: &Given,
+    given: Given,
     [read, view]: [Option<TestCandidateScope>; 2],
 ) -> bool {
     // OPS-2: the structural `==` selects again for each part.
@@ -602,7 +618,7 @@ fn may_take_call(
     program: &Program,
     operator: OperatorRef,
     [candidate, other]: [(usize, usize); 2],
-    given: &Given,
+    given: Given,
 ) -> bool {
     let signature = |id: (usize, usize)| match &program.modules[id.0].details[id.1] {
         Detail::Callable(signature) => Some(signature),
@@ -620,13 +636,10 @@ fn may_take_call(
         .zip(public.candidate_parameters(taking))
         .collect();
     let further = |slot: &usize| !paired.iter().any(|(own, _)| *own == Some(*slot));
-    let fits = |from: usize, to: usize| {
-        let taken = &taking.parameters[to];
-        taken.pack.is_some()
-            || (given(from).flatten()).is_none_or(|ty| may_take(program, &taken.ty, ty))
-    };
     let mut operands = paired.iter().filter_map(|(from, to)| from.zip(*to));
-    if !operands.all(|(from, to)| fits(from, to)) {
+    if !operands.all(|(from, to)| {
+        (given.ty(from)).is_none_or(|ty| may_take(program, &taking.parameters[to].ty, ty))
+    }) {
         return false;
     }
     let Some(of) = program.modules[other.0].declarations[other.1].owner else {
@@ -638,63 +651,117 @@ fn may_take_call(
     };
     // A call names an option only where the candidate it selects, or the
     // operator, declares it. Whether it gives a generic one is not known here.
-    let named: Vec<&str> = (public.parameters.iter().map(|own| own.name.as_str()))
+    let mut names: Vec<&str> = (public.parameters.iter().map(|own| own.name.as_str()))
         .chain((public.generics.iter().chain(&selected.generics)).map(|own| own.name.as_str()))
         .collect();
-    let options: Vec<usize> = (0..selected.parameters.len())
-        .filter(|slot| further(slot) && given(*slot).is_some())
+    let packed = public.parameters.iter().any(|own| own.pack.is_some());
+    let (Given::Written(arguments, braced), false) = (given, packed) else {
+        // Each option may be given, and by position to a parameter of any name.
+        let options = (selected.parameters.iter().enumerate()).filter(|(slot, _)| further(slot));
+        let options: Vec<_> = options.map(|(_, option)| option).collect();
+        let placed = options.iter().any(|option| !option.configuration);
+        let others = (taking.parameters.iter()).filter(|own| placed && !own.configuration);
+        names.extend((options.into_iter().chain(others)).map(|own| own.name.as_str()));
+        return takes_with(&names);
+    };
+    let extra: Vec<(usize, &hir::Argument)> = (arguments.iter())
+        .filter_map(|argument| Some((argument.parameter?, argument)))
+        .filter(|(slot, _)| further(slot))
         .collect();
-    let pack = |signature: &Signature| {
-        signature
-            .parameters
-            .iter()
-            .position(|own| own.pack.is_some())
+    let fixed = public.positional_parameters().count();
+    let in_braces = |argument: &hir::Argument| braced.contains(&argument.value.at);
+    // FN-8: the typed call does not keep which arguments had a name, but those
+    // without come first. So each split of those that may have had none is tried.
+    let unnamed: Vec<&hir::Argument> = (selected.positional_parameters().skip(fixed))
+        .map_while(|(slot, _)| {
+            let (_, argument) = extra.iter().find(|(from, _)| *from == slot)?;
+            (!in_braces(argument)).then_some(*argument)
+        })
+        .collect();
+    let paired: Vec<usize> = paired.iter().filter_map(|(_, to)| *to).collect();
+    let places = Places {
+        taking,
+        operands: &paired,
+        fixed,
     };
-    if pack(public).is_some()
-        || (options.iter()).any(|slot| selected.parameters[*slot].pack.is_some())
-    {
-        // FN-8: the entries of a pack go to parameters of any name.
-        let others = (taking.parameters.iter()).filter(|own| !own.configuration);
-        let names = (options.iter().map(|slot| &selected.parameters[*slot])).chain(others);
-        let names = names.map(|own| own.name.as_str());
-        return takes_with(&named.into_iter().chain(names).collect::<Vec<_>>());
-    }
-    // FN-8: an argument with no name goes to the parameter in its position, and
-    // one with a name to that of its name. The typed call does not keep which
-    // had one, but those without come first. So each such split is tried, and
-    // in each an argument supplies one parameter.
-    let positions = |signature: &Signature| -> Vec<usize> {
-        let fixed = public.positional_parameters().count();
-        let further = signature.positional_parameters().skip(fixed);
-        further.map(|(slot, _)| slot).collect()
-    };
-    let (own, theirs) = (positions(selected), positions(taking));
-    let placed = own.iter().take_while(|slot| options.contains(slot)).count();
-    (0..=placed).any(|unnamed| {
-        let mut names = named.clone();
-        for &from in &options {
-            let position = own[..unnamed].iter().position(|slot| *slot == from);
-            let to = match position {
-                Some(position) => theirs.get(position).copied(),
-                None => {
-                    let name = &selected.parameters[from].name;
-                    names.push(name);
-                    (0..taking.parameters.len()).find(|slot| {
-                        taking.parameters[*slot].name == *name
-                            && !paired.iter().any(|(_, to)| *to == Some(*slot))
-                    })
+    (0..=unnamed.len()).any(|count| {
+        let positional = (unnamed[..count].iter().copied()).chain(
+            (extra.iter().map(|(_, argument)| *argument))
+                .filter(|argument| matches!(argument.pack, Some(hir::PackKey::Position(_)))),
+        );
+        let mut bound: Vec<(Option<usize>, &hir::Argument)> = (positional.enumerate())
+            .map(|(position, argument)| (places.at(position), argument))
+            .collect();
+        for &(slot, argument) in &extra {
+            let name = match &argument.pack {
+                Some(hir::PackKey::Position(_)) => continue,
+                Some(hir::PackKey::Name(name)) => name,
+                None if unnamed[..count]
+                    .iter()
+                    .any(|one| std::ptr::eq(*one, argument)) =>
+                {
+                    continue;
                 }
+                None => &selected.parameters[slot].name,
             };
-            match to.or_else(|| pack(taking)) {
-                Some(to) if fits(from, to) => names.push(&taking.parameters[to].name),
-                Some(_) => return false,
-                // More arguments than the candidate has positions for.
-                None if position.is_some() => return false,
-                None => {}
+            bound.push((places.named(name, in_braces(argument)), argument));
+        }
+        // GEN-6f.2: each argument has a parameter of its own, or stands in a pack.
+        let mut names = names.clone();
+        let mut filled = Vec::new();
+        for (to, argument) in bound {
+            let Some(to) = to else { return false };
+            let parameter = &taking.parameters[to];
+            if parameter.pack.is_none() {
+                if filled.contains(&to) || !may_take(program, &parameter.ty, &argument.value.ty) {
+                    return false;
+                }
+                filled.push(to);
             }
+            names.push(&parameter.name);
         }
         takes_with(&names)
     })
+}
+
+/// Where a candidate takes the arguments that a call gives beyond the operands of
+/// its operator.
+struct Places<'p> {
+    /// The candidate.
+    taking: &'p Signature,
+    /// Its parameters that stand for the operator's.
+    operands: &'p [usize],
+    /// How many of the operator's are given by position.
+    fixed: usize,
+}
+
+impl Places<'_> {
+    /// FN-8: the parameter of the argument without a name at `position`, counted
+    /// after the operands. A pack takes those that the other parameters leave.
+    fn at(&self, position: usize) -> Option<usize> {
+        let mut further = self.taking.positional_parameters().skip(self.fixed);
+        let parameters = &self.taking.parameters;
+        (further.nth(position).map(|(slot, _)| slot))
+            .or_else(|| parameters.iter().position(|own| own.pack.is_some()))
+    }
+
+    /// FN-18, EXPR-10: the parameter of the argument `name`. Only one written in
+    /// braces is for a brace parameter, which it names first.
+    fn named(&self, name: &str, in_braces: bool) -> Option<usize> {
+        let parameters = &self.taking.parameters;
+        let find = |configuration: bool| {
+            (0..parameters.len()).find(|slot| {
+                let own = &parameters[*slot];
+                own.configuration == configuration
+                    && own.pack.is_none()
+                    && own.name == name
+                    && !self.operands.contains(slot)
+            })
+        };
+        (in_braces.then(|| find(true)).flatten())
+            .or_else(|| find(false))
+            .or_else(|| (parameters.iter()).position(|own| own.pack == Some(Pack::Named)))
+    }
 }
 
 /// Whether a parameter of the type `taken` may take a value of `given`. One
