@@ -41,9 +41,6 @@
 
 namespace hglrt {
 
-template <class S>
-hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source);
-
 /// CTRL-4: retain a selected binding's reference when a child bundles it
 /// with its siblings. hgraph adapts structural sources and paths through
 /// reference outputs before the structural terminal takes their designations.
@@ -285,6 +282,39 @@ hgraph::WiringPortRef receive_fields(hgraph::Wiring& wiring, const hgraph::Wirin
     return hgraph::wire<ReceiveFields<S>>(wiring, hgraph::Port<Delivery>{wiring, port}).erased();
 }
 
+/// TYPE-9: a null mark and the samples beside it, as one output for a host to
+/// follow. CTRL-2: a selection can go from a null to a connection whose mark never
+/// ticks. Its delta does not say that the null is gone, so the mark is asked itself.
+struct GiveNullable {
+    static constexpr auto name = "hgl.give_nullable";
+
+    static void eval(hgraph::In<"null", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> null,
+                     hgraph::In<"sample", Delivery, hgraph::InputValidity::Unchecked> sample,
+                     hgraph::Out<null_or<Delivery>> out) {
+        const auto mark = child<0>(out);
+        const auto held = held_view(out);
+        if (null.valid()) {
+            if (held.valid()) {
+                fn_invalidate(held);
+            }
+            if (!mark.valid() || fn_modified(null)) {
+                mark.set(true);
+            }
+            return;
+        }
+        if (mark.valid()) {
+            fn_invalidate(mark);
+        }
+        if (!sample.valid()) {
+            if (held.valid()) {
+                fn_invalidate(held);
+            }
+        } else if (!held.valid() || fn_modified(sample)) {
+            held.set(configured<SamplePtr>{endpoint_read<Delivery>::delta(sample)});
+        }
+    }
+};
+
 /// Whether `S` is the form of a `Shape?`, `Shape` a plain abstract struct.
 template <class S>
 inline constexpr bool abstract_nullable = false;
@@ -370,14 +400,8 @@ struct Crossing<null_or<S>> {
     }
     [[nodiscard]] bool carries() const { return held.carries(); }
 
-    /// The two parts come from separate nodes. A terminal of its own gives a host
-    /// one output to follow.
     hgraph::Port<Slot> give(hgraph::Wiring& wiring, const hgraph::Port<null_or<S>>& port) const {
-        std::vector<hgraph::WiringPortRef> parts{field_port<0>(port).erased(),
-                                                 held.give(wiring, field_port<1>(port)).erased()};
-        return selected_child_result(
-            wiring, hgraph::Port<Slot>{wiring, hgraph::WiringPortRef::structural_source(
-                                                   hgraph::schema_descriptor<Slot>::ts_meta(), std::move(parts))});
+        return hgraph::wire<GiveNullable>(wiring, field_port<0>(port), held.give(wiring, field_port<1>(port)));
     }
 
     hgraph::Port<Slot> send(hgraph::Wiring& wiring, const hgraph::Port<null_or<S>>& port) {

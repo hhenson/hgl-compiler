@@ -449,3 +449,55 @@ test shapes {
         ],
     );
 }
+
+/// TIME-9a.1, TYPE-9, ERR-7, RED-5, GEN-39e: a `Flat?` crosses a capture, a fold and
+/// a dispatch with the struct it was given.
+#[test]
+fn abstract_nullables_cross_graph_boundaries() {
+    let cases =
+        include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/nullable/given.crossings.hgl");
+    let emitted = emit_with(
+        &[("given.crossings.hgl", cases)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for test in ["a_capture", "an_ordered_fold", "a_dispatch"] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+    let code = emitted.module_cpp("given-crossings");
+    for helper in [
+        "::hglrt::given_capture<",
+        "::hglrt::given_list_reduce<",
+        "::hglrt::GivenBranches<::hglrt::null_or<",
+        "branches_.add<branch_00_>(::hgraph::Value{::hgraph::Int{0}});",
+        "return branches_.switch_(key_, false);",
+    ] {
+        assert!(code.contains(helper), "missing {helper} in\n{code}");
+    }
+    // A terminal of the declared fields would lose the struct.
+    assert!(!code.contains("::hglrt::selected_child_result("), "{code}");
+}
+
+/// GEN-39g.6, TIME-9a.1: calls of a round that give other structs share one layout,
+/// which cannot say which it was given.
+#[test]
+fn a_round_still_reports_an_abstract_connection_beside_its_selector() {
+    let source = r#"module m
+abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
+abstract struct Order { id: str }
+struct Single : Order {}
+struct Nested : Order { on: atomic<Order?> = null }
+fn told(shape: Shape?) -> str { when { return "told" } }
+dispatch named(what: atomic<Order>, shape: Shape?) -> str
+impl fn named(what: atomic<Single>, shape: Shape?) -> str => told(shape)
+impl fn named(what: atomic<Nested>, shape: Shape?) -> str => named(not_null(what.on), shape)
+fn begin(what: atomic<Order>, round: Round) -> str => named(what, round as Shape)
+test parts {
+    assert eval begin(what: [Single(id: "a")], round: [Round(name: "r", radius: 1.0)]) == ["told"]
+}
+"#;
+    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
+    let reason = emitted.blocked("parts").expect("a refusal");
+    assert!(reason.contains("plain abstract struct"), "{reason}");
+}
