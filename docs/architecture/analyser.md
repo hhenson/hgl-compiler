@@ -1541,7 +1541,7 @@ instance the program asks for, its function specialisations (FN-17)
 among them, before lowering starts. It reads an instance the checks
 made and makes the others, and reports an error reading one of those
 found once at each call outside every instance that makes it (GEN-7).
-Whether the program checks does not depend on the command's limits;
+What the analyser reports does not depend on the command's limits;
 a request past them is declined with its reason
 (`Monomorphised::callable_limit`). No stage after it makes an
 instance.
@@ -1759,7 +1759,10 @@ declaration, import alias or local takes such a name (UNIT-12).
 
 A name that nothing binds is rejected, `name.unknown` (UNIT-10): a
 local, a parameter, a generic parameter, a declaration, an import and
-the prelude are all there is to bind one. An `impl` of an operator that
+the prelude are all there is to bind one. The report of an unknown name
+notes the one that was probably meant, where just one is near. A pass says
+only what could stand there; `near_names` looks for it once the reports are
+final, with a fixed allowance for the whole analysis. An `impl` of an operator that
 nothing declares is `impl.unknown_operator` (GEN-4). Over core's own
 source and its conformance cases there is none. Core declares the public
 endpoint functions. The analyser recognises endpoint forms such as the

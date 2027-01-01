@@ -544,14 +544,23 @@ pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -
     };
     let order = compare_operator(program).filter(|_| !(equality && numbers));
     order.into_iter().chain(equalities).any(|operator| {
-        (declared_outside(program, operator).iter()).any(|&id| takes_two(program, id, compared))
+        let declared = outside_core(program, operator);
+        (declared.iter()).any(|&id| takes_two(program, id, compared))
     })
+}
+
+/// OPS-12: whether the program declares a `compare_`, an `eq_` or a `ne_`
+/// outside core, in any view.
+pub(super) fn declares_equality(program: &Program) -> bool {
+    comparison_operators(program, BinaryOperator::NotEqual, true)
+        .any(|operator| !outside_core(program, operator).is_empty())
 }
 
 /// The candidates of core's comparison `operator` that are declared outside
 /// core, in every view.
-fn declared_outside(program: &Program, (module, declaration): Id) -> Arc<[Id]> {
-    program.comparisons.outside_core((module, declaration), || {
+fn outside_core(program: &Program, operator: Id) -> Arc<[Id]> {
+    program.comparisons.outside_core(operator, || {
+        let (module, declaration) = operator;
         let operator = OperatorRef {
             module,
             declaration,
@@ -581,7 +590,7 @@ fn may_compare_whole(program: &Program, value: &ConstantValue) -> bool {
 fn collection_may_compare(program: &Program, constructor: TypeConstructor) -> bool {
     let compared = Some(Shape::Collection(constructor));
     comparison_operators(program, BinaryOperator::NotEqual, true).any(|operator| {
-        (declared_outside(program, operator).iter()).any(|&id| takes_two(program, id, compared))
+        (outside_core(program, operator).iter()).any(|&id| takes_two(program, id, compared))
     })
 }
 

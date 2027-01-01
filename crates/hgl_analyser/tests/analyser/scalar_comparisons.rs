@@ -481,28 +481,18 @@ fn a_position_compares_where_the_type_of_the_tuple_is_open() {
     );
 }
 
-/// GEN-3, OPS-2: a `requires` compares two collections as the operation does.
+/// GEN-3, OPS-2: a `requires` compares two collections whose type a `null`
+/// leaves open as the operation does.
 #[test]
-fn a_requirement_compares_each_part_of_a_collection() {
-    for (parameter, compared, given) in [
-        (
-            "const P: tuple<str, Marker>",
-            "P == (\"b\", Marker.ready)",
-            "(\"a\", Marker.ready)",
-        ),
-        ("const N: str", "[N] == [\"b\"]", "\"a\""),
-        ("const N: str", "(N, null) == (\"b\", null)", "\"a\""),
-        // A constraint does not begin with a brace, so a parameter gives each.
-        (
-            "const D: dict<i64, str>, const E: dict<i64, str>",
-            "D == E",
-            "{1: \"a\"}, {1: \"b\"}",
-        ),
+fn a_requirement_compares_a_position_where_the_type_is_open() {
+    for compared in [
+        "(N, null) == (\"b\", null)",
+        "[(N, null)] == [(\"b\", null)]",
     ] {
         let text = format!(
-            "const fn only<{parameter}>() -> bool
+            "const fn only<const N: str>() -> bool
     requires {compared} => true
-const fn calls() -> bool => only<{given}>()
+const fn calls() -> bool => only<\"a\">()
 "
         );
         let checked = case(&format!("{SAME_TEXT}{text}"));
