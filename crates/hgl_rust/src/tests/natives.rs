@@ -520,7 +520,7 @@ const fn told(by: tenor?) -> str => format(\"{}\", by)
     );
     let (_, said) = module("module m\nfn kept(by: tenor) -> tenor => by\n");
     assert_eq!(said, ["2: the type `tenor`"]);
-    // Nor is one a setting of a lifted call: a graph takes no literal of the type.
+    // Nor is one a setting of a lifted call.
     let (_, said) =
         module("module m\nfn show(span: duration) -> str => format(\"{} {}\", span, 3M)\n");
     assert_eq!(said, ["2: the type `tenor`"]);
