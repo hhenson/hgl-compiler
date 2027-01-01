@@ -49,8 +49,7 @@ impl Wiring {
         // nothing reads are left out of the plan (FN-3).
         let next = self.graph.nodes.len() as u32;
         P::follow::<P>(self, entry, &mut 0);
-        let wiring = self.layout.id();
-        P::wires(&mut PartWires { wiring, next })
+        P::wires(&mut PartWires::of(self.layout.id(), next))
     }
 
     /// A connection of any type that never ticks: what a member gives whose function has
