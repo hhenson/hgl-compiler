@@ -201,12 +201,12 @@ exit "$RESULT""#,
         assert!(status.success());
     };
     let path = std::env::var("PATH").unwrap();
-    let run_with = |arguments: &[&str], listed: &str, result: &str| {
+    let run_in = |build: &Path, arguments: &[&str], listed: &str, result: &str| {
         shell()
             .arg(workspace().join("scripts/pack/run-rust-driver-tests"))
             .args(arguments)
             .current_dir(&root)
-            .env("HGL_AI_BUILD_DIR", at("build"))
+            .env("HGL_AI_BUILD_DIR", build)
             .env("CARGO_BUILD_JOBS", "6")
             .env("CARGO_TARGET_DIR", "out")
             .env("PATH", format!("{}:{path}", at("tools").display()))
@@ -215,6 +215,9 @@ exit "$RESULT""#,
             .env("RESULT", result)
             .output()
             .unwrap()
+    };
+    let run_with = |arguments: &[&str], listed: &str, result: &str| {
+        run_in(&at("build"), arguments, listed, result)
     };
     let run = |listed: &str, result: &str| run_with(&[], listed, result);
     let listed = "one: test\ntwo: test\n\n2 tests, 0 benchmarks";
@@ -228,22 +231,31 @@ exit "$RESULT""#,
     }
     // The tests have nothing to take then.
     assert!(!run(listed, "0").status.success());
-    let output = run_with(&engine, listed, "0");
-    assert!(output.status.success(), "{output:?}");
-    // It stays in Cargo's directory for a later build.
-    assert!(at("out/kept-engine/made_by").exists());
 
-    let output = run(listed, "0");
-    assert!(output.status.success(), "{output:?}");
     let folder = at("crates/hgl_rust_driver").display().to_string();
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!(
-            "run-rust-driver-tests: 2 tests\n\
-             tests::shared_runtime::kept_engine_crates_are_fresh_to_cargo\n\
-             --ignored 1 6 pinned\n{folder}\n{folder}\n"
-        )
-    );
+    // #5713: a relative build directory is one of the workspace, not of the crate.
+    for build in [at("build"), "build".into()] {
+        let output = run_in(&build, &engine, listed, "0");
+        assert!(output.status.success(), "{output:?}");
+        // It stays in Cargo's directory for a later build.
+        assert!(at("out/kept-engine/made_by").exists());
+
+        let output = run_in(&build, &[], listed, "0");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "run-rust-driver-tests: 2 tests\n\
+                 tests::shared_runtime::kept_engine_crates_are_fresh_to_cargo\n\
+                 --ignored 1 6 pinned\n{folder}\n{folder}\n"
+            )
+        );
+        assert!(!at("build/rust-driver-tests").exists());
+        // The next directory makes an archive of its own.
+        std::fs::remove_dir_all(at("out")).unwrap();
+        std::fs::rename(at("build/kept-engine.tar"), at("kept-engine.tar")).unwrap();
+    }
+    std::fs::rename(at("kept-engine.tar"), at("build/kept-engine.tar")).unwrap();
     let fetched = std::fs::read_to_string(at("fetched")).unwrap();
     assert_eq!(fetched, "fetch --locked\n");
 

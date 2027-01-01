@@ -2067,6 +2067,27 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
         found(&format!("{mixed}{kept}\n")),
         ["27 type/type.mismatch", "30 type/constant.failure"]
     );
+    // ERR-9, EXPR-9: nor does a repeat hide the failure of another part.
+    let both = keys
+        .replace(
+            "const D: dict<i64, i64>",
+            "const D: tuple<dict<i64, i64>, i64>",
+        )
+        .replace("len(D)", "D[1]")
+        .replace(
+            "{chosen(X): 1, -1: 2}",
+            "({chosen(X): 1, -1: 2}, broken(X))",
+        );
+    let broken = "const fn broken(x: Settings) -> i64 => if x == x { 4 // 0 } else { 1 }";
+    let both = format!("{both}{broken}\n");
+    assert_eq!(
+        found(&both),
+        ["30 type/dict.duplicate_key", "30 type/constant.failure"]
+    );
+    assert_eq!(
+        found(&both.replace("4 // 0", "4")),
+        ["30 type/dict.duplicate_key"]
+    );
     let boxes = "impl const fn compare_(lhs: Box<str>, rhs: Box<str>) -> CmpResult => .equivalent";
     // GEN-2, GEN-6: a mismatched constructor supplies no applicable candidate.
     let lists = "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .unordered";

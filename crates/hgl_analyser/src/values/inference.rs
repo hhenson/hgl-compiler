@@ -1369,7 +1369,7 @@ impl<'a> Typer<'a> {
                                 );
                                 if read.evaluation_failed() {
                                     faulty = true;
-                                    if !self.repeat_reported(&constant.value, *at) {
+                                    if self.fails_unreported(&constant.value, *at) {
                                         let place = format!("`{}`", generic.name);
                                         let why = crate::constant::Refused::Fails;
                                         self.results.diagnostics.emit(why.report(*at, &place));
@@ -1455,18 +1455,16 @@ impl<'a> Typer<'a> {
     }
 
     /// ERR-9, EXPR-9: whether `value`, a constant written at `at` whose
-    /// evaluation fails, fails because a set or a dictionary in it repeats a
-    /// member or a key, and that is reported there. Any other report inside
-    /// `at` is of another fault, and hides no failure.
-    fn repeat_reported(&self, value: &ConstantValue, at: Location) -> bool {
-        let unvalued = crate::constant::unvalued_when_given(
+    /// evaluation fails, has a failure with no report: any but that of a set
+    /// or a dictionary whose repeated member or key is reported there.
+    fn fails_unreported(&self, value: &ConstantValue, at: Location) -> bool {
+        let reports = self.results.diagnostics.as_slice();
+        crate::constant::fails_beside_repeats(
             value,
-            &|_| None,
             (self.env.program, &self.constants),
             Some(super::part_equalities::compare_constants),
-        );
-        matches!(unvalued, Some(crate::constant::Unvalued::Repeats(repeated))
-            if repeated.reported_in(self.results.diagnostics.as_slice(), at))
+            &|repeated| repeated.reported_in(reports, at),
+        )
     }
 
     /// GEN-8: "The value a call gives a generic value parameter is a

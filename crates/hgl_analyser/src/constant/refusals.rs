@@ -132,14 +132,22 @@ impl Repeated {
         })
     }
 
-    /// ERR-9: whether `reports` has one of such a repeat inside `at`.
+    /// ERR-9: whether `reports` has one of this very pair, for the argument
+    /// at `at`. It names the second as its primary place ([`Keyed::report`])
+    /// or, where it is placed at the call, both as related ones
+    /// ([`Self::placed_in`]). A place can be written with its grouping or
+    /// without (EXPR-1), and two entries never overlap.
     pub(crate) fn reported_in(&self, reports: &[Diagnostic], at: Location) -> bool {
         let (code, _) = self.given_to("call");
+        let (first, again) = self.places;
         reports.iter().any(|report| {
+            let related =
+                |place: Location| report.related.iter().any(|one| nested(one.location, place));
+            let at_again = nested(report.primary, again) && !nested(report.primary, first);
             report.code.as_str() == code
-                && report.primary.file == at.file
-                && at.span.start <= report.primary.span.start
-                && report.primary.span.end <= at.span.end
+                && nested(report.primary, at)
+                && related(first)
+                && (at_again || related(again))
         })
     }
 
@@ -169,6 +177,14 @@ impl Repeated {
             .with_related(again, "this is the same constant as an earlier one")
             .with_related(first, "first written here")
     }
+}
+
+/// Whether one of two places holds the other.
+fn nested(one: Location, other: Location) -> bool {
+    let holds = |outer: Location, inner: Location| {
+        outer.span.start <= inner.span.start && inner.span.end <= outer.span.end
+    };
+    one.file == other.file && (holds(one, other) || holds(other, one))
 }
 
 /// Why the default of a generic value parameter gives what takes it no
