@@ -141,5 +141,7 @@ hgl-rust: partial
 - Lifted scalar calls and written node handlers select a Rust body from the
   checked core operation identity and policy. The table test matches each
   native body to one checked operation.
+- `time_after_midnight` has its body, in value code and lifted, ahead of the core pin (hgl_core#1046, #5738). The six zoned natives
+  beside it wait for zone data (V3b).
 - The target reports unsupported operations by name. User providers and
   composite argument and result types remain open.

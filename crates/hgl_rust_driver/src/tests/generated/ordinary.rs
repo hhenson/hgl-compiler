@@ -428,3 +428,38 @@ test names { assert eval name([Side.sell]) == ["sell"] }
 test members { assert eval forced([7]) == [Side.last] }
 test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
 "#;
+
+/// TYPE-2, NATIVE-7 (#5738): `time_after_midnight`, which the pinned core does not declare
+/// yet, in value code and for a connection. A duration of a day or more, or below zero, fails.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_time_after_midnight_compiles_and_runs() {
+    let times = "module core part times
+native const fn time_after_midnight(since: duration) -> time
+
+export const fn day_time(since: duration) -> time => time_after_midnight(since)
+export fn day_times(since: duration) -> time => time_after_midnight(since)
+";
+    let source = r#"module m
+test times {
+    assert day_time(0us) == @00:00 && day_time(9h + 30m) == @09:30
+    assert day_time(24h - 1us) == @23:59:59.999999
+    assert raises("numeric.out_of_range") { day_time(24h) }
+    assert raises("numeric.out_of_range") { day_time(-1us) }
+}
+test clocks { assert eval day_times([0us, 9h + 30m]) == [@00:00, @09:30] }
+"#;
+    let expected = "target hgl-rust
+test m::times
+passed
+test m::clocks
+eval 8
+cell 0 @00:00
+cell 1 @09:30
+ended
+passed
+";
+    let directory = scratch();
+    let files = [("m.hgl", source), ("times.hgl", times)];
+    assert_eq!(record(directory.path(), &files), expected);
+}
