@@ -88,7 +88,7 @@ fn mapped(items: dict<str, i64>, const n: i64) -> dict<str, i64> =>
 
 fn sized(x: i64, const sizes: list<i64>, const side: Side) -> i64 =>
     node(x, side, sizes, ["a"])
-fn held(items: dict<str, i64>, const n: i64) -> dict<str, i64> {
+fn shared_sizes(items: dict<str, i64>, const n: i64) -> dict<str, i64> {
     var sizes: list<i64> = [0, n]
     let made = map(sized, items, sizes: sizes, side: Side.buy)
     sizes = [0, 100]
@@ -167,7 +167,7 @@ test settings {
     assert eval mapped([{"a": 1}], 2) == [{"a": 4}]
 }
 test order {
-    assert eval held([{"a": 1}], 2) == [{"a": 3}]
+    assert eval shared_sizes([{"a": 1}], 2) == [{"a": 3}]
     assert eval blocked([1], 2) == [6]
     assert eval stepped([1]) == [24]
     assert eval positions([[1, 2]], 12, -9223372036854775807) == [[0, 1]]

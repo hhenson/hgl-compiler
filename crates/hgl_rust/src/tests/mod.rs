@@ -576,7 +576,7 @@ fn each_test_calls_its_own_helper() {
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
         fn ticks(const n: i64) -> i64 {\n    \
-            inject clock\n    \
+            state seen: any = 1\n    \
             { yield 1us: n } }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
@@ -599,10 +599,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("3: the capability `clock`"), None, None, None, None,]
+        [Some("3: the `state` cell `seen`"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["3: the capability `clock`"]);
+    assert_eq!(said, ["3: the `state` cell `seen`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.

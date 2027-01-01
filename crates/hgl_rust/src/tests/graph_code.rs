@@ -355,7 +355,7 @@ fn calls(x: i64, const n: i64) -> i64 => taken(x, {
 /// runs with Cargo has no form that is refused.
 #[test]
 fn the_program_that_cargo_runs_is_written_whole() {
-    let source = include_str!("../../../hgl_rust_driver/tests/goldens/graph_code.hgl");
+    let source = include_str!("../../../hgl_rust_driver/tests/goldens/graph_code/graph_code.hgl");
     let (_, said) = module(source);
     assert_eq!(said, [""; 0]);
 }
@@ -444,12 +444,7 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
             "instance_entries_settle_as_ordinary",
             Some("the hgl-rust target does not write a `Typed` expression yet"),
         ),
-        (
-            "keyed_map_withdraws_a_pass_through_entry",
-            Some(
-                "the hgl-rust target does not write the native temporal operator implementation `keys` yet",
-            ),
-        ),
+        ("keyed_map_withdraws_a_pass_through_entry", None),
         ("mixed_guards", None),
         ("ordinary_growing_list_configuration", None),
         (
@@ -465,9 +460,7 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
         ),
         (
             "source_finishes_after_field_traversal",
-            Some(
-                "the hgl-rust target does not write the type `conformance.runtime::Empty` in an instance of `yield_rank` yet",
-            ),
+            Some("the hgl-rust target does not write the type `Empty` of the setting yet"),
         ),
         ("value_loops_compose", None),
         ("yield_payload_failure_precedes_target_validation", None),
