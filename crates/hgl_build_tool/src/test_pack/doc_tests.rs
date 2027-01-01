@@ -7,10 +7,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
-use syn::parse::Parser as _;
-use syn::punctuated::Punctuated;
-use syn::{Expr, Lit, Token};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+
+use crate::includes::{self, plain};
 
 /// The words after a fence with which rustdoc still takes the code for Rust.
 /// It also takes `ignore-…`, `edition…`, the code of an error and a class.
@@ -23,11 +22,24 @@ const RUST: [&str; 6] = [
     "test_harness",
 ];
 
-/// Whether one of the Rust `files` has a documentation test.
-pub(super) fn any_of_files(files: &BTreeSet<PathBuf>) -> bool {
-    files
-        .iter()
-        .any(|file| fs::read_to_string(file).map_or(true, |text| any_in(&text)))
+/// The folders by which the file is found that a source includes.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    /// The source's own.
+    beside: &'a Path,
+    /// The package's.
+    folder: &'a Path,
+}
+
+/// Whether one of the Rust `files` of the package in `folder` has a documentation
+/// test, written there or in a file that its documentation includes.
+pub(super) fn any_of_files(folder: &Path, files: &BTreeSet<PathBuf>) -> bool {
+    files.iter().any(|file| {
+        let (Some(beside), Ok(text)) = (file.parent(), fs::read_to_string(file)) else {
+            return true;
+        };
+        any_in(&text, Place { beside, folder })
+    })
 }
 
 /// The files that `include_str!` puts into the documentation of a library with
@@ -43,29 +55,35 @@ pub(super) fn included(folder: &Path, files: &BTreeSet<PathBuf>) -> Option<BTree
         let text = fs::read_to_string(file).ok()?;
         if CANDIDATE.is_match(&text) {
             let tokens = text.parse::<TokenStream>().ok()?;
-            found.gather(tokens, false, file.parent()?, folder);
+            let beside = file.parent()?;
+            found.gather(tokens, false, Place { beside, folder });
         }
     }
-    match found {
-        Included { decided: false, .. } => Some(BTreeSet::new()),
-        Included { unknown: true, .. } => None,
-        Included { files, .. } => Some(files),
+    if found.decided {
+        if found.unknown {
+            return None;
+        }
+        found.files.append(&mut found.given);
     }
+    Some(found.files)
 }
 
 /// What the sources of a library include where documentation can take it.
 #[derive(Default)]
 struct Included {
-    /// Some documentation is not written where it stands.
-    decided: bool,
+    /// The files that an attribute of documentation names.
     files: BTreeSet<PathBuf>,
+    /// Some documentation is made by a macro, which can take what it is given.
+    decided: bool,
+    given: BTreeSet<PathBuf>,
+    /// A macro is given a file that cannot be told.
     unknown: bool,
 }
 
 impl Included {
-    /// `given` holds in an attribute of documentation and in what any macro is
+    /// `given` holds in documentation that a macro makes and in what any macro is
     /// given, which can make documentation of it. Elsewhere a text is none.
-    fn gather(&mut self, tokens: TokenStream, given: bool, beside: &Path, folder: &Path) {
+    fn gather(&mut self, tokens: TokenStream, given: bool, place: Place) {
         let tokens: Vec<_> = tokens.into_iter().collect();
         for (at, token) in tokens.iter().enumerate() {
             let TokenTree::Group(group) = token else {
@@ -76,70 +94,58 @@ impl Included {
             if group.delimiter() == Delimiter::Bracket
                 && (is_mark(before(1), '#') || inner && is_mark(before(2), '#'))
             {
-                if matches!(attribute(group.stream()), Attribute::Unknown) {
+                let texts = match attribute(group.stream(), place) {
+                    Attribute::Documentation(text) => vec![text],
+                    Attribute::Conditional(texts) => texts,
+                    Attribute::Other => Vec::new(),
+                };
+                let mut made = false;
+                for text in texts {
+                    match text {
+                        Text::Written(_) => {}
+                        Text::Included(file) => {
+                            self.files.insert(file);
+                        }
+                        Text::Unknown => made = true,
+                    }
+                }
+                if made {
                     self.decided = true;
-                    self.gather(group.stream(), true, beside, folder);
+                    self.gather(group.stream(), true, place);
                 }
                 continue;
             }
             let called = match before(2) {
-                Some(TokenTree::Ident(name)) if inner => Some(name),
+                Some(TokenTree::Ident(name)) if inner => Some(plain(name)),
                 _ => None,
             };
-            if called.is_some_and(|name| name == "include_str") {
+            if called.as_deref() == Some("include_str") {
                 if given {
-                    match named(group.stream(), beside, folder) {
+                    match included_file(group.stream(), place) {
                         Some(file) => {
-                            self.files.insert(file);
+                            self.given.insert(file);
                         }
                         None => self.unknown = true,
                     }
                 }
                 continue;
             }
-            self.gather(group.stream(), given || called.is_some(), beside, folder);
+            self.gather(group.stream(), given || called.is_some(), place);
         }
     }
 }
 
-/// The file that `include_str!` reads with what it is `given`: a text, or a
-/// `concat!` of texts that can begin with the package's folder.
-fn named(given: TokenStream, beside: &Path, folder: &Path) -> Option<PathBuf> {
-    let list = |tokens| {
-        let parts = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens);
-        parts.ok().map(Vec::from_iter)
+/// The file that `include_str!` reads with what it is `given`, or none where
+/// that cannot be told or the build script writes it.
+fn included_file(given: TokenStream, place: Place) -> Option<PathBuf> {
+    let given = includes::included(given)?;
+    let from = match given.base {
+        includes::Base::Beside => place.beside,
+        includes::Base::Package => place.folder,
+        includes::Base::Out => return None,
     };
-    let mut parts = list(given)?;
-    if let [Expr::Macro(joined)] = parts.as_slice()
-        && joined.mac.path.is_ident("concat")
-    {
-        parts = list(joined.mac.tokens.clone())?;
-    }
-    let mut from = beside;
-    let mut path = String::new();
-    for (at, part) in parts.iter().enumerate() {
-        match part {
-            Expr::Lit(text) => {
-                let Lit::Str(text) = &text.lit else {
-                    return None;
-                };
-                path.push_str(&text.value());
-            }
-            Expr::Macro(read)
-                if at == 0
-                    && read.mac.path.is_ident("env")
-                    && read.mac.tokens.to_string() == "\"CARGO_MANIFEST_DIR\"" =>
-            {
-                from = folder;
-            }
-            _ => return None,
-        }
-    }
-    if from == folder {
-        path = path.trim_start_matches('/').to_owned();
-    }
     let mut file = PathBuf::new();
-    for part in from.join(path).components() {
+    for part in from.join(given.path).components() {
         match part {
             Component::ParentDir => {
                 file.pop();
@@ -151,13 +157,14 @@ fn named(given: TokenStream, beside: &Path, folder: &Path) -> Option<PathBuf> {
     Some(file)
 }
 
-fn any_in(source: &str) -> bool {
+fn any_in(source: &str, place: Place) -> bool {
     // The lexer gives each comment of documentation as its attribute.
-    source.parse::<TokenStream>().map_or(true, any_of)
+    let tokens = source.parse::<TokenStream>();
+    tokens.map_or(true, |tokens| any_of(tokens, place))
 }
 
 /// Look through tokens, and so into what a macro is given too.
-fn any_of(tokens: TokenStream) -> bool {
+fn any_of(tokens: TokenStream, place: Place) -> bool {
     let mut documentation = String::new();
     let mut tokens = tokens.into_iter().peekable();
     while let Some(token) = tokens.next() {
@@ -167,7 +174,7 @@ fn any_of(tokens: TokenStream) -> bool {
                 return true;
             }
             if let TokenTree::Group(group) = token
-                && any_of(group.stream())
+                && any_of(group.stream(), place)
             {
                 return true;
             }
@@ -178,17 +185,32 @@ fn any_of(tokens: TokenStream) -> bool {
         }
         let given = match tokens.peek() {
             Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket => {
-                attribute(group.stream())
+                attribute(group.stream(), place)
             }
             _ => continue,
         };
         tokens.next();
         match given {
             Attribute::Documentation(text) => {
+                let Some(text) = text.read() else {
+                    return true;
+                };
                 documentation.push_str(&text);
                 documentation.push('\n');
             }
-            Attribute::Unknown => return true,
+            Attribute::Conditional(texts) if texts.is_empty() => {}
+            // It is read apart, as the documentation can be without it. That is
+            // no answer where a block goes on from the one into the other.
+            Attribute::Conditional(texts) => {
+                let has_none = |text: Text| {
+                    let text = text.read();
+                    text.is_some_and(|text| is_closed(&text) && !compiles(&format!("x\n\n{text}")))
+                };
+                if !is_closed(&documentation) || !texts.into_iter().all(has_none) {
+                    return true;
+                }
+                documentation.push_str("\n\n");
+            }
             Attribute::Other => {}
         }
     }
@@ -199,30 +221,66 @@ fn is_mark(token: Option<&TokenTree>, mark: char) -> bool {
     matches!(token, Some(TokenTree::Punct(found)) if found.as_char() == mark)
 }
 
-enum Attribute {
-    Documentation(String),
-    /// Documentation that a macro, a file or a `cfg` decides.
+/// One text of documentation.
+enum Text {
+    Written(String),
+    Included(PathBuf),
+    /// A macro makes it, or includes a file that cannot be told.
     Unknown,
+}
+
+impl Text {
+    fn read(self) -> Option<String> {
+        match self {
+            Self::Written(text) => Some(text),
+            Self::Included(file) => fs::read_to_string(file).ok(),
+            Self::Unknown => None,
+        }
+    }
+}
+
+enum Attribute {
+    Documentation(Text),
+    /// What a `cfg_attr` gives of documentation.
+    Conditional(Vec<Text>),
     Other,
 }
 
-fn attribute(tokens: TokenStream) -> Attribute {
+fn attribute(tokens: TokenStream, place: Place) -> Attribute {
     let parts: Vec<_> = tokens.into_iter().collect();
     match parts.as_slice() {
         [TokenTree::Ident(name), TokenTree::Group(given)] if name == "cfg_attr" => {
-            if gives_within(given.stream()) {
-                Attribute::Unknown
-            } else {
-                Attribute::Other
+            let given: Vec<_> = given.stream().into_iter().collect();
+            let mut texts = Vec::new();
+            // The condition comes first.
+            for part in given.split(|token| is_mark(Some(token), ',')).skip(1) {
+                match attribute(part.iter().cloned().collect(), place) {
+                    Attribute::Documentation(text) => texts.push(text),
+                    Attribute::Conditional(inner) => texts.extend(inner),
+                    Attribute::Other if gives_within(part) => texts.push(Text::Unknown),
+                    Attribute::Other => {}
+                }
             }
+            Attribute::Conditional(texts)
         }
-        [_, _, TokenTree::Literal(text)] if gives(&parts) => {
-            syn::parse_str::<syn::LitStr>(&text.to_string()).map_or(Attribute::Unknown, |text| {
-                Attribute::Documentation(without_stars(&text.value()))
-            })
-        }
-        [_, ..] if gives(&parts) => Attribute::Unknown,
+        [_, _, value @ ..] if gives(&parts) => Attribute::Documentation(text(value, place)),
         _ => Attribute::Other,
+    }
+}
+
+/// The text that `value` is after `doc =`.
+fn text(value: &[TokenTree], place: Place) -> Text {
+    match value {
+        [TokenTree::Literal(text)] => syn::parse_str::<syn::LitStr>(&text.to_string())
+            .map_or(Text::Unknown, |text| {
+                Text::Written(without_stars(&text.value()))
+            }),
+        [.., TokenTree::Ident(name), mark, TokenTree::Group(given)]
+            if plain(name) == "include_str" && is_mark(Some(mark), '!') =>
+        {
+            included_file(given.stream(), place).map_or(Text::Unknown, Text::Included)
+        }
+        _ => Text::Unknown,
     }
 }
 
@@ -231,13 +289,13 @@ fn gives(parts: &[TokenTree]) -> bool {
     matches!(&parts[0], TokenTree::Ident(name) if name == "doc") && is_mark(parts.get(1), '=')
 }
 
-/// Whether `doc =` is anywhere in `tokens`: one `cfg_attr` can hold another.
-fn gives_within(tokens: TokenStream) -> bool {
-    let tokens: Vec<_> = tokens.into_iter().collect();
+/// Whether `doc =` is anywhere in `tokens`, as where a macro repeats it.
+fn gives_within(tokens: &[TokenTree]) -> bool {
     tokens.windows(2).any(gives)
-        || tokens
-            .into_iter()
-            .any(|token| matches!(token, TokenTree::Group(group) if gives_within(group.stream())))
+        || tokens.iter().any(|token| {
+            matches!(token, TokenTree::Group(group)
+                if gives_within(&group.stream().into_iter().collect::<Vec<_>>()))
+        })
 }
 
 /// The text of a block comment without the `*` that begins each line.
@@ -262,7 +320,24 @@ fn without_stars(text: &str) -> String {
 
 /// Whether rustdoc compiles a code block of `documentation`.
 fn compiles(documentation: &str) -> bool {
-    // It first takes away the indentation that all the lines have.
+    Parser::new(&unindented(documentation)).any(|event| match event {
+        Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => true,
+        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => is_rust(&info),
+        _ => false,
+    })
+}
+
+/// Whether no block of `documentation` takes in what follows it.
+fn is_closed(documentation: &str) -> bool {
+    let text = format!("{}\n\n# Next", unindented(documentation));
+    matches!(
+        Parser::new(&text).last(),
+        Some(Event::End(TagEnd::Heading(_)))
+    )
+}
+
+/// Without the indentation that all the lines have, as rustdoc reads it.
+fn unindented(documentation: &str) -> String {
     let lines = || documentation.lines();
     let indent = |line: &str| line.len() - line.trim_start().len();
     let shared = lines()
@@ -273,11 +348,7 @@ fn compiles(documentation: &str) -> bool {
     let text: Vec<_> = lines()
         .map(|line| line.get(shared..).unwrap_or_default())
         .collect();
-    Parser::new(&text.join("\n")).any(|event| match event {
-        Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => true,
-        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => is_rust(&info),
-        _ => false,
-    })
+    text.join("\n")
 }
 
 fn is_rust(info: &str) -> bool {
@@ -298,6 +369,15 @@ fn is_rust(info: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn any(source: &str) -> bool {
+        let here = Path::new("");
+        let place = Place {
+            beside: here,
+            folder: here,
+        };
+        any_in(source, place)
+    }
+
     #[test]
     fn each_way_to_write_a_documentation_test_is_found() {
         for text in [
@@ -313,11 +393,14 @@ mod tests {
             "#[doc = include_str!(\"f.md\")]\nfn f() {}",
             "#[cfg_attr(unix, doc = \"```\")]\nfn f() {}",
             "#[cfg_attr(unix, cfg_attr(unix, doc = \"```\"))]\nfn f() {}",
+            "#[cfg_attr(unix, doc = \"    f();\", doc(hidden))]\nfn f() {}",
+            "/// ~~~text\n#[cfg_attr(unix, doc = \"~~~\")]\n/// ~~~\nfn f() {}",
+            "macro_rules! m { ($($d:expr)*) => { #[cfg_attr(unix, $(doc = $d),*)] fn f() {} }; }",
             "made! { /// ```\n /// f();\n /// ```\n fn f(); }",
             "macro_rules! m { ($d:expr) => { #[doc = $d] fn f() {} }; }",
             "fn f( {",
         ] {
-            assert!(any_in(text), "{text}");
+            assert!(any(text), "{text}");
         }
     }
 
@@ -330,9 +413,38 @@ mod tests {
             "/** Words.\n * * a list\n */\nfn f() {}",
             "// ```\n// f();\n// ```\nfn f() {}",
             "#[doc(hidden)]\n#[cfg_attr(unix, cfg_attr(unix, doc(hidden)))]\nfn f() {}",
+            "/// One.\n#[cfg_attr(unix, doc = \"~~~text\\na\\n~~~\")]\n/// Two.\nfn f() {}",
             "const TEXT: &str = \"/// ```\";",
         ] {
-            assert!(!any_in(text), "{text}");
+            assert!(!any(text), "{text}");
         }
+    }
+
+    /// A file that documentation includes is read as what is written there.
+    #[test]
+    fn an_included_file_has_a_test_where_its_text_has_one() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let place = Place {
+            beside: &folder.join("src"),
+            folder,
+        };
+        for (guide, expected) in [
+            ("Words.\n\n* one\n* two\n", false),
+            ("~~~text\na --> b\n~~~\n", false),
+            ("Words.\n\n~~~\nf();\n~~~\n", true),
+            ("Words.\n\n    f();\n", true),
+        ] {
+            fs::write(folder.join("guide.md"), guide).unwrap();
+            for source in [
+                "#![doc = include_str!(\"../guide.md\")]",
+                "#![doc = ::core::include_str!(\"../guide.md\",)]",
+                "#![doc = include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/guide.md\"))]",
+                "/// One.\n#[cfg_attr(unix, doc = include_str!(\"../guide.md\"))]\nfn f() {}",
+            ] {
+                assert_eq!(any_in(source, place), expected, "{source} {guide}");
+            }
+        }
+        assert!(any_in("#![doc = include_str!(\"../gone.md\")]", place));
     }
 }

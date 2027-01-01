@@ -274,7 +274,8 @@ impl Workspace {
                     || files.as_ref().is_none_or(|files| files.contains(file))
                     || included.as_ref().is_none_or(|files| files.contains(file))
             });
-            if touched && files.as_ref().is_none_or(doc_tests::any_of_files) {
+            let any = |files| doc_tests::any_of_files(folder, files);
+            if touched && files.as_ref().is_none_or(any) {
                 packages.push(package.name.clone());
             }
         }
@@ -717,6 +718,8 @@ mod tests {
             source.join("parts/part.rs"),
             "/// ```\n/// f();\n/// ```\nfn f() {}",
         )?;
+        let guide = source.join("guided/guide.md");
+        fs::write(&guide, "A call:\n\n```\nf();\n```\n")?;
         let workspace = Workspace { packages };
         for (diff, expected) in [
             (
@@ -732,6 +735,10 @@ mod tests {
         ] {
             assert_eq!(workspace.documented(source, diff), expected, "{diff}");
         }
+        // A guide of words alone has no test, whatever of the package changes.
+        fs::write(&guide, "Words.\n\n```text\na --> b\n```\n")?;
+        let diff = "guided/guide.md\0guided/src/lib.rs\0";
+        assert!(workspace.documented(source, diff).is_empty());
         // That a source cannot be read does not hide why all is built.
         let diff = Ok(b"unread/Cargo.toml\0".to_vec());
         let choice = choose_from(source, "HEAD", diff, &workspace);

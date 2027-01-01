@@ -238,8 +238,9 @@ void check_whole(const hgraph::WiringPortRef& own, std::source_location where);
 /// element has a whole value.
 bool is_whole(const GivenSource& given);
 
-/// TIME-9a: the host-independent facts of a capture or fold input.
-GivenFactsRef crossing_facts(const GivenSource& given);
+/// Fails where `given` has a part whose own struct a capture or a fold does not
+/// carry yet.
+void check_crossing(const GivenSource& given);
 
 /// SET-1: a field copied from either source must also see silent key changes.
 struct GivenChoice {
@@ -352,6 +353,31 @@ struct GivenFacts {
     /// A fixed read after a moving write needs the concrete fields of the
     /// current source. Wire them only for the keys the graph actually reads.
     std::function<std::optional<GivenSource>(hgraph::Wiring&, const hgraph::ValueView&, const Reach&)> lookup{};
+};
+
+/// What connections taken one at a time have in common where one connection is to
+/// stand for them (TIME-9a.1): the struct whose fields it carries, and what is known
+/// beside them. A selection and a crossing into another host both ask it.
+class CarriedStruct {
+  public:
+    explicit CarriedStruct(const SchemaMeta* declared) : declared_(declared), selected_(declared) {}
+
+    void take(const GivenSource& given);
+
+    /// Whether every connection taken stands for none.
+    [[nodiscard]] bool none() const { return selected_.none(); }
+    /// The struct that all have, null where the declared type is what is known.
+    [[nodiscard]] const SchemaMeta* common() const { return selected_.common(); }
+    /// The struct whose fields each of them has: the common one, and the declared
+    /// one where there is none or where one is known by its name alone.
+    [[nodiscard]] const SchemaMeta* own() const;
+    /// What `own` does not say. Null where it says all.
+    [[nodiscard]] GivenFactsRef facts() const;
+
+  private:
+    const SchemaMeta* declared_;
+    SelectedStruct selected_;
+    bool carried_ = true;
 };
 
 /// TIME-9a.1: the common struct of each position. Different positions

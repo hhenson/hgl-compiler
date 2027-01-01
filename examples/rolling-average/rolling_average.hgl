@@ -249,6 +249,25 @@ fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> 
 export fn sensor_average(name: str, reading: f64) -> f64 =>
     latest_average(name, by_sensor(name, reading))
 
+/** A reading and its correction in one step are one reading, the correction (TIME-7, TYPE-11). */
+fn corrected_by_sensor(
+    name: str, reading: f64, correction: f64,
+) -> dict<str, rolling_window<f64, 3, 2>> {
+    inject out
+    when modified(reading) && valid(name) && valid(reading) { out[name] = reading }
+    when modified(correction) && valid(name) && valid(correction) { out[name] = correction }
+}
+
+/** The average for the sensor, with each reading corrected before it counts. */
+fn corrected_average(name: str, reading: f64, correction: f64) -> f64 =>
+    latest_average(name, corrected_by_sensor(name, reading, correction))
+
+test a_correction_takes_the_place_of_its_reading {
+    assert eval corrected_average(
+        name: ["hall", "hall", "hall"], reading: [2.0, 30.0, 6.0], correction: [_, 4.0, _],
+    ) == [_, 3.0, 4.0]
+}
+
 /** FN-12, TYPE-11. The hall average once every sensor has warmed up. */
 const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hall"])
 

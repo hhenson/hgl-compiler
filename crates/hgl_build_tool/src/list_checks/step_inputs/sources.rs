@@ -16,6 +16,7 @@ use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, Lit, Meta, Pat, Token};
 
 use super::{Tree, parent, resolve};
+use crate::includes::{self, first_text, last_name, plain, text_of};
 
 /// The macros that read a file when the crate is compiled.
 const EMBEDS: [&str; 3] = ["include", "include_bytes", "include_str"];
@@ -315,38 +316,8 @@ fn given_path(attributes: &[Attribute], file: &str) -> Option<String> {
     None
 }
 
-/// The text of a string literal.
-fn text_of(expression: &Expr) -> Option<String> {
-    match expression {
-        Expr::Lit(literal) => match &literal.lit {
-            Lit::Str(text) => Some(text.value()),
-            _ => None,
-        },
-        Expr::Group(group) => text_of(&group.expr),
-        _ => None,
-    }
-}
-
-/// The string literal that a macro takes first.
-fn first_text(tokens: TokenStream) -> Option<String> {
-    let arguments = List::<Expr>::parse_terminated.parse2(tokens).ok()?;
-    text_of(arguments.first()?)
-}
-
-/// A name as Rust compares it: `r#include_str` is `include_str`.
-fn plain(name: &syn::Ident) -> String {
-    let name = name.to_string();
-    name.strip_prefix("r#").unwrap_or(&name).to_owned()
-}
-
 fn is_named(path: &syn::Path, name: &str) -> bool {
     path.get_ident().is_some_and(|given| plain(given) == name)
-}
-
-/// The own name of a macro or a function, without the path to it.
-fn last_name(path: &syn::Path) -> String {
-    let last = path.segments.last();
-    last.map(|last| plain(&last.ident)).unwrap_or_default()
 }
 
 /// A file that a macro names.
@@ -399,9 +370,7 @@ impl File<'_, '_> {
 
     fn embed(&mut self, kind: &str, tokens: TokenStream) {
         let shown = tokens.to_string();
-        let arguments = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
-        let first = arguments.as_ref().and_then(List::first);
-        match first.and_then(|first| self.named(first)) {
+        match self.named(tokens.clone()) {
             Some(Named::Here(file)) => {
                 if kind == "include" {
                     self.walk.file(&file, true);
@@ -449,35 +418,14 @@ impl File<'_, '_> {
         true
     }
 
-    fn named(&self, expression: &Expr) -> Option<Named> {
-        if let Some(name) = text_of(expression) {
-            return resolve(&self.folder, &name).map(Named::Here);
-        }
-        let Expr::Macro(joined) = expression else {
-            return None;
+    fn named(&self, given: TokenStream) -> Option<Named> {
+        let given = includes::included(given)?;
+        let folder: &str = match given.base {
+            includes::Base::Out => return Some(Named::Generated),
+            includes::Base::Package => self.walk.krate,
+            includes::Base::Beside => &self.folder,
         };
-        if last_name(&joined.mac.path) != "concat" {
-            return None;
-        }
-        let tokens = joined.mac.tokens.clone();
-        let pieces = List::<Expr>::parse_terminated.parse2(tokens).ok()?;
-        let (mut start, mut rest) = (None, String::new());
-        for (i, piece) in pieces.iter().enumerate() {
-            match piece {
-                Expr::Macro(read) if i == 0 && last_name(&read.mac.path) == "env" => {
-                    start = Some(first_text(read.mac.tokens.clone())?);
-                }
-                piece => rest.push_str(&text_of(piece)?),
-            }
-        }
-        match start.as_deref() {
-            Some("OUT_DIR") => Some(Named::Generated),
-            Some("CARGO_MANIFEST_DIR") => {
-                resolve(self.walk.krate, rest.trim_start_matches('/')).map(Named::Here)
-            }
-            Some(_) => None,
-            None => resolve(&self.folder, &rest).map(Named::Here),
-        }
+        resolve(folder, &given.path).map(Named::Here)
     }
 
     /// The path of the repository that an expression makes from the crate's

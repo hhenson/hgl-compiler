@@ -16,6 +16,8 @@ mod core_target;
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
 mod file_length;
+#[cfg(unix)]
+mod includes;
 mod launch;
 mod list_checks;
 mod packed;

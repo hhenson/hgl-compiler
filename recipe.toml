@@ -37,6 +37,7 @@ inert = [
     "scripts/tests/**",
     "scripts/pack/keep-doc-test", "scripts/pack/keep-runtime",
     # #5141: standalone Rust engine tests. Name files so additions still run the native gates.
+    # `generate-pr-steps` copies them to `test-changed` in tests.toml.
     "runtime/rust/tests/counts.rs",
     "runtime/rust/tests/counts/activity.rs",
     "runtime/rust/tests/counts/alarms.rs",

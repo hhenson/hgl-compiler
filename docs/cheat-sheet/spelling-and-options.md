@@ -53,7 +53,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}`<br>`bind`<br>`{max_pending: 500, max_status_pending: 50} link::socket{host: "venue.example"}` | Native adaptor queue limits. The target may follow on the next line. At file scope the options may also start one line after `bind`, as in [venue-link](../../examples/venue-link/live.hgl) | `10_000` ([CSVC-10][csvc]), `100` | [SVC-20][svc], [SVC-44][svc] |
 | `eval{length: 2s}`, `run{length: 500ms}`, `inject run_config{length: 3s}` | The run: `start`, `end` or `length`. An application injects | to the last event; `run` from now, until stopped | [CRUN-2][crun], [RUN-6][run] |
 | `n = n //{zero: .fail} 2` | With `n` at 7, sets it to 3. A zero divisor raises `numeric.division_by_zero` | `.fail` for an `i64` result | [NUM-12][num] |
-| `n //={zero: .fail} 2` | The same on the assignment; **not yet** ([1051][i1051]): the braces are read as the right operand | the operator's | [ASG-2][asg] |
+| `n //={zero: .fail} 2` | The same on the assignment. The policy must give the type that `n` holds, so `.error` needs a `result` there | the operator's | [EXPR-18][expr], [ASG-2][asg] |
 | `log{base: 10}(value)` | For the standard library; **not yet** ([std 1][s1]) | | |
 | `const fn scaled{by: i64 = 2}(n: i64) -> i64` | An option of your own | what you declare | [FN-18][fn] |
 
@@ -78,5 +78,4 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [ten]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [c423]: https://github.com/hhenson/hgl_core/issues/423
-[i1051]: https://github.com/hhenson/hgl-compiler/issues/1051
 [s1]: https://github.com/hhenson/hgl_std/issues/1

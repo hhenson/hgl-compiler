@@ -324,8 +324,9 @@ script also selects the test programs of the package and of each that depends on
 Missing bases and uncertain selections keep the programs of the whole workspace, and
 where the changed paths are not known its doctests too. The last line of the step
 then starts with `Full test pack:` and names the file or other cause. Otherwise
-doctests are packed only for a package that has some and whose sources, manifest,
-build script or file included in its documentation changed (#5379). The pack also has
+doctests are packed only for a package that has some, in its sources or in a file that
+its documentation includes, and of which one of these, the manifest or the build script
+changed (#5379). The pack also has
 Cargo's metadata, for the tester has no Cargo: without it the step fails and makes no
 pack. It lists the removed paths apart from the others, so that a source taken out of
 an example still runs the case of its document. The manifest records the kind. Only
@@ -334,7 +335,7 @@ names, so a missing program fails its check.
 After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their
-source steps. This copies the limits, filters and commands from the full
+source steps or the engine's tests in `inert`. This copies the limits, filters and commands from the full
 steps and changes the trigger, archive, flags and step references.
 On Linux its SDK steps link with the Rust toolchain's
 lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
