@@ -172,10 +172,17 @@ fn visits_none(x: i64, c: bool) -> bool => visit(none(x, c))
 fn empty_arms(open: bool, c: bool, x: i64) -> bool =>
     visit(if open { if c { copy_value(x) } } else { if c { copy_value(x) } })
 
+# CTRL-13, TIME-3: the new branch has dictionary storage but no publication.
+fn copy_book(book: dict<i64, list<i64>>) -> dict<i64, list<i64>> { when { return book } }
+fn book_visit(book: dict<i64, list<i64>>) -> bool { when valid([]) { return valid(book) } }
+fn nested_book(open: bool, c: bool, book: dict<i64, list<i64>>) -> bool =>
+    book_visit(if open { copy_book(book) } else { if c { copy_book(book) } })
+
 test none {
     assert eval seen_none([6, 2, 6], [false, _, _]) == [6, -1, 6]
     assert eval visits_none([2, 6, 2, 1, 6], [false, _, _, _, _]) == [_, true, false, _, true]
     assert eval empty_arms([true, false, true, false], [true, false, _, _], [6]) == [true, false, _, _]
+    assert eval nested_book([true, false, _, true], [false], [{1: [6]}]) == [true, false, _, true]
 }
 
 # A branch with ordinary work of its own gives the inner result on alike (FN-3).

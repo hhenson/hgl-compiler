@@ -1,0 +1,35 @@
+module demo.enum_names
+
+# TYPE-7: an enum may have the name of a private enum of the runtime library,
+# of a class (Action), an inner namespace (Kind, Form) or its own (Hook).
+enum Action { None, Written, hold }
+enum Kind { feed, other }
+enum Form { plain, burst }
+enum Hook { start, stop }
+
+const fn action(kind: Kind, form: Form, hook: Hook) -> Action {
+    if kind == .feed && form == .plain && hook == .stop { return .Written }
+    return .hold
+}
+
+# NUM-12: core's own enum is the library's.
+const fn divided(a: f64, b: f64) -> f64 => a /{zero: .nan} b
+const fn policy() -> ZeroPolicy => .nan
+
+test enums_named_as_private_ones_of_the_library {
+    assert action(.feed, .plain, .stop) == .Written
+    assert action(.other, .burst, .start) == .hold
+    assert convert<str>(Action.Written) == "Written"
+    assert Kind("other") == .other
+}
+
+test an_enum_of_a_test {
+    enum Operation { record, finish }
+    assert Operation.record != Operation.finish
+}
+
+test cores_enum_is_the_librarys {
+    assert divided(1.0, 2.0) == 0.5
+    assert divided(1.0, 0.0) != 1.0
+    assert convert<str>(policy()) == "nan"
+}

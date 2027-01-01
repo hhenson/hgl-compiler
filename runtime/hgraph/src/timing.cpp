@@ -1000,13 +1000,9 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
     if (link != nullptr && link->structural_transition_active() && link->structural_transition_time() == now) {
         const auto before = link->previous_target_view();
         if (!before.valid()) {
-            // CTRL-13, TIME-3: a forwarding result can lose its producer
-            // while the new branch starts. The reader's record says what
-            // it held if the move no longer has a departing target.
-            if (!link->producer_output().bound() && input.bound_output().forwarding()) {
-                return std::nullopt;
-            }
-            return false;
+            // CTRL-13, TIME-3: a withdrawal can outlive its departing
+            // producer. A first sample supplies no evidence of a loss.
+            return !link->sampled_structural_transition();
         }
         if (!holds_value(before)) {
             return had_value(before, now, empty);
@@ -1014,6 +1010,14 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
         // A write to the departing target does not establish that the reader
         // held it before the switch (TIME-3, TIME-10).
         return before.last_modified_time() == now ? std::nullopt : std::optional{true};
+    }
+    // CTRL-13, TIME-3: the new branch's storage says nothing about
+    // the old value. Ask the forwarding link that survived the switch
+    // (wake_withdrawn_readers in control.cpp), even for collections.
+    const auto source = input.bound_output();
+    const bool forwarding = source.bound() && source.forwarding();
+    if (forwarding && source.data_view().tracking().cleared_at(now)) {
+        return std::nullopt;
     }
     const auto& data = input.data_view();
     const auto* schema = input.schema();
@@ -1042,17 +1046,10 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
         }
         return lost;
     }
-    if (!data.valid()) {
-        return std::nullopt;
+    if (!data.valid() && forwarding) {
+        return false;
     }
-    const auto lost = had_value(data, now, empty);
-    // CTRL-13: a fresh, unpublished scalar under a forwarding endpoint
-    // cannot say what the reader held before the branch changed.
-    if (lost == false && schema != nullptr && schema->kind == hgraph::TSTypeKind::TS &&
-        !data.has_current_value() && input.bound_output().forwarding()) {
-        return std::nullopt;
-    }
-    return lost;
+    return data.valid() ? had_value(data, now, empty) : std::nullopt;
 }
 
 } // namespace hglrt

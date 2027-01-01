@@ -82,13 +82,18 @@ void note_link_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::Date
 
 /// CTRL-13, TIME-3: the new branch may give a forwarding endpoint that
 /// shows nothing. Its own binding can reset the move record as it starts.
-/// Wake readers that had a publication even when the move is gone. A
-/// withdrawal already recorded in this cycle has its own wake.
+/// Record the clear on the link, where the reader can still see it after
+/// the producer is gone. A withdrawal stamp is not a held publication.
 void wake_withdrawn_readers(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now) {
-    const auto* root = link.state()->active_root();
     const auto last = link.tracking.last_modified_time;
-    if (root != nullptr && root->has_any_active() && last != hgraph::MIN_DT && last < now) {
-        link.state_.scheduling_notifier.notify(now);
+    const bool withdrawn = link.structural_transition_active() && !link.sampled_structural_transition();
+    if (last != hgraph::MIN_DT && last < now && !withdrawn) {
+        link.tracking.last_modified_time = hgraph::MIN_DT;
+        link.tracking.last_empty_delta_time = now;
+        const auto* root = link.state()->active_root();
+        if (root != nullptr && root->has_any_active()) {
+            link.state_.scheduling_notifier.notify(now);
+        }
     }
     link.structural_ops().followers_list(link).for_each([now](hgraph::SlotObserver* follower) {
         wake_withdrawn_readers(static_cast<hgraph::detail::TSInputTargetLinkFollower*>(follower)->owner, now);

@@ -323,6 +323,9 @@ lowering: partial
 
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values.
+- A branch takes each connection that it uses and that has a value where the branch is
+  written, also a `let` that an anonymous function around it captures (FN-14, #5276). Tested by
+  `each_graph_has_one_place` and `review.branch_lets`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -492,7 +495,8 @@ hgraph: partial
   and a result that holds no value, give no sample. A sample passes through an
   outer `if` once. A `ref` reader follows the designation alone (TIME-10).
 - Selecting an inner `if` that holds nothing wakes active readers of the old
-  value without a tick (TIME-3, #5358). Test: `demo.branch_samples`.
+  value without a tick, including a dictionary of lists (TIME-3, #5358).
+  Test: `demo.branch_samples`.
 - A branch may give a part of what an inner selection gives, at any depth of
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of

@@ -34,7 +34,9 @@ hgraph: partial
   list switch counts against `modified([])` outside its selected body (#4864).
   Tests include `demo.wake_sources`, `demo.branch_samples` and `probe.list_whole_selection`.
 - A `when valid([])` reader sees the loss when an outer `if` selects an empty
-  inner `if` (CTRL-13, #5358). Test: `demo.branch_samples`.
+  inner `if` (CTRL-13, #5358). A forwarding input that stayed empty through
+  an unrelated failure leaves a due alarm its cycle (TIME-11, ERR-8).
+  Tests: `demo.branch_samples`, `demo.wake_guard`.
 - hgraph also evaluates a node for what is no wake: a list with no valid
   position given another size, a branch's input that holds nothing at entry, a
   switch between entries with no value. A node with an `expect` line that reads
