@@ -107,31 +107,4 @@ test other_entries {
     assert eval flagged([{1: (1.0, false), 2: (2.0, true)}], [1, 2]) == [_, 2.0]
 }
 
-# TIME-1: a held but incomplete entry fails the whole read, even for a key
-# question. TIME-9a's exception is for a plain abstract struct.
-fn size(d: dict<str, Quote>) -> i64 { when { return len(d) } }
-fn contains_a(d: dict<str, Quote>) -> bool { when { return has(d, "a") } }
-fn each(d: dict<str, Quote>) -> i64 {
-    when {
-        var n = 0
-        for k, v in d { n += 1 }
-        return n
-    }
-}
-test incomplete_entry {
-    assert raises("value.unset_read") {
-        eval size([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1.0)})])
-    }
-    assert raises("value.unset_read") {
-        eval contains_a([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1.0)})])
-    }
-    assert raises("value.unset_read") {
-        eval each([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1.0)})])
-    }
-}
-test complete_entries {
-    assert eval size([{"a": Quote(bid: 1.0, ask: 2.0)}]) == [1]
-    assert eval contains_a([{"a": Quote(bid: 1.0, ask: 2.0)}]) == [true]
-}
-
-# eval-run: compiler, 8 tests: dictionaries whose entries are structs, tuples or fixed lists, by one record for both targets
+# eval-run: compiler, 6 tests: dictionaries whose entries are structs, tuples or fixed lists, by one record for both targets

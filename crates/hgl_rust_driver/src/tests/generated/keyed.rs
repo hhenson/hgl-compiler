@@ -9,6 +9,19 @@ fn passes(source: &str) {
     record(directory.path(), &[("m.hgl", source)]);
 }
 
+/// TIME-1. The SDK fixture and the generated Rust program both fail a whole
+/// read of a partial quote and answer the same questions for a complete one.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_incomplete_entry_fails_a_whole_dictionary_read() {
+    one_record_on_both_targets(
+        include_str!(
+            "../../../../hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl"
+        ),
+        include_str!("../../../tests/goldens/whole_reads/hgraph.txt"),
+    );
+}
+
 /// END-5, TIME-7. Passing on a loss cancels a temporary field. Starting
 /// with both fields instead makes the same loss a publication.
 #[test]

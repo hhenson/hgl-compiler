@@ -1,6 +1,6 @@
 module demo.dictionary_child_guards
 
-# eval-run: compiler, 19 tests: guarded children and whole reads of dictionaries with incomplete entries #2920 #5362
+# eval-run: compiler, 18 tests: Hgraph endpoint paths of a guarded child below a dictionary's entry, and where a path stops at a held value #2920
 # TIME-1, TYPE-9: a guard of one child below an entry admits a read of that child
 # alone. A sibling field, another position and another entry may have no value.
 
@@ -47,29 +47,6 @@ test a_field_of_an_entry {
 }
 test a_field_at_a_live_key {
     assert eval from_live_key(k: ["a"], d: [delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)})]) == [1]
-}
-
-# TIME-1: the same partial entry fails a whole read. TIME-9a's exception
-# for key questions applies to a dictionary of a plain abstract struct.
-fn size(d: dict<str, Quote>) -> i64 { when { return len(d) } }
-fn contains_a(d: dict<str, Quote>) -> bool { when { return has(d, "a") } }
-fn each(d: dict<str, Quote>) -> i64 {
-    when {
-        var n = 0
-        for k, v in d { n += 1 }
-        return n
-    }
-}
-test incomplete_entry {
-    assert raises("value.unset_read") {
-        eval size([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)})])
-    }
-    assert raises("value.unset_read") {
-        eval contains_a([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)})])
-    }
-    assert raises("value.unset_read") {
-        eval each([delta<dict<str, Quote>>(updated: {"a": delta<Quote>(bid: 1)})])
-    }
 }
 
 # ---- Two levels ------------------------------------------------------------------------

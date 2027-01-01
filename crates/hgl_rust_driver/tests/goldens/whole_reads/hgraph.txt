@@ -1,0 +1,17 @@
+target hgraph
+test demo.dictionary_whole_reads::incomplete_entry
+eval 22
+broke value.unset_read
+eval 25
+broke value.unset_read
+eval 28
+broke value.unset_read
+passed
+test demo.dictionary_whole_reads::complete_entries
+eval 33
+cell 0 1
+ended
+eval 34
+cell 0 true
+ended
+passed
