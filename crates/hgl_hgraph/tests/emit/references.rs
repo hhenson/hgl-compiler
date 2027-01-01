@@ -368,8 +368,10 @@ export fn once(flag: bool, low: i64, high: i64) -> ref i64 {
 ",
     );
     assert!(!unit.contains("Evaluation<"), "{unit}");
-    // Two in the refresh, and one for each branch.
-    assert_eq!(unit.matches("out_.set(").count(), 4, "{unit}");
+    // One for each branch. The refresh of each input gives no repeat.
+    assert_eq!(unit.matches("out_.set(").count(), 2, "{unit}");
+    let refreshed = "::hglrt::publish_designation(out_, ";
+    assert_eq!(unit.matches(refreshed).count(), 2, "{unit}");
 }
 
 /// TIME-9: the time of a part of a `ref` result is that of the reference before
