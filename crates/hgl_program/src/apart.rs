@@ -167,6 +167,8 @@ impl Program {
             comparisons: _,
             runtime_store_key_owners: _,
             // Not written through a shared reference.
+            limits: _,
+            tuning: _,
             dispatch_tables: _,
             has_dependent_type_queries: _,
             struct_constants: _,
@@ -187,6 +189,7 @@ impl Program {
             pack_branch_reports: _,
             body_tree: _,
             left_out: _,
+            argument_typed: _,
         } = self;
         #[cfg(any(test, feature = "test_hooks"))]
         READ_APART.set({

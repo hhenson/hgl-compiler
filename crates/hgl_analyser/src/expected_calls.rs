@@ -44,7 +44,7 @@ use crate::instance_set::{
     Instance, InstanceInputs, InstanceKey, InstanceState, bounded_instance_key,
     called_or_referenced, walk_body_calls, walk_nested_calls, whole_generics,
 };
-use crate::known_constants::{Evaluated, Reader, ValueCalls, constant_argument, null_value};
+use crate::known_constants::{Outcome, Reader, ValueCalls, constant_argument, null_value};
 use crate::ordinary::{self, Ask};
 use crate::program::{DeclarationKind, LocalKind, Program, Role};
 use crate::types::{Detail, Parameter, Type};
@@ -318,7 +318,7 @@ enum Provider {
 
 /// UNIT-13: evaluate a constant argument with the selected value functions
 /// and their defaults for FN-20 conditions, CAP-9 pool settings and TST-7 keys.
-pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Evaluated<Expr> {
+pub(crate) fn evaluated_argument(program: &Program, value: &Expr) -> Outcome {
     constant_argument(program, &Calls(program), value, None)
 }
 
@@ -328,7 +328,7 @@ pub(crate) fn evaluated_default(
     program: &Program,
     value: &Expr,
     resolve: &crate::known_constants::ResolveDefaults<'_>,
-) -> Evaluated<Expr> {
+) -> Outcome {
     constant_argument(program, &Calls(program), value, Some(resolve))
 }
 
@@ -526,15 +526,16 @@ impl Check<'_> {
                     _ => None,
                 });
             let values = values.collect();
-            match Reader::new(self.program).condition_value(
-                &calls,
-                &line.condition,
-                &generics,
-                values,
-            ) {
-                Evaluated::Value(false) => Line::False,
-                Evaluated::Value(true) | Evaluated::None => Line::Passes,
-                Evaluated::ReaderLimit | Evaluated::Unsupported => Line::Unsupported,
+            match Reader::new(self.program)
+                .among(&stated.locals)
+                .condition_value(&calls, &line.condition, &generics, values)
+            {
+                Ok(false) => Line::False,
+                Ok(true)
+                | Err(Outcome::RuntimeInput(_) | Outcome::Provider(_) | Outcome::Failed(_)) => {
+                    Line::Passes
+                }
+                Err(_) => Line::Unsupported,
             }
         };
         let (broken, _) = stated
@@ -691,12 +692,12 @@ impl Check<'_> {
     /// constant whose value needs no provider (NATIVE-7).
     fn constant(&self, value: &Expr) -> Given {
         match evaluated_argument(self.program, value) {
-            Evaluated::None => Given::Open,
+            Outcome::RuntimeInput(_) | Outcome::Provider(_) | Outcome::Failed(_) => Given::Open,
             // Asked of what is written: a call that the evaluation skips
             // needs one all the same.
             evaluated => match (self.provider(value, &[]), evaluated) {
                 (Provider::Asked, _) => Given::Open,
-                (Provider::None, Evaluated::Value(value)) => Given::Constant(Rc::new(value)),
+                (Provider::None, Outcome::Value(value)) => Given::Constant(value),
                 _ => Given::Unsupported,
             },
         }
@@ -1276,6 +1277,7 @@ impl<'a> Scan<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::known_constants::{Counter, INPUT_DEPTH, Limits};
     use crate::tests::analyse_files;
     use hgl_source::{FileId, SourceMap};
 
@@ -1301,21 +1303,179 @@ mod tests {
         let (program, flag, _, _) = flag_initializer("module m\nconst FLAG: bool = false\n");
         let local = Expr::unsettled(ExprKind::Local(0), flag.ty.clone(), flag.at);
         let read = |steps| {
-            let mut reader = Reader::new(&program);
-            reader.steps_left = steps;
-            reader.condition_value(
+            let limits = Limits {
+                steps,
+                ..Limits::default()
+            };
+            Reader::with_limits(&program, limits).condition_value(
                 &Calls(&program),
                 &local,
                 &[],
                 vec![(0, Rc::new(flag.clone()))],
             )
         };
-        assert!(matches!(read(1), Evaluated::ReaderLimit));
-        assert!(matches!(read(2), Evaluated::Value(false)));
-        assert!(matches!(
+        let spent = Outcome::Limit {
+            counter: Counter::Steps,
+            bound: 1,
+            root: local.at,
+            at: flag.at,
+        };
+        assert_eq!(read(1), Err(spent));
+        assert_eq!(read(2), Ok(false));
+        assert_eq!(
             Reader::new(&program).condition_value(&Calls(&program), &local, &[], vec![]),
-            Evaluated::Unsupported
+            Err(Outcome::Unsupported(local.at))
+        );
+    }
+
+    /// UNIT-13, ERR-9, LEX-12: each reason for no value is told apart, with
+    /// the part of the expression that gives it.
+    #[test]
+    fn an_outcome_names_its_reason_and_its_place() {
+        let (program, flag, sources, file) = flag_initializer(concat!(
+            "module m\n",
+            "const fn pick(n: i64) -> bool => [true][n]\n",
+            "const fn deep(n: i64) -> bool => deep(n)\n",
+            "const fn takes(text: str) -> bool => true\n",
+            "const fn outside() -> bool => pick(1)\n",
+            "const fn nested() -> bool => deep(1)\n",
+            "const fn copied() -> bool => takes(\"abcd\")\n",
+            "const ENTRIES: dict<i64, bool> = {1: true}\n",
+            "const fn entry(k: i64) -> bool => ENTRIES[k]\n",
+            "const fn missing() -> bool => entry(2)\n",
+            "const WHEN: zoned_datetime = @2026-09-03T09:30+01:00[Europe/London]\n",
+            "const FLAG: bool = pick(0)\n",
         ));
+        let unit = &program.modules[0];
+        let returned = |name: &str| {
+            let body = unit.bodies[unit.scope[name][0]].as_ref().unwrap();
+            let [
+                Stmt::Return {
+                    value: Some(value), ..
+                },
+            ] = body.statements.as_slice()
+            else {
+                panic!("{name} returns one value");
+            };
+            value.clone()
+        };
+        let written = |at: Location| sources.file(file).slice(at.span).to_string();
+
+        assert!(matches!(
+            evaluated_argument(&program, &flag),
+            Outcome::Value(_)
+        ));
+        let Outcome::Failed(at) = evaluated_argument(&program, &returned("outside")) else {
+            panic!("an entry past the end fails");
+        };
+        assert_eq!(written(at), "[true][n]");
+        let Outcome::Failed(at) = evaluated_argument(&program, &returned("missing")) else {
+            panic!("a key that is not held fails");
+        };
+        assert_eq!(written(at), "ENTRIES[k]");
+
+        let when = unit.constants[unit.scope["WHEN"][0]].as_ref().unwrap();
+        let Outcome::Provider(at) = evaluated_argument(&program, &when.value) else {
+            panic!("the run's provider checks a zone");
+        };
+        assert_eq!(written(at), "@2026-09-03T09:30+01:00[Europe/London]");
+
+        let parameter = returned("pick");
+        let Outcome::RuntimeInput(at) = evaluated_argument(&program, &parameter) else {
+            panic!("a parameter is no constant");
+        };
+        assert_eq!(written(at), "n");
+
+        let nested = returned("nested");
+        let Outcome::Limit {
+            counter,
+            bound,
+            root,
+            ..
+        } = evaluated_argument(&program, &nested)
+        else {
+            panic!("a call that never ends is too deep");
+        };
+        assert_eq!(
+            (counter, bound, root),
+            (Counter::Depth, INPUT_DEPTH, nested.at)
+        );
+
+        let copied = returned("copied");
+        let limits = Limits {
+            copied: 3,
+            ..Limits::default()
+        };
+        let Err(Outcome::Limit {
+            counter,
+            bound,
+            root,
+            at,
+        }) = Reader::with_limits(&program, limits).condition_value(
+            &Calls(&program),
+            &copied,
+            &[],
+            vec![],
+        )
+        else {
+            panic!("the text is not copied");
+        };
+        assert_eq!((counter, bound, root), (Counter::Copied, 3, copied.at));
+        assert_eq!(written(at), "\"abcd\"");
+    }
+
+    /// UNIT-13: a declaration in a block read as an operand is placed at the
+    /// name it declares, in a body that is called and in a root of its own.
+    #[test]
+    fn a_limit_names_a_declaration_in_an_operand() {
+        let (program, flag, _, _) = flag_initializer(concat!(
+            "module m\n",
+            "const fn pick(n: i64) -> bool => [true][n]\n",
+            "const fn held() -> bool {\n",
+            "    return pick({\n",
+            "        let first = 0\n",
+            "        first\n",
+            "    })\n",
+            "}\n",
+            "const FLAG: bool = held()\n",
+        ));
+        let unit = &program.modules[0];
+        let body = unit.bodies[unit.scope["held"][0]].as_ref().unwrap();
+        let first = body.locals.iter().find(|local| local.name == "first");
+        let first = first.expect("the block's own local").at;
+        let [
+            Stmt::Return {
+                value: Some(operand),
+                ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            panic!("`held` returns one value");
+        };
+        for (root, locals) in [(&flag, &[][..]), (operand, body.locals.as_slice())] {
+            // Either root takes fewer steps than this.
+            let mut stops = Vec::new();
+            let read = (0..64).find_map(|steps| {
+                let limits = Limits {
+                    steps,
+                    ..Limits::default()
+                };
+                let reader = Reader::with_limits(&program, limits).among(locals);
+                match reader.condition_value(&Calls(&program), root, &[], vec![]) {
+                    Err(Outcome::Limit {
+                        counter: Counter::Steps,
+                        at,
+                        ..
+                    }) => {
+                        stops.push(at);
+                        None
+                    }
+                    read => Some(read),
+                }
+            });
+            assert_eq!(read, Some(Ok(true)), "{stops:?}");
+            assert!(stops.contains(&first), "{stops:?}");
+        }
     }
 
     /// UNIT-8, UNIT-13, FN-20: compare the former direct read with the
@@ -1330,10 +1490,10 @@ mod tests {
         let previous = Reader::new(&program)
             .direct_argument(&Calls(&program), &expression)
             .unwrap();
-        let Evaluated::Value(current) = evaluated_argument(&program, &expression) else {
+        let Outcome::Value(current) = evaluated_argument(&program, &expression) else {
             panic!("the default is constant");
         };
-        assert_eq!(current, previous);
+        assert_eq!(*current, previous);
         assert_eq!(sources.file(file).slice(current.at.span), "false");
         assert!(matches!(
             current.kind,

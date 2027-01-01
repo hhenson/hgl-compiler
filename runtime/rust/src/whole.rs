@@ -5,7 +5,6 @@ use crate::flow::Job;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Frame, Link, Lower};
-use crate::mesh::Access;
 use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up};
 use crate::publications::{Publications, Report};
 use crate::views::News;
@@ -77,7 +76,7 @@ pub(crate) fn end(
         cx.now(),
         child_walk(&up, cx),
         u32::MAX,
-        cx.given(),
+        cx.shared(),
     )
 }
 
@@ -104,12 +103,6 @@ impl Gave<'_> {
             .report
             .map_or_else(|| input.news(), |r| self.lower.publication(link, r));
         (input, news)
-    }
-
-    /// The mesh that the host lies in, if it is at the root of a member (MESH-5).
-    pub(crate) fn mesh(&self) -> Option<&dyn Access> {
-        // The host lies in the graph around that of the child.
-        self.lower.up?.host.up?.mesh
     }
 }
 
@@ -150,7 +143,7 @@ impl Whole<'_> {
                 plan.levels.add(region.write().due(), hint.node);
             }
         }
-        let mut child = Cx::new(now, InstanceId(0), hints, true).of(plan, cx.given());
+        let mut child = Cx::new(now, InstanceId(0), hints, true).of(plan, cx.shared());
         child.walk = child_walk(&up, cx);
         if child.walk != 0 {
             let all = publications.get_or_insert_with(Box::default);

@@ -272,6 +272,9 @@ follow the requirement-law checks, and candidate contract checks follow
 the option, pack and configuration checks.
 
 `pack_types` projects written types through the packs of a specialization.
+`bindings` holds what the parameters of a declaration stand for at one use, and
+puts it in a type, a constant or a signature; `relation` says whether two types
+are one, with the answers yes, no and open. Callers move to both one by one (#5617).
 `type_parts` shares the constant-key and type-size walks used by
 declaration and typing checks.
 
@@ -1718,6 +1721,29 @@ order.
 | Modules that import one another | Once: at the first import into the group, in its first module by path |
 
 The other place is shown with the diagnostic, as "first declared here".
+
+## Limits
+
+`hgl_program::limits` holds the limits in one table: a name, a default and a
+report each. A program carries their values, `Program::limits`, and the figures
+that change only the cost, `Program::tuning`. The limits of `hgl_analyser` stand
+beside their checks still, and move here later. A test holds this table equal to the code's.
+
+| Limit | Default | When met | Code | Rule | What is reported |
+| --- | --- | --- | --- | --- | --- |
+| `instances` | 4096 | error | `generic.instance_limit` | GEN-13 | one call makes too many instances of one declaration |
+| `type-weight` | 10000 | error | `generic.instance_limit` | GEN-13 | a type has too many types inside it |
+| `argument-text` | 65536 | error | `generic.instance_limit` | GEN-13 | the generic arguments of an instance are too long written out |
+| `type-nesting` | 256 | error | `generic.instance_limit` | GEN-13 | a type in the generic arguments of an instance nests too deep |
+| `witness-paths` | 65536 | error | `generic.unresolved` | GEN-10b | one call tries too many types for what its `requires` asks to exist |
+| `choice-origins` | 10000 | error | `generic.choice_limit` | GEN-14 | the generic and comparison readings of one expression keep too many nodes |
+| `choice-origins-per-node` | 16 | error | `generic.choice_limit` | GEN-14 | the generic and comparison readings of one expression keep too many nodes for its length |
+| `choice-visits` | 10000 | error | `generic.choice_limit` | GEN-14 | the generic and comparison readings of one expression visit too many nodes |
+
+`choice-origins-per-node` is what each written node of the expression adds to
+`choice-origins`. Each node also adds the parser's nesting limit to `choice-visits`.
+
+The reports of these checks keep their own words for now, and no command sets a limit yet.
 
 ## Prelude
 

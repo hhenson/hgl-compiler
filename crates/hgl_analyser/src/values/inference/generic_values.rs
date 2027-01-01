@@ -5,6 +5,7 @@
 use super::*;
 use crate::constant::{Refused, Typed};
 use crate::hir::UnaryOperator;
+use crate::services::unplaced_type;
 use crate::values::dependent_packs::given_generic;
 use crate::values::shared_packs::packed_value_pattern;
 use crate::values::unification::{binding_pattern, result_match};
@@ -119,11 +120,22 @@ impl<'a> Typer<'a> {
         }
         // GEN-13: a parameter written without a type, which nothing in the
         // signature places, says none.
-        let ty = callable_value_pattern(self.env.program, signature, slot).unwrap_or(Type::Hole);
+        let program = self.env.program;
+        let ty = callable_value_pattern(program, signature, slot)
+            .unwrap_or_else(|| unplaced_type(program, &signature.generics[slot]));
         if names_parameter(&ty) || inferred_value_place(signature, slot, &ty) {
             return true;
         }
-        let ty = argument_context(self.env.program, (signature, slot), ty);
+        // A type with a reported part is not known as a whole (ERR-9).
+        let ty = match ty {
+            Type::Hole => Type::Hole,
+            ty if whole(&ty) => ty,
+            _ => Type::Unknown,
+        };
+        #[cfg(test)]
+        WRITTEN_VALUE_PLACES.with_borrow_mut(|places| {
+            places.push((signature.generics[slot].name.clone(), ty.clone()));
+        });
         let node = node.retain();
         if !matches!(
             self.source_constant(&node, Some(&ty)),
@@ -697,53 +709,48 @@ impl<'a> Typer<'a> {
     }
 }
 
-/// What the value written for the generic value parameter `slot`, whose
-/// pattern is `ty`, is read at: its type where that is known. A hole stands
-/// for one that the value itself says (GEN-13b), and `Unknown` for a declared
-/// type that was reported (ERR-9).
-fn argument_context(program: &Program, (signature, slot): (&Signature, usize), ty: Type) -> Type {
-    if whole(&ty) {
-        ty
-    } else if crate::services::typed_by_argument(program, signature, slot) {
-        Type::Hole
-    } else {
-        Type::Unknown
-    }
+#[cfg(test)]
+thread_local! {
+    /// The type each written generic value was read at, by its parameter.
+    static WRITTEN_VALUE_PLACES: std::cell::RefCell<Vec<(String, Type)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// GEN-13b, ERR-9: only a parameter whose type was reported is read at an
-/// unknown one. One written with no type is read at a hole.
+/// GEN-13, GEN-13b, ERR-9: a call reads a written value at a hole where its
+/// parameter has no type and nothing was reported of it. It reads one at an
+/// unknown type where the declared type, or the parameter's kind, was reported.
 #[test]
-fn a_written_value_is_read_at_a_hole_unless_its_type_was_reported() {
-    let source = "module m
-        const fn open<N>() -> i64 => 1
-        const fn stated<N>() -> i64 requires N == 1 => 1
-        const fn typed<const N: i64>() -> i64 => 1
-        const fn missing<const N: Missing>() -> i64 => 1
-        const fn nested<const N: list<Missing>>() -> i64 => 1
-";
-    let mut sources = hgl_source::SourceMap::new();
-    let file = sources.add("m.hgl", source).unwrap();
-    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
-    let module = program.module("m").unwrap();
+fn a_written_value_is_read_at_a_hole_unless_its_parameter_was_reported() {
+    let (reports, places) = crate::tests::analyse_with_core(
+        "const fn open<Open>() -> i64 => 1
+const fn stated<Stated>() -> i64 requires Stated == 1 => 1
+const fn typed<const Typed: i64>() -> i64 => 1
+const fn missing<const Missed: Missing>() -> i64 => 1
+const fn clash<Clash>(x: Clash) -> list<i64, Clash> => [1]
+const fn a() -> i64 => open<1>()
+const fn b() -> i64 => stated<1>()
+const fn c() -> i64 => typed<1>()
+const fn d() -> i64 => missing<1>()
+const fn e() -> list<i64, 1> => clash<1>(1)
+",
+        || WRITTEN_VALUE_PLACES.with_borrow_mut(Vec::clear),
+        || WRITTEN_VALUE_PLACES.take(),
+    );
+    let conflicts = (reports.as_slice().iter())
+        .filter(|report| report.code.as_str() == codes::GENERIC_KIND_CONFLICT);
+    assert_eq!(conflicts.count(), 1, "{:?}", reports.as_slice());
     for (name, expected) in [
-        ("open", Type::Hole),
-        ("stated", Type::Hole),
-        ("typed", Type::Scalar(Scalar::I64)),
-        ("missing", Type::Unknown),
-        ("nested", Type::Unknown),
+        ("Open", Type::Hole),
+        ("Stated", Type::Hole),
+        ("Typed", Type::Scalar(Scalar::I64)),
+        ("Missed", Type::Unknown),
+        ("Clash", Type::Unknown),
     ] {
-        let Some(crate::types::Detail::Callable(signature)) =
-            module.details.get(module.scope[name][0])
-        else {
-            panic!("`{name}` has a signature")
-        };
-        let ty = callable_value_pattern(&program, signature, 0).unwrap_or(Type::Hole);
-        assert_eq!(
-            argument_context(&program, (signature, 0), ty),
-            expected,
-            "{name}"
-        );
+        let read: Vec<_> = (places.iter())
+            .filter(|(parameter, _)| parameter == name)
+            .map(|(_, ty)| ty)
+            .collect();
+        assert!(!read.is_empty(), "`{name}` is read: {places:?}");
+        assert!(read.iter().all(|ty| **ty == expected), "{name}: {read:?}");
     }
 }

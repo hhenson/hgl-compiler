@@ -57,7 +57,7 @@ impl Typer<'_> {
                 return None;
             };
             let types = match &parameter.stated_types {
-                Some(types) if mark.is_unresolved() => types.clone(),
+                Some(types) if *mark == Type::Unknown => types.clone(),
                 _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
                 Some(types) => types
                     .iter()

@@ -29,7 +29,6 @@ use crate::body::terms::{CoreName, Head, Operand, Primitive, Role as InputRole};
 use crate::body::walk::{own, written};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Slot, Term, TokenRole, Use};
 use crate::constant::{Constants, Scope};
-use crate::constant_terms::{Form, generic_forms};
 use crate::declared::{agree_as_read, lone_parameter, substitute_within};
 use crate::key_types;
 use crate::pack_types::PackTypes;
@@ -210,25 +209,15 @@ pub(crate) fn inferred_value_place(signature: &Signature, index: usize, pattern:
     !pattern.is_unresolved() && signature.generics[index].kind == GenericKind::Value(Type::Unknown)
 }
 
-/// GEN-13a: whether the parameter at `index` is written with no type and no
-/// struct placement gives it one. Nothing was reported of it then: a
-/// call's argument says what it is a value of (GEN-13b).
-pub(crate) fn typed_by_argument(program: &Program, signature: &Signature, index: usize) -> bool {
-    let at = signature.generics[index].at;
-    let mut declarations = program.modules.iter().flat_map(|unit| {
-        unit.declarations
-            .iter()
-            .filter(|declared| unit.files[declared.file].file == at.file)
-    });
-    let unmarked = declarations.any(|declared| {
-        let body = (declared.owner).and_then(|owner| program.body_tree.owners.get(owner.index()));
-        body.is_some_and(|body| {
-            generic_forms(body)
-                .iter()
-                .any(|(_, name, form)| name.span == at.span && matches!(form, Form::Plain))
-        })
-    });
-    unmarked && signature_placed_value_types(program, signature, at, true).is_empty()
+/// The type of `generic`, a parameter that nothing in its signature gives
+/// one: a hole where a call's argument says it (GEN-13b), and unknown where
+/// its declaration was reported (ERR-9).
+pub(crate) fn unplaced_type(program: &Program, generic: &GenericParameter) -> Type {
+    if program.argument_typed.contains(&generic.at) {
+        Type::Hole
+    } else {
+        Type::Unknown
+    }
 }
 
 /// GEN-13a: every struct placement of an unmarked value parameter constrains it.
@@ -242,7 +231,7 @@ pub(crate) fn callable_value_patterns(
         GenericKind::Value(Type::Unknown | Type::Hole) => {
             let mut types = signature_placed_value_types(program, signature, generic.at, false);
             if types.is_empty() {
-                types.push(Type::Unknown);
+                types.push(unplaced_type(program, generic));
             }
             types
         }

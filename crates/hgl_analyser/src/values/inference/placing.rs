@@ -3,9 +3,9 @@
 //! GEN-13, FN-17). Part of [`super`].
 
 use super::{
-    ArgumentPlace, CallPacks, GivenArguments, Learned, PlacedArguments, Places, Placing, awaited,
-    contains_contextual_leaf, field_needs_argument_place, known_arguments, late_callback_types,
-    needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
+    ArgumentPlace, CallPacks, GivenArguments, Learned, PlacedArguments, Places, Placing, Source,
+    awaited, contains_contextual_leaf, field_needs_argument_place, known_arguments,
+    late_callback_types, needs_argument_place, pack_bounds, reads_by_place, resized_list, unfound,
 };
 use crate::body::TokenSite;
 use crate::declared::{mentions, names_parameter, with_open_deltas};
@@ -103,6 +103,8 @@ impl<'a> Typer<'a> {
         for index in undecided {
             learned.found[index] = None;
         }
+        // Nothing is bound here. What is open again has no source.
+        learned.record(Source::Argument);
         open_packs
     }
 
