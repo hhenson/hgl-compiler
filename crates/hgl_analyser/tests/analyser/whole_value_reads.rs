@@ -436,3 +436,91 @@ fn a_hook_assignment_of_null_requires_a_nullable_value_in_every_instance() {
         checked.report
     );
 }
+
+/// TIME-1b, TIME-9b.5 (#5937): a child whose type is the nullable of a
+/// struct, a tuple or a fixed list is read whole under its own `all_valid`,
+/// and not under its parent's, wherever it stands and whatever reads it.
+/// TIME-9b.6: an optional child of a plain type is read under its parent's.
+/// TIME-1b.6, TIME-7: so is a child that `return` passes on.
+#[test]
+fn a_nullable_composite_child_is_read_whole_under_its_own_all_valid() {
+    // The type of the input, the parent the guard names, and the child.
+    let places = [
+        ("list<P?, 2>", "x", "x[0]"),
+        ("list<P?>", "x", "x[0]"),
+        ("dict<str, P?>", "x", "x[\"a\"]"),
+        ("tuple<P?, i64>", "x", "x[0]"),
+        ("Desk", "x", "x.one"),
+        ("Desk", "x.rows", "x.rows[0]"),
+        ("list<Desk, 2>", "x[1]", "x[1].one"),
+    ];
+    // Each way of reading the child `C` whole.
+    let reads = [
+        "var held: P? = C\nreturn held == null",
+        "var held = C\nreturn held == null",
+        "let held: P? = C\nreturn held == null",
+        "let named = C\nvar held: P? = named\nreturn held == null",
+        "let other: P? = null\nreturn C == other",
+        "return absent(C)",
+    ];
+    for (payload, composite) in [
+        ("Quote", true),
+        ("tuple<f64, f64>", true),
+        ("list<f64, 2>", true),
+        ("f64", false),
+    ] {
+        let mut text = String::from(
+            "struct Quote { bid: f64\n ask: f64 }\n\
+             struct Desk { one: P?\n rows: list<P?, 2> }\n\
+             const fn absent(value: P?) -> bool => value == null\n",
+        );
+        let mut rejected = Vec::new();
+        let mut count = 0;
+        for (input, parent, child) in places {
+            for read in reads {
+                // A scalar has no `all_valid` of its own (TIME-9d).
+                for guard in [Some(parent), composite.then_some(child)]
+                    .into_iter()
+                    .flatten()
+                {
+                    text += &format!(
+                        "fn f{count}(x: {input}) -> bool {{\nwhen all_valid({guard}) {{\n"
+                    );
+                    count += 1;
+                    if composite && guard == parent {
+                        // ERR-14: `let named = C` reads nothing, and the use
+                        // of `named` does. The `module` line is the first.
+                        let before = read
+                            .lines()
+                            .position(|line| {
+                                !line.contains("let named") && !line.contains("other:")
+                            })
+                            .expect("each form reads the child");
+                        rejected.push(text.lines().count() + 2 + before);
+                    }
+                    text += &format!("{}\n}}\n}}\n", read.replace('C', child));
+                }
+            }
+            text += &format!(
+                "fn f{count}(x: {input}) -> P? {{\nwhen all_valid({parent}) {{ return {child} }}\n}}\n"
+            );
+            count += 1;
+        }
+        let checked = common::module(&text.replace("P?", &format!("{payload}?")));
+        let summary = checked.summary();
+        assert_eq!(
+            summary.len(),
+            rejected.len(),
+            "{payload}:\n{}",
+            checked.report
+        );
+        for (finding, line) in summary.iter().zip(rejected) {
+            assert!(
+                finding.starts_with(&format!("m.hgl:{line}:"))
+                    && finding.ends_with("phase/payload.unguarded TIME-1"),
+                "{payload}, line {line}: {finding}\n{}",
+                checked.report
+            );
+        }
+    }
+}
