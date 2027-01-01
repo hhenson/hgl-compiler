@@ -132,15 +132,8 @@ mod scalars {
     use hgl_engine::types::{Member, Str, Value};
     use hgl_value_rules::compare::CmpResult;
     use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
-    use hgl_value_rules::text::{date_literal, datetime_literal, time_literal};
 
     use super::{Cell, Recorded};
-
-    fn written(write: impl FnOnce(&mut String)) -> String {
-        let mut out = String::new();
-        write(&mut out);
-        out
-    }
 
     /// The [`Recorded::text`] of a value of the type.
     macro_rules! text {
@@ -162,19 +155,10 @@ mod scalars {
             Member::text(*$value).to_owned()
         };
         // TST-4. A record and a failure show the literal, `@2026-11-22T09:30Z`, as
-        // hgraph's do. The engine's own text of these three is that of `convert<str>`
-        // (FMT-5), which has no `@`.
-        (Date, $value:expr) => {
-            written(|out| date_literal(out, *$value))
-        };
-        (Time, $value:expr) => {
-            written(|out| time_literal(out, *$value))
-        };
-        (DateTime, $value:expr) => {
-            written(|out| datetime_literal(out, *$value))
-        };
+        // hgraph's do. What that is, the engine says for each type, also inside a
+        // collection.
         ($other:tt, $value:expr) => {
-            written(|out| Value::write_text($value, out, true))
+            Value::literal($value)
         };
     }
 

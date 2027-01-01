@@ -360,7 +360,8 @@ fn say_apart(mut to: impl io::Write + Send + 'static, text: String) -> Receiver<
     let (written, ends) = channel();
     // Where no thread can be made, nothing is said, and `written` is dropped.
     let _ = std::thread::Builder::new().spawn(move || {
-        // In one write, as other writers may share what `to` writes to.
+        // The line and its end are one buffer. Other writers can still come in
+        // between, as `write_all` may need several writes.
         let _ = to.write_all(format!("{text}\n").as_bytes());
         drop(written);
     });

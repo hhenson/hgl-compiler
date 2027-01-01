@@ -565,7 +565,7 @@ fn substitute_expected(
         .filter_map(|(&place, given)| {
             let argument = given.as_ref()?;
             match argument {
-                Argument::Type(Type::Unknown) | Argument::NoResult => None,
+                Argument::Type(Type::Unknown | Type::Hole) | Argument::NoResult => None,
                 Argument::Constant(constant)
                     if matches!(
                         constant.value,
