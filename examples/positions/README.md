@@ -379,9 +379,25 @@ test each_side_of_the_market_keeps_its_own_total {
 }
 ```
 
-The book has no total. Summing a dictionary's entries is
-`reduce(add_, exposures, 0.0)`, which the hgraph target does not write
-yet (hgl-compiler#370).
+A book's total follows each exposure ([RED-4][core-mapping]), and is zero
+while there is none ([RED-6][core-mapping]). The hgraph target refuses a
+`reduce` over a dictionary so far (hgl-compiler#370), so `positions.hgl` has
+none. hgl-rust runs this one:
+
+```hgl no-run
+/** The exposure of the whole book. */
+export fn total_exposure(exposures: dict<str, f64>) -> f64 => reduce(add_, exposures, 0.0)
+```
+
+```hgl no-run
+test total_exposure_follows_each_instrument {
+    assert eval total_exposure(exposures: [
+        {"AAPL": 1000.0, "MSFT": 1025.0},
+        delta<dict<str, f64>>(updated: {"AAPL": 600.0}),
+        delta<dict<str, f64>>(removed: {"AAPL", "MSFT"}),
+    ]) == [2025.0, 1625.0, 0.0]
+}
+```
 
 For a feed that assigns each venue a position in a growing list of
 prices, the element type matters ([RED-2][core-mapping]). In a

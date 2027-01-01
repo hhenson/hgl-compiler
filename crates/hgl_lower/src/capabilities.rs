@@ -36,7 +36,7 @@ impl Uses {
     /// Those of the node, or the instance of one, whose body is `body`.
     pub fn of(program: &Program, instances: &Instances, body: &Body) -> Self {
         let found = |test| {
-            let mut reach = Reach::new(program, instances, test);
+            let mut reach = Reach::new(program, instances, test).with_checks();
             reach.statements(&body.statements);
             reach.found()
         };
@@ -107,6 +107,8 @@ pub struct Reach<'a> {
     program: &'a Program,
     instances: &'a Instances,
     test: Test,
+    /// Whether it looks in the `expect` lines of a function that it reaches.
+    checks: bool,
     seen: HashSet<*const Body>,
     /// Each with the `expect` lines that run before it (FN-20).
     pending: Vec<(&'a Body, Option<&'a Expectations>)>,
@@ -114,16 +116,24 @@ pub struct Reach<'a> {
 }
 
 impl<'a> Reach<'a> {
-    /// A walk that looks for what `test` holds of.
+    /// A walk that looks for what `test` holds of in the bodies alone.
     pub fn new(program: &'a Program, instances: &'a Instances, test: Test) -> Self {
         Self {
             program,
             instances,
             test,
+            checks: false,
             seen: HashSet::new(),
             pending: Vec::new(),
             found: false,
         }
+    }
+
+    /// The same, and in the `expect` lines of each function that it reaches, which run
+    /// before its body (FN-20). The hgraph target does not look there for a dated wake.
+    pub fn with_checks(mut self) -> Self {
+        self.checks = true;
+        self
     }
 
     /// Looks in `statements`, and notes the functions that they call.
@@ -179,6 +189,7 @@ impl<'a> Reach<'a> {
             let Some((body, checks)) = self.pending.pop() else {
                 break;
             };
+            let checks = checks.filter(|_| self.checks);
             for check in checks.into_iter().flat_map(|checks| &checks.lines) {
                 check.condition.walk(&mut |expr| self.expression(expr));
             }

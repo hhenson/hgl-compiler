@@ -31,29 +31,14 @@ fn baseline_record(module: &str, source: &str, waiting: &[&str]) {
     assert_eq!(cases(&record), expected);
 }
 
-/// The record of the integration test `name` of `source`, which passes. Such a test runs only
-/// where it is named (TST-17).
+/// The record of the integration test `name` of `source`, which passes.
 fn integration_record(source: &str, name: &str) -> String {
-    let directory = scratch();
-    let file = directory.path().join("m.hgl");
-    fs::write(&file, source).unwrap();
-    let keep = directory.path().join("w");
-    shared_runtime::write_to(&keep);
-    let record = directory.path().join("record.txt");
     let selection = Selection {
         tests: vec![name.to_owned()],
         ..Selection::default()
     };
-    let status = test(
-        &arguments(&file, &keep),
-        &selection,
-        None,
-        Some(RecordFile::create(&record, TARGET).unwrap()),
-    );
-    let made = fs::read_to_string(&record).unwrap();
-    let status = format!("{:?}", status.unwrap());
-    assert_eq!(status, format!("{:?}", ExitCode::SUCCESS), "{made}");
-    made
+    let files = [("m.hgl", source)];
+    passed(ran_selected(scratch().path(), &files, &selection))
 }
 
 /// TIME-8, FN-9, CAP-2, CAP-4, CAP-6: what a value function is lent, a timer in a branch,
