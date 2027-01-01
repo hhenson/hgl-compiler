@@ -2114,18 +2114,19 @@ impl<'a> Typer<'a> {
                     _ if open(&of) => self.read_entry(item, of_entry),
                     _ => {
                         let mut holes = Vec::new();
-                        if !pending {
-                            missing_null_place |=
-                                self.inferred_tuple_holes(&item.tail, &of, &mut holes);
-                        }
+                        let missing_null =
+                            !pending && self.inferred_tuple_holes(&item.tail, &of, &mut holes);
                         if holes.is_empty() {
                             self.read_entry(item, Some(&of))
                         } else {
-                            self.with_position(
+                            let entry = self.with_position(
                                 Modes::INFERRED_LIST_HOLES,
                                 Some((holes.into(), matches!(of_entry, Some(Type::Unknown)))),
                                 |typer| typer.read_entry(item, Some(&of)),
-                            )
+                            );
+                            // CTRL-5: a returning entry supplies no null value.
+                            missing_null_place |= missing_null && !self.flow.returned();
+                            entry
                         }
                     }
                 };

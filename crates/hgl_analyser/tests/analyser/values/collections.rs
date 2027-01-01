@@ -283,6 +283,29 @@ fn replay_reports_an_untyped_null_in_a_nested_list() {
     }
 }
 
+/// CTRL-5, TYPE-14: a discarded tail after a return supplies no
+/// tuple value and needs no nullable place from list inference.
+#[test]
+fn replay_does_not_contextualize_a_null_after_return() {
+    let checked = module(concat!(
+        "const fn early() -> i64 {\n",
+        "    let rows = [(1, 1), (1, {\n",
+        "        return 2\n",
+        "        null\n",
+        "    })]\n",
+        "    return 3\n",
+        "}\n",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|finding| finding.code != "type/null.context_type"),
+        "{}",
+        checked.report
+    );
+}
+
 // ---- What is not read yet ----
 
 /// ERR-9: what a later pass reads has no type here, and nothing is
