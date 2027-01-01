@@ -117,7 +117,7 @@ impl<'a> Typer<'a> {
         takes: Takes,
     ) -> PlacedArguments {
         let generics = places.generics;
-        let unresolved = Argument::Type(Type::Unknown);
+        let unresolved = Argument::Type(Type::Hole);
         let unfound = unfound(generics, &learned.found);
         let awaited = awaited(places, given, &unfound);
         // GEN-8, EXPR-9: where the arguments have said all that the result
@@ -430,7 +430,7 @@ impl<'a> Typer<'a> {
                         .and_then(|position| {
                             crate::values::pack_lengths::tuple_element(program, types, position)
                         })
-                        .unwrap_or(Type::Unknown),
+                        .unwrap_or(Type::Hole),
                 )
             } else {
                 types.get(position).cloned()
@@ -480,7 +480,7 @@ impl<'a> Typer<'a> {
         let (ty, form_trace) = match (written, pattern) {
             (Some(ty), Type::Endpoint(_)) => (Type::Endpoint(Box::new(ty.clone())), false),
             (None, Type::Endpoint(_)) if type_pack.is_some() => {
-                (Type::Endpoint(Box::new(Type::Unknown)), false)
+                (Type::Endpoint(Box::new(Type::Hole)), false)
             }
             (Some(ty), Type::Trace { .. }) => (ty.clone(), true),
             (Some(ty), _) => (ty.clone(), false),
@@ -507,7 +507,7 @@ impl<'a> Typer<'a> {
         // ERR-2, GEN-10: retain the selected payload even if a
         // missing pack prevents projecting the complete result.
         if placing.generic_body
-            && matches!(ty, Type::Unknown)
+            && matches!(ty, Type::Unknown | Type::Hole)
             && let Type::Result { value, error } = pattern
             && has_tuple_equation(pattern, placing.places.generics)
         {
@@ -671,7 +671,7 @@ impl<'a> Typer<'a> {
             None if defer_callback
                 && self.awaits_callback_template(node, &slot.ty, places.patterns[index]) =>
             {
-                given(Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at()))
+                given(Expr::unsettled(ExprKind::Unread, Type::Hole, node.at()))
             }
             None if placeless => {
                 let value = self.read_source(node, None);
@@ -697,7 +697,7 @@ impl<'a> Typer<'a> {
             // TST-5: read before its place was known to be a `signal`, and
             // so no trace written out, which is read there again.
             Some(value) if traced && takes_ticks(&slot.ty) => {
-                if !matches!(value.ty, Type::Unknown) {
+                if !matches!(value.ty, Type::Unknown | Type::Hole) {
                     self.bound_ticks(node.at(), slot.name);
                 }
                 given(Expr {

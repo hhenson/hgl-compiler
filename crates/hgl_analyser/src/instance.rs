@@ -986,7 +986,7 @@ impl Program {
             &|part| {
                 matches!(
                     part,
-                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
                 )
             },
             &|constant| constant.value.key().is_none(),

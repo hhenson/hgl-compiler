@@ -50,8 +50,8 @@ fn reads_as_other(node: Written<'_>, ty: &Type) -> bool {
             Type::Dict { key, value } => {
                 node.entries().all(colon)
                     && (node.entries().next().is_none()
-                        || **key != Type::Unknown
-                        || **value != Type::Unknown)
+                        || !key.is_unresolved()
+                        || !value.is_unresolved())
             }
             _ => false,
         }

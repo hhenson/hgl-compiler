@@ -904,7 +904,9 @@ impl<'a> Typer<'a> {
             .filter(|parameters| parameters.len() == slots.len())?;
         let given: Vec<_> = slots
             .iter()
-            .map(|slot| (!matches!(slot, Argument::Type(Type::Unknown))).then(|| slot.clone()))
+            .map(|slot| {
+                (!matches!(slot, Argument::Type(Type::Unknown | Type::Hole))).then(|| slot.clone())
+            })
             .collect();
         self.outside_written_tuple(at, callee, parameters, &given)
     }

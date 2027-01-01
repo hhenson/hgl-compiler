@@ -204,7 +204,7 @@ impl Typer<'_> {
     /// parameter pack whose type only an instance gives (FN-19). What proves
     /// a forwarded tail needs to know which entry it is (GEN-7a.1).
     pub(super) fn deferred_entry_type(&self, source: &SourceUse, value: &Expr) -> Option<Type> {
-        (matches!(value.kind, ExprKind::DeferredPackRead) && value.ty == Type::Unknown)
+        (matches!(value.kind, ExprKind::DeferredPackRead) && value.ty.is_unresolved())
             .then(|| self.type_pack_member(source))
             .flatten()
     }
@@ -473,7 +473,7 @@ impl<'a> Typer<'a> {
             // A loop without a known iterable is judged where it is
             // written. Its iteration binding does not settle a guard.
             LocalKind::Iteration => local.is_some_and(|local| {
-                self.flow.locals()[local].ty != Type::Unknown
+                !self.flow.locals()[local].ty.is_unresolved()
                     && !self.flow.unrolled_range_bindings().contains(&local)
             }),
             LocalKind::Let

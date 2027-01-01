@@ -2448,7 +2448,7 @@ pub(in crate::values) fn unjudged_candidate(
 /// `!nullable_operand(T) -> T` so, and a body that states `add_(T, T) -> T`
 /// adds with `{invalid: .identity}` (TADD-1).
 fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> bool {
-    let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown);
+    let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown | Type::Hole);
     if asked.is_some_and(|asked| !nullable(asked))
         && matches!(signature.result, Some(Type::Nullable(_)))
     {

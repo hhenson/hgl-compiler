@@ -133,7 +133,7 @@ impl<'a> Typer<'a> {
         }
         let reported = self.results.diagnostics.len();
         let value = self.read_generic_argument(&node, &ty);
-        if ty != Type::Unknown {
+        if !ty.is_unresolved() {
             let name = &signature.generics[slot].name;
             self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
         }
@@ -311,7 +311,7 @@ impl<'a> Typer<'a> {
             let context = if whole(&expected) {
                 &expected
             } else {
-                &Type::Unknown
+                &Type::Hole
             };
             let value = self.read_generic_argument(node, context);
             for ty in &patterns {
@@ -407,7 +407,7 @@ impl<'a> Typer<'a> {
                 Some(crate::constant::enum_type(self.env.program, of.declared))
             }
             ConstantValue::List(values) => {
-                let mut element = Type::Unknown;
+                let mut element = Type::Hole;
                 let mut null = false;
                 for value in values {
                     match infer(value) {
@@ -427,7 +427,7 @@ impl<'a> Typer<'a> {
             ConstantValue::Tuple(values) => Some(Type::Tuple(
                 values
                     .iter()
-                    .map(|value| infer(value).unwrap_or(Type::Unknown))
+                    .map(|value| infer(value).unwrap_or(Type::Hole))
                     .collect(),
             )),
             value => crate::constant::given_type(self.env.program, value),
@@ -559,7 +559,7 @@ impl<'a> Typer<'a> {
             value.clone(),
             // GEN-13b: an unmarked struct parameter has the type of
             // its argument. Its placeholder must not hide that type.
-            slot.filter(|ty| *ty != Type::Unknown)
+            slot.filter(|ty| !ty.is_unresolved())
                 .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);

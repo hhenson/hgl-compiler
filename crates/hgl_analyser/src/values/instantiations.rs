@@ -843,11 +843,11 @@ fn operator_arguments<'a>(
     }
     // GEN-8a, GEN-8b: an open suffix leaves the fixed prefix available
     // for candidates that need no types from the pack.
-    supplied.retain(|pack| !matches!(pack.types.as_slice(), [] | [Type::Unknown]));
+    supplied.retain(|pack| !matches!(pack.types.as_slice(), [] | [Type::Unknown | Type::Hole]));
     if supplied.iter().any(|pack| {
         pack.types
             .iter()
-            .any(|ty| *ty != Type::Unknown && !whole(ty))
+            .any(|ty| !ty.is_unresolved() && !whole(ty))
     }) {
         return None;
     }
@@ -857,7 +857,7 @@ fn operator_arguments<'a>(
         && fixed.len() + supplied.len() == slots.len()
         && supplied
             .iter()
-            .all(|pack| !pack.types.contains(&Type::Unknown))
+            .all(|pack| !pack.types.iter().any(Type::is_unresolved))
         && fixed
             .iter()
             .all(|(_, argument)| is_resolved_argument(argument));
@@ -1139,9 +1139,9 @@ impl<'r> Requested<'r> {
         for (index, generic) in public.generics.iter().enumerate() {
             if matches!(generic.kind, GenericKind::Pack { .. }) {
                 if slots.contains(&index)
-                    && !supplied
-                        .iter()
-                        .any(|pack| pack.parameter == index && !pack.types.contains(&Type::Unknown))
+                    && !supplied.iter().any(|pack| {
+                        pack.parameter == index && !pack.types.iter().any(Type::is_unresolved)
+                    })
                 {
                     return None;
                 }
@@ -1580,7 +1580,7 @@ fn candidate_pairs<'a>(
             pairs.extend(
                 entries
                     .iter()
-                    .filter(|entry| **entry != Type::Unknown)
+                    .filter(|entry| !entry.is_unresolved())
                     .map(|entry| (entry, slot)),
             );
             continue;

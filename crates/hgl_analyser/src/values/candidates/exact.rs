@@ -316,7 +316,7 @@ impl<'a> Typer<'a> {
         let integer = Type::Scalar(Scalar::I64);
         let alone = alone.map(|alone| if literal { &integer } else { alone });
         if constructed(entry) && (alone.is_some() || adapts(self.env.program, entry)) {
-            let known = alone.filter(|alone| !matches!(alone, Type::Unknown));
+            let known = alone.filter(|alone| !matches!(alone, Type::Unknown | Type::Hole));
             return outer_widening(known.unwrap_or(&entry.ty), expected);
         }
         let Some(alone) = alone.filter(|alone| whole(alone) && !aggregate(entry)) else {

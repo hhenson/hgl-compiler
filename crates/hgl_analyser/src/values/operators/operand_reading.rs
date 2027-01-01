@@ -738,7 +738,7 @@ impl<'a> Typer<'a> {
                             .ok()
                     })
                     .flatten()
-                    .filter(|ty| *ty != Type::Unknown)
+                    .filter(|ty| !ty.is_unresolved())
                 });
                 let explicit = match &key {
                     _ if spread_input.is_some() => spread_input,
@@ -1211,7 +1211,7 @@ impl<'a> Typer<'a> {
     /// expected of it, is a call of an operator whose result only its place
     /// says.
     fn awaits_place(&self, node: &SourceUse, value: &Expr) -> bool {
-        matches!(value.ty, Type::Unknown)
+        matches!(value.ty, Type::Unknown | Type::Hole)
             && matches!(value.kind, ExprKind::Call { .. })
             && self.calls_operator(node)
     }

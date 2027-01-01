@@ -250,8 +250,10 @@ worked out, `generic.argument_constant`.
 A type the pass cannot know, because nothing binds its name or
 it has been reported, is `Unknown`. Nothing more is reported of it
 (ERR-9), and what holds it is still checked. A type still to be
-inferred is `Hole`, of which nothing has been reported. Nothing makes one
-yet.
+inferred is `Hole`, of which nothing has been reported. `values/inference`
+writes one where nothing has decided a generic parameter or a part of a
+place yet, and every reader takes the two the same way
+(`Type::is_unresolved`).
 
 Each of these rejections has a row of the catalogue, and is reported
 under its code.

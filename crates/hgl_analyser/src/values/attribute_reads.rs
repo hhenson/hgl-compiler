@@ -170,9 +170,9 @@ impl<'a> Typer<'a> {
             // payload even while the binding's type is unknown. Let
             // DeferredMember keep the fact and check its category later.
             let guarded = matches!(&read, MemberName::Field(field)
-                if base.ty == Type::Unknown && self.payload_proven(&base, field));
+                if base.ty.is_unresolved() && self.payload_proven(&base, field));
             let unsettled = self.modes.graph()
-                && base.ty == Type::Unknown
+                && base.ty.is_unresolved()
                 && !matches!(base.kind, ExprKind::Unread)
                 && generics.is_none()
                 && matches!(&read, MemberName::Field(_));

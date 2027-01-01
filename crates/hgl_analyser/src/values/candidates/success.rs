@@ -856,7 +856,8 @@ impl ParameterTypes<'_> {
             .zip(&self.arguments)
             .enumerate()
             .filter(|(index, (_, argument))| {
-                !matches!(argument, Argument::Type(Type::Unknown)) || self.captures(*index)
+                !matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
+                    || self.captures(*index)
             })
             .map(|(_, (generic, argument))| (generic.at, argument))
             .collect();

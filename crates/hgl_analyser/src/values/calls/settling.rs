@@ -124,7 +124,7 @@ impl<'a> Typer<'a> {
                 // or default even when every pack is already known.
                 || signature.generics.iter().zip(generics.iter()).any(|(parameter, argument)| {
                     matches!(parameter.kind, GenericKind::Value(_))
-                        && matches!(argument, Argument::Type(Type::Unknown))
+                        && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                 }));
         for (index, (parameter, argument)) in
             signature.generics.iter().zip(generics.iter()).enumerate()
@@ -139,7 +139,7 @@ impl<'a> Typer<'a> {
                 } else {
                     return false;
                 }
-            } else if matches!(argument, Argument::Type(Type::Unknown)) {
+            } else if matches!(argument, Argument::Type(Type::Unknown | Type::Hole)) {
                 // GEN-10b, GEN-13: an equality can bind a value after a
                 // pack or an ordinary input gives its source a type.
                 if parameter.kind != GenericKind::Type && !pending {
@@ -450,10 +450,12 @@ impl<'a> Typer<'a> {
             };
             // Settlement keeps the pack placeholder when values supply
             // its entries. A complete tuple supplies a tuple binding.
-            if !matches!(found[index], Some(Argument::Type(Type::Unknown)))
-                || !provisional
-                    .iter()
-                    .any(|pack| pack.parameter == index && pack.infer_from_arguments)
+            if !matches!(
+                found[index],
+                Some(Argument::Type(Type::Unknown | Type::Hole))
+            ) || !provisional
+                .iter()
+                .any(|pack| pack.parameter == index && pack.infer_from_arguments)
             {
                 continue;
             }
@@ -1341,7 +1343,8 @@ impl<'a> Typer<'a> {
         let mut found: Vec<_> = generics
             .iter()
             .map(|argument| {
-                (!matches!(argument, Argument::Type(Type::Unknown))).then(|| argument.clone())
+                (!matches!(argument, Argument::Type(Type::Unknown | Type::Hole)))
+                    .then(|| argument.clone())
             })
             .collect();
         let listed = self.env.program.modules[*module].declarations[*declaration]

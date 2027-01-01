@@ -323,7 +323,7 @@ impl<'a> Typer<'a> {
         // fits that result once the payload and category settle (EXPR-5).
         if self.modes.graph()
             && self.modes.hook().is_none()
-            && matches!(&value.ty, Type::Nullable(payload) if **payload == Type::Unknown)
+            && matches!(&value.ty, Type::Nullable(payload) if payload.is_unresolved())
             && self.category(&value) == ValueCategory::Unsettled
         {
             return value;

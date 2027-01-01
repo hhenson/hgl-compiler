@@ -498,7 +498,7 @@ impl<'a> Typer<'a> {
             ExprKind::Index { base, index } if dependent_projection(base) => {
                 let (mut origin, at) = self.steps_of(base)?;
                 let ty = self.declaration_child_type(base);
-                if ty != Type::Unknown && !collection(&ty) {
+                if !ty.is_unresolved() && !collection(&ty) {
                     return None;
                 }
                 if origin.steps.is_some() {
@@ -657,7 +657,7 @@ impl<'a> Typer<'a> {
     /// The selected pack entry whose fitted type must supply the projection's
     /// shape (FN-19, GEN-7).
     pub(super) fn deferred_pack_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
-        if self.env.inputs.pack_inputs.is_some() || value.ty != Type::Unknown {
+        if self.env.inputs.pack_inputs.is_some() || !value.ty.is_unresolved() {
             return None;
         }
         let mut root = value;
@@ -676,7 +676,7 @@ impl<'a> Typer<'a> {
                 },
             });
         }
-        if root.ty != Type::Unknown || !matches!(root.kind, ExprKind::DeferredPackRead) {
+        if !root.ty.is_unresolved() || !matches!(root.kind, ExprKind::DeferredPackRead) {
             return None;
         }
         self.pack_endpoint_selection(root)
@@ -1187,7 +1187,7 @@ impl<'a> Typer<'a> {
             // payload or window reads the child here. Only another
             // temporal step can take over its admission check.
             let ty = self.declaration_child_type(&value);
-            if collection(&ty) || dependent_child_type(&ty) || ty == Type::Unknown {
+            if collection(&ty) || dependent_child_type(&ty) || ty.is_unresolved() {
                 return value;
             }
         }
@@ -1574,7 +1574,7 @@ impl<'a> Typer<'a> {
         entry: Option<&EntryKey>,
         path: &[WrittenStep],
     ) -> Option<KnownChild> {
-        let open = |ty: &Type| matches!(ty, Type::Parameter { .. } | Type::Unknown);
+        let open = |ty: &Type| matches!(ty, Type::Parameter { .. } | Type::Unknown | Type::Hole);
         let mut of = Some(self.packed_input_type(pack, None)?.clone()).filter(|ty| !open(ty));
         of.as_ref()?;
         let mut steps = Vec::new();
@@ -1940,7 +1940,7 @@ impl<'a> Typer<'a> {
             }
         }
         let ty = match (operation, published) {
-            (EndpointOperation::DeltaValue, Some(of)) if of != Type::Unknown => {
+            (EndpointOperation::DeltaValue, Some(of)) if !of.is_unresolved() => {
                 self.endpoint_delta_type(&of, at).unwrap_or(Type::Unknown)
             }
             _ => ty,
@@ -2133,7 +2133,7 @@ impl<'a> Typer<'a> {
         value: &Expr,
         node: Written<'_>,
     ) -> Option<ChildOrigin> {
-        if value.ty != Type::Unknown || self.env.inputs.pack_inputs.is_some() {
+        if !value.ty.is_unresolved() || self.env.inputs.pack_inputs.is_some() {
             return None;
         }
         let root = self.named_root(node)?;
@@ -2563,7 +2563,8 @@ impl Typer<'_> {
             return false;
         };
         let hook = self.modes.hook();
-        let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. } | Type::Unknown);
+        let window =
+            |ty: &Type| matches!(ty, Type::RollingWindow { .. } | Type::Unknown | Type::Hole);
         let child = part.map(|_| named.text().to_string());
         let designation = match read {
             OwnTick::Modified => None,
@@ -2762,7 +2763,7 @@ impl Typer<'_> {
             // A child read through the name keeps the selector it waits for.
             origin.entry = self.constant_entry_key(pack, written.view());
         }
-        let ty = if known.is_none() && value.ty == Type::Unknown {
+        let ty = if known.is_none() && value.ty.is_unresolved() {
             // GEN-7: the instance gives the entry's shape, so a path through
             // the name is kept as it is written.
             origin.deferred = Some(Vec::new());
@@ -2787,7 +2788,7 @@ impl Typer<'_> {
     /// child whose shape the instance gives, and that child settles the read,
     /// as it does in `d[0].bid`.
     pub(super) fn defers_entry_child(&mut self, local: LocalId, node: Written<'_>) -> bool {
-        if self.env.inputs.pack_inputs.is_some() || self.flow.locals()[local].ty != Type::Unknown {
+        if self.env.inputs.pack_inputs.is_some() || !self.flow.locals()[local].ty.is_unresolved() {
             return false;
         }
         let Some(pack) = self.entry_pack(local) else {

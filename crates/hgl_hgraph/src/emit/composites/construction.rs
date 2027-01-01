@@ -309,7 +309,7 @@ impl Emitter<'_> {
             return Some((text, None));
         }
         let arg_value_ty = value_type(arg_ty);
-        if *arg_value_ty == Type::Unknown {
+        if arg_value_ty.is_unresolved() {
             return Some((text, None));
         }
         // An exact nullable already has the wrapper. Keep the explicit

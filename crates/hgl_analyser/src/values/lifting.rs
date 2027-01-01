@@ -1165,7 +1165,7 @@ fn pending_fields(kind: &ExprKind) -> bool {
 /// GEN-8, EXPR-9: an unread dictionary entry kept for its column
 /// offers no type of its own. The settled column must read it once.
 pub(super) fn waiting_entry(entry: &Expr) -> bool {
-    matches!(entry.kind, ExprKind::Unread) && entry.ty == Type::Unknown
+    matches!(entry.kind, ExprKind::Unread) && entry.ty.is_unresolved()
 }
 
 /// EXPR-9: whether a key or value differs from its settled column type.
@@ -1591,7 +1591,7 @@ fn first_values(locals: &[Local], statements: &[Stmt]) -> Vec<Option<Location>> 
 /// previously known positions, including members typed by an annotation.
 pub(super) fn fill_type(current: &mut Type, inferred: Type) -> bool {
     match (current, inferred) {
-        (current @ (Type::Unknown | Type::Hole), inferred) if inferred != Type::Unknown => {
+        (current @ (Type::Unknown | Type::Hole), inferred) if !inferred.is_unresolved() => {
             *current = inferred;
             true
         }
@@ -1998,7 +1998,7 @@ fn settled_type(
                     let (keys, values): (Vec<_>, Vec<_>) =
                         entries.iter_mut().map(|(key, value)| (key, value)).unzip();
                     for (part, ty) in [(keys, key), (values, value)] {
-                        if **ty != Type::Unknown {
+                        if !ty.is_unresolved() {
                             resolve_entries(&mut part.into_iter(), ty, typer.as_deref_mut());
                         }
                     }
@@ -2079,7 +2079,7 @@ fn settled_type(
         },
         _ => return None,
     };
-    (ty != Type::Unknown).then_some(ty)
+    (!ty.is_unresolved()).then_some(ty)
 }
 
 /// Records what `value` is and, for a call, whether it is lifted, as
@@ -2424,7 +2424,7 @@ pub(super) fn pending_function_inference(kind: &ExprKind) -> bool {
         if !contextual.is_empty() && !type_packs.is_empty()
             || type_packs.iter().any(|pack| pack.infer_from_arguments && !pack.types.iter().all(whole))
             || generics.iter().enumerate().any(|(index, argument)|
-                matches!(argument, Argument::Type(Type::Unknown))
+                matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                     && !type_packs.iter().any(|pack| pack.parameter == index)))
 }
 

@@ -895,7 +895,7 @@ impl ReadOnlyType {
     }
 
     pub(super) fn is_unlisted(&self) -> bool {
-        self.ty == Type::Unknown
+        self.ty.is_unresolved()
     }
 
     /// Whether it is left wherever `other` is.

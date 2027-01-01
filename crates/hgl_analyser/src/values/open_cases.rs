@@ -46,7 +46,10 @@ impl Typer<'_> {
             return;
         }
         let key = |given: &Given| {
-            (given.value.ty == Type::Unknown)
+            given
+                .value
+                .ty
+                .is_unresolved()
                 .then(|| self.pass_key(given.source()))
                 .flatten()
         };
@@ -270,7 +273,7 @@ impl Typer<'_> {
         let read = RefCell::new(None);
         self.name_pass_tests(&spread.name()?, spread.iteration_body(), |typer, entry| {
             let entry_value = typer.read_source(entry, None);
-            let known = entry_value.ty != Type::Unknown;
+            let known = !entry_value.ty.is_unresolved();
             // The locals of the pass end with it, so only what the entry is
             // stays. A literal keeps its own type (EXPR-5).
             let kind = match typer.category(&entry_value) {

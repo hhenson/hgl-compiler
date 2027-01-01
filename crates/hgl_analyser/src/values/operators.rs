@@ -192,7 +192,7 @@ impl<'a> Typer<'a> {
     /// operator is judged as given one ([`Typer::with_given_entries`]).
     pub(super) fn type_pack_operand(&self, given: &mut Given) {
         if !matches!(given.value.kind, ExprKind::DeferredPackRead)
-            || given.value.ty != Type::Unknown
+            || !given.value.ty.is_unresolved()
             || self.modes.graph()
             || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
             || !self.env.instance().is_empty()
@@ -708,7 +708,7 @@ impl<'a> Typer<'a> {
                 && self.env.call_of(argument.owner, argument.used).is_none()
                 && matches!(
                     self.env.written_of(argument.owner, argument.used),
-                    Some(Type::Unknown)
+                    Some(Type::Unknown | Type::Hole)
                 )
         })
     }

@@ -524,7 +524,7 @@ impl<'a> Typer<'a> {
                 });
             read.map(|(member, ty)| {
                 // Of a type that is not read, neither is the member.
-                let ty = if sent == Type::Unknown { sent } else { ty };
+                let ty = if sent.is_unresolved() { sent } else { ty };
                 (member, ty)
             })
             .ok_or_else(|| {
@@ -550,7 +550,7 @@ impl<'a> Typer<'a> {
                 return unread;
             }
         };
-        if ty == Type::Unknown {
+        if ty.is_unresolved() {
             return unread;
         }
         // `status` and `error` are of the instance the adaptor calls, and

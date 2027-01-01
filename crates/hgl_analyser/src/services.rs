@@ -152,7 +152,10 @@ pub(crate) fn settle(program: &mut Program) {
                 continue;
             };
             for (place, generic) in signature.generics.iter().enumerate() {
-                if !matches!(&generic.kind, GenericKind::Value(Type::Unknown)) {
+                if !matches!(
+                    &generic.kind,
+                    GenericKind::Value(Type::Unknown | Type::Hole)
+                ) {
                     continue;
                 }
                 let given = served.iter().find_map(|served| {
@@ -206,7 +209,7 @@ pub(crate) fn callable_value_pattern(
 
 /// Whether this pattern was inferred from a struct placement.
 pub(crate) fn inferred_value_place(signature: &Signature, index: usize, pattern: &Type) -> bool {
-    *pattern != Type::Unknown && signature.generics[index].kind == GenericKind::Value(Type::Unknown)
+    !pattern.is_unresolved() && signature.generics[index].kind == GenericKind::Value(Type::Unknown)
 }
 
 /// GEN-13a: every struct placement of an unmarked value parameter constrains it.
@@ -687,7 +690,10 @@ impl<'a> Shape<'a> {
                 ),
             ),
             Some(timeout)
-                if !matches!(timeout.ty, Type::Scalar(Scalar::Duration) | Type::Unknown) =>
+                if !matches!(
+                    timeout.ty,
+                    Type::Scalar(Scalar::Duration) | Type::Unknown | Type::Hole
+                ) =>
             {
                 (
                     timeout.at,
@@ -740,7 +746,7 @@ impl<'a> Shape<'a> {
         // may be any; the rest is compared.
         let fits = match response(self.program, result) {
             Some((request, _)) => sent.is_none_or(|sent| agree_as_read(request, sent)),
-            None => *result == Type::Unknown,
+            None => result.is_unresolved(),
         };
         if !fits {
             let wanted = sent.map_or("Req".to_string(), ToString::to_string);
@@ -1323,11 +1329,11 @@ fn untyped_arguments(
             continue;
         };
         let theirs = &public.generics[place];
-        if !matches!(theirs.kind, GenericKind::Value(_)) || *ty == Type::Unknown {
+        if !matches!(theirs.kind, GenericKind::Value(_)) || ty.is_unresolved() {
             continue;
         }
         match served_value_type(program, each, place) {
-            Some(wanted) if wanted == *ty || wanted == Type::Unknown => {}
+            Some(wanted) if wanted == *ty || wanted.is_unresolved() => {}
             Some(wanted) => {
                 return Some((
                     *at,

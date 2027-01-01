@@ -231,7 +231,7 @@ impl Value {
     /// program is at hand (`hgl_analyser::omission_removed`).
     pub(crate) fn tested_as<'a>(&self, declared: impl Fn(LocalId) -> &'a Type) -> Tested {
         if self.null_only
-            || (self.ty == Type::Unknown
+            || (self.ty.is_unresolved()
                 && matches!(
                     self.kind,
                     ValueKind::If(_, Flow::Returning(_)) | ValueKind::Do(_, _, Flow::Returning(_))

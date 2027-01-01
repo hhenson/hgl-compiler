@@ -280,11 +280,11 @@ impl<'a> Typer<'a> {
                     });
                 let outcome = if fit == ExpressionFit::NullTest
                     && matches!(value.kind, ExprKind::Literal(hir::Value::Null))
-                    && value.ty == Type::Unknown
+                    && value.ty.is_unresolved()
                 {
                     Outcome::Null
                 } else if value_use == ValueUse::Inferred
-                    && value.ty == Type::Unknown
+                    && value.ty.is_unresolved()
                     && let ExprKind::Call { callee, .. } = &value.kind
                     && (typer.call_has_no_result(callee)
                         || typer.deferred_without_result(callee, value.at))
@@ -436,7 +436,7 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(&BOOL, &value.ty) {
             return self.take(value, taken);
         }
-        if value.ty != Type::Unknown && value.ty != BOOL {
+        if !value.ty.is_unresolved() && value.ty != BOOL {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -838,7 +838,7 @@ impl<'a> Typer<'a> {
         let from_other = |first: &Outcome, second: &SourceUse| match first {
             _ if any && branch_is_null(second) => None,
             // TYPE-14: a null beside an `any` is an `any?`'s.
-            Outcome::Value(ty) if *ty != Type::Unknown && branch_is_null(second) => {
+            Outcome::Value(ty) if !ty.is_unresolved() && branch_is_null(second) => {
                 Some(nullable(ty.clone()))
             }
             Outcome::Value(ty) if !open(ty) => Some(ty.clone()),
@@ -2698,7 +2698,7 @@ impl<'a> Typer<'a> {
                         }
                         other => other,
                     };
-                    let case_type = if of == Type::Unknown { &label.ty } else { &of };
+                    let case_type = if of.is_unresolved() { &label.ty } else { &of };
                     let value = constant.as_ref().and_then(|constant| {
                         children::label(self.env.program, constant, case_type)
                     });
@@ -2802,7 +2802,11 @@ impl<'a> Typer<'a> {
         // GEN-7, I3: a candidate each instance selects gives the selector
         // a type of its own, whose values may be more or fewer.
         let provisional = declared && self.provisional_type(&selector, 0).is_some();
-        let deferred = provisional || matches!(selector.ty, Type::Unknown | Type::Parameter { .. });
+        let deferred = provisional
+            || matches!(
+                selector.ty,
+                Type::Unknown | Type::Hole | Type::Parameter { .. }
+            );
         let explicit = if deferred {
             self.explicit_label_type(&cases, &implied)
         } else {
@@ -2967,7 +2971,7 @@ impl<'a> Typer<'a> {
         };
         let settled = (cases.iter())
             .filter(|case| {
-                case.label.ty == Type::Unknown && !named(case) || settled_by_instance(case)
+                case.label.ty.is_unresolved() && !named(case) || settled_by_instance(case)
             })
             .count();
         !self.env.signature.generics.is_empty()
@@ -3394,7 +3398,9 @@ fn settled_by_instance(case: &hir::Case) -> bool {
             ExprKind::Literal(hir::Value::Type(ty)) => {
                 mentions_any(ty)
                     || type_has_instance_query(ty)
-                    || ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+                    || ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                        false
+                    })
             }
             _ => false,
         };

@@ -449,8 +449,10 @@ pub enum Type {
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
     /// To be inferred, which is not [`Type::Unknown`]: nothing has been
-    /// reported of it. Nothing makes one yet, and each `match` arm that
-    /// names `Unknown` takes it the same way.
+    /// reported of it. Inference writes one for a generic parameter, or a
+    /// part of a place, that nothing has decided yet. Each test and `match`
+    /// arm that names `Unknown` takes it the same way
+    /// ([`Type::is_unresolved`]).
     Hole,
 }
 
@@ -698,6 +700,13 @@ impl Type {
                 | Type::Set(_)
                 | Type::RollingWindow { .. }
         )
+    }
+
+    /// True where this type itself is not known, whether it was reported
+    /// ([`Type::Unknown`]) or is still to be inferred ([`Type::Hole`]). A
+    /// reader that only stays quiet about such a type takes both.
+    pub fn is_unresolved(&self) -> bool {
+        matches!(self, Self::Unknown | Self::Hole)
     }
 
     /// True when `test` holds of this type or of a type inside it, at

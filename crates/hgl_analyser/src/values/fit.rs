@@ -322,7 +322,7 @@ impl<'a> Typer<'a> {
     /// GEN-7b, GEN-13b: an operand awaiting a finite choice of value
     /// type can participate in selection before an instance supplies N.
     pub(super) fn listed_value(&self, value: &Expr) -> Option<Location> {
-        if value.ty != Type::Unknown {
+        if !value.ty.is_unresolved() {
             return None;
         }
         let at = self.untyped_parameter(value)?;
@@ -357,7 +357,7 @@ impl<'a> Typer<'a> {
         fit_list_length(&mut value, expected);
         // GEN-3b, GEN-7d: of a value parameter whose type is one of those
         // `type(N) in {i64, str}` lists, the place admits every one.
-        if value.ty == Type::Unknown
+        if value.ty.is_unresolved()
             && let Some(at) = self.untyped_parameter(&value)
             && let Some(report) = self
                 .untyped_parameter_types(at)
@@ -895,7 +895,7 @@ impl<'a> Typer<'a> {
         if *expected == Type::Scalar(Scalar::Any) {
             return !matches!(ty, Type::Nullable(inner) if **inner == *expected);
         }
-        if *expected == Type::Unknown || *ty == Type::Unknown || agree(expected, ty) {
+        if expected.is_unresolved() || ty.is_unresolved() || agree(expected, ty) {
             return true;
         }
         // GEN-7a.1, EXPR-7: fitting the argument must retain the evidence
@@ -1250,7 +1250,7 @@ impl<'a> Typer<'a> {
                 // is a type like any other, and is compared.
                 let parent = program
                     .placed_in(read, arguments, widths.as_deref(), parent)
-                    .filter(|placed| *placed != Type::Unknown)
+                    .filter(|placed| !placed.is_unresolved())
                     .map_or_else(
                         || parent.clone(),
                         |placed| program.resolve_instance_type(placed),
@@ -1917,7 +1917,7 @@ pub(super) fn null_site(value: &Expr, implicit: bool) -> Option<Location> {
             _ => false,
         }
     }
-    if not_null(Some(&value.ty)) != Some(&Type::Unknown) {
+    if !not_null(Some(&value.ty)).is_some_and(Type::is_unresolved) {
         return None;
     }
     let mut at = None;
@@ -2210,14 +2210,16 @@ pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
 }
 
 /// True when a type is known all the way down: no part of it is
-/// `Type::Unknown`.
+/// `Type::Unknown` or `Type::Hole`.
 pub(super) fn whole(ty: &Type) -> bool {
-    !ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+    !ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+        false
+    })
 }
 
 /// ERR-9: only a missing type suppresses further checking.
 pub(super) fn open(ty: &Type) -> bool {
-    matches!(ty, Type::Unknown)
+    matches!(ty, Type::Unknown | Type::Hole)
 }
 
 /// EXPR-5, EXPR-9, ERR-2: public places that type literal entries or
@@ -2243,7 +2245,7 @@ pub(super) fn has_any_slot(pattern: &Type) -> bool {
 
 /// TYPE-8, EXPR-5: a box gives a literal or call no payload type to infer.
 pub(super) fn no_context(ty: &Type) -> bool {
-    matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
+    matches!(ty, Type::Unknown | Type::Hole | Type::Scalar(Scalar::Any))
 }
 
 /// True when an `i64` is widened in a place that expects `expected`: an

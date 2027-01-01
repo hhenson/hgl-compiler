@@ -787,7 +787,10 @@ impl<'a> Typer<'a> {
         let key_valid = match self.typed_value(key.view(), None) {
             Ok(read)
                 if read.ty().map_or(is_pass_key, |ty| {
-                    matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+                    matches!(
+                        ty,
+                        Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64 | Scalar::Str)
+                    )
                 }) =>
             {
                 true
@@ -947,6 +950,7 @@ impl crate::Program {
                         matches!(
                             part,
                             Type::Unknown
+                                | Type::Hole
                                 | Type::Parameter { .. }
                                 | Type::PackMember { .. }
                                 | Type::Trace { .. }

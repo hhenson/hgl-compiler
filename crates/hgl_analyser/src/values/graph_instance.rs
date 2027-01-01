@@ -991,7 +991,7 @@ impl GraphDestinations {
             let mut replayed = false;
             if selector_settled
                 && case.value.is_none()
-                && case.label.ty == Type::Unknown
+                && case.label.ty.is_unresolved()
                 && matches!(case.label.kind, ExprKind::Unread)
                 && let Some(node) = typer
                     .retained_operand(super::Read::Leaf, case.label.at)
@@ -1114,7 +1114,7 @@ impl GraphDestinations {
         // A tuple that lacks a type still gives a width: what it lacks is told.
         let silent = |offer: &Type| {
             let offer = not_null(Some(offer)).unwrap_or(offer);
-            matches!(offer, Type::Unknown | Type::Result { .. })
+            matches!(offer, Type::Unknown | Type::Hole | Type::Result { .. })
         };
         // GEN-8, ERR-9: a pack that no field says anything of, as an `err`
         // beside it does not, is told at the construction.

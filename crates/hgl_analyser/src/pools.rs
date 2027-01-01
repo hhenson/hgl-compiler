@@ -328,7 +328,7 @@ impl Check<'_> {
                 // One of the type `any` would keep the pool as any value.
                 if locals.get(*local).is_some_and(|local| {
                     local.kind == LocalKind::Let
-                        && (local.ty == self.pool || local.ty == Type::Unknown)
+                        && (local.ty == self.pool || local.ty.is_unresolved())
                 }) {
                     taken.insert(std::ptr::from_ref(value));
                 }

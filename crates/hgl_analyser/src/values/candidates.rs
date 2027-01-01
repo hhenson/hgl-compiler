@@ -1802,7 +1802,7 @@ impl<'a> Typer<'a> {
                         ))
                     }),
                 );
-                if template.result.as_ref() == Some(&Type::Unknown) {
+                if template.result.as_ref().is_some_and(Type::is_unresolved) {
                     template.result.clone_from(&reading.template.result);
                 }
                 let mut law_inputs = Vec::new();

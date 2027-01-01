@@ -532,10 +532,10 @@ impl Typer<'_> {
         }
         values.retain(|value| {
             let of = || crate::constant::given_type(program, value);
-            *ty == Type::Unknown || of().is_some_and(|of| same_type(&of, ty) == Some(true))
+            ty.is_unresolved() || of().is_some_and(|of| same_type(&of, ty) == Some(true))
         });
         for generic in own {
-            if matches!(&generic.kind, GenericKind::Value(own) if *own == Type::Unknown || own == ty)
+            if matches!(&generic.kind, GenericKind::Value(own) if own.is_unresolved() || own == ty)
             {
                 values.push(ConstantValue::Parameter {
                     name: generic.name.clone(),
@@ -544,7 +544,7 @@ impl Typer<'_> {
             }
         }
         // They may be more than there are trials, so they come last.
-        if matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64)) {
+        if matches!(ty, Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64)) {
             for pack in packs {
                 // The keys of a pack that takes entries by position count them.
                 if asked.counts(pack.parameter) {

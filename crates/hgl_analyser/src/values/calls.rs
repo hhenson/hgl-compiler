@@ -1084,7 +1084,7 @@ impl<'a> Typer<'a> {
         }
         // FN-17c, ERR-9: a rejected null-only callback leaves no payload
         // for the caller to check. Avoid a second mismatch on the `_?`.
-        if matches!(&ty, Type::Nullable(inner) if **inner == Type::Unknown)
+        if matches!(&ty, Type::Nullable(inner) if inner.is_unresolved())
             && self.results.diagnostics.as_slice()[read.reported..]
                 .iter()
                 .any(|fault| fault.code.as_str() == codes::NULL_CONTEXT)
@@ -1094,7 +1094,7 @@ impl<'a> Typer<'a> {
         // ERR-9: the call already rejected its unresolved bare success. Do
         // not check that success again against the nullable place.
         if judgement.reports_unresolved
-            && matches!(&ty, Type::Result { value, .. } if **value == Type::Unknown)
+            && matches!(&ty, Type::Result { value, .. } if value.is_unresolved())
             && (read.result_fallback).is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
             return (kind, Type::Unknown);
@@ -1133,7 +1133,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .zip(resolved)
                     .any(|(generic, argument)| {
-                        matches!(argument, Argument::Type(Type::Unknown))
+                        matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                             && mentions(result, &[generic.at])
                     })
             });
