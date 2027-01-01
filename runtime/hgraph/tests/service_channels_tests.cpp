@@ -19,18 +19,6 @@ namespace {
 
 namespace channels = hglrt::channels;
 
-// ---- What the adaptors do -----------------------------------------------------------
-
-/// The sum of the last of each, where either ticks.
-struct Sum {
-    static constexpr auto name = "test::sum";
-    static void eval(hgraph::In<"one", Integer> one,
-                     hgraph::In<"other", Integer, hgraph::InputValidity::Unchecked> other,
-                     hgraph::Out<Integer> out) {
-        out.set(one.value() + (other.valid() ? other.value() : 0));
-    }
-};
-
 // ---- Arrivals ----------------------------------------------------------------------------
 
 TEST_CASE("construction rejects a cycle through what is sent on a channel (SVC-39, RUN-4)") {
@@ -62,21 +50,6 @@ TEST_CASE("what an adaptor assigns arrives one smallest step later (SVC-25, CSVC
               }) == Ran{{"0: sent 1", "1: heard 10", "2: sent 2", "3: heard 20", "3: sent 2", "4: heard 20"}, 5});
 }
 
-TEST_CASE("an adaptor sends what it works out from what a call in a child gives (SVC-25)") {
-    CHECK(run<Integer, Integer>(
-              [](Wiring& wiring, const auto& ports) {
-                  say(wiring, "sent", ports.sent);
-                  services::serve_channel<Integer, Integer>(wiring, wire, replayed(wiring, Dense<i64>{5, _, 6}));
-              },
-              [](Wiring& wiring, const auto&) {
-                  // `heard` is given before the channel's own argument is made of it.
-                  const auto on = replayed(wiring, Dense<i64>{1});
-                  const auto heard = selected<TakesOnly, Integer>(wiring, on, on);
-                  services::send_beside<Integer, Integer>(wiring, wire,
-                                                          hgraph::wire<Sum>(wiring, on, heard));
-              }) == Ran{{"0: sent 1", "1: sent 6", "3: sent 7"}, 4});
-}
-
 /// The one subscription joins once. Its first nonempty change dates delivery.
 struct Joined {
     static constexpr auto name = "test::joined";
@@ -86,7 +59,7 @@ struct Joined {
     }
 };
 
-TEST_CASE("a send beside the child counts for subscription timing (SVC-23, SVC-40 item 6)") {
+TEST_CASE("what a call in a child sends counts for subscription timing (SVC-23, SVC-40 item 6)") {
     const auto observed = [](bool send_keys) {
         return run<Integer, Integer>(
             [](Wiring& wiring, const auto&) {
@@ -99,9 +72,9 @@ TEST_CASE("a send beside the child counts for subscription timing (SVC-23, SVC-4
                 const auto joined = hgraph::wire<Joined>(wiring, keys);
                 say(wiring, "joined", joined);
                 const auto on = replayed(wiring, Dense<i64>{1});
-                services::send_beside<Integer, Integer>(wiring, wire, send_keys ? joined : on);
-                // Neither the selector nor the explicit boundary takes keys.
-                const auto heard = selected<TakesOnly, Integer>(wiring, on, on);
+                // The selector takes no keys: the argument alone may.
+                const auto heard = selected<CallsWith<Form::plain, Integer, Integer>, Integer>(
+                    wiring, on, send_keys ? joined : on);
                 services::serve_subscribe<i64, Integer>(wiring, name, hgraph::wire<Books>(wiring, heard));
                 services::end_adaptor(wiring);
                 services::subscribe<i64, Integer>(wiring, name, on);

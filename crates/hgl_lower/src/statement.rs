@@ -75,7 +75,7 @@ impl Statement {
             && let Some(Step::Wire(wire)) = self.steps.get(*name as usize)
         {
             match &wire.what {
-                Wired::View { of: Ok(of), .. } => from = of,
+                Wired::View { of: Ok(of), .. } | Wired::Unsized { of: Ok(of), .. } => from = of,
                 what => return test(what),
             }
         }
@@ -480,11 +480,11 @@ fn unwired(
         | Stmt::Return {
             value: Some(value), ..
         } if value.is_connection() => refused(value.at, &reasons::CONNECTION_HERE),
-        // GEN-21c: a place in a connection of a `T?`, which `wire` rebinds no
-        // part of.
-        Stmt::AssignPlace { place, at, .. } if place.is_connection() => {
-            refused(*at, &reasons::PLACE_ASSIGNMENT)
-        }
+        // EXPR-15: `wire` rebinds the `var` that each such place is in.
+        Stmt::AssignPlace { place, at, .. } if place.is_connection() => Step::Refused {
+            error: Unwritten::ruled_out(*at, "EXPR-15"),
+            first: Vec::new(),
+        },
         Stmt::Declare { .. }
         | Stmt::Assign { .. }
         | Stmt::AssignPlace { .. }

@@ -36,6 +36,15 @@ fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
         panic!("could not check {pack}");
     };
     let output = transpiled(&program, &mut Diagnostics::new());
+    // SDOC-9, UNIT-11: a case that is not written is a test with a reason, core's too.
+    let written: BTreeSet<_> = output.tests.iter().map(Test::identity).collect();
+    for case in &prepared.report.cases {
+        assert!(
+            case.kind != CaseKind::Executable || written.contains(&case.identity),
+            "the target wrote no test {}",
+            case.identity
+        );
+    }
     let cases: Vec<_> = prepared
         .report
         .cases
