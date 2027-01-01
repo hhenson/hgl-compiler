@@ -137,7 +137,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
 /// predicate also makes its uses count. The token scan counts method
 /// calls and associated paths, including inside macros and via aliases.
 fn token_predicates() -> std::collections::HashSet<String> {
-    let file = syn::parse_file(include_str!("../../hgl_program/src/body/origin.rs"))
+    let file = syn::parse_file(include_str!("../../../hgl_program/src/body/origin.rs"))
         .expect("origin.rs parses");
     let mut names = std::collections::HashSet::new();
     for item in file.items {
@@ -678,7 +678,7 @@ fn reads_syntax(file: &str) -> bool {
     };
     of("hgl_program/src/body")
         || of("src/written")
-        || matches!(file, "src/boundary.rs" | "src/tests.rs")
+        || matches!(file, "src/boundary/mod.rs" | "src/tests/mod.rs")
 }
 
 /// The name of `file` in the tables of rows: without its `src/`.
@@ -1818,7 +1818,7 @@ mod tests {
     /// and each of those lines is still there.
     #[test]
     fn core_is_parsed_on_exact_lines_of_its_own_file() {
-        let text = include_str!("core_base.rs");
+        let text = include_str!("../core_base.rs");
         for line in CORE_PARSING {
             assert!(text.lines().any(|code| code.trim() == *line), "{line}");
         }
