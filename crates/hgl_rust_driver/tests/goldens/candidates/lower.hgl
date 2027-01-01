@@ -1,4 +1,4 @@
-module lower
+module scores
 
 export operator score<T>(x: T) -> i64
 impl fn score(x: i64) -> i64 { when { return x + 1 } }
