@@ -89,7 +89,7 @@ The new instance counts from 1 again. After cycle 2 `seen.error` stays valid, wi
 | `assert raises("lots\u{0}zero") { eval nonzero(lots: [0]) }` | In hgraph, the whole guard code must match, including U+0000 | `pytest.raises` | [ERR-16][err], [FN-20][fn], [TST-10][tst] |
 | `assert raises("lots.negative") { doubled(-1) }` | In a test, a failure that nothing captures | `pytest.raises` | [TST-10][tst] |
 | `assert eval failures(value: [8, -1, _, 9]) == [_, negative, _, _]` | In a test, one that is captured: its message and code are compared, its `.context` is not | `eval_node` | [ERR-4][err] |
-| `const fn lots_as_text() -> i64 => "ten"` | `error[type/type.mismatch]`. `hgl explain type.mismatch` prints the code's row in the catalogue and the rules it cites, and `hgl explain EXPR-5` that rule. The output is text unless `--json` is given, which writes one record | none | [EXPR-5][expr] |
+| `const fn lots_as_text() -> i64 => "ten"` | `error[type/type.mismatch]`. `hgl explain type.mismatch` prints the code's row in the catalogue and the rules it cites, and `hgl explain RULE`, with the ID in the last column, prints that rule. The output is text unless `--json` is given, which writes one record | none | [EXPR-5][expr] |
 
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md

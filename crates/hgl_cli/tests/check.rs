@@ -1256,12 +1256,7 @@ export const fn paint() -> i64 => shade([.red])",
         let ordinary = hgl(&["check", &argument(&root)]);
         assert_eq!(ordinary.status.code(), Some(0), "{operator}");
         let output = hgl(&["check", "--open-calls", &argument(&root)]);
-        // The list fails the check, whose last line names `hgl explain`.
-        let reports = format!(
-            "{}`hgl explain CODE` shows the rule\n",
-            text(&ordinary.stderr)
-        );
-        assert_eq!(text(&output.stderr), reports, "{operator}");
+        assert_eq!(text(&output.stderr), text(&ordinary.stderr), "{operator}");
         assert_eq!(output.status.code(), Some(1), "{operator}");
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let calls = report["calls"].as_array().unwrap();
@@ -1299,7 +1294,7 @@ fn open_calls_are_listed_beside_the_ordinary_check() {
     let generic = "impl const fn plus_one<T>(value: T) -> i64 => 1\n";
     let output = check(&format!("{generic}{call}"));
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(text(&output.stderr), "`hgl explain CODE` shows the rule\n");
+    assert_eq!(text(&output.stderr), "");
     let at = |line: u32, from: u32, to: u32| place(&argument(&file), (line, from), (line, to));
     let reason = "the candidate is generic: one for these types alone outranks it (GEN-5n)";
     let entry = json!({
