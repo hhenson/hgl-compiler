@@ -79,7 +79,7 @@ fn open_fills(fill: atomic<Fill>) -> dict<str, atomic<Fill>> {
     }
 }
 
-# TIME-7: a dictionary given whole is published as its change.
+# TIME-7: an input passed on is published as the delta it received.
 fn copied(fills: dict<str, atomic<Fill>>) -> dict<str, atomic<Fill>> {
     when { return fills }
 }
@@ -95,12 +95,12 @@ test entries_are_updated_and_removed {
     ]) == ["1/1", "3/2", "2/0 -a"]
 }
 
-test a_dictionary_is_published_whole {
+test a_dictionary_is_passed_on {
     assert eval copied_book(fill: [
         Fill(instrument: "a", quantity: 1),
         Fill(instrument: "b", quantity: 2),
         Fill(instrument: "a", quantity: 0),
-    ]) == ["1/1", "3/3", "2/2 -a"]
+    ]) == ["1/1", "3/2", "2/0 -a"]
 }
 
 # TIME-7: "two deltas written in one evaluation are one change": an entry

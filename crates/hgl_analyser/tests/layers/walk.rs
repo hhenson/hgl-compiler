@@ -949,8 +949,9 @@ fn starts_expression(before: &[TokenTree]) -> bool {
             '?' => false,
             _ => true,
         },
-        // The block of a statement before.
-        TokenTree::Group(g) => g.delimiter() == proc_macro2::Delimiter::Brace,
+        // A block before can end a statement or give the callee, `{ f }(path)()`. Not
+        // told apart here, so no call is counted: a door with a call missed fails, and
+        // one with a name taken for a call would pass.
         other => keyword(other),
     }
 }
