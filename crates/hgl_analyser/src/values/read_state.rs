@@ -644,7 +644,8 @@ pub(super) struct PackSlice {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum BoundPack {
     /// This binding awaits the instance or a condition's constant value.
-    Deferred,
+    /// Keep the comprehension for declaration-time requirement trials.
+    Deferred(Option<SourceUse>),
     /// This binding refers to the same entries as another pack.
     Alias(LocalId),
     /// Each entry is initialized once, in pass order, in its own local.

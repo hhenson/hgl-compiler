@@ -61,7 +61,11 @@ const fn row_heading<...Ts>(cells: ...{Ts}) -> str
     return heading
 }
 
-const fn audit_columns<...Us>(cells: ...{Us}) -> str => row_heading(...cells)
+# GEN-7c, FN-19b. Copying each cell keeps its column name.
+const fn audit_columns<...Us>(cells: ...{Us}) -> str {
+    let row = {for k in arg_keys(Us): cells[k]}
+    return row_heading(...row)
+}
 
 test audit_columns_allow_an_empty_row {
     assert audit_columns() == ""

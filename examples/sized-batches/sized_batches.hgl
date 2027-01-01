@@ -284,11 +284,26 @@ test an_update_to_the_backup_does_not_publish_the_primary {
 }
 
 # FN-19, TIME-1, TIME-7: relay the primary pair under ordinary admission.
-fn primary_pair<...As>(readings: ...As) -> list<i64, 2> {
+fn primary_pair<...As>(wake: i64, readings: ...As) -> list<i64, 2> {
     when { return readings[0] }
 }
 
-fn route_primary_pair(primary: list<i64, 2>) -> list<i64, 2> => primary_pair(primary)
+fn route_primary_pair(wake: i64, primary: list<i64, 2>) -> list<i64, 2> =>
+    primary_pair(wake, primary)
+
+test a_primary_pair_publishes_only_its_change {
+    assert eval route_primary_pair(wake: [1, 2, 3, 4], primary: [
+        delta<list<i64, 2>>(updated: {0: 7}),
+        _,
+        delta<list<i64, 2>>(updated: {1: 9}),
+        _,
+    ]) == [
+        delta<list<i64, 2>>(updated: {0: 7}),
+        _,
+        delta<list<i64, 2>>(updated: {1: 9}),
+        _,
+    ]
+}
 
 /** The reading that leads a batch. */
 operator lead_reading<T>(readings: list<T>) -> T

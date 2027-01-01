@@ -1228,13 +1228,9 @@ impl<'a> Typer<'a> {
                 {
                     // TIME-7: passing on a fixed-list input uses its delta's
                     // admission. A whole copy still needs all_valid (TIME-1).
-                    let input_type = self.omission_removed(&ty);
                     let passes_on = self.reads_children()
                         && !self.is_reference(pack)
-                        && fixed_list_result.is_some_and(|result| {
-                            input_type == result
-                                || matches!(result, Type::Nullable(inner) if input_type == inner.as_ref())
-                        });
+                        && fixed_list_result == Some(&ty);
                     let needs_all_valid = !passes_on && super::children::read_whole_all_valid(&ty);
                     self.pack_input_read(pack, key, node, needs_all_valid);
                 }
@@ -1696,6 +1692,15 @@ impl<'a> Typer<'a> {
         // EXPR-34, condition 5: whatever its key, the entry's type is a
         // member of the pack where the declaration names its tests.
         if self.modes.naming_tests() {
+            // GEN-7c, FN-19a: xs[0] selects the same member in every
+            // pass. Only xs[k] should expand with the loop's key.
+            let signature = self.env.signature;
+            if self.flow.symbolic_key_names().next().is_some()
+                && let Some(slot) = type_pack(&signature.parameters[pack], &signature.generics)
+                && let Some(member) = self.fixed_pack_member(slot, index)
+            {
+                return (ExprKind::DeferredPackRead, member);
+            }
             return self.pack_member(pack, index);
         }
         let (wanted, key) = match self.pack_entry_key(index) {

@@ -27,6 +27,7 @@ lowering: partial
 
 hgraph: partial
 
+- A direct fixed-list input, including a fitted pack entry, passes on only its current delta to a result of the same type. A wake with no entry delta writes nothing (#5176).
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. A direct input of the result type, `return book` or `out = book`, passes on its delta (#5171). Other forwarding cases remain under #2417.

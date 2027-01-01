@@ -235,7 +235,8 @@ pub(in crate::values) fn without_empty(
     empty: &dyn Fn(Location) -> bool,
 ) -> Option<TypePackArgument> {
     // GEN-32: keys that the call gives are as many as the types.
-    if pack.reflected.is_some() || pack.keys_from_arguments || !pack.holds_its_source() {
+    // GEN-17a: an empty reflected suffix still leaves the fixed inputs.
+    if pack.keys_from_arguments || !pack.holds_its_source() {
         return None;
     }
     let leaves = |ty: &Type| pack.element_source(ty).0.is_some_and(empty);

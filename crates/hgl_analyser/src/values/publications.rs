@@ -4,6 +4,7 @@
 use super::expressions::ExpressionFit;
 use super::fit::{accepts_float, as_tuple_delta, is_integer_literal, open};
 use super::held::ordinary_place;
+use super::lifting::fixed_list_extent;
 use super::modes::Modes;
 use super::operands::{SourceOperands, ungrouped};
 use super::symbols::symbol_span;
@@ -73,10 +74,7 @@ impl Typer<'_> {
         // TIME-7 applies to the endpoint named by the publication itself.
         // A list inside an atomic result or a larger expression is a value.
         let fit = if whole == *result
-            && matches!(
-                super::children::of_nullable(result),
-                Type::List { size: Some(_), .. }
-            )
+            && fixed_list_extent(result).is_some()
             && matches!(
                 source.term(),
                 Term::Apply {

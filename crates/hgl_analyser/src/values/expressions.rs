@@ -1253,7 +1253,7 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, Type::Unknown);
         }
         if matches!(expected, Some(Type::Dict { .. })) {
-            return self.pairs(&items, expected, fit, false);
+            return self.pairs(&items, expected, fit, false, [false; 2]);
         }
         // An implied enum member, a null, or an empty nested collection can
         // take its type from a sibling. Probe both columns in written order;
@@ -1301,10 +1301,18 @@ impl<'a> Typer<'a> {
             // fitting later literals, e.g. [1] after a pending list<f64>.
             let entries = &known[side];
             let first = if needs_context[side] {
+                // GEN-8, TYPE-14: when no entry is whole yet, a call
+                // waiting for its result cannot supply even the nullable
+                // wrapper. Keep the first independent input and real nulls.
                 entries
                     .iter()
                     .position(|ty| whole(ty))
                     .or(tuple_source[side])
+                    .or_else(|| {
+                        read[side]
+                            .iter()
+                            .position(|entry| !self.call_needs_result(entry))
+                    })
                     .unwrap_or(0)
             } else {
                 0
@@ -1351,7 +1359,7 @@ impl<'a> Typer<'a> {
             self.check_inferred_key(&ty, node);
         }
         let unexpected = not_null(expected).is_none_or(|ty| *ty == Type::Scalar(Scalar::Any));
-        self.pairs(&items, Some(&ty), fit, unexpected)
+        self.pairs(&items, Some(&ty), fit, unexpected, waits)
     }
 
     /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can
@@ -1369,14 +1377,7 @@ impl<'a> Typer<'a> {
         }
         let needs = |part: &Expr| self.needs_sibling(part);
         match &entry.kind {
-            // GEN-2b: an open result can take its type from the sibling
-            // when none of the call's inputs can still decide it.
-            ExprKind::Call { arguments, .. } => {
-                super::lifting::pending_function_inference(&entry.kind)
-                    && !arguments.iter().any(|argument| {
-                        super::shared_packs::waiting_for_input(self, &argument.value)
-                    })
-            }
+            ExprKind::Call { .. } => self.call_needs_result(entry),
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => parts.iter().any(needs),
             ExprKind::Pairs(pairs) => pairs.iter().any(|(key, value)| needs(key) || needs(value)),
             ExprKind::Construct { arguments, .. } => {
@@ -1388,6 +1389,19 @@ impl<'a> Typer<'a> {
                 .branch_values()
                 .is_some_and(|parts| parts.into_iter().any(needs)),
         }
+    }
+
+    /// GEN-2b, GEN-8: a call with no pending input needs its place
+    /// to decide its open result. It cannot itself supply that place.
+    pub(super) fn call_needs_result(&self, entry: &Expr) -> bool {
+        let ExprKind::Call { arguments, .. } = &entry.kind else {
+            return false;
+        };
+        !whole(&entry.ty)
+            && super::lifting::pending_function_inference(&entry.kind)
+            && !arguments
+                .iter()
+                .any(|argument| super::shared_packs::waiting_for_input(self, &argument.value))
     }
 
     /// GEN-7, EXPR-9: whether an entry of each of a dictionary's `columns`
@@ -1415,7 +1429,9 @@ impl<'a> Typer<'a> {
         }
         columns.map(|column| {
             column.iter().any(|entry| {
-                !whole(&entry.ty) && super::shared_packs::waiting_for_input(self, entry)
+                !whole(&entry.ty)
+                    && !self.call_needs_result(entry)
+                    && super::shared_packs::waiting_for_input(self, entry)
             })
         })
     }
@@ -1552,6 +1568,7 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
         fit: ExpressionFit,
         unplaced: bool,
+        waiting: [bool; 2],
     ) -> (ExprKind, Type) {
         let sides = match expected {
             Some(Type::Dict { key, value }) => Some(((**key).clone(), (**value).clone())),
@@ -1579,8 +1596,23 @@ impl<'a> Typer<'a> {
                 }
                 // EXPR-9, TYPE-14: a tuple supplies its known positions
                 // independently. A null entry can use the whole column.
-                let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool| {
+                let mut read = |part: &SourceUse, ty: &Type, has_null: &mut bool, waits: bool| {
                     *has_null |= branch_is_null(part);
+                    // GEN-8, EXPR-9: a pending column supplies an open
+                    // place to a call, just like a pending parameter.
+                    let waiting_result = waits
+                        && !whole(ty)
+                        && !self.env.signature.generics.is_empty()
+                        && super::inference::contextual_result(self.env.program, part);
+                    let read_placed = |typer: &mut Self| {
+                        if waiting_result {
+                            typer.read_waiting_result(part, |typer| {
+                                typer.read_source_with_fit(part, Some(ty), fit)
+                            })
+                        } else {
+                            typer.read_source_with_fit(part, Some(ty), fit)
+                        }
+                    };
                     let placed = !unplaced || whole(ty) || branch_takes_its_type(part);
                     if !placed && matches!(ty, Type::Tuple(_)) {
                         // CTRL-10: only the result tails inherit this context.
@@ -1592,13 +1624,17 @@ impl<'a> Typer<'a> {
                         return self.with_position(
                             Modes::INFERRED_TUPLE,
                             Some(tails.into()),
-                            |typer| typer.read_source_with_fit(part, Some(ty), fit),
+                            read_placed,
                         );
                     }
-                    self.read_source_with_fit(part, placed.then_some(ty), fit)
+                    if placed || waiting_result {
+                        read_placed(self)
+                    } else {
+                        self.read_source_with_fit(part, None, fit)
+                    }
                 };
-                let key = read(&key, key_type, &mut key_null);
-                let value = read(&value, value_type, &mut value_null);
+                let key = read(&key, key_type, &mut key_null, waiting[0]);
+                let value = read(&value, value_type, &mut value_null, waiting[1]);
                 Some(if sides.is_some() {
                     // GEN-7s: a written key type does not make its entries
                     // an instance check when only the entry's type changes.
@@ -1808,7 +1844,7 @@ impl<'a> Typer<'a> {
         if matches!(place, Some(Type::Dict { .. })) && (items.is_empty() || pairs)
             || pairs && matches!(place, Some(Type::Set(_)))
         {
-            return self.pairs(&items, place, fit, false);
+            return self.pairs(&items, place, fit, false, [false; 2]);
         }
         let items: Vec<ListEntry> = (items.into_iter())
             .map(|item| ListEntry {
