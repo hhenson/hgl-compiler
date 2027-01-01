@@ -968,6 +968,38 @@ fn each_admitted_choice_of_listed_types_gives_the_operators_result() {
             "p<v>(x: i64) -> i64 requires type(v) in {i64, str} => 1",
             Some("operator/impl.requires GEN-6"),
         ),
+        // GEN-3c: the rest of the candidate's `requires` rules out a type.
+        (
+            "p<const v: T, T>(x: i64) -> T",
+            "p<v>(x: i64) -> str requires type(v) in {i64, str} && !(type(v) == i64) => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> T",
+            "p<v>(x: i64) -> str requires type(v) in {i64, str} && !(type(v) == str) => \"a\"",
+            Some("operator/impl.result GEN-6"),
+        ),
+        (
+            "p<const v: T, S, T>(x: S) -> T",
+            "p<v, U>(x: U) -> str requires type(v) in {i64, str} && type(v) == U && U in {str, bool} => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: T) -> i64",
+            "p<v>(x: i64) -> i64 requires type(v) in {i64, str} && !(type(v) == i64) => 1",
+            Some("operator/impl.parameter GEN-6"),
+        ),
+        // GEN-6b.5: what the operator requires is no proof that it is met.
+        (
+            "p<const N: i64, T>(x: T) -> i64 requires T == str",
+            "p<N, U>(x: U) -> i64 requires type(N) == i64 && U in {i64, bool} => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<const N: i64, T>(x: T) -> i64 requires T == str",
+            "p<N, U>(x: U) -> i64 requires type(N) == i64 && U in {i64, str} => 1",
+            None,
+        ),
     ] {
         let checked = module(&format!("operator {operator}\nimpl const fn {candidate}\n"));
         let found: Vec<_> = checked
@@ -982,10 +1014,16 @@ fn each_admitted_choice_of_listed_types_gives_the_operators_result() {
 
 /// GEN-6b.1, GEN-13 (#5649): the limit on the choices that are compared hides
 /// no value whose types are all others than its operator's, in any order, and
-/// whether the operator writes its type or an input binds it.
+/// whether the operator writes its type or an input binds it. A nullable input
+/// of another parameter leaves that type as it is.
 #[test]
 fn many_values_of_listed_types_hide_no_other_type() {
-    for (ty, generics) in [("i64", ""), ("T", ", T")] {
+    for (ty, generics, nullable) in [
+        ("i64", "", ["", ""]),
+        ("T", ", T", ["", ""]),
+        ("T", ", T, U", [", y: U?", ", y: i64?"]),
+    ] {
+        let [public_nullable, own_nullable] = nullable;
         for other in [0, 10, 11] {
             let values = |write: &dyn Fn(usize) -> String, separator: &str| {
                 (0..11).map(write).collect::<Vec<_>>().join(separator)
@@ -1001,13 +1039,18 @@ fn many_values_of_listed_types_hide_no_other_type() {
             };
             let requires = values(&|n| format!("type(v{n}) in {}", listed(n)), " && ");
             let checked = module(&format!(
-                "operator p<{public}{generics}>(x: {ty}) -> i64\nimpl const fn p<{given}>(x: i64) -> i64 requires {requires} => 1\n"
+                "operator p<{public}{generics}>(x: {ty}{public_nullable}) -> i64\nimpl const fn p<{given}>(x: i64{own_nullable}) -> i64 requires {requires} => 1\n"
             ));
             let expected: Vec<_> = (other < 11)
                 .then(|| format!("m.hgl:3:{} operator/impl.parameter GEN-6", 17 + 4 * other))
                 .into_iter()
                 .collect();
-            assert_eq!(checked.summary(), expected, "{ty}: {}", checked.report);
+            assert_eq!(
+                checked.summary(),
+                expected,
+                "{ty}{public_nullable}: {}",
+                checked.report
+            );
         }
     }
 }
