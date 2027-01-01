@@ -45,7 +45,7 @@ use hgl_runner::{CaseKind, CaseSelection, Place, WrittenCase};
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
-use super::common::{copy_directory, workspace};
+use super::common::{TestRun, copy_directory, test_list, test_paths, test_run, workspace};
 use super::markdown::{markdown, markdown_in, read_text};
 use super::rules::{rule_parts, rule_shaped, rules_defined};
 
@@ -962,7 +962,7 @@ pub fn sources_accepted(checked: &Checked) -> Vec<String> {
 
 /// How the name of a source begins that holds what the release refuses
 /// or cannot run: `not_yet_checked.hgl`.
-const NOT_YET: &str = "not_yet";
+const NOT_YET: &str = "not_yet_";
 
 /// A row of a table of a document.
 #[derive(Default, Debug)]
@@ -992,7 +992,7 @@ fn stands_in(source: &str, code: &str) -> bool {
 /// The cheat sheet's own check: each code span in the first cell of a
 /// table row is in a source, the line breaks and indentation of either
 /// aside, and a row says "not yet" where, and only where, its code is in
-/// no source but those named `not_yet...`.
+/// no source but those named `not_yet_*.hgl`.
 pub fn table_code(checked: &Checked) -> Vec<String> {
     let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let (not_yet, held): (Vec<_>, Vec<_>) = source_files(&checked.sources)
@@ -1030,7 +1030,7 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
         if says_not_yet && !refused {
             problems.push(format!(
                 "{}:{}: the row says \"not yet\", and none of its code is in a source named \
-                 `{NOT_YET}...`",
+                 `{NOT_YET}*.hgl`",
                 checked.name(),
                 row.line
             ));
@@ -1040,12 +1040,12 @@ pub fn table_code(checked: &Checked) -> Vec<String> {
 }
 
 /// Runs the tests of the sources of `checked` on hgraph, in a copy made
-/// in `scratch`. Each passes, but those of a source named `not_yet...`,
+/// in `scratch`. Each passes, but those of a source named `not_yet_*.hgl`,
 /// which the target declines: one that comes to run is a problem, so
 /// that the document is corrected in the change that makes it run.
 pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     copy_directory(&checked.sources, scratch);
-    let ran = HglTest::run(scratch, &["--target=hgraph".to_owned()]);
+    let ran = HglTest::of(test_run(scratch, ".", &["--target=hgraph".to_owned()]));
     let mut problems = ran.problems(checked);
     let passed =
         |row: &CaseResult| row.kind == CaseKind::Executable && row.outcome == Status::Passed;
@@ -1065,11 +1065,9 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     let is = |row: &CaseResult, case: &WrittenCase| {
         row.kind == case.kind && row.site.place == case.place
     };
-    let files: BTreeSet<&str> = cases.iter().map(|case| &*case.place.file).collect();
-    let mut arguments: Vec<_> = files
-        .iter()
-        .map(|file| format!("--test-path={file}"))
-        .collect();
+    let files: BTreeSet<_> = cases.iter().map(|case| case.place.file.clone()).collect();
+    let files = Vec::from_iter(files);
+    let mut arguments = test_paths(&files);
     let named: Vec<_> = cases
         .iter()
         .filter(|case| case.selection != CaseSelection::Always)
@@ -1079,9 +1077,7 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     } else {
         // The name of a documentation example counts those of its whole module
         // (SDOC-9), so the command itself says what each case is called.
-        let mut listing = arguments.clone();
-        listing.push("--integration".to_owned());
-        let listed = HglTest::run(scratch, &listing);
+        let listed = HglTest::of(test_list(scratch, ".", &files, true));
         let names: BTreeSet<_> = listed
             .rows
             .iter()
@@ -1095,7 +1091,7 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
         arguments.extend(names);
     }
     arguments.push("--target=hgraph".to_owned());
-    let ran = HglTest::run(scratch, &arguments);
+    let ran = HglTest::of(test_run(scratch, ".", &arguments));
     let mut problems = ran.problems(checked);
     for case in cases {
         if !ran.rows.iter().any(|row| is(row, case)) {
@@ -1106,7 +1102,8 @@ pub fn run_cases(checked: &Checked, scratch: &Path, cases: &[WrittenCase]) -> Ve
     ran.explain(checked, problems)
 }
 
-/// What one `hgl test` of a copy of a document's sources gave.
+/// What one `hgl test` of a copy of a document's sources gave, to be judged by
+/// the document.
 struct HglTest {
     /// The results of `--results-json`. None where the run was stopped. The
     /// files are paths in the copy.
@@ -1117,21 +1114,10 @@ struct HglTest {
 }
 
 impl HglTest {
-    /// Runs `hgl test .` with `arguments` in `directory`.
-    fn run(directory: &Path, arguments: &[String]) -> HglTest {
-        let results = tempfile::tempdir().expect("a directory for the results");
-        let results = results.path().join("results.json");
-        let ran = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-            .args(["test", ".", "--results-json"])
-            .arg(&results)
-            .args(arguments)
-            .current_dir(directory)
-            .output()
-            .expect("the hgl binary runs");
-        let mut rows: Vec<CaseResult> = match fs::read(&results) {
-            Ok(rows) => serde_json::from_slice(&rows).expect("the results are JSON"),
-            Err(_) => Vec::new(),
-        };
+    /// What `run` gave, a [`test_run`] of `.` in the copy.
+    fn of(run: TestRun) -> HglTest {
+        let TestRun { output, results } = run;
+        let mut rows = results.unwrap_or_default();
         for row in &mut rows {
             // `.` is the root that the command was given.
             let file = &mut row.site.place.file;
@@ -1139,10 +1125,10 @@ impl HglTest {
                 *file = inside.display().to_string();
             }
         }
-        let printed = [&ran.stdout, &ran.stderr].map(|text| String::from_utf8_lossy(text));
+        let printed = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));
         HglTest {
             rows,
-            status: ran.status,
+            status: output.status,
             printed: printed.concat().replace("\r\n", "\n"),
         }
     }
@@ -1179,15 +1165,17 @@ fn identity(row: &CaseResult) -> String {
 }
 
 /// Whether the file at `path` of a cheat sheet's sources holds what the release
-/// refuses or cannot run. The name of the file says so, and not its module.
+/// refuses or cannot run. The name of the file says so, `not_yet_*.hgl`, and not
+/// its module.
 fn is_not_yet(path: &Path) -> bool {
     path.file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with(NOT_YET))
+        .and_then(|name| name.to_str()?.strip_suffix(".hgl"))
+        .is_some_and(|stem| stem.starts_with(NOT_YET))
 }
 
 /// The results of a run of the sources of `checked` that are not as the
 /// document has them. Each case is to pass, but an executable one in a source
-/// of the cheat sheet named `not_yet...`: the target is to refuse that for a
+/// of the cheat sheet named `not_yet_*.hgl`: the target is to refuse that for a
 /// form that it does not write. A build that failed is no such refusal.
 pub fn unexpected_results(checked: &Checked, rows: &[CaseResult]) -> Vec<String> {
     let cheat_sheet = checked.document == cheat_sheet().document;

@@ -128,8 +128,9 @@ where it runs no test, as with no target it runs none. A rejection case
   of every document are accepted.
 - A pull request runs the cases that it adds or edits in the sources of an
   example or of the cheat sheet: a test, a runnable fence of a documentation
-  comment (SDOC-9), or a rejection case with its `# expect-error`. An
-  integration test is among them. Each rejection case of a declaration, an
+  comment (SDOC-9), or a rejection case with its `# expect-error`. A change
+  that removes the `# expect-error` of a test or of a whole file adds each
+  case that this uncovers. An integration test is among them. Each rejection case of a declaration, an
   import or a file in the same sources runs with them, as no name leaves
   one out (TST-14). Where only such cases changed, the tests with an expected
   error in those sources run too. No other test or command of the document

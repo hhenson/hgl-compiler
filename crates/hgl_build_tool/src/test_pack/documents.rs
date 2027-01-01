@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use hgl_driver::source::parse_program_as_written;
+use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_driver::tree::SourcePath;
 use hgl_runner::WrittenCase;
 
@@ -47,27 +47,40 @@ pub(super) fn harness_test(document: &Path) -> Option<String> {
     Some(format!("documents::the_{example}_example_runs_as_shown"))
 }
 
-/// The cases in `file` that one of `hunks` changes: a line of the case is
-/// written, or one between its first and its last is deleted. The runner says
-/// which cases the file has and which lines are theirs (TST-12, TST-18,
-/// SDOC-9). `shown` is the file's path in the cases' places.
+/// The cases in `file` that the change `hunks` adds or edits. In an edited one a
+/// line is written, or one between its first and its last is deleted. An added
+/// one can have only old lines: the change took away the `# expect-error` of its
+/// test or of the whole file (TST-12, TST-18, TST-19), or made a fence runnable
+/// (SDOC-9). The runner says for both texts which cases they have and which
+/// lines are theirs. `shown` is the file's path in the cases' places.
 fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>> {
-    let parsed = parse_program_as_written(
-        &[SourcePath::given(file.to_owned())],
-        Default::default(),
-        true,
-    )
-    .map_err(|_| format!("cannot read {}", file.display()))?;
-    let text = fs::read_to_string(file)?;
-    let freed: Vec<_> = hunks
-        .iter()
-        .filter_map(|hunk| line_without_annotation(hunk, &text))
-        .collect();
-    let mut cases = hgl_runner::written_cases(&parsed.sources, &parsed.files, &parsed.diagnostics);
+    let unread = |_| format!("cannot read {}", file.display());
+    let sources = ProgramSources::read(&[SourcePath::given(file.to_owned())]).map_err(unread)?;
+    let parsed = parse_sources_as_written(&sources, Default::default(), true).map_err(unread)?;
+    let source = parsed.files.first().ok_or("no source was parsed")?.file;
+    // The parsed text, which ends before a byte that is not UTF-8 (LEX-16).
+    let (old, kept) = changed::before(parsed.sources.file(source).text(), hunks);
+    let old = ProgramSources {
+        files: vec![(shown.to_owned(), old.into_bytes())],
+        trees: Default::default(),
+    };
+    let old = parse_sources_as_written(&old, Default::default(), true).map_err(unread)?;
+    let old = written(&old);
+    let was_there = |case: &WrittenCase| {
+        let line = usize::try_from(case.place.line).ok();
+        let line = line.and_then(|line| kept.get(&line));
+        line.is_some_and(|&line| {
+            old.iter().any(|old| {
+                old.kind == case.kind
+                    && old.place.line == line as u64
+                    && old.place.column == case.place.column
+            })
+        })
+    };
+    let mut cases = written(&parsed);
     cases.retain(|case| {
         let (first, last) = (*case.lines.start(), *case.lines.end());
-        hunks.iter().any(|hunk| hunk.changes(first, last))
-            || freed.iter().any(|line| case.lines.contains(line))
+        hunks.iter().any(|hunk| hunk.changes(first, last)) || !was_there(case)
     });
     for case in &mut cases {
         case.place.file = shown.to_owned();
@@ -75,22 +88,8 @@ fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>
     Ok(cases)
 }
 
-/// The line that an `# expect-error` which `hunk` removed applied to: the next
-/// one with code (TST-12). The annotation was above the lines of its test, which
-/// now is to pass.
-fn line_without_annotation(hunk: &Hunk, text: &str) -> Option<usize> {
-    let annotation = |line: &str| {
-        let comment = line.trim_start().strip_prefix('#');
-        comment.is_some_and(|comment| comment.trim_start().starts_with("expect-error"))
-    };
-    if !hunk.removed().lines().any(annotation) {
-        return None;
-    }
-    let code = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
-    (1..)
-        .zip(text.lines())
-        .skip_while(|(number, _)| *number < hunk.after())
-        .find_map(|(number, line)| code(line).then_some(number))
+fn written(parsed: &Parsed) -> Vec<WrittenCase> {
+    hgl_runner::written_cases(&parsed.sources, &parsed.files, &parsed.diagnostics)
 }
 
 /// Write the changed cases among the paths of `diff` into the pack. `patch`
@@ -207,6 +206,17 @@ test added { assert true }
         Ok(cases.iter().map(|case| case.place.line).collect())
     }
 
+    /// The patch that took a space from the end of line `number` of `source`.
+    fn edit(source: &str, number: usize) -> String {
+        let line = source.lines().nth(number - 1).expect("a line");
+        format!("@@ -{number} +{number} @@\n-{line} \n+{line}\n")
+    }
+
+    /// The patch that took `line` out of a source, where line `number` is now.
+    fn removal(number: usize, line: &str) -> String {
+        format!("@@ -{number} +{},0 @@\n-{line}\n", number - 1)
+    }
+
     /// A deletion leaves no line of its own. It changes the test that it was in,
     /// and not one that it stood before or after.
     #[test]
@@ -240,14 +250,17 @@ lots(1)
 const fn lots(items: i64) -> i64 => items // 2
 ";
         for line in 6..=8 {
-            let patch = format!("@@ -{line} +{line} @@\n");
+            let patch = edit(source, line);
             assert_eq!(lines_on(source, &patch)?, [6], "{patch}");
         }
         // Prose, a fence that is only shown, and the declaration.
         for line in [3, 5, 11, 14] {
-            let patch = format!("@@ -{line} +{line} @@\n");
+            let patch = edit(source, line);
             assert!(lines_on(source, &patch)?.is_empty(), "{patch}");
         }
+        // The heading made the fence a test.
+        let heading = "@@ -5 +5 @@\n-For example:\n+Examples:\n";
+        assert_eq!(lines_on(source, heading)?, [6]);
         Ok(())
     }
 
@@ -265,15 +278,65 @@ test refused { assert 1 }
 test beside { assert true }
 ";
         for (line, owner) in [(2, 3), (3, 3), (5, 6), (6, 6), (7, 7)] {
-            let patch = format!("@@ -{line} +{line} @@\n");
+            let patch = edit(source, line);
             assert_eq!(lines_on(source, &patch)?, [owner], "{patch}");
         }
-        assert!(lines_on(source, "@@ -4 +4 @@\n")?.is_empty());
+        assert!(lines_on(source, &edit(source, 4))?.is_empty());
 
-        let removed = "@@ -7 +6,0 @@\n-# expect-error(type, \"type.mismatch\")\n";
-        assert_eq!(lines_on(source, removed)?, [7]);
-        let comment = "@@ -7 +6,0 @@\n-# Another comment.\n";
-        assert!(lines_on(source, comment)?.is_empty());
+        let annotation = "# expect-error(type, \"type.mismatch\")";
+        assert_eq!(lines_on(source, &removal(7, annotation))?, [7]);
+        assert!(lines_on(source, &removal(7, "# Another comment."))?.is_empty());
+        Ok(())
+    }
+
+    /// TST-18, TST-19: without the annotation of its header, each case of a file
+    /// is one that the change adds.
+    #[test]
+    fn a_file_that_is_no_longer_rejected_has_all_its_cases_packed() -> Result<()> {
+        let annotation = "# expect-error(module, \"module.duplicate_unnamed\")";
+        for header in ["module m", "application m"] {
+            let source = format!(
+                "{header}\ntest inside {{ assert true }}\n\
+                 # expect-error(type, \"type.mismatch\")\ntest refused {{ assert 1 }}\n"
+            );
+            let mut lines = lines_on(&source, &removal(1, annotation))?;
+            lines.sort_unstable();
+            assert_eq!(lines, [2, 4], "{header}");
+            let commented = format!("# A comment.\n{source}");
+            let patch = format!("@@ -1 +1 @@\n-{annotation}\n+# A comment.\n");
+            let mut lines = lines_on(&commented, &patch)?;
+            lines.sort_unstable();
+            assert_eq!(lines, [3, 5], "{header}");
+            assert!(lines_on(&source, &removal(1, "# A comment."))?.is_empty());
+        }
+        Ok(())
+    }
+
+    /// LEX-16: a source that is not UTF-8 is the compiler's to report. It stops
+    /// no other source from being packed.
+    #[test]
+    fn a_source_that_is_not_utf_8_does_not_stop_the_pack() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        fs::create_dir_all(root.join("target/debug"))?;
+        fs::create_dir_all(root.join(CHEAT_SHEET_SOURCES))?;
+        let paths = ["docs/cheat-sheet/bytes.hgl", "docs/cheat-sheet/m.hgl"];
+        fs::write(root.join(paths[0]), b"module bytes\n# \xff\n")?;
+        fs::write(root.join(paths[1]), SOURCE)?;
+        pack(root, root, paths.join("\0").as_bytes(), |path| {
+            Ok(if path.ends_with("bytes.hgl") {
+                b"@@ -2 +2 @@\n-# A comment.\n+# \xff\n".to_vec()
+            } else {
+                edit(SOURCE, 7).into_bytes()
+            })
+        })?;
+        let documents = read(root)?;
+        let cases = documents[Path::new(CHEAT_SHEET)].iter();
+        assert_eq!(
+            cases.filter(|case| case.place.file == "m.hgl").count(),
+            1,
+            "{documents:?}"
+        );
         Ok(())
     }
 
@@ -290,7 +353,7 @@ test inside { assert true }
         let file = root.path().join("m.hgl");
         fs::write(&file, source)?;
         for line in 1..=3 {
-            let patch = format!("@@ -{line} +{line} @@\n");
+            let patch = edit(source, line);
             let cases = cases_on(&file, "m.hgl", &changed::hunks(patch.as_bytes())?)?;
             assert_eq!(cases.len(), 1, "{patch}");
             assert_eq!(cases[0].kind, hgl_runner::CaseKind::Rejection);

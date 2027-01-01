@@ -198,7 +198,7 @@ fn stale_example_and_table_entries_fail() {
     let root = scratch("stale");
     let demo = root.join("demo");
     write(&demo, "demo.hgl", "module demo\n");
-    write(&demo, "not_yet.hgl", "module future\nday.year\n");
+    write(&demo, "not_yet_checked.hgl", "module future\nday.year\n");
     write(
         &demo,
         "README.md",
@@ -479,6 +479,8 @@ fn a_result_that_the_document_does_not_have_is_a_problem() {
     };
     for (checked, file) in [
         (&sheet, "venue.hgl"),
+        (&sheet, "not_yet.hgl"),
+        (&sheet, "not_yesterday.hgl"),
         (&example, "venue.hgl"),
         (&example, "not_yet_run.hgl"),
     ] {

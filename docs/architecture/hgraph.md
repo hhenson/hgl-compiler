@@ -1180,8 +1180,9 @@ which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
 After the fixtures, the same step runs the cases that the change adds or
-edits in the sources of the cheat sheet or of an example, and no other test
-or command of the document ([Checked documents](../examples.md)). The packer
+edits in the sources of the cheat sheet or of an example. A rejection case in
+the same sources can run with them, and no command of the document does
+([Where it is checked](../examples.md#where-it-is-checked)). The packer
 finds them by the lines that the runner gives each case, and the document's
 own test in `hgraph/documents.rs` runs them. A release note is not among them.
 On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)

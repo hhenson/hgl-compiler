@@ -542,6 +542,9 @@ fn run_in_time<W: Write>(
 }
 
 #[cfg(test)]
+mod document_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::executable::publish_executable;

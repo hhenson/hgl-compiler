@@ -215,16 +215,6 @@ impl Hunk {
         (self.count != 0).then(|| self.start..=self.start + (self.count - 1))
     }
 
-    /// The first line that now stands where the change removed or wrote text.
-    pub(super) fn after(&self) -> usize {
-        self.start + usize::from(self.count == 0)
-    }
-
-    /// The text that the change removed here.
-    pub(super) fn removed(&self) -> &str {
-        &self.removed
-    }
-
     /// Whether it writes a line from `first` to `last`, or deletes one between.
     pub(super) fn changes(&self, first: usize, last: usize) -> bool {
         if self.count == 0 {
@@ -264,6 +254,35 @@ pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
         });
     }
     Ok(hunks)
+}
+
+/// The text that `hunks` made into `text`, and the number that each line which
+/// they kept had there, by its number in `text`.
+pub(super) fn before(text: &str, hunks: &[Hunk]) -> (String, BTreeMap<usize, usize>) {
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    let (mut old, mut kept) = (Vec::new(), BTreeMap::new());
+    // How many of `lines` are done.
+    let mut done = 0;
+    for hunk in hunks.iter().map(Some).chain([None]) {
+        let (above, written, removed) = match hunk {
+            // A hunk that writes nothing gives the line above it.
+            Some(hunk) if hunk.count == 0 => (hunk.start, 0, hunk.removed.as_str()),
+            Some(hunk) => (
+                hunk.start.saturating_sub(1),
+                hunk.count,
+                hunk.removed.as_str(),
+            ),
+            None => (lines.len(), 0, ""),
+        };
+        while done < above.min(lines.len()) {
+            old.push(lines[done]);
+            done += 1;
+            kept.insert(done, old.len());
+        }
+        old.extend(removed.split_inclusive('\n'));
+        done += written;
+    }
+    (old.concat(), kept)
 }
 
 // Rust's libtest reports the span of the function name. Use that line to
@@ -934,6 +953,17 @@ mod fixture_second;
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// A change, a deletion and an addition: each kept line has its old number.
+    #[test]
+    fn a_patch_gives_the_text_before_it() -> Result<()> {
+        let patch = "--- a/m\n+++ b/m\n@@ -1,2 +1 @@\n-one\n-two\n+ONE\n\
+                     @@ -4 +2,0 @@\n-four\n@@ -5,0 +4,2 @@\n+six\n+seven\n";
+        let (old, kept) = before("ONE\nthree\nfive\nsix\nseven\n", &hunks(patch.as_bytes())?);
+        assert_eq!(old, "one\ntwo\nthree\nfour\nfive\n");
+        assert_eq!(kept, BTreeMap::from([(2, 3), (3, 5)]));
+        Ok(())
+    }
 
     #[test]
     fn exact_batches_agree_with_single_runs_and_retry_missing_results() -> HarnessResult<()> {
