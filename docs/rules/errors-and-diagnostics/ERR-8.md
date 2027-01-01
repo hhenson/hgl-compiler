@@ -50,6 +50,8 @@ hgraph: partial
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
   errors across attempts. Nested graphs keep their own identities.
+- The first arrival at a window of a new part takes the place of the window held, also in the cycle
+  in which a value of that one leaves by age (END-9, #5262). Test: `demo.window_refills`.
 - `capture(map, f, xs)`: a fresh result replaces retained window history, keys and fields.
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
