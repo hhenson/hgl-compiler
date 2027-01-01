@@ -41,7 +41,7 @@ analyser: partial
 
 lowering: partial
 
-- A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own (`hgl_lower::wire::reads`).
+- A graph's `==` or `!=` of a nullable scalar, tuple or struct connection with null, or with a second connection of its type, is a read step of its own (`hgl_lower::wire::reads`).
 - `hgl_lower::equality` plans the structural `==` of two ordinary values: how each part is compared, at every depth, and the function that a program declares for a part's type (#4683). A result and a type that holds itself have no plan. The hgraph target does not read it yet.
 - Left: the forms the `hgraph` entry lists.
 
