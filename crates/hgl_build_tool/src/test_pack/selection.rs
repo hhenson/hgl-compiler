@@ -93,6 +93,7 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
     {
         required.insert("hgl_cli-test-hgraph".into());
     }
+    required.extend(changed::inputs::readers(&diff.stdout).map(|reader| reader.program.into()));
     let crate_tests = changed::case_limit()? != 0;
     workspace.select(source, &files, required, |file| {
         Ok(crate_tests && changed::edits_source(source, base, file)?)

@@ -1086,6 +1086,7 @@ fn readings_do_not_multiply_with_nesting() {
 /// are counted and stop at its allowance. A value read before a generic
 /// struct's arguments are found is read again once they are (GEN-2), and an
 /// argument whose place decides its type is read for each candidate (GEN-5).
+/// A statement whose readings stop is rejected: it is never left unjudged.
 #[test]
 fn readings_of_one_statement_are_bounded() {
     use crate::values::READS;
@@ -1114,6 +1115,12 @@ fn readings_of_one_statement_are_bounded() {
         assert!(
             (diagnostics.as_slice().iter()).all(|report| report.category != Category::Parse),
             "{diagnostics:?}"
+        );
+        assert!(
+            (diagnostics.as_slice().iter()).any(|report| {
+                report.severity == Severity::Error && report.code.as_str() == codes::READING_LIMIT
+            }),
+            "{level}: the readings stopped with no report: {diagnostics:?}"
         );
         let reads = reads - core;
         assert!(
