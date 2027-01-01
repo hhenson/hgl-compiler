@@ -28,10 +28,11 @@ mod runner;
 
 pub(super) use crate_tests::case_limit;
 
-/// The limit of the step, within the ten minutes of `tests.toml`. It chooses no
-/// tests: the plan does that by count, and a planned test that the limit stops
-/// fails the step (#5598).
-const LIMIT: Duration = Duration::from_secs(180);
+/// The limit of the step, for a busy host too (#5877). Even with
+/// [`DISCOVERY_BUDGET`] added it is within the ten minutes of `tests.toml`. It
+/// chooses no tests: the plan does that by count, and a planned test that the
+/// limit stops fails the step (#5598).
+const LIMIT: Duration = Duration::from_secs(420);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
@@ -59,8 +60,9 @@ enum Plan {
 struct IgnoredEdits {
     /// Those whose own lines the change edits.
     edited: Vec<String>,
-    /// Those whose place was not listed in time. The change edits a function
-    /// of the name, which can be another one.
+    /// Those whose place is not known: it was not listed in time, or the ignore
+    /// reasons leave it in doubt. The change edits a function of the name,
+    /// which can be another one.
     possible: Vec<String>,
 }
 
@@ -145,30 +147,40 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
-/// The ignored tests with their places from libtest's discovery JSON. Libtest
-/// does not escape the ignore reason, which can hold quotes, newlines and the
-/// text of a record. So a record goes on, line by line, until it is complete.
-fn ignored_cases(output: &str) -> Vec<Case> {
-    const START: &str = r#"{ "type": "test", "event": "discovered", "#;
-    let mut cases = Vec::new();
-    let mut record = String::new();
-    for line in output.lines() {
-        if record.is_empty() && !line.starts_with(START) {
-            continue;
+/// The tests of these `names` with their places from libtest's discovery JSON.
+/// Libtest does not escape the ignore reason, which can hold any part of a
+/// record. But a start with a test's name that is there once is the real one.
+/// A record between two such starts is certain; leave each other one out.
+fn ignored_cases(output: &str, names: &[&str]) -> Vec<Case> {
+    let mut starts = Vec::new();
+    for name in names {
+        let start =
+            format!(r#"{{ "type": "test", "event": "discovered", "name": "{name}", "ignore": "#);
+        let found: Vec<_> = output.match_indices(&start).map(|(at, _)| at).collect();
+        if found.is_empty() {
+            // Its record could be taken for a part of another one.
+            return Vec::new();
         }
-        record.push_str(line);
-        if let Some(case) = ignored_case(&record) {
-            cases.push(case);
-            record.clear();
-        }
+        let certain = found.len() == 1;
+        starts.extend(found.into_iter().map(|at| (at, certain)));
     }
-    cases
+    starts.sort_unstable();
+    let ends = starts.iter().copied().skip(1).chain([(output.len(), true)]);
+    starts
+        .iter()
+        .zip(ends)
+        .filter(|((_, start_certain), (_, end_certain))| *start_certain && *end_certain)
+        .filter_map(|((start, _), (end, _))| ignored_case(&output[*start..end]))
+        .collect()
 }
 
-/// Read a complete record without its ignore reason.
+/// Read a record without its ignore reason. The place is after that, so it is
+/// the last one in the text.
 fn ignored_case(record: &str) -> Option<Case> {
     let (head, rest) = record.split_once(r#""ignore_message": ""#)?;
     let (_, place) = rest.rsplit_once(r#"", "source_path": "#)?;
+    // The last record has the end of the suite after it.
+    let place = place.lines().next()?;
     serde_json::from_str(&format!(r#"{head}"source_path": {place}"#)).ok()
 }
 
@@ -456,9 +468,9 @@ fn ignored_edits(
         .env("RUSTC_BOOTSTRAP", "1")
         .args(["-Z", "unstable-options", "--list", "--ignored"])
         .arg("--format=json");
-    // Where time ran out, no test has a place and its name decides.
+    // The name decides for a test without a place, as all are where time ran out.
     let output = discovery_output(&mut command, expired)?.unwrap_or_default();
-    let places: BTreeMap<_, _> = ignored_cases(std::str::from_utf8(&output)?)
+    let places: BTreeMap<_, _> = ignored_cases(std::str::from_utf8(&output)?, ignored)
         .into_iter()
         .map(|case| (case.name.clone(), case))
         .collect();
@@ -1578,27 +1590,36 @@ mod tests {
         Ok(())
     }
 
-    /// #5821: libtest writes the reason as it is, here with the starts of records.
+    /// #5821: libtest writes the reason as it is. That of `a::b` has the end of
+    /// a record and the start of one that is not there.
     #[test]
     fn the_place_of_an_ignored_test_is_read_past_its_reason() {
         let output = r#"{ "type": "suite", "event": "discovery" }
-{ "type": "test", "event": "discovered", "name": "a::b", "ignore": false, "ignore_message": "a "quoted", "source_path": "no" reason
-{ "type": "test", "event": "discovered", "name": "no", "ignore": false, "ignore_message": "on
-three { "type": "test", "event": "discovered", "name": "lines", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col": 4, "end_line": 7, "end_col": 5 }
+{ "type": "test", "event": "discovered", "name": "a::b", "ignore": false, "ignore_message": "a "quoted", "source_path": "other.rs", "start_line": 3 }
+{ "type": "test", "event": "discovered", "name": "no", "ignore": false, "ignore_message": "reason", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col": 4, "end_line": 7, "end_col": 5 }
 { "type": "test", "event": "discovered", "name": "c", "ignore": false, "ignore_message": "", "source_path": "crates/a/src/c.rs", "start_line": 9, "start_col": 4, "end_line": 9, "end_col": 5 }
 { "type": "suite", "event": "completed", "tests": 2, "benchmarks": 0, "total": 2, "ignored": 2 }
 "#;
-        let places: Vec<_> = ignored_cases(output)
-            .into_iter()
-            .map(|case| (case.name, case.source_path, case.start_line))
-            .collect();
-        assert_eq!(
-            places,
-            [
-                (String::from("a::b"), PathBuf::from("crates/a/src/b.rs"), 7),
-                (String::from("c"), PathBuf::from("crates/a/src/c.rs"), 9),
-            ]
+        let places = |output: &str, names: &[&str]| -> Vec<_> {
+            ignored_cases(output, names)
+                .into_iter()
+                .map(|case| (case.name, case.source_path, case.start_line))
+                .collect()
+        };
+        let first = (String::from("a::b"), PathBuf::from("crates/a/src/b.rs"), 7);
+        let last = (String::from("c"), PathBuf::from("crates/a/src/c.rs"), 9);
+        assert_eq!(places(output, &["a::b", "c"]), [first, last.clone()]);
+        // With a test `no` of its own, the reason of `a::b` has its start.
+        let (records, end) = output
+            .split_once("{ \"type\": \"test\", \"event\": \"discovered\", \"name\": \"c\"")
+            .expect("the record of `c`");
+        let no = r#"{ "type": "test", "event": "discovered", "name": "no", "ignore": false, "ignore_message": "", "source_path": "crates/a/src/no.rs", "start_line": 2 }"#;
+        let doubtful = format!(
+            "{records}{no}\n{{ \"type\": \"test\", \"event\": \"discovered\", \"name\": \"c\"{end}"
         );
+        assert_eq!(places(&doubtful, &["a::b", "c", "no"]), [last]);
+        // A test whose record is not found leaves all in doubt.
+        assert!(places(output, &["a::b", "c", "d"]).is_empty());
     }
 
     /// #5821: each name on a macro's changed line can be that of its test.

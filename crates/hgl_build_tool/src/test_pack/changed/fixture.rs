@@ -12,7 +12,7 @@ fn selected() -> std::io::Result<()> {
 }
 
 #[test]
-#[ignore = "a \"quoted\" reason\n{ \"type\": \"test\", \"event\": \"discovered\", \"name\": \"no\" after a newline"]
+#[ignore = "a \"quoted\" reason\", \"source_path\": \"other.rs\", \"start_line\": 7 }\n{ \"type\": \"test\", \"event\": \"discovered\", \"name\": \"no\" after a newline"]
 fn ignored() {
     panic!("ignored fixture should never run");
 }
