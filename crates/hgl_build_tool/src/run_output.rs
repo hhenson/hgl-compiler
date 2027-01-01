@@ -142,9 +142,8 @@ fn sources(dirs: &[PathBuf], cases: &BTreeMap<String, Streams>) -> Result<Vec<Pa
 
 fn run_case(keep: &Path, name: &str, streams: &Streams) -> Result<()> {
     let module = name.split_once("::").unwrap().0;
-    let binary = keep
-        .join("bin")
-        .join(format!("test-{}", module.replace('.', "-")));
+    // UNIT-1, UNIT-2. Use the same case-preserving encoding as the emitter.
+    let binary = keep.join("bin").join(hgl_hgraph::test_stem(module));
     let scratch = tempfile::tempdir()?;
     let results = scratch.path().join("results");
     // Files let both streams drain independently even when the child times out.
@@ -245,6 +244,45 @@ mod tests {
         ] {
             assert!(load(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    // UNIT-1, UNIT-2. The two modules must replay different executables.
+    #[test]
+    fn replay_case_distinct_modules() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixtures = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../hgl_hgraph/tests/fixtures/module-stems/case")
+            .canonicalize()?;
+        let keep = tempfile::tempdir()?;
+        for (case, file, stem) in [
+            (
+                "tm.Pricing.App::upper_price",
+                "upper.hgl",
+                "test-tm-+pricing-+app",
+            ),
+            (
+                "tm.pricing.app::lower_price",
+                "lower.hgl",
+                "test-tm-pricing-app",
+            ),
+        ] {
+            let json = serde_json::json!({(case): {"stdout": [case], "stderr": []}});
+            let cases = load(&serde_json::to_vec(&json)?)?;
+            assert_eq!(
+                sources(std::slice::from_ref(&fixtures), &cases)?,
+                [fixtures.join(file)]
+            );
+            let script =
+                format!("#!/bin/sh\necho '{case}'\nprintf 'start 0\\npassed 0\\n' > \"$1\"\n");
+            crate::executable::publish_executable(
+                &keep.path().join("bin").join(stem),
+                script.as_bytes(),
+                fs::Permissions::from_mode(0o755),
+            );
+            run_case(keep.path(), case, &cases[case])?;
+        }
+        Ok(())
     }
 
     // UNIT-1, TST-1. A name in a comment or another named part is no match.

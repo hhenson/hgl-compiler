@@ -58,12 +58,26 @@ struct Expected {
 
 impl Manifest {
     fn read(path: &Path) -> Result<Self> {
-        let mut manifest: Self = serde_json::from_slice(&fs::read(path)?)?;
+        let bytes = fs::read(path)?;
+        // Decode from the original bytes so duplicate keys cannot disappear.
+        let mut manifest: Self = serde_json::from_slice(&bytes)?;
+        // Serde also accepts positional arrays for structs. The manifest
+        // requires JSON objects at every level where a struct is expected.
+        let document: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if !document.is_object() {
+            return Err("expected a manifest object".into());
+        }
         let key = Regex::new(r"^[^#]+/[^#]+\.md#[1-9][0-9]*$")?;
         let code = Regex::new(r"^[a-z][a-z0-9_.]*$")?;
         for (name, entry) in &mut manifest.fragments {
             let excludes = &entry.supported_excludes;
-            if !key.is_match(name)
+            let raw = &document["fragments"][name.as_str()];
+            if !raw.is_object()
+                || raw.get("scope").is_some_and(|s| !s.is_object())
+                || raw["diagnostics"]
+                    .as_array()
+                    .is_some_and(|ds| ds.iter().any(|d| !d.is_object()))
+                || !key.is_match(name)
                 || entry
                     .unsupported
                     .as_ref()
@@ -444,6 +458,18 @@ mod tests {
             "module accepted_spec.p_3\n\nbegin\n    # note\n    let accepted_expression_3 = 42\nend\n"
         );
         assert_eq!(map, BTreeMap::from([(3, 1), (4, 3)]));
+    }
+
+    #[test]
+    fn manifest_objects_cannot_be_positional_arrays() {
+        for json in [
+            r#"[{"pages/p.md#1":{}}]"#,
+            r#"{"fragments":{"pages/p.md#1":[]}}"#,
+            r#"{"fragments":{"pages/p.md#1":{"scope":[]}}}"#,
+            r#"{"fragments":{"pages/p.md#1":{"unsupported":"pending","diagnostics":[["x",1]]}}}"#,
+        ] {
+            assert!(read("```hgl\nmodule good\n```", json).is_err(), "{json}");
+        }
     }
 
     #[test]
