@@ -82,19 +82,20 @@ counts it (`rejection cases: N passed, M failed; K errors expected`) and
 `check --json` lists it with `expected: true`. An annotation no error
 met (`annotation.unmet`), an error in an owner no annotation expects,
 and invalid metadata (`annotation.invalid`) are errors. A production
-`build` or `run` analyses the surviving source in the production view: it
-checks test bodies, and leaves out what only tests see, their candidates
-(GEN-6, TST-1), before it drops their artifacts. `emit` analyses it with
-its tests and without its documentation examples. Either checks its cases
-in the tests' view, examples among them (SDOC-9). The driver keeps what the
-parser reports of the examples apart for them: an error in a rejection
-owner's example is its case's, and any other neither rejects the command
-nor stops a case (SDOC-6). Where that view rejects
-the surviving source and the command's own view does not, the command is
-not rejected by it: each case is still checked, and judged by its own
-errors, not by the surviving source's. The instrumentation commands
-`dump-typed-bodies`, `dump-body-tree` and `dump-lowered` read annotations as
-comments.
+`build` or `run` analyses the surviving source in the production view:
+it reports each error of the named tests and of their candidates
+(TST-24), and leaves them out of its program (TST-1). That takes no
+second analysis. `emit` analyses it with its tests and without its
+documentation examples. Either checks its cases in the tests' view,
+examples among them (SDOC-9). The driver keeps what the parser reports
+of the examples apart for them: an error in a rejection owner's example
+is its case's, and any other neither rejects the command nor stops a
+case (SDOC-6). Where the examples reject the surviving source in that
+view, the command is not rejected by it: each case is still checked, and
+judged by its own errors, not by the surviving source's. An error that
+an owner causes in an example of the surviving source is then no case's
+(TST-24). The instrumentation commands `dump-typed-bodies`,
+`dump-body-tree` and `dump-lowered` read annotations as comments.
 
 The runner knows no target. `hgl_runner::run` hands the selected tests,
 each named `module.path::name`, and the surviving source's analysed
@@ -417,6 +418,65 @@ test, its kind (`failure-order`: no rule orders the two failures, ERR-17;
 excuse a difference between two runs of the same test. The entry fails the
 comparison if it excuses no difference and either record has a test of the
 same module.
+
+### The judge
+
+`hgl_build_tool judge --target NAME [--folder F] [--write-expected]` holds one
+target to records that belong to no target. Run it at the workspace's root, or
+give that with `--root`. `--hgl` names the compiler, by default the `hgl` on
+the `PATH`. `conformance/pack.toml` says what it runs. No pack is checked in
+yet. Its paths start at the workspace's root:
+
+```toml
+[[folder]]
+name = "baseline"
+root = "runtime/rust/tests/baseline"
+expected = "conformance/expected/baseline.txt"
+
+[pending]
+hgl-rust = "conformance/pending/hgl-rust.toml"
+```
+
+- **An expected record** has the form above, with `expected` as its first line.
+  Every case in it ends with `passed`. A folder of rejection cases alone has
+  that line and no more. `--write-expected` writes the records of the selected
+  folders from a run on hgraph, and refuses any other target. It writes only if
+  every case of them passed. Take a record once. After that, change it only in
+  a change that cites the rule.
+- **A pending list** has the form `"REASON" = ["module::case"]`, without tables.
+  The reason is the form that the target reports as unsupported. A case that
+  fails is not pending, so a list with the tables `rejections` and
+  `differences`, which `check-core` reads, is refused. Each target of the pack
+  has a list, which may be empty. A listed case needs an expected record.
+
+The paths of these files have no `..`. No two of them may be one file, also
+through a link or by names that differ only in case. `--write-expected` makes
+every new file beside its place before it replaces the first, each by a rename.
+A file keeps its permissions, and a link to one stays. If a file cannot be
+replaced, the command puts those before it back. For one that it cannot put
+back, it names the copy of the old file, which it keeps. So each file is whole
+at any time, but the files together are not one step: a command that is killed
+between two renames leaves some old and some new. Run it again. Writers of one
+pack wait for each other by a lock on `conformance/.judge.lock`, which stays.
+No two folders may have a case of one name, and nothing is written that would
+give a pack with two.
+
+Each folder is one `hgl test`. The judge reads its results and its record, and
+ignores which target the record names. Each of these is a fault:
+
+| Fault | Meaning |
+| --- | --- |
+| Failed | The case failed, listed or not |
+| Differs | It passed, and its record is not the expected one. The first difference is shown |
+| Pending, and passes | Take it off the list |
+| Not listed | It did not run, and the list does not give that reason for it |
+| Missing | It has an expected record, and the run has no result or record of it |
+| No expected record | It passed, and the pack has no record of it |
+| Disagree | The run's results and its record do not say the same of it: the results lack it or have it twice, or the outcomes differ |
+
+A case of the sources that the run does not report is a fault too, as is an
+exit status that does not fit the results. Status 0 means no fault, 1 a fault,
+and 2 input that cannot be read, such as a pack without a list for the target.
 
 ### The baseline programs
 

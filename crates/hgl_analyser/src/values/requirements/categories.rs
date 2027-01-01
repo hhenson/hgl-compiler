@@ -9,7 +9,6 @@ use crate::body::{
 };
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
-use crate::values::requirements::RequirementSource;
 
 use crate::program::Program;
 use crate::types::{NamedKind, Type};
@@ -117,8 +116,9 @@ pub(in crate::values) fn category_disjunction(node: &SourceUse) -> Option<(Sourc
                 .then(|| (left, categories.union(more)))
         }
         Some(Predicate::Membership) => {
-            let (left, right) = node.predicate_pair()?;
-            (right.category_operand()).then(|| (left, Categories::written(&right)))
+            let asked = node.view().category_membership()?.retain();
+            let (_, category) = node.predicate_pair()?;
+            Some((asked, Categories::written(&category)))
         }
         _ => None,
     }

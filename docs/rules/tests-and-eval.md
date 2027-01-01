@@ -457,11 +457,13 @@ runner: done
 
 ## TST-24
 
-runner: partial
+analyser: done
 
-- Proposed: the surviving source of a case holds its named tests and documentation examples, in a run of tests and in every other command. An example's own error rejects neither `build` nor `emit`. Tests: `rejection_owners`.
-- Left: an error that an owner causes in an example still fails its case for `build`, `run` and `emit` (#5660)
-- Left: `build` and `run` check the named tests, but pass over an error that only the candidates of tests cause, such as `impl.option_kind` (#5707)
+- Proposed: a production build reports each error of the named tests, one that only their candidates cause among them (`impl.option_kind`, #5707). Tests: `application_candidates`, `rejection_owners`.
+
+runner: done
+
+- Proposed: the surviving source of a case holds its named tests and documentation examples, in a run of tests and in every other command. An error in an example rejects none of `emit`, `build` and `run`, whether a rejection owner causes it or not (#5660). One in the owner's own example is its case's. Tests: `rejection_owners`.
 
 ## TST-25
 
