@@ -126,11 +126,7 @@ pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output
     for (index, view) in lowered.other_applications.iter().enumerate() {
         let mut local = Diagnostics::new();
         write_view(view, index + 1, &mut local, &mut output, &mut runs);
-        for report in local.as_slice() {
-            if !diagnostics.as_slice().contains(report) {
-                diagnostics.emit(report.clone());
-            }
-        }
+        diagnostics.extend(local.as_slice().iter().cloned());
     }
     if !lowered.other_applications.is_empty() {
         // UNIT-14, TST-15: stable module order in both the inventory

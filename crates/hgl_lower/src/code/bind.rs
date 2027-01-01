@@ -53,10 +53,16 @@ pub trait Reads {
         None
     }
 
-    /// FN-7, CTRL-5. What a hook's expression does that stays typed as a
-    /// statement, an if arm's tail among them.
+    /// FN-7, CTRL-5. What an expression of a hook or a value function does that
+    /// stays typed as a statement, an if arm's tail among them.
     fn effect_plan(&self, _: &Expr) -> Option<super::StatementKind> {
         None
+    }
+
+    /// CTRL-5. Whether an expression that stays typed as a statement leaves where its
+    /// typed form always returns, whatever its plan does.
+    fn exits_typed(&self) -> bool {
+        false
     }
 
     /// TIME-1. An input read gives a new value.

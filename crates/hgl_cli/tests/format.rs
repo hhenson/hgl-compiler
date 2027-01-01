@@ -1,6 +1,10 @@
 //! Runs `hgl format` the way a user would.
 
 mod common;
+// Only its reader is used here; without this, the rest would be a warning.
+#[allow(dead_code)]
+#[path = "common/markdown.rs"]
+mod markdown;
 
 use std::fs;
 use std::io::Write as _;
@@ -8,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::{PROGRESS, copy_directory, hgl, scratch, text, workspace, write};
+use markdown::read_text;
 
 const UGLY: &str = "module m\nconst fn f( a:i64 )->i64 {\nreturn a+1\n}\n";
 const NEAT: &str = "module m\nconst fn f(a: i64) -> i64 {\n    return a + 1\n}\n";
@@ -99,8 +104,7 @@ fn standard_input_goes_to_standard_output() {
 #[test]
 fn arguments_that_do_not_fit_are_refused() {
     for arguments in [
-        &["format"][..],
-        &["format", "--name", "a.hgl", "b.hgl"],
+        &["format", "--name", "a.hgl", "b.hgl"][..],
         &["format", "--stdin", "b.hgl"],
         &["format", "--width", "39", "b.hgl"],
         &["format", "--width", "401", "b.hgl"],
@@ -146,6 +150,200 @@ fn with_no_path_the_projects_sources_and_tests_are_formatted_to_its_width() {
     // `--width` replaces the setting for one run.
     inside(&directory, &["--width", "120"], 0);
     assert_eq!(fs::read_to_string(&source).unwrap(), LONG);
+}
+
+/// A library's directory may be inside a source root (LIB-7). `units` is one
+/// that only the library `curves` names, and `probe` one for the tests.
+#[test]
+fn with_no_path_a_library_inside_the_project_is_left_as_it_is() {
+    let directory = scratch("nested_library");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n\
+                    [test-dependencies]\nprobe = { path = 'probe' }\n";
+    write(&directory, "hgl.toml", manifest);
+    let library = |name: &str, more: &str| {
+        let manifest = format!("source = ['hgl']\n[library]\nname = '{name}'\n{more}");
+        write(&directory, &format!("{name}/hgl.toml"), &manifest);
+        write(&directory, &format!("{name}/hgl/a.hgl"), UGLY)
+    };
+    let libraries = [
+        library("curves", "[dependencies]\nunits = { path = '../units' }\n"),
+        library("units", ""),
+        library("probe", ""),
+    ];
+    let own = write(&directory, "own.hgl", UGLY);
+    // A manifest alone makes no library of the project.
+    write(&directory, "part/hgl.toml", "");
+    let part = write(&directory, "part/b.hgl", UGLY);
+
+    let output = inside(&directory, &["--check"], 1);
+    let listed = text(&output.stdout);
+    assert!(
+        listed.ends_with("2 files would change, 0 have the layout\n"),
+        "{listed}"
+    );
+    inside(&directory, &[], 0);
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
+    assert_eq!(fs::read_to_string(&part).unwrap(), NEAT);
+    for file in &libraries {
+        assert_eq!(fs::read_to_string(file).unwrap(), UGLY, "{file}");
+    }
+
+    // A library is formatted as the project it is in its own directory, also
+    // where it uses the one around it, and where its path is given.
+    write(
+        &directory,
+        "units/hgl.toml",
+        "source = ['hgl']\n[dependencies]\nouter = { path = '..' }\n",
+    );
+    inside(&directory.join("units"), &[], 0);
+    assert_eq!(fs::read_to_string(&libraries[1]).unwrap(), NEAT);
+    inside(&directory, &["curves"], 0);
+    assert_eq!(fs::read_to_string(&libraries[0]).unwrap(), NEAT);
+}
+
+/// A library is not entered, so no link in it fails the command or leads to a
+/// file. A file that the project reaches itself is formatted all the same.
+#[cfg(unix)]
+#[test]
+fn with_no_path_no_link_in_a_library_is_followed() {
+    use std::os::unix::fs::symlink;
+
+    let directory = scratch("library_links");
+    let project = directory.join("project");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n";
+    write(&project, "hgl.toml", manifest);
+    write(&project, "curves/hgl.toml", "source = ['hgl']\n");
+    let library = write(&project, "curves/hgl/a.hgl", UGLY);
+    let outside = write(&directory, "outside/b.hgl", UGLY);
+    let shared = write(&project, "shared/c.hgl", UGLY);
+    symlink(&project, project.join("curves/loop")).unwrap();
+    symlink(directory.join("outside"), project.join("curves/outside")).unwrap();
+    symlink(project.join("shared"), project.join("curves/shared")).unwrap();
+    // Links of the project's own into the library.
+    symlink(&library, project.join("a.hgl")).unwrap();
+    symlink(project.join("curves/hgl"), project.join("linked")).unwrap();
+    // And those that lead on through a link in the library: out of the
+    // project, to a directory below, to a file, back up and to no end.
+    write(&directory, "outside/below/d.hgl", UGLY);
+    symlink(&outside, project.join("curves/b.hgl")).unwrap();
+    symlink("endless", project.join("curves/endless")).unwrap();
+    for (name, target) in [
+        ("out", "curves/outside"),
+        ("below", "curves/outside/below"),
+        ("b.hgl", "curves/b.hgl"),
+        ("up", "curves/loop"),
+        ("endless", "curves/endless"),
+    ] {
+        symlink(target, project.join(name)).unwrap();
+    }
+
+    let output = inside(&project, &["--check"], 1);
+    let listed = text(&output.stdout);
+    assert!(
+        listed.ends_with("1 file would change, 0 have the layout\n"),
+        "{listed}"
+    );
+    inside(&project, &[], 0);
+    assert_eq!(fs::read_to_string(&shared).unwrap(), NEAT);
+    assert_eq!(fs::read_to_string(&library).unwrap(), UGLY);
+    assert_eq!(fs::read_to_string(&outside).unwrap(), UGLY);
+
+    // LIB-6: a root that the manifest names has to resolve all the same.
+    write(
+        &project,
+        "hgl.toml",
+        &manifest.replace("['.']", "['endless']"),
+    );
+    let output = inside(&project, &["--check"], 2);
+    let errors = text(&output.stderr);
+    assert!(errors.contains("cannot resolve"), "{errors}");
+}
+
+/// A link that the system cannot follow is a fault of the project, also where
+/// its text names a library: `plain` is a file and has no `..`.
+#[cfg(unix)]
+#[test]
+fn with_no_path_a_wrong_link_towards_a_library_is_reported() {
+    let directory = scratch("wrong_link");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n";
+    write(&directory, "hgl.toml", manifest);
+    write(&directory, "curves/hgl.toml", "source = ['.']\n");
+    write(&directory, "plain", "");
+    let own = write(&directory, "a.hgl", UGLY);
+    std::os::unix::fs::symlink("plain/../curves", directory.join("bad")).unwrap();
+    let output = inside(&directory, &[], 2);
+    let errors = text(&output.stderr);
+    assert!(errors.contains("bad"), "{errors}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), UGLY);
+}
+
+/// A root with no file but a library's has nothing to format, and is no
+/// mistaken one.
+#[test]
+fn with_no_path_a_root_may_hold_a_library_alone() {
+    let directory = scratch("library_alone");
+    let library = write(&directory, "curves/a.hgl", UGLY);
+    write(&directory, "curves/hgl.toml", "source = ['.']\n");
+    for source in [".", "curves"] {
+        let manifest =
+            format!("source = ['{source}']\n[dependencies]\ncurves = {{ path = 'curves' }}\n");
+        write(&directory, "hgl.toml", &manifest);
+        let output = inside(&directory, &["--check"], 0);
+        let listed = text(&output.stdout);
+        assert_eq!(listed, "0 files would change, 0 have the layout\n");
+        inside(&directory, &[], 0);
+        assert_eq!(fs::read_to_string(&library).unwrap(), UGLY);
+    }
+}
+
+/// LIB-9: the project's `path` for `rates` decides, so the directory that
+/// `curves` names for it is no library's.
+#[test]
+fn with_no_path_a_directory_the_project_overrides_is_its_own() {
+    let directory = scratch("overridden");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n\
+                    rates = { path = 'chosen' }\n";
+    write(&directory, "hgl.toml", manifest);
+    let manifest = "source = ['.']\n[dependencies]\nrates = { path = '../other' }\n";
+    write(&directory, "curves/hgl.toml", manifest);
+    write(&directory, "chosen/hgl.toml", "source = ['.']\n");
+    let chosen = write(&directory, "chosen/a.hgl", UGLY);
+    let other = write(&directory, "other/b.hgl", UGLY);
+    inside(&directory, &[], 0);
+    assert_eq!(fs::read_to_string(&chosen).unwrap(), UGLY);
+    assert_eq!(fs::read_to_string(&other).unwrap(), NEAT);
+}
+
+/// A library's manifest may name one inside the project, so a wrong one stops
+/// the command, wherever it is. A library that is not there names none.
+#[test]
+fn with_no_path_a_librarys_manifest_has_to_be_readable() {
+    let directory = scratch("unreadable_library");
+    let project = directory.join("project");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = '../curves' }\n";
+    write(&project, "hgl.toml", manifest);
+    let own = write(&project, "a.hgl", UGLY);
+    inside(&project, &["--check"], 1);
+
+    write(&directory, "curves/hgl.toml", "source = 1\n");
+    let refused = || {
+        let output = inside(&project, &[], 2);
+        let errors = text(&output.stderr);
+        assert!(errors.contains("curves"), "{errors}");
+        assert_eq!(fs::read_to_string(&own).unwrap(), UGLY);
+    };
+    refused();
+    #[cfg(unix)]
+    {
+        let file = directory.join("curves/hgl.toml");
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("nowhere", &file).unwrap();
+        refused();
+    }
+
+    // No library is looked for where a path is given.
+    inside(&project, &["a.hgl"], 0);
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT);
 }
 
 #[test]
@@ -396,12 +594,15 @@ fn an_example_checks_the_same_in_another_layout() {
 }
 
 /// The `hgl format` commands of the trading desk's README print what it shows.
-/// They need no SDK, so they are run here too.
+/// They need no SDK, so they are run here too. The README is read with the
+/// line ends that a checkout on Windows may give it.
 #[test]
 fn the_trading_desk_is_formatted_as_shown() {
     let example = workspace().join("examples/trading-desk");
-    let readme = fs::read_to_string(example.join("README.md")).unwrap();
     let copy = copied(&example, "trading_desk");
+    let readme = read_text(&example.join("README.md")).replace('\n', "\r\n");
+    write(&copy, "README.md", &readme);
+    let readme = read_text(&copy.join("README.md"));
     let mut commands = 0;
     for fence in readme.split("```console\n$ hgl format ").skip(1) {
         let (shown, _) = fence.split_once("```").expect("the fence ends");

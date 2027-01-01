@@ -282,11 +282,11 @@ fn check_program(tree: &Path, root: &Path, errors: &mut impl Write) -> Result<bo
 }
 
 /// Run the packed CLI so UNIT-1 source discovery and TST-13 rejection
-/// matching use exactly the same checker as a local `hgl check`.
+/// matching use exactly the same checker as a local `hgl check`. Without a
+/// comparison base the changed files are not known, so the step fails (#5599).
 pub(super) fn run(tree: &Path) -> Result<u8> {
     let Some(diff) = changed::fixture_paths(tree)? else {
-        println!("no base given: changed HGL fixtures were not checked");
-        return Ok(0);
+        return Err("no base given: changed HGL fixtures were not checked".into());
     };
     run_diff(tree, &diff, &mut io::stderr().lock())
 }
