@@ -211,3 +211,28 @@ fn a_captured_composite_is_written() {
     fs::write(&file, COMPOSITES).unwrap();
     assert_eq!(unwritten(&file), Ok(Vec::new()));
 }
+
+/// The cheat sheet's file on a `switch` that matches no case. hgraph runs it too.
+const UNMATCHED_SWITCH: &str = hgl_test_paths::fixture!("docs/cheat-sheet/unmatched_switch.hgl");
+
+/// ERR-8.5, CTRL-6: `.value` follows the outside price that the last case returned, after
+/// `switch.unmatched` has ended the part.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_cheat_sheets_unmatched_switch_keeps_the_outside_price() {
+    let directory = scratch();
+    let record = record(
+        directory.path(),
+        &[("unmatched_switch.hgl", UNMATCHED_SWITCH)],
+    );
+    assert_eq!(record.matches("\npassed\n").count(), 1, "{record}");
+}
+
+/// ERR-8.5, CTRL-6. The program of the test before this one checks, and the target writes it.
+#[test]
+fn the_cheat_sheets_unmatched_switch_is_written() {
+    let directory = scratch();
+    let file = directory.path().join("unmatched_switch.hgl");
+    fs::write(&file, UNMATCHED_SWITCH).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}

@@ -1,5 +1,7 @@
 module sheet.failures
 
+use sheet.unmatched_switch::{case_price}
+
 errors { "lots.negative", "lots\u{0}zero", "node.no_activation" }
 
 # FN-20, ERR-16, TST-10: the zero byte is part of the code.
@@ -123,24 +125,19 @@ fn last_entry(value: i64, prices: dict<str, i64>, key: str) -> i64 {
     let seen = capture{restart: false}(entry_price, value, prices, key)
     return seen.value
 }
+fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
+    let seen = capture{restart: false}(entry_price, value, prices, key)
+    return code_seen(seen.error)
+}
 
-# ERR-8.5, CTRL-6: and stopping a graph whose `switch` then matches no case.
-fn case_price(key: i64, price: i64) -> i64 {
-    switch key { case 1: return price }
-    return 0
-}
-fn last_case(key: i64, price: i64) -> i64 {
-    let seen = capture{restart: false}(case_price, key, price)
-    return seen.value
-}
+# ERR-8, CTRL-6: a switch that matches no case ticks `seen.error` too.
 fn case_code(key: i64, price: i64) -> str {
     let seen = capture{restart: false}(case_price, key, price)
     return code_seen(seen.error)
 }
 
-fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
-    let seen = capture{restart: false}(entry_price, value, prices, key)
-    return code_seen(seen.error)
+test an_unmatched_switch_is_captured {
+    assert eval case_code(key: [1, 2, _], price: [7, _, 8]) == [_, "switch.unmatched", _]
 }
 
 fn starts(value: i64) -> i64 {
@@ -172,8 +169,6 @@ test what_a_failure_leaves_on_hgraph {
     assert eval last_price(value: [1, -1, _], price: [7, _, 9]) == [7, _, 9]
     assert eval last_entry(value: [2, 0, _], prices: [{"a": 1}, _, {"a": 3}], key: ["a"]) == [1, _, 3]
     assert eval entry_code(value: [2, 0, _], prices: [{"a": 1}, _, {"a": 3}], key: ["a"]) == [_, "numeric.division_by_zero", _]
-    assert eval last_case(key: [1, 2, _], price: [7, _, 8]) == [7, _, 8]
-    assert eval case_code(key: [1, 2, _], price: [7, _, 8]) == [_, "switch.unmatched", _]
     assert eval ended(value: [8, -1, _, 9]) == [1]
     assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 10]
     assert eval starts_seen(value: [8, -1, _, 9]) == [1, _, _, 2]

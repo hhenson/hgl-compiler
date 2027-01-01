@@ -1,0 +1,15 @@
+module sheet.unmatched_switch
+
+# ERR-8, CTRL-6: a switch that matches no case fails, before the last `return`,
+# which FN-7 asks for.
+export fn case_price(key: i64, price: i64) -> i64 {
+    switch key { case 1: return price }
+    return 0
+}
+fn last_case(key: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(case_price, key, price)
+    return seen.value
+}
+
+# ERR-8.5: the outside price that the last case returned goes on.
+test a_later_price_goes_on { assert eval last_case(key: [1, 2, _], price: [7, _, 8]) == [7, _, 8] }

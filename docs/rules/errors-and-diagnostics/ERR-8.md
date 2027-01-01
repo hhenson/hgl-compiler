@@ -101,6 +101,7 @@ hgl-rust: partial
   composite, wherever in the part it was selected (#5488). It hears of its ticks and losses,
   in the failing cycle too, until a new part has a value. A later entry of the key is another
   one (END-10). A switch whose selector then matches no case leaves the endpoint of its last
-  branch (CTRL-6, #5685). Tests: `graph::capture`, `graph::rewalk`, `generated::captures`.
+  branch (CTRL-6, #5685). Tests: `graph::capture`, `graph::rewalk`, `generated::captures`
+  (with the cheat sheet's `unmatched_switch.hgl`).
 - Left: an outside endpoint behind a member of a `map`, a mesh ask, or an entry of a
   dictionary that a branch or an inner capture gives keeps its value and is not followed (#5501).
