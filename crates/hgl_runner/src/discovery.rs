@@ -15,42 +15,88 @@
 //! and shared. The cases are checked on several threads.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hgl_analyser::{Kept, ParsedFile, Program, RejectionChecks, analyse_with, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
-use hgl_source::{FileId, SourceMap, Span};
+use hgl_parser::ast::{AstNode, TestDecl};
+use hgl_parser::{HasSpan, SyntaxNode};
+use hgl_source::{FileId, SourceFile, SourceMap, Span};
+use serde::{Deserialize, Serialize};
 
 use crate::annotation::{self, MatchRegion};
 use crate::owner::{Owner, file_owner, owner_of, owner_of_error, owners};
-use crate::{CaseSelection, Expectation, Outcome, Problem, errors, meets};
+use crate::{CaseKind, CaseSelection, Expectation, Outcome, Place, Problem, errors, meets};
 
-/// TST-12 to TST-15, TST-17: collect source positions before analysis or
-/// execution, including integration cases only when requested. Read owners
-/// from annotations independently of the list of cases sent for checking.
+/// A case as the sources write it, found before analysis or execution.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrittenCase {
+    /// Executable or rejection (TST-15).
+    pub kind: CaseKind,
+    /// How a run selects it (TST-14, TST-17).
+    pub selection: CaseSelection,
+    /// Where a run's results place it.
+    pub place: Place,
+    /// The lines that are the case's own, counted from 1: those of a test, of
+    /// an example's fence, or of a rejection's owner with the annotations
+    /// before it. A whole file is one case's where its header is annotated
+    /// (TST-18).
+    pub lines: RangeInclusive<usize>,
+}
+
+/// The lines, counted from 1, from the first token of `node` to its last.
+/// Blank lines and comments before an item can be part of its node.
+fn code_lines(source: &SourceFile, node: &SyntaxNode) -> Option<RangeInclusive<usize>> {
+    let mut tokens = node
+        .descendants_with_tokens()
+        .filter_map(|part| part.into_token())
+        .filter(|token| !token.kind().is_trivia());
+    let first = tokens.next()?;
+    let last = tokens.last().unwrap_or_else(|| first.clone());
+    Some(source.line_number(first.span().start)..=source.line_number(last.span().start))
+}
+
+/// TST-12 to TST-15, TST-17: collect the source positions of cases as
+/// [`written_cases`] does, including integration cases only when requested.
 pub fn inventory(
     sources: &SourceMap,
     files: &[ParsedFile],
     diagnostics: &Diagnostics,
     integration: bool,
-) -> Vec<(crate::CaseKind, crate::Place)> {
-    use crate::{CaseKind, Place};
-    use hgl_parser::HasSpan;
-    use hgl_parser::ast::{AstNode, TestDecl};
+) -> Vec<(CaseKind, Place)> {
+    written_cases(sources, files, diagnostics)
+        .into_iter()
+        .filter(|case| integration || case.selection != CaseSelection::Named { integration: true })
+        .map(|case| (case.kind, case.place))
+        .collect()
+}
 
+/// TST-12 to TST-15, TST-17: every case of the sources before analysis or
+/// execution, integration cases among them. Read owners from annotations
+/// independently of the list of cases sent for checking.
+pub fn written_cases(
+    sources: &SourceMap,
+    files: &[ParsedFile],
+    diagnostics: &Diagnostics,
+) -> Vec<WrittenCase> {
     let parsed = Discovery::of(sources, files, diagnostics);
     let mut cases = Vec::new();
-    let mut omitted = HashMap::<_, std::collections::HashSet<_>>::new();
-    for (index, _) in &parsed.owned {
+    let mut omitted = HashMap::<_, HashSet<_>>::new();
+    for (index, expectation) in &parsed.owned {
         let owner = &parsed.candidates[*index];
-        if omitted.entry(owner.file).or_default().insert(owner.span)
-            && (integration || !owner.integration)
-        {
-            cases.push((
-                CaseKind::Rejection,
-                Place::new(sources, owner.file, owner.start),
-            ));
+        // The annotations are in source order, so an owner's first comes first.
+        if omitted.entry(owner.file).or_default().insert(owner.span) {
+            let source = sources.file(owner.file);
+            let annotated = source.line_number(expectation.at.span.start);
+            cases.push(WrittenCase {
+                kind: CaseKind::Rejection,
+                selection: parsed.selection(*index),
+                place: Place::new(sources, owner.file, owner.start),
+                // An owner's lines are counted from 0.
+                lines: annotated.min(owner.lines.start() + 1)..=owner.lines.end() + 1,
+            });
         }
     }
     for file in files.iter().filter(|file| !file.compiler_supplied) {
@@ -69,22 +115,28 @@ pub fn inventory(
             .root
             .descendants()
             .filter_map(TestDecl::cast)
-            .filter(|test| {
-                (integration || !test.is_integration()) && survives(test.syntax().span())
-            })
-            .filter_map(|test| Some(test.name()?.span()));
+            .filter(|test| survives(test.syntax().span()))
+            .filter_map(|test| {
+                let integration = test.is_integration();
+                Some((test.name()?.span(), integration, test.syntax().clone()))
+            });
         // SDOC-9: an opening fence identifies its example even when two
-        // declarations share a name.
+        // declarations share a name. The example's syntax runs from that
+        // fence to the closing one.
         let examples = file
             .examples
             .iter()
             .filter(|example| survives(example.owner.span()))
-            .map(|example| example.at);
-        for at in tests.chain(examples) {
-            cases.push((
-                CaseKind::Executable,
-                Place::new(sources, file.file, at.start),
-            ));
+            .map(|example| (example.at, false, example.test.clone()));
+        let source = sources.file(file.file);
+        for (at, integration, node) in tests.chain(examples) {
+            let line = source.line_number(at.start);
+            cases.push(WrittenCase {
+                kind: CaseKind::Executable,
+                selection: CaseSelection::Named { integration },
+                place: Place::new(sources, file.file, at.start),
+                lines: code_lines(source, &node).unwrap_or(line..=line),
+            });
         }
     }
     cases
