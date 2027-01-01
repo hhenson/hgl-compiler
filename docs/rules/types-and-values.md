@@ -997,7 +997,11 @@ hgraph: partial
   the window's identity, its samples for a field `value: T` and its arrival for `delta<T>`.
   A set, list or struct that arrives is held whole, and the field's own delta is its delta
   (GEN-1a, TYPE-11, #5241). Tests: `struct_templates`, `demo.tuple_fields`.
-- Left: generic structs with a window in any other type argument (TYPE-11, #1831), or a
+- Left: a window in a type argument of a struct with no parameter under `delta`, and a temporal
+  value of any struct given a window (TYPE-11, #1831). A struct given a window is also declined
+  where a field or parent has that parameter inside another type, `T?`, `list<T>`, `tuple<...Ts>`,
+  `delta<list<T>>` or `Box<list<T>>`, or has it under `delta` and the arrival holds an atomic,
+  such as a window of `Box<atomic<S>>`. Generic structs with a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
 
