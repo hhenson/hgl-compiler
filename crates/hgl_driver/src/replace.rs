@@ -39,7 +39,6 @@ use hgl_analyser::{
     Signature, Type,
 };
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{lex, literal};
 use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, SyntaxNode};
 use hgl_source::{FileId, SourceMap, Span};
 
@@ -101,16 +100,7 @@ fn one_expression(replacement: &Replacement, limits: Limits) -> Result<(), Strin
         .add(format!("the value of `{name}`"), format!("({value})"))
         .map_err(|error| error.to_string())?;
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let parse = hgl_parser::parse(
-        &sources,
-        file,
-        &tokens,
-        Entry::Statements,
-        limits,
-        &mut diagnostics,
-    );
+    let parse = hgl_parser::parse_file(&sources, file, Entry::Statements, limits, &mut diagnostics);
     if let Some(first) = diagnostics.as_slice().first() {
         return Err(format!(
             "the value of `{name}`, `{value}`, is not one HGL expression: {}",
@@ -797,12 +787,9 @@ mod tests {
         let program_files = [("ticks.hgl", TICKS), ("app.hgl", application.as_str())];
         for (name, text) in program_files.into_iter().chain(hgl_analyser::CORE_FILES) {
             let file = sources.add(name, text).unwrap();
-            let tokens = lex(&sources, file, &mut diagnostics);
-            literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-            let parse = hgl_parser::parse(
+            let parse = hgl_parser::parse_file(
                 &sources,
                 file,
-                &tokens,
                 Entry::SourceFile,
                 Limits::DEFAULT,
                 &mut diagnostics,

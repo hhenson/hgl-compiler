@@ -7,26 +7,8 @@ use hgl_lower::reasons::Reason;
 
 use crate::codes;
 
-// Declare each reason and put it in the test inventory in the same place.
-macro_rules! catalogue {
-    ($($name:ident = $text:literal, $rule:expr, $issue:expr;)*) => {
-        $(
-            #[doc = $text]
-            pub(super) const $name: Reason = Reason {
-                name: stringify!($name),
-                text: $text,
-                rule: $rule,
-                issue: $issue,
-                untracked: None,
-            };
-        )*
-
-        #[cfg(test)]
-        const CATALOGUE: &[&Reason] = &[$(&$name),*];
-    };
-}
-
-catalogue! {
+hgl_lower::refusal_catalogue! {
+    pub(super) CATALOGUE:
     RESULT_VALUE = "a call's result connection taken as its T", Some("ERR-15"), None;
     RESULT_NULLABLE = "a result connection taken as its `T?`", Some("ERR-15"), None;
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;

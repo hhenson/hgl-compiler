@@ -27,6 +27,7 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
         | ConstantValue::Field(..)
         | ConstantValue::Entry(..)
         | ConstantValue::BoxRead(..)
+        | ConstantValue::Compared(..)
         | ConstantValue::Unary(..)
         | ConstantValue::Binary(..)
         | ConstantValue::Choice(..)
@@ -111,7 +112,10 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| unworked(value)),
         ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
+        // OPS-12: one still held waits for the candidate that it selects.
+        ConstantValue::Binary(crate::hir::BinaryOperator::Compare, _, _) => true,
         ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)

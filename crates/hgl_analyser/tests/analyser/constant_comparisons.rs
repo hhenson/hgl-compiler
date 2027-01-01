@@ -1,0 +1,914 @@
+//! A comparison or a struct constant read at compile time beside what the
+//! program gives when it runs (OPS-2, OPS-14, UNIT-13, GEN-8, TYPE-3, #5275).
+//!
+//! `Flag<true>` is a type of its own, so a call that has to give one proves
+//! what the constant reader makes of its argument. The SDK fixture
+//! `full/types/demo.constant_comparisons.hgl` asks the same of the program as
+//! it runs.
+
+use crate::common;
+
+use common::module;
+
+const NONE: [&str; 0] = [];
+
+/// What every case declares.
+const SHARED: &str = r#"
+struct Flag<const B: bool> { value: i64 }
+native const fn flag<const B: bool>() -> Flag<B>
+"#;
+
+/// Asserts that each of `holds` is true and each of `fails` false as a
+/// generic argument of a program with `declarations`.
+fn compare(declarations: &str, holds: &[&str], fails: &[&str]) {
+    let cases = (holds.iter().map(|one| (one, true))).chain(fails.iter().map(|one| (one, false)));
+    let uses: String = cases
+        .enumerate()
+        .map(|(index, (one, value))| {
+            format!("const fn case_{index}() -> Flag<{value}> => flag<({one})>()\n")
+        })
+        .collect();
+    let checked = module(&format!("{SHARED}{declarations}{uses}"));
+    let text = format!("{declarations}{uses}");
+    assert_eq!(checked.summary(), NONE, "{text}\n{}", checked.report);
+}
+
+/// The codes `text` is rejected with.
+fn codes(text: &str) -> Vec<String> {
+    let checked = module(text);
+    (checked.findings.iter())
+        .map(|finding| finding.code.clone())
+        .collect()
+}
+
+const SHAPES: &str = r#"
+abstract struct Shape { area: f64 }
+abstract struct Flat : Shape {}
+struct Round : Shape { radius: f64 }
+struct Square : Flat { side: f64 }
+"#;
+
+/// OPS-14: two values of different concrete structs are not equal, and two of
+/// one are compared by the fields the parent does not declare too, at any
+/// depth.
+#[test]
+fn constants_of_an_abstract_struct_compare_as_the_structs_they_hold() {
+    let declarations = format!(
+        "{SHAPES}{}",
+        r#"
+struct Held {
+    shape: Shape
+    n: i64
+}
+const R: Shape = Round(area: 1.0, radius: 2.0)
+const SAME: Shape = Round(area: 1.0, radius: 2.0)
+const WIDER: Shape = Round(area: 1.0, radius: 3.0)
+const S: Shape = Square(area: 1.0, side: 2.0)
+const NAMED: Shape = R
+const HR: Held = Held(shape: R, n: 1)
+const HSAME: Held = Held(shape: Round(area: 1.0, radius: 2.0), n: 1)
+const HS: Held = Held(shape: S, n: 1)
+const LR: list<Shape> = [R, S]
+const LSAME: list<Shape> = [SAME, Square(area: 1.0, side: 2.0)]
+const LS: list<Shape> = [S, R]
+"#
+    );
+    compare(
+        &declarations,
+        &[
+            "R == SAME",
+            "R == NAMED",
+            "R != S",
+            "HR == HSAME",
+            "LR == LSAME",
+            "LR != LS",
+        ],
+        &["R == S", "R == WIDER", "R != SAME", "HR == HS", "LR == LS"],
+    );
+}
+
+/// TYPE-3, UNIT-13: a child in the place of its parent leaves the other parts
+/// of the constant known, and is itself known.
+#[test]
+fn a_constant_that_holds_a_child_keeps_its_other_parts() {
+    let declarations = format!(
+        "{SHAPES}{}",
+        r#"
+struct Hold {
+    s: Shape
+    m: Shape?
+    n: i64
+}
+const C: Round = Round(area: 4.0, radius: 2.0)
+const HA: Hold = Hold(s: Round(area: 1.0, radius: 2.0), m: C, n: 2)
+const HC: Hold = Hold(s: C, m: null, n: 3)
+const LA: list<Shape> = [Round(area: 1.0, radius: 2.0), C, Square(area: 9.0, side: 3.0)]
+const fn sized(xs: list<i64, HA.n>) -> list<i64, 2> => xs
+const fn named(xs: list<i64, HC.n>) -> list<i64, 3> => xs
+"#
+    );
+    compare(
+        &declarations,
+        &[
+            "HA.n == 2",
+            "HA.s.area == 1.0",
+            "LA[0].area == 1.0",
+            "LA[1].area == 4.0",
+            "LA[2].area == 9.0",
+        ],
+        &["LA[0].area == 2.0", "HC.n == 2"],
+    );
+    for (size, holder) in [(9, "HA"), (2, "HC")] {
+        let text = format!(
+            "{SHARED}{declarations}const fn bad(xs: list<i64, {holder}.n>) -> list<i64, {size}> => xs\n"
+        );
+        assert_eq!(codes(&text), ["type/type.mismatch"], "{text}");
+    }
+}
+
+/// TYPE-3, GEN-8: an inline child is an argument for its parent, and the
+/// same one as the constant of its value. Another struct is none.
+#[test]
+fn an_inline_child_is_an_argument_for_its_parent() {
+    let shared = format!(
+        "{SHAPES}{}",
+        r#"
+struct Other { area: f64 }
+struct W<const s: Shape> { q: f64 }
+const C: Round = Round(area: 1.0, radius: 2.0)
+const fn area<const s: Shape>() -> f64 => s.area
+const fn inline() -> f64 => area<Round(area: 1.0, radius: 2.0)>() + area<Square(area: 1.0, side: 2.0)>()
+const fn one(x: W<C>) -> W<Round(area: 1.0, radius: 2.0)> => x
+"#
+    );
+    let checked = module(&shared);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for bad in [
+        "const fn bad() -> f64 => area<Other(area: 1.0)>()",
+        "const fn bad(x: W<Round(area: 1.0, radius: 2.0)>) -> W<Round(area: 1.0, radius: 3.0)> => x",
+    ] {
+        assert_eq!(
+            codes(&format!("{shared}{bad}\n")),
+            ["type/type.mismatch"],
+            "{bad}"
+        );
+    }
+}
+
+/// OPS-2, TYPE-14: the payload of a nullable part has the comparison its type
+/// declares, and a null is equal to a null alone.
+#[test]
+fn a_nullable_part_has_the_declared_comparison_of_its_payload() {
+    compare(
+        r#"
+struct M {
+    amount: i64
+    note: str
+}
+impl const fn compare_(a: M, b: M) -> CmpResult =>
+    if a.amount == b.amount { .equivalent } else if a.amount < b.amount { .less } else { .greater }
+struct Held { m: M? }
+const A: Held = Held(m: M(amount: 1, note: "a"))
+const B: Held = Held(m: M(amount: 1, note: "b"))
+const D: Held = Held(m: M(amount: 2, note: "a"))
+const N: Held = Held(m: null)
+const LA: list<M?> = [M(amount: 1, note: "a"), null]
+const LB: list<M?> = [M(amount: 1, note: "b"), null]
+const TA: tuple<M, i64>? = (M(amount: 1, note: "a"), 1)
+const TB: tuple<M, i64>? = (M(amount: 1, note: "b"), 1)
+const KA: dict<str, M> = {"k": M(amount: 1, note: "a")}
+const KB: dict<str, M> = {"k": M(amount: 1, note: "b")}
+const Q: M? = M(amount: 1, note: "a")
+const LM: list<M> = [M(amount: 1, note: "a")]
+const LN: list<M> = [M(amount: 1, note: "b")]
+"#,
+        &[
+            "A == B",
+            "A != D",
+            "N == N",
+            "LA == LB",
+            "TA == TB",
+            "KA == KB",
+            "LM == LN",
+            "LM == LM",
+            "Q != null",
+        ],
+        &["A != B", "A == D", "A == N", "Q == null"],
+    );
+}
+
+/// OPS-2, OPS-3, NUM-5: `<=>` of two scalars has a value, by symbol and by
+/// name, in a `compare_` that a comparison of constants selects. EXPR-2: its
+/// operands, and those of two lists or tuples, are bound by their names.
+#[test]
+fn a_comparison_written_with_the_full_comparison_has_a_value() {
+    for body in [
+        "lhs.amount <=> rhs.amount",
+        "compare_(lhs.amount, rhs.amount)",
+        "compare_(rhs: rhs.amount, lhs: lhs.amount)",
+        "compare_(rhs: one(rhs.amount), lhs: one(lhs.amount))",
+        "compare_(rhs: (rhs.amount, 0), lhs: (lhs.amount, 0))",
+        // GEN-10: positions of one type share the answer for it.
+        "compare_((0, 1.0, 0, lhs.amount), (0, 1.0, 0, rhs.amount))",
+        "compare_(((0, 0, lhs.amount), 0), ((0, 0, rhs.amount), 0))",
+    ] {
+        compare(
+            &format!(
+                r#"
+struct M {{
+    amount: f64
+    note: str
+}}
+const fn one(amount: f64) -> list<f64> => [amount]
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
+const M1: M = M(amount: 1.0, note: "a")
+const M2: M = M(amount: 1.0, note: "b")
+const M3: M = M(amount: 2.0, note: "a")
+const NAN: M = M(amount: 0.0 / 0.0, note: "a")
+"#
+            ),
+            &[
+                "M1 == M2",
+                "M1 < M3",
+                "M3 > M1",
+                "M1 != M3",
+                "NAN != NAN",
+                "(1 <=> 2) == .less",
+            ],
+            &[
+                "M1 == M3",
+                "NAN == NAN",
+                "NAN < M1",
+                "(1 <=> 1) == .greater",
+            ],
+        );
+    }
+}
+
+/// A comparison, `M1 == M2`, whose value the compiler does not work out, with
+/// functions that take it as a generic argument.
+const UNREAD: &str = r#"
+struct M { at: datetime }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if lhs.at + 1s == rhs.at { .equivalent } else { .less }
+const M1: M = M(at: @2026-01-01T00:00Z)
+const M2: M = M(at: @2026-01-01T00:00Z)
+const fn told<const same: bool>() -> bool => same
+const fn first<const all: list<bool>>() -> bool => all[0]
+"#;
+
+/// GEN-8c: a comparison whose value the compiler does not work out is an
+/// error at the argument.
+#[test]
+fn a_comparison_with_no_value_is_reported_at_the_argument() {
+    let text = format!("{SHARED}{UNREAD}");
+    for call in [
+        "told<(M1 == M2)>()",
+        "told(same: M1 == M2)",
+        "first<[(M1 == M2)]>()",
+        "first(all: [true, M1 == M2])",
+    ] {
+        let text = format!("{text}const fn bad() -> bool => {call}\n");
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+}
+
+/// UNIT-13, GEN-8c: an operation on a constant that a generic call computes has
+/// no value here, and is made when the program runs. A comparison of one is
+/// reported where a `compare_` decides it: one of its struct, or one that the
+/// module's tests declare for its type.
+#[test]
+fn an_operation_on_a_constant_with_no_value_here_is_held() {
+    let text = format!(
+        "{SHARED}{UNREAD}{}",
+        r#"
+const fn kept<T>(value: T) -> T => value
+const fn counted<const n: i64>() -> i64 => n
+const N: i64 = kept(2)
+const XS: list<i64> = kept([1, 2])
+const K: M = kept(M(at: @2026-01-01T00:00Z))
+"#
+    );
+    for call in [
+        "counted<(N + 1)>() == 3",
+        "told<(N == 2)>()",
+        "told<(N + 1 == 3)>()",
+        "told<(XS[0] == 1)>()",
+        "first<[(N == 2)]>()",
+    ] {
+        let text = format!("{text}const fn good() -> bool => {call}\n");
+        assert_eq!(codes(&text), NONE, "{text}");
+    }
+    let declared = "impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less";
+    for bad in [
+        "const fn bad() -> bool => told<(K == M1)>()\n".to_string(),
+        format!("test scoped {{\n    {declared}\n    assert told<(N == 2)>()\n}}\n"),
+    ] {
+        let text = format!("{text}{bad}");
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+}
+
+/// GEN-8c: a part that waits for a generic parameter excuses no other part,
+/// and a comparison that waited with it is reported for the call that gives it.
+#[test]
+fn a_comparison_beside_a_parameter_is_reported() {
+    let text = format!("{SHARED}{UNREAD}");
+    let outer = |body: &str, given: &str| {
+        format!(
+            "{text}const fn outer<const b: bool>() -> bool => {body}\n\
+             const fn call() -> bool => outer<{given}>()\n"
+        )
+    };
+    for body in ["first<[b, (M1 == M2)]>()", "told<(b && M1 == M2)>()"] {
+        let text = outer(body, "true");
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+    // EXPR-6: `false &&` does not evaluate the comparison.
+    let skipped = outer("told<(b && M1 == M2)>()", "false");
+    assert_eq!(codes(&skipped), NONE, "{skipped}");
+}
+
+/// GEN-5, OPS-12, TST-1: `<=>` of two scalars has the value of the candidate
+/// that its scope selects, which is core's only where none is more specific.
+#[test]
+fn a_scalar_comparison_has_the_value_of_its_scoped_candidate() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        r#"
+const fn holds(x: Flag<true>) -> bool => true
+const fn outside() -> Flag<false> => flag<((2 <=> 1) == .less)>()
+test scoped {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less
+    assert holds(flag<((2 <=> 1) == .less)>())
+    assert holds(flag<(compare_(2, 1) == .less)>())
+    assert holds(flag<((2.0 <=> 1.0) == .greater)>())
+}
+"#
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-5, OPS-12, GEN-8c: `==` and `!=` of two scalars, or of two members of an
+/// enum as `<=>` gives one, are not folded where a declared `eq_` or `ne_` is
+/// the one selected. The compiler works out none of these, and says so.
+#[test]
+fn an_equality_of_two_scalars_waits_for_its_scoped_candidate() {
+    let unknown = &["type/generic.argument_constant"][..];
+    let none = &NONE[..];
+    let equal = "impl const fn eq_(lhs: CmpResult, rhs: CmpResult) -> bool => false";
+    let unequal = "impl const fn ne_(lhs: CmpResult, rhs: CmpResult) -> bool => false";
+    let equal_text = "impl const fn eq_(lhs: str, rhs: str) -> bool => false";
+    let ordered =
+        format!("{equal}\n    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less");
+    let same = "(1 <=> 2) == CmpResult.less";
+    let other = "(1 <=> 2) != CmpResult.greater";
+    for (candidate, comparison, expected) in [
+        ("", same, none),
+        ("", other, none),
+        (equal, same, unknown),
+        (equal, other, unknown),
+        (equal, "CmpResult.less == CmpResult.less", unknown),
+        (ordered.as_str(), same, unknown),
+        (equal, "\"a\" == \"a\"", none),
+        (unequal, same, none),
+        (unequal, other, unknown),
+        (equal_text, "\"a\" == \"a\"", unknown),
+        (equal_text, "\"a\" != \"b\"", unknown),
+        (equal_text, same, none),
+    ] {
+        let asked = match expected.is_empty() {
+            true => format!("holds(flag<({comparison})>())"),
+            false => format!("told<({comparison})>()"),
+        };
+        let text = format!(
+            r#"{SHARED}
+const fn told<const same: bool>() -> bool => same
+const fn holds(x: Flag<true>) -> bool => true
+const fn outside() -> Flag<true> => flag<({same} && {other})>()
+test scoped {{
+    {candidate}
+    let direct = {comparison}
+    assert {asked}
+}}
+"#
+        );
+        assert_eq!(codes(&text), expected, "{text}");
+    }
+}
+
+/// OPS-14, TST-1: two values of an abstract struct, a list or a tuple are equal
+/// where each part is equivalent by its order, which a program can declare
+/// apart from the part's `==`. A part with no order, as a nullable one or a
+/// dictionary's value, counts by its `==` (OPS-2).
+#[test]
+fn an_ordered_part_counts_by_its_order() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        r#"
+abstract struct Base { n: i64 }
+struct Child : Base { m: i64 }
+abstract struct Named { name: str }
+struct Inner { n: i64 }
+struct Loose { n: i64? }
+struct Holds : Named { inner: Inner }
+struct Parts : Named {
+    loose: Loose
+    counts: dict<str, i64>
+}
+struct Plain { n: i64 }
+const A: Base = Child(n: 1, m: 1)
+const H: Named = Holds(name: "a", inner: Inner(n: 1))
+const P: Named = Parts(name: "a", loose: Loose(n: 1), counts: {"k": 1})
+const L: list<i64> = [1]
+const NONE: list<i64> = []
+const T: tuple<str, i64> = ("a", 1)
+const LA: list<Base> = [A]
+const D: dict<str, i64> = {"k": 1}
+const S: Plain = Plain(n: 1)
+const fn holds(x: Flag<true>) -> bool => true
+const fn outside() -> Flag<true> => flag<(A == A && H == H && L == L && T == T && LA == LA)>()
+test scoped {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less
+    assert holds(flag<(A != A)>())
+    assert holds(flag<(H != H)>())
+    assert holds(flag<(L != L)>())
+    assert holds(flag<(T != T)>())
+    assert holds(flag<(LA != LA)>())
+    assert holds(flag<(NONE == NONE)>())
+    assert holds(flag<(P == P)>())
+    assert holds(flag<(D == D)>())
+    assert holds(flag<(S == S)>())
+}
+"#
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-5, OPS-14, TST-1: a `compare_` of a list that a test declares is more
+/// specific than core's, and decides `==` of two whatever their lengths, also as
+/// a part (OPS-2). One of another element's list does not take them.
+#[test]
+fn a_scoped_comparison_of_a_collection_decides() {
+    for (outcome, same) in [("less", false), ("equivalent", true)] {
+        let checked = module(&format!(
+            r#"{SHARED}
+const L: list<i64> = [1]
+const LONGER: list<i64> = [1, 2]
+const NONE: list<i64> = []
+const T: tuple<list<i64>, str> = ([1], "a")
+const U: tuple<list<i64>, i64?> = ([1], 2)
+const D: dict<str, list<i64>> = {{"k": [1]}}
+const S: list<str> = ["a"]
+const fn holds(x: Flag<true>) -> bool => true
+const fn outside() -> Flag<true> => flag<(L == L && NONE == NONE && L != LONGER && T == T)>()
+test scoped {{
+    impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .{outcome}
+    assert holds(flag<((L == L) == {same})>())
+    assert holds(flag<((NONE == NONE) == {same})>())
+    assert holds(flag<((L == LONGER) == {same})>())
+    assert holds(flag<((L != LONGER) != {same})>())
+    assert holds(flag<((T == T) == {same})>())
+    assert holds(flag<((U == U) == {same})>())
+    assert holds(flag<((D == D) == {same})>())
+    assert holds(flag<(S == S)>())
+}}
+"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{outcome}\n{}", checked.report);
+    }
+}
+
+/// TYPE-14, TYPE-18, OPS-2: a list of a `Type` and a `null` is compared by each
+/// of its elements, as it is read and where a `compare_` of lists that a test
+/// declares holds it with its type, beside a list which that one does take.
+#[test]
+fn a_list_of_nullable_types_compares_each_element() {
+    let cases = [
+        ("X == Y", false),
+        ("X != Y", true),
+        ("X == SAME", true),
+        ("X != SAME", false),
+        ("X == TURNED", false),
+        ("TWO == TWO", true),
+        ("TWO == X", false),
+    ];
+    let declarations = r#"
+const X: list<Type?> = [type(1), null]
+const Y: list<Type?> = [type(1.0), null]
+const SAME: list<Type?> = [type(2), null]
+const TURNED: list<Type?> = [null, type(1)]
+const TWO: list<Type?> = [type(1), type(1.0)]
+const L: list<i64> = [1]
+"#;
+    let of = |value: bool| {
+        (cases.iter().filter(|(_, holds)| *holds == value))
+            .map(|(one, _)| *one)
+            .collect::<Vec<_>>()
+    };
+    compare(declarations, &of(true), &of(false));
+    let asserts: String = (cases.iter())
+        .map(|(one, value)| format!("    assert holds(flag<(({one}) == {value})>())\n"))
+        .collect();
+    let text = format!(
+        "{SHARED}{declarations}const fn holds(x: Flag<true>) -> bool => true\n\
+         test scoped {{\n    \
+         impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less\n\
+         {asserts}    assert holds(flag<(L != L)>())\n}}\n"
+    );
+    assert_eq!(codes(&text), NONE, "{text}");
+}
+
+/// GEN-5, OPS-14, GEN-8c: a `compare_` or an `eq_` can take two lists of
+/// different sizes. Where one in scope may, the comparison has no value, and is
+/// no guess from their lengths. Two of one size have theirs, but for those that
+/// an `eq_` takes, or a `ne_` for `!=`: the compiler works out none that one of
+/// these decides, and `!=` is then no negation of `==` (OPS-12).
+#[test]
+fn a_scoped_comparison_of_two_sizes_has_no_value() {
+    let unknown = &["type/generic.argument_constant"][..];
+    let none = &NONE[..];
+    let compare = "compare_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> CmpResult => .greater";
+    let equal = "eq_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => true";
+    let equal_lists = "eq_(lhs: list<i64>, rhs: list<i64>) -> bool => false";
+    let unequal_lists = "ne_(lhs: list<i64>, rhs: list<i64>) -> bool => true";
+    let unequal_sizes = "ne_(lhs: list<i64, 1>, rhs: list<i64, 2>) -> bool => false";
+    let unequal_structs = "ne_(lhs: Cell, rhs: Cell) -> bool => true";
+    let unequal_parents = "ne_(lhs: Area, rhs: Area) -> bool => true";
+    for (candidate, comparison, expected) in [
+        (compare, "(ONE <=> TWO) == .greater", unknown),
+        (compare, "ONE != TWO", unknown),
+        (compare, "ONE == ONE", none),
+        (equal, "ONE == TWO", unknown),
+        (equal_lists, "L == L", unknown),
+        (equal_lists, "S == S", none),
+        (unequal_lists, "L != L", unknown),
+        (unequal_lists, "L == L", none),
+        (unequal_sizes, "ONE != TWO", unknown),
+        (unequal_structs, "CELL != CELL", unknown),
+        (unequal_parents, "AREA != AREA", unknown),
+        (unequal_parents, "AREA == AREA", none),
+    ] {
+        let text = format!(
+            r#"{SHARED}
+const ONE: list<i64, 1> = [1]
+const TWO: list<i64, 2> = [1, 2]
+const L: list<i64> = [1]
+const S: tuple<str, str> = ("a", "b")
+struct Cell {{ n: i64 }}
+const CELL: Cell = Cell(n: 1)
+abstract struct Area {{ n: i64 }}
+struct Plot : Area {{}}
+const AREA: Area = Plot(n: 1)
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(ONE != TWO)>()
+test scoped {{
+    impl const fn {candidate}
+    assert told<({comparison})>()
+}}
+"#
+        );
+        assert_eq!(codes(&text), expected, "{text}");
+    }
+}
+
+/// OPS-12, GEN-5, GEN-8c: an `eq_` that a program declares can require a
+/// `compare_` and answer otherwise. What it requires is not what it gives, so
+/// `==`, `!=` and a part that it decides have no value. Where core's `eq_` is
+/// selected, its one requirement is the answer.
+#[test]
+fn an_eq_that_requires_a_compare_is_not_read_from_it() {
+    let declarations = r#"
+struct Box<T> { value: T }
+struct Holder { held: Box<i64> }
+const A: Box<i64> = Box<i64>(value: 1)
+const B: Box<i64> = Box<i64>(value: 2)
+const LA: list<Box<i64>> = [A]
+const LB: list<Box<i64>> = [B]
+const HA: Holder = Holder(held: A)
+const HB: Holder = Holder(held: B)
+"#;
+    let equal = ["A == B", "LA == LB", "(A, 1) == (B, 1)", "HA == HB"];
+    let unequal = ["A != B", "LA != LB", "(A, 1) != (B, 1)", "HA != HB"];
+    compare(declarations, &unequal, &equal);
+    let decides = "compare_(lhs: Box<i64>, rhs: Box<i64>) -> CmpResult => .equivalent";
+    let scoped = format!("{declarations}impl const fn {decides}\n");
+    compare(&scoped, &equal, &unequal);
+    // Each body gives true for `A` and `B`.
+    for (required, body) in [
+        (
+            "compare_(T, T) -> CmpResult",
+            "compare_(lhs.value, rhs.value) != CmpResult.greater",
+        ),
+        ("eq_(T, T) -> bool", "lhs.value == rhs.value || true"),
+    ] {
+        for comparison in ["A == B", "A != B", "LA == LB", "LA != LB", "HA == HB"] {
+            let text = format!(
+                "{SHARED}{declarations}\
+                 impl const fn eq_<T>(lhs: Box<T>, rhs: Box<T>) -> bool\n    \
+                 requires {required} => {body}\n\
+                 const fn bad() -> i64 => flag<({comparison})>().value\n"
+            );
+            assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+        }
+    }
+}
+
+/// TYPE-3, OPS-14: a constant is compared as the type it is declared with, also
+/// where it, a part of it or a field names a constant of another. Two values of an abstract struct
+/// compare by their fields, whatever `compare_` the struct they hold has.
+#[test]
+fn a_constant_that_names_a_child_compares_as_its_parent() {
+    compare(
+        &format!(
+            "{SHAPES}{}",
+            r#"
+impl const fn compare_(lhs: Round, rhs: Round) -> CmpResult => lhs.area <=> rhs.area
+const C: Round = Round(area: 1.0, radius: 2.0)
+const D: Round = Round(area: 1.0, radius: 3.0)
+const A: Shape = C
+const B: Shape = D
+const AGAIN: Shape = A
+const M: Round? = C
+const X: list<Shape> = [C]
+const Y: list<Shape> = [D]
+const ROUNDS: list<Round> = [C]
+const OTHERS: list<Round> = [D]
+struct Holder { shape: Shape }
+const HC: Holder = Holder(shape: C)
+const HD: Holder = Holder(shape: D)
+"#
+        ),
+        &[
+            "C == D",
+            "A != B",
+            "A == AGAIN",
+            "(A, 1) != (B, 1)",
+            "M == D",
+            "X == X",
+            "X != Y",
+            "(X, 1) != (Y, 1)",
+            "{\"k\": A} != {\"k\": B}",
+            "{\"k\": X} == {\"k\": X}",
+            "ROUNDS == OTHERS",
+            "HC.shape != HD.shape",
+            "HC.shape == A",
+        ],
+        &[
+            "A == B",
+            "AGAIN == B",
+            "C != D",
+            "X == Y",
+            "{\"k\": A} == {\"k\": B}",
+            "{\"k\": X} == {\"k\": Y}",
+            "HC == HD",
+        ],
+    );
+}
+
+/// GEN-5, TST-1: a candidate that a test declares counts in every test of its
+/// module, inside the bodies they call too. A `compare_` body that it may
+/// change has no value there, and keeps the one it has outside the tests.
+#[test]
+fn a_body_that_a_test_candidate_may_change_has_no_value_in_a_test() {
+    let unknown = &["type/generic.argument_constant"][..];
+    for (body, of_i64) in [
+        ("lhs.amount <=> rhs.amount", unknown),
+        ("by_amount(lhs.amount, rhs.amount)", unknown),
+        ("compare_((lhs.amount, 0), (rhs.amount, 0))", unknown),
+        (
+            "if lhs.amount < rhs.amount { .less } else { .equivalent }",
+            unknown,
+        ),
+        // OPS-12: core has an `eq_` of two `i64` that asks no `compare_`.
+        (
+            "if lhs.amount == rhs.amount { .equivalent } else { .less }",
+            &NONE[..],
+        ),
+    ] {
+        for (scalar, expected) in [("i64", of_i64), ("str", &NONE[..])] {
+            let text = format!(
+                r#"{SHARED}
+struct M {{
+    amount: i64
+    note: str
+}}
+const fn by_amount(a: i64, b: i64) -> CmpResult => a <=> b
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+test declares {{
+    impl const fn compare_(lhs: {scalar}, rhs: {scalar}) -> CmpResult => .less
+    assert true
+}}
+test another {{
+    assert told<(M1 == M2)>()
+}}
+"#
+            );
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-8c: a comparison inside a list has its value there.
+#[test]
+fn a_comparison_inside_an_argument_has_a_value() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        r#"
+struct M {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult => lhs.amount <=> rhs.amount
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+native const fn second<const all: list<bool>>() -> Flag<all[1]>
+const fn after_the_name() -> Flag<true> => second<[false, (M1 == M2)]>()
+const fn by_name() -> Flag<false> => second(all: [true, M1 != M2])
+"#
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-8c, OPS-12, FN-20: a `compare_` that only the typed evaluator can run,
+/// here for its `expect` line and its loop, is typed before the calls that
+/// need its value. One that fails is the argument's failure (ERR-9).
+#[test]
+fn a_comparison_that_needs_a_typed_body_has_a_value() {
+    let shared = format!(
+        "{SHARED}{}",
+        r#"
+struct M {
+    amount: i64
+    note: str
+}
+const fn counted(amount: i64) -> i64 {
+    var total = 0
+    for step in [1, 2] { total += step * amount }
+    return total
+}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult
+    expect lhs.amount >= 0 raises "numeric.out_of_range"
+{
+    return counted(lhs.amount) <=> counted(rhs.amount)
+}
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+const M3: M = M(amount: 2, note: "a")
+const BELOW: M = M(amount: -1, note: "a")
+"#
+    );
+    let checked = module(&format!(
+        "{shared}{}",
+        "const fn equal() -> Flag<true> => flag<(M1 == M2)>()\n\
+         const fn named() -> Flag<true> => flag(B: M1 == M2)\n\
+         const fn below() -> Flag<true> => flag<(M1 < M3)>()\n\
+         const fn apart() -> Flag<false> => flag<(M1 == M3)>()\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for call in ["flag<(BELOW == M1)>()", "flag(B: BELOW == M1)"] {
+        let text = format!("{shared}const fn bad() -> i64 => {call}.value\n");
+        assert_eq!(codes(&text), ["type/constant.failure"], "{text}");
+    }
+}
+
+/// OPS-2, ERR-9: as when the program runs, the first part that differs
+/// decides, and a comparison after it that would fail is not made.
+#[test]
+fn a_comparison_stops_at_the_first_part_that_differs() {
+    compare(
+        r#"
+struct M { amount: i64 }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if 6 // rhs.amount > 0 && lhs.amount == rhs.amount { .equivalent } else { .less }
+struct Two {
+    a: M
+    b: M
+}
+const ONE: M = M(amount: 1)
+const TWO: M = M(amount: 2)
+const ZERO: M = M(amount: 0)
+const LA: list<M> = [ONE, ONE]
+const LB: list<M> = [TWO, ZERO]
+const TA: tuple<M, M> = (ONE, ONE)
+const TB: tuple<M, M> = (TWO, ZERO)
+const SA: Two = Two(a: ONE, b: ONE)
+const SB: Two = Two(a: TWO, b: ZERO)
+"#,
+        &["LA != LB", "TA != TB", "SA != SB"],
+        &["LA == LB", "TA == TB", "SA == SB"],
+    );
+}
+
+/// OPS-2, CTRL-12, ERR-9: a dictionary has no order, so where one entry differs
+/// and the comparison of another fails there is no one answer, in either order
+/// of the entries. Where every other entry is equal the comparison fails.
+#[test]
+fn a_dictionary_with_a_failing_and_a_different_entry_has_no_value() {
+    let text = format!(
+        "{SHARED}{}",
+        r#"
+struct M { amount: i64 }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if 6 // rhs.amount > 0 && lhs.amount == rhs.amount { .equivalent } else { .less }
+const ONE: M = M(amount: 1)
+const TWO: M = M(amount: 2)
+const ZERO: M = M(amount: 0)
+const ONES: dict<str, M> = {"a": ONE, "b": ONE}
+const DIFFERS_FIRST: dict<str, M> = {"a": TWO, "b": ZERO}
+const FAILS_FIRST: dict<str, M> = {"a": ZERO, "b": TWO}
+const FAILS_ALONE: dict<str, M> = {"a": ONE, "b": ZERO}
+"#
+    );
+    for (other, code) in [
+        ("DIFFERS_FIRST", "type/generic.argument_constant"),
+        ("FAILS_FIRST", "type/generic.argument_constant"),
+        ("FAILS_ALONE", "type/constant.failure"),
+    ] {
+        let text = format!("{text}const fn bad() -> i64 => flag<(ONES == {other})>().value\n");
+        assert_eq!(codes(&text), [code], "{text}");
+    }
+}
+
+/// UNIT-13, GEN-13: a struct constant in a written type is the value that the
+/// same constant gives a call, and that its fields written out are.
+#[test]
+fn a_struct_constant_names_one_type_however_it_is_given() {
+    let shared = r#"
+struct S {
+    a: i64
+    b: f64
+}
+struct W<const s: S> { q: i64 }
+struct Nest { w: list<W<C>> }
+const C: S = S(a: 1, b: 2.0)
+const D: S = S(a: 1, b: 3.0)
+const fn mk<const s: S>() -> W<s> => W<s>(q: s.a)
+const fn by_default<const s: S = C>() -> W<s> => W<s>(q: s.a)
+const fn tk<const s: S>(x: W<s>) -> i64 => x.q + s.a
+const fn made() -> W<C> => mk<C>()
+const fn defaulted() -> W<C> => by_default()
+const fn named() -> W<C> => mk(s: C)
+const fn named_fields() -> W<C> => mk(s: S(a: 1, b: 2.0))
+const fn taken(x: W<C>) -> i64 => tk<C>(x) + tk(x)
+const fn written(x: W<C>) -> W<S(a: 1, b: 2.0)> => x
+const fn bound() -> i64 {
+    let v: W<C> = mk<C>()
+    return v.q
+}
+const fn nested() -> Nest => Nest(w: [mk<C>()])
+fn graph(x: W<C>) -> i64 => tk<C>(x)
+"#;
+    let checked = module(shared);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let bad = format!("{shared}const fn bad() -> W<D> => mk<C>()\n");
+    assert_eq!(codes(&bad), ["type/type.mismatch"]);
+}
+
+/// UNIT-13, GEN-13: so it is where another generic argument tells that the
+/// constant's place is a struct's, in a written type, at a call, and in a
+/// field that learns it from the arguments of its own struct.
+#[test]
+fn a_struct_constant_in_a_dependent_place_names_one_type() {
+    let shared = r#"
+struct S {
+    a: i64
+    b: f64
+}
+struct W<T, const s: T> { q: i64 }
+struct Holder<T> { w: W<T, C> }
+const C: S = S(a: 1, b: 2.0)
+const D: S = S(a: 1, b: 3.0)
+const fn mk<const s: S>() -> W<S, s> => W<S, s>(q: s.a)
+const fn any_of<T, const s: T>() -> W<T, s> => W<T, s>(q: 1)
+const fn inferred<const s: T, T>(x: T) -> W<T, s> => W<T, s>(q: 1)
+const fn made() -> W<S, C> => mk<C>()
+const fn written(x: W<S, C>) -> W<S, S(a: 1, b: 2.0)> => x
+const fn given() -> W<S, C> => any_of<S, C>()
+const fn learned(x: S) -> W<S, C> => inferred<C>(x)
+const fn bound() -> i64 {
+    let v: W<S, C> = mk<C>()
+    return v.q
+}
+const fn field() -> Holder<S> => Holder<S>(w: mk<C>())
+const fn named() -> Holder<S> => Holder<S>(w: made())
+const fn number() -> W<i64, 3> => any_of<i64, 3>()
+"#;
+    let checked = module(shared);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for bad in [
+        "const fn bad() -> W<S, D> => mk<C>()\n",
+        "const fn bad() -> W<S, D> => any_of<S, C>()\n",
+        "const fn bad() -> Holder<S> => Holder<S>(w: mk<D>())\n",
+    ] {
+        assert_eq!(
+            codes(&format!("{shared}{bad}")),
+            ["type/type.mismatch"],
+            "{bad}"
+        );
+    }
+}

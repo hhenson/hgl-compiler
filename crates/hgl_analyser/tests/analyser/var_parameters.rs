@@ -862,8 +862,8 @@ fn an_option_of_a_native_candidate_may_be_an_endpoint() {
     let checked = module(concat!(
         "operator probe(x: i64) -> bool\n",
         "native impl const fn probe(x: i64, other: endpoint<i64>) -> bool\n",
-        "operator put(x: i64) -> bool\n",
-        "native impl const fn put(x: i64, var target: endpoint<i64>) -> bool\n",
+        "operator lend_to(x: i64) -> bool\n",
+        "native impl const fn lend_to(x: i64, var target: endpoint<i64>) -> bool\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
