@@ -564,15 +564,6 @@ impl Sites {
             .collect();
         if all.len() > 1 { all } else { Vec::new() }
     }
-
-    /// The outermost child that `child` stands in, itself where it stands
-    /// in none.
-    pub fn outermost(&self, mut child: usize) -> usize {
-        while let Some(parent) = self.children[child].parent {
-            child = parent;
-        }
-        child
-    }
 }
 
 /// The bodies of a program under what the monomorphisation pass has made.
