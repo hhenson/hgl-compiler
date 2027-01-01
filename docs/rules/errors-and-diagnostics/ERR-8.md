@@ -39,7 +39,9 @@ hgraph: partial
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside
-  the part, including in a branch selected during that cycle (ERR-8.6).
+  the part, including in a branch selected during that cycle (ERR-8.6). Such a
+  branch also samples what the part makes outside it, so a window that the
+  part makes has no arrival there (CTRL-2, TYPE-11, #4168).
   A first attempt samples the same way where its branch is selected while an
   input holds a value, with its inner captures (#3962) and the `.value` of a
   call that gives such an argument straight back. Tested by the capture
