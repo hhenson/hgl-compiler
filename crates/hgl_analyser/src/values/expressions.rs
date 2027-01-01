@@ -8,6 +8,7 @@ use super::candidates::Given;
 use super::deltas::listed;
 use super::endpoints::EndpointShapes;
 use super::fit::PackFacts;
+use super::part_equalities::compare_constants;
 use crate::hir;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
@@ -151,7 +152,12 @@ impl<'a> Typer<'a> {
                     && matches!(&*element, Type::Nullable(inner) if **inner == Type::Unknown);
                 let set = Type::Set(element);
                 if let ExprKind::Sequence(entries) = &kind {
-                    self.check_collection_constants(node.view().entries(), entries.iter(), &set);
+                    self.check_collection_constants(
+                        node.view().entries(),
+                        entries.iter(),
+                        &set,
+                        compare_constants,
+                    );
                 }
                 // ERR-9, GEN-7: the application checks a contextual
                 // key, and graph replay checks an unsettled one.
@@ -1669,6 +1675,7 @@ impl<'a> Typer<'a> {
                     .into_iter(),
                 entries.iter().map(|(key, _)| key),
                 ty,
+                compare_constants,
             );
         }
         let ty = match (expected, &sides) {
@@ -1909,7 +1916,12 @@ impl<'a> Typer<'a> {
                 .collect();
             if matches!(expected, Type::Set(_)) {
                 let entries: Vec<_> = items.iter().map(|item| item.node.view()).collect();
-                self.check_collection_constants(entries.into_iter(), elements.iter(), expected);
+                self.check_collection_constants(
+                    entries.into_iter(),
+                    elements.iter(),
+                    expected,
+                    compare_constants,
+                );
             }
             // TYPE-10: "Size participates in identity."
             if let Type::List {
@@ -2428,10 +2440,10 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(node, &ty, &written, &arguments);
-        self.delta_lost_fields(node, &ty, &written, &arguments);
-        self.delta_lost_positions(node, &ty, &written, &arguments);
-        self.delta_bounds(node, &ty, &written);
+        self.delta_overlap(node, &ty, &written, &arguments, compare_constants);
+        self.delta_lost_fields(node, &ty, &written, &arguments, compare_constants);
+        self.delta_lost_positions(node, &ty, &written, &arguments, compare_constants);
+        self.delta_bounds(node, &ty, &written, compare_constants);
         Some((ExprKind::Delta { arguments }, ty))
     }
 }

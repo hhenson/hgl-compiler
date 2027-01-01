@@ -156,6 +156,9 @@ impl Held {
             .extend(declaration.export.iter().map(|word| word.span));
         held.spans
             .extend(declaration.timeout.iter().map(|word| word.span));
+        // GEN-45: the descriptor holds the contextual order marker.
+        held.spans
+            .extend(declaration.order_statements.iter().map(|word| word.span));
         for binder in declaration
             .generics
             .iter()
