@@ -105,6 +105,7 @@ pub(super) const READERS: &[(&str, &[&str])] = &[
             "runtime/hgraph/tests/text_cases.inc",
         ],
     ),
+    ("io-lib-hgl_io", &["runtime/rust/io/src/**.rs"]),
     ("net-test-layers", &["runtime/rust/net/src/**"]),
     ("rust-lib-hgl_engine", &["runtime/rust/src/**.rs"]),
     ("rust-test-graph", &["runtime/rust/tests/baseline/keys.hgl"]),

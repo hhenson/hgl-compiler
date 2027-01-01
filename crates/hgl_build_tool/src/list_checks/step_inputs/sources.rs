@@ -110,12 +110,16 @@ const SIFTED: &[(&str, &str, &[&str])] = &[
         "runtime/hgraph/tests",
         &["_cases.inc"],
     ),
-    (
-        "runtime/rust/src/memory/tests.rs",
-        "runtime/rust/src",
-        &[".rs"],
-    ),
+    (AUDIT, "runtime/rust/io/src", &[".rs"]),
+    (AUDIT, "runtime/rust/src", &[".rs"]),
 ];
+
+/// The engine's helper that reads the sources of the crate whose test calls it.
+const AUDIT: &str = "runtime/rust/tests/common/source_audit.rs";
+
+/// The sources that more programs compile than use, with the function that opens
+/// files. They are read only by a program that names it in another module.
+const ON_CALL: &[(&str, &str)] = &[(AUDIT, "unsafe_stays_in")];
 
 /// The files that `source` reads of `place`, a file or a folder.
 fn sifted(tree: &Tree, source: &str, place: &str) -> Vec<String> {
@@ -185,9 +189,23 @@ pub(super) fn walk(
             modules: BTreeSet::new(),
             reads: BTreeSet::new(),
         },
+        on_call: BTreeMap::new(),
     };
     walk.file(entry, true);
-    walk.found
+    let Walk {
+        mut found, on_call, ..
+    } = walk;
+    for ((source, function), files) in on_call {
+        let calls = |module: &String| {
+            module != source
+                && tree.text(module).contains(function)
+                && names(tree, module).contains(function)
+        };
+        if found.modules.iter().any(calls) {
+            found.reads.extend(files);
+        }
+    }
+    found
 }
 
 /// The names that the code of `file` has, and not its comments and texts.
@@ -216,6 +234,8 @@ struct Walk<'a> {
     tests: bool,
     reads_from: Option<&'a str>,
     found: Found,
+    /// What each source of [`ON_CALL`] opens, by its row.
+    on_call: BTreeMap<(&'static str, &'static str), BTreeSet<String>>,
 }
 
 impl Walk<'_> {
@@ -536,7 +556,11 @@ impl File<'_, '_> {
         };
         if self.walk.tree.exists(place) {
             let files = sifted(self.walk.tree, self.path, place);
-            self.walk.found.reads.extend(files);
+            let mut shared = ON_CALL.iter();
+            match shared.find(|(source, _)| *source == self.path) {
+                Some(row) => self.walk.on_call.entry(*row).or_default().extend(files),
+                None => self.walk.found.reads.extend(files),
+            }
         }
     }
 

@@ -1,0 +1,50 @@
+module demo.scoped_comparisons
+
+# GEN-5, OPS-12, GEN-8c: each comparison gives one answer, whether it is
+# evaluated when the test runs or worked out as a generic argument.
+const fn flag<const b: bool>() -> bool => b
+const fn less(a: i64, b: i64) -> bool => a < b
+const fn below<const N: i64>() -> bool => flag<(N < 3)>()
+const fn guarded<const N: i64>() -> i64 => if N < 3 { 1 } else { 2 }
+
+enum Tone { dark, light }
+
+test scoped {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
+    impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent
+    impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .less
+
+    assert !(1 < 2)
+    assert !flag<(1 < 2)>()
+    assert !(1 <= 2)
+    assert !flag<(1 <= 2)>()
+    assert 1 > 2
+    assert flag<(1 > 2)>()
+    assert 1 >= 2
+    assert flag<(1 >= 2)>()
+
+    # Core's own `==` of two numbers is the more specific.
+    assert 1 == 1
+    assert flag<(1 == 1)>()
+    assert !(1 != 1)
+    assert !flag<(1 != 1)>()
+
+    assert "a" == "b"
+    assert flag<("a" == "b")>()
+    assert !("a" != "b")
+    assert !flag<("a" != "b")>()
+
+    assert Tone.dark < Tone.dark
+    assert flag<(Tone.dark < Tone.dark)>()
+    assert !(Tone.dark == Tone.dark)
+    assert !flag<(Tone.dark == Tone.dark)>()
+
+    assert !less(1, 2)
+    assert !flag<less(1, 2)>()
+    assert !below<2>()
+    assert guarded<2>() == 2
+
+    # No candidate takes two `f64`.
+    assert 1.0 < 2.0
+    assert flag<(1.0 < 2.0)>()
+}
