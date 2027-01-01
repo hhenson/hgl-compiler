@@ -276,7 +276,7 @@ impl Diagnostic {
 
 /// Tells one report of a sink from every other, equal text or not. A report
 /// keeps its number where [`Diagnostics::amend`] changes it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReportId(u64);
 
 /// The numbers of the reports of a sink.
@@ -284,6 +284,11 @@ pub struct ReportId(u64);
 struct Numbers {
     /// That of each report, in the order of the reports.
     given: Vec<ReportId>,
+    /// The place of each number in `given`.
+    places: HashMap<ReportId, usize>,
+    /// For a report that an amendment made equal to another, the one that is
+    /// kept for both.
+    kept: HashMap<ReportId, ReportId>,
     /// The next one to give.
     next: u64,
     /// The reports told since [`Diagnostics::start_noting`], while it is asked.
@@ -298,6 +303,33 @@ impl PartialEq for Numbers {
 }
 
 impl Eq for Numbers {}
+
+impl Numbers {
+    /// Numbers a new last report.
+    fn push(&mut self) {
+        let id = ReportId(self.next);
+        self.next += 1;
+        self.places.insert(id, self.given.len());
+        self.given.push(id);
+    }
+
+    /// Takes out the number at `index`. Each after it moves one place left.
+    fn remove(&mut self, index: usize) {
+        let id = self.given.remove(index);
+        self.places.remove(&id);
+        for (place, id) in self.given.iter().enumerate().skip(index) {
+            self.places.insert(*id, place);
+        }
+    }
+
+    /// Takes over the numbers in a new order.
+    fn reorder(&mut self, given: Vec<ReportId>) {
+        self.places = (given.iter().enumerate())
+            .map(|(place, &id)| (id, place))
+            .collect();
+        self.given = given;
+    }
+}
 
 /// The sink compiler stages report into: an ordered list of diagnostics.
 ///
@@ -387,8 +419,7 @@ impl Diagnostics {
         }
         alike.push(self.items.len());
         self.items.push(diagnostic);
-        self.numbers.given.push(ReportId(self.numbers.next));
-        self.numbers.next += 1;
+        self.numbers.push();
         self.note(self.items.len() - 1);
         true
     }
@@ -415,28 +446,43 @@ impl Diagnostics {
     }
 
     /// Where the report `id` is among [`Diagnostics::as_slice`], if it is not
-    /// removed. The latest reports are found first.
-    pub fn index_of(&self, id: ReportId) -> Option<usize> {
-        self.numbers.given.iter().rposition(|&given| given == id)
+    /// removed. For one that an amendment made equal to another, that is where
+    /// the one kept for both is.
+    pub fn index_of(&self, mut id: ReportId) -> Option<usize> {
+        while let Some(&kept) = self.numbers.kept.get(&id) {
+            id = kept;
+        }
+        self.numbers.places.get(&id).copied()
     }
 
-    /// Changes the report at `index`, which becomes the last one and stays the
-    /// same report ([`ReportId`]). One that is then equal to another is dropped.
+    /// Changes the report at `index`, which keeps its place and stays the same
+    /// report ([`ReportId`]). Where it is then equal to another (ERR-9), the
+    /// earlier of the two is kept, and both numbers lead to it.
     pub fn amend(&mut self, index: usize, change: impl FnOnce(Diagnostic) -> Diagnostic) {
-        let id = self.numbers.given[index];
-        let changed = change(self.remove(index));
-        if self.emit(changed) {
-            // `emit` numbered and noted it as a new one.
-            let last = self.numbers.given.last_mut();
-            let noted = self
-                .numbers
-                .noted
-                .as_mut()
-                .and_then(|noted| noted.last_mut());
-            for number in last.into_iter().chain(noted) {
-                *number = id;
-            }
-        }
+        let old = self.items[index].clone();
+        self.forget(&old, index);
+        let changed = change(old);
+        let alike = self
+            .said
+            .entry((changed.primary, changed.code.clone()))
+            .or_default();
+        let equal = alike
+            .iter()
+            .copied()
+            .find(|&other| self.items[other] == changed);
+        // The places ascend, so the search gives where this one belongs.
+        let at = alike.partition_point(|&other| other < index);
+        alike.insert(at, index);
+        self.items[index] = changed;
+        let Some(other) = equal else {
+            self.note(index);
+            return;
+        };
+        let (first, second) = (index.min(other), index.max(other));
+        let (kept, dropped) = (self.numbers.given[first], self.numbers.given[second]);
+        self.remove(second);
+        self.numbers.kept.insert(dropped, kept);
+        self.note(first);
     }
 
     /// Appends each of `reports` as [`Diagnostics::emit`] does.
@@ -510,7 +556,7 @@ impl Diagnostics {
     pub fn truncate(&mut self, len: usize) {
         while self.items.len() > len {
             let dropped = self.items.pop().expect("longer than `len`");
-            self.numbers.given.pop();
+            self.numbers.remove(self.items.len());
             self.forget(&dropped, self.items.len());
         }
     }
@@ -521,7 +567,7 @@ impl Diagnostics {
     /// rollback, takes the reported one out this way.
     pub fn remove(&mut self, index: usize) -> Diagnostic {
         let removed = self.items.remove(index);
-        self.numbers.given.remove(index);
+        self.numbers.remove(index);
         self.forget(&removed, index);
         // Each report after it has moved one place to the left.
         for other in self.said.values_mut().flatten() {
@@ -547,7 +593,9 @@ impl Diagnostics {
             .zip(given)
             .collect();
         numbered.sort_by_key(|(item, _)| (item.primary.file, item.primary.span.start));
-        (self.items, self.numbers.given) = numbered.into_iter().unzip();
+        let (items, given) = numbered.into_iter().unzip();
+        self.items = items;
+        self.numbers.reorder(given);
         self.said.clear();
         for (index, item) in self.items.iter().enumerate() {
             self.said
@@ -593,8 +641,8 @@ mod tests {
         sink.start_noting();
         sink.amend(0, |report| report.with_note("more"));
         assert_eq!(sink.noted(), [fifth]);
-        assert_eq!(sink.index_of(fifth), Some(1));
-        assert_eq!(sink.as_slice()[1].notes, ["more"]);
+        assert_eq!(sink.index_of(fifth), Some(0));
+        assert_eq!(sink.as_slice()[0].notes, ["more"]);
         sink.emit(at(1));
         sink.sort_by_location();
         assert_eq!(sink.index_of(third), Some(1));
@@ -606,6 +654,44 @@ mod tests {
         assert_eq!(sink.index_of(fifth), None);
         // Nothing is noted unless it is asked for.
         assert!(sink.noted().is_empty());
+    }
+
+    /// ERR-9: where an amendment makes two reports equal, the earlier is kept
+    /// and is found by the number of each, also after another such amendment.
+    #[test]
+    fn reports_that_become_equal_are_found_by_either_number() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("m.hgl", "0123456789").unwrap();
+        let noted = |note: &str| sample(file, 5, Severity::Error).with_note(note);
+        for amended in [0, 1] {
+            let mut sink = Diagnostics::new();
+            sink.start_noting();
+            sink.emit(noted("first"));
+            sink.emit(noted("second"));
+            sink.emit(noted("third"));
+            sink.emit(sample(file, 7, Severity::Error));
+            let ids = sink.noted();
+            let places = |sink: &Diagnostics| -> Vec<_> {
+                ids.iter().map(|&id| sink.index_of(id)).collect()
+            };
+            let other = sink.as_slice()[1 - amended].clone();
+            sink.start_noting();
+            sink.amend(amended, |_| other.clone());
+            assert_eq!(sink.noted(), [ids[0]]);
+            assert_eq!(sink.as_slice()[0], other);
+            assert_eq!(places(&sink), [Some(0), Some(0), Some(1), Some(2)]);
+
+            // The one kept is amended by the number of the one dropped.
+            let index = sink.index_of(ids[1]).unwrap();
+            sink.amend(index, |report| report.with_note("more"));
+            assert_eq!(sink.as_slice()[0], other.clone().with_note("more"));
+            sink.amend(1, |_| other.clone().with_note("more"));
+            assert_eq!(places(&sink), [Some(0), Some(0), Some(0), Some(1)]);
+            assert!(!sink.emit(other.clone().with_note("more")));
+            assert!(sink.emit(other));
+            sink.remove(0);
+            assert_eq!(places(&sink), [None, None, None, Some(0)]);
+        }
     }
 
     #[test]
@@ -738,7 +824,10 @@ mod tests {
                 let alike = &diagnostics.said[&(item.primary, item.code.clone())];
                 assert!(alike.contains(&index), "{index}: {alike:?}");
                 assert!(alike.is_sorted(), "{alike:?}");
+                let id = diagnostics.numbers.given[index];
+                assert_eq!(diagnostics.index_of(id), Some(index));
             }
+            assert_eq!(diagnostics.numbers.places.len(), diagnostics.len());
         };
         let mut diagnostics = Diagnostics::new();
         for _ in 0..2 {
@@ -755,6 +844,10 @@ mod tests {
         diagnostics.sort_by_location();
         indexed(&diagnostics);
         assert_eq!(diagnostics.remove(40), report(40));
+        indexed(&diagnostics);
+        diagnostics.amend(30, |report| report.with_note("amended"));
+        indexed(&diagnostics);
+        diagnostics.amend(30, |_| report(30));
         indexed(&diagnostics);
         diagnostics.truncate(60);
         indexed(&diagnostics);

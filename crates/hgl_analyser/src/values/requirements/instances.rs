@@ -2382,22 +2382,23 @@ mod tests {
         assert_eq!(made.get(), 50);
     }
 
-    /// GEN-7p (#5809): two instances can have one name, one path and the same
-    /// message, for faults at two places. Another route to one of them is added
-    /// to its own report alone.
-    #[test]
-    fn a_route_is_added_to_the_reports_of_its_own_instance() {
-        let mut sources = SourceMap::new();
-        let text = "module m\nconst fn sink() -> i64 => 0\nconst fn twin() -> i64 => 0\n\
-                    const fn root() -> i64 => 0\nconst fn right() -> i64 => 0\n";
-        let file = sources.add("m.hgl", text).unwrap();
-        let program = crate::tests::analyse_callback(text);
+    /// The reports of two instances, `sink` and `twin`, that `root` makes at one
+    /// call, each with a fault of one message at its place in `sources`. That of
+    /// `twin` names the call in `right` from the start. Each of `walks` then
+    /// finds another route to `sink`, by the function and the place given.
+    fn reports_after_routes(sources: [u32; 2], walks: &[(&str, u32)]) -> Diagnostics {
+        let names = ["sink", "twin", "root", "right", "left"];
+        let text: String = std::iter::once("module m\n".to_string())
+            .chain(names.map(|name| format!("const fn {name}() -> i64 => 0\n")))
+            .collect();
+        let file = SourceMap::new().add("m.hgl", text.as_str()).unwrap();
+        let program = crate::tests::analyse_callback(&text);
         // The reports below stand for those of a walk.
         let mut diagnostics = Diagnostics::new();
-        let key = |position| {
+        let key = |name: &str| {
+            let position = names.iter().position(|known| *known == name).unwrap();
             program.instance_key((0, position), &[], &[], crate::InstanceInputs::default())
         };
-        let (sink, twin, root, right) = (key(0), key(1), key(2), key(3));
         let at = |start| Location::new(file, Span::new(start, start + 1));
         let call = |name: &str, start| MakingCall {
             at: at(start),
@@ -2410,7 +2411,7 @@ mod tests {
         }];
         let path = vec![call("sink", 1), call("root", 0)];
         let mut faults = InstanceFaults::new();
-        for (key, source) in [(&sink, 10), (&twin, 11)] {
+        for (name, source) in ["sink", "twin"].into_iter().zip(sources) {
             diagnostics.start_noting();
             let report = Diagnostic::error(
                 hgl_diagnostics::Category::Type,
@@ -2419,42 +2420,72 @@ mod tests {
                 "the same fault",
             )
             .with_related(at(source), "here");
-            diagnostics.emit(naming_instances(report, path.iter()));
+            let mut report = naming_instances(report, path.iter());
+            if name == "twin" {
+                // What the route by `right` adds to a report.
+                report = naming_instances(report, [call("sink", 3), call("right", 2)].iter());
+            }
+            diagnostics.emit(report);
             let noted = diagnostics.noted();
             let told = ToldPaths {
-                key: Some(key.clone()),
+                key: Some(key(name)),
                 paths: vec![path.clone()],
             };
-            let callers = [root.clone()];
+            let callers = [key("root")];
             told.add_faults(&callers, &[&roots[0]], &noted, &diagnostics, &mut faults);
         }
-        let parents = [(call("root", 0), None), (call("right", 2), Some(0))];
-        let repeated = [RepeatedCall {
-            key: sink,
-            callee: (0, 0),
-            generics: Vec::new(),
-            type_packs: Vec::new(),
-            at: at(3),
-            caller: 1,
-            roots: vec![0],
-        }];
-        let routes = OtherRoutes {
-            roots: &roots,
-            parents: &parents,
-            keys: &[Some(root), Some(right)],
-            repeated: &repeated,
-        };
         let rejections = &mut InstanceCallRejections::default();
-        name_other_routes(&program, &routes, &mut faults, rejections, &mut diagnostics);
-        assert_eq!(diagnostics.len(), 2);
-        for (source, routed) in [(10, true), (11, false)] {
-            let of_source = |report: &&Diagnostic| report.related[0].location == at(source);
-            let report = diagnostics.as_slice().iter().find(of_source).unwrap();
-            assert_eq!(
-                names_calls(report, &[call("right", 2)]),
-                routed,
-                "{report:?}"
-            );
+        for &(name, start) in walks {
+            let routes = OtherRoutes {
+                roots: &roots,
+                parents: &[(call("root", 0), None), (call(name, start), Some(0))],
+                keys: &[Some(key("root")), Some(key(name))],
+                repeated: &[RepeatedCall {
+                    key: key("sink"),
+                    callee: (0, 0),
+                    generics: Vec::new(),
+                    type_packs: Vec::new(),
+                    at: at(3),
+                    caller: 1,
+                    roots: vec![0],
+                }],
+            };
+            name_other_routes(&program, &routes, &mut faults, rejections, &mut diagnostics);
+        }
+        diagnostics
+    }
+
+    /// Whether `report` names the instance of `name`, made on the way.
+    fn names_on_the_way(report: &Diagnostic, name: &str) -> bool {
+        let message = format!("{MAKES_INSTANCE}{name}`");
+        report.related.iter().any(|label| label.message == message)
+    }
+
+    /// GEN-7p (#5809): two instances can have one name, one path and the same
+    /// message, for faults at two places. Another route to one of them is added
+    /// to its own report alone.
+    #[test]
+    fn a_route_is_added_to_the_reports_of_its_own_instance() {
+        let diagnostics = reports_after_routes([10, 11], &[("left", 4)]);
+        let [sink, twin] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}");
+        };
+        assert!(names_on_the_way(sink, "left"), "{sink:?}");
+        assert!(!names_on_the_way(twin, "left"), "{twin:?}");
+    }
+
+    /// GEN-7p, ERR-9 (#5809): a route can make the report of one instance equal
+    /// to that of another. A route found later is added to the one that is left.
+    #[test]
+    fn a_route_is_added_to_a_report_that_became_equal_to_another() {
+        let one_route = reports_after_routes([10, 10], &[("right", 2)]);
+        assert_eq!(one_route.len(), 1, "{one_route:?}");
+        let both = reports_after_routes([10, 10], &[("right", 2), ("left", 4)]);
+        let [report] = both.as_slice() else {
+            panic!("{both:?}");
+        };
+        for name in ["right", "left"] {
+            assert!(names_on_the_way(report, name), "{name}: {report:?}");
         }
     }
 }
