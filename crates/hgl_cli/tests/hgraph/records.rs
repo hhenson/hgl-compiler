@@ -267,7 +267,18 @@ fn split_departure_on_the_application_host() {
 /// the SDK. It exits with `status`, and its record is `NAME.txt`. Gives what it said.
 fn golden_on_the_sdk(name: &str, more: &str, status: i32) -> String {
     let root = workspace().join("crates/hgl_rust_driver/tests/goldens");
-    let source = fs::read_to_string(root.join(format!("{name}.hgl"))).unwrap();
+    let [source, record] = ["hgl", "txt"].map(|kind| root.join(format!("{name}.{kind}")));
+    same_record_on_the_sdk(name, (&source, &record), more, status)
+}
+
+/// The same for the program in the file `source` and the record in `expected`.
+fn same_record_on_the_sdk(
+    name: &str,
+    (source, expected): (&Path, &Path),
+    more: &str,
+    status: i32,
+) -> String {
+    let source = fs::read_to_string(source).unwrap();
     let directory = scratch(&format!("records_{name}"));
     let file = write(
         &directory,
@@ -280,7 +291,7 @@ fn golden_on_the_sdk(name: &str, more: &str, status: i32) -> String {
     assert_eq!(output.status.code(), Some(status), "{said}");
     assert_eq!(
         fs::read_to_string(record).unwrap(),
-        fs::read_to_string(root.join(format!("{name}.txt"))).unwrap()
+        fs::read_to_string(expected).unwrap()
     );
     said
 }
@@ -417,6 +428,21 @@ fn branch_parts_on_the_sdk() {
 fn capabilities_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("capabilities", "", 0);
+    }
+}
+
+/// TIME-5, TIME-7, FN-3, FN-20, ERR-17.3. Same record as the generated Rust runner's
+/// `hooks_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn hooks_on_the_sdk() {
+    if sdk_named() {
+        let uncaught = "\ntest uncaught { eval bounded_by(x: [7], limit: [5], n: 1) }\n";
+        let crates = workspace().join("crates");
+        let source = crates.join("hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl");
+        let record = crates.join("hgl_rust_driver/tests/goldens/hooks/hooks.txt");
+        let said = same_record_on_the_sdk("hooks", (&source, &record), uncaught, 1);
+        assert!(said.contains("hooks.hgl:73"), "{said}");
     }
 }
 
