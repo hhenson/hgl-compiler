@@ -18,10 +18,11 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `map{join: .outer}(sum, bids, asks)` | Keys in any. `.left` takes the first. A written join runs once during wiring, even with one split or explicit keys | `.inner`: in all | [MAP-5][map] |
 | `map{join: .left}(echo, bids)` | With one split, all three literal joins use the keys of `bids` | `.inner` | [MAP-5][map] |
 | `map{join: .left}(sum, ask: asks, bid: bids)` | For growing lists, use the length of the first split parameter (`bid`). `.outer` uses the longest list. A missing position gives an invalid input | `.inner` uses the shortest list | [MAP-6][map], [MAP-8][map] |
-| `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a key it does not have | | [MAP-2][map], [MAP-8][map] |
+| `map{join: .outer}(first_of, bids, asks)` | `first_of(bid: i64?, ask: i64?)`, a `const fn`, takes null for a missing key or list position | | [MAP-2][map], [MAP-8][map] |
 | `map{keys: names}(sum, bids, asks)`, `map{keys: names, join: .left}(sum, bids, asks)` | These keys regardless of the join | from `join` | [MAP-5][map] |
 | `map{key: "name"}(label, bids)`, `map{key: "at"}(placed, items)` | The parameter that takes the key; over a list the position, which is an `i64` | `"key"` | [MAP-9][map] |
-| `reduce{associative: true}(plus, items)`, `reduce(add_, items)` in `added<const N: i64>` | Any grouping for an associative reduction. A generic fixed-size list with `requires N != 0` can be reduced without a start value. For `list<T, 0>`, the result is the start value where given, else no value. Set and dictionary reductions permit any order and require the commutative law, which can come from the callback | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map], [GEN-7b][gen] |
+| `reduce{associative: true}(plus, items)`, `reduce(add_, items)` in `added<const N: i64>` | Any grouping for an associative reduction. A generic fixed-size list with `requires N != 0` can be reduced without a start value. For `list<T, 0>`, the result is the start value where given, else no value. Set and dictionary reductions also require commutativity | the function's, as `add_` has | [RED-2][map], [RED-3][map], [RED-4][map], [GEN-7b][gen] |
+| `reduce(add_, items)`, `reduce(mul_, items, 1)` over `set<i64>` | Sum or product in any order. An empty set gives the supplied identity | no value for an empty set without an identity | [RED-2][map], [RED-4][map], [RED-7][map] |
 | `reduce(digits, items, 0)` | In order, from a start value. For an exact member type, skip gaps and keep published nulls. Passing gaps as null to a nullable callback on a growing list of nonnullable elements awaits hgl_core#871 | | [RED-2][map], [RED-5][map] |
 | `a +{invalid: .identity} b` | One side is enough; `-` too | both needed | [TADD-1][tadd] |
 | `flag<(@2024-02-29 < @2024-03-01)>()`, `flag<((7.0 // 0.0) == (1.0 / 0.0))>()` | Both pass `true` as a constant argument | Calendar order for dates and `.ieee` for floating division | [GEN-8][gen], [NUM-1][num] |
@@ -51,7 +52,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `venue{reset: again(venue.status)}(symbols)` | A tick restarts a failed native adaptor | never | [SVC-47][svc] |
 | `bind{max_pending: 500, max_status_pending: 50} socket{host: "venue.example"}`<br>`bind`<br>`{max_pending: 500, max_status_pending: 50} link::socket{host: "venue.example"}` | Native adaptor queue limits. The target may follow on the next line. At file scope the options may also start one line after `bind`, as in [venue-link](../../examples/venue-link/live.hgl) | `10_000` ([CSVC-10][csvc]), `100` | [SVC-20][svc], [SVC-44][svc] |
 | `eval{length: 2s}`, `run{length: 500ms}`, `inject run_config{length: 3s}` | The run: `start`, `end` or `length`. An application injects | to the last event; `run` from now, until stopped | [CRUN-2][crun], [RUN-6][run] |
-| `n //={zero: .fail} 2` | On an assignment; **not yet** ([core 187][c187]) | the operator's | [ASG-2][asg] |
+| `n = n //{zero: .fail} 2` | With `n` at 7, sets it to 3. A zero divisor raises `numeric.division_by_zero` | `.fail` for an `i64` result | [NUM-12][num] |
+| `n //={zero: .fail} 2` | The same on the assignment; **not yet** ([1051][i1051]): the braces are read as the right operand | the operator's | [ASG-2][asg] |
 | `log{base: 10}(value)` | For the standard library; **not yet** ([std 1][s1]) | | |
 | `const fn scaled{by: i64 = 2}(n: i64) -> i64` | An option of your own | what you declare | [FN-18][fn] |
 
@@ -75,6 +77,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [tadd]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-arithmetic.md
 [ten]: https://github.com/hhenson/hgl_core/blob/main/spec/tenor-operations.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
-[c187]: https://github.com/hhenson/hgl_core/issues/187
 [c423]: https://github.com/hhenson/hgl_core/issues/423
+[i1051]: https://github.com/hhenson/hgl-compiler/issues/1051
 [s1]: https://github.com/hhenson/hgl_std/issues/1

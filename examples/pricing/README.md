@@ -200,6 +200,26 @@ export fn ticks(const values: list<f64>, const every: duration = 1s) -> f64 {
 }
 ```
 
+A `state` keeps its value from one `yield` to the next, so a source can count
+what it has published ([SOURCE-1][sources], [TIME-6][temporal]). This runs on
+both hgraph and hgl-rust.
+
+```hgl
+/** The number of each quote request, `every` apart, until `count` are sent. */
+export fn requests(const count: i64, const every: duration = 1s) -> i64 {
+    state sent: i64 = 0
+    while sent < count {
+        sent += 1
+        yield every: sent
+    }
+}
+
+# SOURCE-1, SOURCE-2: `sent` keeps its value from one `yield` to the next.
+test each_request_has_the_next_number {
+    assert eval requests(count: 3, every: 1us) == [_, 1, 2, 3]
+}
+```
+
 `session` replays a market: a bid each second, an ask every two, and a
 fixed skew. It takes the pricing function too, so another one can be
 replayed over the same quotes ([FN-17][functions]). A function and a
@@ -448,6 +468,24 @@ The same price rule works for a single tick and for every tick in a trace
 ```hgl
 const fn tick_label(price: i64) -> str =>
     if price > 100 { "high" } else { "regular" }
+```
+
+A backup venue is of use while it shows the same market as the primary one.
+Either may withdraw its quote, which is then null. The comparison waits while
+a quote has only one of its sides, and two withdrawn quotes are equal
+([OPS-2][core-scalar], [FN-11][functions], [TIME-9][temporal]). It runs on
+hgraph.
+
+```hgl
+/** Whether two venues show the same market. A venue that withdraws its quote shows null. */
+export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == backup
+
+test two_venues_are_compared_once_their_quotes_are_whole {
+    assert eval same_market(
+        primary: [delta<Quote>(bid: 99.0), delta<Quote>(ask: 101.0), null, _],
+        backup:  [Quote(bid: 99.0, ask: 101.0), _, _, null],
+    ) == [_, true, false, true]
+}
 ```
 
 A trade carries a size and an indication names a venue. Both carry a price.

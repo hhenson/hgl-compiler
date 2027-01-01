@@ -79,6 +79,8 @@ mod fixed_lists;
 mod formatting;
 #[path = "emit/given_functions.rs"]
 mod given_functions;
+#[path = "emit/graph_wiring.rs"]
+mod graph_wiring;
 #[path = "emit/indexed_writes.rs"]
 mod indexed_writes;
 #[path = "emit/input.rs"]
@@ -103,6 +105,8 @@ mod meshes;
 mod negative_indices;
 #[path = "emit/no_result_maps.rs"]
 mod no_result_maps;
+#[path = "emit/nullable_collections.rs"]
+mod nullable_collections;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
 #[path = "emit/nullable_guards.rs"]
@@ -119,6 +123,8 @@ mod out_places;
 mod parent_order;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
+#[path = "emit/part_evaluations.rs"]
+mod part_evaluations;
 #[path = "emit/private_natives.rs"]
 mod private_natives;
 #[path = "emit/providers.rs"]
@@ -236,13 +242,19 @@ fn emit_with(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool) -> Emitted
 /// The C++ unit for module `m` when the runtime supports the whole program.
 #[track_caller]
 fn module(text: &str) -> String {
-    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
+    module_at("m.hgl", text, "modules/mod-m.cpp")
+}
+
+/// The C++ unit at the given output path for a single source file.
+#[track_caller]
+fn module_at(source_name: &str, text: &str, output_path: &str) -> String {
+    let emitted = emit_with(&[(source_name, text)], &hgl_hgraph::runtime::provides);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     emitted
         .output
         .files
         .into_iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
+        .find(|file| file.path == output_path)
         .expect("the module is written")
         .text
 }

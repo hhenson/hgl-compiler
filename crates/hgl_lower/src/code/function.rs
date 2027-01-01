@@ -334,7 +334,14 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
                 if binding.kind != LocalKind::Let || binding.ty != value.ty {
                     return;
                 }
-                let bind = lower.bind(lower.program, lower.copies, *local, &binding.ty, value);
+                let bind = lower.bind(
+                    lower.program,
+                    &lower.body.locals,
+                    lower.copies,
+                    *local,
+                    &binding.ty,
+                    value,
+                );
                 if bind == Bind::Refer {
                     roots[*local] = Some(slot);
                     supported[slot] += 1;

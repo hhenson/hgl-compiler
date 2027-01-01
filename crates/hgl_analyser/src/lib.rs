@@ -121,6 +121,7 @@ mod instance;
 mod key_types;
 mod known_constants;
 pub use instance::InstanceInputs;
+pub use known_constants::is_private_collection_length;
 pub use monomorphise::{CallableLimit, CallableLimits, Monomorphised, monomorphise};
 mod laws;
 mod layout_applications;

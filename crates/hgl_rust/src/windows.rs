@@ -106,7 +106,7 @@ impl Window {
 fn element_type(program: &Program, ty: &Type) -> Option<String> {
     let scalar = |ty| scalar_type(ty).filter(|&name| name != CMP);
     Some(match ty {
-        Type::Nullable(_) => nullable_scalar(ty)?,
+        Type::Nullable(inner) => scalar(inner).and_then(|_| nullable_scalar(ty))?,
         Type::List { element, .. } | Type::Set(element) => {
             format!("::std::vec::Vec<{}>", scalar(element)?)
         }

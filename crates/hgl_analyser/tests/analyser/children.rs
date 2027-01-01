@@ -2273,7 +2273,7 @@ fn change<...Ts>(items: ...Ts) -> i64 {
     )]);
 }
 
-/// ERR-14, TYPE-12: a field or index through a whole-input alias
+/// TIME-1, TIME-7, ERR-14, TYPE-12: a field or index through a whole-input alias
 /// selects a child of the same input (#3062).
 #[test]
 fn whole_window_input_aliases_keep_their_children() {
@@ -2281,7 +2281,8 @@ fn whole_window_input_aliases_keep_their_children() {
         "m.hgl",
         r#"module m
 struct Recent { w: rolling_window<i64, 3> }
-struct Outer { r: Recent }
+struct Outer { r: Recent
+    tag: i64 }
 fn relay(d: Outer) -> Recent {
     when all_valid(d) && all_valid(d.r) {
         let v = d
@@ -2296,8 +2297,15 @@ fn indexed(d: list<Recent, 2>) -> Recent {
         return b
     }
 }
-fn missing(d: Outer) -> Recent {
+fn admitted(d: Outer) -> Recent {
     when all_valid(d) {
+        let v = d
+        let b = v.r
+        return b
+    }
+}
+fn missing(d: Outer) -> Recent {
+    when valid(d) {
         let v = d
         let b = v.r
         return b #! phase/payload.unguarded TIME-1
@@ -2363,13 +2371,14 @@ fn known<...Ts>(items: ...Ts) -> i64 {
     )]);
 }
 
-/// FN-19, ERR-14, TYPE-12: a homogeneous pack already gives the element
+/// TIME-1, TIME-7, FN-19, ERR-14, TYPE-12: a homogeneous pack gives the element
 /// type needed to follow an alias through its field (#3062).
 #[test]
 fn a_homogeneous_window_input_keeps_its_origin_before_fitting() {
     let source = r#"module m
 struct Recent { w: rolling_window<i64, 3> }
-struct Outer { r: Recent }
+struct Outer { r: Recent
+    tag: i64 }
 fn relay(d: ...Outer) -> Recent {
     when all_valid(d[0]) && all_valid(d[0].r) {
         let v = d[0]
@@ -2378,14 +2387,37 @@ fn relay(d: ...Outer) -> Recent {
     }
 }
 fn wired(a: Outer) -> Recent => relay(a)
-fn missing(d: ...Outer) -> Recent {
+fn admitted(d: ...Outer) -> Recent {
     when all_valid(d[0]) {
+        let v = d[0]
+        let b = v.r
+        return b
+    }
+}
+fn missing(d: ...Outer) -> Recent {
+    when valid(d[0]) {
         let v = d[0]
         let b = v.r
         return b #! phase/payload.unguarded TIME-1
     }
+}
+fn guarded_later(d: ...Outer) -> Recent {
+    when valid([]) {
+        let v = d[0]
+        if all_valid(d[0]) {
+            let b = v.r
+            return b
+        }
+    }
+}
+fn unguarded(d: ...Outer) -> Outer {
+    when valid([]) {
+        let v = d[0]
+        return v #! phase/payload.unguarded TIME-4
+    }
 }"#;
     for index in ["0", "-1"] {
+        // ERR-14: the `let` holds the endpoint, and its use is judged (#5218).
         common::marked(&[("m.hgl", &source.replace("[0]", &format!("[{index}]")))]);
     }
 }
@@ -2719,6 +2751,8 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
         "fn f<T>(q: T?) -> bool requires T in struct { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
         "fn f<T>(q: T?) -> bool { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
         "fn f<T>(q: T?) -> bool { when {\n var held: T? = q\n return held == null } }\nfn used(q: i64?) -> bool => f(q)",
+        // TIME-1, TIME-7: forwarding the nullable endpoint reads no whole value.
+        "fn f(q: Quote?) -> Quote? { when { return q } }",
     ] {
         assert_eq!(summary(accepted), NONE, "{accepted}");
     }
@@ -2736,7 +2770,7 @@ fn a_nullable_with_children_is_guarded_as_its_payload() {
             "payload.unguarded",
         ),
         (
-            "fn f(q: Quote?) -> Quote? { when { return q } }",
+            "fn f(q: Quote?) -> Quote? { when {\n var held = q\n return held\n } }",
             "payload.unguarded",
         ),
         (
@@ -2867,6 +2901,49 @@ fn a_generic_child_read_whole_is_judged_in_each_instance() {
                 generic.summary().is_empty(),
                 "{case}"
             );
+        }
+    }
+}
+
+/// GEN-7q.3, TIME-1, TIME-9: the nullable mark can come from the
+/// declaration or the argument. Only the child's own guard admits it whole.
+#[test]
+fn a_generic_nullable_composite_child_needs_its_own_all_valid() {
+    for payload in ["Quote", "tuple<i64, i64>", "list<i64, 2>"] {
+        let nullable = format!("{payload}?");
+        for (child, given) in [("T?", payload), ("T", nullable.as_str())] {
+            for guarded in [false, true] {
+                // GEN-7q.2: the declaration must justify asking all_valid of T.
+                let (requires, guard) = if guarded {
+                    (format!(" requires T == {given}"), "all_valid(rows[0])")
+                } else {
+                    (String::new(), "all_valid(rows)")
+                };
+                let source = format!(
+                    "struct Quote {{ bid: f64
+    ask: f64 }}
+fn take<T>(rows: list<{child}, 2>) -> bool{requires} {{
+    when {guard} {{
+        var held: {child} = rows[0]
+        return true
+    }}
+}}
+fn used(rows: list<{nullable}, 2>) -> bool => take<{given}>(rows)
+"
+                );
+                let checked = module(&source);
+                let summary = checked.summary();
+                if guarded {
+                    assert!(summary.is_empty(), "{source}{}", checked.report);
+                } else {
+                    assert_eq!(summary.len(), 1, "{source}{}", checked.report);
+                    assert!(
+                        summary[0].ends_with("phase/payload.unguarded TIME-1"),
+                        "{source}{}",
+                        checked.report
+                    );
+                }
+            }
         }
     }
 }

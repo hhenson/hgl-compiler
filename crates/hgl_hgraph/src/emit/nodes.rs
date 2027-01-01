@@ -33,9 +33,7 @@ use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
-use hgl_lower::types::{
-    fixed_list_size, nullable_children, read_whole_all_valid, read_with_children,
-};
+use hgl_lower::types::{fixed_list_size, has_members, read_whole_all_valid, read_with_children};
 
 use super::Emitter;
 use super::expectations::Guard;
@@ -159,7 +157,8 @@ pub(super) struct Context {
     /// True where the node's handlers can both invalidate `out` and write it:
     /// each write then goes through the evaluation's mark (TIME-7, END-4).
     marks_invalidation: bool,
-    /// TIME-7: a path through the selected handlers can write twice.
+    /// TIME-7: an evaluation holds the writes, as a path through the selected
+    /// handlers can write twice or one asks for the time of a part (TIME-9).
     multiple_writes: bool,
     /// The inputs whose loss of a value the node watches for, one that
     /// hgraph does not report being a wake all the same (TIME-3, END-4).
@@ -205,19 +204,22 @@ impl Context {
         written: &mut String,
     ) {
         let indent = INDENT.repeat(2);
-        self.multiple_writes = !reference
-            && self
-                .roles
-                .iter()
-                .position(|role| *role == Role::Out)
-                .is_some_and(|out| {
-                    hgl_lower::writes::stages_writes(
-                        running
-                            .iter()
-                            .map(|handler| (handler.body, handler.conditions.iter().copied())),
-                        out,
-                    )
-                });
+        let writes_twice = self
+            .roles
+            .iter()
+            .position(|role| *role == Role::Out)
+            .is_some_and(|out| {
+                hgl_lower::writes::stages_writes(
+                    running
+                        .iter()
+                        .map(|handler| (handler.body, handler.conditions.iter().copied())),
+                    out,
+                )
+            });
+        // TIME-9: a write published where it is made would move the time of a
+        // part, so a node that asks for one holds even a single write.
+        self.multiple_writes =
+            !reference && (writes_twice || asks(running, &|value| self.own_part_time(value)));
         self.marks_invalidation = marks_invalidation(program, &self.roles, running);
         if self.marks_invalidation {
             written.push_str(&format!(
@@ -226,13 +228,39 @@ impl Context {
                 runtime::NAMESPACE
             ));
         }
-        if reads_last_modified(&self.roles, running) {
+        if asks(running, &|value| self.own_time(value)) {
             written.push_str(&format!(
                 "{indent}// TIME-9: the node's own writes do not move it.\n\
                  {indent}const auto {LAST_MODIFIED} = ::{}::fn_last_modified({OUT});\n",
                 runtime::NAMESPACE
             ));
         }
+    }
+
+    /// True where `value` is `last_modified(out)` (TIME-9).
+    fn own_time(&self, value: &Expr) -> bool {
+        matches!(
+            &value.kind,
+            ExprKind::Endpoint {
+                operation: EndpointOperation::LastModified,
+                inputs: Some(inputs),
+            } if inputs.iter().any(|&local| self.roles.get(local) == Some(&Role::Out))
+        )
+    }
+
+    /// True where `value` is `last_modified` of a part of `out`,
+    /// `last_modified(out[key])` (TIME-9).
+    fn own_part_time(&self, value: &Expr) -> bool {
+        matches!(
+            &value.kind,
+            ExprKind::ChildEndpoint {
+                operation: EndpointOperation::LastModified,
+                child,
+            } if child
+                .place_root()
+                .local_read()
+                .is_some_and(|local| self.roles.get(local) == Some(&Role::Out))
+        )
     }
 
     /// TIME-7, END-5: bind the handlers' output to the evaluation, leaving
@@ -783,7 +811,9 @@ impl Emitter<'_> {
             .collect();
         let start = node.start.as_ref().map(|hook| hook.source.block(body));
         let stop = node.stop.as_ref().map(|hook| hook.source.block(body));
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            unreachable!("`sources` writes a source");
+        };
         let running: Vec<_> = handlers.iter().map(|handler| handler.typed(body)).collect();
         let expectations = self.expectations_of(index, instance);
         let (starting, evaluated): (Vec<_>, Vec<_>) =
@@ -2091,14 +2121,19 @@ impl Emitter<'_> {
     }
 
     /// TIME-7: only the runtime knows whether the child has a delta to admit.
-    pub(super) fn pass_on(&self, view: &str, at: &str) -> String {
+    pub(super) fn pass_on(&self, view: &str, at: &str, observed: Option<&str>) -> String {
         let mark = if self.marks_invalidation() {
             format!(", &{INVALIDATED}")
+        } else if observed.is_some() {
+            ", nullptr".into()
         } else {
             String::new()
         };
+        let taking = observed.map_or_else(String::new, |observed| {
+            format!(", ::{}::fn_taking({observed})", runtime::NAMESPACE)
+        });
         format!(
-            "::{}::pass_on({OUT}, {view}, {at}{mark});",
+            "::{}::pass_on({OUT}, {view}, {at}{mark}{taking});",
             runtime::NAMESPACE
         )
     }
@@ -2179,6 +2214,31 @@ impl Emitter<'_> {
     pub(super) fn own_last_modified(&self, local: usize) -> Option<String> {
         (self.kind() == Some(Kind::Hook(Hook::When)) && self.role(local) == Role::Out)
             .then(|| LAST_MODIFIED.to_string())
+    }
+
+    /// The report of `operation` on `child` where it asks for the time of a part of
+    /// `out` in a handler and no evaluation holds the node's writes (TIME-9): a
+    /// write already published has moved that time. `None` for anything else.
+    pub(super) fn own_part_left(
+        &mut self,
+        operation: EndpointOperation,
+        child: &Expr,
+    ) -> Option<String> {
+        let local = child.place_root().local_read()?;
+        if self.role(local) != Role::Out
+            || operation != EndpointOperation::LastModified
+            || self.kind() != Some(Kind::Hook(Hook::When))
+        {
+            return None;
+        }
+        let held = self.temporal.as_ref().is_some_and(|context| {
+            context.multiple_writes
+                && context
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| super::parts::holds_writes(self.program, result))
+        });
+        (!held).then(|| self.missing(child.at, "`last_modified` of a part of this `out`"))
     }
 
     /// Invalidate the declared output and each field that is published with
@@ -2306,17 +2366,18 @@ pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) ->
 /// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
 /// resize check only if an entry can contain a growing list. A tuple of
 /// scalars in an entry cannot cause a silent resize.
-fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    // TYPE-9: a `V?` with parts is told of them as its V is.
-    let ty = match ty {
-        Type::Nullable(payload) if nullable_children(program, payload) => payload,
+fn needs_wake_check<'t>(program: &hgl_analyser::Program, ty: &'t Type) -> bool {
+    // TYPE-9: a `V?` with parts is told of them as its V is, also as a list row.
+    let held = |ty: &'t Type| match ty {
+        Type::Nullable(payload) if has_members(payload) => &**payload,
         _ => ty,
     };
+    let ty = held(ty);
     if read_whole_all_valid(program, ty) {
         return true;
     }
     let collection = if let Type::List { element, .. } = ty {
-        let row = element.as_ref();
+        let row = held(element);
         if matches!(row, Type::List { .. }) || read_whole_all_valid(program, row) {
             return true;
         }
@@ -2659,20 +2720,13 @@ fn lends_out(
     })
 }
 
-/// True where a condition or the body of one of the handlers `running`, whose
-/// locals have `roles`, reads `last_modified(out)` (TIME-9).
-fn reads_last_modified(roles: &[Role], running: &[When<'_>]) -> bool {
+/// True where a condition or the body of one of the handlers `running` has an
+/// expression that `wanted` holds of.
+fn asks(running: &[When<'_>], wanted: &dyn Fn(&Expr) -> bool) -> bool {
     let mut found = false;
     let mut look = |node: Node<'_>| {
-        if let Node::Expression(value) = node
-            && let ExprKind::Endpoint {
-                operation: EndpointOperation::LastModified,
-                inputs: Some(inputs),
-            } = &value.kind
-        {
-            found |= inputs
-                .iter()
-                .any(|&local| roles.get(local) == Some(&Role::Out));
+        if let Node::Expression(value) = node {
+            found |= wanted(value);
         }
     };
     for handler in running {

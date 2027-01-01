@@ -656,7 +656,7 @@ fn generic_bracket_bases_check_direct_and_forwarded_instances() {
     assert_eq!(valid.summary(), Vec::<String>::new(), "{}", valid.report);
 }
 
-/// EXPR-7, GEN-7, TYPE-9, ERR-12, ERR-15: wrapped generic bracket bases
+/// EXPR-7, GEN-7, TYPE-9, ERR-12, ERR-15, TIME-1: wrapped generic bracket bases
 /// (`T?`, `result<T?, error>`, `atomic<T>` in graphs, nested `list<T?>`,
 /// nullable struct fields, nullable `var` places, and function references)
 /// are rechecked in each concrete instance.
@@ -676,7 +676,7 @@ fn wrapped_generic_bracket_bases_check_concrete_instances() {
         "    return kept\n",
         "}\n",
         "const fn apply_opt(f: const fn(list<bool>?) -> i64, x: list<bool>?) -> i64 => f(x)\n",
-        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} { when { return value[0] } }\n",
+        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} { when all_valid(value) { return value[0] } }\n",
         "fn graph_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
         "fn graph_atomic<T>(value: atomic<T>) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
         "test calls {\n",

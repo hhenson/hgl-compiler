@@ -316,10 +316,13 @@ impl<'a> Typer<'a> {
             // CTRL-5: what follows a `return` is not reached. It is read
             // for what it reports itself, and is not the block's value.
             Some(last) if self.flow.returned() => {
-                let (value, _) = self.flow(&last, Some(&Type::Unknown), ValueUse::Discarded);
+                let (value, _) = self.with_position(Modes::INFERRED_LIST_HOLES, None, |typer| {
+                    typer.flow(&last, Some(&Type::Unknown), ValueUse::Discarded)
+                });
                 (Some(Box::new(value)), Outcome::Returns)
             }
             Some(last) => {
+                self.note_tail_facts(&last);
                 let (value, outcome, _) = self.flow_with_fit(&last, expected, value_use, fit);
                 match (outcome, expected) {
                     (Outcome::Value(_), Some(expected)) if !open(expected) => {

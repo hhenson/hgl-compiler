@@ -100,6 +100,11 @@ impl Collector {
         variants.number(wanted.places(), wanted, Work::VariantCompared)
     }
 
+    /// Whether no node wired with it has such an input.
+    pub(super) fn is_empty(&self) -> bool {
+        self.variants.borrow().is_empty()
+    }
+
     /// After wiring, only the numbered reads are needed for node planning.
     pub fn finish(self) -> Readers {
         let variants = self

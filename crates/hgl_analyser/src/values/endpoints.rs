@@ -54,7 +54,10 @@ impl<'a> Typer<'a> {
     /// ERR-12: a comparison with null reads no whole value, and needs the
     /// input's validity alone (`tested_for_null`).
     pub(super) fn payload_read(&mut self, local: LocalId, node: Written<'_>) {
-        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty)
+        // TIME-1, TIME-4: passing on an input still requires its admission.
+        let input = &self.flow.locals()[local].ty;
+        let whole = self.requires_whole_admission(input)
+            && !self.modes.relays(node.at(), input)
             && !self.tested_for_null(node);
         self.input_read(local, node.at(), whole);
     }
@@ -959,6 +962,10 @@ pub(crate) fn node_endpoint_reads(
         .iter()
         .map(|generic| generic.at)
         .collect();
+    let generic_window = |ty: &Type| {
+        matches!(ty, Type::RollingWindow { maximum, .. }
+            if maximum.value.names_one_of(&parameters))
+    };
     let depends_on_shape = |local: LocalId, delta: bool| {
         let Some(parameter) = signature.parameters.get(local) else {
             return false;
@@ -967,10 +974,7 @@ pub(crate) fn node_endpoint_reads(
             return false;
         }
         let source = parameter.ty.omission_removed();
-        let unsettled = type_parameter(source).is_some()
-            || delta
-                && matches!(source, Type::RollingWindow { maximum, .. }
-                    if maximum.value.names_one_of(&parameters));
+        let unsettled = type_parameter(source).is_some() || delta && generic_window(source);
         unsettled
             && concrete.is_none_or(|(concrete, _)| {
                 let ty = concrete.parameters[local].ty.omission_removed();
@@ -981,9 +985,16 @@ pub(crate) fn node_endpoint_reads(
                 }
             })
     };
-    // GEN-7q.1: a child whose type is a type parameter, `d["a"]` of a
-    // `dict<str, T>`. Its shape is the argument the instance gives.
-    let child_depends_on_shape = |ty: &Type| {
+    // GEN-7q.1, TYPE-11: the instance can supply the child itself
+    // (T or T?) or just the maximum of its window.
+    let child_depends_on_shape = |ty: &Type, delta: bool| {
+        let ty = ty.omission_removed();
+        if delta && generic_window(ty) {
+            return concrete.is_none_or(|(_, arguments)| {
+                let map: Vec<_> = parameters.iter().copied().zip(arguments).collect();
+                duration_window(&crate::declared::substitute_within(ty, &map))
+            });
+        }
         let Some(at) = type_parameter(ty) else {
             return false;
         };
@@ -991,10 +1002,14 @@ pub(crate) fn node_endpoint_reads(
             return false;
         };
         concrete.is_none_or(|(_, arguments)| {
-            matches!(
-                arguments.get(position),
-                Some(Argument::Type(ty)) if whole_read_depends_on_shape(ty)
-            )
+            let Some(Argument::Type(given)) = arguments.get(position) else {
+                return false;
+            };
+            if delta {
+                duration_window(given.omission_removed())
+            } else {
+                whole_read_depends_on_shape(given)
+            }
         })
     };
     let mut pending = false;
@@ -1040,20 +1055,25 @@ fn whole_read_depends_on_shape(ty: &Type) -> bool {
 
 /// Whether `statements` read a child whose type `wanted` holds of, in the
 /// body of an anonymous function they call or pass on too (FN-14). A child
-/// that an endpoint operation or an inferred `let` names is not read there
-/// (TIME-9, ERR-14). A part of an ordinary value counts as well: the
-/// instance then reads its body again, and that read needs no guard.
-fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> bool {
+/// named by `delta_value` is judged for its delta alone (TYPE-11). Other
+/// endpoint operations and an inferred `let` only name it (TIME-9, ERR-14).
+/// A part of an ordinary value counts too. The instance then reads its
+/// body again, and that read needs no guard.
+fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type, bool) -> bool) -> bool {
     // The named children are identified by address. The walk visits what
     // names a child before the child.
     let mut named: Vec<*const Expr> = Vec::new();
     let mut found = false;
     walk_nested_calls(statements, &mut |value| match &value.kind {
-        ExprKind::ChildEndpoint { child, .. } | ExprKind::ChildEndpointOf(child) => {
+        ExprKind::ChildEndpoint { operation, child } => {
             named.push(&**child);
+            if *operation == EndpointOperation::DeltaValue {
+                found |= wanted(&child.ty, true);
+            }
         }
+        ExprKind::ChildEndpointOf(child) => named.push(&**child),
         ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_) => {
-            found |= wanted(&value.ty) && !named.contains(&std::ptr::from_ref(value));
+            found |= !named.contains(&std::ptr::from_ref(value)) && wanted(&value.ty, false);
         }
         _ => {}
     });

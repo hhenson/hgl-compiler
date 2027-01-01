@@ -54,11 +54,17 @@ const TABLE_READERS: &[&str] = &[
 const WRITTEN_FORMS: &[(&str, usize)] = &[
     // EXPR-9: braces with pairs are a dictionary where its type,
     // `dict<K, V>`, is expected (#2266).
-    ("constant.rs", 49),
+    // CTRL-10, OPS-1, NUM-1: keep the intermediate operand types of
+    // written unary and binary chains when typing a conditional arm.
+    // UNIT-13, TYPE-10, TYPE-14: check the written list lengths of
+    // named constants, including present children of a nullable list.
+    ("constant.rs", 53),
     // TYPE-18: `type(e)` does not evaluate `e`. TYPE-5: a constructor
     // evaluates the defaults it leaves out.
     ("constant/left_out.rs", 2),
-    ("constant/parts.rs", 17),
+    // TYPE-5, UNIT-13: detect keyed struct literals when recording folded
+    // constants, including when an enclosing expression groups the braces.
+    ("constant/parts.rs", 19),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
     ("declared.rs", 2),
@@ -73,7 +79,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
     ("read.rs", 3),
-    ("read/applications.rs", 3),
+    // GEN-14: a rejected application is the first comparison of a
+    // written run, stopping at a grouped operand.
+    ("read/applications.rs", 4),
     ("read/declarations.rs", 2),
     ("read/forms.rs", 2),
     ("read/packs.rs", 1),
@@ -104,7 +112,8 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("hgl_program/src/declare.rs", 3),
     ("hgl_program/src/error_codes.rs", 1),
     ("hgl_program/src/resolve.rs", 6),
-    ("src/constant.rs", 5),
+    ("src/constant.rs", 4),
+    ("src/constant/parts.rs", 1),
     ("src/constant_terms.rs", 2),
     ("src/forms.rs", 7),
     ("src/laws.rs", 2),
@@ -128,7 +137,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
 /// predicate also makes its uses count. The token scan counts method
 /// calls and associated paths, including inside macros and via aliases.
 fn token_predicates() -> std::collections::HashSet<String> {
-    let file = syn::parse_file(include_str!("../../hgl_program/src/body/origin.rs"))
+    let file = syn::parse_file(include_str!("../../../hgl_program/src/body/origin.rs"))
         .expect("origin.rs parses");
     let mut names = std::collections::HashSet::new();
     for item in file.items {
@@ -669,7 +678,7 @@ fn reads_syntax(file: &str) -> bool {
     };
     of("hgl_program/src/body")
         || of("src/written")
-        || matches!(file, "src/boundary.rs" | "src/tests.rs")
+        || matches!(file, "src/boundary/mod.rs" | "src/tests/mod.rs")
 }
 
 /// The name of `file` in the tables of rows: without its `src/`.
@@ -1809,7 +1818,7 @@ mod tests {
     /// and each of those lines is still there.
     #[test]
     fn core_is_parsed_on_exact_lines_of_its_own_file() {
-        let text = include_str!("core_base.rs");
+        let text = include_str!("../core_base.rs");
         for line in CORE_PARSING {
             assert!(text.lines().any(|code| code.trim() == *line), "{line}");
         }

@@ -134,6 +134,13 @@ impl const fn advance_count(var value: i64) -> i64 {
 impl const fn advance_count<T>(value: T) -> i64 => 0
 fn wired(count: i64) -> i64 => advance_count(count)
 
+# EXPR-2, FN-15. The next operand reads the updated local.
+test a_call_in_an_expression {
+    var n = 5
+    assert advance_count(n) + n == 12
+    assert (n, advance_count(n)) == (6, 7)
+}
+
 # GEN-6j: a temporal callback needs a temporal candidate.
 operator adjust_tick<V>(f: fn(V) -> V, x: V) -> V
 impl const fn adjust_tick(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
@@ -317,11 +324,17 @@ impl const fn filled_in(cell: i64) -> bool => cell != 0
 const fn led_by_a_value<...Ts{1:*}>(row: tuple<...Ts>) -> bool
     requires each T in types(Ts) { filled_in(T) -> bool } => filled_in(row[0])
 
+# GEN-16, GEN-17b: only the first type needs a filled_in candidate.
+const FIRST: i64 = 0
+const fn first_filled<...Ts{1:*}>(row: ...Ts) -> bool
+    requires filled_in(Ts[FIRST]) -> bool => filled_in(row[0])
+
 const fn first_two<...As>(args: ...As) -> i64
     requires each A in types(As) { A == i64 } => args[0] + args[1]
 
 test an_operator_on_an_entry {
     assert led_by_a_value(("east", 0))
+    assert first_filled("east", false)
     assert first_two(2, 3, 4) == 5
 }
 
@@ -433,6 +446,20 @@ const fn has_text<...Ts>(cells: ...Ts) -> bool requires any T in types(Ts) { T =
 const fn text_after_id<...Us{2}>(cells: ...Us) -> bool
     requires each k in arg_keys(Us) { k == 0 || Us[k] == str } => has_text(...cells)
 
+# GEN-7c, FN-19b. The copied cells have the source types.
+const fn copy_text<...Us>(cells: ...Us) -> bool
+    requires any U in types(Us) { U == str } {
+    let copied = {for k in arg_keys(Us): cells[k]}
+    return has_text(...copied)
+}
+
+# GEN-7c, GEN-17, FN-19b. The tag supplies the required string input.
+const fn call_with_text<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R
+    requires any T in types(Ps) { T == str } => f(...args)
+const fn forward_tag<R, ...Ps, ...Us>(f: const fn(str, ...{Ps}) -> R, xs: ...Us) -> R =>
+    call_with_text(f, ...xs)
+const fn tag_count(tag: str, count: i64) -> i64 => count
+
 # GEN-3, GEN-7c, GEN-10a. A pair has a column after the identifier.
 const fn next_column<...Ts, const M: i64 = 0>(row: tuple<...Ts>) -> i64
     requires any k in arg_keys(Ts) { k == M + 1 } => M + 1
@@ -456,6 +483,8 @@ test forwarded_rows {
     assert text_cells(4, "west") == 1
     assert fixed_row((4, "west")) == 2
     assert text_after_id(1, "east")
+    assert copy_text(1, "east")
+    assert forward_tag(tag_count, "east", 2) == 2
     assert data_column((1, "east")) == 1
     assert total_weight(3, bid: 1, ask: 2) == 1.0
 }
@@ -512,3 +541,15 @@ const fn unresolved_sign() -> f64 {
     # expect-error(type, "generic.unresolved")
     return reciprocal()
 }
+
+# FN-8, CTRL-10, CTRL-13, EXPR-9: each argument supplies the type of its pack entry.
+const fn keep_values<...As{1:*}>(values: ...As) -> bool => true
+operator pack_condition<T>(input: T) -> bool
+impl const fn pack_condition<T>(input: T) -> bool => true
+impl fn pack_condition(input: i64) -> bool { when { return input > 0 } }
+fn pack_from_branch<T>(const input: T) -> bool {
+    let chosen = if pack_condition(input) { 1 }
+    return keep_values(1, if true { [1.5] } else { [chosen] })
+}
+# expect-error(type, "type.mismatch")
+fn incompatible_pack_branch() -> bool => pack_from_branch(1)

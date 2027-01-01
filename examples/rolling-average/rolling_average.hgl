@@ -17,6 +17,22 @@ fn last_three(reading: f64) -> rolling_window<f64, 3, 2> {
     when { return reading }
 }
 
+/** One reading that a window `T` took in, with the sensor that sent it (GEN-1a, TYPE-16). */
+struct Arrival<T> {
+    sensor: str
+    reading: delta<T>
+}
+
+/** Whether the arrival is above `limit`. */
+const fn is_above(arrival: Arrival<rolling_window<f64, 3, 2>>, limit: f64) -> bool =>
+    arrival.reading > limit
+
+test an_arrival_is_one_reading {
+    let arrival = Arrival<rolling_window<f64, 3, 2>>(sensor: "hall", reading: 21.5)
+    assert arrival.reading == 21.5
+    assert is_above(arrival, limit: 20.0)
+}
+
 /** Keep the first reading as a baseline (TIME-9, END-6). */
 fn baseline(reading: i64) -> rolling_window<i64, 2> {
     inject out
@@ -76,6 +92,17 @@ fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
 test count_only_connected_feeds {
     assert eval paired_count(a: [1.0], b: [2.0]) == [2]
     assert eval feed_count(feeds: null) == []
+}
+
+# TIME-7, TYPE-11. Only the arrivals accepted here enter the second window.
+fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
+    when all_valid(r) && valid(take) { if take { return r } }
+}
+fn accepted_mean(reading: f64, take: bool) -> f64 =>
+    mean_of(accepted_feed(feed(reading), take).kept)
+
+test a_skipped_reading_stays_out_of_the_average {
+    assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
 }
 
 /** How much warmer it is indoors, over every pair of `batches`. */

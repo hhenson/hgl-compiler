@@ -16,16 +16,18 @@ use super::{
     anonymous_arguments, anonymous_signature, reader_operand,
 };
 use crate::body::{GraphBody, Lowering};
-use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
+use crate::calls::{
+    DefaultValue, LeftOut, changes, changes_in_scope, left_out, may_fail, runtime_arguments,
+};
 use crate::instances::Instance;
 use crate::packs::Slot;
 use crate::reasons;
-use crate::selection::bind_expression;
+use crate::selection::{Site, bind_expression};
 use crate::services::ChannelInput;
 use crate::types::unwidened;
 use crate::work::{Work, note};
 
-/// EXPR-2: sequence even one argument that runs statements (EXPR-3).
+/// EXPR-2, FN-15: sequence even one argument that can write a place.
 #[derive(Default)]
 pub(super) struct Order {
     pub(super) failing: usize,
@@ -37,11 +39,18 @@ impl Order {
         self.failing > 1 || self.changing
     }
 
-    pub(super) fn include(&mut self, value: &Expr) -> bool {
+    pub(super) fn include(&mut self, site: &Site, value: &Expr) -> bool {
         self.failing += usize::from(may_fail(value));
-        let changing = changes(value);
+        let changing = changes_in_scope(site.program, site.locals, value);
         self.changing |= changing;
         changing
+    }
+
+    /// UNIT-7: defaults have their own locals. Only a block can introduce
+    /// a mutable place there, and it cannot change a caller's local.
+    pub(super) fn include_default(&mut self, value: &DefaultValue<'_>) {
+        self.failing += usize::from(may_fail(value));
+        self.changing |= changes(value);
     }
 }
 
@@ -265,7 +274,9 @@ impl Builder<'_, '_> {
         let mut order = Order::default();
         let mut path = None;
         let last_change = runtime_arguments(arguments)
-            .filter(|(position, arg)| !held.given.contains(position) && changes(&arg.value))
+            .filter(|(position, arg)| {
+                !held.given.contains(position) && changes_in_scope(program, site.locals, &arg.value)
+            })
             .map(|(position, _)| position)
             .last();
         for (position, argument) in runtime_arguments(arguments) {
@@ -373,7 +384,7 @@ impl Builder<'_, '_> {
                     false,
                 ));
             }
-            let changing = order.include(value);
+            let changing = order.include(self.site, value);
             if changing && given.is_none() && from.is_ok() {
                 bind_expression(&mut self.bound, value);
             }
@@ -424,7 +435,7 @@ impl Builder<'_, '_> {
             {
                 // SVC-3a: a `request` given as a function has its options
                 // with it.
-                order.include(timeout);
+                order.include(self.site, timeout);
                 Ok(self.ordinary(timeout))
             } else {
                 self.omitted(at, callee, declared, parameter, &mut order)
@@ -471,6 +482,7 @@ impl Builder<'_, '_> {
             received: None,
             graph: self.anonymous(callee),
             dispatch: None,
+            fold: self.fixed_fold(expr),
         };
         // GEN-6d, FN-17: convert the producer inside its graph, including
         // the child of a map, reduction or capture (MAP-1, RED-5, ERR-7).
@@ -547,7 +559,7 @@ impl Builder<'_, '_> {
                 if !matches!(ty.omission_removed(), Type::Signal)
                     && !matches!(default.kind, ExprKind::Literal(Value::Null)) =>
             {
-                order.include(&default);
+                order.include_default(&default);
                 let at = default.at;
                 // UNIT-8: a null makes only an input "whose type is written
                 // `T?`" never valid. That of an `atomic<V?>` is its constant.

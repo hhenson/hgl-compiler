@@ -281,6 +281,10 @@ class GivenBranches {
     }
 
     hgraph::SwitchBranchGraph close(Open& branch) {
+        // TIME-9a.1, FN-3: packing wires nodes in the branch, after the calls of its
+        // body have left theirs. They are no calls of the graph around: an equal
+        // constant there would be a connection of another wiring.
+        Calls scope(Calls::inputs(shaped_.sources, branch.takes_key));
         const hgraph::WiringPathScope path{*branch.child, branch.label};
         std::optional<hgraph::WiringPortRef> result;
         if constexpr (detail::holds_abstract<S>) {
@@ -309,6 +313,7 @@ class GivenBranches {
         if constexpr (!detail::holds_abstract<S>) {
             return detail::absent_branch<S>(wiring_, shaped_.sources);
         } else {
+            Calls scope(Calls::inputs(shaped_.sources));
             auto child = wiring_.child_wiring();
             std::vector<const detail::SchemaMeta*> schemas;
             // No spare room, as in `compose`: hgraph appends to it.

@@ -699,7 +699,9 @@ impl<'a> Printer<'a> {
                 format!("constant {value}: {}{silent}", self.ty(ty))
             }
             Wired::Silent { ty } => format!("silent {}", self.ty(ty)),
-            Wired::Struct { of, ty, operation } => {
+            Wired::Struct {
+                of, ty, operation, ..
+            } => {
                 let of = self.result(line, of);
                 format!("struct {operation:?} {of} as {}", self.ty(ty))
             }
@@ -1057,6 +1059,11 @@ impl<'a> Printer<'a> {
 
     fn reduction(&self, out: &mut String, indent: usize, reduction: &Reduction) {
         let mut line = Line::default();
+        let kind = match reduction.list.binding.ty.omission_removed() {
+            Type::Set(_) => "set",
+            Type::Dict { .. } => "dictionary",
+            _ => "list",
+        };
         let list = self.parent(&mut line, &reduction.list);
         let seed = reduction
             .seed
@@ -1069,7 +1076,7 @@ impl<'a> Printer<'a> {
             .map(|binding| self.binding(&mut line, binding))
             .collect();
         line.text = format!(
-            "{} = reduction list {list} seed {seed} member {} captures [{}] {}",
+            "{} = reduction {kind} {list} seed {seed} member {} captures [{}] {}",
             self.output(&reduction.gives),
             self.ty(&reduction.member),
             captures.join(", "),

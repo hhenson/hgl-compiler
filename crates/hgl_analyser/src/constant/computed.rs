@@ -17,6 +17,7 @@
 //! ([`ConstantValue::Choice`]) until an instance gives that (GEN-7).
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
@@ -31,9 +32,9 @@ use crate::body::terms::{
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
 use crate::hir::{BinaryOperator, UnaryOperator};
-use crate::program::{Binding, DeclarationKind, LocalKind, Role as FunctionRole};
-use crate::type_facts::{contains_query, symbolic};
-use crate::types::{Argument, Constant, ConstantValue, Scalar, Type};
+use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
+use crate::type_facts::symbolic;
+use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
 use hgl_source::FileId;
 
 /// How many calls, and choices an instance makes, one expression is
@@ -57,8 +58,10 @@ const COPIED: usize = 1 << 16;
 /// What following calls for one expression has used.
 #[derive(Default)]
 pub(super) struct Calls {
-    /// GEN-13: the default whose operators the typer checks separately.
-    pub(super) default_owner: Option<OwnerId>,
+    /// GEN-13, GEN-8c: the owner whose operators the typer checks separately.
+    pub(super) checked_owner: Option<OwnerId>,
+    /// CTRL-10, EXPR-6: expressions skipped while checking a generic argument.
+    skipped: Option<Rc<RefCell<Vec<Location>>>>,
     steps: Cell<usize>,
     nodes: Cell<usize>,
     copied: Cell<usize>,
@@ -68,6 +71,15 @@ pub(super) struct Calls {
 }
 
 impl Calls {
+    /// Record a skipped subtree in the argument, excluding called bodies.
+    pub(super) fn skip(&self, at: At, file: FileId) {
+        if self.checked_owner == Some(at.owner)
+            && let Some(skipped) = &self.skipped
+        {
+            skipped.borrow_mut().push(at.location(file));
+        }
+    }
+
     /// Adds `count` to `used`, or ends the reading past `limit`.
     fn spend(used: &Cell<usize>, count: usize, limit: usize) -> Result<(), Fault> {
         let total = used.get().saturating_add(count);
@@ -160,10 +172,45 @@ fn compute(
     default_owner: Option<OwnerId>,
     dictionary: bool,
 ) -> Result<Typed, Fault> {
-    Ok(
-        follow_calls(used, expected, scope, default_owner, dictionary)?
-            .unwrap_or_else(|| Typed::unevaluated(expected.cloned())),
-    )
+    Ok(follow_calls(
+        used,
+        expected,
+        scope,
+        Calls {
+            checked_owner: default_owner,
+            ..Calls::default()
+        },
+        dictionary,
+    )?
+    .unwrap_or_else(|| Typed::unevaluated(expected.cloned())))
+}
+
+/// EXPR-9: look inside calls too, even if the callee discards the argument.
+pub(crate) fn contains_braces(body: &OwnerBody, root: Use) -> bool {
+    super::contains_aggregate(body, root, super::Aggregate::Braces)
+}
+
+/// GEN-8c, CTRL-10, EXPR-6: follow the whole argument so guards see
+/// preceding lets. Only explicit decisions exclude a subtree, even if
+/// evaluation stops later at an error or an unknown value.
+pub(crate) fn skipped_in_argument(
+    used: (OwnerId, Use),
+    expected: Option<&Type>,
+    scope: &Scope,
+) -> Vec<Location> {
+    // Only braces need this second reading alongside the type check.
+    let body = scope.program.body_tree.owner(used.0);
+    if !contains_braces(body, used.1) {
+        return Vec::new();
+    }
+    let skipped = Rc::new(RefCell::new(Vec::new()));
+    let calls = Calls {
+        checked_owner: Some(used.0),
+        skipped: Some(skipped.clone()),
+        ..Calls::default()
+    };
+    let _ = follow_calls(used, expected, scope, calls, false);
+    skipped.take()
 }
 
 /// CTRL-10, LEX-12: distinguish a reading that reached the selected
@@ -173,11 +220,12 @@ fn follow_calls(
     used: (OwnerId, Use),
     expected: Option<&Type>,
     scope: &Scope,
-    default_owner: Option<OwnerId>,
+    calls: Calls,
     dictionary: bool,
 ) -> Result<Option<Typed>, Fault> {
     let at = super::at(scope.program, used)?;
-    if names(at, |at| runtime_name(at, scope)) {
+    let root = at.location(scope.file);
+    if names(at, |name| runtime_name(name, scope, root)) {
         return Err(Fault::NotConstant);
     }
     // What a part comes to with calls followed is not what an ordinary
@@ -189,10 +237,7 @@ fn follow_calls(
         left_out: RefCell::new(super::Followed::in_view(
             scope.constants.left_out.borrow().view(),
         )),
-        followed: Some(Calls {
-            default_owner,
-            ..Calls::default()
-        }),
+        followed: Some(calls),
         settled: scope.constants.settled.clone(),
         ..Constants::default()
     };
@@ -234,7 +279,13 @@ pub(super) fn of_constant(
     let Some(ty) = ty.filter(|_| scope.constants.followed.is_none()) else {
         return Ok(hold(None));
     };
-    let Ok(Some(read)) = follow_calls((at.owner, at.used), Some(ty), scope, None, false) else {
+    let Ok(Some(read)) = follow_calls(
+        (at.owner, at.used),
+        Some(ty),
+        scope,
+        Calls::default(),
+        false,
+    ) else {
         return Ok(hold(None));
     };
     if read.failed {
@@ -253,13 +304,8 @@ pub(super) fn of_constant(
 /// by its name included. `None` for any other.
 pub(super) fn settled(read: Typed, ty: &Type, scope: &Scope) -> Option<Typed> {
     let read = placed(read, ty, scope).ok()?;
-    let named = |value: &ConstantValue| {
-        matches!(
-            value,
-            ConstantValue::Named { .. } | ConstantValue::Unknown | ConstantValue::Parameter { .. }
-        )
-    };
-    (worked_out(&read.value) && !contains_query(&read.value, &named)).then_some(read)
+    (worked_out(&read.value) && !crate::type_facts::contains_unresolved_leaf(&read.value))
+        .then_some(read)
 }
 
 /// `read` as a value of `ty`, with the type its box holds (TYPE-8).
@@ -429,9 +475,18 @@ fn names(at: At, test: impl Fn(At) -> bool) -> bool {
 /// Whether `at` names a parameter or a local whose value is known only when
 /// the program runs. A generic parameter's is an instance's, and `scope`
 /// knows that of a pass over fields or pack keys (CTRL-12, CTRL-16).
-fn runtime_name(at: At, scope: &Scope) -> bool {
+fn runtime_name(at: At, scope: &Scope, root: Location) -> bool {
     match bound(at, scope) {
         Some((_, Binding::Local { at, kind })) => {
+            // CTRL-10: the evaluator binds each let inside this expression
+            // as it reaches it. An enclosing let remains a runtime read.
+            if *kind == LocalKind::Let
+                && root.file == at.file
+                && root.span.start <= at.span.start
+                && at.span.end <= root.span.end
+            {
+                return false;
+            }
             *kind != LocalKind::GenericParameter
                 && !scope.arguments.iter().any(|(given, _)| given == at)
                 && (scope.parameter)(*at).is_none()
@@ -895,7 +950,7 @@ pub(super) fn boolean_call(at: At, scope: &Scope) -> bool {
 
 /// TYPE-2: a date or clock property has type i64 even where the literal
 /// has no compile-time value. Check the property on its actual scalar.
-fn temporal_argument(at: At) -> Option<Scalar> {
+pub(super) fn temporal_argument(at: At) -> Option<Scalar> {
     let at = at.to(walk::ungrouped(at.body, at.used));
     let (base, member) = match at.term() {
         Term::Apply {
@@ -996,37 +1051,68 @@ type Omitted<'a> = (Location, Type, At<'a>);
 /// What the call `at` of a value function comes to, where `scope` follows
 /// calls. [`Fault::NotConstant`] for any other.
 pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
-    let Some(calls) = &scope.constants.followed else {
-        return Err(Fault::NotConstant);
-    };
     let (function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
+    let result = function
+        .type_of(function.body.root(Slot::Result), scope)
+        .ok_or(Fault::NotConstant)?;
+    let mut given = function.given(inputs)?;
+    invoke(&function, &result, scope, |_, parameter| {
+        let ty = function
+            .type_of(parameter.annotation, scope)
+            .ok_or(Fault::NotConstant)?;
+        let read = given
+            .next()
+            .ok_or(Fault::NotConstant)?
+            .1
+            .map(|used| held(at.to(used), Some(&ty), scope))
+            .transpose()?;
+        Ok((ty, read))
+    })
+}
+
+/// Bind the explicit and omitted parameters and charge the same budget
+/// whether the call receives written expressions or preselected operands.
+fn invoke(
+    function: &Function<'_>,
+    result: &Type,
+    scope: &Scope<'_>,
+    mut argument: impl FnMut(usize, &Binder) -> Result<(Type, Option<Typed>), Fault>,
+) -> Result<Typed, Fault> {
+    let calls = scope
+        .constants
+        .followed
+        .as_ref()
+        .ok_or(Fault::NotConstant)?;
     Calls::spend(&calls.steps, 1, STEPS)?;
     let body = function.body;
-    let result = (function.type_of(body.root(Slot::Result), scope)).ok_or(Fault::NotConstant)?;
     let root = At {
         owner: function.owner,
         body,
         used: body.root(Slot::Body).ok_or(Fault::NotConstant)?,
     };
-
     // EXPR-2, LEX-12: even unused arguments and lets evaluate every
     // element, including a zone whose offset only the run can supply.
     let mut locals: Vec<Local> = Vec::new();
     let mut left_out = Vec::new();
-    for (slot, (parameter, given)) in function.given(inputs)?.enumerate() {
+    for (slot, parameter) in body
+        .declaration
+        .configuration
+        .iter()
+        .chain(&body.declaration.parameters)
+        .enumerate()
+    {
         if !matches!(parameter.policy, Policy::Parameter | Policy::Configuration)
             || !matches!(parameter.passing, Passing::Ordinary | Passing::Const)
         {
             return Err(Fault::NotConstant);
         }
         let name = parameter.parameter_name().ok_or(Fault::NotConstant)?;
-        let ty = (function.type_of(parameter.annotation, scope)).ok_or(Fault::NotConstant)?;
         let declared = Location::new(function.file, name.span);
+        let (ty, given) = argument(slot, parameter)?;
         match given {
-            Some(used) => {
-                let read = held(at.to(used), Some(&ty), scope)?;
+            Some(read) => {
                 if read.failed || read.needs_offset {
-                    return Ok(passed_on(&read, &result));
+                    return Ok(passed_on(&read, result));
                 }
                 locals.push((declared, read));
             }
@@ -1052,9 +1138,71 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
         + CALL;
     let outer = calls.nodes.get();
     Calls::spend(&calls.nodes, nodes, NODES)?;
-    let read = evaluated(root, function.file, (locals, left_out), &result, scope);
+    let read = evaluated(root, function.file, (locals, left_out), result, scope);
     calls.nodes.set(outer);
     read
+}
+
+/// OPS-12: follow an already selected concrete comparison before typed
+/// bodies and defaults have been published. Use the ordinary call budget.
+pub(crate) fn selected_comparison(
+    program: &Program,
+    view: Option<crate::TestCandidateScope>,
+    candidate: (usize, usize),
+    operator: (usize, usize),
+    ty: &Type,
+    operands: [&ConstantValue; 2],
+) -> Result<ConstantValue, Fault> {
+    let constants = Constants {
+        followed: Some(Calls::default()),
+        ..Constants::default()
+    };
+    constants.see(view);
+    let mut scope = Scope {
+        program,
+        file: program.modules[candidate.0].files
+            [program.modules[candidate.0].declarations[candidate.1].file]
+            .file,
+        parameter: &|_| None,
+        arguments: &[],
+        type_packs: &[],
+        present: &[],
+        constants: &constants,
+    };
+    let mut function = Function::of(&scope, candidate).ok_or(Fault::NotConstant)?;
+    function.interface = Function::of(&scope, operator)
+        .ok_or(Fault::NotConstant)?
+        .interface;
+    scope.file = function.file;
+    let Detail::Callable(signature) = &program.modules[candidate.0].details[candidate.1] else {
+        return Err(Fault::NotConstant);
+    };
+    let result = signature.result.as_ref().ok_or(Fault::NotConstant)?;
+    // FN-20: the typed evaluator checks expectations. The early reader
+    // cannot run this body before those expectations are available.
+    if function
+        .body
+        .roots
+        .iter()
+        .any(|(slot, _)| matches!(slot, Slot::Expect(_)))
+    {
+        return Err(Fault::NotConstant);
+    }
+    let mut operands = operands.into_iter();
+    let read = invoke(&function, result, &scope, |slot, _| {
+        let parameter = signature.parameters.get(slot).ok_or(Fault::NotConstant)?;
+        let value = if !parameter.configuration && !parameter.has_default {
+            let value = operands.next().ok_or(Fault::NotConstant)?;
+            Some(Typed::of(value.clone(), Some(ty.clone())))
+        } else {
+            None
+        };
+        Ok((parameter.ty.clone(), value))
+    })?;
+    if read.failed {
+        return Err(Fault::Failed);
+    }
+    Ok(read.value)
 }
 
 /// EXPR-2, LEX-12: a call can propagate a failure or an offset lookup
@@ -1212,8 +1360,22 @@ fn decided(
             return Ok(End::Fails);
         }
         match guard.value {
-            ConstantValue::Bool(true) => return follow(Some(arm.body)),
-            ConstantValue::Bool(false) => {}
+            ConstantValue::Bool(true) => {
+                if let Some(calls) = &scope.constants.followed {
+                    for other in arms {
+                        if let Match::Boolean(test) = &other.test {
+                            calls.skip(at.to(*test), scope.file);
+                        }
+                        calls.skip(at.to(other.body), scope.file);
+                    }
+                }
+                return follow(Some(arm.body));
+            }
+            ConstantValue::Bool(false) => {
+                if let Some(calls) = &scope.constants.followed {
+                    calls.skip(at.to(arm.body), scope.file);
+                }
+            }
             guard if symbolic(&guard) && worked_out(&guard) => {
                 if let Some(calls) = &scope.constants.followed {
                     Calls::spend(&calls.steps, 1, STEPS)?;

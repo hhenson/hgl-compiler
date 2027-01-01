@@ -150,8 +150,16 @@ test a_size_from_a_field {
 }
 
 # GEN-5d, TYPE-10: a nullable pair keeps its null at an unsized parameter.
-const fn missing_batch(xs: list<i64>?) -> bool => xs == null
+# UNIT-8: an omitted argument keeps the default pair's null.
+const NO_BATCH: list<i64, 2>? = null
+const fn missing_batch(xs: list<i64>? = NO_BATCH) -> bool => xs == null
 const fn missing_pair(pair: list<i64, 2>?) -> bool => missing_batch(pair)
+
+test optional_pairs {
+    assert missing_batch()
+    assert missing_pair(null)
+    assert !missing_pair([1, 2])
+}
 
 struct LimitsByRule {
     if: i64
@@ -241,6 +249,20 @@ test an_empty_literal_beside_nested_collections {
     assert maybe_levels(false)
 }
 
+# EXPR-9, TYPE-14: the nullable tuple position supplies the block's place.
+test a_null_block_in_a_list_of_tuples {
+    let rows: list<tuple<i64, i64?>> = [(1, { null }), (1, 1)]
+    assert rows[0][1] == null
+}
+
+# EXPR-9, TYPE-14, GEN-7: a sibling that waits for the instance places no null.
+const fn takes_rows<...Ps>(rows: list<tuple<...Ps>>) -> bool => true
+fn unplaced_null<T>(const input: T) -> bool {
+    let lots = if picks_shape(input) { 1 }
+    # expect-error(type, "null.context_type")
+    return takes_rows([(lots, null), (lots, 1)])
+}
+
 # GEN-1a, TYPE-16: a window publishes a single arrival as its delta.
 const fn arrival<T>(change: delta<T>) -> delta<T> => change
 
@@ -259,6 +281,26 @@ const fn has_change<T>(x: Changes<i64, T>?) -> bool => x != null
 
 test a_window_in_a_delta_position {
     assert !has_change<rolling_window<f64, 3>>(null)
+}
+
+# GEN-17: a negative index counts from the end of the pack.
+const LAST: i64 = -1
+struct Ending<...Ts> { change: delta<Ts[LAST]> }
+
+test a_member_from_the_end {
+    let ending = Ending<i64, rolling_window<f64, 3>>(change: 2.5)
+    assert ending.change == 2.5
+}
+
+# TYPE-11, TYPE-16: the samples of a window beside its newest arrival.
+struct Sampled<T> {
+    samples: T
+    newest: delta<T>
+}
+const fn newest_sample(change: delta<Sampled<rolling_window<f64, 3>>>) -> f64? => change.newest
+
+test samples_beside_an_arrival {
+    assert newest_sample(delta<Sampled<rolling_window<f64, 3>>>(samples: 1.5, newest: 2.5)) == 2.5
 }
 
 # TYPE-16a: a generic field takes the delta type of its argument.
@@ -422,8 +464,31 @@ test hidden_window {
     assert b.n == 7
 }
 
+# TYPE-9, TIME-9: a null withdraws each child until it publishes again.
+fn optional_first(rows: list<i64>?) -> i64 => rows[0]
+fn optional_entry(book: dict<str, i64>?) -> i64 => book["bid"]
+
+test nullable_collection_children {
+    assert eval optional_first(rows: [[3], null, [7]]) == [3, _, 7]
+    assert eval optional_entry(book: [{"bid": 4}, null, {"bid": 9}]) == [4, _, 9]
+}
+
+# TYPE-9, TIME-9: each position of a list of optional quotes has its own null.
+fn first_ask(quotes: list<Quote?>) -> i64 => quotes[0].ask
+fn first_of_two(quotes: list<Quote?, 2>) -> i64 => quotes[0].ask
+fn quotes_complete(quotes: list<Quote?>) -> bool { when { return all_valid(quotes) } }
+
+test optional_quotes_in_a_list {
+    let quote = Quote(bid: 1, ask: 3)
+    assert eval first_ask(quotes: [[quote, null], [null, quote], [quote]]) == [3, _, 3]
+    assert eval first_of_two(quotes: [[quote, null], [null, quote], [quote, quote]]) == [3, _, 3]
+    assert eval quotes_complete(quotes: [[], [null], [quote, null]]) == [true, true, true]
+}
+
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
+# TYPE-14: a plain quote is taken where an optional one is expected.
+fn bid_as_optional(quote: Quote) -> i64 => optional_bid(quote)
 fn optional_ask(q: Quote?) -> i64 {
     when valid(q.ask) { return q.ask }
 }
@@ -434,10 +499,23 @@ fn optional_spread(q: Quote?) -> i64 {
     }
 }
 
+# OPS-2, FN-11, TIME-9: a quote with one side waits, and a null is compared as null.
+fn quotes_match(a: Quote?, b: Quote?) -> bool => a == b
+fn quotes_differ(a: Quote?, b: Quote?) -> bool => a != b
+
+test two_optional_quotes {
+    let whole = Quote(bid: 1, ask: 3)
+    assert eval quotes_match(a: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null, _], b: [whole, _, _, null]) ==
+        [_, true, false, true]
+    assert eval quotes_differ(a: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null, _], b: [whole, _, _, null]) ==
+        [_, false, true, false]
+}
+
 test a_struct_and_an_atomic {
     assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
     assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [_, 1, _]
+    assert eval bid_as_optional(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval optional_ask(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 3, _]
     assert eval optional_spread(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 2, _]
 }
@@ -536,8 +614,9 @@ fn copy_node(n: Node<i64>) -> Node<i64> => n
 
 test a_nullable_link {
     let end = Node<i64>(value: 2)
-    let start = Node<i64>(value: 1, next: end)
-    assert eval copy_node([end, start, end]) == [end, start, end]
+    # LEX-10: `start` is reserved for the lifecycle hook.
+    let head = Node<i64>(value: 1, next: end)
+    assert eval copy_node([end, head, end]) == [end, head, end]
 }
 
 # TYPE-6: a struct holds its own kind through an atomic.
@@ -697,6 +776,8 @@ fn rest_or_none(entry: atomic<tuple<i64, str>?>) -> str {
     }
 }
 fn later_of(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
+# GEN-21h, TIME-9: the selected position has no value during null.
+fn optional_tail(pair: list<i64, 2>?) -> list<i64, 1> => pair[1:]
 fn newest_pair(prices: list<f64, 3>) -> list<f64, 2> => prices[-2:]
 fn first_few(sizes: list<i64>, count: i64) -> list<i64> => sizes[:count]
 fn top_of(levels: list<i64, 3>, const depth: i64) -> list<i64> => levels[:depth]
@@ -717,6 +798,7 @@ test slices {
     assert eval name_of(row: [(1, "a"), (2, "b")]) == ["a", "b"]
     assert eval rest_or_none(entry: [(1, "a"), null]) == ["a", "none"]
     assert eval later_of(row: [(1, "a", 2.0)]) == [("a", 2.0)]
+    assert eval optional_tail(pair: [[1, 2], null, [3, 4]]) == [[2], _, [4]]
     assert eval newest_pair(prices: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
     assert eval first_few(sizes: [[1, 2, 3], _], count: [_, 2]) == [_, [1, 2]]
     # The third level is not taken, so its tick is none of the slice's.
@@ -830,6 +912,11 @@ fn or_null(quantity: i64) -> i64? {
     return p
 }
 fn present(p: i64?) -> i64 => not_null(p)
+# FILT-5: a nullable collection passes on what changed.
+fn present_pair(rows: list<i64, 2>?) -> list<i64, 2> => not_null(rows)
+fn present_list(rows: list<i64>?) -> list<i64> => not_null(rows)
+fn present_set(rows: set<i64>?) -> set<i64> => not_null(rows)
+fn present_rows(rows: dict<str, i64>?) -> dict<str, i64> => not_null(rows)
 
 fn entry_listed(prices: dict<str, i64>) -> bool {
     when all_valid(prices) {
@@ -865,6 +952,10 @@ test connections {
     assert eval failed(quantity: [300, 250]) == [false, true]
     assert eval or_null(quantity: [300, 250]) == [3, null]
     assert eval present(p: [1, null, 2]) == [1, _, 2]
+    assert eval present_pair(rows: [[1, 2], null]) == [[1, 2], _]
+    assert eval present_list(rows: [[1], null]) == [[1], _]
+    assert eval present_set(rows: [{1,}, null]) == [{1,}, _]
+    assert eval present_rows(rows: [{"a": 1}, null, {"b": 2}]) == [{"a": 1}, _, {"b": 2}]
 }
 
 test value_code {
@@ -999,6 +1090,46 @@ test any_type_that_is_a_shape {
     assert eval main_shape_area(shapes: [{"main": dot}, {"main": circle}]) == [0.75, 12.5]
 }
 
+# GEN-1c, GEN-7, CTRL-10. The type of `later` settles in each instance. It widens
+# the trio to a parent of both branches, as the written result type checks.
+operator picks_shape<T>(input: T) -> bool
+impl const fn picks_shape<T>(input: T) -> bool => false
+impl fn picks_shape(input: i64) -> bool { when { return input > 0 } }
+struct ShapeTrio<T> {
+    first: T
+    second: T
+    third: T
+}
+const fn any_shape() -> Shape => Square(area: 9.0, side: 3.0)
+fn shape_trio<T>(const input: T, const squared: bool) -> ShapeTrio<Shape> {
+    let disc = Round(area: 3.0, radius: 1.0)
+    let later = if picks_shape(input) { any_shape() }
+    let trio = ShapeTrio(first: disc, second: if squared { Square(area: 4.0, side: 2.0) } else { disc }, third: later)
+    return trio
+}
+fn mixed_trio() -> ShapeTrio<Shape> => shape_trio(1, true)
+
+struct Tagged<T> : Shape { tag: T }
+fn tagged_trio<T>(const input: T) -> ShapeTrio<Shape> {
+    let later = if picks_shape(input) { any_shape() }
+    let trio = ShapeTrio(
+        first: Tagged(area: 1.0, tag: 0.5),
+        second: {
+            let side = 3.0
+            Tagged(
+                area: {
+                    let half = side * side / 2.0
+                    half + half
+                },
+                tag: 1,
+            )
+        },
+        third: later,
+    )
+    return trio
+}
+fn whole_tag_trio() -> ShapeTrio<Shape> => tagged_trio(1)
+
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
 const fn is_round<T>(shape: T, round: bool = T is Round) -> bool => round
 
@@ -1017,7 +1148,8 @@ struct Square : Shape { side: f64 }
 # EXPR-34, TYPE-14, FN-12: omission leaves the held shape intact.
 fn hook_radius<T>(shape: atomic<T>?) -> f64 requires T is Shape {
     when valid(shape) {
-        if shape is Round { return shape.radius }
+        let held: Shape? = shape
+        if held is Round { return held.radius }
         return 0.0
     }
 }
@@ -1121,7 +1253,7 @@ fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)
 const fn measure(sample: ShapeSample) -> f64 => held_radius(sample.shape)
 fn lifted_radius(circle: Round) -> f64 => measure(ShapeSample(label: "a", shape: circle))
 
-# EXPR-34.9: a complete connection cast to its abstract parent.
+# EXPR-34.9, TYPE-9: a connection cast to its abstract parent has the parent's fields.
 fn has_shape(shape: Shape?) -> bool => shape != null
 fn cast_parent(circle: Round) -> bool => has_shape(circle as Shape)
 
@@ -1144,6 +1276,7 @@ test the_struct_a_graph_is_given {
     assert eval fixed_sample(sample: ShapeSample(label: "a", shape: circle)) == [2.0]
     assert eval lifted_radius(circle: [circle]) == [2.0]
     assert eval cast_parent(circle: [circle]) == [true]
+    assert eval cast_parent(circle: [delta<Round>(radius: 2.0), delta<Round>(area: 12.5)]) == [_, true]
 }
 
 const BID: str = "bid"
@@ -1468,7 +1601,10 @@ struct OrderedPart<T> { value: T }
 impl const fn compare_<T>{ordered: requires lt_(T, T) -> bool}(a: OrderedPart<T>, b: OrderedPart<T>) -> CmpResult
     requires compare_(T, T) -> CmpResult => a.value <=> b.value
 
+const fn account_match<const Matches: bool>() -> bool => Matches
+
 test comparison_order {
+    assert account_match<(Account(id: 7) == Account(id: 7))>()
     assert Account(id: 7) == Account(id: 7)
     assert Account(id: 7) != Account(id: 9)
     assert (Account(id: 7) <=> Account(id: 9)) == .unordered

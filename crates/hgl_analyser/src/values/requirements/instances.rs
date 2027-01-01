@@ -727,18 +727,21 @@ pub(in crate::values) struct InstanceCallRejections {
 impl InstanceCallRejections {
     /// GEN-7p: report graph faults that name the making instances and
     /// tell the other checks at the calls that make the instance, with
-    /// `message` at their graph destinations.
+    /// `message` at their graph destinations. `body` is the instance's.
     pub(in crate::values) fn graph_reports(
         &mut self,
         program: &Program,
         chain: &InstanceChain,
         selecting: &[values::candidates::Selecting],
+        body: &[hir::Stmt],
         (reports, message): (&Diagnostics, &str),
         diagnostics: &mut Diagnostics,
     ) {
         let mut elsewhere = Diagnostics::new();
         for report in reports.as_slice() {
-            if diagnostics.as_slice().contains(report) {
+            if diagnostics.as_slice().contains(report)
+                || unresolved_there(body, diagnostics, report)
+            {
                 continue;
             }
             // GEN-7i: a bound that settles in a graph names the same
@@ -820,6 +823,39 @@ impl InstanceCallRejections {
             emit_instance_report(report, &paths, diagnostics);
         }
     }
+}
+
+/// GEN-8, ERR-9: true where the declaration of `body` already says that the
+/// call of `report` leaves the same parameters unresolved. A call that waits
+/// for nothing is judged there, at its callee's name, and each instance finds
+/// it open again. A report inside one of its arguments is of another call.
+fn unresolved_there(body: &[hir::Stmt], diagnostics: &Diagnostics, report: &Diagnostic) -> bool {
+    let mut told: Vec<Location> = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|existing| {
+            contains_location(report.primary, existing.primary)
+                && values::reports::same_unresolved(existing, report)
+        })
+        .map(|existing| existing.primary)
+        .collect();
+    if told.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    hir::walk_statements(body, &mut |value| {
+        if value.at == report.primary
+            && let ExprKind::Call { arguments, .. } = &value.kind
+        {
+            found = true;
+            told.retain(|&at| {
+                !arguments
+                    .iter()
+                    .any(|argument| contains_location(argument.value.at, at))
+            });
+        }
+    });
+    found && !told.is_empty()
 }
 
 /// An argument or setting that became a connection can point at the
@@ -1084,7 +1120,7 @@ pub(in crate::values) fn argument_fails(
                 &constant.value,
                 &given,
                 known,
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
             );
             let Some(unvalued) = unvalued else {
                 continue;
@@ -1606,7 +1642,7 @@ pub(in crate::values) fn given_in(
         Argument::Constant(constant) => Argument::Constant(Constant {
             text: constant.text.clone(),
             value: program.specialize_constant(
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
                 constants,
                 &constant.value,
                 map,

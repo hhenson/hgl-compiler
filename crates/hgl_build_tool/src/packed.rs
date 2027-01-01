@@ -63,6 +63,8 @@ pub(crate) enum Suite {
     FullParallel,
     /// Run the serial SDK integration list.
     Integration,
+    /// Run the isolated ordinary runtime build used for nightly and release runs.
+    ReleaseRuntime,
 }
 
 #[derive(Clone, Copy)]
@@ -108,6 +110,7 @@ fn sdk_plan(suite: Suite, standalone: bool, split: bool) -> Vec<Job> {
         Suite::Full => plan.push(Job::Harness("--full")),
         Suite::FullParallel => plan.push(Job::Harness("--full-parallel")),
         Suite::Integration => plan.push(Job::Harness("--integration")),
+        Suite::ReleaseRuntime => plan.push(Job::Harness("--release-runtime")),
     }
     plan
 }
@@ -129,7 +132,9 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         .parse::<std::num::NonZeroUsize>()?
         .get();
     let report = programs::Report::from_env()?;
-    let parallel = jobs > 1 && !report.is_retry() && !matches!(suite, Suite::Integration);
+    let parallel = jobs > 1
+        && !report.is_retry()
+        && !matches!(suite, Suite::Integration | Suite::ReleaseRuntime);
     let plan = sdk_plan(suite, standalone.is_some(), report.enabled || parallel);
     children::watch()?;
     // Full suites bypass sharing. Selective retries still share
@@ -368,6 +373,10 @@ fn sdk_plan_keeps_serial_retry_order() {
     assert_eq!(ids(Suite::FullParallel, true, true), ["sdk:full-parallel"]);
     assert_eq!(ids(Suite::Integration, false, true), ["sdk:integration"]);
     assert_eq!(ids(Suite::Integration, true, false), ["sdk:integration"]);
+    assert_eq!(
+        ids(Suite::ReleaseRuntime, true, false),
+        ["sdk:release-runtime"]
+    );
 }
 
 /// The steps of `tests.toml`, for the tests of how the gate is split.
@@ -435,7 +444,6 @@ fn split_steps_cover_the_packed_gate() {
                     "{name} does not run on {trigger}"
                 );
             }
-            assert!(step.get("paths").is_none(), "{name} has a path filter");
             let (_, selection) = step["run"]
                 .as_str()
                 .unwrap()

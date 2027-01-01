@@ -2,6 +2,10 @@
 
 analyser: partial
 
+- A direct fixed-list pack entry returned to its matching result uses the entry's delta admission, with the instance supplying the entry type (FN-19, TIME-1, #5176).
+- A direct `return q` or `out.quote = q` passes a non-`ref` composite input on to a matching place, including a nullable one. Like `delta_value(q)`, it needs ordinary admission (TIME-1, TIME-4).
+- The shared rejection list excludes only `quote_without_admission` for hgl_core#726. Pinned Core expects a whole read for this direct return.
+
 - After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
   A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.
 - For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).
@@ -19,6 +23,7 @@ analyser: partial
 
 lowering: partial
 
+- Plans designation observation for a fixed-list input returned or assigned directly to a matching result, including a passive input (TIME-10, #5176).
 - Lowers whole output writes and returns in written handlers to `Publish` (#3296).
 - Plans writes and invalidations of fields and fixed positions alongside
   their typed statements, including computed indices (#4547).
@@ -26,17 +31,26 @@ lowering: partial
 
 hgraph: partial
 
+- A direct fixed-list input, including a fitted pack entry, passes on only its current delta to a result of the same type. The reader samples a new designation with its position losses (TIME-10). A wake with no entry delta writes nothing (#5176).
+- A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
-- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
-- Left: compute one net change for the remaining output shapes (END-5, #2026: A3 a struct, a tuple, a fixed list and a dictionary's entry that is one; A4 an unsized list, a window and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. A direct input of the result type, `return book` or `out = book`, passes on its delta (#5171). Other forwarding cases remain under #2417.
+- Left: compute one net change for the remaining output shapes (END-5, #2026, A4: an unsized list, a window, a result with one of these in it, and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
 - A scalar, enum, nullable or atomic struct result with multiple writes holds the last value or a clear
   until the handlers finish, including on failure (END-4, END-5, ERR-8, #4837). An equal write ticks.
   A published null is a value. A write then a clear on an invalid result stays silent.
+- A struct, tuple, fixed list or nullable result with parts holds the writes of each part until the handlers
+  finish, including on failure: single fields and positions, a whole value, and a clear of a part or of the whole
+  meet in one change (END-3 to END-5, END-11, ERR-8, #5198). Each part is then set once, or invalidated once
+  where it held a value on entry. One written and cleared on an invalid result stays silent. Tests:
+  `demo.cancelled_parts`, `part_writes_tests.cpp`. The design is in `docs/design/delta-builder.md`.
+- Writes of fields and tuple positions that no two writes share, with no clear in the node, publish as they
+  are made: each place is written once.
 - A scalar or nullable `out` read in a `when` sees the latest write in the evaluation or the retained value.
   This includes a null test after an assignment (TIME-1, TYPE-15, #4837). A read in `stop` sees the last published value.
-- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where the nested leaves are one endpoint (#4702): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, and of an entry that is or holds a struct, a tuple, a list or a window (#2026).
+- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where an evaluation can hold the entry's writes (#4702, #5198): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, of a part of an entry, and of an entry that is or holds a growing list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
   EXPR-3). An index or a key is evaluated before the value. A new key is added.
@@ -53,20 +67,22 @@ hgraph: partial
   another write or withdrawal.
 - A whole value or an empty delta makes an invalid `list<V, 0>` valid and
   ticks, including in a cycle after an invalidation. A repeat while valid is quiet.
-- A set, or a dictionary whose nested leaves are one endpoint (a scalar, a set, an atomic, an enum, a
-  result, an error or a nullable), that one evaluation can write more than once holds its writes, and gives
+- A set, or a dictionary, but for one with a growing list or a window in its entries, that one evaluation can write more than once holds its writes, and gives
   hgraph their net change once, when the handlers have ended, before a failure is passed on (END-5, ERR-8, #4702).
   What it holds follows the keys written, not the number of writes.
 - The count is the static maximum along one evaluation path through the selected `when` handlers: `return`,
-  `out = value` and `out[key] = value` each count one, and so does `invalidate(out)`. Runtime condition
+  `out = value` and `out[key] = value` each count one, and so does an `invalidate` of `out` or of a part of it. Runtime condition
   conjuncts count in short-circuit order before the body. Actions already taken still count along paths that
   continue into later handlers after a conjunct fails. A `return` ends its path, so two handlers that each only
   return count one. A read of `out` counts nothing, by a native that borrows it too (TIME-9): no `endpoint<T>`
   parameter is `var` (FN-15).
-- A node with fewer than two publishes at the write.
-- Left for #2026, and written directly: a dictionary with tuples, structs, lists or windows in its entries (A3,
-  A4), and a `ref` result (A4). A dictionary of nullable structs or tuples publishes each write in order
-  through its entries (A3).
+- A node with fewer than two publishes at the write, but for one that asks `last_modified` of a part of `out` (TIME-9, #4602).
+- An entry that is a struct, a tuple or a fixed list holds the writes of each part. Removed
+  and set again with fewer fields, its key is in `updated` alone, and the entry's delta has the lost fields in
+  `removed` (TYPE-16i, #5198). The target writes no dictionary of nullable structs, tuples or lists yet (TYPE-9).
+  A write that fails for what its delta names leaves the writes before it as they were (ERR-8, TYPE-16f).
+- Left for #2026, and written directly: a dictionary with growing lists or windows in its entries, and a `ref`
+  result (A4).
 - A key removed and set again in one evaluation starts a new entry, held or written directly: a
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
@@ -106,7 +122,7 @@ hgl-rust: partial
 - The hand-wired dictionary accumulates writes, removals, deltas and invalidations per evaluation. Replacing an entry preserves its fields’ pre-cycle history across repeated walks. Mixed whole and partial writes to hand-wired records track each nested field from its first write in the evaluation (#3860). General nested collection writes and emission remain open.
 - A generated node writes one entry of a dictionary, a whole set or dictionary of
   scalars, or a change of one, and invalidates it or an entry. A write after that
-  fails (#4599).
+  fails (#4599). So it does with a result that is a scalar or a nullable one (#5224).
 - Where the entry is a struct, a tuple or a fixed list, it writes the entry or one part,
   and passes on an input of that type. A part that is not written keeps its value and
   its time. An entry removed and given again in part has lost the others (#4608).

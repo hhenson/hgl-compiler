@@ -2,18 +2,22 @@
 
 analyser: partial
 
-- For FN-20, `len` counts characters of a `str`, list entries, distinct set members and dictionary keys (`known_constants.rs`, tested in `expected_calls.rs`). Projected keys and `bytes` remain unsupported.
+- For FN-20, `len` counts characters of a `str`, list entries, distinct set members and dictionary keys (`known_constants.rs`, tested in `expected_calls.rs`). The same reader handles Core's private `_list_len`, `_set_len` and `_dict_len` (#5147). Projected keys and `bytes` remain unsupported.
 
 hgraph: done
 
 - `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
+- The three private collection lengths bind the same size providers, including
+  the window view for lifted list length (#5147).
 
 hgl-rust: partial
 
 - The shared cases check `len` of text in Unicode code points and bytes in
   octets. Emission for these types waits.
-- Value code reads the length of a list and of a window (#4507). A lifted `len`, and
-  that of a set or dictionary, still wait.
+- Value code reads the length of lists, windows, sets and dictionaries. The
+  three private collection lengths use the same readers (#5147). List length
+  lifts over windows, and that of a set or a dictionary over its connection (#5199).
+  Other lifted collection lengths still wait.
 
 ## COLL-2
 
@@ -33,8 +37,8 @@ hgraph: done
 hgl-rust: partial
 
 - Value code uses the same membership lookup for `has` and `_set_has`
-  on a local set or through an input view (#5127). Lifted calls and
-  `any` keys remain unsupported.
+  on a local set or through an input view (#5127), and a lifted `has` of a set or a
+  dictionary (#5199). `any` keys remain unsupported.
 
 ## COLL-4
 
@@ -42,11 +46,21 @@ hgraph: done
 
 - `remove` of a dictionary and of a set, through a `var` place as `append` (#1337).
 
+hgl-rust: partial
+
+- `remove` from a local (#5199) and from a place inside one (#5212). One that a nullable
+  leads to remains unsupported.
+
 ## COLL-5
 
 hgraph: done
 
 - Lifted `len` and `has` in a graph, and `remove` rejected with a connection (#1337).
+
+hgl-rust: partial
+
+- Lifted `len` and `has` of a set or a dictionary of scalars, and of a dictionary of
+  structs, tuples or fixed lists, which waits until each entry is whole (#5199).
 
 ## COLL-6
 
@@ -106,3 +120,8 @@ hgraph and hgl-rust: partial
   member types with equality on one field. The targets still lack HGL
   projected set keys (TYPE-25, #3966). Rust value sets currently scan their
   members for a match.
+
+hgl-rust: partial
+
+- In value code a key can be a tuple, a struct or a nullable or a list in one, compared by all its
+  parts (#5199). A connection takes scalar keys alone.

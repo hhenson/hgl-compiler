@@ -1,4 +1,4 @@
-//! MAP-1, RED-5: turn the analyser's selected callback into a child graph.
+//! MAP-1, RED-3, RED-5: turn the analyser's selected callback into a child graph.
 //! Written arguments belong to the parent. The child sees only its boundary
 //! positions, including the enclosing values an anonymous function captures.
 
@@ -8,10 +8,14 @@ use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, ValueCategory};
 use hgl_analyser::{DeclarationKind, Detail, INTERFACE_PATH, Program, Type};
 use hgl_diagnostics::Location;
 
+use super::readers::Collector;
 use super::{Builder, Held, Operand, Unwritten, Wired, anonymous_arguments};
-use crate::calls::{self, KeyedMapInput, KeyedMapProblem, keyed_map_call, ordered_list_reduction};
+use crate::calls::{
+    self, KeyedMapInput, KeyedMapProblem, fixed_list_reduction, keyed_map_call,
+    ordered_list_reduction,
+};
 use crate::reasons;
-use crate::selection::{Captures, Graph, Output, Step, bind_expression};
+use crate::selection::{Captures, Graph, Output, Site, Step, bind_expression};
 use crate::statement::Statement;
 
 /// A value or connection supplied by the enclosing graph (FN-3, FN-14).
@@ -133,20 +137,21 @@ impl KeyedMap {
     }
 }
 
-/// A growing-list ordered fold over a child graph (RED-5).
+/// A fold over a child graph (RED-3, RED-4, RED-5). It is grouped from the left over a
+/// list or a set, and in any way over the values of a dictionary.
 #[derive(Clone, Debug)]
 pub struct Reduction {
     /// The reduction call.
     pub at: Location,
-    /// The list to visit.
+    /// The list, set or dictionary to visit.
     pub list: Parent,
     /// The initial accumulator, including any TYPE-14 view.
     pub seed: Option<Parent>,
-    /// RED-3: use position zero as the first accumulator on a nonempty list.
+    /// RED-3, RED-4: start from the first member of a nonempty collection.
     pub tree: bool,
     /// RED-2: publish gaps as null before applying the step guard.
     pub gaps_as_null: bool,
-    /// The type of one list member.
+    /// The type of one member.
     pub member: Type,
     /// Enclosing inputs after the accumulator and member (FN-14).
     pub captures: Vec<Binding>,
@@ -154,6 +159,30 @@ pub struct Reduction {
     pub child: Graph,
     /// The final accumulator.
     pub gives: Output,
+}
+
+/// What core's own fold over a list of a fixed size combines its members with (RED-3,
+/// RED-5). Core writes that fold in HGL, and the call that has this names its instance. A
+/// target that does not write all of the body folds with this instead: from the first
+/// valid member or the seed, in the order of the positions.
+#[derive(Clone, Debug)]
+pub struct FixedFold {
+    /// The source position of the list among the call's arguments ([`Input::written`]).
+    ///
+    /// [`Input::written`]: super::Input::written
+    pub items: usize,
+    /// That of the seed or the identity, which a tree can leave out.
+    pub zero: Option<usize>,
+    /// RED-3: start from the first valid member. The ordered form starts from its seed.
+    pub tree: bool,
+    /// The type of one member.
+    pub member: Type,
+    /// What is accumulated, and the type of the result.
+    pub accumulator: Type,
+    /// Enclosing inputs after the accumulator and member (FN-14).
+    pub captures: Vec<Binding>,
+    /// The graph combining the accumulator and member.
+    pub child: Graph,
 }
 
 /// The refusal of a map that is one of core's, and cannot be bound.
@@ -396,12 +425,22 @@ impl Builder<'_, '_> {
         let accumulator = &bound[0].value.ty;
         let member = bound[1].value.ty.clone();
         let items = fold.items;
+        // RED-6: the identity of a set or of a dictionary's values can be nullable even
+        // when the member is not.
+        let set = matches!(
+            arguments[items].value.ty.omission_removed(),
+            Type::Set(_) | Type::Dict { .. }
+        );
         let mut supply = |i: usize| {
             let v = &arguments[i].value;
             self.parent(
                 i,
                 v,
-                Some(if i == items { &v.ty } else { accumulator }),
+                Some(if i == items || set {
+                    &v.ty
+                } else {
+                    accumulator
+                }),
                 held,
                 i != items && fold.seed_widened,
             )
@@ -431,6 +470,42 @@ impl Builder<'_, '_> {
             },
         })));
         Ok(Operand::Temp { name })
+    }
+
+    /// The combiner of `value`, where that calls core's own fold over a list of a fixed
+    /// size. `None` for any other call, and where the combiner has no lowered form: the
+    /// fold's own body says so.
+    pub(super) fn fixed_fold(&self, value: &Expr) -> Option<Box<FixedFold>> {
+        let fold = fixed_list_reduction(self.site.program, value)?;
+        let ExprKind::Call { arguments, .. } = &fold.combiner.kind else {
+            unreachable!("RED-5 binds a call")
+        };
+        let [accumulator, member] = [0, 1].map(|slot| arguments[slot].value.ty.clone());
+        let given = vec![(0, Some(accumulator.clone())), (1, Some(member.clone()))];
+        // The instance of the fold has the combiner too. So this one numbers no input
+        // variant of a node (ERR-12), which would show in every target.
+        let readers = Collector::default();
+        let site = Site {
+            readers: &readers,
+            ..*self.site
+        };
+        let mut apart = Builder::new(&site);
+        let (child, captures) = apart.callback(fold.combiner, given, true, true).ok()?;
+        let captured = captures.iter().all(|capture| capture.from.is_ok());
+        let (_, call) = child.call();
+        let written = !matches!(call.what, Wired::Alias { of: Err(_) });
+        if !apart.steps.is_empty() || !captured || !written || !readers.is_empty() {
+            return None;
+        }
+        Some(Box::new(FixedFold {
+            items: fold.items,
+            zero: fold.zero,
+            tree: fold.tree,
+            member,
+            accumulator,
+            captures,
+            child,
+        }))
     }
 
     // FN-14: close over the enclosing locals before entering the child's

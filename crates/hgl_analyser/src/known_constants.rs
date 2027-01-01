@@ -23,8 +23,8 @@ use crate::hir::{
 };
 use crate::program_tables::ConstInputFault;
 use crate::{
-    Argument as GenericArgument, Binding, ConstantValue, Detail, Program, Role, Scalar, Signature,
-    Type,
+    Argument as GenericArgument, Binding, ConstantValue, Detail, GenericKind, Program, Role,
+    Scalar, Signature, Type,
 };
 
 /// A declaration: its module and its place there.
@@ -1562,17 +1562,77 @@ fn equal_values(left: &Expr, right: &Expr) -> Option<ConstantValue> {
     Some(ConstantValue::Bool(equal))
 }
 
-/// COLL-1: true for one of core's own candidates of its `len`.
+/// COLL-1, CORE-11: core's public candidates and private native length functions.
 fn is_core_length(program: &Program, callee: &Callee) -> bool {
-    let Callee::Candidate {
-        operator, module, ..
-    } = callee
-    else {
+    let Some((module, declaration)) = callee.declaration() else {
         return false;
     };
-    program.core() == Some(*module)
-        && operator.0 == *module
-        && program.modules[operator.0].declarations[operator.1].name == "len"
+    if program.core() != Some(module) {
+        return false;
+    }
+    if let Callee::Candidate { operator, .. } = callee {
+        return operator.0 == module
+            && program.modules[module].declarations[operator.1].name == "len";
+    }
+    is_private_collection_length(program, module, declaration)
+}
+
+/// COLL-1, CORE-11, NATIVE-7: whether this Core declaration has the private
+/// collection length contract used by constant evaluation and lowering.
+pub fn is_private_collection_length(program: &Program, module: usize, declaration: usize) -> bool {
+    if program.core() != Some(module) {
+        return false;
+    }
+    let declared = &program.modules[module].declarations[declaration];
+    if declared.exported
+        || declared.test_only
+        || declared.kind != crate::DeclarationKind::NativeFunction(Role::Value)
+        || !matches!(
+            declared.name.as_str(),
+            "_list_len" | "_set_len" | "_dict_len"
+        )
+    {
+        return false;
+    }
+    let Detail::Callable(signature) = &program.modules[module].details[declaration] else {
+        return false;
+    };
+    let [parameter] = signature.parameters.as_slice() else {
+        return false;
+    };
+    if parameter.var
+        || parameter.reference
+        || parameter.constant
+        || parameter.configuration
+        || parameter.pack.is_some()
+        || parameter.has_default
+        || signature.reference
+        || signature.result != Some(Type::Scalar(Scalar::I64))
+    {
+        return false;
+    }
+    // GEN-8: match the binders by position, regardless of their spelling.
+    let binds = |ty: &Type, generic: &crate::GenericParameter| {
+        generic.kind == GenericKind::Type
+            && matches!(ty, Type::Parameter { at, .. } if *at == generic.at)
+    };
+    match (
+        declared.name.as_str(),
+        &parameter.ty,
+        signature.generics.as_slice(),
+    ) {
+        (
+            "_list_len",
+            Type::List {
+                element,
+                size: None,
+            },
+            [item],
+        )
+        | ("_set_len", Type::Set(element), [item]) => binds(element, item),
+        ("_dict_len", Type::Dict { key, value }, [k, v]) => binds(key, k) && binds(value, v),
+        _ => false,
+    }
 }
 
 /// A user's named candidate can run value code. Fold only the checked
@@ -1823,7 +1883,7 @@ fn comparison_answer(program: &Program, expression: &Expr) -> Option<(BinaryOper
 }
 
 /// Put the operands in the selected compare_ candidate's parameter slots.
-fn comparison_call(
+pub(crate) fn comparison_call(
     program: &Program,
     answer: &Answer,
     [left, right]: [Expr; 2],
@@ -1888,6 +1948,19 @@ fn comparison_call(
         ty,
         category: ValueCategory::Value,
         widened: false,
+    })
+}
+
+/// OPS-12: use a comparison outcome in a Boolean comparison.
+pub(crate) fn comparison_truth(operator: BinaryOperator, member: &str) -> Option<bool> {
+    Some(match operator {
+        BinaryOperator::Equal => member == "equivalent",
+        BinaryOperator::NotEqual => member != "equivalent",
+        BinaryOperator::Less => member == "less",
+        BinaryOperator::LessEqual => matches!(member, "less" | "equivalent"),
+        BinaryOperator::Greater => member == "greater",
+        BinaryOperator::GreaterEqual => matches!(member, "greater" | "equivalent"),
+        _ => return None,
     })
 }
 

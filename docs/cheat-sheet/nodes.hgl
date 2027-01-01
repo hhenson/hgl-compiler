@@ -286,6 +286,11 @@ fn dropped(prices: rolling_window<i64, 2>) -> i64 {
         if is_ok(gone) { return gone.value }
     }
 }
+# TYPE-11, ERR-14, GEN-7. A duration window can tick on departure alone.
+fn arrival_at<const W: duration>(d: dict<str, rolling_window<i64, W, 1s>>) -> i64? {
+    when modified(d["a"]) { return delta_value(d["a"]) }
+}
+
 # END-3, END-9. Arrivals can be read before the minimum.
 fn arrived(prices: rolling_window<i64, 2>) -> i64 {
     when modified(prices) {
@@ -515,19 +520,54 @@ fn saved_level(q: Level) -> Level {
         return saved
     }
 }
-fn forwarded_level(q: Level) -> Level { when { return q } }
+fn forwarded_level(q: Level) -> Level { when { return delta_value(q) } }
+# TIME-1, TIME-7. Both a matching return and a nullable field pass on the change.
+fn relay_level(q: Level) -> Level { when { return q } }
+struct LevelBook { quote: Level? }
+fn publish_level(q: Level) -> LevelBook {
+    inject out
+    when { out.quote = q }
+}
+fn relayed_bid(price: f64) -> f64 => publish_level(relay_level(bid_first(price))).quote.bid
 fn snapshot(price: f64) -> Level => saved_level(bid_first(price))
 fn changes_only(price: f64) -> Level => forwarded_level(bid_first(price))
 
 test a_snapshot_and_a_forwarded_change {
+    assert eval relayed_bid([1.0, 5.0, 2.0]) == [1.0, 5.0, 2.0]
     assert eval snapshot([1.0, 5.0, 2.0]) == [_, Level(bid: 5.0, ask: 6.0), delta<Level>(bid: 2.0, ask: 6.0)]
     assert eval changes_only([1.0, 5.0, 2.0]) == [delta<Level>(bid: 1.0), Level(bid: 5.0, ask: 6.0), delta<Level>(bid: 2.0)]
 }
 
 # TYPE-14, TIME-9a.3. An omitted list never publishes a length.
 struct Recent { prices: rolling_window<i64, 2> }
+# TIME-7, TIME-9, TYPE-11. The field is valid on tick one. Its window needs two samples.
+fn forward_recent(r: Recent) -> Recent { when all_valid(r) && all_valid(r.prices) { return r } }
+fn forwarded_rise(price: i64) -> i64 => risen(forward_recent(Recent(prices: last_two(price))).prices)
 fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
 
 test a_list_of_window_structs {
+    assert eval forwarded_rise([1, 3, 6]) == [_, _, 3]
     assert eval recent_count(xs: null) == []
+}
+
+# FN-19, TIME-1, TIME-7: ordinary admission suffices to relay a fixed list.
+fn relay_first_pair<...As>(wake: i64, items: ...As) -> list<i64, 2> {
+    when { return items[0] }
+}
+
+fn relay_pair(wake: i64, first: list<i64, 2>) -> list<i64, 2> =>
+    relay_first_pair(wake, first)
+
+test a_packed_pair_passes_on_only_its_change {
+    assert eval relay_pair(wake: [1, 2, 3, 4], first: [
+        delta<list<i64, 2>>(updated: {0: 7}),
+        _,
+        delta<list<i64, 2>>(updated: {1: 9}),
+        _,
+    ]) == [
+        delta<list<i64, 2>>(updated: {0: 7}),
+        _,
+        delta<list<i64, 2>>(updated: {1: 9}),
+        _,
+    ]
 }

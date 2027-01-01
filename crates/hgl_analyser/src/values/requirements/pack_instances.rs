@@ -98,27 +98,11 @@ pub(super) fn judged(
     }
     sources.sort_unstable_by_key(|at| (at.file, at.span.start));
     sources.dedup();
-    // GEN-17c: stated_pack already includes the limit from an excluded
-    // position, e.g. each j in arg_keys(Us) { j != 7 }.
-    let bounded = |source: &Location| {
-        bounded_except(program, *source, |condition| {
-            let node = condition.condition_term();
-            let Some((view, name)) = node.iteration_domain().and_then(super::pack_view) else {
-                return false;
-            };
-            let Some((operand, false)) = quantified_operand(&node) else {
-                return false;
-            };
-            let high = (place.caller_pack)(*source).lengths().1;
-            view.bare_name() == Some("arg_keys")
-                && matches!(program.binding_of(name.owner, name.used), Some(Binding::Local { at, .. }) if at == source)
-                && !keyed_by_name(program, *source)
-                && high
-                    .zip(operand.whole_number())
-                    .is_some_and(|(high, limit)| high <= limit)
-        })
-    };
-    if sources.is_empty() || !sources.iter().all(bounded) {
+    if sources.is_empty()
+        || !sources
+            .iter()
+            .all(|source| bounded_source(program, source, place))
+    {
         return (names && judge_empty(place, judge) == Some(false)).then_some(None);
     }
     let Some(lengths) = lengths(program, condition, (generics, &varied), &sources, place) else {
@@ -223,6 +207,26 @@ pub(super) fn judged(
     found
 }
 
+/// GEN-17c: a stated pack bound can already exclude a quantified position.
+fn bounded_source(program: &Program, source: &Location, place: &Told) -> bool {
+    bounded_except(program, *source, |condition| {
+        let node = condition.condition_term();
+        let Some((view, name)) = node.iteration_domain().and_then(super::pack_view) else {
+            return false;
+        };
+        let Some((operand, false)) = quantified_operand(&node) else {
+            return false;
+        };
+        let high = (place.caller_pack)(*source).lengths().1;
+        view.bare_name() == Some("arg_keys")
+            && matches!(program.binding_of(name.owner, name.used), Some(Binding::Local { at, .. }) if at == source)
+            && !keyed_by_name(program, *source)
+            && high
+                .zip(operand.whole_number())
+                .is_some_and(|(high, limit)| high <= limit)
+    })
+}
+
 /// The packs of the body that stand among the types of `pack`.
 fn sources_of(pack: &TypePackArgument) -> impl Iterator<Item = Location> + '_ {
     (pack.types.iter()).filter_map(|ty| pack.element_source(ty).0)
@@ -235,7 +239,8 @@ pub(in crate::values) fn without_empty(
     empty: &dyn Fn(Location) -> bool,
 ) -> Option<TypePackArgument> {
     // GEN-32: keys that the call gives are as many as the types.
-    if pack.reflected.is_some() || pack.keys_from_arguments || !pack.holds_its_source() {
+    // GEN-17a: an empty reflected suffix still leaves the fixed inputs.
+    if pack.keys_from_arguments || !pack.holds_its_source() {
         return None;
     }
     let leaves = |ty: &Type| pack.element_source(ty).0.is_some_and(empty);

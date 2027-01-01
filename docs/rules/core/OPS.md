@@ -16,10 +16,10 @@ hgraph: done
 hgl-rust: partial
 
 - The shared text and byte cases check concatenation and text repetition, including
-  the negative-count failure. Text and byte storage and emission still wait.
+  the negative-count failure. Value code writes both.
 - The native table covers unzoned temporal arithmetic, including `date + time`,
-  shifts and differences, and duration arithmetic. Temporal emission and
-  zoned operations (V3b) still wait.
+  shifts and differences, and duration arithmetic, which value code and lifted calls
+  write. Zoned operations (V3b) still wait.
 
 ## OPS-2
 
@@ -41,7 +41,7 @@ analyser: partial
 
 lowering: partial
 
-- A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own (`hgl_lower::wire::reads`).
+- A graph's `==` or `!=` of a nullable scalar, tuple or struct connection with null, or with a second connection of its type, is a read step of its own (`hgl_lower::wire::reads`).
 - `hgl_lower::equality` plans the structural `==` of two ordinary values: how each part is compared, at every depth, and the function that a program declares for a part's type (#4683). A result and a type that holds itself have no plan. The hgraph target does not read it yet.
 - Left: the forms the `hgraph` entry lists.
 
@@ -124,7 +124,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The native table binds `date` to `datetime` and `datetime` to `date` through
-  UTC. Both directions have shared cases. Temporal emission still waits.
+  UTC. Both directions have shared cases.
+- Value code converts a member of an enum and a value of parts to `str` (FMT-5).
 
 ## OPS-5
 
@@ -158,15 +159,13 @@ hgraph: done
 
 hgl-rust: partial
 
-- The tenor conversion uses TEN-9 text. Emitting `tenor` and `str` values
-  remains open.
-- The temporal natives convert a date to UTC midnight and an instant to its
-  UTC date. The cases cover instants on both sides of the epoch. Temporal
-  emission still waits.
-- Writes the five infallible lifted conversions between `i64`, `f64` and
-  `bool`. Shared cases also test scalar text, UTF-8 conversions, round-tripping
-  integers and octets, and rounded conversions. The emitter still needs text,
-  byte, enum, nullable and result types for these other conversions.
+- Value code converts `i64`, `f64`, `bool`, `str`, `date` and `datetime`, decodes and
+  encodes UTF-8, and writes the text of an enum, a nullable, a list, a set, a dictionary
+  and a tuple. The five infallible conversions between `i64`, `f64` and `bool` also lift.
+- Shared cases test scalar text, UTC conversions on both sides of the epoch, UTF-8,
+  integers and octets, and rounded conversions.
+- Left: a `tenor`, an enum from and to `i64`, `f64` to `i64`, and integers from and to
+  `bytes`.
 
 ## OPS-7
 
@@ -187,8 +186,10 @@ hgl-rust: partial
   `convert.invalid` for unrepresentable numbers or invalid numeric and Boolean
   text. Shared cases also check `convert.invalid` for malformed UTF-8 and
   invalid integer and byte conversions. Tests check the unsigned overflow
-  message against pinned core. Emission still needs rounding, nullable, text,
-  byte, enum and result types.
+  message against pinned core.
+- Value code writes the conversions of a `str` to `i64`, `f64` and `bool` and of `bytes` to
+  `str`. The `result` keeps its error, and a read of it as T fails at the read.
+- Left: `rounding` and `nan`, and the conversions of an enum and of integers and `bytes`.
 
 ## OPS-8
 
@@ -205,8 +206,9 @@ hgl-rust: partial
 
 - The numeric and UTF-8 bodies distinguish `.error` result data from escaping
   `.fail` failures. The byte helpers honor size, byte order and signedness.
-  Emission still needs rounding, nullable NaN sentinels, text, byte and result
-  types, and the enum and configuration inputs for integer and byte conversions.
+- Value code writes `.error` and `.fail` of the conversions of text. A `.fail` fails at the
+  conversion.
+- Left: `rounding`, `nan`, `size`, `order` and `signed` in written code.
 
 ## OPS-9
 
@@ -236,8 +238,8 @@ hgraph: done
 hgl-rust: partial
 
 - The shared cases check unzoned arithmetic with range checking, ties rounded
-  to the even microsecond, and a date shifted from midnight. Temporal
-  emission and zoned arithmetic (V3b) still wait.
+  to the even microsecond, and a date shifted from midnight. Value code and lifted
+  calls write it. Zoned arithmetic (V3b) still waits.
 
 ## OPS-11
 
@@ -258,7 +260,8 @@ analyser: partial
 - Admits Core's comparison defaults and guarded native equality fallback. An otherwise unconstrained generic body states `eq_(T, T) -> bool` for `a == b`; a stated `compare_(T, T) -> CmpResult` also supplies equality and inequality. A generic body asks for ordering separately with a requirement such as `lt_(T, T) -> bool` (GEN-7, GEN-16, GEN-44).
 - Requirement tests keep every supplied result or nullable operand whole across concrete and generic candidates; required calls cannot materialize implicit reads. Ordinary comparisons still select payload reads, and an integer literal compared with a result stays `i64` before widening (ERR-12, ERR-15, GEN-5). Core's nullable mixed-tuple guard is tracked separately as hgl_core#212.
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
-- Left: full comparison-default conformance and native outcome-reader execution (#1050).
+- A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
+- Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial
 
@@ -309,7 +312,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
-- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). General comparison calls, abstract structs and dictionary order remain open.
+- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). A dictionary looks a key up after the values of the key before it are compared, so a failure there is not passed over. General comparison calls, abstract structs, dictionary order and a comparison that finds an `f64` key or set member, also in a field, remain open.
 
 ## OPS-15
 

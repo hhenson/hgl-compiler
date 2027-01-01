@@ -1054,7 +1054,10 @@ fn partial_pack_reports_where_it_is_declared() {
             &[NULL, NULL],
         ),
         (list, "f([(chosen, 1)])", &[]),
-        (list, "f([(chosen, null), (chosen, 1)])", &[MISMATCH]),
+        (list, "f([(chosen, null), (chosen, 1)])", &[NULL]),
+        (list, "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+        // GEN-7: an instance can make the first position nullable.
+        (list, "f([(null, 1), (chosen, 1)])", &[]),
         (
             list_and_tuple,
             "f([(chosen, null)], (chosen, 1))",
@@ -1565,6 +1568,30 @@ fn a_late_value_decides_the_pack() {
             ("1", "f((1, []), 1, [])", &[EMPTY, EMPTY]),
         ],
     );
+}
+
+/// EXPR-9, CTRL-10, CTRL-13: branches must agree before a conditional
+/// can supply an inferred value pack entry, including beside a partial tuple.
+#[test]
+fn value_pack_rejects_conditional_branches_of_two_types() {
+    for (declaration, prefix) in [
+        ("const fn f<...Ps>(xs: ...Ps) -> bool => true", "1"),
+        (TUPLE_AND_VALUES, "(1, []), 1"),
+    ] {
+        let good = format!("f({prefix}, if true {{ [1] }} else {{ chosen }})");
+        let bad = "if true { [1.5] } else { [chosen] }";
+        let bare = format!("f({prefix}, {bad})");
+        let block = format!("f({prefix}, {{ {bad} }})");
+        check_both_codes(
+            declaration,
+            &[
+                // In the graph only the first branch has a type at first (#5218).
+                ("1", &bare, &[MISMATCH]),
+                ("1", &block, &[MISMATCH]),
+                ("[1]", &good, &[]),
+            ],
+        );
+    }
 }
 
 /// EXPR-9, GEN-2b, TYPE-10: a connected entry fixes the length when
@@ -2300,10 +2327,23 @@ fn partial_pack_reports_an_entry_inside_a_list() {
             ("1", "f([(chosen, null)])", &[NULL]),
             ("1", "f([(chosen, []), (1, null)])", &[EMPTY, NULL]),
             ("1", "f([({ let k = 1\n null }, 1)])", &[NULL]),
-            ("1", "f([(1, { null }), (1, 1)])", &[MISMATCH]),
+            // EXPR-9, TYPE-14 (#2102): the sibling's `i64` is no place for a null.
+            ("1", "f([(1, { null }), (1, 1)])", &[NULL]),
+            // GEN-7: a sibling that waits gives the null no place either.
+            ("1", "f([(chosen, null), (chosen, 1)])", &[NULL]),
+            ("1", "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+            ("1", "f([(1, 1), (chosen, if true { null })])", &[NULL]),
+            ("1", "f([(chosen, (1, null)), (chosen, (1, 1))])", &[NULL]),
+            // The instance settles the position before it judges this null.
+            ("1", "f([(null, 1), (chosen, 1)])", &[NULL]),
             ("1", "f([(1, { [] }), (1, [1])])", &[]),
             ("1", "f([(1, 2), (true, 2)])", &[MISMATCH]),
         ],
+    );
+    // TYPE-14: a nullable one gives the same null its place.
+    check_both_codes(
+        "const fn maybe() -> i64? => 1\nconst fn f<...Ps>(a: list<tuple<...Ps>>) -> bool => true",
+        &[("maybe()", "f([(null, 1), (chosen, 1)])", &[])],
     );
 }
 

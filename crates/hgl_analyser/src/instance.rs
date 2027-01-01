@@ -1670,7 +1670,7 @@ fn place_callee(
         Argument::Constant(c) => Argument::Constant(Constant {
             text: c.text.clone(),
             value: instance.program.specialize_constant(
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
                 &constants,
                 &c.value,
                 instance.types,

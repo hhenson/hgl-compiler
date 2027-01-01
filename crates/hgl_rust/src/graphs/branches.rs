@@ -12,10 +12,11 @@
 //! that it takes has its name again, for the wire that `outer` or `held` brought in. An
 //! ordinary value is captured as any value of a closure is.
 //!
-//! A selection has one result or none: a scalar, an enum, a struct, a tuple, a list of
-//! a fixed length, or a set or a dictionary of scalars. That of a struct leaves its
-//! branch as the wires of its fields ([`Apart`]), since the engine has one form for
-//! whatever has parts, and is a `StructWire` again after the selection.
+//! A result of a selection is a scalar, an enum, a nullable of one, a struct, a tuple, a
+//! list of a fixed length, an `atomic` composite, a set of scalars, or a dictionary of
+//! scalars or of composites. That of a struct leaves its branch as the wires of its fields
+//! ([`Apart`]), since the engine has one form for whatever has parts, and is a
+//! `StructWire` again after the selection. Several results are in `results`.
 
 use std::fmt::Write as _;
 
@@ -27,8 +28,8 @@ use hgl_lower::selection::{Branch, Form, Key, Output, Selection};
 
 use super::structs::{silent_wires, struct_of};
 use super::{STR, Writer, composite_input, indent, keyword, scalar_type, single_type};
-use crate::collections::Keyed;
-use crate::composites::{Shape, port_type};
+use crate::collections::{Entries, Keyed};
+use crate::composites::{Shape, nullable_scalar, port_type, together};
 use crate::program::place;
 use crate::windows::Window;
 
@@ -42,7 +43,7 @@ pub(super) struct Apart {
 }
 
 /// The Rust that makes `made` outside the graph's frame, in a box (RUN-4).
-fn stored(made: &str) -> String {
+pub(super) fn stored(made: &str) -> String {
     format!("::hgl_engine::composite::stored(|| {made})")
 }
 
@@ -50,34 +51,20 @@ impl Writer<'_> {
     /// CTRL-2, CTRL-13, CTRL-15: `selection`, of whose branches the engine runs
     /// the one that the key selects. `ends` as for the statements around it.
     pub(super) fn selection(&mut self, selection: &Selection, depth: usize, ends: bool) -> String {
-        let Some(result) = self.selected(selection) else {
+        let Some(results) = self.selected(selection) else {
             return String::new();
         };
-        let result = result.as_ref();
+        if results.len() > 1 {
+            return self.several(selection, &results, depth);
+        }
+        let result = results.first();
         let key = self.operand(&selection.key, selection.key_at);
         let mut text = self.noted(depth);
-        // A failure in a branch leaves that branch's closure.
-        let left = format!("return {};", self.nothing(result, selection.at));
-        let abort = std::mem::replace(&mut self.abort, left);
         let apart = result.filter(|ty| struct_of(ty).is_some()).map(|ty| Apart {
             silent: self.silent_struct(ty, selection.at),
             fields: self.apart("whole", ty),
         });
-        let apart = std::mem::replace(&mut self.apart, apart);
-        self.around.push(selection.at);
-        let (method, branches) = match selection.form {
-            Form::If => self.condition_branches(selection, result, depth),
-            Form::Switch => self.case_branches(selection, result, depth),
-        };
-        self.around.pop();
-        self.abort = abort;
-        self.apart = apart;
-        self.piece.engine.insert("Place");
-        let made = format!(
-            "wiring.{method}(const {{ &::hgl_engine::NodeDesc {{ name: {:?}, at: {} }} }}, {key}, {branches})",
-            selection.form.keyword(),
-            place(self.lowered, self.module, selection.at),
-        );
+        let made = self.host(selection, &results, apart, &key, depth);
         let made = match result.filter(|ty| struct_of(ty).is_some()) {
             Some(ty) => {
                 let whole = self.joined("whole", ty, selection.at);
@@ -86,20 +73,54 @@ impl Writer<'_> {
             None => made,
         };
         let gives = selection.gives.first();
-        // FN-3, RUN-4. A local or a temporary of a tuple or a list has it in storage of
-        // its own.
-        let made = match gives {
-            Some(Output::Var(local)) if self.boxed.contains(local) => stored(&made),
-            Some(Output::Value { ty, .. }) if composite_input(ty) => {
-                format!("&*{}", stored(&made))
-            }
-            _ => made,
-        };
+        let made = self.housed(gives, made);
         text.push_str(&self.placed(gives, false, &made, depth, ends));
         if !matches!(gives, Some(Output::Returned(_))) {
             text.push_str(&self.checked(depth));
         }
         text
+    }
+
+    /// The call of the engine that wires `selection`, whose connection is `key`, with a
+    /// closure for each branch. `apart` is what a branch makes of a struct that it returns.
+    pub(super) fn host(
+        &mut self,
+        selection: &Selection,
+        results: &[Type],
+        apart: Option<Apart>,
+        key: &str,
+        depth: usize,
+    ) -> String {
+        // A failure in a branch leaves that branch's closure.
+        let left = format!("return {};", self.nothing(results, selection.at));
+        let abort = std::mem::replace(&mut self.abort, left);
+        let apart = std::mem::replace(&mut self.apart, apart);
+        self.around.push(selection.at);
+        let (method, branches) = match selection.form {
+            Form::If => self.condition_branches(selection, results, depth),
+            Form::Switch => self.case_branches(selection, results, depth),
+        };
+        self.around.pop();
+        self.abort = abort;
+        self.apart = apart;
+        self.piece.engine.insert("Place");
+        format!(
+            "wiring.{method}(const {{ &::hgl_engine::NodeDesc {{ name: {:?}, at: {} }} }}, {key}, {branches})",
+            selection.form.keyword(),
+            place(self.lowered, self.module, selection.at),
+        )
+    }
+
+    /// FN-3, RUN-4. The connection `made` as what takes it has it: a local or a temporary
+    /// of a tuple or a list has it in storage of its own.
+    pub(super) fn housed(&self, gives: Option<&Output>, made: String) -> String {
+        match gives {
+            Some(Output::Var(local)) if self.boxed.contains(local) => stored(&made),
+            Some(Output::Value { ty, .. }) if composite_input(ty) => {
+                format!("&*{}", stored(&made))
+            }
+            _ => made,
+        }
     }
 
     /// What a branch gives of the connection `made` of its result: for a struct, the
@@ -113,42 +134,76 @@ impl Writer<'_> {
         }
     }
 
-    /// What a branch gives that has no value, for a selection whose result is `ty`
-    /// (CTRL-3).
-    fn nothing(&mut self, ty: Option<&Type>, at: Location) -> String {
-        match ty {
-            None => "wiring.replay::<()>(vec![])".to_owned(),
-            Some(ty) => match Shape::of(self.lowered.program, ty) {
-                Some(shape) => silent_wires(&shape),
-                None => self.silent(ty, at),
-            },
+    /// What a branch gives that has no value, for a selection whose results are of the
+    /// types `results` (CTRL-3).
+    fn nothing(&mut self, results: &[Type], at: Location) -> String {
+        let mut silent = |ty: &Type| match Shape::of(self.lowered.program, ty) {
+            Some(shape) => silent_wires(&shape),
+            None => self.silent(ty, at),
+        };
+        match results {
+            [] => "wiring.replay::<()>(vec![])".to_owned(),
+            [ty] => silent(ty),
+            several => {
+                let parts: Vec<_> = several.iter().map(silent).collect();
+                together(parts.into_iter())
+            }
         }
     }
 
-    /// The type of what `selection` gives, if it gives anything. `None` for one that is
-    /// not written, which is declined.
-    #[allow(clippy::option_option, reason = "a selection can give nothing")]
-    fn selected(&mut self, selection: &Selection) -> Option<Option<Type>> {
+    /// The types of what `selection` gives, in the order of [`Selection::gives`]. `None`
+    /// for one that is not written, which is declined.
+    fn selected(&mut self, selection: &Selection) -> Option<Vec<Type>> {
         let what = keyword(selection.form);
         let program = self.lowered.program;
+        // What one wire carries and is published whole.
+        let whole = |ty: &Type| {
+            single_type(ty).is_some()
+                || nullable_scalar(ty).is_some()
+                || (matches!(ty, Type::Atomic(_)) && port_type(program, ty).is_some())
+        };
         let gives = |ty: &Type| {
-            single_type(ty).is_some() || Keyed::of(ty).is_some() || Shape::of(program, ty).is_some()
+            whole(ty)
+                || Keyed::of(ty).is_some()
+                || Entries::of(program, ty).is_some()
+                || Shape::of(program, ty).is_some()
         };
-        let result = match selection.gives.as_slice() {
-            [] => Ok(None),
-            [output] => {
-                let ty = match output {
-                    Output::Var(local) => &self.types[*local],
-                    Output::Returned(ty) | Output::Value { ty, .. } => ty,
-                };
-                if gives(ty) {
-                    Ok(Some(ty.clone()))
-                } else {
-                    Err(format!("{what} that gives a connection of `{ty}`"))
-                }
+        let results: Vec<_> = selection
+            .gives
+            .iter()
+            .map(|output| match output {
+                Output::Var(local) => self.types[*local].clone(),
+                Output::Returned(ty) | Output::Value { ty, .. } => ty.clone(),
+            })
+            .collect();
+        let several = results.len() > 1;
+        // The engine tells what changed in each of several results by its stamp alone. A
+        // set or a dictionary among them would need its own change (TYPE-16).
+        let apart = |ty: &Type| whole(ty) || Shape::of(program, ty).is_some();
+        let result = match results.iter().find(|ty| !gives(ty)) {
+            Some(ty) => Err(format!("{what} that gives a connection of `{ty}`")),
+            None => match results.iter().find(|ty| several && !apart(ty)) {
+                Some(ty) => Err(format!(
+                    "{what} that gives more than one connection, one of them of `{ty}`"
+                )),
+                None => Ok(results),
+            },
+        };
+        // Rust resolves the type of several results as it does that of a struct.
+        let fits = |results: &[Type]| {
+            let shapes = results.iter().map(|ty| {
+                let shape = Shape::of(program, ty);
+                shape.unwrap_or(Shape::Leaf("()"))
+            });
+            results.len() < 2 || Shape::fits(shapes)
+        };
+        let result = result.and_then(|results| {
+            if fits(&results) {
+                Ok(results)
+            } else {
+                Err(format!("{what} that gives so many connections"))
             }
-            _ => Err(format!("{what} that gives more than one connection")),
-        };
+        });
         // A window has no value to hold where a branch starts (CTRL-2).
         let takes = |ty: &Type| {
             struct_of(ty).is_some()
@@ -179,7 +234,7 @@ impl Writer<'_> {
             Ok(_) if settles => {
                 format!("{what} that chooses an abstract struct for what follows it")
             }
-            Ok(result) => return Some(result),
+            Ok(results) => return Some(results),
         };
         self.decline(selection.at, refused);
         None
@@ -189,7 +244,7 @@ impl Writer<'_> {
     fn condition_branches(
         &mut self,
         selection: &Selection,
-        result: Option<&Type>,
+        results: &[Type],
         depth: usize,
     ) -> (&'static str, String) {
         let mut arms = [None, None];
@@ -199,7 +254,7 @@ impl Writer<'_> {
             };
             // CTRL-3: an omitted branch does no work.
             if holds || !branch.idle() {
-                let body = self.branch(selection, branch, result, depth);
+                let body = self.branch(selection, branch, results, depth);
                 arms[usize::from(!holds)] = Some(body);
             }
         }
@@ -213,7 +268,7 @@ impl Writer<'_> {
     fn case_branches(
         &mut self,
         selection: &Selection,
-        result: Option<&Type>,
+        results: &[Type],
         depth: usize,
     ) -> (&'static str, String) {
         let tab = indent(depth);
@@ -237,13 +292,13 @@ impl Writer<'_> {
                 Key::Unmatched => continue,
                 Key::Condition(_) => unreachable!("a `switch` has labels"),
             };
-            let body = self.branch(selection, branch, result, depth + 1);
+            let body = self.branch(selection, branch, results, depth + 1);
             let _ = writeln!(cases, "{tab}    cases.{label}{body});");
         }
         let _ = write!(cases, "{tab}}}");
         // CTRL-6: one with no label and no `default` has no closure that says what it
         // gives, and Rust has to be told.
-        let method = if result.is_none() {
+        let method = if results.is_empty() {
             "switch::<_, ::hgl_engine::Wire<()>>"
         } else {
             "switch"
@@ -256,7 +311,7 @@ impl Writer<'_> {
         &mut self,
         selection: &Selection,
         branch: &Branch,
-        result: Option<&Type>,
+        results: &[Type],
         depth: usize,
     ) -> String {
         let tab = indent(depth + 1);
@@ -325,7 +380,8 @@ impl Writer<'_> {
                     let source = self.operand(source, selection.at);
                     self.leaves(&source)
                 }
-                _ => self.nothing(result, selection.at),
+                sources if sources.len() > 1 => self.parted(sources, results, selection.at),
+                _ => self.nothing(results, selection.at),
             };
             text.push_str(&self.noted(depth + 1));
             let _ = writeln!(text, "{tab}{given}");

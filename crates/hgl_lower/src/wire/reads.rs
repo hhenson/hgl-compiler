@@ -26,7 +26,7 @@ pub enum ReadKind {
     /// a scalar (TYPE-2, TYPE-24).
     Property(usize),
     /// ERR-12: project the payload that a guard proved present, clearing the
-    /// output on null. That of a struct or a tuple is no read
+    /// output on null. A struct, tuple or collection uses a port selection
     /// ([`super::Selector::Payload`]).
     Present,
     /// OPS-2: equality (true) or inequality, with null or a second input.
@@ -281,8 +281,8 @@ pub fn property(value: &Expr) -> Option<&Expr> {
 }
 
 /// True where a connection of `ty` is compared by one reader: a nullable with
-/// null, and, where it has `another` connection beside it, one of a scalar or
-/// a tuple (OPS-2).
+/// null, and, where it has `another` connection beside it, one of a scalar, a
+/// tuple or a struct (OPS-2).
 fn compared(ty: &Type, another: bool) -> bool {
     // ERR-12, TYPE-9: a null test can inspect the held optional of an
     // atomic connection without expanding its payload into children.
@@ -293,8 +293,18 @@ fn compared(ty: &Type, another: bool) -> bool {
         return false;
     };
     match **payload {
-        Type::Scalar(_) | Type::Tuple(_) => true,
-        Type::Error | Type::Result { .. } | Type::Named { .. } => !another,
+        Type::Scalar(_)
+        | Type::Tuple(_)
+        | Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } => true,
+        Type::Error
+        | Type::Result { .. }
+        | Type::Named { .. }
+        | Type::List { .. }
+        | Type::Set(_)
+        | Type::Dict { .. } => !another,
         _ => false,
     }
 }

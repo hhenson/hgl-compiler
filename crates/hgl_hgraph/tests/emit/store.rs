@@ -357,9 +357,11 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
             concat!(
                 "application m.app\n",
                 "\n",
-                "fn held(pair: tuple<i64, i64>) -> tuple<i64, i64>? => pair\n",
+                "fn held(x: i64) -> tuple<list<i64>, i64>? { when { return null } }\n",
                 "\n",
-                "fn listed() -> tuple<i64, i64>? => held((1, 2))\n",
+                "fn seen(pair: tuple<list<i64>, i64>?) -> i64 { when { return 1 } }\n",
+                "\n",
+                "fn listed() -> i64 => seen(held(1))\n",
                 "\n",
                 "eval listed()\n",
             ),
@@ -372,7 +374,7 @@ fn an_application_that_needs_what_is_not_written_is_blocked() {
     // its result.
     assert_eq!(
         blocked.message,
-        "the hgraph target does not write a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected yet"
+        "the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet"
     );
     assert_eq!(application.source, None);
     assert!(

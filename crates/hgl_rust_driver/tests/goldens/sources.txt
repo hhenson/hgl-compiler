@@ -1,0 +1,121 @@
+target hgraph
+test demo.sources::a_state_from_one_yield_to_the_next
+eval 11
+cell 1 1
+cell 2 2
+cell 3 3
+ended
+passed
+test demo.sources::locals_outlive_a_yield
+eval 22
+cell 1 20
+cell 2 120
+cell 3 21
+cell 4 121
+ended
+passed
+test demo.sources::a_list_is_gone_through
+eval 26
+cell 1 5
+cell 2 3
+ended
+passed
+test demo.sources::a_time_that_has_passed
+eval 34
+cell 0 20
+ended
+eval 35
+ended
+eval 36
+cell 0 10
+cell 2 20
+ended
+passed
+test demo.sources::two_values_at_one_time
+eval 45
+broke yield.non_increasing_time
+eval 46
+broke yield.non_increasing_time
+passed
+test demo.sources::an_end
+eval 58
+cell 2 10
+cell 3 20
+ended
+eval 59
+cell 2 10
+ended
+passed
+test demo.sources::the_run_ends_it
+eval 64
+cell 1 1
+cell 2 1
+ended
+passed
+test demo.sources::a_failure_inside
+eval 73
+cell 1 1
+cell 2 3
+ended
+eval 74
+broke numeric.division_by_zero
+eval 75
+broke numeric.division_by_zero
+eval 76
+broke yield.negative_duration
+passed
+test demo.sources::start_and_stop
+eval 90
+cell 1 5
+cell 2 6
+ended
+eval 91
+broke numeric.division_by_zero
+passed
+test demo.sources::other_types
+eval 100
+cell 1 2.5
+cell 2 2.5
+ended
+eval 101
+cell 1 "x"
+ended
+eval 102
+cell 1 "a0"
+cell 2 "a1"
+ended
+passed
+test demo.sources::wholes_and_changes
+eval 126
+cell 0 1.5
+cell 1 1.75
+ended
+eval 127
+cell 0 delta<dict<str, i64>>(updated: {"a": 1}), holding {"a": 1}
+cell 1 delta<dict<str, i64>>(updated: {"b": 2}), holding {"a": 1, "b": 2}
+cell 2 delta<dict<str, i64>>(updated: {"b": 3}, removed: {"a",}), holding {"b": 3}
+ended
+eval 128
+cell 0 delta<set<str>>(added: {"a", "b"}), holding {"a", "b"}
+cell 1 delta<set<str>>(removed: {"a",}), holding {"b",}
+ended
+passed
+test demo.sources::a_source_in_a_branch
+eval 139
+cell 0 1
+cell 1 2
+cell 2 7
+cell 3 8
+cell 4 1
+cell 5 2
+cell 6 3
+ended
+passed
+test demo.sources::a_source_in_a_member
+eval 146
+cell 0 delta<dict<str, i64>>(updated: {"a": 11}), holding {"a": 11}
+cell 1 delta<dict<str, i64>>(updated: {"a": 12, "b": 21}), holding {"a": 12, "b": 21}
+cell 2 delta<dict<str, i64>>(updated: {"b": 22}, removed: {"a",}), holding {"b": 22}
+cell 3 delta<dict<str, i64>>(updated: {"b": 23}), holding {"b": 23}
+ended
+passed

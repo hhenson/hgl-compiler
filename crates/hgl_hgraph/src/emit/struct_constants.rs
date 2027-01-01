@@ -88,9 +88,9 @@ impl Emitter<'_> {
                 continue;
             }
             match part {
-                Type::List { element, .. } | Type::Dict { value: element, .. } => {
-                    pending.push(*element)
-                }
+                Type::List { element, .. }
+                | Type::Dict { value: element, .. }
+                | Type::Nullable(element) => pending.push(*element),
                 Type::Tuple(parts) => pending.extend(parts),
                 Type::Named { .. } if visited.insert(part.identity()?) => {
                     pending.extend(

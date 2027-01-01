@@ -231,6 +231,27 @@ fn held_inputs_are_named_without_rewiring() {
     ));
 }
 
+/// EXPR-2, FN-15: the graph must take the first configuration value
+/// before a later argument changes its local.
+#[test]
+fn a_var_call_sequences_graph_arguments() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn bump(var n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn configured(x: i64, const a: i64, const b: i64) -> i64 => x + a + b
+fn caller(x: i64, const initial: i64) -> i64 {
+    var n = initial
+    return configured(x, n, bump(n))
+}"#,
+    )]);
+    let at = At::new(&program, "caller", 1);
+    assert!(last(&at, 1).sequenced);
+}
+
 /// EXPR-2, FN-7: an argument block forces sequencing. Only a call
 /// with a result discards a connection.
 #[test]
@@ -948,6 +969,7 @@ fn atomic_input(shape: atomic<Shape>) -> atomic<Round?> => shape as Round
                 of: Ok(Operand::Local { local: 0 }),
                 ty: Type::Named { name, .. },
                 operation,
+                ..
             }, ..
         })] if *operation == expected && name == "Round"),
             "{run:#?}"
@@ -1096,6 +1118,7 @@ fn lifted(shape: atomic<Shape>) -> bool => shape is Round
                     of: Ok(Operand::Temp { .. }),
                     ty: Type::Named { name, .. },
                     operation: asked,
+                    ..
                 },
                 gives: None,
                 ..

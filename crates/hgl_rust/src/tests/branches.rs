@@ -347,9 +347,9 @@ test t { eval edge([Side.buy], [1], [2]) }
     assert_eq!(said, [""; 0]);
     let parts = [
         "side: Wire<::hgl_engine::types::Member>",
-        "cases.case(::hgl_engine::types::Member::new(1, \"sell\"), |wiring| {",
+        "cases.case(::hgl_engine::types::Member::new(1, \"Side.sell\"), |wiring| {",
         "cases.case(::hgl_value_rules::compare::CmpResult::Greater, |wiring| {",
-        "wiring.replay::<::hgl_engine::types::Member>(vec![(0, ::hgl_engine::types::Member::new(0, \"buy\"))])",
+        "wiring.replay::<::hgl_engine::types::Member>(vec![(0, ::hgl_engine::types::Member::new(0, \"Side.buy\"))])",
     ];
     holds(&text, &parts);
 }
@@ -358,8 +358,7 @@ test t { eval edge([Side.buy], [1], [2]) }
 #[test]
 fn the_other_selections_are_named() {
     let (_, said) = written(
-        "enum Side { buy, sell }
-struct Quote { bid: i64 }
+        "struct Quote { bid: i64 }
 fn recent(x: i64) -> rolling_window<i64, 3> { when { return x } }
 fn size(xs: rolling_window<i64, 3>) -> i64 { when { return len(xs) } }
 fn swapped(on: bool, x: i64, y: i64) -> i64 {
@@ -369,32 +368,97 @@ fn swapped(on: bool, x: i64, y: i64) -> i64 {
         b = x }
     return a - b
 }
+fn beside(on: bool, x: i64, y: dict<i64, f64>) -> f64 {
+    var a = x
+    var b = y
+    if on { a = x
+        b = y }
+    return b[1]
+}
 fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }
 fn given(on: bool, x: i64) -> rolling_window<i64, 3> => if on { recent(x) }
-fn book(on: bool, book: dict<str, Quote>) -> dict<str, Quote> => if on { book }
-fn whole(on: bool, quote: atomic<Quote>) -> atomic<Quote> => if on { quote }
-fn node(side: Side) -> i64 { when { return 1 } }
-fn edge(side: Side, x: i64) -> i64 {
-    switch side { case .buy: { return doubled(x) } default: { return x } }
-}
-test cells {
-    let side = Side.sell
-    eval edge([side], [1])
-}
+fn rows(on: bool, xs: list<i64>) -> list<i64> => if on { xs }
+fn held(on: bool, quote: Quote?) -> Quote? => if on { quote }
 ",
     );
     assert_eq!(
         said,
         [
-            "10: an `if` that gives more than one connection",
-            "14: an `if` with a branch that takes a connection of `rolling_window<i64, 3>`",
-            "15: an `if` that gives a connection of `rolling_window<i64, 3>`",
-            "16: an `if` that gives a connection of `dict<str, Quote>`",
-            "17: an `if` that gives a connection of `atomic<Quote>`",
-            "18: the type `Side` of the input `side`",
-            "24: a cell of a trace that is no literal",
+            "16: an `if` that gives more than one connection, one of them of `dict<i64, f64>`",
+            "20: an `if` with a branch that takes a connection of `rolling_window<i64, 3>`",
+            "21: an `if` that gives a connection of `rolling_window<i64, 3>`",
+            "22: the type `list<i64>`",
+            "23: an `if` that gives a connection of `Quote?`",
         ]
     );
+}
+
+/// CTRL-4, CTRL-14: several results leave a branch as the parts of one composite, and
+/// each goes to its own `var` after the selection.
+#[test]
+fn a_selection_gives_several_results() {
+    let (text, said) = written(
+        "struct Quote { bid: i64 }
+fn swapped(on: bool, x: i64, q: Quote) -> i64 {
+    var a = x
+    var last = q
+    if on {
+        a = q.bid
+        last = Quote(bid: x)
+    }
+    return a - last.bid
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let parts = [
+        "    let given_results = wiring.if_else(const {",
+        "::hgl_engine::composite::Both { first: a, rest: ::hgl_engine::composite::Both { \
+         first: { let whole = last.clone().or_silent(|| ",
+        "    a = given_results.first;\n    last = ::hgl_engine::StructWire::new(",
+        "(\"bid\", given_results.rest.first.first.into()), ",
+    ];
+    holds(&text, &parts);
+}
+
+/// CTRL-4: the results of one selection are held to the size of one composite, as Rust
+/// resolves their type one in another.
+#[test]
+fn too_many_results_are_named() {
+    let selection = |count: usize| {
+        let each = |text: &dyn Fn(usize) -> String| (0..count).map(text).collect::<String>();
+        let first = each(&|nth| format!("    var v{nth} = x\n"));
+        let given = each(&|nth| format!("        v{nth} = y\n"));
+        // Each is read after the selection, or it is no result.
+        let read = each(&|nth| format!("v{nth} + ")) + "x";
+        format!(
+            "fn many(on: bool, x: i64, y: i64) -> i64 {{\n{first}    if on {{\n{given}    }}\n    \
+             return {read}\n}}\n"
+        )
+    };
+    assert_eq!(written(&selection(20)).1, [""; 0]);
+    let at = 3 + 150 + 1;
+    let said = format!("{at}: an `if` that gives so many connections");
+    assert_eq!(written(&selection(150)).1, [said]);
+}
+
+/// TYPE-14, TYPE-15, UNIT-8: a null that a branch gives is published, and a `T` given for a
+/// `T?` is seen as one. An optional argument that is left out has no value.
+#[test]
+fn a_null_is_a_value_that_a_branch_gives() {
+    let (text, said) = written(
+        "fn nulled(on: bool, x: i64?) -> i64? => if on { x } else { null }
+fn seen(on: bool, y: i64, x: i64?) -> i64? => if on { x } else { y }
+fn left(x: i64, y: i64? = null) -> i64? => y
+fn leaves(x: i64) -> i64? => left(x)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let option = "::std::option::Option<i64>";
+    let null = "wiring.replay(vec![(0, ::std::option::Option::<i64>::None)])";
+    let silent = format!("wiring.replay::<{option}>(vec![])");
+    holds(&text, &[null, &silent, "wiring.nullable(y)"]);
+    assert_eq!(text.matches(null).count(), 1, "{text}");
 }
 
 /// CTRL-5, CTRL-6, FN-3: the default wires a return of its own, while

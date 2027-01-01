@@ -84,32 +84,19 @@ pub fn read_whole_all_valid(program: &Program, ty: &Type) -> bool {
     }
 }
 
-/// TYPE-9: true of a struct and a tuple, whose nullable keeps a child for each
-/// field or position.
+/// TYPE-9: a nullable keeps its payload's parts or members.
 pub fn has_members(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Tuple(_)
+            | Type::List { .. }
+            | Type::Set(_)
+            | Type::Dict { .. }
             | Type::Named {
                 kind: NamedKind::Struct,
                 ..
             }
     )
-}
-
-/// TYPE-9, TIME-9a: true where a target keeps the children of `ty` in its
-/// nullable: of a tuple and of a struct ([`has_members`]), but not of an abstract
-/// struct, whose nullable is one endpoint that holds a whole value.
-pub fn nullable_children(program: &Program, ty: &Type) -> bool {
-    has_members(ty)
-        && !matches!(
-            ty,
-            Type::Named {
-                module,
-                declaration,
-                ..
-            } if inherited(program, *module, *declaration)
-        )
 }
 
 /// True for an input of `ty` that can keep a lifted function from being
@@ -146,9 +133,7 @@ pub fn read_with_children(program: &Program, ty: &Type) -> bool {
         | Type::Set(_)
         | Type::Dict { .. } => true,
         // TYPE-9: a `V?` has V's children.
-        Type::Nullable(payload) => {
-            nullable_children(program, payload) && read_with_children(program, payload)
-        }
+        Type::Nullable(payload) => has_members(payload) && read_with_children(program, payload),
         _ => false,
     }
 }

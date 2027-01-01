@@ -224,7 +224,7 @@ impl<'a> Typer<'a> {
         // CTRL-10: the block can be in an argument that is not kept.
         let ordered = given.first_block != given.assigned.len();
         for source in &mut placed.contextual {
-            source.ordered = ordered;
+            source.ordered |= ordered;
         }
         placed
     }
@@ -306,8 +306,7 @@ impl<'a> Typer<'a> {
             placeless,
             provisional: facts.is_some()
                 && placing.generic_body
-                && node.ungrouped().callee().is_some()
-                && reads_by_place(self.env.program, node),
+                && super::contextual_result(self.env.program, node),
         };
         let mut argument =
             self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);

@@ -152,25 +152,39 @@ the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
 one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
-lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). Left of
-slice 3b on generated code: a dictionary of sets, of dictionaries or of growing lists, a key that is an `atomic` struct or has chosen
-fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
+lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). A node reads
+the properties of a change, a call lifts over a set or a dictionary, and value code changes a local in place and has
+keys with parts (#5199). A place inside a local is changed in place, and the `updated` of a dictionary of structs,
+tuples or fixed lists of scalars is read (#5212). Left of slice 3b on generated code: a connection of a list that
+grows or of a dictionary of sets, of dictionaries or of such lists, a key of a connection that has parts or is an
+enum, a key that has chosen fields (TYPE-25, #3966), and the `updated` of a dictionary whose entries hold structs,
+tuples or lists.
 
 Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
 and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
 crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan of a structural `==`
 (`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
-result, a lifted call over such a value, and a connection of a nullable or of a list that grows.
+result, a lifted call over such a value, and a connection of a nullable composite or of a list that grows.
 
-Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
-of 4a need one to show that they start fresh. Cells of other types are left.
+Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
+dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` also takes a
+struct, by its own `convert`. In a graph both take scalars, with `require_valid` and `sample`, and `format` also
+`not_valid` and `ticked`. There both take an enum, a set, a dictionary of scalars or of tuples, a tuple and a fixed
+list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
+result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
+call the program's; in a graph, a call with a `trigger` or with no connection, and a dictionary whose entries are or
+hold a fixed list; the text of an `error`, a result, a `Type` or a tenor; and every zone.
 
-Of 4a, generated code has `if` and `switch` over a connection with one result or none (#4627, #4737): with
+Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,
+#5200). Left is one that holds a change.
+
+Of 4a, generated code has `if` and `switch` over a connection (#4627, #4737, #5200): with
 and without `else`, by a `bool`, an integer, a text or an enum, with an early `return`, a `var` that a branch
-assigns and ordinary values. The result is a scalar, an enum, a struct, a tuple, a fixed list, or a set or a
-dictionary of scalars. A branch takes any of these, a dictionary of structs and an `atomic` struct. Reported with
-their place: a result that is a nullable, a dictionary of structs or an `atomic`, a window or a reference as a result or
-taken, more than one result, an enum in a node, and a test's local of an enum in a trace.
+assigns and ordinary values. A result is a scalar, an enum, a nullable of one, a struct, a tuple, a fixed list, an
+`atomic` of one of these three, a set of scalars, or a dictionary of scalars or of composites, and a branch takes
+any of these. Several results are the parts of one composite. A node takes, keeps and gives an enum and a nullable
+of one. Reported with their place: a nullable composite or a growing list on a connection, and a set or a dictionary
+among several results (#5215), and a window or a reference as a result or taken.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
 Of 4b, generated code has `map` over one or two dictionaries of scalars, with a scalar result (#4736): a callback
@@ -182,11 +196,26 @@ targets. Reported with their place: a `map` over a set or a list, a struct or a 
 a value, a result or a shared connection, `keys`, the join `.left`, more than two dictionaries, and a function with
 no result. The many-member workload is left too.
 
+Of 4c, generated code has `reduce` over the values of a dictionary of scalars, also one that a `map` made, and the
+tree and ordered forms over a list of a fixed size (#5193). The function is a value function, a node or a graph, with
+what it captures, and with or without an identity. A value function takes at most 16 B a key where a
+value has 8 bytes. A text has 24 in each result. A node or a graph has a frame for each step. hgraph does not fold a dictionary (#370), so the programs of one run on hgl-rust alone. Reported
+with their place: a `reduce` over a set or a list that grows, a struct or a collection as a member or a result, a
+function that takes each position as null, and a collection that the function captures. A `reduce` by a graph has no
+place in a member of a mesh. The reduce programs of the many-member workload are left too.
+
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
-`step` in the scalar example from #3071. The stateful `check` node (2b)
-and the `ticks` source (3d) still need hand-written Rust. R2.5 tracks operations and their failure
+`step` in the scalar example from #3071. R2.5 tracks operations and their failure
 locations inside handlers.
+
+Of 3d, generated code has sources (#5194): lowering cuts a body into stages and the Rust writer makes a
+state machine of them, with `state`, `cache`, `start`, `stop`, loops, scalar settings and each type of
+result that a node gives but one: a window of a duration over lists, sets or dictionaries. The scalar
+example runs whole from it. Reported with their place: that window, a capability, an `expect` line, a
+setting that is no scalar, and a result that is a list that grows. Of 3e,
+core's `replay` waits for a list as an argument in a graph. `record` waits for a list in a `state`, `clock`
+and `global_state` in a node, `stop` in a node, and `delta_value` as a result.
 
 ## 6. Side by side
 

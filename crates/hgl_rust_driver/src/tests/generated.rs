@@ -13,11 +13,14 @@ mod arithmetic;
 mod branches;
 mod composites;
 mod keyed;
+mod lines;
 mod maps;
 mod nodes;
 mod ordinary;
+mod reductions;
 mod shapes;
 mod sinks;
+mod sources;
 mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.
@@ -160,7 +163,11 @@ fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
 fn record(directory: &Path, files: &[(&str, &str)]) -> String {
     let (status, record) = ran(directory, files);
     // An `ExitCode` has no `==`.
-    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::SUCCESS),
+        "{record}"
+    );
     record
 }
 
@@ -171,6 +178,29 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
     let made = record(directory.path(), &[("shared.hgl", source)]);
     let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
     assert_eq!(made, expected);
+}
+
+/// ERR-17. Holds the program `source` of the file `name`, with the test `uncaught` after
+/// it, to `expected`, hgraph's record of both. Of its `count` tests the last one alone
+/// fails, and says `fault`, with the line that failed.
+fn ends_uncaught(
+    (name, source): (&str, &str),
+    uncaught: &str,
+    (count, fault): (usize, &str),
+    expected: &str,
+) {
+    let directory = scratch();
+    let file = directory.path().join(name);
+    fs::write(&file, format!("{source}\n{uncaught}\n")).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), count);
+    let (last, others) = outcomes.split_last().unwrap();
+    for outcome in others {
+        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
+    }
+    assert!(said(last).contains(fault), "{last:?}");
+    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(record, expected);
 }
 
 /// Builds the seven record fixtures in one workspace, with one crate per
@@ -188,6 +218,16 @@ fn record_fixtures_match_hgraph() {
             "demo.branches",
             include_str!("../../tests/goldens/branches.hgl"),
             include_str!("../../tests/goldens/branches.txt"),
+        ),
+        // TYPE-16c, FN-6, FN-11, FN-15, LIST-1, LIST-2, COLL-4, COLL-5, COLL-11, SET-1,
+        // EXPR-3, EXPR-18, ERR-6: what a change has, a call lifted over a collection, a local
+        // changed in place, and keys that have parts. The test
+        // `collection_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "changes.hgl",
+            "demo.collection_changes",
+            include_str!("../../tests/goldens/changes.hgl"),
+            include_str!("../../tests/goldens/changes.txt"),
         ),
         // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
         // each and gives, and what a graph reads of that. The test
@@ -207,8 +247,9 @@ fn record_fixtures_match_hgraph() {
             include_str!("../../tests/goldens/entries.hgl"),
             include_str!("../../tests/goldens/entries.txt"),
         ),
-        // FMT-2, FMT-4 to FMT-6, FN-6, EXPR-2: in a value function that a graph
-        // lifts, lifted itself, in a written node and beside a `null`. The test
+        // FMT-2, FMT-4 to FMT-9, FN-6, EXPR-2, OPS-4, OPS-6, OUT-1, DBG-1: in a value
+        // function that a graph lifts, lifted itself, in a written node and beside a
+        // `null`, of values of parts, and what a process writes. The test
         // `formatted_text_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
         (
             "format.hgl",
@@ -234,6 +275,15 @@ fn record_fixtures_match_hgraph() {
             "demo.ordinary_values",
             include_str!("../../tests/goldens/ordinary.hgl"),
             include_str!("../../tests/goldens/ordinary.txt"),
+        ),
+        // FN-15, LIST-1, LIST-2, COLL-4, TYPE-16c, END-3: a call that changes a place inside
+        // a local, and what the change of an entry with parts has. The test
+        // `places_and_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "places.hgl",
+            "demo.places_and_changes",
+            include_str!("../../tests/goldens/places.hgl"),
+            include_str!("../../tests/goldens/places.txt"),
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.
@@ -290,7 +340,10 @@ fn the_record_of_the_traces_is_hgraphs() {
 fn a_test_that_is_not_written_leaves_the_others_to_run() {
     let source = "module m\n\
         fn passed(x: i64) -> i64 => x\n\
-        fn more(x: i64) -> tuple<i64, i64> => if x > 1 { (x, 1) } else { (1, x) }\n\
+        fn recent(x: i64) -> rolling_window<i64, 3> { when { return x } }\n\
+        fn size(xs: rolling_window<i64, 3>) -> i64 { when { return len(xs) } }\n\
+        fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }\n\
+        fn more(x: i64) -> i64 => taken(x > 1, recent(x))\n\
         test runs { eval passed(x: [_, 7]) }\n\
         test waits { eval more(x: [1]) }\n\
         test also_runs { eval passed(x: [8]) }\n";
@@ -303,9 +356,9 @@ fn a_test_that_is_not_written_leaves_the_others_to_run() {
     assert_eq!(
         record,
         "target hgl-rust\n\
-         test m::runs\neval 4\ncell 1 7\nended\npassed\n\
+         test m::runs\neval 7\ncell 1 7\nended\npassed\n\
          test m::waits\nnot run\n\
-         test m::also_runs\neval 6\ncell 0 8\nended\npassed\n"
+         test m::also_runs\neval 9\ncell 0 8\nended\npassed\n"
     );
 }
 
@@ -652,30 +705,12 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn scalar_value_functions_and_assertions() {
-    let source = include_str!("../../tests/goldens/desk.hgl");
-    let directory = scratch();
-    let file = directory.path().join("desk.hgl");
-    fs::write(
-        &file,
-        format!("{source}\ntest uncaught {{ eval count([0]) }}\n"),
-    )
-    .unwrap();
-    let (outcomes, record) = recorded(&file, directory.path());
-    assert_eq!(outcomes.len(), 5);
-    for outcome in &outcomes[..4] {
-        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
-    }
-    assert!(
-        said(&outcomes[4]).contains("desk.hgl:27: numeric.division_by_zero"),
-        "{:?}",
-        outcomes[4]
+    ends_uncaught(
+        ("desk.hgl", include_str!("../../tests/goldens/desk.hgl")),
+        "test uncaught { eval count([0]) }",
+        (5, "desk.hgl:27: numeric.division_by_zero"),
+        include_str!("../../tests/goldens/desk.txt"),
     );
-    let expected = include_str!("../../tests/goldens/desk.txt").replacen(
-        "target hgraph",
-        "target hgl-rust",
-        1,
-    );
-    assert_eq!(record, expected);
 }
 
 /// TST-3, EXPR-3, CTRL-6, CTRL-10, CTRL-12, IDX-4: the ordinary statements of a test,

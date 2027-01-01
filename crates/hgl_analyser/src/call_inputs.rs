@@ -19,8 +19,8 @@ use crate::hir::{
     Argument, Body, Callee, DefaultExpr, Expr, ExprKind, Form, Local, Value, ValueCategory,
 };
 use crate::{
-    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef, LocalKind,
-    Parameter, Program, Role, Signature, Type,
+    Argument as GenericArgument, ConstantValue, DeclarationKind, Detail, FieldRef,
+    FunctionParameter, LocalKind, Parameter, Program, Role, Signature, Type,
 };
 use hgl_diagnostics::Location;
 
@@ -94,13 +94,14 @@ pub(crate) fn native_collection_callback<'p, 'a>(
     collection_callback(program, (module, declaration), arguments, name)
 }
 
-/// A growing-list reduction grouped from the left (RED-2, RED-3, RED-5).
+/// A reduction and its combiner (RED-2 through RED-5). One over a list or a set is
+/// grouped from the left. One over a dictionary is a tree in any grouping.
 pub struct OrderedReduction {
-    /// Source position of the list.
+    /// Source position of the collection.
     pub items: usize,
     /// Source position of the required ordered seed or optional tree identity.
     pub zero: Option<usize>,
-    /// A nullable tree starts from the first position, including a gap.
+    /// A tree starts from the first member, including a nullable list gap.
     pub tree: bool,
     /// Only a nullable parameter over a nonnullable element receives gaps.
     pub gaps_as_null: bool,
@@ -111,7 +112,8 @@ pub struct OrderedReduction {
     pub combiner: Expr,
 }
 
-/// Bind the native list candidates whose combiner can run as a left fold.
+/// Bind the native list and set candidates whose combiner can run as a left fold, and
+/// that of a dictionary's values.
 pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<OrderedReduction> {
     let ExprKind::Call {
         callee, arguments, ..
@@ -119,8 +121,67 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     else {
         return None;
     };
-    let (signature, callback, target) =
-        native_collection_callback(program, callee, arguments, "reduce")?;
+    let found = native_collection_callback(program, callee, arguments, "reduce")?;
+    let Folded {
+        items,
+        zero,
+        tree,
+        callback,
+        target,
+        parameters: [accumulator, member],
+    } = folded(found, arguments)?;
+    // RED-2: inspect the actual collection. The nullable tree may bind its
+    // collection as C to preserve fixed extents during selection (RED-3).
+    let collection = arguments[items].value.ty.omission_removed();
+    let lifted = takes_values(program, target)?;
+    let gaps_as_null = match collection {
+        Type::List {
+            element,
+            size: None,
+        } => {
+            let gaps = matches!(member.ty().omission_removed(), Type::Nullable(t) if t == element);
+            // The exact-member list tree needs a different rule for absent subtrees.
+            if (tree && !gaps) || (!tree && zero.is_none()) {
+                return None;
+            }
+            gaps
+        }
+        // RED-4, RED-7: selection already required both laws. A set has
+        // no gaps. Regroup only value callbacks, which have no step state.
+        Type::Set(element) if tree && lifted && matches!(**element, Type::Scalar(_)) => false,
+        // A key without a value is passed over, as is any member that is not valid (RED-2).
+        Type::Dict { .. } if tree => false,
+        _ => return None,
+    };
+    Some(OrderedReduction {
+        items,
+        zero,
+        tree,
+        gaps_as_null,
+        seed_widened: zero.is_some_and(|index| widens(&arguments[index].value.ty, accumulator)),
+        combiner: combiner(value, callback, (target, lifted), [accumulator, member]),
+    })
+}
+
+/// What a call of any candidate of `reduce` gives it.
+struct Folded<'a> {
+    /// See [`OrderedReduction`] for these three.
+    items: usize,
+    zero: Option<usize>,
+    tree: bool,
+    /// The argument that gives the function, and the function.
+    callback: &'a Expr,
+    target: &'a Callee,
+    /// What is accumulated, and a member, as the function takes them.
+    parameters: [&'a FunctionParameter; 2],
+}
+
+/// Reads a call with `arguments` by the signature, the callback and its target that
+/// [`collection_callback`] found.
+fn folded<'a>(
+    (signature, callback, target): (&Signature, &'a Expr, &'a Callee),
+    arguments: &[Argument],
+) -> Option<Folded<'a>> {
     let [_, _, zero] = signature.parameters.as_slice() else {
         return None;
     };
@@ -135,34 +196,31 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     let [accumulator, member] = function.parameters.as_slice() else {
         return None;
     };
-    // RED-2: inspect the actual list. The nullable tree may bind its
-    // collection as C to preserve fixed extents during selection (RED-3).
-    let items = argument(1)?;
-    let Type::List {
-        element,
-        size: None,
-    } = arguments[items].value.ty.omission_removed()
-    else {
-        return None;
-    };
-    let gaps_as_null = matches!(member.ty().omission_removed(), Type::Nullable(t) if t == element);
-    let tree = matches!(zero.ty, Type::Nullable(_));
-    // The exact-member tree needs a different rule for absent subtrees.
-    let zero = argument(2);
-    if (tree && !gaps_as_null) || (!tree && zero.is_none()) {
-        return None;
-    }
-    let lifted = match target {
-        Callee::Anonymous(function) => function.template.value,
-        _ => {
-            let (module, declaration) = target.declaration()?;
-            program.modules[module].declarations[declaration]
-                .kind
-                .role()
-                == Some(Role::Value)
-        }
-    };
-    let parameters = [accumulator, member]
+    Some(Folded {
+        items: argument(1)?,
+        zero: argument(2),
+        tree: matches!(zero.ty, Type::Nullable(_)),
+        callback,
+        target,
+        parameters: [accumulator, member],
+    })
+}
+
+/// TYPE-14: whether a seed of `seed` is a `T` where the accumulator is a `T?`.
+fn widens(seed: &Type, accumulator: &FunctionParameter) -> bool {
+    !matches!(seed, Type::Nullable(_))
+        && matches!(accumulator.ty().omission_removed(), Type::Nullable(t) if t.as_ref() == seed)
+}
+
+/// The call of `target`, the function that `callback` gives to the reduction `value`, with
+/// the accumulator and a member as connections.
+fn combiner(
+    value: &Expr,
+    callback: &Expr,
+    (target, lifted): (&Callee, bool),
+    parameters: [&FunctionParameter; 2],
+) -> Expr {
+    let parameters = parameters
         .into_iter()
         .enumerate()
         .map(|(position, parameter)| Argument {
@@ -177,7 +235,7 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
             },
         })
         .collect();
-    let combiner = Expr {
+    Expr {
         kind: ExprKind::Call {
             callee: target.clone(),
             arguments: parameters,
@@ -190,20 +248,70 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
         at: callback.at,
         category: ValueCategory::Connection,
         widened: false,
+    }
+}
+
+/// RED-3, RED-5: a call of core's own fold over a list of a fixed size, whose function
+/// takes the members as they are. Core writes these in HGL, so a target can run that body.
+/// One that does not write all of it finds here what the body folds with. `None` for a
+/// function that takes every position, one without a value as null (RED-2).
+pub fn fixed_list_reduction(program: &Program, value: &Expr) -> Option<OrderedReduction> {
+    let ExprKind::Call {
+        callee, arguments, ..
+    } = &value.kind
+    else {
+        return None;
     };
-    let seed_widened = zero.is_some_and(|index| {
-        let seed = &arguments[index].value.ty;
-        !matches!(seed, Type::Nullable(_))
-            && matches!(accumulator.ty().omission_removed(), Type::Nullable(t) if t.as_ref() == seed)
-    });
+    let (module, declaration) = callee.declaration()?;
+    if !matches!(
+        program.modules[module].declarations[declaration].kind,
+        DeclarationKind::Implementation(Role::Temporal, _)
+    ) {
+        return None;
+    }
+    let found = collection_callback(program, (module, declaration), arguments, "reduce")?;
+    let Folded {
+        items,
+        zero,
+        tree,
+        callback,
+        target,
+        parameters,
+    } = folded(found, arguments)?;
+    let Type::List {
+        element,
+        size: Some(_),
+    } = &arguments[items].value.ty
+    else {
+        return None;
+    };
+    if parameters[1].ty() != &**element {
+        return None;
+    }
     Some(OrderedReduction {
         items,
         zero,
         tree,
-        gaps_as_null,
-        seed_widened,
-        combiner,
+        gaps_as_null: false,
+        seed_widened: false,
+        combiner: combiner(
+            value,
+            callback,
+            (target, takes_values(program, target)?),
+            parameters,
+        ),
     })
+}
+
+/// FN-6: whether `target`, the function of a reduction, is one of ordinary values, which a
+/// step lifts.
+fn takes_values(program: &Program, target: &Callee) -> Option<bool> {
+    if let Callee::Anonymous(function) = target {
+        return Some(function.template.value);
+    }
+    let (module, declaration) = target.declaration()?;
+    let kind = program.modules[module].declarations[declaration].kind;
+    Some(kind.role() == Some(Role::Value))
 }
 
 /// A checked map over split dictionaries and sets, or growing lists (MAP-1, MAP-2).

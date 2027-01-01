@@ -1299,7 +1299,7 @@ fn missing_descriptor_and_result_members() {
         ),
         (
             "const fn f(r: result<i64, str>) -> i64 => r.foo",
-            "result/result.propagation_type",
+            "type/result.propagation_type",
         ),
     ] {
         let checked = module(source);

@@ -1,0 +1,330 @@
+module demo.cancelled_parts
+
+# eval-run: compiler, 26 tests: one net change of a result with parts and of an entry that has them
+# TIME-7, END-3 to END-5, END-11. A reader with no validity guard exposes every wake.
+struct Pair {
+    a: i64
+    b: i64
+}
+
+fn pair(cmd: i64) -> Pair {
+    inject out
+    when {
+        if cmd == 1 {
+            out = delta<Pair>(a: 9)
+            invalidate(out)
+        }
+        if cmd == 2 { out = delta<Pair>(b: 5) }
+        if cmd == 3 { invalidate(out) }
+    }
+}
+
+fn fixed(cmd: i64) -> list<i64, 2> {
+    inject out
+    when {
+        if cmd == 1 {
+            out = delta<list<i64, 2>>(updated: {0: 9})
+            invalidate(out)
+        }
+        if cmd == 2 { out = delta<list<i64, 2>>(updated: {1: 5}) }
+        if cmd == 3 { invalidate(out) }
+    }
+}
+
+# Position 0 is written and removed while position 1 may hold a value.
+fn position(cmd: i64) -> list<i64, 2> {
+    inject out
+    when {
+        if cmd == 1 {
+            out = delta<list<i64, 2>>(updated: {0: 9})
+            out = delta<list<i64, 2>>(removed: {0,})
+        }
+        if cmd == 2 { out = delta<list<i64, 2>>(updated: {1: 5}) }
+        if cmd == 3 { invalidate(out) }
+    }
+}
+
+fn see_pair(x: Pair) -> str {
+    when valid([]) {
+        if modified(x) { return "tick" }
+        if valid(x) { return "held" }
+        return "invalid"
+    }
+}
+
+fn see_list(x: list<i64, 2>) -> str {
+    when valid([]) {
+        if modified(x) { return "tick" }
+        if valid(x) { return "held" }
+        return "invalid"
+    }
+}
+
+fn r_pair(cmd: i64) -> str => see_pair(pair(cmd))
+fn r_fixed(cmd: i64) -> str => see_list(fixed(cmd))
+fn r_position(cmd: i64) -> str => see_list(position(cmd))
+
+test controls {
+    assert eval r_pair(cmd: [0, 2, 3, 0]) == [_, "tick", "invalid", _]
+    assert eval r_fixed(cmd: [0, 2, 3, 0]) == [_, "tick", "invalid", _]
+    assert eval r_position(cmd: [0, 2, 0, 3]) == [_, "tick", _, "invalid"]
+}
+test struct_never_valid { assert eval r_pair(cmd: [1, 2]) == [_, "tick"] }
+test struct_after_a_loss { assert eval r_pair(cmd: [2, 1, 1]) == ["tick", "invalid", _] }
+test list_never_valid { assert eval r_fixed(cmd: [1, 2]) == [_, "tick"] }
+test list_after_a_loss { assert eval r_fixed(cmd: [2, 1, 1]) == ["tick", "invalid", _] }
+test position_never_valid { assert eval r_position(cmd: [1, 2]) == [_, "tick"] }
+test position_beside_a_value { assert eval r_position(cmd: [2, 1, 0]) == ["tick", _, _] }
+
+# END-11, TIME-7: single parts, a whole write and a clear of a part meet in one change.
+struct Row {
+    tag: i64
+    quote: Pair
+}
+
+fn row(cmd: i64) -> Row {
+    inject out
+    when {
+        if cmd == 1 { out = Row(tag: 7, quote: Pair(a: 1, b: 2)) }
+        if cmd == 2 {
+            out.tag = 6
+            out.quote.a = 3
+            invalidate(out.quote)
+            out.tag = 7
+        }
+        if cmd == 3 {
+            out = Row(tag: 1, quote: Pair(a: 1, b: 1))
+            out.quote.b = 4
+            out.tag = 2
+        }
+        # Lost, and given again in part.
+        if cmd == 4 {
+            out = delta<Row>(removed: {"quote",})
+            out = delta<Row>(quote: delta<Pair>(b: 8))
+        }
+    }
+}
+
+# TYPE-16i: a lost field that is a struct is named, and only where it was held.
+test parts_meet { assert eval row(cmd: [1, 2]) == [Row(tag: 7, quote: Pair(a: 1, b: 2)), delta<Row>(tag: 7, removed: {"quote",})] }
+test a_field_never_held_is_not_lost { assert eval row(cmd: [2]) == [delta<Row>(tag: 7)] }
+test a_whole_write_then_fields { assert eval row(cmd: [3]) == [Row(tag: 2, quote: Pair(a: 1, b: 4))] }
+test a_field_given_again_in_part {
+    assert eval row(cmd: [1, 4]) ==
+        [Row(tag: 7, quote: Pair(a: 1, b: 2)), delta<Row>(quote: delta<Pair>(b: 8, removed: {"a",}))]
+}
+
+# TIME-1, TIME-7, TIME-9: a handler reads what it has made of a part.
+fn reads(cmd: i64) -> Pair {
+    inject out
+    when {
+        out.a = cmd
+        if out.a == 2 { invalidate(out.a) }
+        if !valid(out.a) { out.b = 1 }
+        if valid(out.b) { out.b = out.b + 1 }
+    }
+}
+test read_back { assert eval reads(cmd: [1, 2, 3]) == [delta<Pair>(a: 1), delta<Pair>(b: 2, removed: {"a",}), Pair(a: 3, b: 3)] }
+
+# ERR-8: completed writes settle before the failure reaches capture.
+fn fails(cmd: i64, d: i64) -> Pair {
+    inject out
+    when {
+        out.a = 9
+        if cmd == 1 { invalidate(out.a) }
+        out.b = 12 // d
+        if cmd == 1 { invalidate(out.b) }
+    }
+}
+fn both(v: Pair, e: error) -> str {
+    when valid([]) {
+        if modified(e) && modified(v) { return "error and tick" }
+        if modified(e) { return "error" }
+        if modified(v) { return "tick" }
+        return "wake"
+    }
+}
+fn caught(cmd: i64, d: i64) -> str {
+    let p = capture(fails, cmd, d)
+    return both(p.value, p.error)
+}
+test error_after_clear { assert eval caught([1], [0]) == ["error"] }
+test error_after_write { assert eval caught([0], [0]) == ["error and tick"] }
+test quiet_after_clears { assert eval caught([1], [3]) == [_] }
+
+# A tuple, and a nullable with parts, whose null takes what was written before it.
+fn duo(cmd: i64) -> tuple<i64, i64> {
+    inject out
+    when {
+        out[0] = cmd
+        out[1] = cmd
+        invalidate(out[1])
+    }
+}
+test tuple_position { assert eval duo(cmd: [1, 2]) == [(1, null), (2, null)] }
+
+fn maybe(cmd: i64) -> Pair? {
+    inject out
+    when {
+        out = Pair(a: cmd, b: 7)
+        if cmd == 0 { out = null }
+        if cmd < 0 { invalidate(out) }
+    }
+}
+fn read_maybe(x: Pair?) -> i64 {
+    when valid([]) {
+        if !valid(x) { return -2 }
+        if x == null { return -1 }
+        return 1
+    }
+}
+fn r_maybe(cmd: i64) -> i64 => read_maybe(maybe(cmd))
+test nullable_wakes { assert eval r_maybe([-1, 3, 0, -1, -1, 4]) == [_, 1, -1, -2, _, 1] }
+
+# #2024, item 5: an entry removed and set again with fewer fields is one update.
+fn book(cmd: i64) -> dict<str, Pair> {
+    inject out
+    when {
+        if cmd == 1 { out = {"k": Pair(a: 1, b: 2)} }
+        if cmd == 2 {
+            out = delta<dict<str, Pair>>(removed: {"k",})
+            out = delta<dict<str, Pair>>(updated: {"k": delta<Pair>(a: 5)})
+        }
+        if cmd == 3 {
+            out["k"].a = 6
+            out["k"].b = 7
+            out["k"].a = 8
+        }
+        # A new key that comes and goes.
+        if cmd == 4 {
+            out["new"] = Pair(a: 1, b: 1)
+            out = delta<dict<str, Pair>>(removed: {"new",})
+        }
+        # A read of an entry has the writes before it.
+        if cmd == 5 {
+            out["k"] = Pair(a: 3, b: 4)
+            if all_valid(out["k"]) {
+                let held = out["k"]
+                out["k"].b = held.a + held.b
+            }
+        }
+        if cmd == 6 {
+            out["k"].a = 1
+            invalidate(out)
+        }
+    }
+}
+fn see_book(x: dict<str, Pair>) -> str {
+    when valid([]) {
+        if modified(x) { return "tick" }
+        if valid(x) { return "held" }
+        return "invalid"
+    }
+}
+fn r_book(cmd: i64) -> str => see_book(book(cmd))
+test entry_given_again {
+    assert eval book(cmd: [1, 2]) ==
+        [{"k": Pair(a: 1, b: 2)}, delta<dict<str, Pair>>(updated: {"k": delta<Pair>(a: 5, removed: {"b",})})]
+}
+test entry_fields { assert eval book(cmd: [1, 3]) == [{"k": Pair(a: 1, b: 2)}, {"k": Pair(a: 8, b: 7)}] }
+test entry_read_back { assert eval book(cmd: [1, 5]) == [{"k": Pair(a: 1, b: 2)}, {"k": Pair(a: 3, b: 7)}] }
+test entry_wakes { assert eval r_book(cmd: [6, 1, 4, 6, 6]) == [_, "tick", _, "invalid", _] }
+
+# ERR-8, TYPE-16f: a write that fails for what its delta names leaves the writes
+# before it as they were. `at` is 2, past the end, which only the run knows.
+fn rows(cmd: i64, at: i64) -> dict<str, list<i64, 2>> {
+    inject out
+    when {
+        let bad = delta<dict<str, list<i64, 2>>>(updated: {"k": delta<list<i64, 2>>(updated: {0: 9, at: 9})})
+        if cmd == 1 { out = {"k": [1, 2], "other": [3, 4]} }
+        if cmd == 2 { out = bad }
+        if cmd == 3 {
+            out = delta<dict<str, list<i64, 2>>>(removed: {"k",})
+            out = bad
+        }
+    }
+}
+fn kept_rows(cmd: i64, at: i64) -> dict<str, list<i64, 2>> => capture(rows, cmd, at).value
+test a_failed_first_write_gives_no_value { assert eval kept_rows([2, 1], [2]) == [_, {"k": [1, 2], "other": [3, 4]}] }
+test a_failed_restoration_keeps_the_removal {
+    assert eval kept_rows([1, 3], [2]) ==
+        [{"k": [1, 2], "other": [3, 4]}, delta<dict<str, list<i64, 2>>>(removed: {"k",})]
+}
+
+# TIME-9, END-6: what is asked of an entry that is itself a dictionary.
+fn nested(cmd: i64) -> dict<str, dict<str, Pair>> {
+    inject out
+    when {
+        if cmd == 1 { out = {"x": {"k": Pair(a: 1, b: 2)}} }
+        if cmd == 2 {
+            out["x"]["k"].a = 5
+            if last_modified(out["x"]) != null && all_valid(out["x"]) { out["x"]["k"].b = 6 }
+        }
+    }
+}
+test a_nested_entry_is_asked {
+    assert eval nested(cmd: [1, 2]) == [
+        {"x": {"k": Pair(a: 1, b: 2)}},
+        delta<dict<str, dict<str, Pair>>>(
+            updated: {"x": delta<dict<str, Pair>>(updated: {"k": delta<Pair>(a: 5, b: 6)})}),
+    ]
+}
+
+# A removal or a clear takes an entry's value at once, and its publication time stays
+# what it was before the evaluation, also once the entry is given again. Where a step
+# is not so, the result says it: a key "wrong", or nothing for command 4.
+fn timed(cmd: i64) -> dict<str, dict<str, Pair>> {
+    inject out
+    state cleared: bool = false
+    when {
+        if cmd == 1 { out = {"x": {"k": Pair(a: 1, b: 2)}} }
+        if cmd == 2 {
+            let entry = last_modified(out["x"])
+            let inner = last_modified(out["x"]["k"])
+            out = delta<dict<str, dict<str, Pair>>>(removed: {"x",})
+            let taken = entry != null && !valid(out["x"]) && !valid(out["x"]["k"])
+            let removed = last_modified(out["x"]) == entry && last_modified(out["x"]["k"]) == inner
+            out["x"]["k"] = Pair(a: 3, b: 4)
+            let restored = last_modified(out["x"]) == entry && last_modified(out["x"]["k"]) == inner
+            if !taken || !removed || !restored || !valid(out["x"]) { out["x"]["wrong"] = Pair(a: 0, b: 0) }
+        }
+        if cmd == 3 {
+            let entry = last_modified(out["x"])
+            invalidate(out)
+            cleared = entry != null && !valid(out["x"]) && last_modified(out["x"]) == entry
+        }
+        if cmd == 4 && cleared { out = {"x": {"k": Pair(a: 1, b: 2)}} }
+    }
+}
+test an_entrys_time_stays_as_it_goes_and_returns {
+    assert eval timed(cmd: [1, 2, 3, 4]) == [
+        {"x": {"k": Pair(a: 1, b: 2)}},
+        {"x": {"k": Pair(a: 3, b: 4)}},
+        _,
+        {"x": {"k": Pair(a: 1, b: 2)}},
+    ]
+}
+
+# END-3, TYPE-16i: the loss is in the data of the child's own output. A reader that
+# looks at the first and the last cycle alone finds it there, through a parent made
+# of connections, and only where the quote was held in between.
+fn publish_tag(tag: i64) -> Row { when { return delta<Row>(tag: tag) } }
+fn publish_b(b: i64) -> Pair {
+    inject out
+    when { if b == 0 { invalidate(out) } else { return delta<Pair>(b: b) } }
+}
+fn connect(tag: i64, b: i64) -> Row {
+    var x = publish_tag(tag)
+    x.quote = publish_b(b)
+    return x
+}
+fn lost_quote(x: Row, probe: i64) -> bool {
+    when modified(probe) && valid([]) {
+        if modified(x) { return delta_value(x).removed == {"quote",} }
+    }
+}
+fn sampled(tag: i64, b: i64, probe: i64) -> bool => lost_quote(connect(tag, b), probe)
+test a_passive_reader_finds_the_loss {
+    assert eval sampled(tag: [7, _, 7], b: [_, 2, 0], probe: [1, _, 1]) == [false, _, true]
+    assert eval sampled(tag: [7, _, 7], b: [_, _, 0], probe: [1, _, 1]) == [false, _, false]
+}

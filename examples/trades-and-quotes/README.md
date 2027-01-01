@@ -7,7 +7,8 @@ implementation, key or member chosen for each kind.
 
 A desk receives several kinds of readings and quotes. A rule can cover a
 whole family, and one kind can have a rule of its own. Each value should
-take the rule that fits its kind. A basket of quotes should hold only the
+take the rule that fits its kind. A venue can stop quoting while the others
+carry on. A basket of quotes should hold only the
 kinds that are safe as keys.
 
 ## Features
@@ -21,6 +22,14 @@ kinds that are safe as keys.
   ([MESH-1][meshes], [GEN-40][generics]). Executing a mesh is still pending.
 - A set of an abstract struct, `set<MarketQuote>`, that checks the concrete
   quote put in it ([TYPE-1][types]).
+- A `PricedQuote` connection given where a `MarketQuote?` is expected. Its
+  symbol is read before its price arrives ([TYPE-9][types],
+  [TIME-9a][temporal]).
+- A list of optional quotes, `list<VenueQuote?, 2>`, one for each venue. A
+  venue that stops quoting is null, and the others keep their quotes
+  ([TYPE-9][types], [TIME-9][temporal]).
+- A plain `VenueQuote` connection given where a `VenueQuote?` is expected
+  ([TYPE-14][types]).
 - A member of an enum value from the program's own `getattr_`,
   `side.is_buy` ([GEN-19][generics]).
 - A native signature whose `requires` is written in two equal ways
@@ -86,6 +95,82 @@ test keys_check_the_concrete_quote {
     assert raises("key.unstable") {
         assert quote_count(PricedQuote(symbol: "GBP", price: 0.0)) == 1
     }
+}
+```
+
+A quote can name its symbol before it has a price. `quoted_symbol` takes an
+optional quote of any kind, so it sees the fields of `MarketQuote` alone.
+The symbol is read as soon as it arrives, and the price that follows gives
+no new symbol ([TYPE-9][types], [TIME-9a][temporal]).
+
+```hgl
+/** The symbol of a quote of any kind, which can be null. */
+fn quoted_symbol(quote: MarketQuote?) -> str {
+    when valid(quote.symbol) { return quote.symbol }
+}
+
+/** The symbol of a priced quote, which does not wait for its price. */
+fn early_symbol(quote: PricedQuote) -> str => quoted_symbol(quote)
+
+# TYPE-9, TIME-9a: a node sees the symbol alone, so the price wakes nothing.
+test a_symbol_arrives_before_its_price {
+    let named = delta<PricedQuote>(symbol: "GBP")
+    let priced = delta<PricedQuote>(price: 1.27)
+    assert eval early_symbol(quote: [named, priced]) == ["GBP", _]
+}
+```
+
+Each venue has a position in a list, and its quote is optional. When the
+first venue stops quoting, its position becomes null. The count of quoting
+venues falls, and `venues[0].ask` has no value until the venue quotes again
+([TYPE-9][types], [TIME-9][temporal]).
+
+```hgl
+/** The two prices of one venue. */
+struct VenueQuote {
+    bid: f64
+    ask: f64
+}
+
+/** How many venues quote. A venue that stops quoting is null. */
+const fn quoting(venues: list<VenueQuote?, 2>) -> i64 {
+    var count = 0
+    for quote in venues {
+        if quote != null { count += 1 }
+    }
+    return count
+}
+
+fn venues_quoting(venues: list<VenueQuote?, 2>) -> i64 => quoting(venues)
+fn first_venue_ask(venues: list<VenueQuote?, 2>) -> f64 => venues[0].ask
+
+# TYPE-9, TIME-9: the first venue stops quoting, and quotes again.
+test a_venue_stops_quoting {
+    let near = VenueQuote(bid: 99.5, ask: 100.5)
+    let far = VenueQuote(bid: 99.0, ask: 101.0)
+    let quotes: list<VenueQuote?, 2> = [near, far]
+    let stopped: list<VenueQuote?, 2> = [null, far]
+    assert eval venues_quoting(venues: [quotes, stopped, quotes]) == [2, 1, 2]
+    assert eval first_venue_ask(venues: [quotes, stopped, quotes]) == [100.5, _, 100.5]
+}
+```
+
+A function can take an optional quote, and a venue that always quotes can
+still be given to it. The bid and the ask keep their own ticks, so an ask
+that moves alone gives no new bid ([TYPE-14][types], [TYPE-9][types]).
+
+```hgl
+/** The bid of a quote that can be null. */
+fn offered_bid(quote: VenueQuote?) -> f64 => quote.bid
+
+/** The bid of a venue that always quotes. Its quote is taken as an optional one. */
+fn steady_bid(quote: VenueQuote) -> f64 => offered_bid(quote)
+
+# TYPE-14, TYPE-9: an ask that moves alone gives no bid.
+test a_steady_quote_is_taken_as_an_optional_one {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    let moved = delta<VenueQuote>(ask: 100.75)
+    assert eval steady_bid(quote: [quote, moved]) == [99.5, _]
 }
 ```
 
@@ -159,6 +244,7 @@ source without a directory argument. This project uses only core and needs
 no lock file.
 
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md

@@ -961,6 +961,11 @@ impl Solver {
             .collect()
     }
 
+    /// Named requirements entered after an order test began (GEN-47).
+    pub(super) fn requirements_since(&self, mark: usize) -> impl Iterator<Item = &Testing> {
+        self.requirements_testing.iter().skip(mark)
+    }
+
     /// GEN-16e and GEN-47: whether the path back to the order test crossed a negation.
     pub(super) fn negated_since_order_test(&self, mark: usize) -> bool {
         self.requirements_testing
@@ -1034,6 +1039,7 @@ impl Solver {
         &self,
         frame: Option<AdmissionFrame>,
         candidate: (usize, usize),
+        testing_order: impl FnOnce(usize) -> bool,
     ) -> Option<bool> {
         let (current, outer) = self.requirements_testing.split_last()?;
         if frame? != self.admission_frame()? {
@@ -1042,6 +1048,11 @@ impl Solver {
         let earlier = outer
             .iter()
             .rposition(|test| test.candidate == Some(candidate) && test.same_inputs(current))?;
+        // GEN-47: this candidate already passed its guard. Let the
+        // repeated order test decide whether the comparison counts.
+        if testing_order(earlier + 1) && outer[earlier].same_requirement(current) {
+            return Some(true);
+        }
         // GEN-10g: a field path can return from a test or graph call
         // through a value-only lookup. These are distinct requirements.
         // Let the narrower lookup check the fields until repeat() sees

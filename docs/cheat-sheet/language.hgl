@@ -348,6 +348,11 @@ const fn flag_value<const m: bool, const j: bool, const k: bool = if m { true } 
 
 const fn forwarded_flag<const m: bool>(input: Flagged<m>) -> i64 => flag_value(input)
 
+# GEN-3c, GEN-2d. Both value parameters are concrete in the instance.
+test a_default_supplies_an_equal_parameter {
+    assert forwarded_flag(Flagged<true>(value: 7)) == 7
+}
+
 # GEN-3c, GEN-7. A size computed from another, in the body and in a call.
 const fn fenced<const posts: i64, const gaps: i64>(at: list<i64, posts>, widths: list<i64, gaps>) -> list<i64, gaps + 1>
     requires posts == gaps + 1 => at
@@ -412,7 +417,7 @@ const fn shown<...As{1:*}>(values: ...As) -> str
 const fn first_key<const n: i64, ...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } => n
 
-# FN-19b, GEN-7c. The head takes one of the two entries, and the other has key 0.
+# FN-19b, GEN-7c, GEN-17, GEN-10b. Only the tail supplies keys, starting at 0.
 const fn key_after<const n: i64, ...Ts>(head: str, xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { n == p } => n
 const fn forward_after<...Us{2}>(xs: ...Us) -> i64 => key_after(...xs)
@@ -519,6 +524,7 @@ test operators_and_packs {
     assert first_data_key("header", 7, 8) == 1
     assert first_key(7) == 0
     assert forward_after("header", 7) == 0
+    assert forward_after("header", true) == 0
     let widths: list<i64, 2> = [3, 4]
     let at: list<i64, 3> = [0, 3, 7]
     assert fenced(at, widths)[2] == 7
@@ -674,3 +680,17 @@ const unit_matrix: list<list<i64>> = [
     [1, 0],
     [0, 1]
 ]
+
+# GEN-2, GEN-8, CTRL-13. The first field supplies both branch results.
+struct Reading<T> { value: T }
+const fn reading<T>(value: T) -> Reading<T> => Reading(value: value)
+struct RangePair<T> {
+    low: T
+    high: T
+}
+fn reading_range<T>(const input: T, const flag: bool) -> bool {
+    let chosen = if predicate(input) { 1.5 }
+    let pair = RangePair(low: reading(chosen), high: if flag { reading(2.5) } else { reading(3) })
+    return pair.low.value < pair.high.value
+}
+fn numeric_range() -> bool => reading_range(1, true)

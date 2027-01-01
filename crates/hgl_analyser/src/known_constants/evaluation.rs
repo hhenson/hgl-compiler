@@ -14,8 +14,7 @@ use super::{
 };
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
-    Argument, BinaryOperator, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
-    selected_case,
+    Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
 };
 use crate::instance_set::{Instance, whole_generics};
 use crate::program_tables::ConstInputFault;
@@ -174,6 +173,22 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// OPS-12: evaluate a selected compare_ and preserve an ERR-9 failure.
+    pub(crate) fn constant_outcome(
+        mut self,
+        calls: &'a dyn ValueCalls,
+        comparison: &Expr,
+    ) -> Evaluated<&'a str> {
+        self.frame = Some(Vec::new());
+        self.value_calls = Some(calls);
+        match self.comparison_outcome(comparison, INPUT_DEPTH, &[]) {
+            Ok(member) => Evaluated::Value(member),
+            Err(ConstInputFault::ReaderLimit) => Evaluated::ReaderLimit,
+            Err(ConstInputFault::Unread) if self.no_value => Evaluated::None,
+            Err(ConstInputFault::Unread | ConstInputFault::TextLimit) => Evaluated::Unsupported,
+        }
+    }
+
     /// UNIT-13: run one admitted typed expression. Consuming the reader
     /// keeps frame bindings and exhaustion local to this root.
     pub(super) fn evaluate(
@@ -288,6 +303,23 @@ impl<'a> Reader<'a> {
         self.resolved_call_value(expression, depth, generics)
     }
 
+    /// FN-14, FN-17: run a closed lambda with its own frame and lexical functions.
+    fn lambda_value(
+        &mut self,
+        body: &Body,
+        frame: Frame,
+        functions: Functions,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        let caller = self.frame.replace(frame);
+        let outer = std::mem::replace(&mut self.functions, functions);
+        let result = self.body_value(&[], body, depth, generics);
+        self.functions = outer;
+        self.frame = caller;
+        result
+    }
+
     /// FN-17, FN-20: evaluate a non-builtin call with its GEN-2d defaults in place.
     fn resolved_call_value(
         &mut self,
@@ -305,15 +337,7 @@ impl<'a> Reader<'a> {
         };
         if let Some((operator, comparison)) = comparison_answer(self.program, expression) {
             let member = self.comparison_outcome(&comparison, depth, generics)?;
-            let value = match operator {
-                BinaryOperator::Equal => member == "equivalent",
-                BinaryOperator::NotEqual => member != "equivalent",
-                BinaryOperator::Less => member == "less",
-                BinaryOperator::LessEqual => matches!(member, "less" | "equivalent"),
-                BinaryOperator::Greater => member == "greater",
-                BinaryOperator::GreaterEqual => matches!(member, "greater" | "equivalent"),
-                _ => return Err(Unread),
-            };
+            let value = super::comparison_truth(operator, member).ok_or(Unread)?;
             return Ok(Expr {
                 kind: ExprKind::Literal(Value::Bool(value)),
                 ..expression.clone()
@@ -325,12 +349,7 @@ impl<'a> Reader<'a> {
             && function.captures.is_empty()
         {
             let (frame, functions) = self.argument_values(arguments, depth, generics)?;
-            let caller = self.frame.replace(frame);
-            let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
-            let result = self.body_value(&[], &function.body, depth, generics);
-            self.functions = outer;
-            self.frame = caller;
-            return result;
+            return self.lambda_value(&function.body, frame, Rc::new(functions), depth, generics);
         }
         // FN-17, FN-20: evaluate the outer condition with the function
         // given, keeping the arguments written at the parameter call.
@@ -348,13 +367,8 @@ impl<'a> Reader<'a> {
                     return Err(Unread);
                 }
                 let (frame, _) = self.argument_values(arguments, depth, generics)?;
-                let caller = self.frame.replace(frame);
                 let lexical = Rc::clone(&supplied.lexical);
-                let outer = std::mem::replace(&mut self.functions, lexical);
-                let result = self.body_value(&[], &function.body, depth, &[]);
-                self.functions = outer;
-                self.frame = caller;
-                return result;
+                return self.lambda_value(&function.body, frame, lexical, depth, &[]);
             }
             placed_arguments = callback_arguments(self.program, target, arguments);
             (

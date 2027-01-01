@@ -1099,6 +1099,12 @@ fn pending_fields(kind: &ExprKind) -> bool {
     matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
 }
 
+/// GEN-8, EXPR-9: an unread dictionary entry kept for its column
+/// offers no type of its own. The settled column must read it once.
+pub(super) fn waiting_entry(entry: &Expr) -> bool {
+    matches!(entry.kind, ExprKind::Unread) && entry.ty == Type::Unknown
+}
+
 /// EXPR-9: whether a key or value differs from its settled column type.
 fn pending_entries(dict: &Expr) -> bool {
     let (ExprKind::Pairs(entries), Type::Dict { key, value }) = (&dict.kind, &dict.ty) else {
@@ -1108,9 +1114,70 @@ fn pending_entries(dict: &Expr) -> bool {
         return false;
     }
     let key = key.without_key_parts();
+    let needs =
+        |entry: &Expr, place: &Type| waiting_entry(entry) || whole(&entry.ty) && entry.ty != *place;
     entries
         .iter()
-        .any(|(k, v)| (whole(&k.ty) && k.ty != key) || (whole(&v.ty) && v.ty != **value))
+        .any(|(k, v)| needs(k, &key) || needs(v, value))
+}
+
+/// CTRL-10, CTRL-13: whether `value` is an `if`, in a block or not, that takes
+/// its type from two branches of which one has no whole type yet.
+pub(super) fn branch_is_open(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block {
+            value: Some(tail),
+            returns: false,
+            ..
+        } => branch_is_open(tail),
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference: IfInference::Both,
+            ..
+        } => [then, otherwise]
+            .into_iter()
+            .any(|branch| !whole(&branch.ty) || branch_is_open(branch)),
+        _ => false,
+    }
+}
+
+/// CTRL-10, CTRL-13 (#2152): an `if` that had a type while a branch still
+/// waited, `if c { [1.5] } else { [chosen] }`, took it from the other branch.
+/// Each such `if`, at a location in `open`, has its branches held to one type
+/// now that both have settled. A call that read it again in its place has
+/// judged it there.
+fn judge_late_branches(typer: &mut Typer<'_>, statements: &mut [Stmt], open: &HashSet<Location>) {
+    let from = typer.results.diagnostics.len();
+    walk_statements_mut(statements, &mut |value| {
+        if !open.contains(&value.at) {
+            return;
+        }
+        let ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference: IfInference::Both,
+            ..
+        } = &mut value.kind
+        else {
+            return;
+        };
+        let told = |report: &Diagnostic| report.primary == otherwise.at;
+        if !whole(&then.ty)
+            || !whole(&otherwise.ty)
+            || typer.results.diagnostics.as_slice()[from..]
+                .iter()
+                .any(told)
+        {
+            return;
+        }
+        let (mut first, mut second) = (then.clone(), otherwise.clone());
+        // Keep the branches as they are where the type that the `if` already
+        // gave its users would change.
+        if typer.one_type(&mut first, &mut second) == value.ty {
+            (*then, *otherwise) = (first, second);
+        }
+    });
 }
 
 /// Settle a concrete graph with source branch and field inference available.
@@ -1125,10 +1192,20 @@ pub(super) fn record_with(
     let Body { locals, statements } = body;
     let mut first = first_values(locals, statements);
     let mut capture_types = HashMap::new();
+    let mut open_branches = HashSet::new();
     let mut settling = true;
     while settling {
         settling = false;
         walk_statement_nodes_mut(statements, &mut |node| {
+            if composition
+                && typer.is_some()
+                && let NodeMut::Expression(value) = &node
+                && matches!(value.kind, ExprKind::If { .. })
+                && whole(&value.ty)
+                && branch_is_open(value)
+            {
+                open_branches.insert(value.at);
+            }
             let (local, value, at, declares) = match node {
                 NodeMut::Statement(Stmt::Declare {
                     local,
@@ -1376,6 +1453,11 @@ pub(super) fn record_with(
         if first.len() != locals.len() {
             first = first_values(locals, statements);
         }
+    }
+    if let Some(typer) = typer
+        && !open_branches.is_empty()
+    {
+        judge_late_branches(typer, statements, &open_branches);
     }
     walk_statements_mut(statements, &mut |value| {
         if composition {
@@ -1663,7 +1745,8 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
 }
 
 /// EXPR-9: the type the `entries` of a collection give a part of it, which
-/// is `known` so far. A `null` and an unread `.member` take it instead.
+/// is `known` so far. A `null`, an unread `.member` and a retained
+/// dictionary entry waiting for its result type take it instead (GEN-8).
 fn contextual_part(
     entries: &mut dyn Iterator<Item = &Expr>,
     known: &Type,
@@ -1673,7 +1756,13 @@ fn contextual_part(
         .filter(|entry| {
             let tail = block_tail(entry);
             !matches!(tail.kind, ExprKind::Literal(Value::Null))
-                && !typer.is_some_and(|typer| contextual_member(typer, tail).is_some())
+                && !typer.is_some_and(|typer| {
+                    contextual_member(typer, tail).is_some()
+                        || waiting_entry(entry)
+                            && typer.sources.entries.as_ref().is_some_and(|entries| {
+                                entries.contains_key(&(typer.env.read_root().owner, entry.at))
+                            })
+                })
         })
         .map(|entry| &entry.ty)
         .collect();

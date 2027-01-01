@@ -92,8 +92,8 @@ fn root(p: i64) -> bool => pass<Live>(p)
     ]);
 }
 
-/// TYPE-14, TYPE-15. A scalar list can publish null. Until that form is
-/// supported, it must not silently acquire a bare list port.
+/// TYPE-14, TYPE-15. A scalar list can publish null. Its port must keep
+/// the null mark even when the hook asks only for validity.
 #[test]
 fn a_nullable_scalar_list_is_not_an_omittable_list_port() {
     let emitted = emit_with(
@@ -103,12 +103,6 @@ fn a_nullable_scalar_list_is_not_an_omittable_list_port() {
         )],
         &hgl_hgraph::runtime::provides,
     );
-    assert!(
-        emitted
-            .reported
-            .iter()
-            .any(|message| message.contains("a temporal value of `list<i64>?`")),
-        "{:?}",
-        emitted.reported
-    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    emitted.writes(&["::hglrt::null_or<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>"]);
 }

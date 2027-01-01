@@ -8,7 +8,7 @@
 
 use hgl_analyser::hir::{
     Body, Callee, EndpointOperation, Expr, ExprKind, Local as HirLocal, Node as HirNode, Stmt,
-    Value, walk_statement_nodes, walk_statements,
+    Value, walk_statement_nodes,
 };
 use hgl_analyser::{ConstantValue, Injectable, LocalKind, NamedKind, Signature, Type};
 use hgl_diagnostics::Location;
@@ -42,6 +42,8 @@ impl Timer {
 
 mod plan;
 pub use plan::*;
+mod sources;
+pub use sources::{Moment, Next, Stage, Stages, Uncut, Why};
 
 /// FN-17. Anonymous calls read their captured slots as hidden arguments.
 pub(crate) fn captured_inputs(expr: &Expr) -> &[usize] {
@@ -115,7 +117,8 @@ pub fn is_reference(locals: &[HirLocal], signature: Option<&Signature>, local: u
 
 /// The nonempty fixed-list inputs of the node of `signature` that a
 /// handler subscribes to, a hook can activate, or the body reads for
-/// modification or delta (TIME-3, TIME-10, TYPE-16e.1, END-3, END-10).
+/// modification or delta, including an input passed on to the result
+/// (TIME-3, TIME-7, TIME-10, TYPE-16e.1, END-3, END-10).
 /// Each is given to the node a second time, as
 /// an unchecked `ref` input, so that the node knows in which cycle the list it
 /// reads was designated again. The node declares it passive and subscribes it
@@ -136,7 +139,37 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
         }
     }
     let bound = bound_roots(body);
-    let mut observe = |expression: &Expr, selected_empty: bool| {
+    let fixed_result = signature.result.as_ref().filter(|ty| {
+        !signature.reference
+            && matches!(ty, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some())
+    });
+    let mut observe = |node: HirNode<'_>, selected_empty: bool| {
+        let expression = match node {
+            HirNode::Expression(expression) => expression,
+            HirNode::Statement(statement) => {
+                // TIME-7 and TIME-10: even a passive input passes on the
+                // receiver's delta where another input wakes the handler.
+                let value = match statement {
+                    Stmt::Return {
+                        value: Some(value), ..
+                    } => value,
+                    Stmt::Assign {
+                        local,
+                        operator: None,
+                        value,
+                        ..
+                    } if is_out(&body.locals, *local) => value,
+                    _ => return,
+                };
+                if let ExprKind::Local(local) = value.kind
+                    && let Some(parameter) = signature.parameters.get(local)
+                    && fixed_result == Some(&parameter.ty)
+                {
+                    read.push(local);
+                }
+                return;
+            }
+        };
         if let ExprKind::Endpoint {
             operation:
                 EndpointOperation::DeltaValue
@@ -214,14 +247,14 @@ pub fn observed_inputs(signature: &Signature, body: &Body) -> Vec<usize> {
             if let Some(condition) = condition {
                 let parts = condition.conjuncts();
                 for &index in &header.conditions {
-                    parts[index].walk(&mut |part| observe(part, false));
+                    parts[index].walk_nodes(&mut |node| observe(node, false));
                 }
             }
             let selected_empty = header.selects && header.subscribed.is_empty();
-            walk_statements(body, &mut |part| observe(part, selected_empty));
+            walk_statement_nodes(body, &mut |node| observe(node, selected_empty));
         } else {
-            walk_statements(std::slice::from_ref(statement), &mut |part| {
-                observe(part, false)
+            walk_statement_nodes(std::slice::from_ref(statement), &mut |node| {
+                observe(node, false)
             });
         }
     }

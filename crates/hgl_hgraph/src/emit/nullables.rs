@@ -1,12 +1,12 @@
 //! The temporal form of a nullable: the family of the dispatch point
 //! (`forms`) that writes a temporal value of `i64?`, `datetime?` and the
 //! other nullables of a scalar, an enum, a result or an error, and of a
-//! struct or a tuple. Part of the transpiler, the last stage.
+//! struct, tuple or collection. Part of the transpiler, the last stage.
 //!
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A temporal value of `T?`, T a scalar, an enum, a `result` or an `error` (TYPE-13, TYPE-14) | hgraph's `TS<Optional<T>>`, whose published null is a value that holds nothing: valid and modified (TYPE-15: "A present null is ordinary data, distinct from an invalid temporal input or silence") |
-//! | A temporal value of `V?`, V a struct or a tuple (TYPE-9, TIME-9) | `::hglrt::null_or<S>`, S the form of V, with a mark beside it that is valid while a null is held: each field or position is a child of its own, a delta publishes the children it names, and a published null invalidates them |
+//! | A temporal value of `V?`, V a struct, tuple or collection (TYPE-9, TIME-9) | `::hglrt::null_or<S>`, S the form of V, with a mark beside it that is valid while a null is held: each field or position is a child of its own, a delta publishes the children it names, and a published null invalidates them. Of an abstract struct S has the fields it declares, and a graph keeps the struct given (TIME-9a, `given`) |
 //! | A read of its payload in a hook (TIME-1) | `::hglrt::checked_whole(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something; of a `V?` with parts, `::hglrt::fn_is_null(view)`, which asks the mark alone |
@@ -23,7 +23,8 @@
 //!
 //! A nullable of a struct with an optional struct field or a list field (at
 //! any depth, including behind an atomic field), a nullable of a tuple with
-//! a collection or an atomic position, a nullable of any other type, and a
+//! a collection or an atomic position, a nullable
+//! collection that is a part of another value, a nullable of any other type, and a
 //! nullable where a connection is expected (FN-3), are not this family's,
 //! and are reported. A `T?` of
 //! a type that is no ordinary value marks a parameter that may be left
@@ -45,7 +46,7 @@ use super::names;
 use super::natives::is_native_value;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
-use super::structs::{bundled, endpoint_type, enumeration as structs_enumeration};
+use super::structs::{bundled, endpoint_type, enumeration as structs_enumeration, plain_form};
 use crate::runtime;
 
 /// The nullables' family.
@@ -76,8 +77,8 @@ pub(super) fn entry(ty: &Type) -> bool {
 
 /// The C++ type of the payload of `ty`, where `ty` is a nullable this
 /// family writes: of a scalar that has a temporal form (`scalars`), or of an
-/// enum ([`entry`]), noted where it is another module's, or of a struct or a
-/// tuple ([`with_parts`]).
+/// enum ([`entry`]), noted where it is another module's, or of a struct, tuple or
+/// collection ([`with_parts`]).
 fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let Type::Nullable(inner) = ty else {
         return None;
@@ -96,9 +97,10 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     }
 }
 
-/// True where `ty` is a nullable of a struct or a tuple whose form this family
+/// True where `ty` is a nullable of a composite whose form this family
 /// writes, `null_or` of V's own (TYPE-9): a struct that hgraph holds as a
-/// bundle, or a tuple, with fields or positions of the forms below.
+/// bundle, a plain abstract struct, a tuple with supported positions, or a collection whose C++
+/// payload determines its delta (TYPE-11, TYPE-16, TIME-9a).
 pub(super) fn with_parts(emitter: &Emitter, ty: &Type) -> bool {
     let Type::Nullable(inner) = ty else {
         return false;
@@ -108,10 +110,15 @@ pub(super) fn with_parts(emitter: &Emitter, ty: &Type) -> bool {
             kind: NamedKind::Struct,
             ..
         } => {
-            bundled(emitter.program, inner).is_some()
-                && nullable_struct_fields(emitter.program, inner)
+            // TIME-9a.3: that of an abstract struct has the fields it declares.
+            plain_form(emitter.program, inner)
+                || bundled(emitter.program, inner).is_some()
+                    && nullable_struct_fields(emitter.program, inner)
         }
         Type::Tuple(_) => nullable_tuple_positions(emitter.program, inner),
+        Type::List { .. } | Type::Dict { .. } | Type::Set(_) => {
+            !changes_whole(inner) && !emitter.keeps_given(inner)
+        }
         _ => false,
     }
 }
@@ -133,7 +140,7 @@ pub(super) fn holds_with_parts(program: &Program, ty: &Type) -> bool {
 /// and atomic structs. Optional
 /// struct fields (which `structs::bundle_field` holds in a struct's bundle,
 /// but whose nullable this family does not write yet, TYPE-14) and list fields
-/// (at any depth, including behind an atomic field, #2351) are declined. Results are memoized by concrete struct type so shared
+/// (at any depth, including behind an atomic field) are declined. Results are memoized by concrete struct type so shared
 /// nested types are visited once per distinct type rather than once per field.
 fn nullable_struct_fields(program: &Program, ty: &Type) -> bool {
     let mut expansions = 0;
@@ -226,7 +233,7 @@ fn nullable_struct_field(
 /// scalar or of an enum, a struct with a native bundle (`structs::bundled`, at every depth)
 /// whose fields a nullable struct may hold ([`nullable_struct_field`]), or a
 /// nested tuple of such positions (including the empty tuple `tuple<>`,
-/// TYPE-9, TYPE-14). A position that is a list, a set or a dictionary (#2351),
+/// TYPE-9, TYPE-14). A position that is a list, a set or a dictionary,
 /// or an atomic one (whose wrapper C++ erases, so that a trace would derive a
 /// struct's delta where TYPE-16 has the whole value), is declined.
 fn nullable_tuple_positions(program: &Program, ty: &Type) -> bool {
@@ -354,6 +361,11 @@ impl Family for Nullables {
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
         let written = payload(emitter, ty)?;
         let schema = self.schema(emitter, ty)?;
+        // TIME-9a.1: the connection has the struct of the value, and a null has none.
+        if emitter.keeps_given(ty) {
+            return emitter
+                .composite_constant(ty, &format!("::std::optional<{written}>{{{value}}}"));
+        }
         Some(format!(
             "::{}::constant<::std::optional<{written}>, {schema}>({WIRING}, {value})",
             runtime::NAMESPACE
@@ -377,7 +389,7 @@ impl Family for Nullables {
         // trace gives its cells: the analyser records it as whole.
         let delta = publication.is_delta();
         let value = emitter.expression(scope, value);
-        // A struct's or a non-empty tuple's delta is no optional of its
+        // A collection's, struct's or non-empty tuple's delta is no optional of its
         // payload, so its cell is a `Cell<S?>` of the delta, or of the whole
         // value written (TST-5). For `tuple<>?`, `delta<tuple<>>` is `tuple<>`
         // (TYPE-16), so `publishes_whole` holds and `Cell<std::optional<std::tuple<>>>`
@@ -489,7 +501,13 @@ impl Emitter<'_> {
         if !bound && !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted)) {
             return None;
         }
-        let view = if let Some(local) = child.local_read() {
+        let view = if let Some(view) = self.shown_view(scope, child) {
+            // TIME-9a.3: what a loop binds is the child itself.
+            if !with_parts(self, child.ty.omission_removed()) {
+                return None;
+            }
+            view
+        } else if let Some(local) = child.local_read() {
             if !with_parts(self, scope.body.locals[local].ty.omission_removed()) {
                 return None;
             }

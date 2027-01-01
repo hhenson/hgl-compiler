@@ -2,8 +2,8 @@
 
 use super::emit_with;
 
-/// EXPR-20, EXPR-6, FN-6: a configured link is an eager call. Neither
-/// its operands nor its setting prove a non-null read in a later operand.
+/// EXPR-14, EXPR-20, FN-6: both links are eager calls. Only the ordinary
+/// parameter can take a connection. Neither option proves a later read.
 #[test]
 fn configured_links_in_graphs_are_calls() {
     let emitted = emit_with(
@@ -12,10 +12,12 @@ fn configured_links_in_graphs_are_calls() {
             r#"module m
 impl const fn and_{flip: bool}(lhs: bool, rhs: bool) -> bool =>
     if flip { !(lhs && rhs) } else { lhs && rhs }
+impl const fn and_(lhs: bool, rhs: bool, invert: bool) -> bool =>
+    and_{flip: invert}(lhs, rhs)
 const fn positive(n: i64) -> bool => n > 0
 fn by_name(x: i64?) -> bool => and_{flip: true}(x != null, positive(x))
 fn by_link(x: i64?) -> bool => (x != null) &&{flip: true} positive(x)
-fn by_setting(flag: bool, x: i64?) -> bool => flag &&{flip: x != null} positive(x)
+fn by_setting(flag: bool, x: i64?) -> bool => flag &&{invert: x != null} positive(x)
 fn grouped(flag: bool, x: i64?) -> bool => ((x != null) &&{flip: true} flag) && positive(x)
 test named { let r = eval by_name(x: [1]) }
 test linked { let r = eval by_link(x: [1]) }

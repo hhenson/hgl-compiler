@@ -2,6 +2,17 @@
 //! lowered as `hgl` does it. `crates/hgl_rust_driver` compiles and runs some
 //! of them with Cargo.
 
+mod branches;
+mod collections;
+mod composites;
+mod format;
+mod maps;
+mod ordinary;
+mod reductions;
+mod sources;
+mod structs;
+mod windows;
+
 use std::fs;
 
 use hgl_analyser::core_base::supply_core;
@@ -109,8 +120,8 @@ pub(crate) fn golden(path: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// The golden is a program whose nodes and value functions are by hand (slices
-/// 2b and 3d). All the rest of it is what the emitter writes for its HGL.
+/// The golden is a program whose nodes and value functions are by hand, from before the
+/// emitter wrote any. All the rest of it is what the emitter writes for its HGL.
 #[test]
 fn the_golden_is_what_is_written_but_for_its_nodes() {
     let (common, scalar) = (golden("hgl/common.hgl"), golden("hgl/scalar.hgl"));
@@ -173,21 +184,69 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         assert_eq!(file.text, golden(&file.path));
         assert_eq!(used.uses, ["bench_scalar", "hgl_test_host"]);
     });
-    // Only the independent functions are emitted.
+    // The emitter writes the program whole, its source too.
     let (output, said) = written(&files);
-    assert_eq!(output.files.len(), 2);
-    assert_eq!(said, ["5: the node `ticks`"]);
-    // What a function names is looked at in the order of the modules, and the
-    // module of `ticks` is the first.
+    assert_eq!(said, [""; 0]);
+    let paths: Vec<_> = output.files.iter().map(|file| &*file.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "crates/bench_common/src/lib.rs",
+            "crates/bench_scalar/src/lib.rs",
+            "program/src/main.rs"
+        ]
+    );
     for test in &output.tests {
-        let blocked = test.blocked.as_ref().unwrap();
-        assert!(blocked.message.contains("does not write the node `ticks`"));
+        assert!(test.blocked.is_none());
         assert_eq!(test.statements.len(), 1);
     }
 }
 
-/// TIME-6: a scalar cell is a field of the piece, made at each start from the settings
-/// and the cells before it. One of another type is named where it stands.
+/// TIME-6, TYPE-7, TYPE-14: a cell holds any ordinary value in the form of a local, and a
+/// node takes, keeps and gives a member of an enum in the form that a connection has.
+#[test]
+fn cells_and_members_have_the_form_of_their_type() {
+    let (text, said) = module(
+        "module m
+enum Side { buy = 4, sell }
+fn turned(side: Side) -> Side {
+    state last: Side = Side.buy
+    cache seen: list<i64> = []
+    cache maybe: i64? = null
+    when {
+        let before = last
+        last = side
+        seen = [len(seen)]
+        if maybe == null { maybe = seen[0] }
+        seen[0] += 1
+        switch side {
+            case .buy: { return before }
+            case .sell: { return Side.buy }
+        }
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "side: Wire<::hgl_engine::types::Member>",
+        "last: ::hgl_engine::types::Member, seen: ::std::vec::Vec<i64>, maybe: ::std::option::Option<i64>, } }",
+        "let last: ::hgl_engine::types::Member = ::hgl_engine::types::Member::new(0, \"Side.buy\");",
+        "self.seen = ",
+        "&self.seen",
+        // The cell itself is borrowed for the write, and not a copy of it.
+        "let temp3 = &mut self.seen;",
+        "::hgl_engine::collections::element_mut(temp3, temp10)",
+        // The arms write the output, whose name the selector does not take.
+        "temp1 if temp1 == ::hgl_engine::types::Member::new(0, \"Side.buy\") => {",
+        "type Out = ::hgl_engine::types::Member;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// TIME-6: a cell is a field of the piece, made at each start from the settings and the
+/// cells before it. One of a type with no form is named where it stands.
 #[test]
 fn a_cell_is_a_field_of_the_piece() {
     let (text, said) = module(
@@ -199,7 +258,7 @@ fn seeded(x: i64, const seed: i64) -> i64 {
         return total }
 }
 fn listed(x: i64) -> i64 {
-    state seen: list<i64> = []
+    state seen: any = 1
     when { return x }
 }
 ",
@@ -377,7 +436,9 @@ fn each_test_calls_its_own_helper() {
 #[test]
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
-        fn ticks(const n: i64) -> i64 { yield 1us: n }\n\
+        fn ticks(const n: i64) -> i64\n    \
+            expect n > 0 raises \"numeric.out_of_range\"\n\
+        { yield 1us: n }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
         fn text(value: str) -> str => value\n\
@@ -399,10 +460,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("2: the node `ticks`"), None, None, None, None,]
+        [Some("3: an `expect` check"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["2: the node `ticks`"]);
+    assert_eq!(said, ["3: an `expect` check"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
@@ -544,7 +605,8 @@ test ordinary {
     for part in [
         "        test.reach(1);\n        let input0_: i64 = 1_i64;\n",
         "        let mut sizes: ::std::vec::Vec<i64> = ::std::vec::Vec::<i64>::from([1_i64, 2_i64]);",
-        "sizes.get_mut(temp5)",
+        "let temp3 = &mut sizes;",
+        "::hgl_engine::collections::element_mut(temp3, temp10)",
         "{ let Some(_graph) = wiring.enter_graph(crate::at(8)) else { return; }; crate::input(wiring, input0_) };",
         "        for size in (sizes.clone()) {\n            test.evaluate::<i64>(5, None, ",
         "cells: &[(0, size)]",
@@ -1195,7 +1257,7 @@ fn chosen(live: bool, id: str) -> result<f64, error> =>
 /// compiled and recorded by the driver's generated workspace test.
 #[test]
 fn scalar_functions_and_tests_are_reachable() {
-    let source = include_str!("../../hgl_rust_driver/tests/goldens/desk.hgl");
+    let source = include_str!("../../../hgl_rust_driver/tests/goldens/desk.hgl");
     let (output, said) = written(&[("desk.hgl", source)]);
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(output.tests.len(), 4);
@@ -1317,8 +1379,8 @@ test t { eval again([{1,}]) }
 #[test]
 fn a_refusal_of_lowering_names_its_issue() {
     let source = "module m
-const fn sum(a: i64, b: i64) -> i64 => a + b
-fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
+fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
 ";
     let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
     lowered(&[("m.hgl", source)], |lowered| {

@@ -80,8 +80,8 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine writes scalar, nullable, list and tuple text, quoting nested strings and preserving the singleton comma. Its civil datetime literal and concrete struct text are engine output only.
-- `format` in value code writes the default text of the FMT-4 types, and `null` for a `?` of one that is absent. Any other type is reported by name.
-- Generated composite conversions, sets, dictionaries and deltas remain to be implemented.
+- `format` and `convert<str>` in value code write the FMT-4 types, a member of an enum, a nullable, and a list, set, dictionary or tuple part by part, each by the conversion that its type selects (`hgl_lower::text`). A value of any other type uses the program's own `convert`. Any other type is reported by name.
+- Left: a delta, an `error`, a result, a `Type` and a tenor.
 
 ## FMT-6
 
@@ -98,13 +98,19 @@ hgraph: partial
 hgl-rust: partial
 
 - A lifted call of the native value formatter is a node that writes its text at every admitted evaluation, an equal one too. Calls share a node only where their patterns, and the types and values of their constants, are equal (FN-3, #4578).
-- Left: Core's graph candidates, which a call with a temporal `i64`, `f64`, `bool` or `str` selects, a `?` connection, and `{engine_time}`.
+- Core's graph candidate, which a call with a temporal `i64`, `f64`, `bool` or `str` selects, is a written node with its clock and its check at the start.
+- A lifted call takes a set, a dictionary of scalars or of structs, an enum, and a struct, tuple or fixed list once every part is valid.
+- Left: a call with a trigger or with no arguments, a `?` connection, a list that grows, and a dictionary whose entries are or hold a fixed list.
 
 ## FMT-7
 
 hgraph: done
 
 - A `Marked<T>` renders its payload with the payload's specifier or uses `not_valid` for an absent payload.
+
+hgl-rust: partial
+
+- The same in value code. Left: a `Marked<T?>`.
 
 ## FMT-8
 
@@ -115,6 +121,11 @@ hgraph: partial
 - `sample` gives the nth text, the 2nth and so on, counting the texts `require_valid` admits, or the trigger's ticks with a trigger. A value below 1 is not rejected where the call is compiled: 0 fails the node as it starts (`numeric.out_of_range`).
 - With a trigger, the arguments are passive inputs: a marked place marks one that published in the trigger's cycle, and `require_valid` holds the text until every argument is valid.
 - Left: `print_delta` and collection deltas, and the other argument types (#434).
+
+hgl-rust: partial
+
+- `require_valid`, `not_valid`, `ticked` and `sample` of a call over scalars. A `sample` below 1 fails as the graph starts.
+- Left: `trigger`, a call with no arguments, and `print_delta`.
 
 ## FMT-9
 
@@ -138,3 +149,8 @@ hgraph: partial
 - A lifted native format call reads `{engine_time}` from its node's output endpoint, once per call, with the checked pattern retained through lifting.
 - `_format_value` uses the public value renderer. The graph formatter `_format` reads the supplied clock's evaluation time once when the pattern requests it, and checks each requested endpoint before reading its payload. Only a marked place queries modification. An invalid input renders the configured replacement. A trigger candidate renders only in its trigger's cycles.
 - Left: not itemised; the target reports each form it does not write.
+
+hgl-rust: partial
+
+- `{wall_time}` reads the process clock, once for all its places. A clock outside the years of a datetime fails the text with `numeric.out_of_range` (TYPE-2). `{engine_time}` is the time of the cycle, in a lifted call and in Core's graph candidate. A marked place writes the tick prefix.
+- Left: `{engine_time}` in a call with no connection.

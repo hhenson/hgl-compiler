@@ -288,7 +288,7 @@ impl Emitter<'_> {
                     return Some(select(&parent, &held));
                 }
                 // EXPR-2: the parent is written first here.
-                if self.held_read(step.base, index) {
+                if self.held_read(scope, step.base, index) {
                     let held = temporary("parent", self.temporary());
                     let selected = temporary("selector", self.temporary());
                     let view = select(&held, &selected);
@@ -357,7 +357,13 @@ impl Family for Endpoints {
                     "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                 ))
             }
-            ExprKind::ChildEndpointOf(child) if bound_local(child).is_some() => {
+            // TIME-9: a native borrows a part of `out` through the view that its
+            // writes go to, an entry or an element among them.
+            ExprKind::ChildEndpointOf(child)
+                if bound_local(child).is_some()
+                    || (child.place_root().local_read())
+                        .is_some_and(|local| emitter.role(local) == Role::Out) =>
+            {
                 let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 Some(view)
@@ -382,6 +388,9 @@ impl Family for Endpoints {
                 }
             }
             ExprKind::ChildEndpoint { operation, child } => {
+                if let Some(reported) = emitter.own_part_left(*operation, child) {
+                    return Some(reported);
+                }
                 let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 let native = operation.name();
@@ -753,7 +762,7 @@ impl Emitter<'_> {
     /// The arguments that give a read the designation of the observed list
     /// `local` (TIME-10, TYPE-16e.1): its observer, and whether the node held a
     /// designation before this evaluation. `None` where the list is not observed.
-    fn observation(&self, local: usize) -> Option<String> {
+    pub(super) fn observation(&self, local: usize) -> Option<String> {
         self.temporal
             .as_ref()
             .is_some_and(|context| context.observed.contains(&local))

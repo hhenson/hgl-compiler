@@ -685,13 +685,14 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
         value.kind.clone()
     };
     // GEN-13, TYPE-5: both arguments materialize in the instance.
-    let ExprKind::Construct { arguments, .. } = returned("inline_fee") else {
+    let inline = returned("inline_fee");
+    assert_eq!(returned("named_fee"), inline);
+    let ExprKind::Construct { arguments, .. } = inline else {
         panic!("the inline fee must construct an amount");
     };
     assert_eq!(arguments.len(), 1);
     assert_eq!(arguments[0].parameter, Some(0));
     assert_eq!(arguments[0].value.kind, ExprKind::Literal(Value::Int(25)));
-    assert!(matches!(returned("named_fee"), ExprKind::Constant { .. }));
     let ExprKind::Construct { arguments, .. } = returned("billed") else {
         panic!("the bill must construct its named fee");
     };
@@ -1504,12 +1505,11 @@ fn a_local_list_size_respects_user_comparison_candidates() {
     }
 }
 
-/// UNIT-1, EXPR-16, OPS-12 and TYPE-10: a program-supplied named part of
-/// module `core` can declare its own comparison implementation, so membership
-/// in `core` alone does not establish OPS-12 semantics.
+/// GEN-43, OPS-12, EXPR-16 and TYPE-10: core's closed comparisons
+/// follow compare_ even when a core part writes another body.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: slow analysis")]
 #[test]
-fn a_local_list_size_rejects_non_ops12_core_part_comparisons() {
+fn a_local_list_size_uses_closed_comparisons_across_core_parts() {
     for (part_decl, body) in [
         (
             "impl const fn le_(lhs: i64, rhs: i64) -> bool => true",
@@ -1554,20 +1554,16 @@ fn a_local_list_size_rejects_non_ops12_core_part_comparisons() {
         files.push(("m.hgl", &caller));
         let checked = check(&files);
         let findings: Vec<_> = found(&checked);
-        let line = 6 + body.lines().count();
-        assert_eq!(
-            findings,
-            [format!("{line} list.size")],
+        assert!(
+            findings.is_empty(),
             "{core_part}\n{caller}\n{}",
             checked.report
         );
     }
 }
 
-/// OPS-2, OPS-12, EXPR-16 and TYPE-10: an omitted inner comparison option
-/// takes the callee's default, so a nonzero inner tolerance default keeps
-/// the comparison out of range proofs even when the outer wrapper's own
-/// defaults are zero.
+/// OPS-12, EXPR-16 and TYPE-10: the defaults on the selected closed
+/// comparison determine the tolerance, independently of its body.
 #[test]
 fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
     let caller = "module m\n\
@@ -1585,48 +1581,50 @@ fn a_local_list_size_checks_omitted_inner_comparison_defaults() {
     let exact = check(&[("m.hgl", caller)]);
     assert_eq!(found(&exact), Vec::<String>::new(), "{}", exact.report);
 
-    let mut modified = false;
-    let mut patched_core: Vec<(&str, String)> = hgl_analyser::CORE_FILES
+    // OPS-12: omitting the options inside ne_ cannot change its own
+    // defaults, even when eq_ has different defaults.
+    let original = "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
+    let inner = original.replace("ne_", "eq_");
+    let body = format!("{original} =>\n    !eq_{{abs: abs, rel: rel}}(lhs, rhs)");
+    let mut patched_core: Vec<_> = hgl_analyser::CORE_FILES
         .iter()
-        .map(|&(name, text)| {
-            // The core is a submodule checkout, so a Windows checkout may hold CRLF line
-            // breaks; the patterns below span lines and are written with `\n`.
-            let mut updated = text.replace("\r\n", "\n");
-            if name == "<core>/native/scalar_operators.hgl" {
-                let eq_orig =
-                    "native impl const fn eq_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
-                let eq_new =
-                    "native impl const fn eq_{abs: f64 = 2.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
-                assert!(updated.contains(eq_orig));
-                updated = updated.replace(eq_orig, eq_new);
-                let ne_orig =
-                    "native impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool";
-                if updated.contains(ne_orig) {
-                    let ne_new =
-                        "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool => !eq_(lhs, rhs)";
-                    updated = updated.replace(ne_orig, ne_new);
-                }
-                modified = true;
-            } else if name == "<core>/core/core.hgl" {
-                let ne_core_orig =
-                    "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_{abs: abs, rel: rel}(lhs, rhs)";
-                // A silent miss would leave the core unpatched and the test red for a
-                // reason it does not name (hgl-compiler#1873).
-                assert!(updated.contains(ne_core_orig));
-                let ne_core_new =
-                    "impl const fn ne_{abs: f64 = 0.0, rel: f64 = 0.0}(lhs: i64, rhs: i64) -> bool =>\n    !eq_(lhs, rhs)";
-                updated = updated.replace(ne_core_orig, ne_core_new);
-            }
-            (name, updated)
-        })
+        .map(|&(name, text)| (name, text.replace("\r\n", "\n")))
         .collect();
-    assert!(modified);
+    let patch = |files: &mut [(&str, String)], before: &str, after: &str| {
+        let (_, core) = files
+            .iter_mut()
+            .find(|(_, text)| text.contains(before))
+            .unwrap();
+        *core = core.replace(before, after);
+    };
+    patch(
+        &mut patched_core,
+        &inner,
+        &inner.replace("abs: f64 = 0.0", "abs: f64 = 2.0"),
+    );
+    patch(
+        &mut patched_core,
+        &body,
+        &format!("{original} => !eq_(lhs, rhs)"),
+    );
     patched_core.push(("m.hgl", caller.to_string()));
-    let files: Vec<(&str, &str)> = patched_core
-        .iter()
-        .map(|(name, text)| (*name, text.as_str()))
-        .collect();
-    let checked = check(&files);
+    let inspect = |sources: &[(&str, String)]| {
+        let files: Vec<_> = sources
+            .iter()
+            .map(|(name, text)| (*name, text.as_str()))
+            .collect();
+        check(&files)
+    };
+    let exact = inspect(&patched_core);
+    assert!(found(&exact).is_empty(), "{}", exact.report);
+
+    // The same tolerance on the selected comparison reaches input.
+    patch(
+        &mut patched_core,
+        original,
+        &original.replace("abs: f64 = 0.0", "abs: f64 = 2.0"),
+    );
+    let checked = inspect(&patched_core);
     assert_eq!(found(&checked), ["10 list.size"], "{}", checked.report);
 }
 
@@ -3906,6 +3904,106 @@ fn computed_braces_are_checked_in_each_instance() {
         mismatches.join("\n"),
         reports.join("\n")
     );
+}
+
+/// GEN-8c, GEN-7l, CTRL-10, EXPR-9: each spelling checks the selected
+/// set, including when only an earlier let can decide which one it is.
+#[test]
+fn generic_set_duplicates_follow_the_lexical_guard() {
+    for call in [
+        "bag(S: if N > 0 { {M, 1} } else { {M, 2, 3} })",
+        "bag{S: if N > 0 { {M, 1} } else { {M, 2, 3} }}()",
+        "bag<(if true { let take = N > 0\nif take { {M, 1} } else { {M, 2, 3} } } else { {4,} })>()",
+    ] {
+        check_generic_set_arms("const fn bag<const S: set<i64>>() -> i64 => len(S)", call);
+    }
+}
+
+/// GEN-8c, CTRL-10, GEN-7l, EXPR-9: operator ranking reads the public
+/// argument again and must follow the same arm as the initial read.
+#[test]
+fn operator_generic_set_duplicates_follow_the_selected_arm() {
+    let bag = "operator bag<const S: set<i64>>(x: i64) -> i64\n\
+               impl const fn bag<const S: set<i64>>(x: i64) -> i64 => x + len(S)";
+    for call in [
+        "bag<(if N > 0 { {M, 1} } else { {M, 2, 3} })>(0)",
+        "bag(0, S: if N > 0 { {M, 1} } else { {M, 2, 3} })",
+        "bag{S: if N > 0 { {M, 1} } else { {M, 2, 3} }}(0)",
+    ] {
+        check_generic_set_arms(bag, call);
+    }
+}
+
+/// GEN-8c, GEN-7l, EXPR-2, EXPR-9, ERR-9: even a discarded argument
+/// evaluates its set. Report the repeated member once at the instance.
+#[test]
+fn discarded_sets_in_named_generic_arguments() {
+    for call in [
+        "measure(0, N: ignore({M, 1}))",
+        "measure{N: ignore({M, 1})}(0)",
+    ] {
+        for declaration in [
+            "const fn measure<const N: i64>(x: i64) -> i64 => x + N",
+            "operator measure<const N: i64>(x: i64) -> i64\n\
+             impl const fn measure<const N: i64>(x: i64) -> i64 => x + N",
+        ] {
+            let shared = format!(
+                "const fn ignore(x: set<i64>) -> i64 => 1\n{declaration}\n\
+                 const fn wrap<const M: i64>() -> i64 => {call}\n"
+            );
+            let line = shared.lines().count() + 2;
+            expect(
+                &format!("{shared}const fn ok_case() -> i64 => wrap<2>()\n"),
+                &[],
+            );
+            expect(
+                &format!("{shared}const fn bad_case() -> i64 => wrap<1>()\n"),
+                &[&format!("{line} set.duplicate_member")],
+            );
+        }
+    }
+}
+
+/// EXPR-9: each arm repeats a member for just one of the two values of M.
+fn check_generic_set_arms(bag: &str, call: &str) {
+    let shared = format!("{bag}\nconst fn either<const N: i64, const M: i64>() -> i64 => {call}\n");
+    let first = shared.lines().count() + 2;
+    expect(
+        &format!("{shared}const fn ok_cases() -> i64 => either<1, 3>() + either<0, 1>()\n"),
+        &[],
+    );
+    expect(
+        &format!(
+            "{shared}const fn yes() -> i64 => either<1, 1>()\n\
+                 const fn no() -> i64 => either<0, 3>()\n"
+        ),
+        &[
+            &format!("{first} set.duplicate_member"),
+            &format!("{} set.duplicate_member", first + 1),
+        ],
+    );
+}
+
+/// EXPR-6, EXPR-9, GEN-7l: the enclosing arm runs in both instances.
+/// Only a reached right operand can repeat the indexed constant.
+#[test]
+fn generic_set_duplicates_follow_boolean_short_circuiting() {
+    for guard in ["N > 0 &&", "N == 0 ||"] {
+        let shared = format!(
+            r#"const ROW: list<str> = ["x", "y"]
+const fn flag<const B: bool>() -> i64 => 1
+const fn decide<const N: i64, const I: i64>() -> i64 => flag<(if true {{ {guard} ({{ROW[I], "x"}} == {{"x",}}) }} else {{ false }})>()
+"#
+        );
+        expect(
+            &format!("{shared}const fn skipped() -> i64 => decide<0, 0>()\n"),
+            &[],
+        );
+        expect(
+            &format!("{shared}const fn reached() -> i64 => decide<1, 0>()\n"),
+            &["5 set.duplicate_member"],
+        );
+    }
 }
 
 /// EXPR-9, ERR-9, GEN-8c: a member or a key that an instance reads from a

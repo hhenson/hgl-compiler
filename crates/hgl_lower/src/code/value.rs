@@ -5,7 +5,7 @@ use super::{
     Block, Call, Calls, Collection, Compare, Element, Format, Lower, Make, Member, Part, Reads,
     Source,
 };
-use crate::copies::{call_assigns, changes_in};
+use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
@@ -56,7 +56,7 @@ pub struct Value {
     pub result_op: Option<ResultOp>,
 }
 
-/// ERR-3, END-9. A result test, or what a window published or lost.
+/// ERR-2, ERR-3, END-9. A result made or tested, or what a window published or lost.
 #[derive(Debug, Clone)]
 pub enum ResultOp {
     /// Test success when true, failure otherwise.
@@ -65,6 +65,15 @@ pub enum ResultOp {
     Arrival(LocalId),
     /// END-9. The value leaving the input window.
     Departure(LocalId),
+    /// ERR-2. `ok(value)`.
+    Success(Box<Value>),
+    /// ERR-2, ERR-4. `err(error(..))` of a message and a code that are literals.
+    Failure {
+        /// Its code.
+        code: String,
+        /// Its message.
+        message: String,
+    },
 }
 
 impl Value {
@@ -352,6 +361,9 @@ pub struct Values<'a> {
     pub locals: &'a [Local],
     /// Reader-specific checks (ERR-15).
     pub reads: &'a dyn Reads,
+    /// TIME-9a.3. The names that a loop binds to a child with no whole value.
+    /// Only a target that writes typed loops says which.
+    pub shown: &'a [LocalId],
     /// TIME-3. The enclosing handler selects modified([]).
     pub selected_empty: bool,
     /// What a call is bound with.
@@ -364,6 +376,7 @@ impl Lower<'_> {
             program: self.program,
             locals: &self.body.locals,
             reads: self,
+            shown: &[],
             selected_empty: self.selected_empty,
             calls: Calls {
                 copies: self.copies,
@@ -398,6 +411,13 @@ impl Values<'_> {
         let read = match &expr.kind {
             ExprKind::TagTest { success, value } => {
                 return Some(ResultOp::Test(*success, Box::new(self.apart(value))));
+            }
+            ExprKind::Tagged { success, payload } => {
+                return if *success {
+                    Some(ResultOp::Success(Box::new(self.apart(payload))))
+                } else {
+                    literal_error(payload)
+                };
             }
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,
@@ -443,11 +463,7 @@ impl Values<'_> {
         // EXPR-2, FN-15. A call may assign, or hold a typed leaf that does.
         let changes = match &kind {
             K::Typed(_) | K::Call(_) | K::Format(_) => {
-                let mut assigns = false;
-                expr.walk(&mut |part| {
-                    assigns |= call_assigns(self.program, self.locals, part, |_| true);
-                });
-                assigns || crate::calls::changes(expr)
+                crate::calls::changes_in_scope(self.program, self.locals, expr)
             }
             K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => false,
             K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {
@@ -632,6 +648,25 @@ impl Values<'_> {
             _ => return None,
         };
         Some(self.finish(expr, kind))
+    }
+}
+
+/// ERR-4. A failure with the error `error(message: .., code: ..)`, where both are
+/// literals: then evaluating it does nothing else.
+fn literal_error(error: &Expr) -> Option<ResultOp> {
+    let ExprKind::Error {
+        message,
+        code: Some(code),
+    } = &error.kind
+    else {
+        return None;
+    };
+    match (message.kind.placed_literal()?, code.kind.placed_literal()?) {
+        (Literal::Str(message), Literal::Str(code)) => Some(ResultOp::Failure {
+            code: code.clone(),
+            message: message.clone(),
+        }),
+        _ => None,
     }
 }
 

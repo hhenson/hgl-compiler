@@ -2241,13 +2241,14 @@ impl Reader<'_> {
             read => read,
         };
         let failed = (read.as_ref()).is_ok_and(Typed::evaluation_failed);
-        let read = read.map(|read| {
-            if place.is_some() {
-                read.keeping_alias()
-            } else {
-                read
-            }
-        });
+        // GEN-13c, UNIT-13: even an earlier module has no prepared
+        // members yet. Keep the name until the typing pass can read
+        // the fields, including inherited ones, for the instance key.
+        let read = if place.is_some() {
+            read.map(Typed::keeping_alias)
+        } else {
+            read
+        };
         let forwarded = expected
             .filter(|_| place.is_some())
             .and_then(|expected| self.misforwarded(read.as_ref().ok()?, expected));

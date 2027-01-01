@@ -31,7 +31,7 @@ use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
-pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names};
+pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
 /// this separate frame so an unoptimised caller does not reserve space
@@ -44,8 +44,9 @@ pub fn stored<T>(make: impl FnOnce() -> T) -> Box<T> {
 /// A part that readers can have: a value with its stamp.
 pub type Leaf<T> = Stamped<T>;
 
-/// One part of a composite, and those after it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// One part of a composite, and those after it. As a key it is compared part by part
+/// (COLL-11).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct Both<A, B> {
     /// The part.
     pub first: A,

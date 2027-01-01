@@ -7,6 +7,7 @@ use std::process::{Command, ExitCode, Output};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+mod accepted;
 mod analyser_layers;
 mod conformance;
 mod core_gate;
@@ -25,7 +26,10 @@ mod release;
 mod rule_head;
 mod rule_heads;
 #[cfg(unix)]
+mod run_output;
+#[cfg(unix)]
 mod test_pack;
+mod unique;
 
 use core_target::CoreTarget;
 
@@ -57,7 +61,7 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Mode {
-    /// Generate the pull-request pack producer and its checks in both recipes.
+    /// Generate the native gate paths and any active pull-request pack steps.
     GeneratePrSteps,
     /// Run the workspace harnesses listed by Cargo on standard input, then doctests.
     #[cfg(unix)]
@@ -102,6 +106,18 @@ enum Mode {
     },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
+    /// Check each selected native case and both of its output streams.
+    #[cfg(unix)]
+    CheckRunOutput(run_output::Options),
+    /// Check accepted Markdown examples against a scope and diagnostics manifest.
+    CheckSpecAccepted {
+        chapters: PathBuf,
+        manifest: PathBuf,
+        #[arg(long)]
+        core_dir: PathBuf,
+        #[arg(long, default_value = "hgl")]
+        hgl: PathBuf,
+    },
     /// Validate case metadata and pack placement against chapter rules.
     CheckConformance {
         /// Root against which the layout paths are resolved.
@@ -292,6 +308,16 @@ fn run(mode: Mode) -> Result<u8> {
             packed::objects::compare_logs(&previous, &current, other_gate.as_deref())?;
         }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
+        #[cfg(unix)]
+        Mode::CheckRunOutput(options) => return options.check(),
+        Mode::CheckSpecAccepted {
+            chapters,
+            manifest,
+            core_dir,
+            hgl,
+        } => {
+            return Ok(accepted::check(&chapters, &manifest, &core_dir, &hgl));
+        }
         Mode::CheckConformance {
             root,
             layout,

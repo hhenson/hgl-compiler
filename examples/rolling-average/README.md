@@ -22,6 +22,8 @@ reader may also want to know which reading left.
 - A window of values that can be null ([TYPE-11][types]).
 - A generic struct with a window that holds whole batches of paired
   readings ([TYPE-9][types], [TYPE-11][types]).
+- A generic struct that stores one arrival of a window it is given
+  ([GEN-1][generics], [TYPE-16][types]).
 - A dictionary with a separate rolling window for each sensor
   ([TYPE-11][types], [TYPE-12][types]).
 - A value function over a window's values, lifted, and given them only
@@ -85,6 +87,27 @@ export fn moving_average(reading: f64) -> f64 => mean_of(last_three(reading))
 test the_average_waits_for_two_readings {
     assert eval recent_hall(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]
+}
+```
+
+A struct can store one arrival of a window. `delta<T>` of a window is the
+value that arrived, so the field holds one reading and follows the window's
+element type ([GEN-1][generics], [TYPE-16][types]):
+
+```hgl
+struct Arrival<T> {
+    sensor: str
+    reading: delta<T>
+}
+
+/** Whether the arrival is above `limit`. */
+const fn is_above(arrival: Arrival<rolling_window<f64, 3, 2>>, limit: f64) -> bool =>
+    arrival.reading > limit
+
+test an_arrival_is_one_reading {
+    let arrival = Arrival<rolling_window<f64, 3, 2>>(sensor: "hall", reading: 21.5)
+    assert arrival.reading == 21.5
+    assert is_above(arrival, limit: 20.0)
 }
 ```
 
@@ -223,6 +246,23 @@ fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
 test count_only_connected_feeds {
     assert eval paired_count(a: [1.0], b: [2.0]) == [2]
     assert eval feed_count(feeds: null) == []
+}
+```
+
+A second window can keep just the readings the handler accepts. When it
+forwards the feed, only the latest arrival enters that window. The skipped
+30 stays out of the average ([TIME-7][time]).
+
+```hgl
+# TIME-7, TYPE-11. Only the arrivals accepted here enter the second window.
+fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
+    when all_valid(r) && valid(take) { if take { return r } }
+}
+fn accepted_mean(reading: f64, take: bool) -> f64 =>
+    mean_of(accepted_feed(feed(reading), take).kept)
+
+test a_skipped_reading_stays_out_of_the_average {
+    assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
 }
 ```
 
@@ -420,6 +460,7 @@ $ hgl run .
 ran examples.rolling_average.replay on hgraph: 7 publications
 ```
 
+[time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
