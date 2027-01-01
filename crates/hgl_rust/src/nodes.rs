@@ -17,6 +17,7 @@ use crate::composites::{self, Shape, port_type};
 use crate::graphs::{Piece, STR, indent, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
+use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
 use crate::windows::Window;
 
 mod capabilities;
@@ -47,9 +48,6 @@ pub(crate) use functions::{
 pub(crate) use outcomes::{part_method, test_method};
 pub(crate) use texts::{OUTPUT, stream};
 pub(crate) use values::called_at;
-
-/// The most settings that a key of a shared call holds, where one is a text.
-const KEYED_SETTINGS: usize = 12;
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
@@ -143,7 +141,7 @@ pub(crate) fn write(
         settings.push((local, ty));
     }
     let key = writer.shared(&settings);
-    if key.is_some() && settings.len() > KEYED_SETTINGS {
+    if key.is_some() && settings.len() > MOST_SETTINGS {
         writer.decline(
             node.at,
             "a node with a text among more than twelve settings",
@@ -161,8 +159,7 @@ pub(crate) fn write(
                 format_args!("the reader conversion of `{name}`"),
             );
         }
-        // The engine implements Inputs for tuples of up to twelve ports.
-        if slot >= 12 {
+        if slot >= MOST_INPUTS {
             writer.decline(parameter.at, "a node with more than twelve inputs");
         } else if !input.active {
             passive |= 1 << slot;
