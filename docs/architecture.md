@@ -11,6 +11,8 @@ The experimental one is designed in
 
 The [gate result survey](architecture/gate-results.md) inventories the C++
 checks and proposes when a landing could reuse a passing result.
+[Passed programs](design/passed-programs.md) is the design for leaving out a
+test program whose inputs did not change.
 
 ## Pipeline
 
