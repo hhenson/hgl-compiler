@@ -477,6 +477,34 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// GEN-7c, FN-17: specialize written callback types using singleton bounds.
+    fn specialize_callback_types(&self, bindings: &mut ReferenceBindings<'_>) {
+        let written_types: Vec<_> = bindings
+            .explicit
+            .fixed
+            .iter_mut()
+            .filter_map(|argument| match argument {
+                Some(Argument::Type(ty)) => Some(ty),
+                _ => None,
+            })
+            .chain(
+                bindings
+                    .explicit
+                    .pack
+                    .iter_mut()
+                    .flat_map(|pack| &mut pack.types),
+            )
+            .collect();
+        let stated = self
+            .singleton_callback_bindings(|at| written_types.iter().any(|ty| mentions(ty, &[at])));
+        if !stated.is_empty() {
+            let map: Vec<_> = stated.iter().map(|(at, ty)| (*at, ty)).collect();
+            for ty in written_types {
+                *ty = substitute_within(ty, &map);
+            }
+        }
+    }
+
     fn operator_target(
         &mut self,
         node: &SourceUse,
@@ -532,31 +560,7 @@ impl<'a> Typer<'a> {
             // GEN-7c, FN-17: a fixed operand can supply a written type
             // argument even when a different result parameter stays open.
             if !reflected {
-                let written_types: Vec<_> = bindings
-                    .explicit
-                    .fixed
-                    .iter_mut()
-                    .filter_map(|argument| match argument {
-                        Some(Argument::Type(ty)) => Some(ty),
-                        _ => None,
-                    })
-                    .chain(
-                        bindings
-                            .explicit
-                            .pack
-                            .iter_mut()
-                            .flat_map(|pack| &mut pack.types),
-                    )
-                    .collect();
-                let stated = self.singleton_callback_bindings(|at| {
-                    written_types.iter().any(|ty| mentions(ty, &[at]))
-                });
-                if !stated.is_empty() {
-                    let map: Vec<_> = stated.iter().map(|(at, ty)| (*at, ty)).collect();
-                    for ty in written_types {
-                        *ty = substitute_within(ty, &map);
-                    }
-                }
+                self.specialize_callback_types(&mut bindings);
             }
             Some(bindings)
         } else {
