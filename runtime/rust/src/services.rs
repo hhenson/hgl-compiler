@@ -176,6 +176,9 @@ impl Wiring {
     }
 }
 
+/// What a use of a journal reports where no mesh walks a member.
+pub(crate) const LENT: &str = "a mesh lends its journal to the walk of a member";
+
 /// The books of one instance. It owns them, and the run has them too while it is walked. So
 /// the code of a key, which a book calls, may drop any other instance. The lock is there as
 /// an instance may go to another thread: nobody ever waits for it.
@@ -215,14 +218,40 @@ impl Books {
         let book: &mut dyn Any = &mut *self.books[index];
         book.downcast_mut().expect("a book has keys of one type")
     }
+
+    /// MESH-5. A mesh lends its journal to all graphs in a member while it walks
+    /// that one. It lies after the books of the services, whose numbers stay. So
+    /// a run without a mesh has no place for it.
+    pub(crate) fn lend(&mut self, journal: Box<dyn Closes>) {
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.mesh += 1);
+        self.books.push(journal);
+    }
+
+    /// The journal that was lent. Panics if there is none of that type.
+    pub(crate) fn lent<J: Closes>(&mut self) -> &mut J {
+        let last: &mut dyn Any = &mut **self.books.last_mut().expect(LENT);
+        last.downcast_mut().expect(LENT)
+    }
+
+    /// Ends [`lend`](Self::lend).
+    pub(crate) fn give_back<J: Closes>(&mut self) -> Box<J> {
+        let last: Box<dyn Any> = self.books.pop().expect(LENT);
+        last.downcast().expect(LENT)
+    }
 }
 
-/// A book, for code that does not know the type of its keys.
-trait Closes: Any + Send + Sync {
+/// A book, for code that does not know the type of its keys. One that is
+/// [lent](Books::lend) has no changes to send out.
+pub(crate) trait Closes: Any + Send + Sync {
     /// When its changes go to the adaptor or the mesh.
-    fn due(&self) -> Option<Time>;
+    fn due(&self) -> Option<Time> {
+        None
+    }
     /// CSVC-5. Gathers a cycle. What changed in it, if anything, goes out at `at`.
-    fn close(&mut self, at: Time) -> Option<Time>;
+    fn close(&mut self, _at: Time) -> Option<Time> {
+        None
+    }
 }
 
 impl<K: Wantable> Closes for Book<K> {
