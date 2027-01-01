@@ -63,6 +63,16 @@ test a_nullable {
         [null, _, Level(bid: 1, ask: 2), null]
 }
 
+# A place that is the nullable of the input's type takes its delta too.
+fn list_or_null(poke: i64, xs: list<i64>) -> list<i64>? { when { return xs } }
+fn dictionary_or_null(poke: i64, book: dict<str, i64>) -> dict<str, i64>? { when { return book } }
+test a_collection_to_its_nullable {
+    assert eval list_or_null(poke: [1, 2, _], xs: [[1, 2], _, delta<list<i64>>(updated: {1: 5})]) ==
+        [[1, 2], _, delta<list<i64>?>(value: delta<list<i64>>(updated: {1: 5}))]
+    assert eval dictionary_or_null(poke: [1, 2, _], book: [{"a": 1, "b": 2}, _, delta<dict<str, i64>>(updated: {"a": 3})]) ==
+        [{"a": 1, "b": 2}, _, delta<dict<str, i64>?>(value: delta<dict<str, i64>>(updated: {"a": 3}))]
+}
+
 # TIME-4: the admission of the handler is as it is written.
 fn when_whole(q: Level) -> Level { when all_valid(q) { return q } }
 test a_delta_of_an_earlier_cycle_is_not_made_up {
@@ -252,4 +262,4 @@ test a_delta_after_an_invalidation {
     }
 }
 
-# eval-run: compiler, 23 tests: TIME-7: each form of an input passed on, and its delta (#5233)
+# eval-run: compiler, 24 tests: TIME-7: each form of an input passed on, and its delta (#5233)

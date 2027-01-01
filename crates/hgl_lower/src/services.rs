@@ -57,7 +57,6 @@ use crate::wire::Call;
 
 mod adaptor;
 mod admission;
-mod beside;
 mod bodies;
 mod connections;
 pub mod flow;
@@ -96,8 +95,7 @@ pub struct Services {
     /// By the module's position, its application's run statement.
     applications: BTreeMap<usize, ServicePlan>,
     /// The first report of each run that has no plan for it, by where the
-    /// run is: it fails admission (RUN-2), or passes and is not written yet
-    /// (#2601).
+    /// run is: it fails admission (RUN-2).
     refused: Vec<(Location, Diagnostic)>,
 }
 
@@ -488,9 +486,9 @@ impl Services {
         timing::settle(self, program, instances, meshes, diagnostics);
     }
 
-    /// Why the run at `at` has no plan: it fails admission (RUN-2, SVC-11),
-    /// or is not written yet. A target does not write it, and gives this
-    /// report for it. `None` for any other run.
+    /// Why the run at `at` has no plan: it fails admission (RUN-2, SVC-11).
+    /// A target does not write it, and gives this report for it. `None` for
+    /// any other run.
     pub fn refused(&self, at: Location) -> Option<&Diagnostic> {
         let mut refused = self.refused.iter();
         refused.find(|(run, _)| *run == at).map(|(_, why)| why)
