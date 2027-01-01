@@ -1,8 +1,6 @@
 ## GEN-10
 
-parser: partial
-
-- Left: no form that the parser does not read is recorded. #5516 settles the state or names the form.
+parser: done
 
 analyser: partial
 
