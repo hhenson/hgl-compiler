@@ -17,13 +17,13 @@ A group without a front-end change gains most. An analyser change still runs hal
 
 ## The key
 
-`pack-tests` makes the key after the compile, with a digest of each file's content, whether the file is executable, and each path written from the workspace's root.
+`pack-tests` makes the key after the compile, with a digest of each file's content, the file's three execute bits (owner, group, others), and each path written from the workspace's root.
 
 | Part | Taken from |
 | --- | --- |
 | Sources | The dep-info that `rustc` writes for each workspace crate the program is built from. `cargo metadata` names the crates. Dep-info lists modules, `include_str!` files, what a build script generated, and the values that `env!` read |
 | Build | `Cargo.lock`, the workspace's manifest, the manifests of those crates, and the features, profile, build-script output, compiler flags, target and `rustc -vV` of the build |
-| Run-time files | The paths that the program declares (next section), and the sources and build of each program it starts, such as `hgl`. The execute bit counts here: `packed.rs` starts `scripts/check-hgraph-sdk.sh` directly, and the trace of an old run cannot show that the bit has gone |
+| Run-time files | The paths that the program declares (next section), and the sources and build of each program it starts, such as `hgl`. The execute bits count here, each by itself: `packed.rs` starts `scripts/check-hgraph-sdk.sh` directly, its owner cannot start it with mode 0655, and the trace of an old run cannot show that a bit has gone |
 | Cases | The sorted cases of the row (below). For a test program these are the names that libtest lists. For a `core:*` job, `core:docs` included, they are the kind and place of each case that `hgl_runner::inventory` finds in the job's folder, as `inventory_problems` of `core_gate.rs` reads them |
 | The key itself | The source of the module that makes keys, so a change of the rule makes every key new |
 
@@ -97,14 +97,7 @@ A step of `tests.toml` names tiers and no paths. The step that runs a test today
 | `STATIC`, `PINS`, `--lists-passed`, `static_tests` | #5594, then C5 |
 | `selection.rs`, and the third group of `changed.rs` (unit tests of changed crates) | C6 |
 
-`changed.rs` stays for the edited tests and their files. They run first in a single change, as a front-end change makes half of the keys new. The changed-fixture steps stay too: to the key, the SDK harness is one program. Two of their parts read `gate.txt` and `integration.txt`, so C4 moves both to the tiers before it deletes the lists:
-
-- `selected` in `sdk_fixtures.rs`. With `--landing` it leaves out the fixtures and documents that the gate runs, and so decides, also for a change of a document alone, whether the step has anything to run. It does this before the SDK is unpacked, so it needs the tiers without the SDK.
-- `every_checked_document_has_an_ignored_test` in `documents.rs`, which embeds both lists.
-
-The other readers are `check-hgraph-sdk.sh`, `pool.rs` and the check of the lists in `list_checks.rs`.
-
-Reuse of a single C++ case is a matter of [gate results](../architecture/gate-results.md) and #5595.
+`changed.rs` stays for the edited tests and their files. They run first in a single change, as a front-end change makes half of the keys new. The changed-fixture steps stay too: to the key, the SDK harness is one program. Two of their parts read `gate.txt` and `integration.txt`, so C4 moves both to the tiers before it deletes the lists. `selected` in `sdk_fixtures.rs` leaves out, with `--landing`, what the gate runs, and so decides, also for a change of a document alone, whether the step has anything to run. It does this before the SDK is unpacked, so it needs the tiers without the SDK. `every_checked_document_has_an_ignored_test` in `documents.rs` embeds both lists. The other readers are `check-hgraph-sdk.sh`, `pool.rs` and the check of the lists in `list_checks.rs`. Reuse of a single C++ case is a matter of [gate results](../architecture/gate-results.md) and #5595.
 
 ## Slices
 
@@ -112,7 +105,7 @@ The Ready of each slice compares the list of test names before and after, for ea
 
 | Slice | Change | Done when |
 | --- | --- | --- |
-| C1 | `keys.json`, `[package.metadata.reads]`, and the command `hgl-tests packed keys` | Tests show that an edit of a module, an embedded file, a declared file, a test's name, a feature, the lock file and a script's execute bit each change the right keys and no others; two checkouts give the same keys |
+| C1 | `keys.json`, `[package.metadata.reads]`, and the command `hgl-tests packed keys` | Tests show that an edit of a module, an embedded file, a declared file, a test's name, a feature, the lock file and a script's owner execute bit alone (0755 to 0655) each change the right keys and no others; two checkouts give the same keys |
 | C2 | The trace on Linux, and no pass from a part of a row | Tests show no pass after an undeclared read, a failed probe, a child's read, a filter or a skip. The report lists the programs without a record and the time that the trace costs. The test hosts need `strace` |
 | H1 | hgl-ai: the tester stores row, place, mode, result, time and run, with the rules for a failure, and reports each row that it would have left out. It leaves none out | A pass, then a failure, then a passing retry leaves no pass, in a test |
 | C4 | Tiers, one crate at a time, `hgl_cli` last. Main and nightly run the same pack, and nightly runs each row of main as that row, with the same `env` and mode. The plain full run without shared objects stays beside it, so a night costs one more gate | The names with and without the feature are all there, on each platform, with one new name. `packed_objects_match_uncached_builds` leaves only the steps where it checked nothing. The sample and the corpus test together compare each program that the nightly run compares today. With `--landing`, the changed-fixture steps choose the same fixtures and documents as with the lists, for a change of a fixture, of a document alone and of both |
