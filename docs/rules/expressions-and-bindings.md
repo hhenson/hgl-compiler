@@ -28,6 +28,7 @@ analyser: partial
 lowering: partial
 
 - Graph wiring holds arguments that act or can fail in evaluation order, written arguments before defaults; it names each temporary before its use and holds earlier arguments across a later rebinding, named calls included (`hgl_lower::wire`, #1656).
+- Graph calls and eval entries hold earlier arguments across a later `var` call (FN-15). Tested in `selection::wire`, `runs` and `demo.timing`.
 - Hook operands use the call ordering rule, including checked reads. Changes include blocks with statements and calls that can assign a place through a `var` argument (FN-15, #3556).
 - A value call holds its arguments in the order written and says whether each is evaluated before the next (`code::Call`, #3713). Tested in `node_calls` and `tests/check.rs`.
 - Left: the forms the `hgraph` entry lists.
@@ -38,6 +39,9 @@ hgraph: partial
   omitted defaults. Applies this to calls, constructors, lifted operands and entry
   calls. A scalar output payload read in a hook can fail when unset (TIME-7), and
   a native type's property wherever it is read (NATIVE-6).
+- Holds earlier values across a later `var` call in tuples, dictionaries,
+  field and error construction, indexing and nullable or boxed equality.
+  Tested in `demo.var_places` (FN-15).
 - Emits statement-block field defaults for concrete and specialized structs
   (UNIT-8, TYPE-5). In the emitted forms an omitted field default can propagate
   a failure. Calls with no resolved target or argument slot have defensive reports.

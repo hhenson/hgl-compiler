@@ -8,7 +8,7 @@ use super::candidates::Given;
 use super::deltas::listed;
 use super::endpoints::EndpointShapes;
 use super::fit::PackFacts;
-use super::part_equalities::core_equality;
+use super::part_equalities::compare_constants;
 use crate::hir;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
@@ -154,7 +154,7 @@ impl<'a> Typer<'a> {
                         node.view().entries(),
                         entries.iter(),
                         &set,
-                        core_equality,
+                        compare_constants,
                     );
                 }
                 // ERR-9, GEN-7: the application checks a contextual
@@ -1600,7 +1600,7 @@ impl<'a> Typer<'a> {
                     .into_iter(),
                 entries.iter().map(|(key, _)| key),
                 ty,
-                core_equality,
+                compare_constants,
             );
         }
         let ty = match (expected, &sides) {
@@ -1840,7 +1840,7 @@ impl<'a> Typer<'a> {
                     entries.into_iter(),
                     elements.iter(),
                     expected,
-                    core_equality,
+                    compare_constants,
                 );
             }
             // TYPE-10: "Size participates in identity."
@@ -2360,10 +2360,10 @@ impl<'a> Typer<'a> {
             });
             written.push((position, value, expected.clone()));
         }
-        self.delta_overlap(node, &ty, &written, &arguments, core_equality);
-        self.delta_lost_fields(node, &ty, &written, &arguments, core_equality);
-        self.delta_lost_positions(node, &ty, &written, &arguments, core_equality);
-        self.delta_bounds(node, &ty, &written, core_equality);
+        self.delta_overlap(node, &ty, &written, &arguments, compare_constants);
+        self.delta_lost_fields(node, &ty, &written, &arguments, compare_constants);
+        self.delta_lost_positions(node, &ty, &written, &arguments, compare_constants);
+        self.delta_bounds(node, &ty, &written, compare_constants);
         Some((ExprKind::Delta { arguments }, ty))
     }
 }

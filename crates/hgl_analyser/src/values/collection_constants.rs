@@ -15,7 +15,7 @@ use hgl_diagnostics::Diagnostics;
 use std::rc::Rc;
 
 use super::Typer;
-use crate::constant::{CoreEquality, Keyed, box_value, non_null};
+use crate::constant::{CompareConstants, Keyed, box_value, non_null};
 use crate::types::{ConstantValue, Detail, Scalar, StructWidths, Type};
 use crate::values::operands::SourceOperands;
 
@@ -38,7 +38,7 @@ enum KeyValue {
 /// a different order. Each read caches IDs only for this pool.
 pub(super) struct KeyPool {
     /// Scoped selection supplied by the expression or node reader (GEN-7l).
-    select: CoreEquality,
+    select: CompareConstants,
     records: HashMap<String, i64>,
     /// The defaults read for a key, by the struct applied (TYPE-5). A module
     /// has none of its own before its bodies are read.
@@ -47,7 +47,7 @@ pub(super) struct KeyPool {
 
 impl KeyPool {
     /// Start one comparison domain with the caller's equality selector.
-    pub(super) fn new(select: CoreEquality) -> Self {
+    pub(super) fn new(select: CompareConstants) -> Self {
         Self {
             select,
             records: HashMap::new(),
@@ -518,7 +518,7 @@ impl Typer<'_> {
         &self,
         node: Written<'_>,
         ty: &Type,
-        select: CoreEquality,
+        select: CompareConstants,
     ) -> Option<ConstantValue> {
         // EXPR-9, UNIT-13: a value call on constants can repeat a literal.
         let value = self.checked_value(node, Some(ty)).ok()?;
@@ -677,7 +677,7 @@ impl Typer<'_> {
         nodes: impl Iterator<Item = Written<'a>>,
         expressions: impl Iterator<Item = &'e Expr>,
         collection: &Type,
-        select: CoreEquality,
+        select: CompareConstants,
     ) {
         let (ty, kind) = match collection {
             Type::Dict { key, .. } => (key.as_ref(), Keyed::Key),

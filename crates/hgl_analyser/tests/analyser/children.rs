@@ -2871,6 +2871,49 @@ fn a_generic_child_read_whole_is_judged_in_each_instance() {
     }
 }
 
+/// GEN-7q.3, TIME-1, TIME-9: the nullable mark can come from the
+/// declaration or the argument. Only the child's own guard admits it whole.
+#[test]
+fn a_generic_nullable_composite_child_needs_its_own_all_valid() {
+    for payload in ["Quote", "tuple<i64, i64>", "list<i64, 2>"] {
+        let nullable = format!("{payload}?");
+        for (child, given) in [("T?", payload), ("T", nullable.as_str())] {
+            for guarded in [false, true] {
+                // GEN-7q.2: the declaration must justify asking all_valid of T.
+                let (requires, guard) = if guarded {
+                    (format!(" requires T == {given}"), "all_valid(rows[0])")
+                } else {
+                    (String::new(), "all_valid(rows)")
+                };
+                let source = format!(
+                    "struct Quote {{ bid: f64
+    ask: f64 }}
+fn take<T>(rows: list<{child}, 2>) -> bool{requires} {{
+    when {guard} {{
+        var held: {child} = rows[0]
+        return true
+    }}
+}}
+fn used(rows: list<{nullable}, 2>) -> bool => take<{given}>(rows)
+"
+                );
+                let checked = module(&source);
+                let summary = checked.summary();
+                if guarded {
+                    assert!(summary.is_empty(), "{source}{}", checked.report);
+                } else {
+                    assert_eq!(summary.len(), 1, "{source}{}", checked.report);
+                    assert!(
+                        summary[0].ends_with("phase/payload.unguarded TIME-1"),
+                        "{source}{}",
+                        checked.report
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// GEN-7q, TIME-9, TIME-1: a hook that only names a generic child reads
 /// none, and a read at an index known when it runs is checked then.
 #[test]

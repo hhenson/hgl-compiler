@@ -468,7 +468,7 @@ fn instantiate_materializes_concrete_functions_and_operator_candidates() {
 /// GEN-8, GEN-6, TYPE-8, TYPE-10 and TYPE-14: `instantiate` materialization
 /// never binds a candidate generic to `any`, applies parameter vs result
 /// admission in their respective directions (the extent of a
-/// list, nullable parameter widening, and covariant result checks), and
+/// list, nullable inputs, and covariant result checks), and
 /// leaves an omitted zero-minimum trailing pack open.
 #[test]
 fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
@@ -486,9 +486,9 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             // The extent of a requested fixed-size list binds the candidate's (TYPE-10).
             "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
             "impl const fn energy<U, const M: i64>(values: list<U, M>) -> i64 => 0\n",
-            // Parameter widening (T at U?) and result direction (U fits T?; U? does not fit T).
-            "operator widen_param<T>(fallback: T, value: T) -> T?\n",
-            "impl const fn widen_param<U>(fallback: U, value: U?) -> U => fallback\n",
+            // GEN-6b, GEN-6d: matching nullable inputs and a plain result for T?.
+            "operator nullable_param<T>(fallback: T, value: T?) -> T?\n",
+            "impl const fn nullable_param<U>(fallback: U, value: U?) -> U => fallback\n",
             "operator pick_result<T, R>(value: T) -> R\n",
             "impl const fn pick_result<U>(value: U) -> U? => null\n",
             "operator list_result<T, R>(value: T) -> R\n",
@@ -509,7 +509,7 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             "instantiate inspect_any<i64>\n",
             "instantiate direct_any<any>\n",
             "instantiate energy<i64, 2>\n",
-            "instantiate widen_param<i64>\n",
+            "instantiate nullable_param<i64>\n",
             "instantiate pick_result<str, str?>\n",
             "instantiate list_result<str, list<str>>\n",
             "instantiate omitted_pack<i64>\n",
@@ -543,9 +543,9 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
     // The requested extent is the instance's.
     assert_eq!(suffixes("energy", true).len(), 1);
 
-    // Nullable parameter widening succeeds, and the requested nullable
+    // The nullable input binds U, and the requested nullable
     // and unsized list results admit their matching candidates.
-    assert_eq!(suffixes("widen_param", true), ["i64"]);
+    assert_eq!(suffixes("nullable_param", true), ["i64"]);
     assert_eq!(suffixes("pick_result", true), ["str"]);
     assert_eq!(suffixes("list_result", true), ["str"]);
 

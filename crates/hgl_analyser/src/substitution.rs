@@ -1101,7 +1101,7 @@ impl Program {
     /// parameters and type descriptors can occur inside aggregate elements.
     pub(crate) fn specialize_constant(
         &self,
-        select: Option<crate::constant::CoreEquality>,
+        select: Option<crate::constant::CompareConstants>,
         constants: &crate::constant::Constants,
         value: &ConstantValue,
         map: &[(Location, &Argument)],

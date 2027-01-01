@@ -14,7 +14,7 @@ use super::collection_constants::KeyPool;
 use super::fit::{nullable, placed};
 use super::held::omission_removed;
 use super::list_extent::ListConstant;
-use crate::constant::CoreEquality;
+use crate::constant::CompareConstants;
 use crate::hir::{Argument, Expr, ExprKind, Value};
 use crate::program::Program;
 
@@ -299,7 +299,7 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
-        select: CoreEquality,
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -468,7 +468,7 @@ impl<'a> Typer<'a> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
-        select: CoreEquality,
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -530,7 +530,7 @@ impl Typer<'_> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
-        select: CoreEquality,
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -600,7 +600,7 @@ impl Typer<'_> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
-        select: CoreEquality,
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;

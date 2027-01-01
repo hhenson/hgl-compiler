@@ -375,7 +375,7 @@ impl<'a> Typer<'a> {
                 &value,
                 &given,
                 known,
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
             ) else {
                 continue;
             };
