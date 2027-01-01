@@ -474,7 +474,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                     return Flow::Ran(readers);
                 }
             }
-            Job::Start(..) | Job::Find(..) | Job::Mesh(..) => {}
+            Job::Start(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}
         }
         Flow::Idle
     }

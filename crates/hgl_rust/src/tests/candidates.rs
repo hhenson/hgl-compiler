@@ -17,6 +17,13 @@ fn krate<'a>(output: &'a Output, name: &str) -> &'a str {
     &file.unwrap_or_else(|| panic!("no {path}")).text
 }
 
+/// The text of the public function `name` of the crate text `krate`.
+fn function<'a>(krate: &'a str, name: &str) -> &'a str {
+    let from = krate.find(&format!("pub fn {name}(")).expect(name);
+    let text = &krate[from..];
+    &text[..text.find("\n}\n").expect("its end")]
+}
+
 /// Whether the crate `name` uses the crate `used`.
 fn uses(output: &Output, name: &str, used: &str) -> bool {
     let made = output.crates.iter().find(|made| made.name == name);
@@ -160,7 +167,8 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
 }
 
 /// FILT-2: `not_null` of a scalar writes its output only where the value is not null, so a
-/// null that it drops makes no tick. The driver's `the_candidates_of_core_run` runs it.
+/// null that it drops makes no tick, and it does not invalidate the output. The driver's
+/// `the_candidates_of_core_run` runs it.
 #[test]
 fn a_null_that_is_dropped_writes_nothing() {
     let (output, said) = written(&[(
@@ -179,5 +187,47 @@ fn a_null_that_is_dropped_writes_nothing() {
     assert!(present.contains("temp0.write(temp2);"), "{text}");
     for other in [before, rest] {
         assert!(!other.contains("temp0.write("), "{text}");
+    }
+    // The `invalidate` of a lost input is in the branch before the one that tests for null.
+    assert!(!rest.contains("temp0.invalidate"), "{text}");
+    let (_, tested) = before.rsplit_once("temp0.invalidate").expect(text);
+    assert!(tested.contains("} else {\n"), "{text}");
+}
+
+/// COLL-6, EXPR-21: in value code `in` calls core's candidate for an entry of a list, a member
+/// of a set, a key of a dictionary and an entry of one.
+#[test]
+fn membership_calls_the_candidate_of_each_collection() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m
+const fn listed(x: i64, values: list<i64>) -> bool => x in values
+const fn member(x: str, values: set<str>) -> bool => x in values
+const fn keyed(x: str, values: dict<str, i64>) -> bool => x in values
+const fn paired(x: tuple<str, i64>, values: dict<str, i64>) -> bool => x in values
+",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let (core, m) = (krate(&output, "core_"), krate(&output, "m"));
+    let text = "::hgl_engine::types::Str";
+    let members = format!("::hgl_engine::collections::Members<{text}>");
+    let entries = format!("::hgl_engine::collections::Entries<{text}, i64>");
+    let pair =
+        format!("::hgl_engine::composite::Both<{text}, ::hgl_engine::composite::Both<i64, ()>>");
+    for (caller, entry, values) in [
+        ("listed", "i64", "::std::vec::Vec<i64>"),
+        ("member", text, members.as_str()),
+        ("keyed", text, entries.as_str()),
+        ("paired", pair.as_str(), entries.as_str()),
+    ] {
+        let body = function(m, caller);
+        let calls: Vec<&str> = body.split("::core_::").skip(1).collect();
+        let [call] = calls[..] else {
+            panic!("one call of core in {body}");
+        };
+        let (callee, _) = call.split_once('(').unwrap();
+        assert!(callee.starts_with("in_"), "{body}");
+        let signature = format!("pub fn {callee}(mut entry: {entry}, mut values: {values}) -> ");
+        assert!(core.contains(&signature), "{signature}\n{core}");
     }
 }

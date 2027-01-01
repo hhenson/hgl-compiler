@@ -9,13 +9,15 @@
 //! followed by a node of its own ([`EntryLeaf`]), whose readers wake for it alone. The
 //! parts of what a branch gives do so too ([`PartLeaf`]).
 
+use std::any::Any;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
 use super::{Edge, NodeId, Wire, Wired, Wiring};
 use crate::activity::Activity;
+use crate::beyond::{self, Endpoint, EntryPart};
 use crate::composite::{EntryParts, InPlace, Placed};
-use crate::memory::{In, LayoutId, NEVER, Out, Stamped, Stored};
+use crate::memory::{In, LayoutId, Link, NEVER, Out, Stamped, Stored};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::stored::registered;
 use crate::table::EntryId;
@@ -193,6 +195,18 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, 
         }
         Ok(())
     }
+
+    fn beyond(
+        &self,
+        nth: &Nth,
+        (dict, _): &(Link<Dict<K, InPlace<P>>>, Link<K>),
+        into: &mut dyn Any,
+    ) {
+        if let Some(entry) = self.had {
+            let (dict, nth) = (*dict, nth.0);
+            beyond::tell::<T>(Some(Box::new(EntryPart { dict, entry, nth })), into);
+        }
+    }
 }
 
 /// One part of an output whose parts change apart. The engine asks before the body
@@ -243,5 +257,9 @@ impl<T: Stored + Default + Clone> Piece for PartLeaf<T> {
 
     fn activity(&mut self) -> Option<&mut Activity> {
         Some(&mut self.activity)
+    }
+
+    fn beyond(&self, (): &(), (part,): &(Link<T>,), into: &mut dyn Any) {
+        beyond::tell(part.again(), into);
     }
 }
