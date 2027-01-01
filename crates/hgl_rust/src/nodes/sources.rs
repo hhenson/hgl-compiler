@@ -106,8 +106,16 @@ impl Publishes {
     }
 }
 
-/// What a loop goes through, and the local that is that, where the loop reads it in place.
-type Loop<'a> = (&'a Over, Option<LocalId>);
+/// A loop of the body that can wait.
+#[derive(Clone, Copy)]
+struct Loop<'a> {
+    /// What it goes through.
+    over: &'a Over,
+    /// The local that is that, where the loop reads it in place.
+    in_place: Option<LocalId>,
+    /// What each pass binds.
+    binds: &'a [LocalId],
+}
 
 /// A field that the machine keeps, with its Rust type.
 struct Field {
@@ -441,6 +449,10 @@ impl Writer<'_> {
                 // The statement that binds it says why it is not written.
                 continue;
             };
+            // Such a value of a pass is read where the loop has it (`read_in_place`).
+            if !in_frame(repr.as_ref()) && loops.iter().any(|of| of.binds.contains(&local)) {
+                continue;
+            }
             let name = self.locals[local].clone();
             if in_frame(repr.as_ref()) {
                 self.locals[local] = format!("self.{name}");
@@ -451,9 +463,10 @@ impl Writer<'_> {
                 fields.push(Field { name, ty });
             }
         }
-        for (nth, &(over, in_place)) in loops.iter().enumerate() {
+        for (nth, of) in loops.iter().enumerate() {
             let [first, second] = loop_fields(nth);
-            let ty = match over {
+            self.read_in_place(source, nth, of);
+            let ty = match of.over {
                 Over::Range { .. } => "i64".to_owned(),
                 Over::Values { value, .. } => match self.repr(&value.ty) {
                     Some(repr @ (Repr::Elements(_) | Repr::Entries(..))) => {
@@ -466,7 +479,7 @@ impl Writer<'_> {
                     }
                 },
             };
-            if in_place.is_none() {
+            if of.in_place.is_none() {
                 fields.push(Field { name: first, ty });
             }
             fields.push(Field {
@@ -475,6 +488,38 @@ impl Writer<'_> {
             });
         }
         fields
+    }
+
+    /// CTRL-17. What the loop `nth`, which is `of`, goes through, by its Rust place.
+    fn sequence(&self, nth: usize, of: &Loop) -> String {
+        match of.in_place {
+            Some(local) => self.locals[local].clone(),
+            None => format!("self.{}", loop_fields(nth)[0]),
+        }
+    }
+
+    /// A pass of the loop `nth` can bind a list, or another value that the frame does not
+    /// hold as it is. Names each by its place in the sequence, so that no pass copies one.
+    /// The loop has moved on by one by then. An outer loop comes first, as an inner one can
+    /// go through what it binds.
+    fn read_in_place(&mut self, source: &Stages, nth: usize, of: &Loop) {
+        let Over::Values { value, .. } = of.over else {
+            return;
+        };
+        let parts: &[&str] = match self.repr(&value.ty) {
+            Some(Repr::Entries(..)) => &[".0", ".1"],
+            _ => &[""],
+        };
+        let sequence = self.sequence(nth, of);
+        let [_, next] = loop_fields(nth);
+        for (&local, part) in of.binds.iter().zip(parts) {
+            let form = self.local_form(&self.bindings[local].ty);
+            if source.held.contains(&local)
+                && form.is_some_and(|(repr, _)| !in_frame(repr.as_ref()))
+            {
+                self.locals[local] = format!("{sequence}[(self.{next} - 1) as usize]{part}");
+            }
+        }
     }
 
     /// The statements of a stage, and how the machine goes on after them.
@@ -573,70 +618,54 @@ impl Writer<'_> {
                 let _ = writeln!(text, "{tab}self.{STAGE} = {pass};");
             }
             Next::Pass {
-                nth,
-                binds,
-                body,
-                after,
-            } => text.push_str(&self.pass((*nth, loops[*nth]), binds, *body, *after)),
+                nth, body, after, ..
+            } => text.push_str(&self.pass((*nth, &loops[*nth]), *body, *after)),
         }
         text
     }
 
     /// CTRL-12, CTRL-17. Takes the next of what the loop `nth` goes through, which is
-    /// `over`, or goes on at the stage `after`.
-    fn pass(
-        &mut self,
-        (nth, (over, in_place)): (usize, Loop),
-        binds: &[LocalId],
-        body: usize,
-        after: usize,
-    ) -> String {
+    /// `of`, or goes on at the stage `after`. Only what lies in the frame is copied.
+    fn pass(&mut self, (nth, of): (usize, &Loop), body: usize, after: usize) -> String {
         let tab = indent(DEPTH);
         let [first, second] = loop_fields(nth);
         let out = format!("self.{STAGE} = {after}; continue;");
         let mut text = String::new();
-        let mut taken = Vec::new();
-        let at = match over {
+        let (at, next, taken) = match of.over {
             Over::Range { from, .. } => {
-                let _ = writeln!(
-                    text,
-                    "{tab}if self.{first} >= self.{second} {{ {out} }}\n\
-                     {tab}let temp2 = self.{first};\n{tab}self.{first} += 1;"
-                );
-                taken.push(("temp2", Repr::Scalar("i64")));
-                from.at
+                let _ = writeln!(text, "{tab}if self.{first} >= self.{second} {{ {out} }}");
+                let taken = vec![(format!("self.{first}"), Repr::Scalar("i64"))];
+                (from.at, first, taken)
             }
             Over::Values { value, .. } => {
-                let held = match in_place {
-                    Some(local) => self.locals[local].clone(),
-                    None => format!("self.{first}"),
-                };
+                let held = self.sequence(nth, of);
                 let _ = writeln!(
                     text,
-                    "{tab}let Some(temp2) = {held}.get(self.{second} as usize).cloned() else {{ {out} }};\n\
-                     {tab}self.{second} += 1;"
+                    "{tab}if self.{second} as usize >= {held}.len() {{ {out} }}"
                 );
-                match self.repr(&value.ty) {
-                    Some(Repr::Elements(of)) => taken.push(("temp2", *of)),
-                    Some(Repr::Entries(key, held)) => {
-                        taken.extend([("temp2.0", *key), ("temp2.1", *held)]);
-                    }
+                let entry = format!("{held}[self.{second} as usize]");
+                let taken = match self.repr(&value.ty) {
+                    Some(Repr::Elements(of)) => vec![(format!("{entry}.clone()"), *of)],
+                    Some(Repr::Entries(key, held)) => vec![
+                        (format!("{entry}.0.clone()"), *key),
+                        (format!("{entry}.1.clone()"), *held),
+                    ],
                     // The field of the loop is declined already.
                     _ => return String::new(),
-                }
-                value.at
+                };
+                (value.at, second, taken)
             }
         };
-        if taken.len() != binds.len() {
+        if taken.len() != of.binds.len() {
             self.decline(at, "an unsupported collection loop binding");
             return String::new();
         }
-        for (&local, (from, repr)) in binds.iter().zip(taken) {
+        for (&local, (from, repr)) in of.binds.iter().zip(taken) {
             // One that no stage reads is not kept.
             if !self.is_field(local) {
                 continue;
             }
-            if self.repr(&self.bindings[local].ty) != Some(repr) {
+            if self.repr(&self.bindings[local].ty).as_ref() != Some(&repr) {
                 let ty = &self.bindings[local].ty;
                 self.decline(
                     at,
@@ -644,9 +673,11 @@ impl Writer<'_> {
                 );
                 return String::new();
             }
-            let _ = writeln!(text, "{tab}{} = {from};", self.locals[local]);
+            if in_frame(Some(&repr)) {
+                let _ = writeln!(text, "{tab}{} = {from};", self.locals[local]);
+            }
         }
-        let _ = writeln!(text, "{tab}self.{STAGE} = {body};");
+        let _ = writeln!(text, "{tab}self.{next} += 1;\n{tab}self.{STAGE} = {body};");
         text
     }
 
@@ -706,18 +737,30 @@ impl Writer<'_> {
     }
 }
 
-/// What each loop of the body goes through, by its number.
+/// The loops of the body, by their numbers.
 fn loops(source: &Stages) -> Vec<Loop<'_>> {
-    let entered = source.stages.iter().filter_map(|stage| match &stage.next {
-        Next::Enter {
+    let mut loops = BTreeMap::new();
+    for stage in &source.stages {
+        if let Next::Enter {
             nth,
             over,
             in_place,
-            ..
-        } => Some((*nth, (over, *in_place))),
-        _ => None,
-    });
-    entered.collect::<BTreeMap<_, _>>().into_values().collect()
+            pass,
+        } = &stage.next
+            && let Next::Pass { binds, .. } = &source.stages[*pass].next
+        {
+            let (in_place, binds) = (*in_place, binds.as_slice());
+            loops.insert(
+                *nth,
+                Loop {
+                    over,
+                    in_place,
+                    binds,
+                },
+            );
+        }
+    }
+    loops.into_values().collect()
 }
 
 /// The two fields of the loop `nth`: the next number and the bound of a range, or the

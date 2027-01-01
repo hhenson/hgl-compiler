@@ -741,7 +741,7 @@ hgraph: done
 hgl-rust: partial
 
 - A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`.
-- Left: `clock`, `logger` and `global_state` in a source, a cell or a setting that is no scalar, and an `expect` line.
+- Left: `clock`, `logger` and `global_state` in a source, a cell or a setting that is no scalar, an `expect` line, and a result that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 

@@ -11,3 +11,5 @@ fn twice() -> i64 {
 }
 test payload { eval late(0) }
 test order { eval twice() }
+
+# eval-run: compiler, 2 tests: the line of a failure inside a source, the same on both targets

@@ -36,7 +36,13 @@ fn cycles(source: fn(&mut Wiring, i64) -> Wire<i64>, warm: i64, expected: fn(i64
 
 fn main() {
     assert_eq!(cycles(bench_common::ticks, 0, |tick| tick), 0);
-    // The first evaluation makes the list. Each pass through it then copies nothing.
-    let cycled = cycles(bench_common::cycled, 1, |tick| 2 - tick % 2);
-    assert_eq!(cycled, 0);
+    // The first evaluation makes the list. No pass through it, or through a row of it,
+    // copies one.
+    for source in [
+        bench_common::cycled,
+        bench_common::rows,
+        bench_common::cells,
+    ] {
+        assert_eq!(cycles(source, 1, |tick| 2 - tick % 2), 0);
+    }
 }

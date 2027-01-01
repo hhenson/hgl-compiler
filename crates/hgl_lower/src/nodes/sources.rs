@@ -115,8 +115,8 @@ pub enum Next {
         nth: usize,
         /// The sequence, or the bounds of a range.
         over: Over,
-        /// The `let` that is the sequence. Nothing can change it, so the loop keeps
-        /// its place in it alone.
+        /// The `let`, or what an outer loop binds, that is the sequence. Nothing can
+        /// change it, so the loop keeps its place in it alone.
         in_place: Option<LocalId>,
         /// The stage that begins each pass.
         pass: usize,
@@ -363,7 +363,7 @@ impl Cut<'_> {
         let over = self.lower.over(sequence);
         let locals = &self.lower.body.locals;
         let in_place = sequence.local_read().filter(|&local| {
-            locals[local].kind == LocalKind::Let
+            matches!(locals[local].kind, LocalKind::Let | LocalKind::Iteration)
                 && locals[local].ty == sequence.ty
                 && self.bound.contains_key(&local)
         });

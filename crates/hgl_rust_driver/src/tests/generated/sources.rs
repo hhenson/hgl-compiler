@@ -128,6 +128,12 @@ fn again() -> i64 {
         for x in xs { yield 1us: x + k }
     }
 }
+fn rows() -> i64 {
+    for row in [[1, 2], [3]] {
+        yield 1us: len(row)
+        for x in row { yield 1us: x + row[0] }
+    }
+}
 fn arrivals() -> rolling_window<i64, 2> {
     yield 0s: 1
     yield 1us: 2
@@ -154,6 +160,7 @@ test results {
     assert eval totals() == [_, 3]
     assert eval helds() == [_, 2]
     assert eval again() == [_, 1, 2, 2, 3]
+    assert eval rows() == [_, 2, 2, 3, 1, 6]
     assert eval named(3) == [_, 4, 4]
     assert eval shared(1) == [_, 0, 2]
 }
@@ -164,7 +171,7 @@ test results {
 
 /// SOURCE-4, CTRL-17: the state of a source lies in its frame, and a value allocates
 /// nothing. `sources_probe.rs` counts that for the generated `ticks` of the scalar example,
-/// and for one that goes through a list again and again.
+/// and for some that go through a list, its rows and their elements again and again.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_value_of_a_source_allocates_nothing() {
@@ -184,9 +191,37 @@ export fn cycled(const n: i64) -> i64 {{
         }}
     }}
 }}
+export fn rows(const n: i64) -> i64 {{
+    state sent: i64 = 0
+    {{
+        let table: list<list<i64>> = [[1], [2]]
+        while sent < n {{
+            for row in table {{
+                sent += 1
+                yield 1us: row[0]
+            }}
+        }}
+    }}
+}}
+export fn cells(const n: i64) -> i64 {{
+    state sent: i64 = 0
+    {{
+        let table: list<list<i64>> = [[1], [2]]
+        while sent < n {{
+            for row in table {{
+                for x in row {{
+                    sent += 1
+                    yield 1us: x
+                }}
+            }}
+        }}
+    }}
+}}
 test smoke {{
     eval ticks(1)
     eval cycled(2)
+    eval rows(2)
+    eval cells(2)
 }}
 "
     );

@@ -335,6 +335,37 @@ fn a_delta_into_a_nested_nullable_tuple_is_written() {
     assert_eq!(emitted.blocked("cells"), None);
 }
 
+/// TYPE-9, TYPE-14 and OPS-2 (#5189): two connections of `Quote?` compare whole
+/// in a graph, as two of a nullable tuple do, by the payload's selected equality
+/// where the program declares one.
+#[test]
+fn two_nullable_struct_connections_compare_whole_in_a_graph() {
+    let unit = super::module(concat!(
+        "module m\n",
+        "struct Quote {\n",
+        "    bid: f64\n",
+        "    ask: f64\n",
+        "}\n",
+        "struct Grade {\n",
+        "    label: str\n",
+        "    rank: i64\n",
+        "}\n",
+        "impl const fn eq_(lhs: Grade, rhs: Grade) -> bool => lhs.rank == rhs.rank\n",
+        "fn same(a: Quote?, b: Quote?) -> bool => a == b\n",
+        "fn other(a: Quote?, b: Quote?) -> bool => a != b\n",
+        "fn graded(a: Grade?, b: Grade?) -> bool => a == b\n",
+    ));
+    for written in [
+        "::hglrt::CompareNullable<::hglrt::null_or<",
+        ", true>>(wiring_, a_hgl, b_hgl)",
+        ", false>>(wiring_, a_hgl, b_hgl)",
+        ", true, equal_",
+        "static bool same(const ::std::optional<",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+}
+
 /// OPS-2, TST-1 (#1777): two connections of a nullable tuple whose position
 /// has an equality the program declares compare by it in a graph, `==` and
 /// `!=`: `CompareNullable` takes a struct beside the graph's nodes whose
