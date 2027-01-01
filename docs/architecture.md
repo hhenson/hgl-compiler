@@ -40,11 +40,11 @@ Rules for every stage:
 - Total: bad input is reported and processing continues. A stage does not
   panic or stop at the first error.
 - Everything carries a span, so any later stage can report against source.
-- No stage before a transpiler is told which target it works for. Two
-  parameters of lowering come from the target and affect what it gives: the
-  `CallableLimits`, which bound the instances it collects (FN-17), and how
-  many passes of a loop that returns are written (CTRL-5). See
-  [Transpilers](#transpilers) for the commands that name no target.
+- No stage before a transpiler is told which target it works for. Lowering
+  takes its `Limits` from its caller: the `CallableLimits`, which bound the
+  instances it collects (FN-17), and how many passes of a loop that returns
+  are written (CTRL-5). See [Transpilers](#transpilers) for the commands that
+  name no target.
 
 ## Crates
 
@@ -186,16 +186,19 @@ does not make instances or readers itself.
 
 `hgl check`, and `hgl test` without `--target`, emit no target code, but some
 rules are judged as lowering makes the graphs (ERR-10, SVC-11, MESH-10). Both
-call `hgl_lower::check_program` with the default values of these limits:
+call `hgl_lower::limits::check` with the command's
+[limits](architecture/cli.md#limits-of-lowering):
 
 - `hgl check` reports the errors of lowering and its warnings, so it rejects a
   program with a run that is not admitted.
 - `hgl test` shows the warnings of lowering and drops its errors: it runs no
   executable case.
 
-No target has limits of its own. The test `every_target_has_the_same_limits` in
-`crates/hgl_targets/src/lib.rs` compares what each driver gives these two
-commands with the defaults, and not what the commands report.
+No target has limits of its own: a command for one lowers under the same
+options, so what `check` accepts under some limits a target lowers under the
+same ones. The test `every_target_has_the_same_limits` in
+`crates/hgl_targets/src/lib.rs` compares the defaults that each driver names
+with lowering's, and not what the commands report.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category
