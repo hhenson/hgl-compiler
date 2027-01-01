@@ -43,6 +43,7 @@ inert = [
     "runtime/rust/tests/counts/alarms.rs",
     "runtime/rust/tests/counts/branches.rs",
     "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/mesh.rs",
     "runtime/rust/tests/counts/reduce.rs",
     "runtime/rust/tests/graph/activity.rs",
     "runtime/rust/tests/graph/branch_parts.rs",

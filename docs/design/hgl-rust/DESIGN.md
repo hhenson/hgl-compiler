@@ -139,14 +139,16 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { identity: u64, hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, given: Given,  // as built; the rest is later
-                   watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
-                   retire: Retire, books: Books, channels: Vec<Channel>, tap: Option<Tap> }
-pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
-pub struct Connector<D>;                                 // Clone + Send + Sync: try_offer, offer_blocking, offer (a future), set_status, end_failed
-pub trait QueueWriter { fn append(&mut self, bytes: &[u8]) -> u64; fn mark_image(&mut self, seq: u64); fn epoch(&self) -> u64; }
-pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Empty | Lost */; }
+pub struct Sched { identity: u64, hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, given: Given }
 ```
+**Later.** Not built, each with its slice of PLAN.md section 5:
+- 6b: the deltas of `request` and `publish`, for which a run has no place yet. The key books of `subscribe` lie in `Given` (6a).
+- 6c: the channels of a run, each with what is pending, its bound (`max_pending`), its form, its status and its reader; `Connector<D>`
+  (`Clone + Send + Sync`: `try_offer`, `offer_blocking`, `offer` as a future, `set_status`, `end_failed`); the tap (section 17).
+- 8b: `QueueWriter` (`append`, `mark_image`, `epoch`) and `QueueReader` (`poll`: a message, empty or lost).
+
+`Sched` has no watches, wanted keys or inboxes: a want lies in the host (R1b.2). It has no list of frames to free: each host clears its own.
+
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and three
 globals, each a counter of the process that gives a number once: of layouts (`places.rs`), of the tables of sets and

@@ -40,6 +40,10 @@ mod branches;
 mod given;
 
 #[forbid(unsafe_code)]
+#[path = "counts/mesh.rs"]
+mod mesh;
+
+#[forbid(unsafe_code)]
 #[path = "counts/reduce.rs"]
 mod reduce;
 
