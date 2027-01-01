@@ -286,3 +286,42 @@ fn a_cached_schema_registers_the_leaf_after_its_first_consumer_is_pruned() {
         "{header}"
     );
 }
+
+/// TYPE-3, TIME-9a: the form of a struct with a nullable struct field names
+/// its parents by the forms that their own connections have, the plain one of
+/// `Shape` and the separate one of `Noted`, so that hgraph takes a connection
+/// of it where one of a parent is declared (#5343).
+#[test]
+fn a_struct_with_a_nullable_struct_field_names_its_parents_connections() {
+    let emitted = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "abstract struct Shape { name: str }\n",
+            "struct Pair { a: i64 }\n",
+            "abstract struct Noted : Shape { mark: Pair? }\n",
+            "struct Big : Shape { mp: Pair? }\n",
+            "struct Seen : Noted { n: i64 }\n",
+            "fn big(x: Big) -> i64 { when { return 1 } }\n",
+            "fn seen(x: Seen) -> i64 { when { return 1 } }\n",
+        ),
+    )]);
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    let unit = &emitted
+        .output
+        .files
+        .iter()
+        .find(|file| file.path == "modules/mod-m.cpp")
+        .unwrap()
+        .text;
+    let of = "::hgl::m_hgl::m_::";
+    let shape = format!("::hgraph::BundleParents<::hgraph::NominalTSB<{of}Shape_hgl, ");
+    for child in ["Big", "Noted"] {
+        let form = format!("::hglrt::parted<{of}{child}_hgl, {shape}");
+        assert!(unit.contains(&form), "{form}\n{unit}");
+    }
+    let seen = format!(
+        "::hglrt::parted<{of}Seen_hgl, ::hgraph::BundleParents<::hgraph::NominalTSB<::hglrt::parted<{of}Noted_hgl, "
+    );
+    assert!(unit.contains(&seen), "{seen}\n{unit}");
+}

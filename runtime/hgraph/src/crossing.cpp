@@ -33,10 +33,10 @@ bool is_dictionary(const hgraph::TSInputView& view) {
     return view.schema()->kind == TSTypeKind::TSD;
 }
 
-/// The first `count` values of `window`, and when each arrived for the far side.
-hgraph::Value values_of(const hgraph::TSWDataView& window, std::size_t count, std::vector<hgraph::DateTime>& times) {
+/// The values of `window`, and when each arrived for the far side.
+hgraph::Value values_of(const hgraph::TSWDataView& window, std::vector<hgraph::DateTime>& times) {
     hgraph::ListBuilder values{window.layout().element_binding};
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < window.size(); ++i) {
         values.push_back(window.at(i));
         times.push_back(window.time_at(i) + hgraph::MIN_TD);
     }
@@ -72,14 +72,23 @@ std::optional<Crossing> capture_window(const hgraph::TSInputView& near, Far far,
         Crossing arrival{.kind = Kind::arrival, .value = hgraph::Value{window.delta_value()}};
         arrival.restart = data.cleared(near.evaluation_time());
         // A child that returns can bring what its window held with it (MAP-10).
-        if (!holds(far) && data.size() > 1) {
-            arrival.history = values_of(data, data.size() - 1, arrival.times);
+        if (!holds(far)) {
+            if (auto prior = keyed_detail::prior_samples(window, near.evaluation_time())) {
+                // END-9: every time moves by the one step that the delivery is
+                // later, so the value that left here is due to leave there, and
+                // no other.
+                for (auto& time : prior->times) {
+                    time = time + hgraph::MIN_TD;
+                }
+                arrival.history = std::move(prior->values);
+                arrival.times = std::move(prior->times);
+            }
         }
         return arrival;
     }
     if (sampled || hglrt::detail::window_sampled(window) || !holds(far)) {
         Crossing sample{.kind = Kind::sample};
-        sample.value = values_of(data, data.size(), sample.times);
+        sample.value = values_of(data, sample.times);
         return sample;
     }
     return std::nullopt;

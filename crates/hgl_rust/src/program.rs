@@ -59,7 +59,7 @@ pub(crate) struct Pieces {
 
 impl Pieces {
     /// Every function written or declined, in declaration order.
-    fn functions(&self) -> impl Iterator<Item = &Piece> {
+    pub(crate) fn functions(&self) -> impl Iterator<Item = &Piece> {
         self.declarations
             .iter()
             .zip(&self.instances)
@@ -101,8 +101,8 @@ pub(crate) struct TestPiece {
     pub(crate) statements: Vec<Location>,
 }
 
-/// Writes the program, and reports to `diagnostics` each form of a module but
-/// core's that is not written.
+/// Writes the program, and reports to `diagnostics` each form that is not
+/// written. One in a function of core is reported where it is called (UNIT-11).
 pub(crate) fn output(lowered: &Lowered, diagnostics: &mut Diagnostics) -> Output {
     let mut output = Output::default();
     let mut runs = Vec::new();
@@ -158,9 +158,7 @@ fn write_view(
         }
     }
     decline_cycles(&mut written);
-    if let Some(core) = core {
-        decline_core_calls(&mut written, core);
-    }
+    decline_core_calls(&mut written);
     let function = |(module, declaration, suffix): &Used| {
         written[*module].function(*declaration, suffix.as_deref())
     };
@@ -169,12 +167,11 @@ fn write_view(
 
     let mut core_uses = BTreeSet::new();
     let mut pending = Vec::new();
+    // SDOC-9, TST-14: the program holds core's tests only where core's source was given.
+    // They are cases of the run then, and core that the compiler supplies has none.
+    let mut core_tests: Vec<&TestPiece> = Vec::new();
     for (index, (module, made)) in program.modules.iter().zip(&written).enumerate() {
-        if core == Some(index) {
-            continue;
-        }
-        let own = made.functions();
-        let own = own.chain(made.tests.iter().map(|test| &test.piece));
+        let own = made.each().filter(|piece| !piece.of_core);
         for broken in own.filter_map(|piece| piece.reach.broken.as_ref()) {
             diagnostics.emit(broken.clone());
         }
@@ -184,6 +181,7 @@ fn write_view(
         }
         let clear: Vec<&Piece> = made
             .functions()
+            .filter(|_| core != Some(index))
             .filter(|piece| !piece.text.is_empty() && blocked(piece).is_none())
             .collect();
         let reasons: Vec<_> = made.tests.iter().map(|test| blocked(&test.piece)).collect();
@@ -200,7 +198,10 @@ fn write_view(
         {
             pending.extend(piece.reach.uses.iter().filter(|used| Some(used.0) == core));
         }
-        if !clear.is_empty() || !runnable.is_empty() {
+        if core == Some(index) {
+            // Its crate is written once, when all that reaches it is known.
+            core_tests = runnable;
+        } else if !clear.is_empty() || !runnable.is_empty() {
             let (file, made) = krate(lowered, &names, index, &clear, &runnable);
             output.files.push(file);
             output.crates.push(made);
@@ -217,7 +218,8 @@ fn write_view(
             output.tests.push(test);
         }
     }
-    // UNIT-11: core contributes only the functions reached by emitted code.
+    // UNIT-11: core contributes only the functions reached by emitted code, its own
+    // tests among it.
     while let Some(used) = pending.pop() {
         if core_uses.insert(used)
             && let Some(piece) = function(used)
@@ -226,51 +228,48 @@ fn write_view(
         }
     }
     if let Some(core) = core
-        && !core_uses.is_empty()
+        && (!core_uses.is_empty() || !core_tests.is_empty())
     {
         let functions: Vec<_> = core_uses.into_iter().filter_map(function).collect();
-        let (file, made) = krate(lowered, &names, core, &functions, &[]);
+        let (file, made) = krate(lowered, &names, core, &functions, &core_tests);
         output.files.push(file);
         output.crates.push(made);
     }
 }
 
 /// UNIT-11. Attach a core refusal at the user call before propagating it
-/// to other functions and tests. Unused core pieces have no such call.
-fn decline_core_calls(written: &mut [Pieces], core: usize) {
+/// to other functions and tests. Unused core pieces have no such call. A test of core
+/// and what it declares call core as a user does ([`Piece::of_core`]), and what a test
+/// declares keeps its own place.
+fn decline_core_calls(written: &mut [Pieces]) {
     let mut found = Found::new();
-    for (module, made) in written.iter().enumerate() {
-        if module == core {
+    let mut refused = BTreeMap::new();
+    for piece in written.iter().flat_map(Pieces::each) {
+        if piece.of_core || piece.reach.broken.is_some() {
             continue;
         }
-        for piece in made.each() {
-            if piece.reach.broken.is_some() {
+        for (used, _) in &piece.core_calls {
+            let (module, declaration, suffix) = used;
+            let called = written[*module].function(*declaration, suffix.as_deref());
+            if refused.contains_key(used) || called.is_some_and(|called| !called.of_core) {
                 continue;
             }
-            for (used, _) in &piece.core_calls {
-                if found.contains_key(used) {
-                    continue;
-                }
-                let reach = Reach {
-                    uses: [used.clone()].into(),
-                    ..Reach::default()
-                };
-                let reason = blocked_by(written, &mut found, &reach);
-                found.insert(used.clone(), reason);
+            let reach = Reach {
+                uses: [used.clone()].into(),
+                ..Reach::default()
+            };
+            if let Some(reason) = blocked_by(written, &mut found, &reach) {
+                refused.insert(used.clone(), reason);
             }
         }
     }
-    for (module, made) in written.iter_mut().enumerate() {
-        if module == core {
-            continue;
-        }
-        for piece in made.each_mut().filter(|piece| piece.reach.broken.is_none()) {
-            piece.reach.broken = piece.core_calls.iter().find_map(|(used, at)| {
-                let mut reason = found.get(used)?.clone()?;
-                reason.primary = *at;
-                Some(reason)
-            });
-        }
+    let own = written.iter_mut().flat_map(Pieces::each_mut);
+    for piece in own.filter(|piece| !piece.of_core && piece.reach.broken.is_none()) {
+        piece.reach.broken = piece.core_calls.iter().find_map(|(used, at)| {
+            let mut reason = refused.get(used)?.clone();
+            reason.primary = *at;
+            Some(reason)
+        });
     }
 }
 
@@ -406,7 +405,7 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
         };
         written_test(lowered, names, (module, index), function)
     });
-    Pieces {
+    let mut made = Pieces {
         declarations: declarations
             .clone()
             .map(|declaration| declared(lowered, names, (module, declaration), None))
@@ -432,7 +431,16 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
             })
             .collect(),
         tests: tests.collect(),
+    };
+    if names.core == Some(module) {
+        let declared = made.declarations.iter_mut().zip(&mut made.instances);
+        for (written, (piece, instances)) in unit.declarations.iter().zip(declared) {
+            for piece in std::iter::once(piece).chain(instances.values_mut()) {
+                piece.of_core = !written.test_only;
+            }
+        }
     }
+    made
 }
 
 /// The piece of one declaration: the function of a graph or a node.
