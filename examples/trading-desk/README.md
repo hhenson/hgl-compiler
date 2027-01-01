@@ -41,7 +41,8 @@ expiry, [positions](../positions/)' child graph for each key, and the
   and a dictionary of them written one entry at a time ([TYPE-9][types],
   [TYPE-16][types]).
 - A directly invoked anonymous function in value code, closing over a
-  local ([FN-7][functions], [FN-14][functions]).
+  local ([FN-7][functions], [FN-14][functions]), and one in a graph, given
+  fixed settings.
 - A refusal as data: a value function that returns
   `result<Order, error>`, with the module's own error codes
   ([ERR-2][errors], [ERR-3][errors], [ERR-16][errors]).
@@ -435,6 +436,24 @@ export fn instrument(
     order: atomic<Order>,
 ) -> atomic<Row> =>
     book(mid, mean_of(recent(mid)), spread, lot, position_limit, exposure_limit, band_bps, good_for, order)
+```
+
+A graph can call an anonymous function where it is written too. The call
+is part of the graph: each setting is wired as a constant, and the
+function reads the `mid` and the `order` it closes over
+([FN-7][functions]). This test names three settings that way, and its
+order is good for one second:
+
+```hgl
+test an_instrument_takes_fixed_settings_by_name {
+    fn orders(mid: i64, order: atomic<Order>) -> str =>
+        orders_text((fn(spread: i64, lot: i64, good_for: duration) -> atomic<Row> =>
+            instrument(mid, spread, lot, 500, 150000, 25, good_for, order))(5, 100, 1s))
+    assert eval orders(
+        mid: [1s: 10000],
+        order: [1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990)],
+    ) == [1s: "#1 working", 2s: "#1 expired"]
+}
 ```
 
 ### The desk

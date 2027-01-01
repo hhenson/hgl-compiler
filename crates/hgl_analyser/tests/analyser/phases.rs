@@ -506,7 +506,8 @@ test direct_calls { assert (fn(x) => x + 1)(7) == 8 }
 /// FN-7, UNIT-13, FN-20: an expression that must be a compile-time constant
 /// is no composition, nor is a graph's condition, so a direct call in either
 /// is a `const fn` and its result no connection. The constant reader does
-/// not follow such a call yet, which is the one report of `sized`.
+/// not follow such a call yet, which is the one report of `sized` and of the
+/// first label. As in any `const fn`, a `return` gives a value.
 #[test]
 fn a_direct_call_in_a_constant_or_a_condition_is_no_composition() {
     direct(
@@ -514,6 +515,22 @@ fn a_direct_call_in_a_constant_or_a_condition_is_no_composition() {
 fn argument() -> i64 => sized<i64, (fn(x: i64) => x + 1)(3)>(1) #! type/generic.argument_constant GEN-8
 fn guarded(x: i64, const n: i64) -> i64
     expect (fn(m: i64) -> bool => m > 0)(n) raises "numeric.out_of_range"
+=> x
+fn labelled(const n: i64) -> i64 {
+    switch n {
+        case (fn() => 1)(): return 1 #! type/switch.label_constant CTRL-12
+        case child(2): return 2 #! phase/connection.as_constant FN-3
+        default: return 3
+    }
+}
+fn bare(x: i64) -> i64
+    expect (fn() -> bool { return })() raises "numeric.out_of_range" #! type/type.mismatch FN-7
+=> x
+fn bare_inferred(x: i64, const n: i64) -> i64
+    expect (fn(m: i64) {
+        if m > 0 { return true }
+        return #! type/type.mismatch FN-7
+    })(n) raises "numeric.out_of_range"
 => x
 "#,
     );

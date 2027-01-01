@@ -45,8 +45,8 @@ pub(super) struct Modes {
     relay: Option<Rc<(Location, Type)>>,
     /// In composition, temporal parameters are connections (FN-3).
     graph: bool,
-    /// A generic value argument: it must be a compile-time constant, which
-    /// is no composition wherever it stands (FN-7, UNIT-13).
+    /// A generic value argument or a `switch` label: it must be a compile-time
+    /// constant, which is no composition wherever it stands (FN-7, UNIT-13).
     compile_time: bool,
     /// Value code selecting among all operator candidates (GEN-5, TST-3, UNIT-14).
     value_code: bool,

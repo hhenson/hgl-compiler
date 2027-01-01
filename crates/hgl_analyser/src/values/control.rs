@@ -2616,7 +2616,10 @@ impl<'a> Typer<'a> {
                             widened: false,
                         }
                     } else {
-                        self.expression(&written, Some(&of))
+                        // FN-7: a direct call in a label is no composition.
+                        self.with_position(Modes::COMPILE_TIME, true, |typer| {
+                            typer.expression(&written, Some(&of))
+                        })
                     };
                     let label = self.fit(label, &of, "the selector");
                     // CTRL-6: "Switch labels are typed source constants,
