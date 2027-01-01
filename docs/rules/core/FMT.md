@@ -81,7 +81,7 @@ hgl-rust: partial
 
 - The Rust engine writes scalar, nullable, list and tuple text, quoting nested strings and preserving the singleton comma. Its civil datetime literal and concrete struct text are engine output only.
 - `format` and `convert<str>` in value code write the FMT-4 types, a member of an enum, a nullable, and a list, set, dictionary or tuple part by part, each by the conversion that its type selects (`hgl_lower::text`). A value of any other type uses the program's own `convert`. Any other type is reported by name.
-- Left: a delta, an `error`, a result, a `Type` and a tenor.
+- Left: a delta, an `error`, a result, a `Type`, and a tenor on a connection (TEN-9).
 
 ## FMT-6
 
