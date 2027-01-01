@@ -66,7 +66,7 @@ hgraph: done
 hgl-rust: partial
 
 - Value code moves a date on core's `Weekdays`.
-- Left: a calendar of a program's own, which a function of core would call back.
+- Left: a calendar of a program's own, which a function of core would call back (#5517).
 
 ## TEN-6
 
@@ -78,7 +78,7 @@ hgraph: done
 hgl-rust: partial
 
 - Value code writes core's counts of business days on `Weekdays`.
-- Left: a calendar of a program's own.
+- Left: a calendar of a program's own (#5517).
 
 ## TEN-7
 
@@ -101,7 +101,7 @@ hgl-rust: partial
 
 - Value code rolls a date by core's four rules on `Weekdays`. `rolling_number` is the
   member's own number.
-- Left: a calendar or a rule of a program's own.
+- Left: a calendar or a rule of a program's own (#5517).
 
 ## TEN-9
 
@@ -122,10 +122,10 @@ hgraph: partial
 - Writes core's `end_of_month` for dates, UTC instants and civil datetimes
   in value code. Lifted calls still need coverage.
 
-hgl-rust: partial
+hgl-rust: unscheduled
 
-- Writes core's `end_of_month` of a `date`, a `datetime` and a `civil_datetime` in value
-  code, and lifted of a `date`.
+- Core's `end_of_month` reads the day of a `date`, a property that value code does not write
+  yet (IDX-8, #5306).
 
 ## TEN-11
 

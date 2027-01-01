@@ -6,6 +6,8 @@ use std::hash::Hash;
 
 use crate::numbers::ByNumber;
 use crate::stored::registered;
+use crate::types::Str;
+use crate::{CapturedError, Outcome};
 
 /// A set of ordinary values (COLL-3).
 pub type Members<K> = Indexed<K, K>;
@@ -176,9 +178,43 @@ pub fn get<K: Eq + Hash, V: Clone>(entries: &Entries<K, V>, key: K, fallback: V)
     entry(entries, &key).cloned().unwrap_or(fallback)
 }
 
+/// IDX-4, ERR-6. Copy only the selected value, a held null too. A key that is not there
+/// is a failure as data, as hgraph makes it.
+pub fn get_result<K: Eq + Hash, V: Clone>(entries: &Entries<K, V>, key: &K) -> Outcome<V> {
+    found(entry(entries, key))
+}
+
+/// What `get` gives for the entry `held`. A bracket, which fails for a key that is not
+/// there, has a message of its own.
+pub(super) fn found<V: Clone>(held: Option<&V>) -> Outcome<V> {
+    match held {
+        Some(value) => Outcome::Ok(value.clone()),
+        None => {
+            let message = Str::from("the dictionary has no value for the key");
+            let code = Str::from("value.missing_key");
+            Outcome::Err(CapturedError::made(message, Some(code)))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// IDX-4, ERR-4, ERR-6: a held null is a success, and a key that is not there has
+    /// hgraph's message. A change has the same read.
+    #[test]
+    fn a_read_as_a_result_tells_null_from_absent() {
+        let book = dict(vec![("held", None), ("count", Some(7))]);
+        assert_eq!(get_result(&book, &"held"), Outcome::Ok(None));
+        assert_eq!(get_result(&book, &"count"), Outcome::Ok(Some(7)));
+        let absent = get_result(&book, &"absent");
+        assert_eq!(absent, super::super::delta_get_result(&book, &"absent"));
+        let error = absent.proved_error();
+        assert_eq!(error.code().as_deref(), Some("value.missing_key"));
+        let message = error.message();
+        assert_eq!(message.as_str(), "the dictionary has no value for the key");
+    }
 
     /// COLL-2 to COLL-4, COLL-8, COLL-11, EXPR-3. Count comparisons to catch
     /// a scan on insertion or lookup without a machine-dependent time limit.

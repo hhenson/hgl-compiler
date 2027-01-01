@@ -87,24 +87,17 @@ impl Writer<'_> {
         };
         // EXPR-2, ERR-6. The dictionary, and then the key.
         let from = self.list(&of.of, key.changes, depth);
-        let lookup = self.lookup(&of.of, key.changes);
+        let lookup = if self.property_place(&of.of).is_some() && !key.changes {
+            format!("{COLLECTIONS}::delta_entry(temp3, &temp4).cloned()")
+        } else {
+            format!("{COLLECTIONS}::entry(temp3, &temp4).cloned()")
+        };
         let key = self.fitted(key, Some(&*held), depth);
         let found = self.take(lookup, "value.missing_key", value.at);
         format!(
             "{{ let temp3 = &{from}; let temp4: {} = {key}; {found} }}",
             held.text()
         )
-    }
-
-    /// EXPR-9. The value of the key `temp4` in the dictionary `of`, which `temp3` borrows:
-    /// an `Option`. The key's own evaluation can `change` a local. What a change of a
-    /// dictionary updated is a list, and has no index.
-    pub(super) fn lookup(&self, of: &Value, changes: bool) -> String {
-        if self.property_place(of).is_some() && !changes {
-            format!("{COLLECTIONS}::delta_entry(temp3, &temp4).cloned()")
-        } else {
-            format!("{COLLECTIONS}::entry(temp3, &temp4).cloned()")
-        }
     }
 
     /// The Rust place of a value whose part is read: a local by its name, and a part of

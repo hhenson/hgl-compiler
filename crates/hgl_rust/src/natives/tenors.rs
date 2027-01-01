@@ -20,9 +20,13 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("same_month", &["date", "date"], "bool", "hgl_value_rules::tenors::same_month(lhs, rhs)"),
 ];
 
+/// Every declaration of this family is written.
+#[cfg(test)]
+pub(super) const DEFERRED: &[super::Deferred] = &[];
+
 /// TEN-8: the member's own number, as its place in the declaration gives it.
 #[cfg(test)]
-pub(super) const DEFERRED: &[super::Deferred] = &[(
+pub(super) const ELSEWHERE: &[super::Elsewhere] = &[(
     "native const fn rolling_number(value: Rolling) -> i64",
     "Written in value code (`nodes::enums`)",
 )];

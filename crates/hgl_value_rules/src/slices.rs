@@ -54,7 +54,7 @@ fn walk_of(
     // A sum of two numbers of opposite signs is in range.
     let from_start = |position: i64| {
         if position < 0 {
-            position + length
+            position.wrapping_add(length)
         } else {
             position
         }
@@ -94,8 +94,8 @@ fn walk_of(
             // It is in the row, so one step from it is in range.
             last = match (takes_end, up) {
                 (true, _) => written,
-                (false, true) => written - 1,
-                (false, false) => written + 1,
+                (false, true) => written.wrapping_sub(1),
+                (false, false) => written.wrapping_add(1),
             };
         }
     }
@@ -106,15 +106,15 @@ fn walk_of(
     // Both are in the row or one beyond it, so what is between them is in range, and so is
     // each position counted. The least `i64` has a size too, which no `i64` holds.
     let between = first.abs_diff(last);
-    // At most the length of the row.
-    let mut count = (between / step.unsigned_abs()) as i64 + 1;
+    // Less than the length of the row, so one more is at most that.
+    let mut count = ((between / step.unsigned_abs()) as i64).wrapping_add(1);
     if leaves_out {
         count -= 1;
         if count == 0 {
             return Ok(Walk::default());
         }
-        // A second position is taken, so this is it.
-        first += step;
+        // A second position is taken, so this is it, and it is in the row.
+        first = first.wrapping_add(step);
     }
     Ok(Walk { first, count })
 }
@@ -134,7 +134,7 @@ pub fn slice_walk(
 
 /// The positions of `walk`, in its order. None overflows: each is in the row.
 fn positions(walk: Walk, step: i64) -> impl Iterator<Item = usize> {
-    (0..walk.count).map(move |nth| (walk.first + nth * step) as usize)
+    (0..walk.count).map(move |nth| walk.first.wrapping_add(nth.wrapping_mul(step)) as usize)
 }
 
 /// `slice_bytes`: the octets taken.

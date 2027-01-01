@@ -63,6 +63,22 @@ const LOOKUP: &str = "Written in value code (`nodes::keyed`). A lifted call wait
 #[cfg(test)]
 const SERVICES: &str = "Service IDs (6b)";
 
+/// The declarations whose Rust depends on the types of a call: written, with no row above.
+#[cfg(test)]
+#[rustfmt::skip]
+pub(super) const ELSEWHERE: &[super::Elsewhere] = &[
+    ("native impl const fn get<K, T>(store: dict<K, T>, key: K) -> result<T, error>", LOOKUP),
+    ("native const fn _dict_get<K, T>(store: dict<K, T>, key: K) -> result<T, error>", LOOKUP),
+    (r#"native impl const fn convert<E>(value: E) -> str
+    requires E in enum"#, MEMBER_TEXT),
+    (r#"native impl const fn convert<E>(value: E) -> i64
+    requires E in enum"#, NUMBER),
+    (r#"native impl const fn convert<E, const invalid: InvalidPolicy = .error>(value: i64) -> result<E, error>
+    requires E in enum && invalid == .error"#, NUMBER),
+    (r#"native impl const fn convert<E, const invalid: InvalidPolicy>(value: i64) -> E
+    requires E in enum && invalid == .fail"#, NUMBER),
+];
+
 /// Bindings ahead of the pinned core (NATIVE-1, hgl_core#950).
 #[cfg(test)]
 #[rustfmt::skip]
@@ -96,8 +112,6 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     ("export native const fn reset(scheduler: Scheduler)", CAPABILITIES),
     ("native impl const fn schedule(capability: Alarm, at: duration)", CAPABILITIES),
     ("native impl const fn schedule(capability: Alarm, at: datetime)", CAPABILITIES),
-    ("native impl const fn get<K, T>(store: dict<K, T>, key: K) -> result<T, error>", LOOKUP),
-    ("native const fn _dict_get<K, T>(store: dict<K, T>, key: K) -> result<T, error>", LOOKUP),
     ("native impl const fn get<V>(store: GlobalState, const key: str) -> result<V, error>", CAPABILITIES),
     ("native impl const fn has(store: GlobalState, const key: str) -> bool", CAPABILITIES),
     ("native impl const fn put<V>(store: GlobalState, const key: str, value: V)", CAPABILITIES),
@@ -263,14 +277,6 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     (r#"native impl const fn compare_<S>(lhs: S, rhs: S) -> CmpResult
     requires S in abstract struct"#, STRUCTURAL),
     ("native impl const fn convert(value: Type) -> str", TYPES),
-    (r#"native impl const fn convert<E>(value: E) -> str
-    requires E in enum"#, MEMBER_TEXT),
-    (r#"native impl const fn convert<E>(value: E) -> i64
-    requires E in enum"#, NUMBER),
-    (r#"native impl const fn convert<E, const invalid: InvalidPolicy = .error>(value: i64) -> result<E, error>
-    requires E in enum && invalid == .error"#, NUMBER),
-    (r#"native impl const fn convert<E, const invalid: InvalidPolicy>(value: i64) -> E
-    requires E in enum && invalid == .fail"#, NUMBER),
     ("native impl const fn convert(value: requestor_id) -> str", SERVICES),
     ("native impl const fn convert(value: request_id) -> str", SERVICES),
 ];

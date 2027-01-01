@@ -46,7 +46,7 @@ hgl-rust: partial
 - Value code reads an ordinary dictionary: a success with the value, a held null too, or
   `value.missing_key` as data. Any value that value code holds can be the success. Tests:
   `a_dictionary_read_gives_a_result`.
-- Left: a lifted read without a fallback.
+- Left: a lifted read without a fallback (#5517).
 
 ## IDX-5
 
@@ -134,4 +134,4 @@ hgl-rust: partial
   ends, its step and `closed` as settings. Tests: `hgl_value_rules` against the cases of
   `slices_tests.cpp`, `a_slice_takes_its_ends`.
 - Left: a slice of a list, whose walk is written and whose entries core takes by a list
-  comprehension (#5306), and a lifted slice with an end of `i64?`.
+  comprehension (#5306), and a lifted slice with an end of `i64?` (#5517).

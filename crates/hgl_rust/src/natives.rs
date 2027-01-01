@@ -106,6 +106,10 @@ const WRITTEN: &[&[Native]] = &[
 #[cfg(test)]
 type Deferred = (&'static str, &'static str);
 
+/// The signature of a declaration that is written outside the table, and where.
+#[cfg(test)]
+type Elsewhere = (&'static str, &'static str);
+
 /// What the text of a node names of the engine without a path.
 pub(crate) const ENGINE: [&str; 8] = [
     "Cx", "Fault", "In", "NodeDesc", "Out", "Piece", "Place", "stored",

@@ -18,7 +18,6 @@ use hgl_lower::nodes::Role;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 use crate::collections::{Keyed, PATH, hashed};
-use crate::composites::OUTCOME;
 use crate::program::place;
 
 impl Writer<'_> {
@@ -47,9 +46,17 @@ impl Writer<'_> {
         Some(self.held_whole(local, value.at))
     }
 
+    /// TIME-1. Even a size or key lookup reads the dictionary whole. Entries
+    /// with parts need the same check as a loop. The TIME-9a exception for
+    /// plain abstract structs lies outside the shapes that `entries_of` accepts.
     fn held_whole(&self, local: LocalId, at: Location) -> String {
         let view = self.view(local);
-        self.take(format!("{view}.value()"), "value.unset_read", at)
+        let read = if self.entries_of(local).is_some() {
+            "whole_value"
+        } else {
+            "value"
+        };
+        self.take(format!("{view}.{read}()"), "value.unset_read", at)
     }
 
     /// TIME-1. `local` read whole, as an indexed snapshot. `None` where it is no
@@ -119,27 +126,29 @@ impl Writer<'_> {
     /// IDX-4. The value that the dictionary in `call` has for a key, a held null too, or
     /// for a key that is not there a failure as data.
     pub(super) fn dictionary_get(&mut self, call: &Call, depth: usize) -> String {
-        let [held, key] = call.arguments.as_slice() else {
-            return self.missing(call.site, "this call of `get`");
+        let (held, key, key_first) = match call.arguments.as_slice() {
+            [held, key] if (held.parameter, key.parameter) == (0, 1) => (held, key, false),
+            [key, held] if (held.parameter, key.parameter) == (0, 1) => (held, key, true),
+            _ => return self.missing(call.site, "this call of `get`"),
         };
-        if (held.parameter, key.parameter) != (0, 1) {
-            return self.missing(call.site, "this call of `get`");
-        }
         let Some(Repr::Entries(ty, _)) = self.repr(&held.value.ty) else {
             let what = format!("the argument type `{}` of `get`", held.value.ty);
             return self.missing(call.site, what);
         };
-        // EXPR-2. The dictionary, and then the key.
-        let changes = key.value.changes;
+        // EXPR-2. Each is evaluated once, in the order written. The dictionary is copied
+        // where a key after it can change it, and the key is a value of its own.
+        let changes = !key_first && key.value.changes;
+        let read = if self.property_place(&held.value).is_some() && !changes {
+            "delta_get_result"
+        } else {
+            "get_result"
+        };
         let from = self.list(&held.value, changes, depth);
-        let found = self.lookup(&held.value, changes);
+        let from = format!("let temp3 = &{from}; ");
         let key = self.argument(key, &ty, depth);
-        let at = place(self.lowered, self.module, call.site);
-        format!(
-            "{{ let temp3 = &{from}; let temp4: {} = {key}; {OUTCOME}::from(({found})\
-             .ok_or_else(|| ::hgl_engine::Fault::new(\"value.missing_key\", {at}))) }}",
-            ty.text()
-        )
+        let key = format!("let temp4: {} = {key}; ", ty.text());
+        let (first, second) = if key_first { (key, from) } else { (from, key) };
+        format!("{{ {first}{second}{PATH}::{read}(temp3, &temp4) }}")
     }
 
     /// IDX-4. Whether `id` is core's `get` of a dictionary with a fallback. Its body

@@ -84,12 +84,18 @@ fn every_entry_is_a_native_candidate_of_core() {
     }
 
     let mut accounted = BTreeSet::new();
-    for (name, written, deferred) in [
-        ("numbers", numbers::WRITTEN, numbers::DEFERRED),
-        ("text", text::WRITTEN, text::DEFERRED),
-        ("temporal", temporal::WRITTEN, temporal::DEFERRED),
-        ("tenors", tenors::WRITTEN, tenors::DEFERRED),
-        ("later", later::WRITTEN, later::DEFERRED),
+    const TABLE: &[super::Elsewhere] = &[];
+    for (name, written, elsewhere, deferred) in [
+        ("numbers", numbers::WRITTEN, TABLE, numbers::DEFERRED),
+        ("text", text::WRITTEN, TABLE, text::DEFERRED),
+        ("temporal", temporal::WRITTEN, TABLE, temporal::DEFERRED),
+        (
+            "tenors",
+            tenors::WRITTEN,
+            tenors::ELSEWHERE,
+            tenors::DEFERRED,
+        ),
+        ("later", later::WRITTEN, later::ELSEWHERE, later::DEFERRED),
     ] {
         let mut implemented = BTreeSet::new();
         for (index, native) in written.iter().enumerate() {
@@ -121,7 +127,7 @@ fn every_entry_is_a_native_candidate_of_core() {
         }
         println!(
             "{name}: {} written, {} deferred",
-            implemented.len(),
+            implemented.len() + elsewhere.len(),
             deferred.len()
         );
         for key in implemented {
@@ -131,7 +137,7 @@ fn every_entry_is_a_native_candidate_of_core() {
                 key.join(" ")
             );
         }
-        for (declaration, reason) in deferred {
+        for (declaration, reason) in elsewhere.iter().chain(deferred) {
             assert!(!reason.trim().is_empty(), "missing reason: {declaration}");
             let key = declaration_tokens(declaration);
             assert!(accounted.insert(key), "duplicate row: {declaration}");
@@ -592,12 +598,14 @@ const fn read(book: dict<str, i64>, id: str) -> result<i64, error> => get(book, 
 const fn held(book: dict<str, i64?>, id: str) -> bool => is_ok(get(book, id))
 const fn rows(book: dict<str, list<i64>>, id: str) -> list<i64> => get(book, id)
 const fn among(ids: set<str>, id: str) -> bool => id in ids
+const fn named(book: dict<str, i64>, id: str) -> bool => is_ok(get(key: id, store: book))
 const fn earlier(a: set<i64>, b: set<i64>) -> bool => a < b
 ",
         &[
             "::hgl_engine::Outcome<i64>",
-            "::hgl_engine::Outcome::from((::hgl_engine::collections::entry(temp3, &temp4).cloned())",
-            ".ok_or_else(|| ::hgl_engine::Fault::new(\"value.missing_key\", crate::at(2)))",
+            "::hgl_engine::collections::get_result(temp3, &temp4)",
+            // EXPR-2. Each in the order written.
+            "{ let temp4: ::hgl_engine::types::Str = id.clone(); let temp3 = &book; ",
             ".taken(crate::at(4))?",
         ],
     );

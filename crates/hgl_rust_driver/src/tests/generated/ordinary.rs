@@ -234,6 +234,9 @@ test dictionaries {
     assert rows({"a": [1, 2]}, "a") == [1, 2]
     assert raises("value.missing_key") { rows({"a": [1, 2]}, "b") }
     assert held({"a": null}, "a") && !held({"a": null}, "b")
+    let gone = get({"a": 1}, "b")
+    if is_err(gone) { assert gone.error.message == "the dictionary has no value for the key" }
+    assert is_ok(get(key: "a", store: {"a": 1}))
     assert above({1, 2}, {3,}) && !above({1, 2}, {2, 1})
     assert ("a", 1) in {"a": 1} && !(("a", 2) in {"a": 1})
 }
@@ -265,29 +268,29 @@ passed
 test m::slices
 passed
 test m::cells
-eval 59
+eval 62
 cell 0 2026-03-01
 cell 2 2026-03-02
 ended
 passed
 test m::numbers
-eval 60
+eval 63
 cell 0 -4
 cell 1 7
 ended
 passed
 test m::names
-eval 61
+eval 64
 cell 0 "sell"
 ended
 passed
 test m::members
-eval 62
+eval 65
 cell 0 Side.last
 ended
 passed
 test m::heads
-eval 63
+eval 66
 cell 0 "n"
 cell 1 "x"
 cell 2 ""
