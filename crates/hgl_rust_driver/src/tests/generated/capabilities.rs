@@ -4,7 +4,7 @@
 use super::*;
 
 /// hgraph's record of the baseline programs (`runtime/rust/tests/baseline`).
-const BASELINE: &str = include_str!("../../../../../runtime/rust/tests/baseline/hgraph.txt");
+const BASELINE: &str = hgl_test_paths::fixture!("runtime/rust/tests/baseline/hgraph.txt");
 
 /// The cases of a record, each a name and what follows it.
 fn cases(record: &str) -> Vec<(&str, &str)> {
@@ -48,8 +48,8 @@ fn integration_record(source: &str, name: &str) -> String {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn capabilities_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/capabilities.hgl"),
-        include_str!("../../../tests/goldens/capabilities.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/capabilities.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/capabilities.txt"),
     );
 }
 
@@ -58,7 +58,7 @@ fn capabilities_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn what_a_run_gives_matches_the_baseline() {
-    let source = include_str!("../../../../../runtime/rust/tests/baseline/given.hgl");
+    let source = hgl_test_paths::fixture!("runtime/rust/tests/baseline/given.hgl");
     baseline_record("bench.given", source, &[]);
 }
 
@@ -67,7 +67,7 @@ fn what_a_run_gives_matches_the_baseline() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn timers_match_the_baseline() {
-    let source = include_str!("../../../../../runtime/rust/tests/baseline/waits.hgl");
+    let source = hgl_test_paths::fixture!("runtime/rust/tests/baseline/waits.hgl");
     baseline_record("bench.waits", source, &["polled_by_key"]);
 }
 
@@ -76,7 +76,7 @@ fn timers_match_the_baseline() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn switched_inputs_match_the_baseline() {
-    let source = include_str!("../../../../../runtime/rust/tests/baseline/activity.hgl");
+    let source = hgl_test_paths::fixture!("runtime/rust/tests/baseline/activity.hgl");
     let waiting = ["references", "late_reference"];
     baseline_record("bench.activity", source, &waiting);
 }

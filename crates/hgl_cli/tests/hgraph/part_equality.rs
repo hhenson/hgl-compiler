@@ -1325,12 +1325,12 @@ fn a_field_loop_reports_each_distinct_part_at_one_site() {
     for (order, fields, both) in [
         (
             "forward",
-            include_str!("part_equality/forward.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/part_equality/forward.hgl"),
             ["Grade", "Mark"],
         ),
         (
             "reverse",
-            include_str!("part_equality/reverse.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/part_equality/reverse.hgl"),
             ["Mark", "Grade"],
         ),
     ] {

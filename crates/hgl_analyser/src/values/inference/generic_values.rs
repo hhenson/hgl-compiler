@@ -720,7 +720,7 @@ fn a_written_value_is_read_at_a_hole_unless_its_type_was_reported() {
         const fn stated<N>() -> i64 requires N == 1 => 1
         const fn typed<const N: i64>() -> i64 => 1
         const fn missing<const N: Missing>() -> i64 => 1
-        const fn part<const N: list<Missing>>() -> i64 => 1
+        const fn nested<const N: list<Missing>>() -> i64 => 1
 ";
     let mut sources = hgl_source::SourceMap::new();
     let file = sources.add("m.hgl", source).unwrap();
@@ -732,7 +732,7 @@ fn a_written_value_is_read_at_a_hole_unless_its_type_was_reported() {
         ("stated", Type::Hole),
         ("typed", Type::Scalar(Scalar::I64)),
         ("missing", Type::Unknown),
-        ("part", Type::Unknown),
+        ("nested", Type::Unknown),
     ] {
         let Some(crate::types::Detail::Callable(signature)) =
             module.details.get(module.scope[name][0])
