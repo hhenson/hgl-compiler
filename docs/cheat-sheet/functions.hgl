@@ -134,6 +134,22 @@ impl const fn advance_count(var value: i64) -> i64 {
 impl const fn advance_count<T>(value: T) -> i64 => 0
 fn wired(count: i64) -> i64 => advance_count(count)
 
+# FN-15, GEN-6c, GEN-16g: every candidate takes a place, and a requirement
+# asks for one.
+operator raise_by<T>(var value: T, by: T)
+impl const fn raise_by(var value: i64, by: i64) { value += by }
+const fn raise_twice<T>(var value: T, by: T) requires raise_by(var T, T) {
+    raise_by(value, by)
+    raise_by(value, by)
+}
+# expect-error(operator, "impl.parameter")
+impl const fn raise_by(value: f64, by: f64) { let unchanged = value }
+test an_operator_takes_a_place {
+    var n = 5
+    raise_twice(n, 2)
+    assert n == 9
+}
+
 # EXPR-2, FN-15. The next operand reads the updated local.
 test a_call_in_an_expression {
     var n = 5
@@ -149,6 +165,16 @@ fn next_tick(x: i64) -> i64 { when { return x + 1 } }
 # expect-error(operator, "operator.no_candidate")
 const fn cannot_adjust(x: i64) -> i64 => adjust_tick(next_tick, x)
 fn same_tick<T>(x: T) -> T => x
+
+# FN-7, FN-3: in a graph, a function called where it is written composes.
+fn next_of_seven() -> i64 => (fn(n: i64) -> i64 => next_tick(n))(7)
+fn fixed_lots(const n: i64) -> i64 => n
+# expect-error(phase, "connection.as_constant")
+fn refused_lots() -> i64 => fixed_lots((fn(n: i64) -> i64 => n + 1)(7))
+test a_graph_calls_a_function_in_place {
+    assert eval next_of_seven() == [8]
+}
+
 # expect-error(operator, "operator.no_candidate")
 const fn cannot_specialize(x: i64) -> i64 => adjust_tick(same_tick<i64>, x)
 
@@ -215,6 +241,13 @@ const fn empty_inputs<...Us>(rest: tuple<...Us>, f: const fn(...{Us}{0}) -> i64)
 # GEN-7a.1, EXPR-7. Rebuild the tuple from the same pack in order.
 const fn rebuilt_inputs<...Us{2}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> i64 =>
     check_inputs((xs[0], xs[1]), f)
+const fn rebuilt_values<...Us{2}>(f: const fn(...{Us}) -> i64, xs: ...Us) -> i64 =>
+    check_inputs((xs[0], xs[1]), f)
+
+test rebuilt_tuples {
+    assert rebuilt_inputs((1, "east"), fn(size: i64, region: str) -> i64 => size) == 1
+    assert rebuilt_values(fn(size: i64, region: str) -> i64 => size, 1, "east") == 1
+}
 
 # GEN-17a, EXPR-7. The callback still supplies the key.
 const fn need_label<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> i64
@@ -568,3 +601,18 @@ fn pack_from_branch<T>(const input: T) -> bool {
 }
 # expect-error(type, "type.mismatch")
 fn incompatible_pack_branch() -> bool => pack_from_branch(1)
+
+# GEN-4, GEN-5. A candidate for connections is a node or a graph.
+operator filled_lots<T>(fill: T) -> i64
+impl fn filled_lots(fill: i64) -> i64 {
+    state total: i64 = 0
+    when {
+        total += fill
+        return total
+    }
+}
+impl fn filled_lots(fill: bool) -> i64 => 1
+fn filled_so_far(fill: i64) -> i64 => filled_lots(fill)
+test a_candidate_for_connections_keeps_state {
+    assert eval filled_so_far([2, _, 3]) == [2, _, 5]
+}

@@ -24,7 +24,7 @@
 //! cannot be made does it print the first one, with the times: the tester then
 //! misses that program's tests, and the exit code still decides the step.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
@@ -57,6 +57,11 @@ static TIMED: LazyLock<bytes::Regex> =
 static NAME: LazyLock<bytes::Regex> =
     LazyLock::new(|| bytes::Regex::new(r"test (\S+)(?: - [a-z ]+)? \.\.\. ").unwrap());
 
+/// The line with which a harness begins. The name of the test that started it
+/// can stand before it.
+static BEGINNING: LazyLock<bytes::Regex> =
+    LazyLock::new(|| bytes::Regex::new(r"running [0-9]+ tests?$").unwrap());
+
 /// The line with which a harness ends.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^test result: (?:ok|FAILED)\. ([0-9]+) passed; ([0-9]+) failed;").unwrap()
@@ -81,19 +86,20 @@ impl Results {
         if matches!(program.kind.as_str(), "doc" | "bench") {
             return None;
         }
-        Self::new()
+        tempfile::tempdir()
+            .and_then(Self::within)
             .inspect_err(|error| eprintln!("{}: no test times: {error}", program.label))
             .ok()
     }
 
-    fn new() -> io::Result<Self> {
-        let directory = tempfile::tempdir()?;
+    /// A pipe in a directory of its own.
+    fn within(directory: TempDir) -> io::Result<Self> {
         let path = Self::path(&directory);
+        let end = Self::last_line(&directory)?;
         nix::unistd::mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR)?;
         // To open one end alone waits for the other one.
         let open = File::options().read(true).write(true).open(&path)?;
         let pipe = BufReader::new(File::open(&path)?);
-        let end = path.into_os_string().into_encoded_bytes();
         let lines = pipe
             .split(b'\n')
             .take_while(move |line| !line.as_ref().is_ok_and(|line| *line == end));
@@ -109,6 +115,14 @@ impl Results {
         directory.path().join("results")
     }
 
+    /// The line that ends the reading: the random name of the directory. Its
+    /// whole path could have an end of line in it.
+    fn last_line(directory: &TempDir) -> io::Result<Vec<u8>> {
+        let name = directory.path().file_name();
+        let name = name.ok_or_else(|| io::Error::other("a directory without a name"))?;
+        Ok(name.as_encoded_bytes().to_vec())
+    }
+
     /// The options that have libtest write its results with their times to the
     /// pipe. They need `RUSTC_BOOTSTRAP=1`, with which a stable libtest takes `-Z`.
     pub(super) fn options(&self) -> [OsString; 5] {
@@ -122,13 +136,12 @@ impl Results {
     }
 
     /// What the program wrote. It has ended, so all of it is in the pipe before
-    /// the line that ends the reading, which is the pipe's own path. The end of
-    /// the pipe itself can be late: a process that the program left behind can
-    /// still have it open.
+    /// the line that ends the reading. The end of the pipe itself can be late: a
+    /// process that the program left behind can still have it open.
     fn end(mut self) -> io::Result<Vec<Timed>> {
-        let path = Self::path(&self.directory).into_os_string();
-        let end = [b"\n".as_slice(), path.as_encoded_bytes(), b"\n"].concat();
-        self.open.write_all(&end)?;
+        let end = Self::last_line(&self.directory)?;
+        self.open
+            .write_all(&[b"\n".as_slice(), &end, b"\n"].concat())?;
         self.reader
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the reader of the results failed")))
@@ -336,6 +349,8 @@ struct Places<'a> {
     times: HashMap<&'a str, Vec<u64>>,
     /// Of each heading of the output of tests that a harness prints at its end.
     outputs: Vec<u64>,
+    /// Of the name of a test that a cut program did not end.
+    unfinished: Option<u64>,
     /// Whether it begins with [`DEPRECATED`].
     warned: bool,
 }
@@ -347,7 +362,14 @@ impl<'a> Places<'a> {
             names: keys(|test| &test.name).collect(),
             times: keys(|test| &test.time).collect(),
             outputs: Vec::new(),
+            unfinished: None,
             warned: false,
+        };
+        let mut level = Level {
+            results: entries.iter().map(|t| (&*t.name, &*t.time)).collect(),
+            begun: false,
+            nested: 0,
+            open: None,
         };
         let mut begin = 0;
         let mut after_empty = false;
@@ -364,16 +386,25 @@ impl<'a> Places<'a> {
                 if let Some(names) = known(&mut places.names, &name[1]) {
                     names.push(at);
                 }
+                if !text[name.get(0).unwrap().end()..].starts_with(b"ignored") {
+                    level.name(&name[1], at);
+                }
             }
             if let Some(time) = TIMED.captures(text) {
                 let at = begin + time.get(1).unwrap().start() as u64;
                 if let Some(times) = known(&mut places.times, &time[2]) {
                     times.push(at);
                 }
+                level.time(&time[2]);
             }
+            level.line(text);
             begin += line.len() as u64;
             line.clear();
         }
+        places.unfinished = level
+            .open
+            .filter(|(name, _)| !places.names.contains_key(name.as_str()))
+            .map(|(_, at)| at);
         Ok(places)
     }
 
@@ -390,6 +421,52 @@ impl<'a> Places<'a> {
             }
         }
         first_from(&self.outputs, at)
+    }
+}
+
+/// Follows which lines of a transcript are of the program's own harness, and
+/// not of one that a test started.
+struct Level<'a> {
+    /// The name and time of each entry in libtest's file.
+    results: HashSet<(&'a str, &'a str)>,
+    begun: bool,
+    /// How many harnesses inside the program's own have begun and not ended.
+    nested: usize,
+    /// The program's own test whose name was printed last, and the name's place,
+    /// until its result.
+    open: Option<(String, u64)>,
+}
+
+impl Level<'_> {
+    fn name(&mut self, name: &[u8], at: u64) {
+        self.begun = true;
+        if self.nested == 0 {
+            self.open = Some((String::from_utf8_lossy(name).into_owned(), at));
+        }
+    }
+
+    /// A result with a time. Inside another harness only one that fits the open
+    /// test counts: that harness has died without its last line.
+    fn time(&mut self, time: &[u8]) {
+        let fits = self.nested == 0
+            || self.open.as_ref().is_some_and(|(name, _)| {
+                let time = String::from_utf8_lossy(time);
+                self.results.contains(&(name.as_str(), &*time))
+            });
+        if fits {
+            self.nested = 0;
+            self.open = None;
+        }
+    }
+
+    /// The end of a line, after its name and time.
+    fn line(&mut self, text: &[u8]) {
+        if BEGINNING.is_match(text) {
+            self.nested += usize::from(self.begun);
+            self.begun = true;
+        } else if text.starts_with(b"test result: ") {
+            self.nested = self.nested.saturating_sub(1);
+        }
     }
 }
 
@@ -412,10 +489,12 @@ fn last_before(places: &[u64], end: u64) -> Option<u64> {
 /// libtest prints nothing between a result and the next test's name. A harness
 /// inside a test prints before the result of that test, and its lines can look
 /// the same. So go from the last test to the first: the result of each is the
-/// last line with its time before the name of the one after it.
+/// last line with its time before the name of the one after it. A test that the
+/// program did not end is after all of them, and has no entry.
 fn find(log: impl BufRead, entries: &[Timed]) -> io::Result<Found> {
     let places = Places::of(log, entries)?;
-    let mut end = places.output(entries).unwrap_or(u64::MAX);
+    let ends = [places.output(entries), places.unfinished];
+    let mut end = ends.into_iter().flatten().min().unwrap_or(u64::MAX);
     let mut cuts = Vec::new();
     let mut timed = Vec::new();
     for test in entries.iter().rev() {
@@ -634,6 +713,26 @@ ok same <6.000s>
         }
     }
 
+    /// A cut program has no entry for its last test. A harness inside that test
+    /// can have a result with the time of the test before.
+    #[test]
+    fn a_cut_test_gives_no_result_to_the_one_before() {
+        let inner = "test inner ... ok <0.001s>\n";
+        let summary = "test result: ok. 1 passed; 0 failed; finished in 0.00s\n";
+        let died = format!("running 2 tests\n{inner}");
+        let ended = format!("running 1 test\n{inner}{summary}");
+        for before in ["", "child output\n", &died, &ended] {
+            for last in [&died, &ended] {
+                let log = |time: &str| {
+                    format!("running 3 tests\ntest a ... {before}ok{time}\ntest b ... {last}")
+                };
+                let (plain, tests) = printed(log(" <0.001s>").as_bytes(), "ok a <0.001s>\n");
+                assert_eq!(tests, named(&[("a", "0.001")]));
+                assert_eq!(str::from_utf8(&plain).unwrap(), log(""));
+            }
+        }
+    }
+
     /// What a failed test printed comes after all results, and can be the log of
     /// another harness with the same tests and times.
     #[test]
@@ -691,7 +790,8 @@ test next ... ok <3.000s>
     fn the_results_take_no_space_on_a_disk() {
         use std::os::unix::fs::FileTypeExt;
 
-        let results = Results::new().unwrap();
+        let new = || Results::within(tempfile::tempdir().unwrap()).unwrap();
+        let results = new();
         let [.., path] = results.options();
         assert!(std::fs::metadata(&path).unwrap().file_type().is_fifo());
         let mut file = File::create(path).unwrap();
@@ -702,7 +802,17 @@ test next ... ok <3.000s>
         drop(file);
         assert_eq!(entries.len(), 20_000);
         assert_eq!(entries[..1], named(&[("a::b", "1.250")]));
-        assert!(Results::new().unwrap().end().unwrap().is_empty());
+        assert!(new().end().unwrap().is_empty());
+    }
+
+    /// The path of a temporary directory can have any byte but a zero.
+    #[test]
+    fn a_line_end_in_the_path_does_not_stop_the_end_of_the_results() {
+        let parent = tempfile::Builder::new().prefix("a\nb").tempdir().unwrap();
+        let results = Results::within(tempfile::tempdir_in(&parent).unwrap()).unwrap();
+        let [.., path] = results.options();
+        std::fs::write(path, "ok a <1.250s>\n").unwrap();
+        assert_eq!(results.end().unwrap(), named(&[("a", "1.250")]));
     }
 
     /// Documentation tests have no file of results.
