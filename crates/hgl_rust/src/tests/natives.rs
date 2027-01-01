@@ -590,6 +590,7 @@ const fn octets(data: bytes, order: ByteOrder) -> result<i64, error> =>
 }
 
 /// IDX-4: a read gives the value, a held null too, or the failure of a strict read as data.
+/// COLL-6: `id in ids` asks a set.
 #[test]
 fn a_dictionary_read_gives_a_result() {
     writes(

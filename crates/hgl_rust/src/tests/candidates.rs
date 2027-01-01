@@ -128,8 +128,9 @@ fn of_quotes(book: dict<i64, Quote>) -> set<i64> => keys(book)
     assert_eq!(text.matches("wiring.keys(book)").count(), 2, "{text}");
 }
 
-/// OPS-9, FILT-1, OPS-17: core's bodies for `.identity`, of scalars and of nullable ones, for
-/// `not_null` of a scalar, and for a window of a connection by ticks and by a duration.
+/// OPS-9, FILT-1, FILT-2, OPS-17: core's bodies for `.identity`, of scalars and of nullable
+/// ones, for `not_null` of a scalar, and for a window of a connection by ticks and by a
+/// duration. The driver's `the_candidates_of_core_run` runs them, and sees a null dropped.
 #[test]
 fn the_candidates_of_core_are_written() {
     let (output, said) = written(&[(
