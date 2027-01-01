@@ -9,7 +9,7 @@
 
 use crate::common;
 
-use common::{Checked, check};
+use common::{Checked, check, visit_selected, visit_selected_in_instances};
 use hgl_analyser::{Argument, Detail, Type};
 
 /// Checks one file, `m.hgl`, of module `m`. The `module` line is added,
@@ -1507,4 +1507,386 @@ fn an_equality_of_a_wide_struct_is_worked_out() {
         ),
         &[],
     );
+}
+
+/// Two equal struct constants and another one, and a struct with a `bool`
+/// argument, for a comparison written in a type argument. Nine lines.
+const COMPARED: &str = concat!(
+    "struct T { x: i64 }\n",
+    "struct F<const b: bool> { z: i64 = 0 }\n",
+    "const A: T = T(x: 1)\n",
+    "const B: T = T(x: 1)\n",
+    "const C: T = T(x: 2)\n",
+    "const fn only_true<U>(x: i64) -> i64 requires U == F<true> => x\n",
+    "struct Only<U> requires U == F<true> { z: i64 = 0 }\n",
+    "publish sent<T>(value: T) requires T == F<true>\n",
+    "adaptor every<T> serves sent<T> requires T == F<true> { }\n",
+);
+
+/// An operator whose type parameter only the call says, with a candidate for
+/// each side, declared on lines 12 and 13 after [`COMPARED`].
+const PICKED: &str = concat!(
+    "operator pick<U>(x: i64) -> i64\n",
+    "impl const fn pick<U>(x: i64) -> i64 requires !(U == F<true>) => x\n",
+    "impl const fn pick<U>(x: i64) -> i64 requires U == F<true> => x + 1\n",
+);
+
+/// The source line on which `candidate` is declared.
+fn line_of(checked: &Checked, candidate: &hgl_analyser::Declaration) -> usize {
+    let file = checked.sources.file(candidate.at.file);
+    file.line_number(candidate.at.span.start)
+}
+
+/// OPS-2, GEN-3, GEN-5 (#5642): the candidate of a call is chosen by the
+/// result of a comparison in its type argument.
+#[test]
+fn an_equality_in_a_calls_type_argument_chooses_the_candidate() {
+    let checked = module(&format!(
+        "{COMPARED}{PICKED}{}",
+        concat!(
+            "const fn on_true() -> i64 => pick<F<true>>(1)\n",
+            "const fn on_false() -> i64 => pick<F<false>>(1)\n",
+            "const fn on_equal() -> i64 => pick<F<(A == B)>>(1)\n",
+            "const fn on_other() -> i64 => pick<F<(A == C)>>(1)\n",
+        )
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    for (function, line) in [
+        ("on_true", 13),
+        ("on_false", 12),
+        ("on_equal", 13),
+        ("on_other", 12),
+    ] {
+        let mut chosen = Vec::new();
+        visit_selected(&checked, function, |candidate, _, _| {
+            chosen.push(line_of(&checked, candidate));
+        });
+        assert_eq!(chosen, [line], "{function}");
+    }
+}
+
+/// GEN-8, GEN-3 (#5642): a type that only the call gives is held to the
+/// candidate's `requires`, also in an `instantiate`, and not replaced by it.
+#[test]
+fn a_type_that_only_the_call_writes_is_the_candidates() {
+    let declared = concat!(
+        "operator only<U>(x: i64) -> i64\n",
+        "impl const fn only<U>(x: i64) -> i64 requires U == F<true> => x\n",
+    );
+    for (used, held) in [
+        ("const fn go() -> i64 => only<F<true>>(1)\n", true),
+        ("const fn go() -> i64 => only<F<(A == B)>>(1)\n", true),
+        ("const fn go() -> i64 => only<F<false>>(1)\n", false),
+        ("const fn go() -> i64 => only<F<(A == C)>>(1)\n", false),
+        ("instantiate only<F<(A == B)>>\n", true),
+        ("instantiate only<F<(A == C)>>\n", false),
+    ] {
+        let checked = module(&format!("{COMPARED}{declared}{used}"));
+        let codes = found(&checked);
+        let refused = codes.len() == 1 && codes[0].ends_with(" operator.no_candidate");
+        assert!(
+            if held { codes.is_empty() } else { refused },
+            "{used}{}",
+            checked.report
+        );
+    }
+}
+
+/// OPS-2, UNIT-13, GEN-3 (#5642): a comparison in a type argument is worked
+/// out in every place that gives one. One that holds meets the `requires`, and
+/// one that does not is refused as `F<false>` is.
+#[test]
+fn an_equality_in_a_type_argument_is_worked_out_in_every_place() {
+    for place in [
+        // A call, and a type inside its argument.
+        "const fn go() -> i64 => only_true<F<IS>>(4)\n",
+        concat!(
+            "const fn listed<U>() -> i64 requires U == list<F<true>> => 1\n",
+            "const fn go() -> i64 => listed<list<F<IS>>>()\n",
+        ),
+        // A request for an instance, with a type and with a value.
+        "instantiate only_true<F<IS>>\n",
+        concat!(
+            "const fn flag<const b: bool>() -> i64 requires b == true => 1\n",
+            "instantiate flag<IS>\n",
+        ),
+        // A struct with its arguments, constructed and as a type.
+        "const fn go() -> i64 => Only<F<IS>>(z: 1).z\n",
+        "const fn go(x: Only<F<IS>>) -> i64 => x.z\n",
+        // What an adaptor serves, and an adaptor bound in a test.
+        "adaptor one serves sent<F<IS>> { }\n",
+        "test bound {\n    bind every<F<IS>>\n}\n",
+        // A body that belongs to a test.
+        "test called {\n    assert only_true<F<IS>>(4) == 4\n}\n",
+    ] {
+        let text = |is: &str| format!("{COMPARED}{}", place.replace("IS", is));
+        expect(&text("(A == B)"), &[]);
+        let literal = found(&module(&text("false")));
+        assert!(!literal.is_empty(), "{place}");
+        for finding in &literal {
+            assert!(finding.ends_with(" requires.unmet"), "{place}: {finding}");
+        }
+        let compared = module(&text("(A == C)"));
+        assert_eq!(found(&compared), literal, "{place}\n{}", compared.report);
+        assert!(
+            !compared.report.contains("does not work out"),
+            "{place}\n{}",
+            compared.report
+        );
+    }
+}
+
+/// OPS-2, TYPE-25, GEN-3 (#5642): the records of collection keys and of
+/// structs with their arguments hold the result, and not the comparison.
+#[test]
+fn an_equality_is_worked_out_in_the_records_of_keys_and_structs() {
+    let checked = module(&format!(
+        "{COMPARED}const fn keyed(x: set<F<(A == B)>>) -> i64 => 1\n"
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let module = checked.program.module("m").expect("the module exists");
+    let keys = module.key_type_inputs.iter().map(|input| &input.ty);
+    let keys: Vec<_> = keys.map(|ty| format!("{ty:?}")).collect();
+    let structs = module.struct_applications.iter().map(|(_, used)| &used.ty);
+    let structs: Vec<_> = structs.map(|ty| format!("{ty:?}")).collect();
+    for records in [keys, structs] {
+        assert!(
+            records.iter().any(|ty| ty.contains("Bool(true)")),
+            "{records:?}"
+        );
+        assert!(
+            !records.iter().any(|ty| ty.contains("Binary(")),
+            "{records:?}"
+        );
+    }
+}
+
+/// TST-1, OPS-2 (#5642): a comparison that a test writes is worked out with
+/// the `compare_` that the test declares. An `instantiate` belongs to no
+/// declaration, and the test's candidate does not change what it asks for.
+#[test]
+fn an_equality_in_a_type_argument_sees_the_candidates_of_its_place() {
+    expect(
+        concat!(
+            "struct M {\n    amount: i64\n    note: str\n}\n",
+            "struct F<const b: bool> { z: i64 = 0 }\n",
+            "const A: M = M(amount: 1, note: \"a\")\n",
+            "const B: M = M(amount: 1, note: \"b\")\n",
+            "const fn only_true<U>(x: i64) -> i64 requires U == F<true> => x\n",
+            "instantiate only_true<F<(A != B)>>\n",
+            "test t {\n",
+            "    impl const fn compare_(a: M, b: M) -> CmpResult =>\n",
+            "        if a.amount == b.amount { .equivalent } else { .less }\n",
+            "    assert only_true<F<(A == B)>>(4) == 4\n",
+            "}\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-7, GEN-8d (#5642): a generic body that passes its own type on says
+/// nothing of the candidate. Each instance chooses its own.
+#[test]
+fn a_type_that_a_generic_body_passes_on_chooses_in_each_instance() {
+    for (given, line) in [
+        ("F<true>", 13),
+        ("F<false>", 12),
+        ("F<(A == B)>", 13),
+        ("F<(A == C)>", 12),
+    ] {
+        let checked = module(&format!(
+            "{COMPARED}{PICKED}\
+             const fn via<U>() -> i64 requires U in {{F<true>, F<false>}} => pick<U>(1)\n\
+             const fn go() -> i64 => via<{given}>()\n"
+        ));
+        assert!(checked.summary().is_empty(), "{given}\n{}", checked.report);
+        let mut chosen = Vec::new();
+        visit_selected_in_instances(&checked, "via", |candidate, _, _| {
+            chosen.push(line_of(&checked, candidate));
+        });
+        assert_eq!(chosen, [line], "{given}");
+    }
+}
+
+/// GEN-6, GEN-8d, GEN-23 (#5642, hgl_spec#754): a type parameter that stands
+/// in no parameter and not in the result goes to a candidate by its name. A
+/// candidate that declares no type parameter of that name is refused where it
+/// is written, for a call and for an `instantiate` alike.
+#[test]
+fn a_candidate_declares_a_type_parameter_that_only_the_call_says() {
+    for (candidate, refused) in [
+        ("pick<U>(x: i64) -> i64 requires U == F<true>", false),
+        ("pick<U>(x: i64) -> i64", false),
+        // Another order, and another type parameter of its own beside it.
+        ("pick<K, U>(x: i64) -> i64 requires K == U", false),
+        ("pick<V>(x: i64) -> i64 requires V == F<true>", true),
+        ("pick(x: i64) -> i64", true),
+        ("pick<const U: i64>(x: i64) -> i64", true),
+    ] {
+        let declared =
+            format!("{COMPARED}operator pick<U>(x: i64) -> i64\nimpl const fn {candidate} => x\n");
+        let checked = module(&declared);
+        let expected: &[&str] = if refused { &["12 impl.parameter"] } else { &[] };
+        assert_eq!(found(&checked), expected, "{candidate}\n{}", checked.report);
+        if refused {
+            assert!(
+                checked.report.contains("type parameter `U`"),
+                "{}",
+                checked.report
+            );
+            continue;
+        }
+        for used in [
+            "const fn go() -> i64 => pick<F<(A == B)>>(1)\n",
+            "instantiate pick<F<(A == B)>>\n",
+        ] {
+            expect(&format!("{declared}{used}"), &[]);
+        }
+    }
+}
+
+/// GEN-13a, GEN-23 (#5642): a candidate that uses the parameter as a value has
+/// no type of that name. It is refused where the operator's is a type, and
+/// stands for it where the operator leaves the kind open.
+#[test]
+fn a_value_parameter_takes_no_type_of_its_name() {
+    for (operator, expected) in [
+        (
+            "operator pick<U>(x: i64) -> i64 requires U in enum\n",
+            &["3 impl.parameter"][..],
+        ),
+        ("operator pick<U>(x: i64) -> i64\n", &[]),
+    ] {
+        expect(
+            &format!(
+                "{operator}impl const fn pick<U>(x: i64) -> i64 requires type(U) in {{i64}} => x\n"
+            ),
+            expected,
+        );
+    }
+}
+
+/// GEN-3c, GEN-8d (#5642, hgl_spec#754): an equality of the operator's
+/// `requires` says the type that the call leaves out, and it goes to the
+/// candidate by name too, before the candidate's own `requires`.
+#[test]
+fn an_operators_equality_gives_a_candidate_the_type_by_name() {
+    for (candidate, held) in [
+        ("g<T>() -> i64", true),
+        ("g<T>() -> i64 requires T == i64", true),
+        ("g<T>() -> i64 requires T == str", false),
+    ] {
+        for call in ["g()", "g<i64>()"] {
+            let checked = module(&format!(
+                "operator g<T>() -> i64 requires T == i64\n\
+                 impl const fn {candidate} => 1\n\
+                 const fn go() -> i64 => {call}\n"
+            ));
+            let expected: &[&str] = if held {
+                &[]
+            } else {
+                &["4 operator.no_candidate"]
+            };
+            assert_eq!(
+                found(&checked),
+                expected,
+                "{candidate}, {call}\n{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// GEN-6, GEN-5c (#5642, hgl_spec#754): the name of a type parameter that the
+/// match binds is free in a candidate. It stands in a parameter or in the
+/// result, or the operator's `requires` ties it to one that does, as the `T`
+/// of core's `convert<T, V, O>`.
+#[test]
+fn a_candidate_names_a_matched_type_parameter_as_it_likes() {
+    expect(
+        concat!(
+            "operator same<T>(x: T) -> i64\n",
+            "impl const fn same<Other>(x: Other) -> i64 => 1\n",
+            "operator made<R>(x: i64) -> list<R>\n",
+            "impl const fn made<Other>(x: i64) -> list<Other> => []\n",
+            "operator turned<T, V, O>(value: V) -> O requires O in {T, result<T, error>}\n",
+            "impl const fn turned<V>(value: V) -> V => value\n",
+            "impl const fn turned(value: str) -> i64 => 3\n",
+            "operator leading<L, T>(x: L) -> i64 requires L == list<T>\n",
+            "impl const fn leading(x: list<i64>) -> i64 => 1\n",
+            "const fn go() -> i64 => same<i64>(1) + turned<i64>(2) + leading([1])\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-6h, GEN-8d (#5642): two candidates that ask for different types of a
+/// parameter that only the call says do not tie. Two that take every type do,
+/// and so do two that ask for the same one.
+#[test]
+fn candidates_for_different_written_types_do_not_tie() {
+    let declared = |first: &str, second: &str| {
+        module(&format!(
+            "{COMPARED}operator pick<U>(x: i64) -> i64\n\
+             impl const fn pick<U>(x: i64) -> i64{first} => x\n\
+             impl const fn pick<U>(x: i64) -> i64{second} => x + 1\n"
+        ))
+    };
+    let apart = declared(" requires U == F<true>", " requires U == F<false>");
+    assert!(apart.summary().is_empty(), "{}", apart.report);
+    let only_true = " requires U == F<true>";
+    for (first, second) in [
+        ("", ""),
+        (only_true, only_true),
+        (" requires U in {i64, str}", " requires U in {str, bool}"),
+    ] {
+        let tied = declared(first, second);
+        assert!(!tied.rejected, "{}", tied.report);
+        assert_eq!(
+            found(&tied),
+            ["12 operator.candidates_tie", "13 operator.candidates_tie"],
+            "{first}, {second}\n{}",
+            tied.report
+        );
+    }
+}
+
+/// GEN-6h.2, GEN-8d (#5642): the trial calls for a tie take the types that the
+/// operator's own `requires` names too, and keep to what it admits.
+#[test]
+fn a_tie_by_a_written_type_keeps_to_the_operators_requirement() {
+    let tie: &[&str] = &["12 operator.candidates_tie", "13 operator.candidates_tie"];
+    for (public, first, second, expected) in [
+        ("U == F<true>", "!(U == i64)", "!(U == i64)", tie),
+        // The one type that both candidates take is not the operator's.
+        ("!(U == i64)", "U in {i64, str}", "U in {i64, bool}", &[]),
+    ] {
+        let checked = module(&format!(
+            "{COMPARED}operator pick<U>(x: i64) -> i64 requires {public}\n\
+             impl const fn pick<U>(x: i64) -> i64 requires {first} => x\n\
+             impl const fn pick<U>(x: i64) -> i64 requires {second} => x + 1\n"
+        ));
+        assert!(!checked.rejected, "{public}\n{}", checked.report);
+        assert_eq!(found(&checked), expected, "{public}\n{}", checked.report);
+    }
+}
+
+/// GEN-6h.2, GEN-8d (#5642): a type parameter that no condition reads takes
+/// none of the bounded trials from one that a condition does read.
+#[test]
+fn unread_type_parameters_do_not_hide_a_tie() {
+    for generics in ["U, A, B, C", "A, B, C, U"] {
+        let checked = module(&format!(
+            "{COMPARED}operator pick<{generics}>(x: i64) -> i64\n\
+             impl const fn pick<{generics}>(x: i64) -> i64 requires U in {{i64, str}} => x\n\
+             impl const fn pick<{generics}>(x: i64) -> i64 requires U in {{str, bool}} => x + 1\n"
+        ));
+        assert!(!checked.rejected, "{generics}\n{}", checked.report);
+        assert_eq!(
+            found(&checked),
+            ["12 operator.candidates_tie", "13 operator.candidates_tie"],
+            "{generics}\n{}",
+            checked.report
+        );
+    }
 }

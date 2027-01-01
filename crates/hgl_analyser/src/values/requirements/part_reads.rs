@@ -125,7 +125,7 @@ impl<'a> Typer<'a> {
         judge: &mut Judge<'_, 'a>,
     ) -> HasPart {
         let program = self.env.program;
-        let Some(condition) = self.env.declaration.written_condition(program) else {
+        let Some(condition) = self.env.declaration.stated_condition(program) else {
             return HasPart::No;
         };
         let left = self.finite_part_types(part.of);

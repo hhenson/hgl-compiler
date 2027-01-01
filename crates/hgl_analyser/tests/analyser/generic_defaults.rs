@@ -1549,7 +1549,7 @@ fn two_instances_of_one_call_tell_each_repeated_key_once() {
     // The last key is `N` in one instance and `!N` in the other, whichever of
     // the two values the comparison has.
     let apart = ("bool", "(N): 1, (!N): 2, (A == B): 3", "!X");
-    let outside = "const fn start() -> i64 => both<true>()".to_string();
+    let outside = "const fn trigger() -> i64 => both<true>()".to_string();
     for call in [tested("", "true"), tested(compare, "true"), outside] {
         let (count, report) = told(apart, &call);
         assert_eq!(count, 2, "{call}\n{report}");
@@ -1564,7 +1564,7 @@ fn two_instances_of_one_call_tell_each_repeated_key_once() {
     // No test reads the body again here: the call with the instance's
     // arguments finds the repeat.
     let forwarded = ("i64", "(A == B): 1, (N < 0): 2", "X + 1");
-    let (count, report) = told(forwarded, "const fn start() -> i64 => both<1>()");
+    let (count, report) = told(forwarded, "const fn trigger() -> i64 => both<1>()");
     assert_eq!(count, 1, "{report}");
     names(&report, ["relay<1>", "relay<2>"]);
 }

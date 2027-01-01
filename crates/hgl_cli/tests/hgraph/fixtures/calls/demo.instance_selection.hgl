@@ -968,4 +968,32 @@ fn deferred_store_value<T>(const value: T) -> i64 {
 test a_store_argument_can_settle_to_an_ordinary_value {
     assert eval deferred_store_value(value: "s") == [5]
 }
-# eval-run: compiler, 19 tests: baseline 2026-12-06
+# eval-run: compiler, 21 tests: baseline 2026-12-06
+
+# OPS-2, GEN-3, GEN-8 (#5642): a comparison of struct constants in a written
+# type argument chooses the candidate, which takes the type by its name.
+struct Written { x: i64 }
+struct Flagged<const b: bool> { z: i64 = 0 }
+const ONE: Written = Written(x: 1)
+const SAME: Written = Written(x: 1)
+const OTHER: Written = Written(x: 2)
+
+operator pick_written<U>(x: i64) -> i64
+impl const fn pick_written<U>(x: i64) -> i64 requires !(U == Flagged<true>) => x
+impl const fn pick_written<U>(x: i64) -> i64 requires U == Flagged<true> => x + 1
+
+const fn written_true() -> i64 => pick_written<Flagged<true>>(1)
+const fn compared_unequal() -> i64 => pick_written<Flagged<(ONE == OTHER)>>(1)
+const fn compared_equal() -> i64 => pick_written<Flagged<(ONE == SAME)>>(1)
+const fn picked_for<U>() -> i64 requires U in {Flagged<true>, Flagged<false>} => pick_written<U>(1)
+
+test written_type_chooses_the_candidate {
+    assert written_true() == 2
+    assert compared_unequal() == 1
+    assert compared_equal() == 2
+}
+
+test instance_passes_its_type_on {
+    assert picked_for<Flagged<true>>() == 2
+    assert picked_for<Flagged<false>>() == 1
+}
