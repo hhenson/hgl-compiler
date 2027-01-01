@@ -85,6 +85,7 @@ parser: partial
 lexer: done
 
 - Date, time and offset fields; civil and zoned forms, a zoned datetime with its offset or without one
+- `lex` checks the fields itself before it returns the tokens, so each reader of a file refuses `@2026-02-30` (`lexer.rs`, tested through `hgl_parser::parse_file` in `crates/hgl_parser/tests/rules/recovery.rs`)
 
 analyser: done
 

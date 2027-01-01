@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
 
-use super::{Harness, HarnessResult, Pack, Program, Report, Result, children, relocate, step_jobs};
+use super::{
+    Harness, HarnessResult, Pack, Program, Report, Result, children, documents, relocate, step_jobs,
+};
 
 mod crate_tests;
 mod runner;
@@ -204,7 +206,7 @@ fn changed_files(
 
 /// One zero-context hunk. It describes exactly the lines written on the HEAD side.
 #[derive(Debug)]
-struct Hunk {
+pub(super) struct Hunk {
     /// The first line written, or the line before the removed ones where
     /// `count` is zero.
     start: usize,
@@ -218,9 +220,18 @@ impl Hunk {
     fn lines(&self) -> Option<RangeInclusive<usize>> {
         (self.count != 0).then(|| self.start..=self.start + (self.count - 1))
     }
+
+    /// Whether it writes a line from `first` to `last`, or deletes one between.
+    pub(super) fn changes(&self, first: usize, last: usize) -> bool {
+        if self.count == 0 {
+            first <= self.start && self.start < last
+        } else {
+            self.start <= last && first < self.start + self.count
+        }
+    }
 }
 
-fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
+pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
     let mut hunks = Vec::<Hunk>::new();
     for line in patch.split(|&byte| byte == b'\n') {
         // The file's own `---` line comes before the first hunk.
@@ -527,6 +538,7 @@ pub(super) fn pack_cases(
     ]))?;
     let diff = content_paths(&diff.stdout)?;
     let files = changed_files(&diff, source, |path| patch(base, path))?;
+    documents::pack(tree, source, &diff, |path| patch(base, path))?;
     pack_cases_for_diff(tree, source, pack, &diff, &files, case_limit()?)
 }
 

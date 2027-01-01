@@ -48,7 +48,7 @@ impl Categories {
     /// a scalar or a native type, and `None` while the type is not known.
     pub(crate) fn of(program: &Program, ty: &Type) -> Option<Option<Self>> {
         match ty {
-            Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+            Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => None,
             Type::Named {
                 kind: NamedKind::Enum,
                 ..
