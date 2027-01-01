@@ -141,8 +141,10 @@ impl<V: BranchResult> Kind for Hosts<V> {
         let result = plan.has_result().then(|| plan.take_result());
         // Error, key, value. Every combination the host can announce
         // is one contiguous range, including a failure after a write.
-        let errors = readers.all.len() - readers.values;
-        let mut ordered = readers.all.to_vec();
+        // ERR-7. A list grouped by part has no such ranges. The plain one wakes
+        // the reader of each part, and `PartLeaf` drops what another part did.
+        let errors = readers.plain.len() - readers.values;
+        let mut ordered = readers.plain.to_vec();
         ordered.rotate_right(errors);
         to.push(
             Host::<V> {

@@ -405,7 +405,11 @@ thread_local! {
 /// together.
 #[derive(Clone, Copy)]
 pub(crate) struct Heard<'a> {
+    /// What the node hands to [`notify`](crate::plan::notify), whole. For an output
+    /// with parts it is grouped by part, so no range of it is a list of nodes.
     pub(crate) all: &'a [u32],
+    /// Each of them once, never grouped. The counts below are of this list.
+    pub(crate) plain: &'a [u32],
     /// How many, the first ones, hear also of keys that come or go without a
     /// value.
     pub(crate) splitters: usize,

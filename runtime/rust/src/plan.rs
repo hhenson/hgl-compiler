@@ -695,6 +695,7 @@ impl Readers {
         let [splitters, names, values] = ends;
         Heard {
             all: woken,
+            plain: woken,
             splitters,
             values,
             names,
