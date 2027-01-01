@@ -269,12 +269,18 @@ impl Writer<'_> {
         for (slot, input) in call.evaluation_order() {
             let stream = self.is_stream(lifted, types[slot]);
             let from = match &input.from {
-                // EXPR-2. What is worked out keeps its turn, whatever its slot is.
-                Ok(from) if let Some(value) = self.built_text(from) => {
-                    let _ = write!(ports.before, "let default_arg_{slot} = {value}; ");
-                    format!("default_arg_{slot}")
-                }
                 Ok(from) if stream => self.stream_operand(from, at),
+                // EXPR-2. What is worked out keeps its turn, whatever its slot is.
+                Ok(from)
+                    if let Some(name) = self.in_turn(
+                        (slot, from),
+                        Some(types[slot]),
+                        &call.inputs,
+                        &mut ports.before,
+                    ) =>
+                {
+                    name
+                }
                 Ok(from) => self.operand(from, at),
                 Err(error) => {
                     self.refuse(error);
@@ -352,8 +358,11 @@ impl Writer<'_> {
                 continue;
             }
             // OUT-1. A setting says which of the two it is.
+            let setting = nodes::setting(types[slot]).filter(|_| admission.is_none() && !stream);
             let ty = if stream {
                 "bool".to_owned()
+            } else if let Some(setting) = setting {
+                setting.ty
             } else {
                 self.lifted_type(types[slot], at)
             };
@@ -420,10 +429,10 @@ impl Writer<'_> {
                     from
                 };
                 let _ = write!(ports.settings, "{port}: {from}, ");
-                let key = if ty == STR {
-                    format!("settings_value.{port}.clone()")
-                } else {
-                    format!("::hgl_engine::Wiring::setting_bits(settings_value.{port})")
+                let held = format!("settings_value.{port}");
+                let key = match nodes::setting(types[slot]) {
+                    Some(setting) if ty != "bool" => setting.key(&held),
+                    _ => format!("::hgl_engine::Wiring::setting_bits({held})"),
                 };
                 let _ = write!(ports.keys, "{key}, ");
                 ports

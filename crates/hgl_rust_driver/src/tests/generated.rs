@@ -14,6 +14,7 @@ mod branches;
 mod capabilities;
 mod captures;
 mod composites;
+mod graph_code;
 mod hooks;
 mod keyed;
 mod lines;

@@ -14,11 +14,13 @@
 use std::borrow::Cow;
 
 use hgl_analyser::hir::{
-    BinaryOperator, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_block_nodes_if,
+    BinaryOperator, Body, Expr, ExprKind, Local, LocalId, Node, Stmt, walk_block_nodes_if,
+    walk_statement_nodes,
 };
 use hgl_diagnostics::Location;
 
 use crate::choice;
+use crate::code;
 use crate::graphs::{always_evaluates_right, plain, returning, value_statements};
 use crate::reasons::{self, Reason};
 use crate::selection::{self, Selected, Site, Step, bind_expression, bind_statement};
@@ -93,6 +95,43 @@ pub struct Evaluate {
     pub statement: Stmt,
     /// What of it wires.
     pub inside: Vec<Inside>,
+}
+
+impl Evaluate {
+    /// FN-3, EXPR-3. What the statement does, for a target that reads no typed tree, in a
+    /// graph whose locals are `locals`: a `let` or a `var`, an assignment to a `var` or to
+    /// a part of one, or a call for its effect. The locals beside it keep their places.
+    /// An `inject` of the run's store does nothing by itself (FN-9).
+    ///
+    /// `None` where something in it wires or returns from the graph, and for a form
+    /// that has no plan.
+    pub fn plan(
+        &self,
+        lowered: &crate::Lowered,
+        locals: &[Local],
+    ) -> Option<(Vec<crate::nodes::Local>, code::Block)> {
+        let statements = std::slice::from_ref(&self.statement);
+        let mut returns = false;
+        walk_statement_nodes(statements, &mut |node| {
+            returns |= matches!(node, Node::Statement(Stmt::Return { .. }));
+        });
+        if returns || !self.inside.is_empty() {
+            return None;
+        }
+        if matches!(self.statement, Stmt::Inject { .. }) {
+            return Some((Vec::new(), code::Block::default()));
+        }
+        let body = Body {
+            locals: locals.to_vec(),
+            statements: statements.to_vec(),
+        };
+        let (locals, block) = code::isolated_statements(lowered, &body);
+        let planned = |statement: &code::Statement| {
+            statement.plan.is_some() || !matches!(statement.kind, code::StatementKind::Typed(_))
+        };
+        let whole = block.statements.iter().all(planned);
+        whole.then_some((locals, block))
+    }
 }
 
 /// Value code at a place of a graph, evaluated where it stands (EXPR-2).

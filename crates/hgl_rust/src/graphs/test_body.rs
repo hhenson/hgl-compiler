@@ -9,7 +9,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::runs::{
     Field, Given, Mode, Other, Replayed, RunPlan, Side, TestPlan, TestStatement, Trace,
 };
-use hgl_lower::simple;
+use hgl_lower::simple::{self, Simple};
 use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
@@ -430,13 +430,20 @@ impl Writer<'_> {
                 let _ = writeln!(wired, "{}let {name} = {replay};", indent(depth));
                 name
             }
-            // EXPR-2. Evaluate computed defaults before borrowing wiring for the call.
-            Given::Held { value, ty, .. }
-                if matches!(value, hgl_lower::wire::Operand::Default { .. })
-                    && value.simple().is_none() =>
-            {
+            Given::Held { value, .. } if value.simple() == Some(Simple::Null) => {
+                "::std::option::Option::None".to_owned()
+            }
+            // EXPR-2. Evaluate what is computed before borrowing wiring for the call.
+            Given::Held { value, ty, .. } if value.simple().is_none() => {
                 let name = names::input(self.inputs.len());
-                let ty = self.scalar(ty, at);
+                if let Some(from) = self.built(value, Some(ty)) {
+                    let _ = writeln!(wired, "{}let {name} = {from};", indent(depth));
+                    return name;
+                }
+                if matches!(value, Operand::Value { .. }) {
+                    return self.operand(value, at);
+                }
+                let ty = self.setting_type(ty, at);
                 let from = self.operand(value, at);
                 let _ = writeln!(wired, "{}let {name}: {ty} = {from};", indent(depth));
                 name

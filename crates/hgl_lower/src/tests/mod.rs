@@ -21,6 +21,7 @@ mod equality;
 mod flow;
 mod golden;
 mod graph_bodies;
+mod graph_code;
 mod growth;
 mod instances;
 mod meshes;

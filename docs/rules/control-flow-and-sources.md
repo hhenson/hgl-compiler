@@ -649,9 +649,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A graph `for` over a range, and a `switch` over a connection.
-- Left: a `for` over a connection or an ordinary collection, and a `switch` over an ordinary
-  value.
+- A graph `for` over a range, an ordinary list, set or dictionary, and the connections of a
+  fixed list, a `while`, and a `switch` over a connection. A collection is evaluated once,
+  before the first pass (CTRL-17). A `while` has no limit of its own, as on hgraph (#5310).
+- Left: a comprehension over a collection in a graph, and an `if` with a computed condition
+  or a `switch` over an ordinary value.
 
 ## CTRL-16
 

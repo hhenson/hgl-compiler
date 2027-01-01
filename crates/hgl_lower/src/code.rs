@@ -13,11 +13,11 @@ mod part;
 mod value;
 pub use actions::{Append, Effect, Otherwise, Over};
 pub use bind::{Bind, Reads, by_value};
-pub(crate) use call::isolated;
 pub use call::{
     Argument, Call, Calls, DefaultRead, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass,
     Pending, Scoped, Source, Stop, Target, entries_list,
 };
+pub(crate) use call::{isolated, isolated_statements};
 pub use collection::{Changes, Collection};
 pub use element::{Element, ElementHold};
 pub use format::{

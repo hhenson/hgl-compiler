@@ -75,7 +75,7 @@ impl Writer<'_> {
                     Some(name) => name,
                     None => format!("&{}", self.operand(from, at)),
                 },
-                Ok(from) => self.operand(from, at),
+                Ok(from) => self.bound(from, &input.ty, at),
                 Err(unwritten) => {
                     self.refuse(unwritten);
                     return Some(String::new());
@@ -106,14 +106,18 @@ impl Writer<'_> {
             } else {
                 let _ = writeln!(before, "{tab}let {name} = {from};");
             }
-            // Neither a text nor a struct's connection is a `Copy`, and each position takes
-            // them.
-            let value = matches!(
-                input.source,
-                FixedSource::Configured(_) | FixedSource::Captured(_)
-            );
-            let clone =
-                struct_of(&input.ty).is_some() || (value && scalar_type(&input.ty) == Some(STR));
+            // Neither a text, a list nor a struct's connection is a `Copy`, and each position
+            // takes them.
+            let clone = struct_of(&input.ty).is_some()
+                || match input.source {
+                    FixedSource::Configured(_) => self.owned(&input.ty),
+                    FixedSource::Captured(_) => {
+                        let configured = &map.child.captures.configured;
+                        scalar_type(&input.ty) == Some(STR)
+                            || (configured.contains(&slot) && self.owned(&input.ty))
+                    }
+                    _ => false,
+                };
             inputs.push(if clone { name + ".clone()" } else { name });
         }
         let left = match &map.gives {

@@ -7,6 +7,7 @@ mod captures;
 mod collections;
 mod composites;
 mod format;
+mod graph_code;
 mod hooks;
 mod maps;
 mod ordinary;
@@ -683,12 +684,7 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
         [
             "2: the callable parameter `callback` of `apply`",
             "3: the pack parameter `items` of `collect`",
-            "5: a `null` value",
-            "5: the type `i64?`",
             "7: a list comprehension over a collection in a graph",
-            "11: a `while` loop in a graph",
-            "14: an omitted nullable argument supplied as `null`",
-            "15: the type `i64?`",
         ]
     );
 }
@@ -761,7 +757,8 @@ fn arguments_are_wired_as_written_and_given_by_parameter() {
     assert!(text.contains(expected), "{text}");
 }
 
-/// The values that are written: literals, with a minus or not, and locals.
+/// The values that are written where they are used: literals, with a minus or not, and
+/// locals. Any other has a `let` before the call (EXPR-2).
 #[test]
 fn a_value_is_a_literal_or_a_local() {
     let values = [
@@ -771,14 +768,15 @@ fn a_value_is_a_literal_or_a_local() {
         ("x: 1e300", "0, 1e300, true"),
         ("x: -0.0", "0, -0.0, true"),
         ("x: 100000.0", "0, 100000.0, true"),
+        ("x: 3", "0, 3.0, true"),
+        ("by + 1", "default_arg_1, 0.0, true"),
     ];
     let mut source = String::from(
         "module m\n\
          fn taken(value: i64, const n: i64 = 0, const x: f64 = 0.0, const on: bool = true) \
          -> i64 => value\n",
     );
-    let others = [("by + 1", ""), ("x: 3", "")];
-    for (index, (hgl, _)) in values.iter().chain(&others).enumerate() {
+    for (index, (hgl, _)) in values.iter().enumerate() {
         source.push_str(&format!(
             "fn f{index}(value: i64, const by: i64) -> i64 => taken(value, {hgl})\n"
         ));
@@ -790,8 +788,7 @@ fn a_value_is_a_literal_or_a_local() {
     });
     let rust: Vec<_> = values.iter().map(|(_, rust)| *rust).collect();
     assert_eq!(calls.collect::<Vec<_>>(), rust);
-    let other = "an ordinary value that is no literal and no local";
-    assert_eq!(said, [format!("9: {other}"), format!("10: {other}")]);
+    assert_eq!(said, [""; 0]);
 }
 
 /// CTRL-15, EXPR-16: a loop over a range wires in each pass. Its literals are
@@ -916,7 +913,6 @@ fn instance(value: i64) -> i64 => generic(value)
             "3: an `expect` line",
             "9: an `if` that gives a connection of `rolling_window<i64, 3>`",
             "11: the field `x: list<i64>` of the struct `Point`",
-            "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: a part of a connection",
         ]
