@@ -237,7 +237,7 @@ hgraph: partial
 
 - Writes the selections and continuations `lowering` gives for a temporal return (`emit/control.rs`).
 - Gives lowering a budget of 128 expanded passes per graph for the nested selections, so
-  eight guarded passes whose arms both continue exceed it at the loop (`RETURNING_PASSES`, `lib.rs`).
+  eight guarded passes whose arms both continue exceed it at the loop (`hgl_lower::Limits`).
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial

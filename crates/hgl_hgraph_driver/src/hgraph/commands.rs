@@ -519,12 +519,7 @@ impl<'a> BuildRequest<'a> {
             root: &|at: Location| providers::root(trees, at),
             header: &providers::committed,
         };
-        let lowered = hgl_lower::lower(
-            program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered = hgl_lower::Lowered::of(program, &self.limits.lowering, &mut diagnostics);
         let warnings = Warnings::lowered(sources, &diagnostics);
         let entries = if let Some(path) = application {
             hgl_hgraph::Entries::Application(path)

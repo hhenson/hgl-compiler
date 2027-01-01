@@ -37,9 +37,9 @@ use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_driver::{EXIT_FAILED, outln};
-use hgl_lower::Lowered;
+use hgl_lower::{Limits, Lowered};
 use hgl_runner::{Case, Report, Selection};
-use hgl_rust::{CALLABLE_LIMITS, Output, RETURNING_PASSES, TARGET};
+use hgl_rust::{Output, TARGET};
 use hgl_source::SourceMap;
 
 use workspace::Workspace;
@@ -48,23 +48,16 @@ use workspace::Workspace;
 pub struct HglRust;
 
 impl TargetDriver for HglRust {
-    fn callable_limits(&self) -> hgl_analyser::CallableLimits {
-        CALLABLE_LIMITS
-    }
-
-    fn returning_passes(&self) -> usize {
-        RETURNING_PASSES
-    }
-
     fn emit(
         &self,
         program: &Program,
         sources: &SourceMap,
         _: &SourceTrees,
+        limits: &Limits,
         mut diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode {
-        let lowered = lower(program, &mut diagnostics);
+        let lowered = lower(program, limits, &mut diagnostics);
         // RUN-2: a build error can belong to an admitted run.
         let rejected = diagnostics.as_slice().iter().any(|diagnostic| {
             diagnostic.severity == Severity::Error && diagnostic.category != Category::Build
@@ -155,16 +148,20 @@ fn declined(command: &str) -> ExitCode {
     ExitCode::from(EXIT_FAILED)
 }
 
-/// What the target writes for `program`.
+/// What the target writes for `program` under the default limits.
 #[cfg(test)]
 fn transpiled(program: &Program, diagnostics: &mut Diagnostics) -> Output {
-    hgl_rust::transpile(&lower(program, diagnostics), diagnostics)
+    hgl_rust::transpile(
+        &lower(program, &Limits::default(), diagnostics),
+        diagnostics,
+    )
 }
 
-/// Lowers the program and collects language, admission and build diagnostics.
-fn lower<'a>(program: &'a Program, diagnostics: &mut Diagnostics) -> Lowered<'a> {
+/// Lowers the program under the command's `limits` and collects language,
+/// admission and build diagnostics.
+fn lower<'a>(program: &'a Program, limits: &Limits, diagnostics: &mut Diagnostics) -> Lowered<'a> {
     progress::begin(Phase::Lowering);
-    hgl_lower::lower(program, CALLABLE_LIMITS, RETURNING_PASSES, diagnostics)
+    Lowered::of(program, limits, diagnostics)
 }
 
 /// Checks the program's cases and runs its tests. The status is an error where
@@ -193,8 +190,7 @@ fn test(
     // ERR-10, MESH-10: lowering has warnings too, also of a selection that
     // no target runs.
     let warn = |analysed: &Diagnostics| {
-        let (limits, passes) = (CALLABLE_LIMITS, RETURNING_PASSES);
-        Warnings::checked(&sources, &program, analysed, limits, passes).show()
+        Warnings::checked_under(&sources, &program, analysed, &arguments.limits.lowering).show()
     };
     if let Some(shown) = hgl_driver::report::checked_selection(
         &sources,
@@ -208,7 +204,7 @@ fn test(
     // The lowered program is dropped before Cargo starts.
     let (output, warnings) = {
         let mut diagnostics = prepared.report.surviving.clone();
-        let lowered = lower(&program, &mut diagnostics);
+        let lowered = lower(&program, &arguments.limits.lowering, &mut diagnostics);
         let warnings = Warnings::lowered(&sources, &diagnostics);
         // What is not written blocks tests, and is reported with each of them.
         let output = hgl_rust::transpile(&lowered, &mut diagnostics);

@@ -173,26 +173,25 @@ chosen. There are two:
 for '--target <TARGET>'` with the values that are listed, status 2, and nothing
 is read.
 
-`hgl_lower::lower(program, limits, passes, diagnostics)` makes one `Lowered` from
-the analysed program under two parameters of the target, its callable limits
-(FN-17) and its returning passes (CTRL-5), and a
+`hgl_lower::Lowered::of(program, limits, diagnostics)` makes one `Lowered` from
+the analysed program under the command's `hgl_lower::Limits`, the callable limits
+(FN-17) and the returning passes (CTRL-5), and a
 transpiler takes it in place of the program. A target's driver makes it
-and hands it over; the transpiler does not make instances or readers
+under the limits in the command's arguments and hands it over; the transpiler does not make instances or readers
 itself.
 
 `hgl check`, and `hgl test` without `--target`, emit no target code, but some
 rules are judged as lowering makes the graphs (ERR-10, SVC-11, MESH-10). Both
-call `hgl_lower::check_program` with the default target's two parameters:
+call `hgl_lower::check_program` with the default values of these limits:
 
 - `hgl check` reports the errors of lowering and its warnings, so it rejects a
   program with a run that is not admitted.
 - `hgl test` shows the warnings of lowering and drops its errors: it runs no
   executable case.
 
-Lowering for another target starts from the same two parameters only while all
-targets give the same. The test `every_target_has_the_same_limits` in
-`crates/hgl_targets/src/lib.rs` compares these inputs, and not what the
-commands report.
+No target has limits of its own. The test `every_target_has_the_same_limits` in
+`crates/hgl_targets/src/lib.rs` compares what each driver gives these two
+commands with the defaults, and not what the commands report.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category

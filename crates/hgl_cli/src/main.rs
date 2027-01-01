@@ -1307,12 +1307,14 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
             sources,
             trees,
             diagnostics,
-        }) => {
-            arguments
-                .target
-                .driver()
-                .emit(&program, &sources, &trees, diagnostics, &arguments.out)
-        }
+        }) => arguments.target.driver().emit(
+            &program,
+            &sources,
+            &trees,
+            &TargetLimitArgs::from(arguments.limits).lowering,
+            diagnostics,
+            &arguments.out,
+        ),
         Err(status) => status,
     }
 }

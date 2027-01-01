@@ -214,12 +214,7 @@ integration_test check {
         );
         let program = prepared.program.take().unwrap();
         let mut diagnostics = Diagnostics::new();
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered = hgl_lower::Lowered::of(&program, &Default::default(), &mut diagnostics);
         let mut output = hgl_hgraph::transpile_for(&lowered, &|_| true, None, &mut diagnostics);
         assert!(!diagnostics.has_errors());
 
