@@ -13,7 +13,8 @@ use crate::values::lifting::{
 };
 use crate::values::operands::{generic_default, has_ordered_block, ungrouped};
 use crate::values::shared_packs::{
-    bind_packs, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
+    bind_packs, entry_type, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part,
+    without_packs,
 };
 use crate::values::typer::Mark;
 
@@ -315,7 +316,7 @@ impl<'a> Typer<'a> {
                 let Some(ty) = packs
                     .iter()
                     .find(|pack| pack.parameter == index)
-                    .and_then(|pack| pack.types.get(at))
+                    .and_then(|pack| entry_type(pack, argument.pack.as_ref(), at))
                 else {
                     continue;
                 };

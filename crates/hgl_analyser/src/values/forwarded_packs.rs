@@ -947,7 +947,7 @@ impl crate::Program {
                             .iter()
                             .find(|pack| pack.parameter == generic)
                     })
-                    .and_then(|pack| pack.types.get(*index))
+                    .and_then(|pack| super::shared_packs::entry_type(pack, Some(key), *index))
                     .cloned()
                     .unwrap_or_else(|| substitute_within(&declared.ty, &bindings));
                 *index += 1;

@@ -1321,7 +1321,9 @@ impl GraphDestinations {
                     .type_packs()
                     .iter()
                     .find(|pack| pack.parameter == generic)
-                    .and_then(|pack| pack.types.get(index))
+                    .and_then(|pack| {
+                        super::shared_packs::entry_type(pack, argument.pack.as_ref(), index)
+                    })
                 else {
                     continue;
                 };

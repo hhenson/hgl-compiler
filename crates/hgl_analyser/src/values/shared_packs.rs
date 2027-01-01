@@ -2422,6 +2422,18 @@ pub(super) fn entries_by_name<'n>(
         .collect()
 }
 
+/// FN-8b: the type in `pack` of the entry that an argument with the key `key`
+/// takes. `position` is its place among the pack's arguments as written, which
+/// is another than its entry's where a callback gives the pack its order.
+pub(super) fn entry_type<'p>(
+    pack: &'p TypePackArgument,
+    key: Option<&PackKey>,
+    position: usize,
+) -> Option<&'p Type> {
+    pack.types
+        .get(entry_of(pack, key.and_then(key_name), position)?)
+}
+
 /// FN-8b: the entry of `pack` that an argument takes which is given by `name`,
 /// or with none at `position`. `None` where another name has that position.
 pub(super) fn entry_of(
