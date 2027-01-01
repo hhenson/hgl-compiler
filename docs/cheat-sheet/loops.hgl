@@ -98,6 +98,15 @@ fn fixed_prices(prices: list<i64, 2>) -> list<i64, 2> => map(twice, prices)
 # MAP-2, MAP-7, FN-1: each fixed position gets the same ordinary fee.
 fn add_fee(price: i64, const fee: i64) -> i64 => price + fee
 fn prices_with_fee(prices: list<i64, 2>) -> list<i64, 2> => map(add_fee, prices, fee: 3)
+fn named_prices_with_fee(prices: dict<str, i64>) -> dict<str, i64> => map(add_fee, prices, fee: 3)
+# expect-error(phase, "connection.as_constant")
+fn prices_with_live_fee(prices: dict<str, i64>, fee: i64) -> dict<str, i64> => map(add_fee, prices, fee: fee)
+# expect-error(phase, "connection.as_constant")
+fn listed_with_live_fee(prices: list<i64>, fee: i64) -> list<i64> => map(add_fee, prices, fee: fee)
+# expect-error(phase, "connection.as_constant")
+fn members_with_live_fee(prices: set<i64>, fee: i64) -> dict<i64, i64> => map(add_fee, prices, fee: fee)
+# expect-error(phase, "connection.as_constant")
+fn prices_with_split_fee(prices: dict<str, i64>) -> dict<str, i64> => map(add_fee, prices, fee: {"a": 3})
 fn doubled(prices: dict<str, i64>) -> dict<str, i64> => map(twice, prices)
 # MAP-2, TYPE-11. Each child reads the same window.
 fn recent_price(price: i64) -> rolling_window<i64, 2, 1> { when { return price } }

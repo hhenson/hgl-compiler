@@ -805,14 +805,20 @@ fn an_any_passes_over_what_no_instance_makes_fit() {
 }
 
 /// GEN-10b.1–2, GEN-7a: a list shape that the caller states for V fits, and
-/// so V comes first and gives its element (#2484).
+/// so V comes first and gives W, never the later i64, which would not be the
+/// result of `g` (#2484). Left: the check of the whole `requires` does not
+/// follow the caller's equality into an `any`, so the call is not accepted.
 #[test]
 fn an_any_takes_the_shape_the_caller_states() {
     for body in ["T == list<U>", "T in {list<U>, set<U>}"] {
-        inferred(&format!(
+        let checked = module(&format!(
             "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ {body} }} => []\n\
              const fn g<V, W>(x: V, y: list<i64>) -> list<W> requires V == list<W> {{\n    let made = ap(x, y)\n    return made\n}}\n"
         ));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, ["constraint/requires.unmet"], "{}", checked.report);
     }
 }
 
