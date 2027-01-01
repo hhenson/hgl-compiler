@@ -206,7 +206,7 @@ enum Outcome {
     Passed,
     Failed,
     /// It says `ok`, but after the message of a failure. The last line of such a
-    /// message can begin with that too.
+    /// message can begin with that too. It passed where the file is [`Places::exact`].
     Unknown,
 }
 
@@ -387,6 +387,7 @@ fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Writt
         }
         if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line)) {
             let outcome = match line.starts_with(b"ok ") {
+                true if message => Outcome::Failed,
                 true if any_message => Outcome::Unknown,
                 true => Outcome::Passed,
                 false => Outcome::Failed,
@@ -431,6 +432,9 @@ struct Places<'a> {
     summary: Option<[usize; 3]>,
     /// Whether it begins with [`DEPRECATED`].
     warned: bool,
+    /// Whether the summary of the whole program has just the counts of libtest's
+    /// file. Then no line of a message in the file was taken for an entry's start.
+    exact: bool,
 }
 
 impl<'a> Places<'a> {
@@ -444,6 +448,7 @@ impl<'a> Places<'a> {
             running: None,
             summary: None,
             warned: false,
+            exact: false,
         };
         let mut own = OwnTests::default();
         for test in entries {
@@ -497,7 +502,11 @@ impl<'a> Places<'a> {
 
     /// Of each result that can be the test's own one, by its outcome and time.
     fn results(&self, test: &Timed) -> &[u64] {
-        &self.times[test.outcome as usize][test.time.as_str()]
+        let outcome = match test.outcome {
+            Outcome::Unknown if self.exact => Outcome::Passed,
+            outcome => outcome,
+        };
+        &self.times[outcome as usize][test.time.as_str()]
     }
 
     /// Whether the program ran all its tests to the end, where its file has at
@@ -625,9 +634,10 @@ fn last_before(places: &[u64], end: u64) -> Option<u64> {
 /// is of a harness inside one.
 fn find(log: impl BufRead, written: &Written, exited: bool) -> io::Result<Found> {
     let entries = &written.tests;
-    let places = Places::of(log, entries)?;
+    let mut places = Places::of(log, entries)?;
     let whole = exited && places.whole(written.counts);
     let summary = places.summary.filter(|_| whole);
+    places.exact = summary == Some(written.counts);
     let output = match summary {
         Some([_, 0, _]) => None,
         _ => places.output(entries),
@@ -1019,6 +1029,52 @@ test result: FAILED. 1 passed; 1 failed; finished in 3.00s
             assert_eq!(tests, named(&[("same", "6.000")]));
             assert_eq!(str::from_utf8(&plain).unwrap(), log(""));
         }
+    }
+
+    /// The same after a test that failed with a message. The program then has an
+    /// output of its own, and its summary says that the last line is no message's.
+    #[test]
+    fn a_failure_message_does_not_hide_a_later_outer_result() {
+        let results = "failed: panic did not contain expected string
+      panic message: \"other\" x <0.002s>
+ok same <6.000s>
+";
+        let log = |x: &str, same: &str| {
+            format!(
+                "running 2 tests
+test x - should panic ... FAILED{x}
+test same ... running 1 test
+test inner ... FAILED <6.000s>
+
+failures:
+
+---- inner stdout ----
+said
+
+failures:
+    inner
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; finished in 6.00s
+
+ok{same}
+
+failures:
+
+---- x stdout ----
+note: panic did not contain expected string
+
+failures:
+    x
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
+
+"
+            )
+        };
+        let timed = log(" <0.002s>", " <6.000s>");
+        let (plain, tests) = printed_after(true, timed.as_bytes(), results);
+        assert_eq!(tests, named(&[("x", "0.002"), ("same", "6.000")]));
+        assert_eq!(str::from_utf8(&plain).unwrap(), log("", ""));
     }
 
     /// A process that a test left behind can print into the result of the test.

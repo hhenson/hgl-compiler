@@ -17,4 +17,4 @@ analyser: partial
 - For a folded conditional, the selected arm must give a value to support the warning. The warning covers the written conditional, including parentheses (CTRL-10, CTRL-16, EXPR-1).
 - A named or anonymous function with no result drops its last expression in both block and arrow bodies (FN-7, FN-17), including callbacks inside `type(e)`.
 - `@suppress_warning("statement.no_effect")` and `@suppress_warning("name.hides_declaration")` before a function acknowledge those warnings in it
-- `@suppress_warning("switch.return_value")` before a function acknowledges its `return case` before a label on the line (CTRL-6)
+- `@suppress_warning("switch.return_value")` before a function acknowledges its `return`s of a name before a label on the line (CTRL-6)

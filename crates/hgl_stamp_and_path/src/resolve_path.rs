@@ -1,5 +1,6 @@
-//! Component walk shared by provider preparation and the release audit.
-//! Both inspect paths whose final directories may not exist yet.
+//! Component walk shared by source discovery, provider preparation and the
+//! release audit. The last two inspect paths whose final directories may not
+//! exist yet.
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -24,15 +25,18 @@ fn directory_suffix(path: &Path) -> Option<&'static str> {
 
 /// Resolve each link before processing the next component. The caller
 /// decides which lookup errors can be ignored, including at `..` and
-/// where a link's target must be a directory.
+/// where a link's target must be a directory. An error of `lookup` ends the
+/// walk, so one that looks for a place on the way can stop there.
 pub fn resolve_path(
     path: &Path,
-    lookup: fn(&Path) -> io::Result<Option<PathBuf>>,
+    mut lookup: impl FnMut(&Path) -> io::Result<Option<PathBuf>>,
 ) -> io::Result<PathBuf> {
+    // `dyn`: it calls itself, and one that took any `impl` would be compiled
+    // for a reference to a reference, without end.
     fn follow(
         resolved: &mut PathBuf,
         path: &Path,
-        lookup: fn(&Path) -> io::Result<Option<PathBuf>>,
+        lookup: &mut dyn FnMut(&Path) -> io::Result<Option<PathBuf>>,
         links: &mut usize,
     ) -> io::Result<()> {
         for part in path.components() {
@@ -77,6 +81,6 @@ pub fn resolve_path(
         whole.push(".");
     }
     let mut resolved = PathBuf::new();
-    follow(&mut resolved, &whole, lookup, &mut 0)?;
+    follow(&mut resolved, &whole, &mut lookup, &mut 0)?;
     Ok(resolved)
 }
