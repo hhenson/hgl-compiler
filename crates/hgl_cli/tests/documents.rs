@@ -526,16 +526,49 @@ not run  executable  sheet.units::smoke
     assert_eq!(unmet_tests(failed, &["sheet.values::holds"]).len(), 2);
 }
 
-/// #5379: the run of the changed tests of the cheat sheet and that of the others
-/// take each test that `hgl test` lists, once. Here the changed one is a rejection
-/// case, which is checked without a target too.
+/// #5379: the run of the changed tests of a document and that of the others take
+/// each test that `hgl test` lists, once. Here the changed one is a rejection case,
+/// which is checked without a target too. The document is a small one: the cases of
+/// the cheat sheet take more than a minute to check.
 #[test]
 fn the_other_tests_are_those_that_did_not_run() {
-    const CHANGED: &str = "sheet.tests::imported_helper";
-    let sheet = cheat_sheet();
+    const CHANGED: &str = "a::refused";
+    let root = scratch("other-tests");
+    let refused =
+        "    # expect-error(type, \"type.mismatch\")\n    const fn bad() -> i64 => true\n";
+    let first = format!(
+        "module a
+
+/**
+Doubles a number.
+
+Examples:
+    ~~~hgl
+    assert twice(2) == 4
+    ~~~
+*/
+const fn twice(x: i64) -> i64 => x * 2
+test holds {{ assert twice(1) == 2 }}
+test refused {{
+{refused}    assert bad() == 1
+}}
+test also_refused {{
+{refused}    assert bad() == 2
+}}
+"
+    );
+    write(&root, "a.hgl", &first);
+    let second = "module b
+# expect-error(type, \"type.mismatch\")
+const fn wrong() -> i64 => true
+test holds { assert true }
+integration_test live { assert true }
+";
+    write(&root, "b.hgl", second);
+
     let listed = |files: &[PathBuf], names: &[&str]| -> Vec<String> {
         let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-            .current_dir(&sheet.sources)
+            .current_dir(&root)
             .args(["test", "."])
             .args(selection(files, names))
             .output()
@@ -558,15 +591,19 @@ fn the_other_tests_are_those_that_did_not_run() {
         names.sort();
         names
     };
-    let changed = listed(&["test_imports.hgl".into()], &[CHANGED]);
+    let changed = listed(&["a.hgl".into()], &[CHANGED]);
     assert_eq!(changed, [CHANGED]);
 
-    let others = other_tests(&sheet, &[CHANGED]);
-    assert!(others.len() > 1, "{others:?}");
+    let others = other_tests(&Checked::example(&root), &[CHANGED]);
+    for name in ["a::also_refused", "a::holds", "b::holds"] {
+        assert!(others.iter().any(|other| other == name), "{others:?}");
+    }
+    // The documentation example is a test too.
+    assert_eq!(others.len(), 4, "{others:?}");
     let names: Vec<_> = others.iter().map(String::as_str).collect();
     let ran = listed(&[], &names);
-    assert!(!ran.contains(&CHANGED.to_owned()), "{ran:?}");
     let mut both = [changed, ran].concat();
     both.sort();
+    // None is there twice, as none is in the whole list.
     assert_eq!(both, listed(&[], &[]));
 }

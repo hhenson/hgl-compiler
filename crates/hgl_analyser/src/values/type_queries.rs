@@ -283,7 +283,10 @@ fn query_type_with_bindings_inner(
             let new_errors = typer.results.diagnostics.as_slice()[before..]
                 .iter()
                 .any(|report| report.severity == Severity::Error);
-            let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+            let has_unknown = ty
+                .any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+                    false
+                });
             if new_errors {
                 QueryType::Reported
             // A selected generic fallback can already have a definite result, yet
@@ -511,14 +514,14 @@ fn settled_served(
                 // An argument before this one may say its type, and is
                 // read by now.
                 let expected = crate::services::served_value_type(program, &settled, place)
-                    .filter(|ty| *ty != Type::Unknown && !crate::declared::names_parameter(ty));
+                    .filter(|ty| !ty.is_untold() && !crate::declared::names_parameter(ty));
                 let deferred = has_deferred_type_query(&constant.value);
                 // One whose parameter writes a type was held to it as it
                 // was read, and the adaptor's own parameter is
                 // `services::check`'s to compare.
                 let untyped = expected.is_some()
                     && generic.is_some_and(|generic| {
-                        matches!(generic.kind, GenericKind::Value(Type::Unknown))
+                        matches!(generic.kind, GenericKind::Value(Type::Unknown | Type::Hole))
                     })
                     && !matches!(
                         constant.value,
@@ -1696,7 +1699,9 @@ impl<'a> Typer<'a> {
         if let Some(operand) = operand {
             self.keep_deferred_body(at, &[crate::hir::Stmt::Expr(operand)]);
         }
-        let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+        let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+            false
+        });
         let result = if new_errors {
             QueryType::Reported
         } else if !querying

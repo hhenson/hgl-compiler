@@ -486,7 +486,7 @@ impl<'a> Typer<'a> {
             // FN-7: "inference does not create a general callable value
             // type". A known value type, including `any`, cannot be called.
             // An unknown type can come from a failed or deferred read.
-            if called.ty != Type::Unknown {
+            if !called.ty.is_untold() {
                 let mut report = error(
                     Category::Type,
                     codes::TYPE_MISMATCH,
@@ -804,7 +804,7 @@ impl<'a> Typer<'a> {
         let (value, source) =
             self.expression_with_fit(&argument, None, ValueUse::Required, ExpressionFit::Value);
         let kind = if self.modes.graph()
-            && matches!(value.ty, Type::Unknown)
+            && matches!(value.ty, Type::Unknown | Type::Hole)
             && !matches!(value.kind, ExprKind::Unread)
         {
             self.retain_read(Read::EnumInput, value.at, argument.view().to(source));

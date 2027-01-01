@@ -336,7 +336,9 @@ impl Typer<'_> {
             && (!bound[slot]
                 || matches!(
                     found[slot],
-                    Some(Argument::Type(Type::PackMember { .. } | Type::Unknown))
+                    Some(Argument::Type(
+                        Type::PackMember { .. } | Type::Unknown | Type::Hole
+                    ))
                 )) {
             if let Some(Argument::Type(ty)) = &shapes[slot]
                 && callee.bare_name() == Some(crate::FIELD_TYPES)

@@ -29,7 +29,7 @@ use super::lifting::{
     while_connection,
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
-use super::operands::{branch_is_null, branch_needs_context};
+use super::operands::{branch_is_null, branch_is_tagged, branch_needs_context};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
@@ -284,11 +284,11 @@ impl<'a> Typer<'a> {
                     });
                 let outcome = if fit == ExpressionFit::NullTest
                     && matches!(value.kind, ExprKind::Literal(hir::Value::Null))
-                    && value.ty == Type::Unknown
+                    && value.ty.is_untold()
                 {
                     Outcome::Null
                 } else if value_use == ValueUse::Inferred
-                    && value.ty == Type::Unknown
+                    && value.ty.is_untold()
                     && let ExprKind::Call { callee, .. } = &value.kind
                     && (typer.call_has_no_result(callee)
                         || typer.deferred_without_result(callee, value.at))
@@ -440,7 +440,7 @@ impl<'a> Typer<'a> {
         if let Some(taken) = self.taken(&BOOL, &value.ty) {
             return self.take(value, taken);
         }
-        if value.ty != Type::Unknown && value.ty != BOOL {
+        if !value.ty.is_untold() && value.ty != BOOL {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,
@@ -837,12 +837,13 @@ impl<'a> Typer<'a> {
         // type from the other branch, which is then read first.
         let told = expected.is_some_and(|expected| !no_context(expected));
         // A place of `any` says nothing of the other branch, but a `null`
-        // is no value of it (TYPE-8, TYPE-14), whatever that branch is.
+        // is no value of it (TYPE-8, TYPE-14), whatever that branch is. It is
+        // no complete result type for an `ok(...)` or `err(...)` (ERR-2).
         let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
         let from_other = |first: &Outcome, second: &SourceUse| match first {
-            _ if any && branch_is_null(second) => None,
+            _ if any && (branch_is_null(second) || branch_is_tagged(second)) => None,
             // TYPE-14: a null beside an `any` is an `any?`'s.
-            Outcome::Value(ty) if *ty != Type::Unknown && branch_is_null(second) => {
+            Outcome::Value(ty) if !ty.is_untold() && branch_is_null(second) => {
                 Some(nullable(ty.clone()))
             }
             Outcome::Value(ty) if !open(ty) => Some(ty.clone()),
@@ -2701,7 +2702,7 @@ impl<'a> Typer<'a> {
                         }
                         other => other,
                     };
-                    let case_type = if of == Type::Unknown { &label.ty } else { &of };
+                    let case_type = if of.is_untold() { &label.ty } else { &of };
                     let value = constant.as_ref().and_then(|constant| {
                         children::label(self.env.program, constant, case_type)
                     });
@@ -2788,7 +2789,11 @@ impl<'a> Typer<'a> {
         // GEN-7, I3: a candidate each instance selects gives the selector
         // a type of its own, whose values may be more or fewer.
         let provisional = declared && self.provisional_type(&selector, 0).is_some();
-        let deferred = provisional || matches!(selector.ty, Type::Unknown | Type::Parameter { .. });
+        let deferred = provisional
+            || matches!(
+                selector.ty,
+                Type::Unknown | Type::Hole | Type::Parameter { .. }
+            );
         let explicit = if deferred {
             self.explicit_label_type(&cases, &implied)
         } else {
@@ -2935,7 +2940,7 @@ impl<'a> Typer<'a> {
         let named = |case: &hir::Case| judged.names_member(case.label.at);
         let settled = (cases.iter())
             .filter(|case| {
-                case.label.ty == Type::Unknown && !named(case)
+                case.label.ty.is_untold() && !named(case)
                     || settled_by_instance(&case.label, case.value.as_ref())
             })
             .count();

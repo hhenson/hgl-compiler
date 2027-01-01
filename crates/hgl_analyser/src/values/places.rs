@@ -133,12 +133,13 @@ impl Typer<'_> {
                     // GEN-7 D1: a singleton bound can already establish
                     // that this member or element is read-only.
                     let recovered;
-                    let ty = if matches!(base.ty, Type::Parameter { .. } | Type::Unknown) {
-                        recovered = self.declaration_child_type(base);
-                        &recovered
-                    } else {
-                        &base.ty
-                    };
+                    let ty =
+                        if matches!(base.ty, Type::Parameter { .. } | Type::Unknown | Type::Hole) {
+                            recovered = self.declaration_child_type(base);
+                            &recovered
+                        } else {
+                            &base.ty
+                        };
                     // GEN-20b: an element of a `str` or a `bytes`, and in
                     // composition one of a window, is read-only. A hook has
                     // a window as the list it holds (TYPE-11).
