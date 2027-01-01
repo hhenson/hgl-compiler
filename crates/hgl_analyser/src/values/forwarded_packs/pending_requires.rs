@@ -8,10 +8,10 @@
 use crate::Module;
 use crate::body::terms::Predicate;
 use crate::body::{Site, TokenSite};
-use crate::declared::names_parameter;
+use crate::declared::{expand_pattern, names_parameter, substitute_with_members};
 use crate::hir::{Expr, PackKey, TypePackArgument};
 use crate::laws::Law;
-use crate::program::{KeyReadings, Program, Role};
+use crate::program::{KeyReadings, LocalKind, Role};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, Pack, Signature, Type,
 };
@@ -24,10 +24,13 @@ use crate::values::inference::{mentions, unsaid};
 use crate::values::law_calls::{unstated_note, verdicts};
 use crate::values::modes::Modes;
 use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
-use crate::values::pack_entries::spread_operands;
+use crate::values::pack_entries::{pack_operand, spread_operands};
 use crate::values::pack_lengths::{indexed_member, keyed_by_name};
 use crate::values::quantifiers::positive_anys;
-use crate::values::requirements::{LawAnswer, conjoined_terms, only_names, without_empty};
+use crate::values::read_state::BoundPack;
+use crate::values::requirements::{
+    LawAnswer, conjoined_terms, declared_at, only_names, without_empty,
+};
 use crate::values::shared_packs::waiting_for_part;
 use crate::values::slots::Takes;
 use crate::values::unification::{infer, infer_from_place, type_pack};
@@ -108,8 +111,8 @@ pub(super) fn said(
 /// One pack of the body, given on whole.
 struct GivenOn {
     kind: Pack,
-    /// The type pack its entries' types are, with its name.
-    types: Option<(Location, String)>,
+    /// The source pack and the type repeated for its entries (GEN-10).
+    types: Option<(Location, Type)>,
 }
 
 /// How many entries of the packs a call gives on are told apart, as many as the
@@ -125,26 +128,23 @@ enum WrittenInput {
     Value(Box<Expr>),
 }
 
-/// The callee's pack at `slot` that has the entries `written`, each with its name
-/// where it has one, and then those of the body's packs `sources`. `named` is
-/// whether the keys of those are names, which they keep (GEN-17a).
+/// FN-19b, GEN-17a: append the body's packs after the fixed entries.
+/// Keep the reflection that distinguishes fixed callback inputs from
+/// written arguments whose positions still await binding.
 fn given_pack(
-    slot: usize,
-    written: Vec<(Option<PackKey>, Type)>,
-    sources: Vec<(Location, String)>,
+    mut pack: TypePackArgument,
+    sources: Vec<(Location, Type)>,
     named: bool,
 ) -> TypePackArgument {
-    let tuple_sources: Vec<_> = sources.iter().map(|(at, _)| *at).collect();
-    let markers = (sources.into_iter()).map(|(at, name)| (None, Type::Parameter { name, at }));
-    let entries = (written.into_iter().chain(markers).enumerate())
-        .map(|(index, (key, ty))| (key.unwrap_or(PackKey::Position(index)), ty))
-        .collect();
-    let mut pack = TypePackArgument::keyed(slot, entries);
-    pack.forwarded_from = tuple_sources.first().copied();
+    for (at, marker) in sources {
+        pack.tuple_sources.push(at);
+        pack.keys.push(PackKey::Position(pack.types.len()));
+        pack.types.push(marker);
+    }
+    pack.forwarded_from = pack.tuple_sources.first().copied();
     pack.key_source = pack
         .forwarded_from
-        .filter(|_| named && tuple_sources.len() == 1);
-    pack.tuple_sources = tuple_sources;
+        .filter(|_| named && pack.tuple_sources.len() == 1);
     pack
 }
 
@@ -540,7 +540,8 @@ impl Typer<'_> {
             // GEN-17: a function parameter of the body reflects its pack.
             if let (Type::Function(template), Type::Function(actual)) = (&parameter.ty, ty)
                 && let (Some(pack), Some(source)) = (&template.named_pack, &actual.named_pack)
-                && template.ordinary_parameters().count() == actual.ordinary_parameters().count()
+                && template.ordinary_parameters().count() <= actual.ordinary_parameters().count()
+                && actual.ordinary_parameters().all(|p| whole(p.ty()))
                 && let Some(slot) = generics.iter().position(|generic| generic.at == pack.at)
             {
                 // GEN-17a: of several functions that read a pack the first
@@ -551,12 +552,14 @@ impl Typer<'_> {
                         && !own.parameters[*local].has_default)
                     && inputs_of(signature, pack.at) == Some(index);
                 packs[slot].get_or_insert_with(|| {
-                    given_pack(
-                        slot,
-                        Vec::new(),
-                        vec![(source.at, source.name.clone())],
-                        named,
-                    )
+                    // GEN-17: only the fixed inputs consumed by the template
+                    // disappear. The remaining ones precede the caller's pack.
+                    let prefix = reflected_argument(slot, template, ty, reflect(template, ty));
+                    let marker = Type::Parameter {
+                        at: source.at,
+                        name: source.name.clone(),
+                    };
+                    given_pack(prefix, vec![(source.at, marker)], named)
                 });
             }
         }
@@ -754,6 +757,110 @@ impl Typer<'_> {
         (unwritten, unstated)
     }
 
+    /// FN-19: a let retains the same comprehension through further aliases.
+    fn spread_for_requires(&mut self, spread: &SourceUse, dependent: bool) -> Option<GivenOn> {
+        if spread.pack_comprehension() {
+            return self.pending_comprehension(spread, dependent);
+        }
+        let local = self.pack_origin(self.source_local(spread)?);
+        if let Some(BoundPack::Deferred(Some(node))) = self.flow.bound_packs().get(&local) {
+            let node = node.clone();
+            return self.pending_comprehension(&node, dependent);
+        }
+        let parameter = self.parameter_pack(local)?;
+        let own = &self.env.signature.generics;
+        // GEN-7c, FN-19b: a reread without pack inputs still needs the
+        // declared width to determine which entries reach the callee's pack.
+        let source = type_pack(parameter, own)
+            .map(|slot| &own[slot])
+            .or_else(|| self.declared_type_pack(local));
+        let types = source.map(|generic| {
+            (
+                generic.at,
+                Type::Parameter {
+                    at: generic.at,
+                    name: generic.name.clone(),
+                },
+            )
+        });
+        Some(GivenOn {
+            kind: parameter.pack?,
+            types,
+        })
+    }
+
+    /// GEN-7c, FN-19: read an unconditional pass with a symbolic key. A
+    /// requirement over the resulting pack can be stated over its source,
+    /// replacing each entry by the pass's result type. A guard can remove
+    /// keys, so it cannot use this one-to-one expansion.
+    fn pending_comprehension(&mut self, node: &SourceUse, dependent: bool) -> Option<GivenOn> {
+        let entry = node.iteration_body()?.ungrouped();
+        if entry.conditional() {
+            return None;
+        }
+        let domain = pack_operand(&node.iteration_domain()?)?;
+        let program = self.env.program;
+        let pack = declared_at(program, &domain)?;
+        // FN-8b: the dependent pack takes the entire view, including
+        // positions. Elsewhere mixed keys need the instance to split them.
+        let kind = if !keyed_by_name(program, pack) {
+            Pack::Positional
+        } else if dependent || only_names(program, pack) {
+            Pack::Named
+        } else {
+            // A reflected pack can have both names and positions.
+            return None;
+        };
+        let name = node.name()?;
+        let key = Location::new(self.env.file, name.span);
+        let mark = self.mark();
+        self.declare(&name.text, key, LocalKind::Iteration, Type::Unknown, true);
+        self.flow.bind_symbolic_key(key, pack);
+        let ty = self.with_position(Modes::NAMING_TESTS, true, |typer| {
+            typer.read_source(&entry, None).ty
+        });
+        if !self.take_back(mark, false) {
+            return None;
+        }
+        let pattern = substitute_with_members(
+            &ty,
+            &[],
+            &|at, name, index| {
+                (at == pack
+                    && matches!(index.value, ConstantValue::Parameter { at, .. } if at == key))
+                .then(|| Type::Parameter {
+                    at,
+                    name: name.to_owned(),
+                })
+            },
+            1,
+        );
+        if !whole(&pattern)
+            || mentions(&pattern, &[key])
+            || pattern.any_part(
+                &|part| {
+                    matches!(part, Type::PackMember { key, .. }
+                    if !matches!(key.value, ConstantValue::Int(_) | ConstantValue::Str(_)))
+                },
+                &|_| false,
+            )
+        {
+            return None;
+        }
+        let marker = if matches!(pattern, Type::Parameter { at, .. } if at == pack) {
+            pattern
+        } else {
+            Type::Expansion {
+                pack,
+                pattern: Box::new(pattern),
+            }
+        };
+        Some(GivenOn {
+            kind,
+            types: Some((pack, marker)),
+        })
+    }
+
     /// FN-19b: a pack given on fills the fixed parameters the call leaves,
     /// then the pack of its own kind, after the entries that the call writes.
     fn bind_given_packs(
@@ -765,22 +872,9 @@ impl Typer<'_> {
     ) -> Option<usize> {
         let mut nonempty_tail = None;
         let generics = &signature.generics;
-        let own = &self.env.signature.generics;
-        let mut spreads = Vec::new();
-        for spread in spread_operands(list) {
-            // A pack the body made says nothing here.
-            let local = self.pack_origin(self.source_local(&spread.ungrouped())?);
-            let parameter = self.parameter_pack(local)?;
-            // GEN-7c, FN-19b: a reread without pack inputs still needs the
-            // declared width to determine which entries reach the callee's pack.
-            let source = type_pack(parameter, own)
-                .map(|slot| &own[slot])
-                .or_else(|| self.declared_type_pack(local));
-            spreads.push(GivenOn {
-                kind: parameter.pack.unwrap_or(Pack::Positional),
-                types: source.map(|generic| (generic.at, generic.name.clone())),
-            });
-        }
+        let spreads: Vec<_> = spread_operands(list)
+            .map(|spread| self.spread_for_requires(&spread.ungrouped(), entries.functions_own))
+            .collect::<Option<_>>()?;
         let dependent = dependent_slot(unit, signature);
         let listed = matches!(role, Some(Role::Value));
         let in_order = self.entries_in_order(&spreads);
@@ -809,7 +903,8 @@ impl Typer<'_> {
                     continue;
                 }
                 if let Some(types) = &source.types {
-                    let ty = entry_type(self.env.program, types, key);
+                    let named = keyed_by_name(self.env.program, types.0);
+                    let ty = entry_type(types, key, named);
                     infer(&parameter.ty, &ty, generics, found);
                 }
                 continue;
@@ -829,8 +924,7 @@ impl Typer<'_> {
                 if let Some(rest) = (in_order.as_ref().filter(|_| !all && !named))
                     .and_then(|entries| entries.get(position as usize..))
                 {
-                    let rest = rest.iter().map(|ty| (None, ty.clone())).collect();
-                    packs[slot] = Some(given_pack(slot, rest, Vec::new(), false));
+                    packs[slot] = Some(TypePackArgument::positional(slot, rest.to_vec()));
                 } else if !all
                     && !named
                     && let [
@@ -869,7 +963,8 @@ impl Typer<'_> {
                     }
                     None => Type::Unknown,
                 };
-                given.push((name.map(PackKey::Name), ty));
+                let key = name.map_or(PackKey::Position(given.len()), PackKey::Name);
+                given.push((key, ty));
             }
             // FN-19: the names of a pack bind before its positions.
             let of = |kind: Pack| spreads.iter().filter(move |spread| spread.kind == kind);
@@ -886,7 +981,11 @@ impl Typer<'_> {
             if !given.iter().all(|(_, ty)| whole(ty)) {
                 continue;
             }
-            packs[slot] = Some(given_pack(slot, given, sources, keeps));
+            packs[slot] = Some(given_pack(
+                TypePackArgument::keyed(slot, given),
+                sources,
+                keeps,
+            ));
         }
         nonempty_tail
     }
@@ -907,11 +1006,9 @@ impl Typer<'_> {
             {
                 return None;
             }
-            let (at, name) = types;
-            let named = keyed_by_name(self.env.program, *at);
+            let named = keyed_by_name(self.env.program, types.0);
             entries.extend(
-                (0..count as i64)
-                    .map(|index| indexed_member((*at, name.clone()), index, named, None)),
+                (0..count as i64).map(|index| entry_type(types, ConstantValue::Int(index), named)),
             );
         }
         Some(entries)
@@ -921,19 +1018,24 @@ impl Typer<'_> {
 /// GEN-17: the type of the entry of a pack of the body, whose types are `types`,
 /// that a fixed parameter takes by `key`: its name, or its place among them. The
 /// keys of a pack that a function type reads may be names (GEN-17a).
-fn entry_type(program: &Program, (pack, name): &(Location, String), key: ConstantValue) -> Type {
+fn entry_type((pack, marker): &(Location, Type), key: ConstantValue, named: bool) -> Type {
+    let pattern = match marker {
+        Type::Expansion { pattern, .. } => pattern.as_ref(),
+        _ => marker,
+    };
+    let name = crate::pack_types::pack_name(pattern, *pack).unwrap_or_default();
     if let ConstantValue::Int(index) = key {
-        let named = keyed_by_name(program, *pack);
-        return indexed_member((*pack, name.clone()), index, named, None);
+        return indexed_member((*pack, name), index, named, Some(pattern));
     }
-    Type::PackMember {
+    let member = Type::PackMember {
         pack: *pack,
-        name: name.clone(),
+        name,
         key: Constant {
             text: key.key().unwrap_or_default(),
             value: key,
         },
         by_position: false,
         sequence: None,
-    }
+    };
+    expand_pattern(pattern, *pack, &member)
 }

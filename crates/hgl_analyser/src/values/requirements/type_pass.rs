@@ -250,11 +250,14 @@ fn keys_hold(
         }
     }
     let mut nested = keys.to_vec();
+    let fixed = pack_keys::reflected_prefix(pack).len();
     for (position, key) in pack.keys.iter().enumerate() {
-        // The name of an entry that the call writes beside a pack is known.
+        // GEN-17a: fixed callback inputs keep their positions. A written
+        // argument beside a spread has a known key only if named.
         let source = (pack.types.get(position)).and_then(|ty| pack.element_source(ty).0);
-        let written =
-            source.is_none() && !pack.keys_from_arguments && matches!(key, hir::PackKey::Name(_));
+        let written = source.is_none()
+            && !pack.keys_from_arguments
+            && (matches!(key, hir::PackKey::Name(_)) || position < fixed);
         let value = match key {
             hir::PackKey::Name(name) => ConstantValue::Str(name.clone()),
             hir::PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),

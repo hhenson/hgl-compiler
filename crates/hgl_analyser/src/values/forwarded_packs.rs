@@ -440,10 +440,9 @@ impl<'a> Typer<'a> {
             // FN-19d, condition 3. One that is rejected binds a pack still,
             // so that its uses are not reported too.
             None if sliced => match self.check_pack_slice(pack.view()) {
-                true => {
-                    (self.sliced_pack(pack.view())).map_or(BoundPack::Deferred, BoundPack::Slice)
-                }
-                false => BoundPack::Deferred,
+                true => (self.sliced_pack(pack.view()))
+                    .map_or(BoundPack::Deferred(None), BoundPack::Slice),
+                false => BoundPack::Deferred(None),
             },
             None => self.computed_pack_binding(&pack, statements),
         };
@@ -500,7 +499,7 @@ impl<'a> Typer<'a> {
                 category: ValueCategory::Unsettled,
                 widened: false,
             }));
-            BoundPack::Deferred
+            BoundPack::Deferred(Some(comprehension.clone()))
         }
     }
 

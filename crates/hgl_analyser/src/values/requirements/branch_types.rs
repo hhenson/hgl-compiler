@@ -1923,7 +1923,7 @@ impl Typer<'_> {
                         .collect(),
                 )
             } else {
-                BoundPack::Deferred
+                BoundPack::Deferred(Some(source))
             }
         } else if source.is_name()
             && let Some(id) = self.source_local(&source)
