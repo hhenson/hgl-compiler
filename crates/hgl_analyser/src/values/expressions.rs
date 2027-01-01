@@ -944,6 +944,7 @@ impl<'a> Typer<'a> {
             }
             return value;
         }
+        self.held_entry_read(local, node.view());
         if self.is_temporal_input(local)
             && (self.modes.hook().is_some() || self.modes.initializer().is_some())
         {
@@ -2111,7 +2112,9 @@ impl<'a> Typer<'a> {
                     Some(entry) if !ordered => entry,
                     // EXPR-9: an unknown inferred element adds no
                     // context to the original place during replay.
-                    _ if open(&of) => self.read_entry(item, of_entry),
+                    // GEN-7, TYPE-7: one that waits for the instance can
+                    // still give `.sell` its enum there.
+                    _ if open(&of) && !pending => self.read_entry(item, of_entry),
                     _ => {
                         let mut holes = Vec::new();
                         let missing_null =

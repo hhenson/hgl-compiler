@@ -1582,6 +1582,7 @@ fn value_pack_rejects_conditional_branches_of_two_types() {
         check_both_codes(
             declaration,
             &[
+                // In the graph only the first branch has a type at first (#5218).
                 ("1", &bare, &[MISMATCH]),
                 ("1", &block, &[MISMATCH]),
                 ("[1]", &good, &[]),
@@ -2323,7 +2324,8 @@ fn partial_pack_reports_an_entry_inside_a_list() {
             ("1", "f([(chosen, null)])", &[NULL]),
             ("1", "f([(chosen, []), (1, null)])", &[EMPTY, NULL]),
             ("1", "f([({ let k = 1\n null }, 1)])", &[NULL]),
-            ("1", "f([(1, { null }), (1, 1)])", &[MISMATCH]),
+            // EXPR-9, TYPE-14 (#2102): the sibling's `i64` is no place for a null.
+            ("1", "f([(1, { null }), (1, 1)])", &[NULL]),
             ("1", "f([(1, { [] }), (1, [1])])", &[]),
             ("1", "f([(1, 2), (true, 2)])", &[MISMATCH]),
         ],
