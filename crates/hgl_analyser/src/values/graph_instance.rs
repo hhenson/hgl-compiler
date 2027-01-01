@@ -126,6 +126,28 @@ fn waiting_values(value: &Expr) -> Vec<Location> {
         .collect()
 }
 
+/// The bounds of a range whose category is not yet known, or the sequence of
+/// a composed comprehension whose category or type is not.
+fn waiting_iterations(value: &Expr) -> Vec<Location> {
+    match &value.kind {
+        ExprKind::Range { lower, upper } => [lower, upper]
+            .into_iter()
+            .filter(|bound| bound.category == ValueCategory::Unsettled)
+            .map(|bound| bound.at)
+            .collect(),
+        ExprKind::ListComprehension {
+            composition: true,
+            sequence,
+            ..
+        } if !matches!(sequence.kind, ExprKind::Range { .. })
+            && (sequence.category == ValueCategory::Unsettled || open(&sequence.ty)) =>
+        {
+            vec![sequence.at]
+        }
+        _ => Vec::new(),
+    }
+}
+
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
     pub(crate) fn pending(body: &Body, sources: super::ReadSources, compound_reads: bool) -> Self {
@@ -174,25 +196,7 @@ impl GraphDestinations {
                 unsettled_keys.insert(value.at);
             }
             waiting.extend(waiting_values(value));
-            match &value.kind {
-                ExprKind::Range { lower, upper } => {
-                    for bound in [lower, upper] {
-                        if bound.category == ValueCategory::Unsettled {
-                            unsettled_iterations.insert(bound.at);
-                        }
-                    }
-                }
-                ExprKind::ListComprehension {
-                    composition: true,
-                    sequence,
-                    ..
-                } if !matches!(sequence.kind, ExprKind::Range { .. })
-                    && (sequence.category == ValueCategory::Unsettled || open(&sequence.ty)) =>
-                {
-                    unsettled_iterations.insert(sequence.at);
-                }
-                _ => {}
-            }
+            unsettled_iterations.extend(waiting_iterations(value));
             if let ExprKind::Index { base, index } = &value.kind
                 && !whole(&base.ty)
                 && !matches!(

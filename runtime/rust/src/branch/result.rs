@@ -15,8 +15,7 @@ use std::any::Any;
 use super::*;
 use crate::beyond::{self, Beyond, Reach, Seen};
 use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
-use crate::memory::Spot;
-use crate::mesh::Access;
+use crate::memory::{Side, Spot};
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::whole::Gave;
@@ -439,23 +438,15 @@ fn either(one: (bool, bool), other: (bool, bool)) -> (bool, bool) {
     (one.0 || other.0, one.1 || other.1)
 }
 
-/// Publishes `value` as the leaf `number`. CTRL-13: where the leaf alone is the result of a
-/// member of `mesh`, a moving reader can ask for what it held, as
-/// [`Out::mesh_result`](crate::Out) provides for a whole output.
+/// Publishes `value` as the leaf `number`.
 fn publish<T: Stored + Default + Clone>(
     leaf: &mut Stamped<T>,
     value: &T,
-    (now, mesh): (Time, Option<&dyn Access>),
+    now: Time,
     at: Spot<Stamped<T>>,
     number: usize,
     told: &mut Told,
 ) {
-    if leaf.stamp() > NEVER
-        && let Some(mesh) = mesh
-        && mesh.retains(at.link().offset())
-    {
-        mesh.save(Box::new(leaf.inside().clone()));
-    }
     leaf.inside_mut().clone_from(value);
     *leaf.history_mut() = leaf.history().changed(now);
     told.part(number, at.link().offset(), true);
@@ -492,7 +483,7 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         let Some(value) = input.value() else {
             return lose(self, gave.now, at, leaf, told);
         };
-        publish(self, value, (gave.now, gave.mesh()), at, leaf, told);
+        publish(self, value, gave.now, at, leaf, told);
     }
 
     fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
@@ -525,7 +516,7 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         let (input, news) = held.look(seen);
         match input.value() {
             Some(value) if news == News::Value => {
-                publish(self, value, (seen.now(), seen.mesh()), at, leaf, told);
+                publish(self, value, seen.now(), at, leaf, told);
             }
             Some(_) => {}
             None => lose(self, seen.now(), at, leaf, told),
@@ -584,10 +575,9 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
     }
 
     fn give((first, rest): &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any) {
-        if at.first().holds(output) {
-            A::give(first, at.first(), output, into);
-        } else {
-            B::give(rest, at.rest(), output, into);
+        match at.side(output) {
+            Side::First(at) => A::give(first, at, output, into),
+            Side::Rest(at) => B::give(rest, at, output, into),
         }
     }
 
@@ -598,10 +588,9 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
         output: u32,
         into: &mut dyn Any,
     ) {
-        if at.first().holds(output) {
-            A::seek(&links.first, from, at.first(), output, into);
-        } else {
-            B::seek(&links.rest, from, at.rest(), output, into);
+        match at.side(output) {
+            Side::First(at) => A::seek(&links.first, from, at, output, into),
+            Side::Rest(at) => B::seek(&links.rest, from, at, output, into),
         }
     }
 
@@ -640,8 +629,8 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
     }
 
     fn give(held: &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any) {
-        if let Some(nth) = at.element(output) {
-            P::give(&held[nth], at.nth(nth), output, into);
+        if let Some((nth, at)) = at.element(output) {
+            P::give(&held[nth], at, output, into);
         }
     }
 
@@ -652,8 +641,8 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
         output: u32,
         into: &mut dyn Any,
     ) {
-        if let Some(nth) = at.element(output) {
-            P::seek(&links[nth], from, at.nth(nth), output, into);
+        if let Some((nth, at)) = at.element(output) {
+            P::seek(&links[nth], from, at, output, into);
         }
     }
 
