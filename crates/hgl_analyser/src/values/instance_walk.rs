@@ -51,7 +51,7 @@ use crate::instance_set::{
     InstanceKey, bounded_instance_key, called_or_referenced, visit_anonymous_bodies,
     walk_nested_calls,
 };
-use crate::program::{DeclarationKind, LocalKind, Phase, Program};
+use crate::program::{DeclarationKind, Home, LocalKind, Phase, Program, Typed};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Signature, Type,
 };
@@ -60,8 +60,10 @@ use crate::values;
 /// Collects top-level instance roots from `module`'s statements, tests, run
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
-    for body in module.statement_bodies() {
-        made_in(program, module, None, body, given);
+    for (home, typed) in module.typed() {
+        if let (Home::Test(_) | Home::Store | Home::Bind(_), Typed::Body(body)) = (home, typed) {
+            made_in(program, module, None, body, given);
+        }
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -1986,7 +1988,11 @@ fn left_to_passes(program: &Program, argument: &Argument) -> bool {
 /// forwarding body, that of a pack entry read before the entries are, and
 /// elsewhere that of an element whose base has its type in the instance.
 fn reads_pending_entry(call: &Made) -> bool {
-    let unknown = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+    let unknown = |ty: &Type| {
+        ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+            false
+        })
+    };
     call.generics
         .iter()
         .any(|argument| matches!(argument, Argument::Type(ty) if unknown(ty)))

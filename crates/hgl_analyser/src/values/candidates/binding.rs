@@ -161,10 +161,11 @@ impl<'a> Typer<'a> {
 /// the callback it stands for fixes, before the place or an argument says more.
 pub(super) fn written_values(
     typer: &Typer<'_>,
-    generics: &[GenericParameter],
+    signature: &Signature,
     (given, bound): (&[Given], &[Place]),
     wanted: &Wanted,
 ) -> Vec<Option<Argument>> {
+    let generics = &signature.generics;
     let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
     if let Some(callback) = &wanted.callback {
         for (index, generic) in generics.iter().enumerate() {
@@ -187,11 +188,10 @@ pub(super) fn written_values(
         if let Place::Generic(index) = *place {
             let given = &given[position];
             // EXPR-5: a value of the option's type, as this candidate
-            // declares it: `scale: 1` is the `f64` one.
-            let expected = match &generics[index].kind {
-                GenericKind::Value(ty) if !names_parameter(ty) => Some(ty),
-                _ => None,
-            };
+            // declares it: `scale: 1` is the `f64` one. GEN-13a: a plain
+            // one has the type of its place in the candidate's signature.
+            let declared = callable_value_pattern(typer.env.program, signature, index);
+            let expected = declared.as_ref().filter(|ty| !names_parameter(ty));
             // GEN-6h: synthetic calls have the option's value but no source node.
             let text = match &given.node {
                 Some(node) => constant_text(node),
@@ -201,6 +201,13 @@ pub(super) fn written_values(
             let value = typer
                 .option_constant(given, expected)
                 .and_then(Result::ok)
+                .or_else(|| {
+                    // GEN-16h: a requirement's option of a plain parameter is
+                    // read in its own type alone.
+                    let plain = generics[index].kind == GenericKind::Value(Type::Unknown);
+                    let own = plain.then_some(&Type::Unknown)?;
+                    typer.option_constant(given, Some(own))?.ok()
+                })
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant { text, value }));
         }

@@ -38,7 +38,7 @@ use crate::body::{OwnerId, Site};
 use crate::codes;
 use crate::declared::names_parameter;
 use crate::hir::{self, Callee, Expr, ExprKind, Node, Stmt};
-use crate::program::Program;
+use crate::program::{Home, Program, Typed};
 use crate::types::{Argument, Constant, ConstantValue, Detail, FieldRef, Parameter, Type};
 
 /// Visit the selected calls once the declaration pass has read every default.
@@ -88,14 +88,15 @@ pub(super) fn check(
             }
         }
         let mut visit = |value: &Expr| visit(value, None);
-        for body in module.statement_bodies() {
-            hir::walk_statements(&body.statements, &mut visit);
-        }
-        if let Some(run) = &module.run_body {
-            run.call.walk(&mut visit);
-        }
-        for constant in module.constants.iter().flatten() {
-            constant.value.walk(&mut visit);
+        for (home, typed) in module.typed() {
+            match (home, typed) {
+                // Read above, with the declaration's owner.
+                (Home::Declaration(_) | Home::Default(..) | Home::Expect(_), _) => {}
+                (_, Typed::Body(body)) => hir::walk_statements(&body.statements, &mut visit),
+                (_, Typed::Run(run)) => run.call.walk(&mut visit),
+                (_, Typed::Value(constant)) => constant.value.walk(&mut visit),
+                (_, Typed::Expectations(_)) => {}
+            }
         }
     }
     made
@@ -1005,7 +1006,7 @@ impl OrdinaryLoop<'_> {
         }
         !matches!(
             self.sequence.ty,
-            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
         )
     }
 }

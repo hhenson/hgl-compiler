@@ -80,7 +80,7 @@ fn a_type_weight_does_not_keep_the_parts_of_a_key() {
         let arguments = &mut [Argument::NoResult];
         let program = &checked.program;
         program.normalize_service_arguments(row, arguments, &mut packs);
-        assert_eq!(packs[0].types, [plain.clone()], "{weight}");
+        assert_eq!(packs[0].types, std::slice::from_ref(&plain), "{weight}");
     }
 }
 
