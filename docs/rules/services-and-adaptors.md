@@ -90,7 +90,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired book counts valid i64 arguments, sharing a stream per key. Other key types and generation remain.
+- The hand-wired book counts valid arguments of any key type, sharing a stream per key. Generation remains.
 
 ## SVC-6
 
@@ -190,7 +190,7 @@ lowering: partial
 - Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
-- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the command's limits decline it (FN-17, `--instance-size-limit` and the others). A command for a target has the defaults alone (#5692).
+- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the command's limits decline it (FN-17, `--instance-size-limit` and the others).
 - Item 7: the same check covers unmade mesh and dispatch implementations. Inside a graph without an instance, the search includes candidate bodies. A dispatch alone needs no service plan if its choices reach no service or mesh and the run binds nothing.
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 
@@ -485,7 +485,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Hand-wired clients use the engine dictionary resolver for i64 keys and copyable entries. Window samples and generation remain.
+- Hand-wired clients use the engine dictionary resolver for keys of any key type and copyable entries. Window samples and generation remain.
 
 ## SVC-38
 

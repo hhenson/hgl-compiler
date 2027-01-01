@@ -308,16 +308,11 @@ here is the copy of a function made for the functions it is given.
 | `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
 | `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
-`check`, `test`, `build`, `run`, `dump-lowered` and `dump-typed-bodies` take
-them. Raising the depth or the passes gives the command more stack. Who gives
-lowering its limits depends on the command:
-
-- `check`, `test` with no target and the two dumps lower under the options.
-- `build`, `run` and `test --target` lower under constants of the target's
-  driver, which equal the defaults (#5692). They refuse any other value with
-  status 2 (`Command::check_lowering_limits`, #5731).
-- `emit` lowers under the same constants and does not take the options:
-  `TargetDriver::emit` is given no limits (#5704).
+`check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`
+take them, and lower under them with a target and with none: a target's driver
+is given them in `LimitArgs::lowering`, or as an argument of
+`TargetDriver::emit`. No target has limits of its own. Raising the depth or the
+passes gives the command more stack.
 
 ## Build jobs
 

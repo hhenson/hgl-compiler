@@ -390,7 +390,7 @@ struct EmitArgs {
     deny: DenyArgs,
 
     #[command(flatten)]
-    limits: LimitArgs,
+    limits: ProgramLimitArgs,
 }
 
 /// Arguments of `hgl prepare`.
@@ -601,8 +601,7 @@ impl LimitArgs {
 
 /// The limits of lowering (FN-17, CTRL-5). They are the command's and no
 /// target's.
-// `PartialEq` compares two of them field by field with `==`.
-#[derive(Args, Clone, Copy, PartialEq)]
+#[derive(Args, Clone, Copy)]
 struct LoweringArgs {
     /// Make no instance of a function for the functions it is given that
     /// copies more nodes than this.
@@ -628,23 +627,6 @@ struct LoweringArgs {
     /// counts again for each path that writes it.
     #[arg(long, value_name = "PASSES", default_value_t = hgl_lower::Limits::default().returning_passes)]
     returning_passes_limit: usize,
-}
-
-/// The values the options have where none is given.
-impl Default for LoweringArgs {
-    fn default() -> Self {
-        let hgl_lower::Limits {
-            callable,
-            returning_passes,
-        } = hgl_lower::Limits::default();
-        Self {
-            instance_size_limit: callable.size,
-            instance_total_limit: callable.total,
-            instance_depth_limit: callable.depth,
-            instance_growth_limit: callable.growth,
-            returning_passes_limit: returning_passes,
-        }
-    }
 }
 
 impl LoweringArgs {
@@ -738,27 +720,6 @@ impl NativeArgs {
 }
 
 impl Command {
-    /// Refuse other limits of lowering than the defaults for a target. The
-    /// drivers still lower under the defaults (#5692), so the options would
-    /// be accepted and do nothing.
-    fn check_lowering_limits(&self) -> Result<(), ExitCode> {
-        let limits = match self {
-            Self::Build(args) => args.limits,
-            Self::Run(args) => args.limits,
-            Self::Test(args) if args.target.is_some() => args.limits,
-            _ => return Ok(()),
-        };
-        if limits.lowering == LoweringArgs::default() {
-            return Ok(());
-        }
-        eprintln!(
-            "hgl: a target lowers under the default limits only: leave out --instance-size-limit, \
-             --instance-total-limit, --instance-depth-limit, --instance-growth-limit and \
-             --returning-passes-limit"
-        );
-        Err(ExitCode::from(2))
-    }
-
     /// Reject incompatible settings before discovering a project or opening its cache.
     fn check_optimisation(&self) -> Result<(), ExitCode> {
         let (level, debug_option) = match self {
@@ -795,9 +756,6 @@ impl Command {
 fn main() -> ExitCode {
     let mut cli = Cli::parse();
     if let Err(status) = cli.command.check_optimisation() {
-        return status;
-    }
-    if let Err(status) = cli.command.check_lowering_limits() {
         return status;
     }
     if let Err(status) = project::resolve(&mut cli.command, cli.quiet) {
@@ -852,7 +810,7 @@ fn main() -> ExitCode {
             on_stack_of(stack, move || test(arguments))
         }
         Command::Emit(arguments) => {
-            let stack = analysis_stack(arguments.limits.limits());
+            let stack = arguments.limits.stack();
             on_stack_of(stack, move || emit(&arguments))
         }
         Command::Prepare(arguments) => {
@@ -1433,12 +1391,14 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
             sources,
             trees,
             diagnostics,
-        }) => {
-            arguments
-                .target
-                .driver()
-                .emit(&program, &sources, &trees, diagnostics, &arguments.out)
-        }
+        }) => arguments.target.driver().emit(
+            &program,
+            &sources,
+            &trees,
+            &arguments.limits.lowering.limits(),
+            diagnostics,
+            &arguments.out,
+        ),
         Err(status) => status,
     }
 }
@@ -1714,6 +1674,7 @@ mod tests {
             Command::Test(args) => args.limits,
             Command::Build(args) => args.limits,
             Command::Run(args) => args.limits,
+            Command::Emit(args) => args.limits,
             Command::DumpTypedBodies(args) | Command::DumpLowered(args) => args.limits,
             _ => unreachable!(),
         };
@@ -1740,58 +1701,31 @@ mod tests {
             "--returning-passes-limit=7",
         ];
         let usual = [200_000, 2_000_000, 512, 64, 128];
-        for command in [
-            "check",
-            "test",
-            "build",
-            "run",
-            "dump-typed-bodies",
-            "dump-lowered",
+        for line in [
+            &["hgl", "check", "."][..],
+            &["hgl", "test", "."],
+            &["hgl", "build", "."],
+            &["hgl", "run", "."],
+            &["hgl", "emit", ".", "--out", "."],
+            &["hgl", "dump-typed-bodies", "."],
+            &["hgl", "dump-lowered", "."],
         ] {
-            assert_eq!(lowering_limits(&["hgl", command, "."]), usual, "{command}");
+            assert_eq!(lowering_limits(line), usual, "{line:?}");
             for (place, option) in OPTIONS.into_iter().enumerate() {
                 let mut expected = usual;
                 expected[place] = 7;
-                let given = lowering_limits(&["hgl", command, ".", option]);
-                assert_eq!(given, expected, "{command} {option}");
+                let given = lowering_limits(&[line, &[option]].concat());
+                assert_eq!(given, expected, "{line:?} {option}");
             }
         }
         for line in [
             &["hgl", "tree", "m.hgl"][..],
             &["hgl", "dump-body-tree", "."],
-            &["hgl", "emit", ".", "--out", "."],
         ] {
             assert_eq!(refusal(line), None, "{line:?}");
             for option in OPTIONS {
                 let said = refusal(&[line, &[option]].concat()).unwrap();
                 assert!(said.contains("unexpected argument"), "{said}");
-            }
-        }
-    }
-
-    /// FN-17, CTRL-5: a command for a target refuses a limit that its driver
-    /// would not use, and takes one that is the default.
-    #[test]
-    fn a_target_refuses_other_limits_of_lowering() {
-        let target = Target::default().to_possible_value().unwrap();
-        let on_target = ["hgl", "test", ".", "--target", target.get_name()];
-        for (line, takes) in [
-            (&["hgl", "build", "."][..], false),
-            (&["hgl", "run", "."][..], false),
-            (&on_target[..], false),
-            (&["hgl", "test", "."][..], true),
-            (&["hgl", "check", "."][..], true),
-            (&["hgl", "dump-lowered", "."][..], true),
-        ] {
-            for (option, accepted) in [
-                ("--instance-size-limit=200000", true),
-                ("--instance-size-limit=7", takes),
-                ("--returning-passes-limit=7", takes),
-            ] {
-                let given = [line, &[option]].concat();
-                let command = Cli::try_parse_from(&given).unwrap().command;
-                let checked = command.check_lowering_limits();
-                assert_eq!(checked.is_ok(), accepted, "{given:?}");
             }
         }
     }

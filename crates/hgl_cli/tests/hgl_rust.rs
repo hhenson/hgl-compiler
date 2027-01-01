@@ -107,6 +107,43 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
 }
 
+/// CTRL-5: `hgl test` with a target lowers under the command's limit. Both
+/// branches of the outer `if` write what follows it, one copy more than a
+/// limit of zero admits.
+#[test]
+fn a_test_is_not_run_past_a_limit_of_the_command() {
+    let demo = Demo::new("limited");
+    let source = write(
+        &demo.directory,
+        "limited.hgl",
+        "module demo.limited
+fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
+fn copied(ended: bool, x: i64) -> i64 {
+    var last = x
+    if ended {
+        last = doubled(x)
+        if ended { return x }
+    } else { last = doubled(last) }
+    let twice = doubled(last)
+    return twice
+}
+test picks { assert eval copied([true], [1]) == [1] }
+",
+    );
+    let run = |limit: &[&str]| {
+        let line = ["test", source.as_str(), "--target", "hgl-rust"];
+        demo.hgl(&[&line[..], limit].concat())
+    };
+    let reason = "a graph exceeding the continuation copy limit for guarded returns";
+    let limited = run(&["--returning-passes-limit", "0"]);
+    let said = text(&limited.stdout);
+    assert_eq!(limited.status.code(), Some(2), "{said}");
+    assert!(said.contains(reason), "{said}");
+    // The default has room for the copy: only Cargo is missing.
+    let usual = text(&run(&[]).stdout);
+    assert!(!usual.contains(reason), "{usual}");
+}
+
 /// SVC-11: a test that binds an adaptor is not run without it, and does not
 /// pass.
 #[test]
