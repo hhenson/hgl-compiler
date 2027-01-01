@@ -182,6 +182,8 @@ test none {
     assert eval seen_none([6, 2, 6], [false, _, _]) == [6, -1, 6]
     assert eval visits_none([2, 6, 2, 1, 6], [false, _, _, _, _]) == [_, true, false, _, true]
     assert eval empty_arms([true, false, true, false], [true, false, _, _], [6]) == [true, false, _, _]
+    # A later publication in an already selected branch can be lost again.
+    assert eval empty_arms([true, false, _, true], [true, false, true, false], [6]) == [true, false, true, false]
     assert eval nested_book([true, false, _, true], [false], [{1: [6]}]) == [true, false, _, true]
 }
 

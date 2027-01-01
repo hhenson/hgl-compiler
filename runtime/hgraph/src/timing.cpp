@@ -541,6 +541,7 @@ void detail::ListGrowth::begin_cycle(hgraph::DateTime now) {
         lists_.clear();
         positions_.clear();
         vacant_.clear();
+        restarts_.clear();
         time_ = now;
     }
 }
@@ -619,6 +620,31 @@ void detail::ListGrowth::record_vacant(const hgraph::TSDataView& part, hgraph::D
 bool detail::ListGrowth::was_vacant(const hgraph::TSDataView& part, hgraph::DateTime now) {
     return list_growth != nullptr && list_growth->time_ == now &&
            list_growth->vacant_.contains(&part.tracking());
+}
+
+void detail::ListGrowth::record_terminal(const hgraph::TSDataView& result, hgraph::DateTime now,
+                                         hgraph::NodePtr terminal) {
+    if (list_growth) {
+        list_growth->begin_cycle(now);
+        list_growth->restarts_[&result.tracking()].terminal = terminal;
+    }
+}
+
+void detail::ListGrowth::record_restart(const hgraph::TSDataView& result, hgraph::DateTime now) {
+    if (list_growth) {
+        list_growth->begin_cycle(now);
+        list_growth->restarts_[&result.tracking()].after_gap = true;
+    }
+}
+
+detail::ListGrowth::Restart detail::ListGrowth::restart(const hgraph::TSDataView& result, hgraph::DateTime now) {
+    if (list_growth && list_growth->time_ == now) {
+        const auto found = list_growth->restarts_.find(&result.tracking());
+        if (found != list_growth->restarts_.end() && found->second.after_gap) {
+            return found->second;
+        }
+    }
+    return {};
 }
 
 void detail::remember_vacant(const hgraph::TSOutputView& part) {

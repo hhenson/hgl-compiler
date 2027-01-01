@@ -72,9 +72,9 @@ void watch_parts(const hgraph::TSInputView& input, bool watch);
 /// Whether a part of such an `input` has no source now.
 [[nodiscard]] bool has_unbound_part(const hgraph::TSInputView& input);
 
-/// CTRL-13, TIME-3: whether this result sampled a branch in the current
-/// cycle, including an empty branch whose binding left no move record.
-[[nodiscard]] bool selected_this_cycle(const hgraph::TSOutputView& source);
+/// CTRL-13, TIME-3: whether this result woke a reader for a withdrawal
+/// in the current cycle when the new binding left no move record.
+[[nodiscard]] bool withdrawn_this_cycle(const hgraph::TSOutputView& source);
 
 } // namespace detail
 
@@ -171,10 +171,10 @@ class [[nodiscard]] LossWatch {
         }
         // CTRL-13, TIME-3: a forwarding result can lose its producer as
         // the branch starts. After a failure, require evidence of a
-        // selection in this cycle as well as the reader's old value.
+        // withdrawal in this cycle as well as the reader's old value.
         if (record.active && record.valid) {
             const auto source = view.bound_output();
-            if (source.bound() && source.forwarding() && (!failed || detail::selected_this_cycle(source))) {
+            if (source.bound() && source.forwarding() && (!failed || detail::withdrawn_this_cycle(source))) {
                 return true;
             }
         }
