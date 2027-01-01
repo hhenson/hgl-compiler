@@ -16,7 +16,7 @@ use common::{Alone, Program, START, Ticking, Ticks, every};
 use counting::{Counts, counts};
 use hgl_engine::{
     Alarm, Cx, Driver, FOREVER, Fault, In, Instance, InstanceId, Instances, Join, Next, NodeDesc,
-    Out, Piece, Place, Plan, Run, Sched, Scheduler, Wiring, stored,
+    Out, Piece, Place, Plan, Run, Sched, Scheduler, Settings, Wiring, stored,
 };
 
 #[forbid(unsafe_code)]
@@ -678,6 +678,46 @@ fn clearing_every_split_value_stays_within_the_member_budget() {
             assert!(bytes <= retained, "{bytes} bytes for {keys} keys");
         }
     }
+}
+
+/// The blocks of a slab are as long as the settings say. 100 members lie in blocks of
+/// 4, 4, 8, 16, 32 and 64 slots, in one of 128, or in 100 of one. The result is the same.
+#[test]
+fn the_settings_give_the_blocks_of_a_slab() {
+    use common::keyed::child;
+    use common::members::{Act::Set, dict};
+    use hgl_engine::Dict;
+
+    let fill = |slab_first_slots, slab_block_slots| {
+        let mut wiring = Wiring::with(Settings {
+            slab_first_slots,
+            slab_block_slots,
+            ..Settings::default()
+        });
+        let all = (0..100).map(|key| Set(key, key)).collect();
+        let source = dict(&mut wiring, vec![(1, all)]);
+        let result = wiring.map(MAP, Join::Inner, (source,), |inner, (x,)| child(inner, x));
+        wiring.result(result);
+        let plan = Arc::new(wiring.plan());
+        let mut run = Run::start(&plan, 8, FOREVER).unwrap();
+        let ((), made) = counted(|| run.cycle(9).unwrap());
+        let result = run.root().result::<Dict<i64, i64>>().unwrap();
+        let mut entries: Vec<_> = result
+            .updated()
+            .map(|(key, value)| (key, value.value().copied()))
+            .collect();
+        entries.sort_unstable();
+        assert_eq!(entries.len(), 100);
+        run.end().unwrap();
+        (entries, made.allocations)
+    };
+    let (entries, six) = fill(4, 64);
+    let (of_one, one) = fill(128, 128);
+    let (of_many, many) = fill(1, 1);
+    assert_eq!((&of_one, &of_many), (&entries, &entries));
+    // The lists of the blocks and slots grow less often with fewer blocks.
+    assert!(one + 5 <= six, "{one} and {six} allocations");
+    assert!(six + 94 <= many, "{six} and {many} allocations");
 }
 
 /// The plan is made before there is a member, and no start adds to it: what a

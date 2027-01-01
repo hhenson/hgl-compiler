@@ -5,7 +5,9 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use hgl_engine::types::{Member, Str};
-use hgl_engine::{Cx, Fault, HostClock, NodeDesc, Out, Piece, Place, Wakes, implements, stored};
+use hgl_engine::{
+    Cx, Fault, HostClock, NodeDesc, Out, Piece, Place, Wakes, Wire, implements, stored,
+};
 use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 use hgl_value_rules::tenors::Tenor;
@@ -167,6 +169,37 @@ fn only_the_tick_before_latest_end_runs() {
     })
     .unwrap();
     assert_eq!(cycles, [(end - 1, Some("1".to_owned()))]);
+}
+
+/// FN-3, RUN-4. The host runs graphs nested 100 deep, on a thread as `main` makes it. A
+/// generated program does in `crates/hgl_rust_driver`, where Cargo is at hand.
+#[test]
+fn graphs_nested_100_deep_run() {
+    fn nest(wiring: &mut Wiring, calls: u32, x: Wire<i64>) -> Wire<i64> {
+        if calls == 0 {
+            return x;
+        }
+        let Some(_graph) = wiring.enter_graph(at(1)) else {
+            return wiring.replay::<i64>(vec![]);
+        };
+        nest(wiring, calls - 1, x)
+    }
+    const NESTED: &[Test] = &[Test {
+        name: "demo::nested",
+        body: |test| {
+            test.eval::<i64>(1, |wiring| {
+                let x = wiring.replay::<i64>(vec![(0, 7)]);
+                let made = nest(wiring, 100, x);
+                wiring.result(made);
+            })
+        },
+    }];
+    let thread = std::thread::Builder::new().stack_size(Settings::default().host_stack_bytes);
+    let ran = thread.spawn(|| results_of("nested", Some("--record"), &["demo::nested"], NESTED));
+    assert_eq!(
+        ran.unwrap().join().unwrap(),
+        "start 0\neval 0 1\ncell 0 0 7\nended 0\npassed 0\n"
+    );
 }
 
 #[test]
