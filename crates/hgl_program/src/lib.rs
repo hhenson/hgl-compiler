@@ -798,12 +798,8 @@ pub mod codes {
         /// calls core's `slice` where the core a program holds declares none.
         pub const SLICE_UNSUPPORTED: &str = "slice.unsupported";
 
-        /// A trace comparison requests a tolerance this compiler cannot apply (TST-4).
-        pub const TRACE_TOLERANCE_UNSUPPORTED: &str = "trace.tolerance_unsupported";
-
         /// Every local code of this stage.
-        pub const ALL: [&str; 30] = [
-            TRACE_TOLERANCE_UNSUPPORTED,
+        pub const ALL: [&str; 29] = [
             PACK_SHARED_CAPTURE,
             NATIVE_INJECT_WITHOUT_WHEN,
             OPERATOR_SEQUENCE_READING,
