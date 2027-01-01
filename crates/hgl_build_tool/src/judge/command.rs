@@ -10,7 +10,7 @@ use clap::Args;
 use super::publish::{Lock, distinct, publish, rename};
 use super::{Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases};
 use crate::Result;
-use crate::core_gate::{exit_code, inventory_problems, run_tests};
+use crate::core_gate::{check_links, exit_code, inventory_problems, run_tests};
 use crate::records::Unreadable;
 
 /// The pack's own file, from the workspace's root.
@@ -60,6 +60,10 @@ impl Options {
             .map(|file| self.root.join(file))
             .collect();
         distinct(&files).map_err(|error| Unreadable(format!("{PACK}: {error}")))?;
+        for folder in &folders {
+            self.links_stay_inside(folder)
+                .map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
+        }
         if self.write_expected {
             // Another target would be held to what it gave itself.
             if self.target != REFERENCE.word() {
@@ -99,6 +103,22 @@ impl Options {
             clean &= faults == 0;
         }
         Ok(clean)
+    }
+
+    /// Refuses a link below the folder's root that leads outside the workspace:
+    /// a source there is not part of the commit, so a result that rests on it
+    /// says nothing about the commit. `hgl` itself follows such a link.
+    fn links_stay_inside(&self, folder: &Folder) -> Result<()> {
+        let workspace = self.root.canonicalize()?;
+        check_links(&self.root.join(&folder.root), |link| {
+            let target = link
+                .canonicalize()
+                .map_err(|error| format!("{}: {error}", link.display()))?;
+            if target.starts_with(&workspace) {
+                return Ok(());
+            }
+            Err(format!("the link {} leads outside the workspace", link.display()).into())
+        })
     }
 
     /// Writes the expected records, and none unless every folder gives one and

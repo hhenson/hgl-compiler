@@ -4,6 +4,9 @@ use hgl_runner::{CaseSite, Place};
 
 use super::*;
 
+#[cfg(unix)]
+mod linked;
+
 const PACK: &str = "[[folder]]\nname = \"demo\"\nroot = \"demo\"\nexpected = \"demo.txt\"\n\
     [pending]\nhgraph = \"none.toml\"\nhgl-rust = \"rust.toml\"\n";
 

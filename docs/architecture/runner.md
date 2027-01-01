@@ -458,6 +458,14 @@ pack wait for each other by a lock on `conformance/.judge.lock`, which stays.
 No two folders may have a case of one name, and nothing is written that would
 give a pack with two.
 
+The judge refuses a link below a folder's root that leads outside the
+workspace, and names the folder and the link. A source there is not part of the
+commit, so a result that rests on it says nothing about the commit. It looks at
+the links of the selected folders before it runs any. A link that leads to
+another place inside the workspace is followed, and one that leads to nothing is
+skipped. Only the judge refuses: `hgl test` and `check-core` follow a link
+wherever it leads.
+
 Each folder is one `hgl test`. The judge reads its results and its record, and
 ignores which target the record names. Each of these is a fault:
 
@@ -473,7 +481,8 @@ ignores which target the record names. Each of these is a fault:
 
 A case of the sources that the run does not report is a fault too, as is an
 exit status that does not fit the results. Status 0 means no fault, 1 a fault,
-and 2 input that cannot be read, such as a pack without a list for the target.
+and 2 input that cannot be read or is refused, such as a pack without a list for
+the target or a link that leads outside the workspace.
 
 ### The baseline programs
 

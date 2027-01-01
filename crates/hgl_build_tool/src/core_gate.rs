@@ -97,6 +97,8 @@ fn listed_cases(list: &KnownGaps) -> Result<Gaps<'_>> {
 
 /// Adds each source under `directory` by name, also behind a link, as the
 /// runner's own walk does. `linked` has the links being followed, by target.
+/// `check` is given each link that leads somewhere, before it is followed, and
+/// its error ends the walk.
 ///
 /// `WalkDir` can follow links itself. To find a loop it then opens each
 /// directory, which macOS can refuse although the directory may be listed.
@@ -104,6 +106,7 @@ fn add_sources(
     directory: &Path,
     linked: &mut Vec<PathBuf>,
     files: &mut Vec<SourcePath>,
+    check: &mut dyn FnMut(&Path) -> Result<()>,
 ) -> Result<()> {
     for entry in walkdir::WalkDir::new(directory).sort_by_file_name() {
         let entry = entry?;
@@ -118,13 +121,14 @@ fn add_sources(
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(format!("{}: {error}", path.display()).into()),
             };
+            check(&path)?;
             if kind.is_dir() {
                 let target = path.canonicalize()?;
                 if linked.contains(&target) {
                     return Err(format!("{}: its link is a loop", path.display()).into());
                 }
                 linked.push(target);
-                add_sources(&path, linked, files)?;
+                add_sources(&path, linked, files, check)?;
                 linked.pop();
             }
         }
@@ -135,12 +139,21 @@ fn add_sources(
     Ok(())
 }
 
+/// Gives `check` each link that the walk of [`inventory_problems`] follows
+/// below `directory`, also one behind another link. A link to nothing is none.
+pub(crate) fn check_links(
+    directory: &Path,
+    mut check: impl FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    add_sources(directory, &mut Vec::new(), &mut Vec::new(), &mut check)
+}
+
 /// TST-14, TST-15: account for every selected source location exactly once.
 pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
     // UNIT-1, #2685: a file missed by the runner's directory walk must
     // still contribute its cases to the gate.
     let mut files = Vec::new();
-    add_sources(directory, &mut Vec::new(), &mut files)?;
+    add_sources(directory, &mut Vec::new(), &mut files, &mut |_| Ok(()))?;
     let parsed = parse_program_as_written(&files, Default::default(), true)
         .map_err(|_| "cannot parse core suite")?;
     let mut inventory: HashSet<_> =
