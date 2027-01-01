@@ -467,48 +467,67 @@ fn an_application_adds_nothing_to_an_index_rejected_where_it_is_written() {
     }
 }
 
-/// EXPR-7, GEN-3, ERR-9: an index that names no parameter rejects each
-/// application of its declaration, whatever the condition comes to, so the
-/// fields are not checked with what the application gives (#5814).
-#[test]
-fn an_index_rejected_where_it_is_written_leaves_no_instance_to_check() {
-    let inner = "struct Inner<const m: i64> requires m != 2 { x: i64 }\n";
+/// A struct that refuses 2, which the declarations below apply in a field.
+const REFUSES_TWO: &str = "struct Inner<const m: i64> requires m != 2 { x: i64 }\n";
+
+/// Checks that each application of a declaration that requires `condition`,
+/// whose index is outside its tuple, adds no error of a field (#5814).
+fn no_field_is_checked(condition: &str) {
     let unmet = "constraint/requires.unmet";
-    for condition in ["m != 2 && (4, 5)[2] == 5", "m == 2 && (4, 5)[2] == 5"] {
-        let declared = format!(
-            "{inner}struct Fixed<const m: i64> requires {condition} {{ bad: Inner<m>? }}\n\
-             struct Packed<const m: i64, ...Ps> requires {condition} {{ bad: Inner<m>?, p: tuple<...Ps> }}\n\
-             struct Flag<const b: bool> requires b == true {{ v: i64 }}\n\
-             const fn called<const m: i64>() -> i64 requires {condition} => 1\n"
-        );
-        // One in each of the three declarations, and none at an application.
-        let written = ["type/tuple.index"; 3];
-        for (used, beside) in [
-            ("const fn e(x: Fixed<2>) -> i64 => 1", None),
-            ("const fn e(x: Packed<2, i64, bool>) -> i64 => 1", None),
-            ("const fn e() -> i64 => called<2>()", None),
-            (
-                "const fn e(x: tuple<Flag<false>, Fixed<2>>) -> i64 => 1",
-                Some(unmet),
-            ),
-            (
-                "const fn e(x: tuple<Flag<false>, Packed<2, i64>>) -> i64 => 1",
-                Some(unmet),
-            ),
-        ] {
-            let source = format!("{declared}{used}\n");
-            let (mut codes, report) = reported(&source);
-            codes.sort_unstable();
-            let expected: Vec<_> = beside.into_iter().chain(written).collect();
-            assert_eq!(codes, expected, "{source}: {report}");
-        }
+    let declared = format!(
+        "{REFUSES_TWO}struct Fixed<const m: i64> requires {condition} {{ bad: Inner<m>? }}\n\
+         struct Packed<const m: i64, ...Ps> requires {condition} {{ bad: Inner<m>?, p: tuple<...Ps> }}\n\
+         struct Flag<const b: bool> requires b == true {{ v: i64 }}\n\
+         const fn called<const m: i64>() -> i64 requires {condition} => 1\n"
+    );
+    // One in each of the three declarations, and none at an application.
+    let written = ["type/tuple.index"; 3];
+    for (used, beside) in [
+        ("const fn e(x: Fixed<2>) -> i64 => 1", None),
+        ("const fn e(x: Packed<2, i64, bool>) -> i64 => 1", None),
+        ("const fn e() -> i64 => called<2>()", None),
+        (
+            "const fn e(x: tuple<Flag<false>, Fixed<2>>) -> i64 => 1",
+            Some(unmet),
+        ),
+        (
+            "const fn e(x: tuple<Flag<false>, Packed<2, i64>>) -> i64 => 1",
+            Some(unmet),
+        ),
+    ] {
+        let source = format!("{declared}{used}\n");
+        let (mut codes, report) = reported(&source);
+        codes.sort_unstable();
+        let expected: Vec<_> = beside.into_iter().chain(written).collect();
+        assert_eq!(codes, expected, "{source}: {report}");
     }
-    // The field is checked where nothing rejects the application.
+}
+
+/// EXPR-7, GEN-3, ERR-9: an index that names no parameter is reported where it
+/// is written and rejects each application whose condition is false, so its
+/// fields are not checked with what it gives (#5814).
+#[test]
+fn a_written_index_and_a_false_condition_leave_no_field_to_check() {
+    no_field_is_checked("m != 2 && (4, 5)[2] == 5");
+}
+
+/// EXPR-7, GEN-3, ERR-9: the same where only the index keeps the condition from
+/// being told. An equality, `m == 2`, would bind `m` in the declaration itself,
+/// whose field is then another question (#5814).
+#[test]
+fn a_written_index_and_an_untold_condition_leave_no_field_to_check() {
+    no_field_is_checked("m != 3 && (4, 5)[2] == 5");
+}
+
+/// GEN-3, GEN-7p: the field is checked where nothing rejects the application
+/// (#5814).
+#[test]
+fn a_field_is_checked_where_its_struct_is_not_rejected() {
     let (codes, report) = reported(&format!(
-        "{inner}struct Open<const m: i64> {{ bad: Inner<m>? }}\n\
+        "{REFUSES_TWO}struct Open<const m: i64> {{ bad: Inner<m>? }}\n\
          const fn e(x: Open<2>) -> i64 => 1\n"
     ));
-    assert_eq!(codes, [unmet], "{report}");
+    assert_eq!(codes, ["constraint/requires.unmet"], "{report}");
 }
 
 /// ERR-9: an index whose evaluation fails is no position outside the tuple.

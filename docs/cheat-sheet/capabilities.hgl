@@ -107,6 +107,13 @@ fn pooled(beat: i64) -> bool {
     when { return FEEDS.used_bytes >= 0 && buffer_pool.used_bytes >= 0 }
 }
 
+# SOURCE-1, TIME-13. No source injects the pool, even unread.
+fn unpooled() -> i64 {
+    # expect-error(phase, "source.statement")
+    inject buffer_pool
+    { yield 1us: 1 }
+}
+
 test buffer_pools {
     assert eval pooled(beat: [1]) == [true]
 }
