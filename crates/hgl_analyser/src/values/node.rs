@@ -121,7 +121,9 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|(at, arg)| (*at, arg))
                 .partition(|(_, arg)| matches!(arg, Argument::Constant(_)));
-            let inputs = self.invalidation_inputs(&values);
+            let mut inputs = self.invalidation_inputs(&values);
+            let held = self.held_entry_inputs(&inputs);
+            inputs.extend(held);
             // TYPE-16, END-11: projected keys must share one pool across
             // invalidations, direct writes and delta updates.
             let keys = std::cell::RefCell::new(super::collection_constants::KeyPool::new(
@@ -144,6 +146,7 @@ impl<'a> Typer<'a> {
                     Some(super::list_extent::Key { value, slot })
                 },
                 fields: &|ty| self.env.program.field_types(ty),
+                omission_removed: &|ty| super::omission_removed(self.env.program, ty).clone(),
                 locals: self.flow.locals(),
                 typed_lets: self.flow.typed_lets(),
                 out,
@@ -162,11 +165,7 @@ impl<'a> Typer<'a> {
                     may_match(place)
                         || matches!(place, Type::Nullable(payload) if may_match(payload))
                 },
-                entry: &|read| {
-                    self.pack_endpoint_selection(read)
-                        .and_then(|entry| inputs.get(&entry.pack).cloned())
-                        .or_else(|| self.packed_input(read))
-                },
+                entry: &|read| self.entry_input(read, &inputs),
                 constants: &self.delta_constants,
                 position: &|of, index| match self.step(of, index) {
                     Some(Step::Position(position) | Step::DependentPosition(position)) => {
@@ -267,6 +266,27 @@ impl<'a> Typer<'a> {
                     _ => parameter.ty.clone(),
                 };
                 Some((local, ty))
+            })
+            .collect()
+    }
+
+    /// The declared type of the temporal input that `read`, a read of an entry of
+    /// an argument pack, names (FN-19). `inputs` has the packs of one type.
+    fn entry_input(&self, read: &Expr, inputs: &HashMap<LocalId, Type>) -> Option<Type> {
+        self.pack_endpoint_selection(read)
+            .and_then(|entry| inputs.get(&entry.pack).cloned())
+            .or_else(|| self.packed_input(read))
+    }
+
+    /// TIME-7, FN-19: each `let` that holds a whole entry of a pack, with the
+    /// type of that input. Once an instance fits the pack, no statement declares
+    /// the `let` (`holds_fitted_entry`), so the pass is told of it here.
+    fn held_entry_inputs(&self, inputs: &HashMap<LocalId, Type>) -> Vec<(LocalId, Type)> {
+        let locals = self.flow.locals().iter().enumerate();
+        locals
+            .filter_map(|(local, binding)| {
+                let read = self.entry_endpoint(local, binding.at)?;
+                Some((local, self.entry_input(&read, inputs)?))
             })
             .collect()
     }

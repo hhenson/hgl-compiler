@@ -1721,13 +1721,13 @@ fn an_operator_call_that_gives_a_pack_on_compares_constants_of_an_open_type() {
         ("(n in {m} && type(n) in {i64, f64})", "n: 1, m: 2", false),
         ("(n == m && i64 in {type(n)})", "n: 1, m: 2", false),
         (
-            "(n == m && list<type(n)> == list<i64>)",
+            "(n == m && Held<i64> == Held<type(n)>)",
             "n: 1, m: 2",
             false,
         ),
         ("(n == m && i64 in {type(n)})", "n: 1, m: 1", true),
         ("(n == m && f64 in {type(n)})", "n: 1, m: 1", true),
-        ("(n == m && list<type(n)> == list<f64>)", "n: 1, m: 1", true),
+        ("(n == m && Held<f64> == Held<type(n)>)", "n: 1, m: 1", true),
         ("(n == m && type(n) == i64)", "n: 1, m: 1", true),
         ("(n == m && i64 == type(n))", "n: 1, m: 1", true),
         ("(n != m && type(n) != i64)", "n: 1, m: 2", true),
@@ -1737,7 +1737,8 @@ fn an_operator_call_that_gives_a_pack_on_compares_constants_of_an_open_type() {
         let shape = "<T, const n: T, const m: T, ...Ts>\
                      (f: const fn(i64, i64) -> i64, a: T, xs: ...{Ts}) -> bool";
         let source = format!(
-            "{LAWS}operator tell{shape}\n\
+            "{LAWS}struct Held<T> {{ v: T }}\n\
+             operator tell{shape}\n\
              impl const fn tell{shape} requires associative(f) || {asked} => true\n\
              const fn outer<R, ...Ts>(f: const fn(i64, i64) -> i64, t: R, xs: ...{{Ts}}) -> bool \
              => tell{{{given}}}(f, t, ...xs)\n"
