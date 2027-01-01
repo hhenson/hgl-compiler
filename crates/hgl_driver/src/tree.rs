@@ -302,8 +302,17 @@ impl SourceTrees {
 /// file, reached through both, is the library's.
 pub(crate) fn closeness(tree: Option<&Tree>, canonical: &Path) -> usize {
     tree.and_then(|tree| tree.directory.canonicalize().ok())
-        .filter(|directory| canonical.starts_with(directory))
-        .map_or(0, |directory| directory.components().count())
+        .map_or(0, |directory| depth_over(&directory, canonical))
+}
+
+/// The depth of `directory` where it holds `canonical`, and 0 where it does
+/// not. Both are canonical paths.
+pub(crate) fn depth_over(directory: &Path, canonical: &Path) -> usize {
+    if canonical.starts_with(directory) {
+        directory.components().count()
+    } else {
+        0
+    }
 }
 
 #[cfg(test)]
