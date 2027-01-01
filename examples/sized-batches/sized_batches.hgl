@@ -340,6 +340,9 @@ const fn readings_for(venues: i64) -> i64 => venues * 2
 
 const VENUES: i64 = 2
 
+/** The size of a batch of `T` readings that has room for one more. */
+const fn with_reserve<T>(readings: i64) -> i64 => readings + 1
+
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
 
@@ -355,6 +358,9 @@ test a_batch_size_is_computed_from_the_venues {
     assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+    # GEN-8c: a generic function computes the size too.
+    let reserved: list<f64, 5> = flat_batch<with_reserve<f64>(readings_for(VENUES))>(2.5)
+    assert mean(reserved) == 2.5
     let backup = backup_batch(quiet, 1.0)
     assert backup[3] == 1.0
 }
@@ -409,6 +415,24 @@ test the_requested_size_selects_the_price_unit {
     let trio: list<f64, 3> = flat_prices(1)
     assert pair == [0.125, 0.125]
     assert trio == [1.0, 1.0, 1.0]
+}
+
+/** The mean of a batch, moved by ticks for a pair or by currency units. */
+operator moved_mean<Batch, Step>(prices: Batch, step: Step) -> f64
+impl const fn moved_mean<const N: i64>(prices: list<f64, N>, ticks: i64) -> f64 requires N == 2 =>
+    batch_total(prices) / 2.0 + convert<f64>(ticks) * 0.125
+impl const fn moved_mean<const N: i64>(prices: list<f64, N>, amount: f64) -> f64 requires N != 0 =>
+    mean(prices) + amount
+
+/** GEN-5j, GEN-7b. No pair comes here, so 1 is a currency unit. */
+const fn raised_mean<const N: i64>(prices: list<f64, N>) -> f64 requires N != 0 && N != 2 =>
+    moved_mean(prices, 1)
+
+test a_batch_that_is_no_pair_moves_by_currency_units {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    assert moved_mean(pair, 1) == 3.625
+    assert raised_mean(trio) == 4.0
 }
 
 /** MAP-2, MAP-7, FN-1. Apply the same configuration to each reading. */

@@ -400,6 +400,8 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .any(|step| matches!(step, Step::Entry(key) if key.needs_offset));
     // A part whose type is not known here cannot be held to its place's.
     let (ty, place) = type_of_steps(base, &mut steps, scope).ok_or(Fault::NotConstant)?;
+    // GEN-8: a followed call has given the `T` of `xs: list<T>` its type.
+    let ty = super::computed::with_given(ty, scope.arguments, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
         return Err(Fault::NotConstant);
     }
@@ -1293,7 +1295,7 @@ fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
 }
 
 /// True where `ty` names a generic parameter.
-fn names_parameter(ty: &Type) -> bool {
+pub(super) fn names_parameter(ty: &Type) -> bool {
     ty.any_part(
         &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
         &|constant| symbolic(&constant.value),
@@ -1702,7 +1704,10 @@ pub(super) fn inline_struct<'s>(
             head: Head::Callable(_),
             inputs,
         } => {
+            // GEN-8: in a function a call gives T, `Box<T>(value: x)` is of
+            // the type it gives.
             let ty = applied_struct(at, scope)?;
+            let ty = super::computed::with_given(ty, scope.arguments, scope)?;
             let mut fields = Vec::new();
             for input in inputs {
                 match &input.role {

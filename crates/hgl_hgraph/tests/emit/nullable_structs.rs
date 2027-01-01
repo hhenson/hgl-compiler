@@ -502,6 +502,7 @@ fn a_composite_connection_is_widened_to_its_nullable() {
     ] {
         assert!(unit.contains(written), "{written} in\n{unit}");
     }
+    // TYPE-3: a `Round` is taken as the `Shape` that it inherits from.
     assert_eq!(unit.matches("::hglrt::cast_port<").count(), 2, "{unit}");
 }
 

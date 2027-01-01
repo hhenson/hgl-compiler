@@ -1515,6 +1515,9 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     if let Some(read) = parts::inline_struct(parts::constructor(at), expected, scope) {
         return read;
     }
+    // GEN-14: `count<K>(3)` is written as two comparisons are. Resolution has
+    // left one of the readings.
+    let at = parts::constructor(at).own();
     if let Term::Select {
         subject: None,
         arms,
@@ -1626,6 +1629,17 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         // TYPE-10: "`unbounded` is the size sentinel."
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
+        // GEN-8: `count<i64>(3)`, a call with written generic arguments.
+        _ if matches!(
+            at.term(),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            }
+        ) =>
+        {
+            computed::call(at, scope)
+        }
         _ => Err(Fault::NotConstant),
     }
 }
@@ -1989,15 +2003,21 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                 if parameter == at
                     && let Argument::Constant(given) = argument
                 {
-                    Some(given.value.clone())
+                    Some(&given.value)
                 } else {
                     None
                 }
             });
-            let value = given.unwrap_or_else(|| ConstantValue::Parameter {
-                name: name.text.to_string(),
-                at: *at,
-            });
+            let value = match given {
+                Some(given) => {
+                    computed::copies(given, scope)?;
+                    given.clone()
+                }
+                None => ConstantValue::Parameter {
+                    name: name.text.to_string(),
+                    at: *at,
+                },
+            };
             Ok(Typed::of(value, (scope.parameter)(*at)))
         }
         // CTRL-16: the scope supplies a concrete field name or a range's
@@ -2128,7 +2148,7 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
             continue;
         }
         // What it names is known, or is in a cycle with it.
-        let read = constant_expression(scope, top);
+        let read = computed::by_name(scope, || constant_expression(scope, top));
         constants.known.borrow_mut().insert(top, read);
         constants
             .following
