@@ -932,6 +932,33 @@ fn a_trace_of_another_form_is_named() {
     assert_eq!(said, expected.iter().collect::<Vec<_>>());
 }
 
+/// CAP-6, ERR-15. A read of the store can start a block, where Rust takes a bare block for a
+/// statement: a `?` or a method after it needs the parentheses.
+#[test]
+fn a_store_read_can_start_a_block() {
+    let (text, said) = module(
+        "module m
+fn saved(probe: i64) -> i64 {
+    inject global_state
+    when {
+        let last: i64? = get<i64>(global_state, \"last\")
+        return if has(global_state, \"a\") { get<i64>(global_state, \"a\") } else { -1 }
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let read = "({ temp90.global_state().get::<i64>(\"";
+    assert!(
+        text.contains(&format!("{read}last\", crate::at(5)) }}).ok()")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{{ {read}a\", crate::at(6)) })? }}")),
+        "{text}"
+    );
+}
+
 /// RUN-6, CRUN-3, TST-7. A bound is any ordinary value of the test. An instant in a trace
 /// is counted from a start that is written out.
 #[test]
@@ -1043,11 +1070,11 @@ fn pick(side: bool, a: f64, b: f64) -> ref f64 {
         return b
     }
 }
-fn with_math(x: i64) -> bool {
-    when { return x > 0 }
-    when { switch x { default: { } } }
+fn with_math(x: i64) -> i64 {
+    inject out
+    when valid(x, out) { out += x }
 }
-fn calls_math(x: i64) -> bool => with_math(x)
+fn calls_math(x: i64) -> i64 => with_math(x)
 test uses_math { eval calls_math([1]) }
 fn with_sum(x: i64) -> i64 {
     inject out

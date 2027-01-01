@@ -548,7 +548,8 @@ impl Writer<'_> {
             Some(name) => format!("get_of::<{ty}>({key}, {name:?}, {site})"),
             None => format!("get::<{ty}>({key}, {site})"),
         };
-        format!("{{ {}{admits}{store}.{get} }}", given.before)
+        // A block that starts a statement takes no `?` and no method after it.
+        format!("({{ {}{admits}{store}.{get} }})", given.before)
     }
 
     /// The Rust type of what a `get` or a `put` takes, and its name in HGL where the Rust
