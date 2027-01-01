@@ -82,22 +82,33 @@ void note_link_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::Date
 
 /// CTRL-13, TIME-3: the new branch may give a forwarding endpoint that
 /// shows nothing. Its own binding can reset the move record as it starts.
-/// Record the clear on the link, where the reader can still see it after
-/// the producer is gone. A withdrawal stamp is not a held publication.
+/// Wake readers of an earlier publication. A recorded withdrawal already
+/// has its own wake, and the reader checks what it held (LossWatch).
 void wake_withdrawn_readers(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now) {
     const auto last = link.tracking.last_modified_time;
-    const bool withdrawn = link.structural_transition_active() && !link.sampled_structural_transition();
-    if (last != hgraph::MIN_DT && last < now && !withdrawn) {
-        link.tracking.last_modified_time = hgraph::MIN_DT;
-        link.tracking.last_empty_delta_time = now;
-        const auto* root = link.state()->active_root();
-        if (root != nullptr && root->has_any_active()) {
-            link.state_.scheduling_notifier.notify(now);
-        }
+    const auto* root = link.state()->active_root();
+    if (root != nullptr && root->has_any_active() && last != hgraph::MIN_DT && last < now) {
+        link.state_.scheduling_notifier.notify(now);
     }
     link.structural_ops().followers_list(link).for_each([now](hgraph::SlotObserver* follower) {
         wake_withdrawn_readers(static_cast<hgraph::detail::TSInputTargetLinkFollower*>(follower)->owner, now);
     });
+}
+
+/// Whether `output`, which forwards, left another source in this cycle for one that
+/// held no value yet, and is of a form whose delta names what its reader lost. hgraph
+/// keeps the source left, and counts the move as no sample.
+bool left_for_an_unset_source(const hgraph::TSOutputView& output) {
+    const auto* schema = output.schema();
+    const auto kind = schema->kind;
+    if (kind != hgraph::TSTypeKind::TSS && kind != hgraph::TSTypeKind::TSD && kind != hgraph::TSTypeKind::TSL &&
+        kind != hgraph::TSTypeKind::TSB) {
+        return false;
+    }
+    const auto* link = hgraph::detail::target_link_storage(output.data_view());
+    return link != nullptr && !schema->contains_window() &&
+           link->structural_transition_time() == output.evaluation_time() &&
+           link->previous_target_output().bound() && !link->sampled_structural_transition();
 }
 
 /// Sample every endpoint `output` forwards to that holds a value. The sample is
@@ -106,7 +117,9 @@ void wake_withdrawn_readers(hgraph::detail::TSInputTargetLinkStorage& link, hgra
 /// CTRL-13: "What the branch's child graph publishes as it starts is such a
 /// publication". An endpoint made in the selected branch of `selection` has
 /// published all it holds in this cycle, and passes that as its own tick: a
-/// window has its arrival (TYPE-11).
+/// window has its arrival (TYPE-11). That tick does not tell what the reader held
+/// of the source before it (CTRL-13.2, CTRL-13.4). So a collection that holds no
+/// window is sampled there too, where the reader had such a source.
 void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection) {
     if (output.schema()->kind == hgraph::TSTypeKind::REF) {
         // TIME-10: a `ref` reader follows the designation, which a change of
@@ -121,9 +134,16 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
             if (link != nullptr) {
                 wake_withdrawn_readers(*link, output.evaluation_time());
             }
-        } else if (output.forwarding_bound() &&
-                   !is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
+            return;
+        }
+        if (!output.forwarding_bound() || !output.forwarding_target().view(output.evaluation_time()).valid()) {
+            return;
+        }
+        if (!is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
             note_held(output);
+            static_cast<void>(output.resample_forwarding_target());
+        } else if (left_for_an_unset_source(output)) {
+            // The record of the move is of this cycle, so the sample keeps it.
             static_cast<void>(output.resample_forwarding_target());
         }
         return;
@@ -229,8 +249,9 @@ struct SelectedResult {
     }
 };
 
-/// A round can return an input or a nested selection. Bind before the
-/// first cycle so the binding itself does not sample an arrival (CTRL-13).
+/// A round can return an input, a nested selection or a struct made of
+/// separate connections. Bind before the first cycle so the binding itself does
+/// not sample an arrival (CTRL-13).
 struct RoundWindow {
     static void bind(const hgraph::NodeView& node, hgraph::DateTime now) {
         static_cast<void>(hgraph::bind_forwarding_output_tree_to_input(
@@ -281,6 +302,7 @@ void note_held(const hgraph::TSOutputView& output) {
 
 hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source) {
     auto& types = hgraph::TypeRegistry::instance();
+    // The window, or what has it inside.
     const auto* window = types.dereference(source.schema);
     const std::array inputs{hgraph::graph_wiring_detail::adapt_source_for_input(wiring, window, source)};
     hgraph::NodeTypeMetaData schema;

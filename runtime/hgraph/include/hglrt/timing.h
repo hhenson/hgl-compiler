@@ -138,6 +138,16 @@ class [[nodiscard]] LossWatch {
         // Use the reader's previous observation when producer evidence is
         // unavailable. After a failure that observation may be stale.
         const bool failed = record.failures != failures_interrupting_evaluation();
+        // CTRL-13, TIME-3: a forwarding result can lose its producer as
+        // the branch starts. The new storage cannot say what the reader
+        // held. With no interrupted evaluation, the active reader saw
+        // the old value and now sees none, even for a collection.
+        if (record.active && record.valid && !failed) {
+            const auto source = view.bound_output();
+            if (source.bound() && source.forwarding()) {
+                return true;
+            }
+        }
         const bool empty = failed ? view.modified() : record.valid;
         return lost_in_cycle(view, empty).value_or(record.valid || failed);
     }
