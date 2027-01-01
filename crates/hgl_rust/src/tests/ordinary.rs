@@ -196,9 +196,9 @@ fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
 const BACK: &str = "a specialization that calls back into a crate that uses its own";
 /// `client` imports `lower` and `grades`, and neither of those the other. The driver's
 /// `generated::ordinary` builds and runs the same files.
-const LOWER: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
-const GRADES: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/grades.hgl");
-const CLIENT: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
+const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
+const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/grades.hgl");
+const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
 
 /// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
 /// crate. One that would call the `==` of a module whose crate uses that one is left out,

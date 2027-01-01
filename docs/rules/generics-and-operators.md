@@ -459,7 +459,7 @@ analyser: partial
 
 hgl-rust: partial
 
-- A computed generic `f64` argument used as a scalar literal emits the matching Rust constant for positive infinity, negative infinity or NaN (GEN-13, #4553). Tested in `hgl_rust/src/tests.rs`.
+- A computed generic `f64` argument used as a scalar literal emits the matching Rust constant for positive infinity, negative infinity or NaN (GEN-13, #4553). Tested in `hgl_rust/src/tests/mod.rs`.
 - Left: generic arguments that need the specializations listed under GEN-2.
 
 ## GEN-9

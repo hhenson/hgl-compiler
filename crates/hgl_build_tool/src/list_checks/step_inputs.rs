@@ -224,7 +224,7 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     }
     // Nor does it take more than the step reads.
     for other in [
-        "crates/hgl_analyser/src/tests.rs",
+        "crates/hgl_analyser/src/tests/mod.rs",
         "crates/hgl_program/src/body/goldens/types.hgl",
         "examples/pricing/README.md",
     ] {
@@ -483,15 +483,15 @@ fn the_filters_leave_out_what_the_steps_cannot_see() {
         assert!(!runtime.has(path), "the runtime steps: {path}");
     }
     for path in [
-        "crates/hgl_analyser/src/tests.rs",
-        "crates/hgl_analyser/src/values/candidates/tests.rs",
+        "crates/hgl_analyser/src/tests/mod.rs",
+        "crates/hgl_analyser/src/values/candidates/tests/mod.rs",
         "crates/hgl_analyser/tests/analyser/expected_calls.rs",
         "crates/hgl_hgraph/build.rs",
-        "crates/hgl_lower/src/operations_tests.rs",
+        "crates/hgl_lower/src/tests/operations.rs",
         "crates/hgl_lower/src/tests/service_bodies.rs",
         "crates/hgl_parser/tests/total.rs",
-        "crates/hgl_program/src/body/tests.rs",
-        "crates/hgl_rust/src/maps_tests.rs",
+        "crates/hgl_program/src/body/tests/mod.rs",
+        "crates/hgl_rust/src/tests/maps.rs",
         "examples/pricing/README.md",
         "runtime/rust/net/src/lib.rs",
         "runtime/rust/tests/baseline/activity.hgl",
