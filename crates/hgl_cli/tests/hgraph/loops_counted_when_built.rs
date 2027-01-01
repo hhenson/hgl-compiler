@@ -74,6 +74,7 @@ fn a_loop_counted_when_built_runs_on_the_sdk() {
         "{}",
         text(&output.stderr)
     );
+    assert_eq!(output.status.code(), Some(0));
 }
 
 /// Each bound a range takes where the graph is built: a `const` parameter,
@@ -161,4 +162,5 @@ fn a_range_counted_when_built_runs_on_the_sdk() {
         "{}",
         text(&output.stderr)
     );
+    assert_eq!(output.status.code(), Some(0));
 }

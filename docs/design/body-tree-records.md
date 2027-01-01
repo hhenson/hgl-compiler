@@ -158,7 +158,7 @@ Family 5 reads calls, generic arguments, pack passes, candidates and cold querie
 
 Candidate order, `Mark`, `take_back`, the debug rollback check and `keep_flow` are unchanged. The pair cache indexes references from the call's own terms. A GEN-18 law answer follows its site through a trial. A TYPE-18 query identifies its declaration by owner and carries its own site even without a declaration. The query and FN-9 walks visit each term once, including when EXPR-15 shares a place. Each stops at its own boundary, an outer query or a nested lambda. The member and index readers keep their direct dispatch.
 
-The dispatch reader excludes other shapes and graph and type-query reads before looking up a use for the closed-result cache. A retained `SourceUse` owns a shared reference so a delayed trial can walk its operands without borrowing the mutable typing environment. Its lookup key is the owner and use. C5 can drop the store reference from records read with a program in hand.
+The dispatch reader excludes other shapes and graph and type-query reads before looking up a use for the closed-result cache. A retained `SourceUse` owns a shared reference so a delayed trial can walk its operands without borrowing the mutable typing environment. Its lookup key is the owner and use. The store reference stays: `term`, `at` and the other readers of an operand take the operand alone.
 
 C3 replaces the remaining positional `parts()` reads of iterations, selections, projections, predicates and queries with their edges. The edge mode replaces the FN-19 name-form check in `forwarded_packs`. With operators, C3 gives a synthetic tie witness an explicit unwritten operand in place of the borrowed formal annotation.
 

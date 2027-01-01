@@ -164,8 +164,9 @@ hgl-rust: partial
   and a tuple. The five infallible conversions between `i64`, `f64` and `bool` also lift.
 - Shared cases test scalar text, UTC conversions on both sides of the epoch, UTF-8,
   integers and octets, and rounded conversions.
-- Left: a `tenor`, an enum from and to `i64`, `f64` to `i64`, and integers from and to
-  `bytes`.
+- Value code also writes the text of a `tenor`, an enum from and to `i64`, `f64` to `i64`,
+  and integers from and to `bytes`. An enum's three conversions also lift.
+- Left: the other lifted conversions, and the text of a `Type`.
 
 ## OPS-7
 
@@ -189,7 +190,8 @@ hgl-rust: partial
   message against pinned core.
 - Value code writes the conversions of a `str` to `i64`, `f64` and `bool` and of `bytes` to
   `str`. The `result` keeps its error, and a read of it as T fails at the read.
-- Left: `rounding` and `nan`, and the conversions of an enum and of integers and `bytes`.
+- It takes `rounding`, `nan` and the order of octets. A number of no member gives
+  `convert.invalid`, as data or under `.fail`, in value code and lifted.
 
 ## OPS-8
 
@@ -317,7 +319,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
-- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). A dictionary looks a key up after the values of the key before it are compared, so a failure there is not passed over. General comparison calls, abstract structs, dictionary order and a comparison that finds an `f64` key or set member, also in a field, remain open.
+- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). A dictionary looks a key up after the values of the key before it are compared, so a failure there is not passed over. Value code orders two sets and two dictionaries by core's `<=>`, which reads each key as a result (IDX-4). General comparison calls, abstract structs and a comparison that finds an `f64` key or set member, also in a field, remain open.
 
 ## OPS-15
 
