@@ -470,10 +470,11 @@ test a_designation_of_an_input_without_a_value {
     assert eval wakes([1, 21], [_, _, 7], [4, 5, _]) == [true, _, _]
 }
 
-# The endpoint counts, not what it holds.
+# The endpoint counts, not what it holds. The ask ticks again at 2, since two
+# equal traces are one source (FN-3), and so one endpoint.
 test another_endpoint_of_the_same_value_is_a_change {
-    assert eval prices([1, 12], [7], [7]) == [7, 7]
-    assert eval wakes([1, 12], [7], [7]) == [true, true]
+    assert eval prices([1, 12], [7], [7, _, 9]) == [7, 7, 9]
+    assert eval wakes([1, 12], [7], [7, _, 9]) == [true, true, _]
 }
 
 # 1 writes the empty designation and 2 a live one before it. The empty one is

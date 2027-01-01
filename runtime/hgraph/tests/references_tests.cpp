@@ -451,9 +451,10 @@ TEST_CASE("an evaluation gives hgraph one write where the designation changed, a
           "did not (TIME-7, TIME-10, END-5, ERR-8)") {
     CountDesignations::observed = false;
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        // Two endpoints of one value: the endpoint is what counts.
+        // Two endpoints of one value: the endpoint is what counts. Equal
+        // traces would be one node (FN-3), so the second ticks again.
         const auto first = replayed(wiring, Dense<i64>{10});
-        const auto second = replayed(wiring, Dense<i64>{10});
+        const auto second = replayed(wiring, Dense<i64>{10, std::nullopt, 30});
         hgraph::wire<CountDesignations>(wiring, first, second);
     });
     CHECK(CountDesignations::observed);
