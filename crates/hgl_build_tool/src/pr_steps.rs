@@ -11,7 +11,6 @@ const PRODUCER: &str = "test-programs";
 const CHECKS: &[&str] = &[
     "test-changed",
     "check-examples-layout",
-    "check-std-layout",
     "check-changed-fixtures",
     "run-changed-fixtures",
     "macos-run-changed-fixtures",

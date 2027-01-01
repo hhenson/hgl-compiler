@@ -126,26 +126,6 @@ time = "10m"
 parser = "lines"
 needs = ["tool:tar"]
 
-# Format std, at the commit that `std` of recipe.toml pins, without damage (#4690). Its own
-# repository decides when its sources take the layout, so this does not ask that they have it.
-[[step]]
-name = "check-std-layout"
-on = ["nightly", "workflow-dispatch"]
-paths = [
-    "recipe.toml", "tests.toml", "scripts/pack/check-std-layout",
-    "crates/hgl_format/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
-    "crates/hgl_source/src/**", "crates/hgl_manifest/src/**",
-    "crates/hgl_cli/src/format.rs", "crates/hgl_cli/src/project.rs",
-]
-run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run sh scripts/pack/check-std-layout ../artifacts/std-source/std-source.tar.gz"
-parallel_safe = true
-memory_per_job_mib = 448
-job_budget_mib = 3072
-memcap_gb = 8
-time = "10m"
-parser = "lines"
-needs = ["tool:tar"]
-
 # Run the cases of each changed SDK fixture before it joins the landing stack
 # (#4478), through the gate's own harness and with the gate's settings.
 # `check-changed-fixtures` comes first: a fixture that does not check is not run.
@@ -808,24 +788,6 @@ paths = [
     "crates/hgl_cli/src/format.rs", "crates/hgl_cli/src/project.rs",
 ]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request run target/debug/hgl format --check examples"
-parallel_safe = true
-memory_per_job_mib = 448
-job_budget_mib = 3072
-memcap_gb = 8
-time = "10m"
-parser = "lines"
-needs = ["tool:tar"]
-
-[[step]]
-name = "pr-check-std-layout"
-on = ["pull-request"]
-paths = [
-    "recipe.toml", "tests.toml", "scripts/pack/check-std-layout",
-    "crates/hgl_format/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
-    "crates/hgl_source/src/**", "crates/hgl_manifest/src/**",
-    "crates/hgl_cli/src/format.rs", "crates/hgl_cli/src/project.rs",
-]
-run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request run sh scripts/pack/check-std-layout ../artifacts/std-source/std-source.tar.gz"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 3072

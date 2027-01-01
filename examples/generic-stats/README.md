@@ -197,6 +197,7 @@ candidate's result gives them, and the operator's equality checks them
 ```hgl
 operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
     requires tuple<...Cells> == tuple<str, i64>
+
 impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
     [("opening", amount.currency, amount.minor)]
 
