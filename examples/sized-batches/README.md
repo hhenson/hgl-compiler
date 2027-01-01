@@ -63,8 +63,9 @@ missing or of any length, and are totalled too.
 - A generic node, `first_venue<T>`, that names a child of its input and gives
   the name to an operator ([ERR-14][errors], [GEN-7][generics]).
 - `primary_update` publishes the primary reading's change from a pack of
-  live readings. It uses `modified(readings[0])` to admit that entry's
-  delta ([FN-19][functions], [TIME-4][temporal]).
+  live readings. `let primary = readings[0]` names that entry without reading
+  it, and `modified(primary)` admits its delta ([ERR-14][errors],
+  [FN-19][functions], [TIME-4][temporal]).
 - `route_primary_pair` relays the selected readings pack entry. Switching
   to a quiet backup publishes its held readings and removes positions it
   does not hold ([FN-19][functions], [TIME-7][temporal], [TIME-10][temporal]).

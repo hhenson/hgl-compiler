@@ -302,11 +302,9 @@ if only.sequence() && only.view().entries().next().is_none());
                 | EndpointOperation::LastModified
                 | EndpointOperation::Activate
                 | EndpointOperation::Passivate
-        ) && arguments
-            .iter()
-            .take(most)
-            .any(|argument| self.pack_endpoint_base(argument).is_some())
-        {
+        ) && arguments.iter().take(most).any(|argument| {
+            self.pack_endpoint_base(argument).is_some() || self.held_entry_named(argument).is_some()
+        }) {
             return self.packed_endpoint(operation, at, arguments.iter().take(most));
         }
         // TIME-9, END-8: "A child of a collection is an endpoint whether
@@ -496,7 +494,9 @@ if only.sequence() && only.view().entries().next().is_none());
     ) -> Option<(ExprKind, Type)> {
         self.modes.hook()?;
         let argument = endpoint_argument(argument);
-        self.pack_endpoint_base(&argument)?;
+        if self.held_entry_named(&argument).is_none() {
+            self.pack_endpoint_base(&argument)?;
+        }
         self.modes.take_eval();
         let (kind, ty) = self.packed_endpoint(
             EndpointOperation::IsActive,
@@ -520,7 +520,16 @@ if only.sequence() && only.view().entries().next().is_none());
         let mut delta = Type::Unknown;
         for argument in arguments {
             let packed = self.pack_endpoint_base(argument);
-            let input = if let Some((pack, base)) = &packed {
+            // ERR-14: a `let` that holds an entry names it, as `d[0]` does.
+            let held = self.held_entry_named(argument);
+            let pack = held
+                .and_then(|local| self.entry_pack(local))
+                .or(packed.as_ref().map(|(pack, _)| *pack));
+            let input = if let Some(entry) =
+                held.and_then(|local| self.entry_endpoint(local, argument.at()))
+            {
+                entry
+            } else if let Some((pack, base)) = &packed {
                 let pack = *pack;
                 let naming = Some(base.at());
                 let mut input = self.with_position(Modes::NAMING, naming, |typer| {
@@ -578,12 +587,17 @@ if only.sequence() && only.view().entries().next().is_none());
                     .emit(activity_in_stop(operation, at, &written));
             }
             if operation == EndpointOperation::AllValid && !self.takes_all_valid(&input.ty) {
-                self.results
-                    .diagnostics
-                    .emit(invalid_all_valid_shape(&input.ty, input.at));
+                self.results.diagnostics.emit(invalid_all_valid_shape(
+                    &input.ty,
+                    if held.is_some() {
+                        argument.at()
+                    } else {
+                        input.at
+                    },
+                ));
             }
             if operation == EndpointOperation::DeltaValue
-                && let Some((pack, _)) = packed
+                && let Some(pack) = pack
             {
                 delta = self.packed_delta_type(pack, argument, &input, at);
             }

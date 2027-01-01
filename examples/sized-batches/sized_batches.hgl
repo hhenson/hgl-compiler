@@ -275,10 +275,11 @@ test a_ratio_check_runs_alongside_raw_fills {
 fn weighted(values: list<f64, 2>) -> list<f64, 2> =>
     [for i in 0..<2: if i == 0 { reading_at<i>(values) * 0.5 } else { reading_at<i>(values) }]
 
-# FN-19, TIME-4 and END-3. Only the primary reading's update is published.
+# ERR-14, FN-19, TIME-4 and END-3. Only the primary reading's update is published.
 fn primary_update(readings: ...i64) -> i64 {
     when valid([]) {
-        if modified(readings[0]) { return delta_value(readings[0]) }
+        let primary = readings[0]
+        if modified(primary) { return delta_value(primary) }
     }
 }
 
