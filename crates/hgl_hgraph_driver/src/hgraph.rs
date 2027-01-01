@@ -717,7 +717,7 @@ mod tests {
         let writes = |name: &str, limits: &hgl_lower::Limits| {
             let out = directory.path().join(name);
             let (sources, trees) = (&parsed.sources, &inputs.trees);
-            Hgraph.emit(&program, sources, trees, limits, Diagnostics::new(), &out);
+            let _ = Hgraph.emit(&program, sources, trees, limits, Diagnostics::new(), &out);
             out.exists()
         };
         assert!(writes("default", &default));

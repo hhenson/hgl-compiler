@@ -331,7 +331,7 @@ fn the_commands_limits_reach_lowering() {
     let results = directory.path().join("results.json");
     checked.arguments.limits.lowering.returning_passes = 1;
     checked.arguments.results_json = Some(results.clone());
-    HglRust.test(&checked.arguments, &Selection::default(), None);
+    let _ = HglRust.test(&checked.arguments, &Selection::default(), None);
     let rows: Vec<hgl_driver::case_results::CaseResult> =
         serde_json::from_slice(&fs::read(results).unwrap()).unwrap();
     assert_eq!(rows.len(), 1);
@@ -343,7 +343,7 @@ fn the_commands_limits_reach_lowering() {
     let writes = |name: &str, limits: &Limits| {
         let out = directory.path().join(name);
         let (trees, diagnostics) = (SourceTrees::default(), Diagnostics::new());
-        HglRust.emit(&program, &sources, &trees, limits, diagnostics, &out);
+        let _ = HglRust.emit(&program, &sources, &trees, limits, diagnostics, &out);
         out.join("Cargo.toml").exists()
     };
     assert!(writes("default", &Limits::default()));
