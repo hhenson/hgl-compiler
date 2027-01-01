@@ -307,7 +307,9 @@ class QuietTail final : public hgraph::LifecycleObserver {
         auto [pending, first] = graphs_[graph.data()].try_emplace(writer.data());
         writer_count_ += first;
         // A shrink and regrowth can leave the same slot pending again.
-        const auto* slot = child.data_view().data();
+        // The parts of one output can share `data()`, so the tracking record
+        // names the slot (END-3).
+        const auto* slot = &child.data_view().tracking();
         pending->second.insert_or_assign(slot, Entry{list.borrowed_ref(), index, std::move(child), removed});
     }
 
@@ -482,7 +484,7 @@ bool detail::pending_removal(const hgraph::TSOutputView& child) {
     if (!storage.bound() || storage.forwarding()) {
         return false;
     }
-    const auto* entry = pending->find(writer, storage.data_view().data());
+    const auto* entry = pending->find(writer, &storage.data_view().tracking());
     return entry && entry->removed;
 }
 
@@ -506,18 +508,18 @@ void detail::writing_position(const hgraph::TSOutputView& list, std::size_t inde
         return;
     }
     remember_position(storage, index);
-    if (action != PositionWrite::Supply || kind != hgraph::TSTypeKind::TSL) {
+    if (action != PositionWrite::Supply) {
         return;
     }
     const auto writer = list.owner_node();
     if (auto pending = QuietTail::pending_for(writer)) {
-        if (auto* entry = pending->find(writer, storage.indexed_child_at(index).data_view().data())) {
+        if (auto* entry = pending->find(writer, &storage.indexed_child_at(index).data_view().tracking())) {
             entry->removed = false;
         }
     }
 }
 
-// TIME-7, END-5: clearing a published [] would wake its readers immediately.
+// TIME-7, END-5: clearing a published [], () or struct with no field would wake its readers immediately.
 // Settle the removal at the writer boundary unless another write supplies it.
 bool detail::removing_position(const hgraph::TSOutputView& list, std::size_t index) {
     const auto storage = hgraph::resolve_forwarding_source(list.borrowed_ref());
@@ -526,7 +528,7 @@ bool detail::removing_position(const hgraph::TSOutputView& list, std::size_t ind
     }
     remember_position(storage, index);
     auto child = storage.indexed_child_at(index);
-    if (child.schema()->kind != hgraph::TSTypeKind::TSL || !is_empty_collection(child)) {
+    if (child.schema()->kind == hgraph::TSTypeKind::TSD || !is_empty_collection(child)) {
         return false;
     }
     const auto writer = list.owner_node();
@@ -627,6 +629,22 @@ void detail::revived(const hgraph::TSOutputView& part) {
     }
 }
 
+namespace {
+
+/// Whether a write of the cycle left the list `part` with no value. hgraph calls
+/// such a list unmodified, so `modified_items` of what holds it leaves it out, and
+/// the view's `last_modified_time` gives no time for it. Its tracking record does.
+bool emptied(const hgraph::TSInputView& part) {
+    if (part.schema()->kind != hgraph::TSTypeKind::TSL || part.valid() || !part.data_view().valid()) {
+        return false;
+    }
+    const auto now = part.evaluation_time();
+    const auto& tracking = part.data_view().tracking();
+    return tracking.last_modified_time == now || tracking.cleared_at(now);
+}
+
+} // namespace
+
 void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSInputView& source) {
     const auto* schema = target.schema();
     if (!can_drop(*schema)) {
@@ -672,7 +690,7 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
         ++copy_visits().withdrawals;
 #endif
         const auto child = source.indexed_child_at(index);
-        if (moved || child.modified() || child.delta_is_sampled_rebind()) {
+        if (moved || child.modified() || child.delta_is_sampled_rebind() || emptied(child)) {
             if (schema->kind == hgraph::TSTypeKind::TSL) {
                 // TYPE-16: the copy can take the position's last value.
                 writing_position(target, index, PositionWrite::Invalidate);
@@ -684,10 +702,23 @@ void detail::withdraw_lost(const hgraph::TSOutputView& target, const hgraph::TSI
         // MAP-6, TYPE-16: the tail was withdrawn above. Only overlapping
         // positions need a record of their previous value before the copy.
         const auto list = source.as_list();
-        for (const auto& [index, child] : list.modified_items()) {
-            static_cast<void>(child);
-            if (index < both) {
-                visit(index);
+        if (schema->element_ts()->kind == hgraph::TSTypeKind::TSL) {
+            // TIME-7, END-5: `modified_items` leaves out a row that lost its last
+            // value, which the reader of the copy finds in `removed` by what is
+            // recorded here. The list's own record of the cycle has each row that
+            // was written, that one too.
+            const auto rows = source.data_view().as_list();
+            for (const std::size_t index : rows.modified_indices()) {
+                if (index < both) {
+                    visit(index);
+                }
+            }
+        } else {
+            for (const auto& [index, child] : list.modified_items()) {
+                static_cast<void>(child);
+                if (index < both) {
+                    visit(index);
+                }
             }
         }
         for (const std::size_t index : list.removed_positions()) {

@@ -27,6 +27,11 @@ fn value(of: &ConstantValue) -> String {
             format!("{of}.{member}")
         }
         ConstantValue::Type(ty) => format!("type {ty}"),
+        ConstantValue::StringSet(names) => format!("set {names:?}"),
+        ConstantValue::List(values) => {
+            let values: Vec<_> = values.iter().map(value).collect();
+            format!("list [{}]", values.join(", "))
+        }
         ConstantValue::Binary(operator, left, right) => {
             format!("({} {operator:?} {})", value(left), value(right))
         }
@@ -128,6 +133,39 @@ fn comparisons_are_read_as_types_or_as_values() {
             "value M in {value Mode.fast, value Mode.slow}",
         ),
         ("const K: Type", "K == i64", "value K == type i64"),
+    ]);
+}
+
+/// EXPR-9, GEN-13: a constant beside a parameter is of the parameter's type:
+/// brackets are a set where that is one.
+#[test]
+fn a_constant_is_read_as_the_parameters_type() {
+    assert_trees(&[
+        (
+            "const S: set<str>",
+            "S == [\"a\"]",
+            "value S == set {\"a\"}",
+        ),
+        (
+            "const S: set<str>",
+            "([\"a\"]) != S",
+            "not(value set {\"a\"} == S)",
+        ),
+        (
+            "const S: set<str>",
+            "S in {[\"a\"], [\"b\"]}",
+            "value S in {value set {\"a\"}, value set {\"b\"}}",
+        ),
+        (
+            "const L: list<str>",
+            "L == [\"a\"]",
+            "value L == list [\"a\"]",
+        ),
+        // OPS-2: `==` compares mixed numbers.
+        ("const N: i64", "N == 1.5", "value N == Float(1.5)"),
+        ("const F: f64", "F in {1}", "value F in {value Float(1.0)}"),
+        // Only a call tells whether these brackets are a list.
+        ("T, const S: T", "S == [\"a\"]", "unread `S == [\"a\"]`"),
     ]);
 }
 
@@ -242,12 +280,21 @@ fn each_declaration_has_its_own_entry() {
 }
 
 /// ERR-9: a clause in error is reported as before, and its part is unread.
+/// GEN-3, GEN-13: each member of a set is of the parameter's type, where `==`
+/// takes mixed numbers.
 #[test]
 fn a_comparison_in_error_is_unread() {
-    let text = "module m\nconst fn f<const N: i64>() -> bool requires N == \"a\" => true\n";
-    let checked = common::check(&[("m.hgl", text)]);
-    assert!(checked.rejected);
-    let m = checked.program.module("m").unwrap();
-    let tree = m.requires[0].as_ref().unwrap();
-    assert_eq!(shown(tree, &checked, text), "unread `N == \"a\"`");
+    for (generic, clause) in [
+        ("const N: i64", "N == \"a\""),
+        ("const N: i64", "N in {1.5, 2.5}"),
+        ("const N: i64", "N in {1, 2.5}"),
+        ("const S: set<str>", "S == [1]"),
+    ] {
+        let text = format!("module m\nconst fn f<{generic}>() -> bool requires {clause} => true\n");
+        let checked = common::check(&[("m.hgl", &text)]);
+        assert!(checked.rejected, "{clause}");
+        let m = checked.program.module("m").unwrap();
+        let tree = m.requires[0].as_ref().unwrap();
+        assert_eq!(shown(tree, &checked, &text), format!("unread `{clause}`"));
+    }
 }
