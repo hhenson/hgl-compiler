@@ -170,6 +170,11 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table)
     }
 
+    /// MAP-10, SET-1. Whether its keys have a value, also where no entry has one.
+    pub(crate) fn has_keys(&self, now: Time) -> bool {
+        each!(self, table => table.keys(now).valid())
+    }
+
     /// What lies in a slot that holds a key. `None` where that has had no value
     /// since the key came, or lost it in an earlier cycle.
     fn place(&self, at: u32) -> Option<&Stamped<V>> {

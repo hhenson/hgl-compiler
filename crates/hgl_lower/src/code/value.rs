@@ -92,6 +92,9 @@ pub enum ResultOp {
     Arrival(LocalId),
     /// END-9. The value leaving the input window.
     Departure(LocalId),
+    /// TIME-1, ERR-14. The value of this part, whose child is known only as the code runs,
+    /// or why it has none.
+    Child(Box<Part>),
 }
 
 impl Value {
@@ -464,6 +467,11 @@ impl Values<'_> {
             }
             ExprKind::ErrorPart { base, part } => {
                 return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
+            }
+            ExprKind::CheckedChild {
+                read, result: true, ..
+            } if self.reads.plans_parts() => {
+                return Some(ResultOp::Child(Box::new(self.part_at(read, None)?)));
             }
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,

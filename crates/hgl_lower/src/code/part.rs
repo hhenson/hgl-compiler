@@ -103,6 +103,11 @@ impl Values<'_> {
             } => (&**child, Some(*operation)),
             _ => return None,
         };
+        self.part_at(child, asks)
+    }
+
+    /// The part that `child` names, for the operation `asks` on it, or for its value.
+    pub(super) fn part_at(&self, child: &Expr, asks: Option<EndpointOperation>) -> Option<Part> {
         let path = read_path(child)?;
         let Root::Local(root) = path.root else {
             return None;

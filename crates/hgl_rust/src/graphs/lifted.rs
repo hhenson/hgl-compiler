@@ -93,6 +93,9 @@ impl Writer<'_> {
             let result_text = self.piece.expression(body);
             return self.adapt(ports, name, &key, at, result, &result_text);
         }
+        if !self.may_call(id.0, at) {
+            return String::new();
+        }
         self.piece.uses(
             (id.0, id.1, function.of.instance.clone()),
             at,

@@ -52,3 +52,5 @@ hgl-rust: partial
   below the minimum, an absent arrival or an absent departure (#3798).
   Generated nodes can retain that fault in a scalar result for either
   change (#4524). Checked whole-window results remain open.
+- A checked read of a scalar part of an input gives a `result`, at an index that
+  cannot fail itself (#5303).
