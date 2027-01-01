@@ -1175,6 +1175,61 @@ mod tests {
         assert!(!cx.parts.unwrap().has(0));
     }
 
+    /// END-3, TYPE-16i. A part with parts that lost its last value takes all of itself away
+    /// where the change is applied, also what the input never held. A part that keeps a
+    /// value loses only what it lost.
+    #[test]
+    fn a_lost_part_takes_what_it_never_held() {
+        // `struct Tagged { pair: Quote, tag: i64 }`
+        type Tagged = Both<Quote, Both<Leaf<i64>, ()>>;
+        type Change = <Tagged as EntryParts>::Change;
+        const AT: crate::Place = crate::Place {
+            file: "m.hgl",
+            line: 1,
+        };
+        let change = |bid, ask, tag| -> Change {
+            let rest = Both {
+                first: ask,
+                rest: (),
+            };
+            let pair = Both { first: bid, rest };
+            let rest = Both {
+                first: tag,
+                rest: (),
+            };
+            Both { first: pair, rest }
+        };
+        let write = |place: &mut Stamped<InPlace<Tagged>>, now, change| {
+            let mut cx = crate::Cx::ending(now);
+            let mut out = Out::new(place, now);
+            let mut edit = out.edit_parts::<3>(&mut cx);
+            edit.publish(change, AT).unwrap();
+            let parts = edit.parts();
+            let held = [parts.first.first.valid(), parts.first.rest.first.valid()];
+            (
+                held,
+                delta::<Tagged>(&parts).unwrap(),
+                Tagged::forwarded(&parts),
+            )
+        };
+        let given = |value: i64| Moved::Given(value);
+        let (kept, lost) = (|| Moved::Kept, || Moved::Lost);
+        let mut input = Stamped::never(InPlace::default());
+        let mut output = Stamped::never(InPlace::default());
+        write(&mut input, 1, change(given(1), kept(), given(3)));
+        write(&mut output, 1, change(given(1), given(2), given(3)));
+        let pair = change(lost(), kept(), kept());
+        let (_, passed, forwarded) = write(&mut input, 2, pair);
+        let whole = change(lost(), lost(), kept());
+        assert_eq!((&passed, &forwarded), (&whole, &whole));
+        assert_eq!(write(&mut output, 2, passed).0, [false, false]);
+
+        write(&mut input, 3, change(given(1), given(2), kept()));
+        let one = change(lost(), kept(), kept());
+        let seen = write(&mut input, 4, one.clone());
+        assert_eq!(seen, ([false, true], one.clone(), one));
+    }
+
     /// END-4, END-5, CTRL-13. A second walk can lose what the first one gave.
     #[test]
     fn a_later_walk_takes_the_parts_away() {
