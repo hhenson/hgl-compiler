@@ -657,7 +657,7 @@ lowering: done
 hgraph: done
 
 - Delivers a `publish`'s dictionary in the same cycle, or through a feedback one smallest step later. `Cross` compares the far dictionary with the near one, and `Crossed` changes it a step later (`crossing.cpp`). A key with no value crosses at any depth, also where the dictionaries around it have no value (SET-1).
-- Item 7: a window sampled on join (SVC-52) crosses as what it holds, each time one smallest step later, with no delta. Each arrival crosses as an arrival, the first in a nested window of a continuing entry among them. A value that only left by its age crosses as nothing, and leaves the far window of itself.
+- Item 7: a window sampled on join (SVC-52) crosses as what it holds, each time one smallest step later, with no delta. Each arrival crosses as an arrival, the first in a nested window of a continuing entry among them. One that crosses to a window with no value brings what the near one held, and what left it in that cycle (END-9, #4240). A value that only left by its age crosses as nothing, and leaves the far window of itself.
 
 ## SVC-54
 
