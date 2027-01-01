@@ -25,6 +25,7 @@ use super::{
 };
 
 mod crate_tests;
+pub(crate) mod inputs;
 mod runner;
 
 pub(super) use crate_tests::case_limit;
@@ -76,7 +77,7 @@ struct PlannedCase {
 /// Why a case is in the plan. The groups start in this order.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 enum Group {
-    /// The change edits the test.
+    /// The change edits the test, or a program in HGL that it reads ([`inputs`]).
     Edited,
     /// Another test of a changed file.
     File,
@@ -370,14 +371,24 @@ impl Case {
     }
 }
 
-/// List the program's cases of changed files and, where modules of its own
-/// changed, the rest with their distance from those (`near`).
+/// What is asked of one program of the pack.
+struct Wanted<'a> {
+    /// Its index in the pack.
+    program: usize,
+    /// Its changed modules, where it has any: the cases of no changed file are then
+    /// taken too, with their distance from those.
+    near: Option<&'a Vec<Vec<String>>>,
+    /// The cases that read a changed program in HGL.
+    readers: BTreeSet<&'static str>,
+}
+
+/// List the program's cases that are [`Wanted`], those of changed files among them.
 fn discover(
     tree: &Path,
     program: &Program,
     source: &Path,
     files: &ChangedFiles,
-    (index, near): (usize, Option<&Vec<Vec<String>>>),
+    wanted: &Wanted<'_>,
     deadline: Instant,
 ) -> Result<Option<Vec<PlannedCase>>> {
     let expired = || Instant::now() >= deadline;
@@ -415,21 +426,28 @@ fn discover(
         return Ok(None);
     };
     let mut selected = Vec::new();
+    let mut unlisted = wanted.readers.clone();
     for case in cases(&output)? {
         if case.ignore {
             continue;
         }
-        let group = match (case.in_changed_file(files, source, &krate)?, near) {
+        let reads = unlisted.remove(case.name.as_str());
+        let group = match (case.in_changed_file(files, source, &krate)?, wanted.near) {
+            _ if reads => Group::Edited,
             (Some(true), _) => Group::Edited,
             (Some(false), _) => Group::File,
             (None, Some(near)) => Group::Crate(crate_tests::distance(&case.name, near)),
             (None, None) => continue,
         };
         selected.push(PlannedCase {
-            program: index,
+            program: wanted.program,
             name: case.name,
             group,
         });
+    }
+    // Without this a renamed test would leave its programs unchecked and say nothing.
+    if !unlisted.is_empty() {
+        return Err(format!("READERS names tests that are not there: {unlisted:?}").into());
     }
     Ok(Some(selected))
 }
@@ -497,9 +515,18 @@ fn filename_filter(
     )?))
 }
 
-/// The NUL-delimited paths of a raw diff, without those whose mode alone changed.
-fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
-    let mut paths = Vec::new();
+/// The paths of a diff, NUL-delimited. Those whose mode alone changed are in neither.
+#[derive(Debug, Default, PartialEq)]
+struct ContentPaths {
+    /// The files that are there after the change.
+    written: Vec<u8>,
+    /// Those that it took away: a renamed file is here with its old path.
+    removed: Vec<u8>,
+}
+
+/// Read a raw diff.
+fn content_paths(raw: &[u8]) -> Result<ContentPaths> {
+    let mut found = ContentPaths::default();
     let mut fields = raw
         .split(|&byte| byte == 0)
         .filter(|field| !field.is_empty());
@@ -510,11 +537,16 @@ fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
             return Err("unread raw diff entry".into());
         };
         if old != new || status == b"T" {
+            let paths = if status == b"D" {
+                &mut found.removed
+            } else {
+                &mut found.written
+            };
             paths.extend_from_slice(path);
             paths.push(0);
         }
     }
-    Ok(paths)
+    Ok(found)
 }
 
 /// The change of one file, without context.
@@ -568,13 +600,13 @@ pub(super) fn pack_cases(
         "--no-abbrev",
         "-z",
         "--no-renames",
-        "--diff-filter=AMT",
+        "--diff-filter=AMTD",
         base,
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let files = changed_files(&diff, source, |path| patch(base, path))?;
-    documents::pack(tree, source, &diff, |path| patch(base, path))?;
+    let files = changed_files(&diff.written, source, |path| patch(base, path))?;
+    documents::pack(tree, source, &diff.written, |path| patch(base, path))?;
     pack_cases_for_diff(tree, source, pack, &diff, &files, case_limit()?)
 }
 
@@ -582,7 +614,7 @@ fn pack_cases_for_diff(
     tree: &Path,
     source: &Path,
     pack: &Pack,
-    diff: &[u8],
+    diff: &ContentPaths,
     files: &ChangedFiles,
     crate_limit: usize,
 ) -> Result<()> {
@@ -603,12 +635,18 @@ fn pack_cases_for_diff(
     } else {
         crate_tests::changed_modules(source, pack, files)
     };
+    // A test that reads a program has to see that it is gone.
+    let readers = inputs::tests(&[&diff.written[..], &diff.removed].concat(), pack);
     let mut list = |index: usize, program: &Program| -> Result<()> {
         // Each harness gets a fresh allowance within the packer's budget.
         // Both listing commands share that allowance.
         let deadline = listing_deadline(Instant::now(), list_limit, discovery_end);
-        let wanted = (index, near.get(&index));
-        let listed = discover(tree, program, source, files, wanted, deadline)
+        let wanted = Wanted {
+            program: index,
+            near: near.get(&index),
+            readers: readers.get(&index).cloned().unwrap_or_default(),
+        };
+        let listed = discover(tree, program, source, files, &wanted, deadline)
             .map_err(|error| format!("could not discover tests in {}: {error}", program.id()))?;
         if let Some(cases) = listed {
             plan.extend(cases);
@@ -623,7 +661,8 @@ fn pack_cases_for_diff(
     for (index, program) in pack.programs.iter().enumerate() {
         // A bench has a `main` of its own, which lists nothing.
         let listed = !matches!(program.kind.as_str(), "doc" | "bench");
-        if files.is_empty() || !listed || !has_cases(&program.crate_dir) {
+        let reads = readers.contains_key(&index);
+        if (files.is_empty() && !reads) || !listed || !has_cases(&program.crate_dir) {
             continue;
         }
         if Instant::now() >= discovery_end {
@@ -632,7 +671,7 @@ fn pack_cases_for_diff(
         }
         // A source path in a compiled descriptor must contain the file name.
         // This prefilter avoids listing unrelated harnesses, even across crates.
-        if let Some(filter) = &filter {
+        if !reads && let Some(filter) = &filter {
             let binary = fs::read(tree.join(&program.path))
                 .map_err(|error| format!("could not read {}: {error}", program.id()))?;
             if !filter.is_match(&binary) {
@@ -662,7 +701,7 @@ fn pack_cases_for_diff(
         plan.len() - changed,
         start.elapsed()
     );
-    fs::write(tree.join(CHANGED_PATHS), diff)?;
+    fs::write(tree.join(CHANGED_PATHS), &diff.written)?;
     Plan::Compared {
         cases: plan,
         deferred_harnesses,
@@ -1254,12 +1293,16 @@ mod tests {
         let raw = b":100644 100755 aa aa M\0crates/mode.hgl\0\
                     :100644 100755 aa bb M\0crates/both.hgl\0\
                     :000000 100644 00 cc A\0crates/a new.hgl\0\
-                    :100644 120000 dd dd T\0crates/link.hgl\0";
+                    :100644 120000 dd dd T\0crates/link.hgl\0\
+                    :100644 000000 ee 00 D\0crates/old.hgl\0";
         assert_eq!(
             content_paths(raw)?,
-            b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0"
+            ContentPaths {
+                written: b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0".to_vec(),
+                removed: b"crates/old.hgl\0".to_vec(),
+            }
         );
-        assert!(content_paths(b"")?.is_empty());
+        assert_eq!(content_paths(b"")?, ContentPaths::default());
         assert!(content_paths(b":100644 100644 aa bb M\0").is_err());
         Ok(())
     }
@@ -1306,6 +1349,14 @@ mod tests {
             .join("../..")
             .canonicalize()?;
         Ok((pack, source))
+    }
+
+    /// A change that takes no file away.
+    fn written(paths: &[u8]) -> ContentPaths {
+        ContentPaths {
+            written: paths.to_vec(),
+            removed: Vec::new(),
+        }
     }
 
     fn pack_without_harnesses() -> Pack {
@@ -1368,7 +1419,7 @@ mod tests {
         // HGL paths survive even when no Rust file needs hunk discovery.
         let paths = b"README.md\0crates/hgl_build_tool/tests/fixtures/changed/main.hgl\0";
         let files = changed_files(paths, root.path(), |_| unreachable!())?;
-        pack_cases_for_diff(&tree, root.path(), &pack, paths, &files, 2_000)?;
+        pack_cases_for_diff(&tree, root.path(), &pack, &written(paths), &files, 2_000)?;
         assert_eq!(fixture_paths(&tree)?.as_deref(), Some(paths.as_slice()));
         assert_eq!(
             Plan::read(&tree)?,
@@ -1404,7 +1455,7 @@ mod tests {
                 b"@@ -0,0 +1,6 @@\n".to_vec()
             })
         })?;
-        pack_cases_for_diff(&tree, &source, &pack, edited, &files, 2_000)?;
+        pack_cases_for_diff(&tree, &source, &pack, &written(edited), &files, 2_000)?;
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
@@ -1465,6 +1516,65 @@ mod tests {
         Ok(())
     }
 
+    /// #5637: a change of HGL alone plans the test that reads it, which no changed Rust
+    /// file leads to. A name that the program does not list fails the pack.
+    #[test]
+    fn a_reader_of_a_changed_program_is_planned_by_its_name() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (pack, source) = pack_of_this_program(&tree)?;
+        let planned = |readers: &[&'static str]| {
+            let wanted = Wanted {
+                program: 0,
+                near: None,
+                readers: readers.iter().copied().collect(),
+            };
+            let files = ChangedFiles::new();
+            let deadline = Instant::now() + LIMIT;
+            discover(&tree, &pack.programs[0], &source, &files, &wanted, deadline)
+        };
+        let reader = "test_pack::changed::fixture::earlier_in_discovery_order";
+        assert_eq!(
+            planned(&[reader])?,
+            Some(vec![PlannedCase {
+                program: 0,
+                name: reader.into(),
+                group: Group::Edited,
+            }])
+        );
+        let error = planned(&[reader, "gone"]).unwrap_err().to_string();
+        assert!(error.contains(r#"{"gone"}"#), "{error}");
+        Ok(())
+    }
+
+    /// #5637: a program that a change deletes, or moves and so deletes at its old path, has
+    /// the planner ask for the test that reads it.
+    #[test]
+    fn a_removed_program_asks_for_the_test_that_reads_it() -> Result<()> {
+        let reader = &inputs::READERS[0];
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (mut pack, source) = pack_of_this_program(&tree)?;
+        // This program has the name of the reader's, and does not list the reader.
+        let named = Path::new("target/debug").join(reader.program);
+        fs::rename(tree.join(&pack.programs[0].path), tree.join(&named))?;
+        pack.programs[0].path = named;
+
+        let old = ":100644 000000 aa 00 D\0\
+                   crates/hgl_rust_driver/tests/goldens/recordings/recordings.hgl\0";
+        let new = ":000000 100644 00 aa A\0crates/hgl_rust_driver/tests/moved.hgl\0";
+        for raw in [old.to_owned(), format!("{old}{new}")] {
+            let diff = content_paths(raw.as_bytes())?;
+            let files = changed_files(&diff.written, &source, |_| unreachable!())?;
+            let planned = pack_cases_for_diff(&tree, &source, &pack, &diff, &files, 0);
+            let error = planned.unwrap_err().to_string();
+            assert!(error.contains(&format!("{{{:?}}}", reader.test)), "{error}");
+        }
+        // Nothing else of such a change does.
+        let diff = content_paths(new.as_bytes())?;
+        pack_cases_for_diff(&tree, &source, &pack, &diff, &ChangedFiles::new(), 0)
+    }
+
     /// #5287: a source file without tests, alone and with an edited test.
     #[test]
     fn a_source_change_plans_the_tests_of_its_crate_nearest_first() -> Result<()> {
@@ -1473,7 +1583,7 @@ mod tests {
         let (pack, source) = pack_of_this_program(&tree)?;
         let plan = |paths: &[u8], limit| {
             let files = changed_files(paths, &source, |_| Ok(b"@@ -0,0 +1,6 @@\n".to_vec()))?;
-            pack_cases_for_diff(&tree, &source, &pack, paths, &files, limit)?;
+            pack_cases_for_diff(&tree, &source, &pack, &written(paths), &files, limit)?;
             let Plan::Compared {
                 cases,
                 beyond_count,
