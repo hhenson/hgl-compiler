@@ -21,6 +21,13 @@ pub enum Tenor {
     BusinessDays(i64),
 }
 
+/// It only fills a local until its first value.
+impl Default for Tenor {
+    fn default() -> Self {
+        Self::Moves { months: 0, days: 0 }
+    }
+}
+
 impl Tenor {
     /// TEN-1: the count for core's business-day candidates, or null.
     #[inline]

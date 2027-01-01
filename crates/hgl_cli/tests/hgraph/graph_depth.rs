@@ -129,6 +129,12 @@ fn graph_calls_past_the_bound_fail_without_a_crash_on_the_sdk() {
     let file = write(&root, "audit.graph_depth.hgl", GRAPHS);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     assert!(
         stdout.ends_with("executable cases: 2 passed, 13 failed, 0 not run\n"),
         "{stdout}\n{}",
@@ -205,6 +211,12 @@ fn layouts_past_the_bound_fail_at_the_call_on_the_sdk() {
     let file = write(&root, "audit.rounds.hgl", ROUNDS);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     assert!(
         stdout.ends_with("executable cases: 1 passed, 2 failed, 0 not run\n"),
         "{stdout}\n{}",
@@ -245,6 +257,12 @@ fn a_large_graph_that_never_ends_fails_without_a_crash_on_the_sdk() {
     let file = write(&root, "audit.large_graph.hgl", &source);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     let call_line = source
         .lines()
         .position(|row| row.contains("f(a299)"))
@@ -288,6 +306,12 @@ fn a_timed_test_wires_as_deep_as_any_on_the_sdk() {
         &[],
     );
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     assert!(
         reason(&stdout, "audit.timed_depth::never_ended")
             .contains("graph.depth_limit: graph calls are wired one inside another past"),

@@ -41,6 +41,13 @@ hgraph: partial
 - Emits strict dictionary reads and the result forms in ERR-6. The private `_dict_get` binding uses the two-argument read's result provider, preserving a held null. The three-argument `get` is Core's body, which calls `_dict_get`.
 - Left: Emit the dictionary `getitem_` call for brackets (#1283).
 
+hgl-rust: partial
+
+- Value code reads an ordinary dictionary: a success with the value, a held null too, or
+  `value.missing_key` as data. Any value that value code holds can be the success. Tests:
+  `a_dictionary_read_gives_a_result`.
+- Left: a lifted read without a fallback (#5517).
+
 ## IDX-5
 
 analyser: partial
@@ -125,3 +132,11 @@ analyser: partial
 hgraph: done
 
 - Calls the natives of `slices.h` through core's candidates. Tests: `slices_tests.cpp`, `demo.called_slices`, `demo.graph_slices`.
+
+hgl-rust: partial
+
+- Value code slices a `str` and a `bytes`. Over a connection `slice(text, 0, 1)` takes its
+  ends, its step and `closed` as settings. Tests: `hgl_value_rules` against the cases of
+  `slices_tests.cpp`, `a_slice_takes_its_ends`.
+- Left: a slice of a list, whose walk is written and whose entries core takes by a list
+  comprehension (#5306), and a lifted slice with an end of `i64?` (#5517).

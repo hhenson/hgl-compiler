@@ -28,27 +28,15 @@ fn a_trigger_writes_its_lines() {
 }
 
 /// IDX-8, FN-3, FN-6: two equal reads of a property are one connection, so two equal calls
-/// of a sink on them are one sink, with one state. hgraph makes two of each
-/// (hgl-compiler#5530), which `OPEN.md` of hgl-rust lists in its part D with this program.
+/// of a sink on them are one sink, with one state, and it writes once in a cycle. The owner
+/// ruled this the right result (#5311). hgraph writes twice, which is a fault of that target
+/// (hgl-compiler#5530), so `signals_on_the_sdk` holds it to the record and not to these
+/// lines. `OPEN.md` of hgl-rust lists the difference in its part D.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn equal_reads_of_a_property_feed_one_sink() {
-    let source = r#"module m
-fn seen(month: i64) {
-    state n: i64 = 0
-    when {
-        n += 1
-        write(format("{} {}\n", n, month))
-    }
-}
-fn twice(trade: date) -> date {
-    seen(trade.month)
-    seen(trade.month)
-    return trade
-}
-test reads { assert eval twice([@2024-02-28, @2024-02-29]) == [@2024-02-28, @2024-02-29] }
-"#;
-    let output = streams(source, "m::reads");
+    let source = include_str!("../../../tests/goldens/signals/signals.hgl");
+    let output = streams(source, "demo.signals::equal_reads_feed_one_sink");
     assert_eq!(output.stdout, b"1 2\n2 2\n", "{output:?}");
 }
 

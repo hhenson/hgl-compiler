@@ -105,3 +105,9 @@ cell 0 59
 cell 1 30
 ended
 passed
+test demo.signals::equal_reads_feed_one_sink
+eval 134
+cell 0 28
+cell 1 29
+ended
+passed

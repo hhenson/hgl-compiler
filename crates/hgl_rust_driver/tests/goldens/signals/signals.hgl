@@ -114,3 +114,22 @@ test properties {
     assert eval month([@2024-02-28, _, @2024-02-29]) == [2, _, 2]
     assert eval minute([@1969-12-31T23:59:30Z, @2024-02-29T09:30:00Z]) == [59, 30]
 }
+
+fn seen(month: i64) {
+    state n: i64 = 0
+    when {
+        n += 1
+        write(format("{} {}\n", n, month))
+    }
+}
+# FN-3, IDX-8: the two reads are one connection, so the two calls are one sink, which
+# writes once in a cycle. hgraph writes twice, which is its fault (hgl-compiler#5530).
+fn twice(trade: date) -> i64 {
+    seen(trade.month)
+    seen(trade.month)
+    return trade.day
+}
+
+test equal_reads_feed_one_sink {
+    assert eval twice([@2024-02-28, @2024-02-29]) == [28, 29]
+}

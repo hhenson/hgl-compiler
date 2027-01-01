@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 
 use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+use hgl_value_rules::tenors::Tenor;
 
 use crate::memory::{Frame, Link, Slab, Stored};
 use crate::numbers::ByNumber;
@@ -79,9 +80,10 @@ macro_rules! given {
 
 // TYPE-2. Calendar values contain only an integer. Like the other scalars,
 // they can move between frames without retaining a reference to either.
-given!(scalars: (), CmpResult, bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration);
+// TYPE-17. A tenor has two integers. No connection carries one: a node keeps it.
+given!(scalars: (), CmpResult, bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration, Tenor);
 given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
-    std::sync::Arc<dyn crate::refs::AnyKey>);
+    std::sync::Arc<dyn crate::refs::AnyKey>, std::collections::BTreeSet<(i64, u32)>);
 
 // SAFETY: the same requirements as `Stored`.
 unsafe impl<T: Stored> Part for T {}

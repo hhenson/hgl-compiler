@@ -243,6 +243,16 @@ impl<T> From<Result<T, Fault>> for Outcome<T> {
 }
 
 impl<T> Outcome<T> {
+    /// TYPE-7, OPS-7. What a number converts to: its member. One that no member of
+    /// the enum has gives a failure, in hgraph's words.
+    pub fn numbered(member: Option<T>) -> Self {
+        let none = || {
+            let message = Str::from("no enum member has that number");
+            CapturedError::made(message, Some(Str::from("convert.invalid")))
+        };
+        member.map_or_else(|| Self::Err(none()), Self::Ok)
+    }
+
     /// `is_ok(..)` (ERR-3).
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok(_))
@@ -378,6 +388,20 @@ mod tests {
         assert_eq!(failure.reported_code(), None);
         let said = "error.hgl:7: an error with no code, in run of `fails`: no price";
         assert_eq!(failure.to_string(), said);
+    }
+
+    /// OPS-7: a number of no member is data, and has its code where it is raised.
+    #[test]
+    fn a_number_of_no_member_is_a_failed_conversion() {
+        assert_eq!(Outcome::numbered(Some(4)), Outcome::Ok(4));
+        let failure = Outcome::<i64>::numbered(None);
+        let fault = failure.clone().taken(AT).unwrap_err();
+        assert_eq!(
+            (fault.reported_code(), fault.at),
+            (Some("convert.invalid"), AT)
+        );
+        let said = failure.proved_error().message();
+        assert_eq!(said.as_str(), "no enum member has that number");
     }
 
     /// ERR-2, ERR-15: the forms that a place takes of a result.
