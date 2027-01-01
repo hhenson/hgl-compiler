@@ -278,6 +278,7 @@ impl Wiring {
     /// The first failure of the graph's construction.
     pub fn failure(&self) -> Option<Failure> {
         self.fault
+            .clone()
             .map(|fault| Failure::new(fault, GRAPH, Phase::Build))
     }
 }
