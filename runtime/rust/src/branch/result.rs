@@ -11,7 +11,7 @@
 //! only what the branch published or lost is copied.
 
 use super::*;
-use crate::composite::{Both, InPlace, Placed, Row};
+use crate::composite::{Both, EntryParts, InPlace, Placed, Row};
 use crate::memory::Spot;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
@@ -53,9 +53,9 @@ impl Told {
     }
 }
 
-/// The output by which a selection gives its branch's result: a scalar, a set or a
-/// dictionary of some, or a composite with its parts in place. The engine alone
-/// implements it.
+/// The output by which a selection gives its branch's result: a scalar or a nullable
+/// one, an `atomic` composite, a set or a dictionary, or a composite with its parts in
+/// place. The engine alone implements it.
 pub trait BranchResult: Stored + Default {
     /// Where the result lies in the branch.
     #[doc(hidden)]
@@ -149,7 +149,7 @@ impl<V: Single> BranchResult for V {
     }
 }
 
-/// Values that are copied whole. The brackets hold the generic parameters.
+/// Implements [`Single`] for types that are published whole.
 macro_rules! wholes {
     ($([$($of:tt)*] $ty:ty),* $(,)?) => {$(
         impl<$($of)*> Single for $ty {
@@ -163,35 +163,61 @@ macro_rules! wholes {
         }
     )*};
 }
+macro_rules! scalars {
+    ($($ty:ty),*) => {
+        wholes!($([] $ty),*);
+        // TYPE-14, TYPE-15. A null is a value: a branch that publishes one gives it, and
+        // one that has published nothing gives nothing.
+        wholes!($([] Option<$ty>),*);
+    };
+}
+scalars!(
+    i64,
+    bool,
+    f64,
+    Str,
+    Member,
+    Date,
+    TimeOfDay,
+    DateTime,
+    CivilDateTime,
+    Duration
+);
+// TYPE-9. The last two are the value of an `atomic` composite.
 wholes!(
     [] (),
-    [] i64,
-    [] bool,
-    [] f64,
-    [] Str,
-    [] Member,
     [] CmpResult,
-    [] Date,
-    [] TimeOfDay,
-    [] DateTime,
-    [] CivilDateTime,
-    [] Duration,
     [] CapturedError,
     [T: Stored + Clone] Outcome<T>,
-    [T: Stored + Clone] Option<T>,
+    [A: Stored + Default + Clone, B: Stored + Default + Clone] Both<A, B>,
+    [T: Stored + Default + Clone, const N: usize] Row<T, N>,
 );
 
-impl<K: Key, V: Stored + Clone> Single for Dict<K, V> {
-    const HAS_KEYS: bool = true;
+/// Implements [`Single`] for a dictionary, whose entries `$retain` copies.
+macro_rules! dictionaries {
+    ($([$($of:tt)*] $ty:ty, $retain:ident);* $(;)?) => {$(
+        impl<$($of)*> Single for $ty {
+            const HAS_KEYS: bool = true;
 
-    fn copy(input: In<'_, Self>, ticked: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
-        out.retain_dict(input, ticked, entering) == News::Keys
-    }
+            fn copy(
+                input: In<'_, Self>,
+                ticked: bool,
+                entering: bool,
+                out: &mut Out<'_, Self>,
+            ) -> bool {
+                out.$retain(input, ticked, entering) == News::Keys
+            }
 
-    fn lose(out: &mut Out<'_, Self>) -> bool {
-        out.lose_dict() == News::Keys
-    }
+            fn lose(out: &mut Out<'_, Self>) -> bool {
+                out.lose_dict() == News::Keys
+            }
+        }
+    )*};
 }
+dictionaries!(
+    [K: Key, V: Stored + Clone] Dict<K, V>, retain_dict;
+    [K: Key, P: EntryParts] Dict<K, InPlace<P>>, retain_entries;
+);
 
 impl<K: Key> Single for Set<K> {
     fn copy(input: In<'_, Self>, _: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {

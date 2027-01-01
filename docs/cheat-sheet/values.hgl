@@ -445,6 +445,18 @@ test nullable_collection_children {
     assert eval optional_entry(book: [{"bid": 4}, null, {"bid": 9}]) == [4, _, 9]
 }
 
+# TYPE-9, TIME-9: each position of a list of optional quotes has its own null.
+fn first_ask(quotes: list<Quote?>) -> i64 => quotes[0].ask
+fn first_of_two(quotes: list<Quote?, 2>) -> i64 => quotes[0].ask
+fn quotes_complete(quotes: list<Quote?>) -> bool { when { return all_valid(quotes) } }
+
+test optional_quotes_in_a_list {
+    let quote = Quote(bid: 1, ask: 3)
+    assert eval first_ask(quotes: [[quote, null], [null, quote], [quote]]) == [3, _, 3]
+    assert eval first_of_two(quotes: [[quote, null], [null, quote], [quote, quote]]) == [3, _, 3]
+    assert eval quotes_complete(quotes: [[], [null], [quote, null]]) == [true, true, true]
+}
+
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
 fn optional_ask(q: Quote?) -> i64 {
@@ -1065,6 +1077,21 @@ fn shape_trio<T>(const input: T, const squared: bool) -> ShapeTrio<Shape> {
     return trio
 }
 fn mixed_trio() -> ShapeTrio<Shape> => shape_trio(1, true)
+
+struct Tagged<T> : Shape { tag: T }
+fn tagged_trio<T>(const input: T) -> ShapeTrio<Shape> {
+    let later = if picks_shape(input) { any_shape() }
+    let trio = ShapeTrio(
+        first: Tagged(area: 1.0, tag: 0.5),
+        second: {
+            let side = 3.0
+            Tagged(area: side * side, tag: 1)
+        },
+        third: later,
+    )
+    return trio
+}
+fn whole_tag_trio() -> ShapeTrio<Shape> => tagged_trio(1)
 
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
 const fn is_round<T>(shape: T, round: bool = T is Round) -> bool => round

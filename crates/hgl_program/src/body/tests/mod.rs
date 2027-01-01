@@ -23,16 +23,22 @@ use crate::ParsedFile;
 
 /// The fixtures, each `goldens/NAME.hgl` with its golden `goldens/NAME.txt`.
 const GOLDENS: [(&str, &str); 10] = [
-    ("worked_example", include_str!("goldens/worked_example.hgl")),
-    ("declarations", include_str!("goldens/declarations.hgl")),
-    ("expressions", include_str!("goldens/expressions.hgl")),
-    ("statements", include_str!("goldens/statements.hgl")),
-    ("types", include_str!("goldens/types.hgl")),
-    ("application", include_str!("goldens/application.hgl")),
-    ("recovery", include_str!("goldens/recovery.hgl")),
-    ("documentation", include_str!("goldens/documentation.hgl")),
-    ("services", include_str!("goldens/services.hgl")),
-    ("keys", include_str!("goldens/keys.hgl")),
+    (
+        "worked_example",
+        include_str!("../goldens/worked_example.hgl"),
+    ),
+    ("declarations", include_str!("../goldens/declarations.hgl")),
+    ("expressions", include_str!("../goldens/expressions.hgl")),
+    ("statements", include_str!("../goldens/statements.hgl")),
+    ("types", include_str!("../goldens/types.hgl")),
+    ("application", include_str!("../goldens/application.hgl")),
+    ("recovery", include_str!("../goldens/recovery.hgl")),
+    (
+        "documentation",
+        include_str!("../goldens/documentation.hgl"),
+    ),
+    ("services", include_str!("../goldens/services.hgl")),
+    ("keys", include_str!("../goldens/keys.hgl")),
 ];
 
 /// #1492: a node's children are asked of once each, and those not yet taken

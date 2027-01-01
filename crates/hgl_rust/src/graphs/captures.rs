@@ -171,7 +171,10 @@ impl Writer<'_> {
         }
         // ERR-17. A failure as it is built leaves the closure.
         let left = match result {
-            Some(_) => format!("return {};", self.nothing(result, capture.at)),
+            Some(ty) => {
+                let silent = self.nothing(std::slice::from_ref(ty), capture.at);
+                format!("return {silent};")
+            }
             None => "return;".to_owned(),
         };
         let apart = self.taken_apart(result, capture.at);

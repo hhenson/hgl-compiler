@@ -21,7 +21,7 @@ use hgl_lower::types::{fields_of, fixed_list_size};
 use hgl_lower::wire::shape::abstract_type;
 
 use crate::collections::{Entries, Keyed};
-use crate::graphs::{CMP, scalar_type};
+use crate::graphs::{CMP, scalar_type, single_type};
 use crate::windows::Window;
 
 /// Where the engine has the types.
@@ -55,6 +55,23 @@ impl Shape {
         let mut leaves = LEAVES;
         let shape = Self::composite(program, ty, &mut leaves)?;
         (shape.depth() <= DEPTH).then_some(shape)
+    }
+
+    /// Whether the engine can have all of `parts`, the results of one selection, as the
+    /// members of one composite: it is held to the size of any other.
+    pub(crate) fn fits(parts: impl Iterator<Item = Self>) -> bool {
+        let whole = Self::Members(parts.collect());
+        whole.depth() <= DEPTH && whole.size() <= LEAVES
+    }
+
+    /// How many leaves it has. Each shape that it is made of was counted before, so
+    /// neither this nor a sum of them overflows.
+    fn size(&self) -> usize {
+        match self {
+            Self::Leaf(_) => 1,
+            Self::Members(members) => members.iter().map(Self::size).sum(),
+            Self::List(element, length) => element.size() * length,
+        }
     }
 
     fn composite(program: &Program, ty: &Type, leaves: &mut usize) -> Option<Self> {
@@ -216,12 +233,13 @@ pub(crate) fn together(parts: impl DoubleEndedIterator<Item = String>) -> String
     })
 }
 
-/// TYPE-14. A nullable scalar is a single wire with a nullable payload.
+/// TYPE-14. A nullable scalar or enum is a single wire with a nullable payload: its
+/// `None` is a null that was published, and a wire with no value has no payload at all.
 pub(crate) fn nullable_scalar(ty: &Type) -> Option<String> {
     let Type::Nullable(inner) = ty else {
         return None;
     };
-    let scalar = scalar_type(inner).filter(|&name| name != CMP)?;
+    let scalar = single_type(inner).filter(|&name| name != CMP)?;
     Some(format!("::std::option::Option<{scalar}>"))
 }
 
@@ -243,13 +261,14 @@ pub(crate) fn failure_type(ty: &Type) -> Option<String> {
     }
 }
 
-/// The Rust type of what one connection of `ty` carries: a scalar, an `error`, a window, a set or
-/// a dictionary of some, a dictionary of composites, or the plain value of an `atomic`
+/// The Rust type of what one connection of `ty` carries: a scalar, an enum, a nullable of
+/// one, an `error` or a `result`, a window, a set or a dictionary of some, a dictionary of
+/// composites, or the plain value of an `atomic`
 /// composite (TYPE-9). `None` for a type that is not written, and for a composite,
 /// which is a connection for each part.
 pub(crate) fn port_type(program: &Program, ty: &Type) -> Option<String> {
-    if let Some(scalar) = scalar_type(ty) {
-        return Some(scalar.to_string());
+    if let Some(single) = single_type(ty) {
+        return Some(single.to_string());
     }
     if let Some(nullable) = nullable_scalar(ty) {
         return Some(nullable);

@@ -137,6 +137,56 @@ fn a_read_in_stop_does_not_disqualify_staging() {
     ));
 }
 
+/// TIME-7, END-11: parts that no two writes share are each written once, so they
+/// publish as they are made. A part written twice, one within another, one that is
+/// also cleared and a part beside the whole are held.
+#[test]
+fn writes_of_parts_that_stand_apart_do_not_stage() {
+    let cases = [
+        ("two_fields", "out.tag = step\nout.pair.a = step", false),
+        ("a_field_twice", "out.tag = step\nout.tag = step + 1", true),
+        (
+            "within_another",
+            "out.pair = Pair(a: 1, b: 2)\nout.pair.a = step",
+            true,
+        ),
+        (
+            "written_and_cleared",
+            "out.tag = step\ninvalidate(out.tag)",
+            true,
+        ),
+        ("one_clear", "invalidate(out.tag)", false),
+        (
+            "two_clears",
+            "invalidate(out.tag)\ninvalidate(out.pair)",
+            true,
+        ),
+        (
+            "beside_the_whole",
+            "out = Row(tag: 1, pair: Pair(a: 1, b: 2))\nout.tag = step",
+            true,
+        ),
+        (
+            "on_two_paths",
+            "if step > 0 { return Row(tag: 1, pair: Pair(a: 1, b: 2)) }\nout.tag = step\nout.pair.a = step",
+            false,
+        ),
+        ("in_a_loop", "for x in [1, 2] { out.tag = x }", true),
+    ];
+    let mut source =
+        "module m\nstruct Pair {\n    a: i64\n    b: i64\n}\nstruct Row {\n    tag: i64\n    pair: Pair\n}\n"
+            .to_string();
+    for (name, body, _) in cases {
+        source.push_str(&format!(
+            "fn {name}(step: i64) -> Row {{\n    inject out\n    when {{ {body} }}\n}}\n"
+        ));
+    }
+    let staged = stages_each(&source, cases.map(|(name, ..)| name));
+    for ((name, _, expected), staged) in cases.into_iter().zip(staged) {
+        assert_eq!(staged, expected, "{name}");
+    }
+}
+
 /// TIME-7, TIME-9, GEN-20: a read of `out` counts nothing, by a native too, and
 /// an assignment to an entry of it is a write.
 #[test]

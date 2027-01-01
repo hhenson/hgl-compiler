@@ -158,6 +158,7 @@ static FAMILIES: &[&dyn Family] = &[
     &super::activity::Activity,
     &super::lifting::Lifting,
     &super::lists::Lists,
+    &super::parts::Parts,
     &super::scalars::Scalars,
     &super::tests::Tests,
     &super::sources::Sources,

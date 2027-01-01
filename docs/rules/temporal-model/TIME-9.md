@@ -56,6 +56,7 @@ hgraph: partial
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
 - A nullable list or dictionary keeps its positions or entries. A graph selects them from the held port. A hook that reads one through null raises `value.null` (`demo.nullable_collections`, #2587, #2351).
+- A position of a list that is a nullable struct or tuple keeps its own null and children, and a list with another valid position stays `all_valid` without it (`demo.nullable_list_rows`, #1604).
 - A nullable struct or tuple has a child for each part. One ticks alone, a published null invalidates each valid child and wakes what reads it with `modified` false, and a value read through the null raises `value.null` (#1605, #3935). Tests: `demo.nullable_children`, `demo.nullable_ports`, `demo.graph_slices`.
 - `valid` and `all_valid` of a list ask each position by its own form: a struct that a
   write reached and that holds no value is not valid (#2081).

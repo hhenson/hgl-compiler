@@ -40,11 +40,6 @@ enum Way {
 }
 
 impl Writer<'_> {
-    /// Whether `local` is an ordinary value that a statement can change.
-    fn changeable(&self, local: LocalId) -> bool {
-        matches!(self.bindings[local].role, Role::Plain | Role::Cell)
-    }
-
     /// FN-15, LIST-1, LIST-2, COLL-4, COLL-8. A call of a native that changes the local in
     /// its first argument. What it is given is evaluated before the place is looked up.
     pub(super) fn change_place(
@@ -61,8 +56,8 @@ impl Writer<'_> {
         // FN-15. Lowering keeps a mutable argument as a typed place.
         let local = place.value.expression().and_then(|expr| expr.named_local());
         let held = self.repr(&place.value.ty);
-        let local = local
-            .filter(|&local| self.changeable(local) && self.repr(&self.bindings[local].ty) == held);
+        let local =
+            local.filter(|&local| self.plain(local) && self.repr(&self.bindings[local].ty) == held);
         let (Some(local), Pass::Place { .. }, Some(held)) = (local, place.pass, held) else {
             return self.missing(call.site, format_args!("this place in a call of `{name}`"));
         };
@@ -175,7 +170,7 @@ impl Writer<'_> {
     ) -> String {
         let whole = &self.bindings[local].ty;
         let what = format!("an assignment to this part of a local of the type `{whole}`");
-        let Some(mut held) = self.repr(whole).filter(|_| self.changeable(local)) else {
+        let Some(mut held) = self.repr(whole).filter(|_| self.plain(local)) else {
             return self.missing(at, what);
         };
         let (outer, tab) = (indent(depth), indent(depth + 1));

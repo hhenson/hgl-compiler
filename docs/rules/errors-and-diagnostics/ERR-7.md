@@ -89,6 +89,6 @@ hgl-rust: partial
   scalar, an enum, a nullable, an `error`, a `result`, a struct, a tuple, a fixed list, a
   set or a dictionary of scalars as the result, or none (`graphs::captures`, #5191). One
   can stand in a branch, in a member and in another, and a branch takes either connection.
-  Tests: `captures_tests`, `generated::captures`.
+  Tests: `tests::captures`, `generated::captures`.
 - Left: a window taken or given, a dictionary of structs or an `atomic` as the result, an
   input given to a `ref` parameter, and a function written in place that reads a capture.

@@ -15,10 +15,12 @@
 //! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
-//!   an `if` or a `switch` over a connection in `graphs::branches`, a `map` over
-//!   dictionaries in `graphs::maps`, and a `capture` in `graphs::captures`.
+//!   an `if` or a `switch` over a connection in `graphs::branches`, one with several
+//!   results in `graphs::results`, a `map` over dictionaries in `graphs::maps`, and a
+//!   `capture` in `graphs::captures`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
-//! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
+//! - `nodes`: a written node's interface, guards and hooks. What it keeps is written in
+//!   `nodes::cells`. A call of `format` is
 //!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
 //!   a part of an input or a value put together in `nodes::parts`, and what is read
 //!   and published of a set or a dictionary in `nodes::keyed`, and what changes a local in
@@ -32,39 +34,17 @@
 //!
 //! It reads no expression and no callee of the typed tree (`tests/boundary.rs`).
 
-#[cfg(test)]
-mod branches_tests;
-#[cfg(test)]
-mod captures_tests;
 mod collections;
-#[cfg(test)]
-mod collections_tests;
 mod composites;
-#[cfg(test)]
-mod composites_tests;
-#[cfg(test)]
-mod format_tests;
 mod graphs;
-#[cfg(test)]
-mod maps_tests;
 mod names;
 mod natives;
 mod nodes;
-#[cfg(test)]
-mod ordinary_tests;
 mod program;
-#[cfg(test)]
-mod reductions_tests;
 pub mod runtime;
-#[cfg(test)]
-mod sources_tests;
-#[cfg(test)]
-mod structs_tests;
 #[cfg(test)]
 mod tests;
 mod windows;
-#[cfg(test)]
-mod windows_tests;
 
 use std::time::Duration;
 

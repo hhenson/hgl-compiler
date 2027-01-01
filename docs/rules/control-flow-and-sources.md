@@ -271,7 +271,7 @@ analyser: partial
 
 lowering: partial
 
-- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
+- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426). That of a hook has the same beside the typed statement (#5200).
 - A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
   A covered default contributes no exit or assignment, including to an
   enclosing temporal selection. Its writes still wire within the default
@@ -303,6 +303,7 @@ hgl-rust: partial
 
 - A scalar value function evaluates its selector once and tests labels in order. An unmatched selector with no default raises `switch.unmatched`.
 - A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed. An unmatched value fails at the `switch`.
+- A `switch` in a hook of a node does as one in a value function, and each arm can publish and leave (#5200).
 - Left: a graph `switch` over an ordinary value.
 
 ## CTRL-7
@@ -539,13 +540,15 @@ hgl-rust: partial
   ownership without requiring cloneable leaves
   (`moving_reader_keeps_the_quote_before_edits`,
   `moving_reader_accepts_opaque_fixed_outputs`, #4547).
+- A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
+  an entry only the parts that ticked tick, and a new branch gives each part that it has
+  (`results.hgl`, #5200).
 - A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
   change of branch each part and key of the new result ticks, and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
-- Left: a result that is a nullable, a dictionary of structs, a growing list, an `atomic`, a
-  window or a reference.
+- Left: a result that is a nullable composite, a growing list, a window or a reference.
 
 ## CTRL-14
 
@@ -579,11 +582,12 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A branch gives one `var`, or the graph's result. A `var` that each path replaces before a
+- A branch gives each `var` that it assigns, or the graph's result. Several are the parts of one
+  composite, and each ticks alone (#5200). A `var` that each path replaces before a
   read keeps no producer (FN-3).
 - A bare graph return leaves struct fields silent, including nested fields
   (TIME-9, TST-7, #4830).
-- Left: a selection that gives more than one connection.
+- Left: a set or a dictionary among several results.
 
 ## CTRL-15
 
@@ -741,7 +745,7 @@ hgraph: done
 hgl-rust: partial
 
 - A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`.
-- Left: `clock`, `logger` and `global_state` in a source, a cell or a setting that is no scalar, an `expect` line, and a result that is a window of a duration over lists, sets or dictionaries.
+- Left: `clock`, `logger` and `global_state` in a source, a setting that is no scalar, an `expect` line, and a result that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 
