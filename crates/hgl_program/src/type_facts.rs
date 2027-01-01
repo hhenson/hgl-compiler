@@ -78,7 +78,32 @@ pub fn plain_value_type(ty: &Type) -> bool {
 /// value, and asks `matches` only of what none of those is. So a predicate
 /// that looks for one of those composite values itself never sees it.
 pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) -> bool) -> bool {
-    let nested = |value: &ConstantValue| contains_query(value, matches);
+    contains_leaf(value, matches, true)
+}
+
+/// UNIT-13: a computed byte string is complete. Its source name serves
+/// only to compare it with other references to that constant.
+pub fn contains_unresolved_leaf(value: &ConstantValue) -> bool {
+    contains_leaf(
+        value,
+        &|leaf| {
+            matches!(
+                leaf,
+                ConstantValue::Named { .. }
+                    | ConstantValue::Unknown
+                    | ConstantValue::Parameter { .. }
+            )
+        },
+        false,
+    )
+}
+
+fn contains_leaf(
+    value: &ConstantValue,
+    matches: &dyn Fn(&ConstantValue) -> bool,
+    follow_octets: bool,
+) -> bool {
+    let nested = |value: &ConstantValue| contains_leaf(value, matches, follow_octets);
     match value {
         ConstantValue::Boxed(ty, value, _) => {
             nested(value) || ty.any_part(&|_| false, &|c| nested(&c.value))
@@ -88,6 +113,7 @@ pub fn contains_query(value: &ConstantValue, matches: &dyn Fn(&ConstantValue) ->
                 || ty.any_part(&|_| false, &|c| nested(&c.value))
         }
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
+        ConstantValue::Octets { .. } if !follow_octets => false,
         ConstantValue::BoxRead(_, operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)

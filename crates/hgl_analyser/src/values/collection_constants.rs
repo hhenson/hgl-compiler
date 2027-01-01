@@ -521,7 +521,10 @@ impl Typer<'_> {
         select: CompareConstants,
     ) -> Option<ConstantValue> {
         // EXPR-9, UNIT-13: a value call on constants can repeat a literal.
-        let value = self.checked_value(node, Some(ty)).ok()?;
+        let value = match self.checked_value(node, Some(ty)) {
+            Err(crate::constant::Fault::NotConstant) => self.computed_instance_key(node, ty)?,
+            read => read.ok()?,
+        };
         // GEN-7l: on replay a named struct can now decide a key's
         // conditional. Use the instance's candidates before checking repeats.
         Some(crate::constant::fold_instance_operation(
@@ -597,6 +600,9 @@ impl Typer<'_> {
         if let Ok(read) = self.typed_field_initializer(node, expected, &origin.generics, &map)
             && let Ok(value) = crate::constant::fit(read, Some(expected), program)
             && crate::constant::worked_out(&value)
+            // TYPE-25: nested constructors must use the same record
+            // identities as their explicitly supplied counterparts.
+            && !crate::constant::contains_record(&value)
             && !value.is_box_projection()
         {
             return Some(Rc::new(KeyValue::Leaf(value)));
@@ -694,7 +700,9 @@ impl Typer<'_> {
             // decides may repeat another in the instance.
             self.defer_value_check(&value, node);
             let at = node.at();
-            if let Some(first) = written.repeats(None, &value, at) {
+            if let Some(first) = written.repeats(None, &value, at)
+                && !self.modes.skipped(at)
+            {
                 let report = kind.report(first, at);
                 // ERR-9: a required constant may already have reported
                 // this pair of occurrences before the expression read.
