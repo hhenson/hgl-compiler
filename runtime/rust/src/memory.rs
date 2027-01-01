@@ -44,9 +44,10 @@ pub(crate) use link::{Link, Node, Spot};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
+use crate::config::Settings;
 use crate::outer::Up;
 pub(crate) use crate::places::LayoutId;
-use crate::places::{BLOCK_ALIGN, frame_place};
+use crate::places::{BLOCK_ALIGN, Slots, frame_place};
 pub use crate::wakes::Wakes;
 
 /// What a use of an offset on a frame of another layout reports.
@@ -167,6 +168,8 @@ const STARTED: u64 = size_of::<Time>() as u64;
 /// The places of the values in the frames of one graph.
 pub(crate) struct Layout {
     id: LayoutId,
+    /// The blocks of a slab of these frames.
+    slots: Slots,
     /// How many due words a frame has.
     words: u32,
     /// The bytes used, at most 4 GiB.
@@ -178,10 +181,11 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// A layout with no value.
-    pub(crate) fn new() -> Self {
+    /// A layout with no value. A slab of its frames has the blocks of `settings`.
+    pub(crate) fn new(settings: Settings) -> Self {
         Layout {
             id: LayoutId::next(),
+            slots: Slots::new(settings.slab_first_slots, settings.slab_block_slots),
             words: 0,
             size: STARTED,
             places: Vec::new(),

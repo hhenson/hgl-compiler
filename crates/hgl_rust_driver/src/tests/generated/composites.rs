@@ -76,7 +76,9 @@ test runs {
 fn fields_of_each_kind_go_everywhere() {
     // The check of changed fixtures reads this file, so what the analyser says of it is seen
     // before the program is built.
-    let source = include_str!("../../../tests/goldens/composite_fields/composite_fields.hgl");
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_rust_driver/tests/goldens/composite_fields/composite_fields.hgl"
+    );
     let directory = scratch();
     let file = directory.path().join("m.hgl");
     fs::write(&file, source).unwrap();
