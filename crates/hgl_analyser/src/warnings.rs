@@ -1,7 +1,10 @@
 //! The warnings a body's written form decides, `statement.no_effect` and
 //! `switch.return_value`, and what `@suppress_warning` may name (ERR-10). Part of the checks made once
-//! the whole program is typed ([`crate::analyse`]): an error reported before
-//! then is not followed by a warning about the same source (ERR-9).
+//! the whole program is typed ([`crate::analyse`]). An error reported before
+//! then is not followed by `statement.no_effect` about the same source (ERR-9).
+//! `switch.return_value` can stand beside one: the form of the line alone
+//! decides it (CTRL-6), so `return missing default:` has both it and the
+//! `name.unknown` of `missing`.
 //!
 //! A warning that needs a name, a type or a selected call is given where
 //! that is found: `name.hides_declaration` and `name.hides_function` in
@@ -58,6 +61,35 @@ fn owners(module: &Module) -> impl Iterator<Item = (usize, OwnerId)> + '_ {
         .chain(store_statements)
         .chain(binds)
         .chain(run)
+}
+
+/// Each owner written in `module` that is not left out (TST-13), with its
+/// file. Unlike [`owners`], it has what the module writes and does not use,
+/// such as a second run statement (UNIT-14).
+fn written_owners(program: &Program, module: &Module) -> Vec<(FileId, OwnerId)> {
+    let store = &program.body_tree;
+    let items = module.files.iter().flat_map(|file| {
+        let items = store.files[file.header].items.iter();
+        items.map(|&owner| (file.file, owner))
+    });
+    // SDOC-9: an example is no item of its file. Those left out with what
+    // they document are no tests of the module.
+    let examples = (module.tests.iter())
+        .filter(|test| test.documentation_example)
+        .map(|test| (module.files[test.file].file, test.owner));
+    let mut pending: Vec<_> = items.chain(examples).collect();
+    // The next to visit is taken from the end.
+    pending.reverse();
+    let mut written = Vec::new();
+    while let Some((file, owner)) = pending.pop() {
+        let body = store.owner(owner);
+        if body.declaration.omitted {
+            continue;
+        }
+        written.push((file, owner));
+        pending.extend(body.children.iter().rev().map(|&child| (file, child)));
+    }
+    written
 }
 
 /// ERR-9, GEN-7: a rejection reported at the call also has an error
@@ -211,9 +243,7 @@ pub(crate) fn names_before_labels(program: &Program) -> Vec<Diagnostic> {
     // GEN-14: both readings of an expression can hold the same `return`.
     let mut seen = HashSet::new();
     for module in &program.modules {
-        // GEN-8: a value that `instantiate` gives can hold a function.
-        for (file, owner) in owners(module).chain(module.instantiations.iter().copied()) {
-            let file = module.files[file].file;
+        for (file, owner) in written_owners(program, module) {
             for returned in &program.body_tree.owner(owner).label_returns {
                 let at = Location::new(file, returned.at);
                 if !seen.insert(at) || program.acknowledges_warning_in(owner, returned.at, code) {

@@ -605,20 +605,9 @@ mod tests {
         const fn bad() -> i64 => used() == 1\n\
         test kept { assert unused() == 1 }\n";
 
-    /// The user's bodies that the check of `bad`'s case reads, in order, with
-    /// `others` modules beside its own, and the errors of both checks.
-    fn bodies_read(others: usize) -> Vec<String> {
-        let mut files = vec![("items.hgl".to_string(), ITEMS.as_bytes().to_vec())];
-        files.extend((0..others).map(|index| {
-            let text = format!(
-                "module other{index}\n\
-                 use items::{{used}}\n\
-                 const fn twice() -> i64 => used() + used()\n\
-                 fn live(x: i64) -> i64 => x + twice()\n\
-                 test kept {{ assert twice() == 2 }}\n"
-            );
-            (format!("other{index}.hgl"), text.into_bytes())
-        }));
+    /// Parses `files`, with the item `bad` of the first left out, and says
+    /// where that item is.
+    fn without_bad(files: Vec<(String, Vec<u8>)>) -> (Vec<crate::ParsedFile>, Location) {
         let inputs = ProgramSources {
             files,
             trees: Default::default(),
@@ -634,6 +623,24 @@ mod tests {
             .expect("the item");
         let owner = Location::new(files[0].file, bad.span());
         files[0].omit.push(owner.span);
+        (files, owner)
+    }
+
+    /// The user's bodies that the check of `bad`'s case reads, in order, with
+    /// `others` modules beside its own, and the errors of both checks.
+    fn bodies_read(others: usize) -> Vec<String> {
+        let mut files = vec![("items.hgl".to_string(), ITEMS.as_bytes().to_vec())];
+        files.extend((0..others).map(|index| {
+            let text = format!(
+                "module other{index}\n\
+                 use items::{{used}}\n\
+                 const fn twice() -> i64 => used() + used()\n\
+                 fn live(x: i64) -> i64 => x + twice()\n\
+                 test kept {{ assert twice() == 2 }}\n"
+            );
+            (format!("other{index}.hgl"), text.into_bytes())
+        }));
+        let (files, owner) = without_bad(files);
 
         let mut surviving = Diagnostics::new();
         let kept = crate::Kept::new();
@@ -666,5 +673,32 @@ mod tests {
         for others in [0, 3] {
             assert_eq!(bodies_read(others), ["items::used", "items::bad"]);
         }
+    }
+
+    /// TST-13, CTRL-6: a case is judged by its errors, so its check does not
+    /// build the warnings of each `return` before a label again.
+    #[test]
+    fn a_case_builds_no_warning_of_a_return() {
+        let text = "module items\n\
+            const fn named(x: i64) -> i64 {\n    \
+            switch x { case 1: return x default: return 0 }\n}\n\
+            const fn bad() -> i64 => named(1) == 1\n";
+        let (files, owner) = without_bad(vec![("items.hgl".into(), text.into())]);
+        let count = |reported: &Diagnostics| {
+            let all = reported.as_slice().iter();
+            all.filter(|report| report.code.as_str() == crate::codes::SWITCH_RETURN_VALUE)
+                .count()
+        };
+        let mut surviving = Diagnostics::new();
+        let kept = crate::Kept::new();
+        let (_, checks) = crate::analyse_for_rejections(&files, &kept, &mut surviving);
+        assert_eq!(count(&surviving), 1);
+        let mut whole = Diagnostics::new();
+        checks.check(owner, &mut whole);
+        assert_eq!(count(&whole), 1);
+        let mut found = Diagnostics::new();
+        checks.check_errors(owner, &mut found);
+        assert!(found.has_errors());
+        assert_eq!(count(&found), 0, "{found:?}");
     }
 }

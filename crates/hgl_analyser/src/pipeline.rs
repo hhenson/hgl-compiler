@@ -34,8 +34,9 @@ enum View {
     Production,
     /// The tests' view, all diagnostics.
     Tests,
-    /// The tests' view, for its errors only: the search for ties, which
-    /// can only warn (GEN-6h), is left out. The runner still reports the
+    /// The tests' view, for its errors only: the search for ties (GEN-6h) and
+    /// that for a `return` before a label (CTRL-6), which can only warn, are
+    /// left out. The runner still reports the
     /// warnings of brackets (EXPR-9).
     TestErrors,
 }
@@ -612,8 +613,9 @@ fn analyse_store(
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
-    // CTRL-6: asked while the program still has its tests.
-    let by_form = if asked.apart {
+    // CTRL-6: asked while the program still has its tests. A rejection case is
+    // judged by its errors (TST-13), and these only warn.
+    let by_form = if asked.apart || view == View::TestErrors {
         Vec::new()
     } else {
         warnings::names_before_labels(&program)

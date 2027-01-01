@@ -1360,6 +1360,48 @@ fn a_return_in_an_instantiation_is_warned_of() {
     assert!(found("(case)").is_empty());
 }
 
+/// CTRL-6, UNIT-14: "wherever it stands" includes a run statement that the
+/// program may not have: a second one, and one in a module.
+#[test]
+fn a_return_in_a_rejected_run_statement_is_warned_of() {
+    let found = |header: &str| {
+        let run = "eval chosen(fn(x: i64) -> i64 {\n    \
+                   switch x { case 1: return x default: return 0 }\n})\n";
+        let text =
+            format!("{header}\nfn chosen(f: const fn(i64) -> i64) -> i64 => f(1)\n{run}{run}");
+        let checked = common::check(&[("m.hgl", &text)]);
+        let summary = checked.summary().into_iter();
+        summary
+            .filter(|line| line.contains("switch.return_value"))
+            .collect::<Vec<_>>()
+    };
+    for header in ["application m", "module m"] {
+        assert_eq!(
+            found(header),
+            [
+                "m.hgl:4:31 warning/switch.return_value CTRL-6",
+                "m.hgl:7:31 warning/switch.return_value CTRL-6",
+            ],
+            "{header}"
+        );
+    }
+}
+
+/// CTRL-6: an error at the name itself does not change the form of the line.
+#[test]
+fn an_unknown_name_before_a_label_is_warned_of_too() {
+    let checked = labels(&hook(
+        "switch x { case 1: return missing default: return 0 } \
+         #! name/name.unknown UNIT-10; warning/switch.return_value CTRL-6",
+    ));
+    assert!(
+        checked
+            .findings
+            .iter()
+            .all(|found| found.primary == "missing")
+    );
+}
+
 /// CTRL-6: an error elsewhere does not change the form of the line.
 #[test]
 fn a_rejected_program_has_the_warning_of_a_return_too() {
