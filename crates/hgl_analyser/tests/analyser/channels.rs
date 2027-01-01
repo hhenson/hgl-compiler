@@ -700,6 +700,8 @@ struct Prefix<const k: i64, ...Us> { inner: Pick<k, i64, ...Us> }
 channel nested<const k: i64>(send: Wrap<k, atomic<Pair>, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_spread<const k: i64, ...Ts>(send: Wrap<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
 channel nested_atomic<const k: i64>(send: AtomicPrefix<k, atomic<Pair>>?)
+adaptor first_key serves nested_atomic<0> { }
+adaptor second_key serves nested_atomic<1> { } #! local:type/channel.type SVC-41
 channel nested_first(send: AtomicPrefix<0, atomic<Pair>>?)
 channel nested_second(send: AtomicPrefix<1, atomic<Pair>>?) #! local:type/channel.type SVC-41
 channel nested_good<const k: i64>(send: AtomicPrefix<k, i64>?)
