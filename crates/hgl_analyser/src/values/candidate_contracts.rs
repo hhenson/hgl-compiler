@@ -270,7 +270,7 @@ fn settle_output(
     // GEN-6b: the implementation also supplies output-only parameters.
     // Never use its result to overwrite a binding established by an input.
     if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
-        let mut found = vec![None; public.generics.len()];
+        let mut found = parameters.resolved_packs(public, signature, result);
         let pattern = super::candidates::success_pattern(pattern, result);
         // GEN-6d.1: prefer a bare occurrence even when its agreement
         // with the nullable payload depends on candidate equalities.
