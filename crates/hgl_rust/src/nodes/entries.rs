@@ -82,7 +82,7 @@ impl Writer<'_> {
         let (ty, method) = if matches!(value.ty, Type::Delta(_)) {
             (entries.delta(), "change")
         } else {
-            (entries.value(), "replace_wholes")
+            (entries.wholes(), "replace_wholes")
         };
         let from = self.value(value, depth);
         let from = self.to_engine(&value.ty, from);
@@ -342,13 +342,16 @@ impl Writer<'_> {
                 Changes::Removed => {
                     let from = self.fitted(
                         from,
-                        Some(&Repr::Elements(Box::new(Repr::Scalar(key_ty)))),
+                        Some(&Repr::Members(Box::new(Repr::Scalar(key_ty)))),
                         depth,
                     );
                     (1, "temp4", key_ty.to_owned(), from)
                 }
             };
-            let _ = write!(text, "let {name}: ::std::vec::Vec<{ty}> = {from}; ");
+            let _ = write!(
+                text,
+                "let {name}: ::std::vec::Vec<{ty}> = ({from}).into_vec(); "
+            );
             parts[nth] = name;
         }
         let [updated, removed] = parts;
