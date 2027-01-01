@@ -7,9 +7,8 @@ use std::marker::PhantomData;
 use hgl_engine::types::{Member, Str};
 use hgl_engine::{Cx, Fault, NodeDesc, Out, Piece, Place, Wakes, stored};
 use hgl_value_rules::compare::CmpResult;
-use hgl_value_rules::temporal::{
-    CivilDateTime, Date, DateTime, Duration, Tenor, Time as ClockTime,
-};
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
+use hgl_value_rules::tenors::Tenor;
 
 use super::*;
 

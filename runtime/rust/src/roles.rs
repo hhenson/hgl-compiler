@@ -37,11 +37,11 @@ pub const MOST_SPLITS: usize = 4;
 #[doc(hidden)]
 #[macro_export]
 macro_rules! roles {
-    (@each $write:ident $($ty:tt: $($role:ident)+;)+) => {
-        $($($write! { $ty $role })+)+
+    (@each $each_role:ident $($ty:tt: $($role:ident)+;)+) => {
+        $($($each_role! { $ty $role })+)+
     };
-    ($write:ident) => {
-        $crate::roles! { @each $write
+    ($each_role:ident) => {
+        $crate::roles! { @each $each_role
             (): frame setting branch record;
             CmpResult: frame setting select branch record;
             bool: frame setting select branch record null;

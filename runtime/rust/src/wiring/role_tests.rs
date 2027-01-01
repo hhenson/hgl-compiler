@@ -4,7 +4,8 @@
 use std::marker::PhantomData;
 
 use hgl_value_rules::compare::CmpResult;
-use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Tenor, Time};
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+use hgl_value_rules::tenors::Tenor;
 
 use super::lifted::Scalar;
 use crate::mesh::Moving;
