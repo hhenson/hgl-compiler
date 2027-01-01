@@ -1474,7 +1474,7 @@ fn expression(
     evaluating: bool,
 ) -> Result<bool, &'static str> {
     use crate::code::{self, Constant, Taken, ValueKind as K};
-    use hgl_analyser::{Scalar, Type, hir::Value as Literal};
+    use hgl_analyser::{NamedKind, Scalar, Type, hir::Value as Literal};
     let mut exits = false;
     let child = |part: &code::Value| expression(code, part, evaluating);
     let boolean = Type::Scalar(Scalar::Bool);
@@ -1543,7 +1543,18 @@ fn expression(
                 Type::Result { value, error } => **error == Type::Error && **value == of.ty,
                 _ => false,
             };
-            if !numeric && !boxed && !wrapped {
+            // TYPE-3: a struct given where its parent is expected.
+            let inherited = of.ty != value.ty
+                && [&of.ty, &value.ty].into_iter().all(|ty| {
+                    matches!(
+                        ty,
+                        Type::Named {
+                            kind: NamedKind::Struct,
+                            ..
+                        }
+                    )
+                });
+            if !numeric && !boxed && !wrapped && !inherited {
                 return Err("invalid widening");
             }
             exits |= child(of)?;

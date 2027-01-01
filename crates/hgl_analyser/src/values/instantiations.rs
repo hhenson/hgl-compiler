@@ -307,10 +307,7 @@ fn resolve_arguments(
                 }
                 Argument::Type(typer.resolve_deferred_in_type(at, ty))
             }
-            Argument::Constant(Constant {
-                text,
-                value: ConstantValue::DeferredTypeQuery(expr_at),
-            }) => {
+            Argument::Constant(Constant { text, value }) => {
                 let expected = match slots.get(index).map(|&slot| &signature.generics[slot].kind) {
                     Some(GenericKind::Value(pattern)) => {
                         // The argument is read in the owner's scope, with the
@@ -324,12 +321,24 @@ fn resolve_arguments(
                     }
                     _ => None,
                 };
+                let value = match value {
+                    ConstantValue::DeferredTypeQuery(expr_at) => {
+                        typer.resolve_deferred_constant(*expr_at, None, expected.as_ref(), None)
+                    }
+                    value => value.clone(),
+                };
+                // UNIT-13: a struct constant is its fields, as at a call, so
+                // that its two spellings ask for one instance.
+                let fields = expected.as_ref().and_then(|expected| {
+                    let program = typer.env.program;
+                    crate::constant::struct_argument(&value, expected, program, &typer.constants)
+                });
                 Argument::Constant(Constant {
                     text: text.clone(),
-                    value: typer.resolve_deferred_constant(*expr_at, None, expected.as_ref(), None),
+                    value: fields.unwrap_or(value),
                 })
             }
-            Argument::Constant(_) | Argument::NoResult => argument.clone(),
+            Argument::NoResult => argument.clone(),
         })
         .collect()
 }

@@ -246,6 +246,13 @@ impl Emitter<'_> {
                     format!("::{}::any::box_nullable({operand})", runtime::NAMESPACE)
                 })
             }
+            // TYPE-3: a value of the abstract struct, which holds the child.
+            K::Convert(of) if matches!(value.ty, Type::Named { .. }) => {
+                let Some(ty) = self.written_type(&value.ty, at) else {
+                    return "0".to_string();
+                };
+                format!("{ty}({})", self.code_value(scope, of))
+            }
             K::Convert(of) => format!(
                 "static_cast<::hgraph::Float>({})",
                 self.code_value(scope, of)

@@ -456,6 +456,34 @@ impl Program {
         Some(default)
     }
 
+    /// GEN-6g, UNIT-8: whether the operator of `callee` writes a default for
+    /// the option at `slot` and its module's defaults are not read yet.
+    pub(crate) fn awaits_operators_default(&self, callee: &Callee, slot: usize) -> bool {
+        let Callee::Candidate {
+            operator,
+            module,
+            declaration,
+            ..
+        } = callee
+        else {
+            return false;
+        };
+        let owner = &self.modules[operator.0];
+        let (Some(Detail::Callable(public)), Some(Detail::Callable(candidate))) = (
+            owner.details.get(operator.1),
+            self.modules[*module].details.get(*declaration),
+        ) else {
+            return false;
+        };
+        owner.defaults.is_empty()
+            && (candidate.parameters.get(slot)).is_some_and(|taken| taken.configuration)
+            && public
+                .candidate_parameters(candidate)
+                .position(|index| index == Some(slot))
+                .and_then(|index| public.parameters.get(index))
+                .is_some_and(|parameter| parameter.has_default)
+    }
+
     /// GEN-6g, UNIT-8: the public slot and initializer actually inherited
     /// by a candidate parameter. Cycle checking needs the declaring slot,
     /// while specialization uses the expression written there.

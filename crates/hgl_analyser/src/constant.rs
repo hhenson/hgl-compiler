@@ -4403,12 +4403,42 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
             let held = combined(operator, &left, &right);
             selected_in(Typed::scalar(held, Scalar::Bool), scope).value
         }
-        Ok((left, right)) => combined(operator, &left.value, &right.value),
+        Ok((left, right)) => equal_parts(left, right, scope),
         Err(settled) => settled.value,
     };
     match value {
         ConstantValue::Bool(equal) => Some(equal),
         _ => None,
+    }
+}
+
+/// GEN-3, OPS-12: [`equal`] of two operands that no scalar's candidate
+/// decides. A struct, or a collection that a declared candidate may take a
+/// part of, is compared by what its scope selects, as `left == right` is.
+fn equal_parts(mut left: Typed, mut right: Typed, scope: &Scope) -> ConstantValue {
+    let required = compares_required_boxes(&left, &right);
+    let ty = (left.ty.clone())
+        .filter(|ty| !unknown(ty))
+        .or_else(|| given_type(scope.program, &left.value));
+    if let Some([of_left, of_right]) = operand_types(true, &left, &right, scope) {
+        left.value = with_type(of_left, left.value);
+        right.value = with_type(of_right, right.value);
+    }
+    let held = combined(BinaryOperator::Equal, &left.value, &right.value);
+    if !matches!(held, ConstantValue::Binary(..)) || scope.constants.defer_type_queries {
+        return held;
+    }
+    let held = match required {
+        true => held.with_required_boxes(),
+        false => held,
+    };
+    let compared = || compared_in(Typed::scalar(held, Scalar::Bool), scope).value;
+    match ty {
+        // A candidate's own `requires` may compare two of the type again.
+        Some(ty) if !matches!(ty, Type::Scalar(_)) => (scope.program.comparisons)
+            .compare_once(&ty, compared)
+            .unwrap_or(ConstantValue::Unevaluated),
+        _ => compared(),
     }
 }
 
@@ -5139,7 +5169,7 @@ fn constructed<'m>(
 
 /// Evaluate one already selected concrete compare_ before body publication.
 pub(crate) use computed::selected_comparison;
-pub(crate) use parts::struct_argument;
+pub(crate) use parts::{inherits, struct_argument};
 
 /// Compare constructed or named values only after candidate selection, and
 /// two scalars whose `<=>` is still held ([`scalar_outcome`]) or operands held
@@ -5161,12 +5191,21 @@ pub(crate) fn awaits_selection(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
 }
 
-/// GEN-3, OPS-12: whether `==` of the known scalar or enum member `value` is for
-/// the scope to answer ([`equal`]): the program declares a candidate that may
-/// take its type.
+/// GEN-3, OPS-12: whether `==` of the known constant `value` is for the scope to
+/// answer ([`equal`]): the program declares a candidate that may take the type
+/// of a scalar or an enum member, or any at all for a struct, a list, a tuple
+/// or a dictionary, whose parts it may take. A set finds its members by key
+/// (COLL-11).
 pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> bool {
-    ordinary_type(program, value)
-        .is_some_and(|ty| operator_calls::may_select(program, true, Some(&ty)))
+    match value {
+        ConstantValue::Struct(..)
+        | ConstantValue::List(_)
+        | ConstantValue::Tuple(_)
+        | ConstantValue::Dict(..) => operator_calls::declares_equality(program),
+        ConstantValue::Boxed(_, value, _) => compares_in_scope(program, value),
+        _ => ordinary_type(program, value)
+            .is_some_and(|ty| operator_calls::may_select(program, true, Some(&ty))),
+    }
 }
 
 /// GEN-8c: whether a comparison of two scalars in `value` has both its

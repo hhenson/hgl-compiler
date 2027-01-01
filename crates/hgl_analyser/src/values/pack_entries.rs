@@ -56,6 +56,10 @@ impl ValueCalls for GuardCalls<'_> {
             .or_else(|| self.0.operators_default(callee, slot));
         match default {
             Some(default) => Some(default.value.clone()),
+            // UNIT-8: a comparison of constants is worked out before the
+            // module's defaults are read. One written is then not null: what
+            // it is stays open.
+            None if parameter.has_default || self.0.awaits_operators_default(callee, slot) => None,
             None if matches!(parameter.ty, Type::Nullable(_)) => {
                 Some(null_value(parameter.ty.clone(), parameter.at))
             }

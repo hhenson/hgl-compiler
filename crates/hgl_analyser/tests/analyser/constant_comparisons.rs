@@ -912,3 +912,100 @@ const fn number() -> W<i64, 3> => any_of<i64, 3>()
         );
     }
 }
+
+/// UNIT-8, OPS-12, GEN-8c: an option that the comparison leaves out has the
+/// default that is written, or null where none is (#5750). One that needs its
+/// typed body, here for the `expect` line, has no value before the module's
+/// defaults are read.
+#[test]
+fn a_comparison_takes_the_default_of_an_omitted_option() {
+    let declared = |option: &str, line: &str| {
+        format!(
+            r#"
+struct Ranked {{ rank: i64 }}
+impl const fn compare_(lhs: Ranked, rhs: Ranked, bias: {option}) -> CmpResult{line} =>
+    if bias == null {{ .less }} else {{ .equivalent }}
+const ONE: Ranked = Ranked(rank: 1)
+"#
+        )
+    };
+    compare(&declared("i64? = 1", ""), &["ONE == ONE"], &["ONE != ONE"]);
+    compare(
+        &declared("i64? = null", ""),
+        &["ONE != ONE"],
+        &["ONE == ONE"],
+    );
+    let line = "\n    expect lhs.rank > 0 raises \"numeric.out_of_range\"\n";
+    let text = format!(
+        "{SHARED}{}const fn bad() -> i64 => flag<(ONE == ONE)>().value\n",
+        declared("i64? = 1", line)
+    );
+    assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+}
+
+/// GEN-3, OPS-12: a `requires` compares two structs, and the structs in a
+/// list, a tuple or another struct, by the candidate that `==` selects, and by
+/// their fields where the program declares none (#5750).
+#[test]
+fn a_requirement_compares_structs_by_the_declared_candidate() {
+    let declarations = r#"
+struct Quote {
+    venue: str
+    price: i64
+}
+struct Held { quote: Quote }
+const NORTH: Quote = Quote(venue: "north", price: 150)
+const SOUTH: Quote = Quote(venue: "south", price: 150)
+const DEAR: Quote = Quote(venue: "north", price: 151)
+const fn apart<const a: Quote, const b: Quote>() -> bool requires a != b => true
+const fn same<const a: Quote, const b: Quote>() -> bool requires a == b => true
+const fn south<const a: Quote>() -> bool requires a == SOUTH => true
+const fn lists<const a: list<Quote>, const b: list<Quote>>() -> bool requires a == b => true
+const fn pairs<const a: tuple<Quote, i64>, const b: tuple<Quote, i64>>() -> bool requires a == b => true
+const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
+"#;
+    let by_price = "impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => \
+                    lhs.price <=> rhs.price\n";
+    let alike = [
+        "same<NORTH, SOUTH>()",
+        "south<NORTH>()",
+        "lists<[NORTH], [SOUTH]>()",
+        "pairs<(NORTH, 1), (SOUTH, 1)>()",
+        "holders<Held(quote: NORTH), Held(quote: SOUTH)>()",
+    ];
+    let cases = (alike.iter().map(|call| (*call, true))).chain([
+        ("apart<NORTH, SOUTH>()", false),
+        ("apart<NORTH, DEAR>()", true),
+        ("same<NORTH, DEAR>()", false),
+        ("same<NORTH, NORTH>()", true),
+    ]);
+    for (call, scoped) in cases {
+        // By the fields, only `NORTH` beside itself is equal.
+        let fields = call.starts_with("apart") || call == "same<NORTH, NORTH>()";
+        for (declared, held) in [(by_price, scoped), ("", fields)] {
+            let text = format!("{declarations}{declared}const fn calls() -> bool => {call}\n");
+            let expected = match held {
+                true => &NONE[..],
+                false => &["constraint/requires.unmet"][..],
+            };
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-3, GEN-5: a candidate whose own `requires` compares two structs of its
+/// type does not select itself without end.
+#[test]
+fn a_struct_candidate_that_compares_its_own_type_in_a_requirement_ends() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        r#"
+struct Key { n: i64 }
+const KEY: Key = Key(n: 1)
+impl const fn compare_<const K: Key = KEY>(lhs: Key, rhs: Key) -> CmpResult
+    requires K == KEY => .equivalent
+const fn calls() -> i64 => flag<(KEY == KEY)>().value
+"#
+    ));
+    assert!(!checked.report.contains("panicked"), "{}", checked.report);
+}

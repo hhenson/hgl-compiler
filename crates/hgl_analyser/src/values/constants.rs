@@ -2115,6 +2115,11 @@ impl Program {
             if read.ty != *target && crate::constant::sized_name(self, value, &read.ty, target) {
                 read.ty = target.clone();
             }
+            // TYPE-3: a child that is held by its name.
+            if crate::constant::inherits(&read.ty, target, self) {
+                let at = read.at;
+                read = Expr::unsettled(ExprKind::Widen(Box::new(read)), target.clone(), at);
+            }
             read
         });
         if let Type::Nullable(payload) = ty {
@@ -2207,6 +2212,11 @@ impl Program {
                     declaration: *declaration,
                     member,
                 })
+            }
+            // TYPE-3, GEN-13: a child is a value of its parent's type, and
+            // keeps its own fields.
+            ConstantValue::Struct(actual, _) if crate::constant::inherits(actual, ty, self) => {
+                Some(ExprKind::Widen(Box::new(element(value, ty)?)))
             }
             // GEN-13, TYPE-5: a concrete instance reads a construction
             // with each field at its applied type.
