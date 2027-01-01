@@ -190,7 +190,7 @@ lowering: partial
 - Item 7 with CTRL-1 and CTRL-15: service and channel admission follows the selected branch when the compiler can evaluate the ordinary selector, including through known immutable locals and inside anonymous graphs. The scan for an unmade graph follows these choices too. Choices that need wiring-time values are still checked conservatively.
 - Item 8: two bindings of one instance fail at the second (local `admission.bound_twice`).
 - A run that binds at, or calls, a `path` whose constant the compiler does not work out fails (local `admission.path_unread`, UNIT-13).
-- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the target's limits decline it (FN-17).
+- A run that reaches a graph, or binds an adaptor, that has no instance and may call a service fails (local `admission.graph_unmade`): a value argument is worked out from such a constant, `N + 1`, or the command's limits decline it (FN-17).
 - Item 7: the same check covers unmade mesh and dispatch implementations. Inside a graph without an instance, the search includes candidate bodies. A dispatch alone needs no service plan if its choices reach no service or mesh and the run binds nothing.
 - `hgl check` gives these reports, and those of SVC-13, SVC-16, SVC-28 and SVC-35.
 

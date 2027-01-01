@@ -651,8 +651,6 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
 
 #[cfg(test)]
 mod tests {
-    use hgl_driver::source::parse_sources;
-
     use super::*;
 
     /// CTRL-5: a build with tests and `emit` lower under the limits that the
@@ -677,21 +675,11 @@ mod tests {
         };
         let text = hgl_lower::reasons::PASS_EXPANSION_LIMIT.text;
         let blocked = |lowering| {
-            let arguments = TestArgs {
-                roots: vec![],
-                debug_build: None,
-                optimisation: Optimisation::None,
-                keep: None,
-                record: None,
-                results_json: None,
-                limits: LimitArgs {
-                    nesting_limit: 100,
-                    tree_depth_limit: 500,
-                    lowering,
-                },
-                denied: vec![],
-                jobs: None,
-                no_pch: false,
+            let mut arguments = commands::tests::test_args(None, false);
+            arguments.limits = LimitArgs {
+                nesting_limit: 100,
+                tree_depth_limit: 500,
+                lowering,
             };
             let request = commands::BuildRequest::tests(&arguments);
             let Ok((written, ..)) = request.prepare(&inputs, None) else {
@@ -703,16 +691,7 @@ mod tests {
         let refusal = blocked(limited).unwrap();
         assert!(refusal.message.contains(text), "{refusal:?}");
 
-        let parsed = parse_sources(&inputs, Default::default(), None, true).unwrap();
-        let prepared = hgl_runner::prepare_all(
-            &parsed.sources,
-            &parsed.files,
-            &parsed.kept,
-            &parsed.diagnostics,
-            &Selection::default(),
-            &[],
-        );
-        let program = prepared.program.unwrap();
+        let (parsed, _, program) = plan::tests::accepted(&inputs, true);
         let directory = tempfile::tempdir().unwrap();
         let writes = |name: &str, limits: &hgl_lower::Limits| {
             let out = directory.path().join(name);

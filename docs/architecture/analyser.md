@@ -20,7 +20,7 @@ It is built in passes:
 | Written types | What each written type means; each declaration's signature or fields; what a type may be made of | UNIT-4, UNIT-8, TYPE-10, TYPE-11, TYPE-12, TYPE-14, GEN-2, GEN-13 | done |
 | Declared types | Struct parents and fields; structs that hold themselves; enum numbering | TYPE-3, TYPE-4, TYPE-6, TYPE-7 | done |
 | Generic kinds | Whether a plain generic parameter is a type or a value; each generic argument against its parameter's kind | GEN-13, GEN-14 | done |
-| Signatures | What a callable's signature must hold once its types are read: a generic value parameter's default, and each constant its `requires` compares one with, is of its type; an option's name is one kind across an operator's candidates | GEN-13, GEN-6, GEN-3 | done |
+| Signatures | What a callable's signature must hold once its types are read: a generic value parameter's default, and each constant its `requires` compares one with, is of its type; an option's name is one kind across an operator's candidates. Each `requires` clause is read into a typed tree, `Module::requires`, which no pass reads yet | GEN-13, GEN-6, GEN-3 | done |
 | Documentation | Checks structured keys against parameters, generic parameters, the written requirement and operator property names. Fields use their own comments. | SDOC-3, SDOC-6 | done |
 | Value expressions | Types of expressions in value and temporal function bodies and in constant initializers; typed bodies record expression categories and which calls lift in composition | EXPR-2, EXPR-3, EXPR-5, EXPR-7, EXPR-9, NUM-1, FN-3, FN-4, FN-6, FN-7, TYPE-5, TYPE-7, TYPE-14, ERR-6 | in part: see "Value expressions" below |
 | Phases | Composition and runtime classification, temporal shape checks | FN-2 | FN-2 done: each temporal body is classified a graph or a node, and a node's body is held to its shape. What each admits: see "Temporal bodies" below |
@@ -1532,12 +1532,12 @@ forwarded-pack walks and lowering read one reading of each instance
 and its reports; none reads an instance's body a second time. Entries
 are kept in the order first asked for. Analysis marks the table's end
 (`InstanceSet::analysed`). The monomorphisation pass (`monomorphise`)
-then makes, under the target's copy, depth and growth limits, every
+then makes, under the command's copy, depth and growth limits, every
 instance the program asks for, its function specialisations (FN-17)
 among them, before lowering starts. It reads an instance the checks
 made and makes the others, and reports an error reading one of those
 found once at each call outside every instance that makes it (GEN-7).
-Whether the program checks does not depend on the target's limits;
+Whether the program checks does not depend on the command's limits;
 a request past them is declined with its reason
 (`Monomorphised::callable_limit`). No stage after it makes an
 instance.
@@ -1546,7 +1546,7 @@ For FN-17, the pass forecasts copied targets, statements, expressions
 and locals before making an instance. Queued requests share the callable
 arguments in the checked code. The pass reads their keys before checking
 the remaining budget and copies the arguments only for a new instance
-that fits. Both targets allow 200,000 nodes
+that fits. By default a command allows 200,000 nodes
 per request and 2,000,000 across the pass. Each new instance spends its
 forecast once. Reusing a key or declining a request spends nothing.
 The search continues with the remaining budget, including when it

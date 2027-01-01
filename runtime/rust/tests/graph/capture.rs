@@ -8,6 +8,7 @@ use hgl_engine::{
 };
 
 use crate::common::branch_parts::tell;
+use crate::common::branches::SWITCH;
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{Count, Div, MAP, Shown, desc, dict, drive, gives, maybe, said, say};
 use crate::common::{Alone, START};
@@ -912,6 +913,87 @@ fn a_returned_argument_is_followed_after_the_part_has_ended() {
     });
     w.result(c.value);
     assert_eq!(held(w), ["7*", "8*", "9*", "-", "5*"]);
+}
+
+/// ERR-8.5, CTRL-6. So is one that the last branch of a switch gave, where the selector then
+/// matches no case: that fails, and nothing has taken the place of the result.
+#[test]
+fn an_unmatched_switch_leaves_its_outside_endpoint() {
+    for nested in [false, true] {
+        let mut w = Wiring::new();
+        let key = w.replay(vec![(0, 1), (1, 2)]);
+        let on = w.replay(vec![(0, true)]);
+        let steps = vec![(0, Some(7)), (2, Some(8)), (3, None), (4, Some(5))];
+        let price = maybe(&mut w, steps);
+        let c = w.capture_with_restart(CAP, false, |p| {
+            let (key, on, price) = (p.outer(key), p.outer(on), p.outer(price));
+            p.switch(SWITCH, key, |cases| {
+                cases.case(1, |b| {
+                    let (on, price) = (b.outer(on), b.outer(price));
+                    if nested {
+                        b.if_then(CAP, on, |b| b.outer(price))
+                    } else {
+                        price
+                    }
+                });
+            })
+        });
+        w.result(c.value);
+        assert_eq!(held(w), ["7*", "7", "8*", "-", "5*"], "nested {nested}");
+    }
+}
+
+/// ERR-8.5, CTRL-6, END-10. The same of an entry that the branch selected, which ticks in
+/// the cycle of the failure too. A later entry of its key is another one.
+#[test]
+fn an_unmatched_switch_leaves_the_entry_of_its_branch() {
+    let mut w = Wiring::new();
+    let key = w.replay(vec![(0, 1), (1, 2)]);
+    let chosen = w.replay(vec![(0, 1)]);
+    let book = dict(
+        &mut w,
+        vec![
+            (0, vec![Set(1, 7)]),
+            (1, vec![Set(1, 6)]),
+            (2, vec![Set(1, 8)]),
+            (3, vec![Remove(1)]),
+            (4, vec![Set(1, 5)]),
+        ],
+    );
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let (key, chosen, book) = (p.outer(key), p.outer(chosen), p.outer(book));
+        p.switch(SWITCH, key, |cases| {
+            cases.case(1, |b| {
+                let (chosen, book) = (b.outer(chosen), b.outer(book));
+                b.select(book, chosen)
+            });
+        })
+    });
+    w.result(c.value);
+    assert_eq!(held(w), ["7*", "6*", "8*", "-", "-"]);
+}
+
+/// ERR-8.5, CTRL-6, TYPE-5. Of a composite, each part that lies outside goes on, and what a
+/// node of the branch gave stays.
+#[test]
+fn an_unmatched_switch_leaves_each_part() {
+    let mut w = Wiring::new();
+    let key = w.replay(vec![(0, 1), (1, 2)]);
+    let price = w.replay(vec![(0, 7), (2, 8)]);
+    let c = w.capture_with_restart(CAP, false, |p| {
+        let (key, price) = (p.outer(key), p.outer(price));
+        p.switch(SWITCH, key, |cases| {
+            cases.case(1, |b| {
+                let price = b.outer(price);
+                [b.node::<Pass>(1, (price,)), price]
+            });
+        })
+    });
+    for (number, part) in c.value.into_iter().enumerate() {
+        tell(&mut w, number as i64, part);
+    }
+    w.result(key);
+    assert_eq!(told(w), ["0 7", "1 7", "1 8"]);
 }
 
 /// ERR-8.5, TIME-3. An entry that ticks in the cycle of the failure, before which the part

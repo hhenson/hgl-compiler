@@ -927,10 +927,11 @@ fn ran(path: &str, name: &str, ran: RanApplication) -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn test_args(keep: Option<&Path>, no_pch: bool) -> TestArgs {
+    /// The arguments of `hgl test` with no root and no nesting allowed.
+    pub(in crate::hgraph) fn test_args(keep: Option<&Path>, no_pch: bool) -> TestArgs {
         TestArgs {
             roots: vec![],
             debug_build: None,
