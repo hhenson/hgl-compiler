@@ -1,7 +1,7 @@
 module m
 
 # ERR-15, ERR-7: a result connection given to a node that takes a
-# nullable. The node reads it, as its reader variant 0, inside the
+# nullable. A read of its own before the node makes it one, in the
 # capture's child.
 fn unread(main: i64, other: i64?) -> i64 {
     when modified(main) { return main }

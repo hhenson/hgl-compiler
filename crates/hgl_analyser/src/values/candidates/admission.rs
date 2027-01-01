@@ -40,7 +40,7 @@ impl<'a> Typer<'a> {
         tried: &BoundCandidate<'_, 'a>,
         taken: &TakenCandidate<'a>,
     ) -> bool {
-        let (given, bound) = (&*tried.given, &tried.bound[..]);
+        let (given, bound) = (&*tried.given, &taken.bound[..]);
         if let Some(result) = not_null(reading.success)
             && !tried.candidate.kind.candidate().is_some_and(|(role, _)| {
                 guarantees_success(reading.public, &taken.signature, role, result)
@@ -94,7 +94,7 @@ impl<'a> Typer<'a> {
     ) -> Vec<usize> {
         (tried.given)
             .iter()
-            .zip(&tried.bound)
+            .zip(&taken.bound)
             .enumerate()
             .filter_map(|(position, (given, &place))| {
                 let ty = parameter_type(&taken.signature, &taken.type_packs, place)?;

@@ -1014,9 +1014,10 @@ export mesh other(id: str) -> result<f64, error> => price(id)
             "application app
 use prices::{{price, other}}
 feed missing() -> f64
-feed seen() -> f64
+feed seen() -> result<f64, error>
 adaptor asks serves seen {{ seen = other(\"a\") }}
-fn entry() -> f64 => {entry}
+fn beside(p: result<f64, error>, m: f64) -> result<f64, error> {{ when {{ return p }} }}
+fn entry() -> result<f64, error> => {entry}
 bind asks
 eval entry()
 "
@@ -1024,7 +1025,7 @@ eval entry()
         failures(&[("prices.hgl", items), ("app.hgl", app.as_str())])
     };
     assert_eq!(told("price(\"a\")"), [""; 0]);
-    let refused = told("price(\"a\") + missing()");
+    let refused = told("beside(price(\"a\"), missing())");
     assert!(
         refused
             .iter()

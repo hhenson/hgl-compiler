@@ -324,7 +324,7 @@ impl<'a> AdmissionReading<'_, 'a> {
             defaulted: &taken.defaulted,
             type_packs: &taken.type_packs,
             given: &tried.given,
-            bound: &tried.bound,
+            bound: &taken.bound,
             place: self.wanted.place,
             fit: (self.widening, self.converting()),
             success: self.success,
@@ -403,6 +403,8 @@ struct TakenCandidate<'a> {
     signature: Cow<'a, Signature>,
     generics: Vec<Argument>,
     type_packs: Vec<hir::TypePackArgument>,
+    /// The place of each argument, with its own entry of `type_packs`.
+    bound: Vec<Place>,
     /// The generic value parameters that took their defaults.
     defaulted: Vec<usize>,
     /// ERR-9: a written option failed after inference. Only a candidate
@@ -1383,7 +1385,7 @@ impl<'a> Typer<'a> {
         }
         // Context may leave a pack entry open during inference, but
         // only a complete reading can admit the candidate.
-        let incomplete_pack_argument = given.iter().zip(bound).any(|(given, &place)| {
+        let incomplete_pack_argument = given.iter().zip(&taken.bound).any(|(given, &place)| {
             if !given.by_place {
                 return false;
             }
@@ -1469,11 +1471,12 @@ impl<'a> Typer<'a> {
         )
         .ok()?;
         taken.type_packs.sort_by_key(|pack| pack.parameter);
+        taken.bound = packs::keyed_places(signature, &taken.type_packs, given, &tried.bound);
         let fitted = self.fit_pack_literals(
             (tried.module, tried.declaration, tried.candidate, signature),
             &taken.generics,
             &mut taken.type_packs,
-            (given, &tried.bound),
+            (given, &taken.bound),
             (reading.widening, reading.group),
         );
         if fitted.misfit {
@@ -1546,7 +1549,7 @@ impl<'a> Typer<'a> {
             ..
         } = *reading;
         let declared = (tried.module, tried.declaration);
-        let (given, bound) = (&*tried.given, &tried.bound[..]);
+        let (given, bound) = (&*tried.given, &taken.bound[..]);
         let places = (&taken.type_packs[..], bound);
         // GEN-3, GEN-4: the operator owns its requirements, so
         // a typed call must satisfy the public one, its generic
@@ -1868,8 +1871,9 @@ impl<'a> Typer<'a> {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
                 let form = self.output_form(!value_candidate, arguments, false);
+                let places = packs::keyed_places(signature, &type_packs, &checking, bound);
                 if !self.candidate_result_admits(wanted, partial.result.as_ref(), form)
-                    || !checking.iter().zip(bound).all(|(other, &slot)| {
+                    || !checking.iter().zip(&places).all(|(other, &slot)| {
                         other.by_function
                             || parameter_type(&partial, &type_packs, slot).is_none_or(|ty| {
                                 self.candidate_argument_admits(

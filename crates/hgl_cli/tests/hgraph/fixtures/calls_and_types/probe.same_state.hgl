@@ -22,7 +22,7 @@ fn words(v: str) -> i64 => counted(v)
 test first_alone { assert eval numbers(v: [5, 5]) == [1, 2] }
 test second_alone { assert eval words(v: ["a", "b"]) == [10, 20] }
 
-# ERR-15: each candidate has a reader variant for a result given as its `T?`.
+# ERR-15: each candidate is given a result as its `T?`.
 operator tallied<T>(v: T) -> i64
 impl fn tallied(v: i64?) -> i64 {
     state n: i64 = 0

@@ -112,7 +112,7 @@ mod constants;
 pub(crate) use constants::SCOPES;
 // Constants, defaults and identities a declaration writes (UNIT-8, UNIT-13).
 mod defaults;
-pub(crate) use defaults::{ParameterDefaultRead, reread_parameter_default};
+pub(crate) use defaults::{ParameterDefaultRead, reread_generic_default, reread_parameter_default};
 // Blocks, `if`, `while`, `for` and `switch` (CTRL-5, CTRL-10 to CTRL-15).
 mod braces;
 mod callback_evidence;
@@ -302,7 +302,8 @@ mod tables;
 pub(crate) use tables::INDEX_BUILDS;
 mod type_queries;
 pub(crate) use type_queries::{
-    query_type_of, resolve_declared_type_queries, settle_served_arguments,
+    query_type_of, resolve_declared_type_queries, settle_declared_comparisons,
+    settle_served_arguments,
 };
 // A type matched against a pattern that names generic parameters (GEN-2, GEN-10).
 mod unification;

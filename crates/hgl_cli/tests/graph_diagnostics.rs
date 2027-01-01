@@ -257,7 +257,7 @@ fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     assert!(messages.next().is_none(), "{errors}");
 }
 
-/// ERR-7, ERR-15: a graph takes the first result as its `T?` inside the
+/// ERR-7, ERR-15: a graph takes a result as its `T?` inside the
 /// boundary. The reader runs once, in the child before the call (#1656).
 #[test]
 fn a_captured_reader_precedes_the_child_call() {
@@ -266,8 +266,8 @@ fn a_captured_reader_precedes_the_child_call() {
         &directory,
         "m.hgl",
         "module m
-fn twice(n: i64?, k: i64) -> i64 => k
-fn bounded(k: i64, n: result<i64, error>) -> i64 => capture(twice, n, k).value
+fn twice(k: i64, n: i64?) -> i64 => k
+fn bounded(n: result<i64, error>, k: i64) -> i64 => capture(twice, k, n).value
 ",
     );
     let out = directory.join("out");
@@ -276,11 +276,11 @@ fn bounded(k: i64, n: result<i64, error>) -> i64 => capture(twice, n, k).value
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
     assert_eq!(code.matches("::hgraph::wire<read_").count(), 1);
     let (_, after_read) = code
-        .split_once("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_00_);")
+        .split_once("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_01_);")
         .expect("captured reader");
     assert!(
         after_read
-            .contains("return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, port_03_, input_01_, [] {"),
+            .contains("return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, input_00_, port_03_, [] {"),
         "{after_read}"
     );
 }
@@ -359,21 +359,21 @@ fn a_refused_capture_is_reported_under_its_nullable_view() {
 /// takes the connection as it is, with no reader of its own.
 #[test]
 fn a_nullable_capture_reports_its_refusal_alone() {
-    check_input("21:37", &["a `capture` of a call of this"]);
+    check_input("22:31", &["a `capture` of a call of this"]);
 }
 
 /// ERR-15: each result taken as a nullable reports the form after the schema.
 #[test]
 fn unsupported_projections_identify_the_result_read() {
     check_input(
-        "26:30",
+        "29:30",
         &[
             "a temporal value of `ReadingBatch?`",
             "a result connection taken as its `T?`",
         ],
     );
     check_input(
-        "31:39",
+        "34:39",
         &[
             "a temporal value of `list<set<set<i64>>>?`",
             "a result connection taken as its `T?`",
@@ -384,8 +384,8 @@ fn unsupported_projections_identify_the_result_read() {
 /// TYPE-14, NATIVE-7: the nullable list schema adds no error after its producer fails.
 #[test]
 fn a_refused_native_call_stops_the_nullable_view() {
-    check_input("39:31", &["this call of connections"]);
-    check_input("39:9", &[]);
+    check_input("42:31", &["this call of connections"]);
+    check_input("42:9", &[]);
 }
 
 /// GEN-21e.2, Core IDX-7, EXPR-7: an atomic intermediate parent stops

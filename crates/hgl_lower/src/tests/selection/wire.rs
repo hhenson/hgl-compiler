@@ -295,8 +295,8 @@ const LIFTING: &str = r#"module m
 const fn scaled(a: i64, b: i64 = 2, c: i64 = 3) -> i64 => a * b + c
 fn lifted(n: i64, k: i64) -> i64 => scaled(b: k, a: n + 1)
 fn nested(n: i64, k: i64) -> i64 => capture(scaled, n + 1, k).value
-fn twice(n: i64?, k: i64) -> i64 => k
-fn bounded(k: i64, n: result<i64, error>) -> i64 => capture(twice, n, k).value
+fn twice(k: i64, n: i64?) -> i64 => k
+fn bounded(n: result<i64, error>, k: i64) -> i64 => capture(twice, k, n).value
 fn configured(n: i64, const k: i64) -> i64 {
     let remainder = 10 % k
     return n + remainder
@@ -693,7 +693,7 @@ fn contextual_reads_are_placed_once() {
         [
             Step::Wire(Wire {
                 what: Wired::Read {
-                    of: Ok(Operand::Input { index: 0 }),
+                    of: Ok(Operand::Input { index: 1 }),
                     ..
                 },
                 ..

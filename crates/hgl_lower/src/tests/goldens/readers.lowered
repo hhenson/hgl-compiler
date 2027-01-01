@@ -400,23 +400,6 @@
   materialized/pack_use:
     (false, None)
 === readers
---- m readers `unread` @0:165..171 line 6
-  variant 0:
-    [
-      Reading {
-        parameter: 1,
-        reads: [
-          Read {
-            kind: OrNull,
-            input: Result { value: Scalar(I64), error: Error },
-            input_at: @0:337..342,
-            ty: Nullable(Scalar(I64)),
-            at: @0:337..342,
-            test_candidates: None,
-          },
-        ],
-      },
-    ]
 === runs 0
 === graphs 1
 --- m graph `node_error` @0:250..260 line 9
@@ -425,7 +408,8 @@
       %0: Unknown = capture m.unread call @0:323..329 inputs [connection main#0: i64 @0:331..335, connection other#1: result<i64, error> @0:337..342] @0:315..343
         child inputs [in#0, in#1] configured [] stores [] gives [return: i64]
           steps
-            return: i64 = call m.unread [0] variant 0 (p0@0 in#0, p1@1 in#1 reads [OrNull result<i64, error> @0:337..342 -> i64? @0:337..342]) @0:323..329
+            %0: i64? = read in#1 [OrNull result<i64, error> @0:337..342 -> i64? @0:337..342] @0:337..342
+            return: i64 = call m.unread [0] (p0@0 in#0, p1@1 %0) @0:323..329
                 [0] callee:
                   Function {
                     module: 1,
@@ -440,18 +424,11 @@
                     options: None,
                   }
       return: error = captured %0 error @0:315..349
-=== nodes 2
+=== nodes 1
 --- m node `unread` @0:165..171 line 6
   main#0: i64 Input
   other#1: i64? Input
   input #0 active valid
   input #1 valid
-  output i64
-  when @0:209..244 selects Named([0]) valid [0, 1] conditions [0]
---- m node reader 0 `unread` @0:165..171 line 6
-  main#0: i64 Input
-  other#1: i64? Input
-  input #0 active valid
-  input #1 valid read OrNull result<i64, error> -> i64? @0:337..342
   output i64
   when @0:209..244 selects Named([0]) valid [0, 1] conditions [0]

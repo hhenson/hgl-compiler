@@ -670,8 +670,8 @@ fn null_live(n: i64, xs: list<i64, 3>?) -> list<i64> => xs[:n] #! type/type.mism
 fn null_text(text: str?) -> str => text[1:] #! type/type.mismatch GEN-21
 fn failed_text(text: result<str, error>) -> str => text[1:] #! type/type.mismatch GEN-21
 fn null_end(xs: list<i64>, n: i64? = null) -> list<i64> => xs[:n]
-fn null_step(xs: list<i64>, k: i64?) -> list<i64> => xs[::k] #! type/type.mismatch ERR-15
-fn null_fixed_step(xs: list<i64, 3>, k: i64?) -> list<i64> => xs[::k] #! type/type.mismatch ERR-15
+fn null_step(xs: list<i64>, k: i64?) -> list<i64> => xs[::k] #! type/type.mismatch ERR-12
+fn null_fixed_step(xs: list<i64, 3>, k: i64?) -> list<i64> => xs[::k] #! type/type.mismatch ERR-12
 fn zero(xs: list<i64>) -> list<i64> => xs[::0] #! type/slice.step EXPR-35
 fn zero_fixed(xs: list<i64, 3>) -> list<i64, 0> => xs[::0] #! type/slice.step EXPR-35
 fn of_text(xs: list<i64, 3>, n: str) -> list<i64> => xs[:n] #! type/type.mismatch EXPR-5

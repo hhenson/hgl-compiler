@@ -308,16 +308,16 @@ fn cased(x: i64, const flag: bool) -> i64 {{
     }
 }
 
-/// ERR-12: the variants of one node are told apart by where their operands
-/// are written, before they are compared.
+/// FN-3, ERR-15: a result given as its nullable is read before the node, so
+/// its calls make no variants to compare.
 #[test]
-fn input_variants_are_looked_for_by_their_places() {
-    linear(Work::VariantCompared, false, |calls| {
-        let calls = each(calls, "\n", |index| {
-            format!("fn consume{index}(n: i64?) -> i64 => consumer(n)")
-        });
-        format!("module m\nfn consumer(n: i64) -> i64 {{ when {{ return n }} }}\n{calls}\n")
+fn nullable_reads_make_no_input_variants() {
+    let calls = each(32, "\n", |index| {
+        format!("fn consume{index}(r: result<i64, error>) -> i64 => consumer(r)")
     });
+    let source =
+        format!("module m\nfn consumer(n: i64?) -> i64 {{ when {{ return 1 }} }}\n{calls}\n");
+    assert_eq!(lowering(Work::VariantCompared, &source), 0);
 }
 
 /// A test that binds `binds` and evaluates a graph that calls no service.

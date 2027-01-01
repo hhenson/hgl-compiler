@@ -18,7 +18,10 @@ fn widen(x: i64) -> Quote? => capture(fetch, x).value
 
 struct ReadingBatch { values: list<i64, 1> }
 native fn items(x: i64) -> ReadingBatch?
-fn read(x: i64) -> ReadingBatch? => capture(items, x).value
+fn read(x: i64) -> i64 {
+    let seen: ReadingBatch? = capture(items, x).value
+    return x
+}
 
 # ERR-15. Neither projection has a supported result schema.
 fn node(x: i64) -> result<ReadingBatch, error> { when { return ok(ReadingBatch(values: [x])) } }

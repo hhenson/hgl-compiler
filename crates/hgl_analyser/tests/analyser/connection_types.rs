@@ -183,7 +183,7 @@ fn through_a_let(p: i64?) -> bool => p != null && ({
     let price = p
     price > 3
 })
-fn in_a_handler(p: i64?, r: result<i64, error>) -> i64 {
+fn in_a_handler(r: result<i64, error>, p: i64?) -> i64 {
     when {
         let price: i64 = p
         return price + doubled(r)
@@ -245,13 +245,13 @@ operator pick<T>(items: T) -> {wrapper}
 impl const fn pick(items: list<i64>) -> {wrapper} => {value}
 impl fn pick(items: list<f64>) -> {wrapper} {{ when valid(items) {{ return {value} }} }}
 
-fn part<T>() -> {result} requires pick(list<T>) -> {wrapper} {{
+fn read_of<T>() -> {result} requires pick(list<T>) -> {wrapper} {{
     let items: list<T> = []
     let picked = pick(items)
     return picked{read}
 }}
-fn ordinary() -> {result} => part<i64>()
-fn temporal() -> {result} => part<f64>() #! type/type.mismatch {rule}
+fn ordinary() -> {result} => read_of<i64>()
+fn temporal() -> {result} => read_of<f64>() #! type/type.mismatch {rule}
 fn direct(given: {wrapper}) -> {result} => given{read} #! type/type.mismatch {rule}
 "#
         );
