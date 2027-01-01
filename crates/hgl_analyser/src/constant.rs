@@ -108,7 +108,10 @@ pub(crate) use computed::{
     computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
     skipped_in_argument,
 };
-pub(crate) use given::{default_failure, fails_when_given, given_to, unvalued_when_given};
+pub(crate) use given::{
+    default_failure, fails_beside_repeats, fails_when_given, given_to, unreported_repeats,
+    unvalued_when_given,
+};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::{declared_result, may_compare};

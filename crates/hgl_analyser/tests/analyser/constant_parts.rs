@@ -2057,6 +2057,45 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
         .collect();
     assert_eq!(codes, ["type/dict.duplicate_key"]);
     assert_eq!(found(&written.replace("==", "!=")), [""; 0]);
+    // EXPR-9, ERR-9: so can it repeat a set's member, which is one fault too.
+    let members = keys
+        .replace("dict<i64, i64>", "set<i64>")
+        .replace("{chosen(X): 1, -1: 2}", "{chosen(X), -1}");
+    assert_eq!(found(&members), ["30 type/set.duplicate_member"]);
+    assert_eq!(found(&members.replace("x == x", "x != x")), [""; 0]);
+    // ERR-9, CTRL-10: another fault in the argument, the type of the value
+    // that the `if` does not take, hides no failure of the instance. The key
+    // that waits for `X` has the body read again there.
+    let mixed = keys.replace("-1 }", "4 // 0 }").replace(
+        "{chosen(X): 1, -1: 2}",
+        "{kept(X): 1, 2: chosen(X), 3: (if true { 1 } else { \"bad\" })}",
+    );
+    let kept = "const fn kept(x: Settings) -> i64 => if x == x { -1 } else { 1 }";
+    assert_eq!(
+        found(&format!("{mixed}{kept}\n")),
+        ["27 type/type.mismatch", "30 type/constant.failure"]
+    );
+    // ERR-9, EXPR-9: nor does a repeat hide the failure of another part.
+    let both = keys
+        .replace(
+            "const D: dict<i64, i64>",
+            "const D: tuple<dict<i64, i64>, i64>",
+        )
+        .replace("len(D)", "D[1]")
+        .replace(
+            "{chosen(X): 1, -1: 2}",
+            "({chosen(X): 1, -1: 2}, broken(X))",
+        );
+    let broken = "const fn broken(x: Settings) -> i64 => if x == x { 4 // 0 } else { 1 }";
+    let both = format!("{both}{broken}\n");
+    assert_eq!(
+        found(&both),
+        ["30 type/dict.duplicate_key", "30 type/constant.failure"]
+    );
+    assert_eq!(
+        found(&both.replace("4 // 0", "4")),
+        ["30 type/dict.duplicate_key"]
+    );
     let boxes = "impl const fn compare_(lhs: Box<str>, rhs: Box<str>) -> CmpResult => .equivalent";
     // GEN-2, GEN-6: a mismatched constructor supplies no applicable candidate.
     let lists = "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .unordered";
