@@ -13,12 +13,14 @@ use hgl_lower::code::{
     Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
+use hgl_lower::reasons::Reason;
 
 use crate::collections::PATH;
 use crate::composites::{ERROR, OUTCOME, failure_type, together};
 use crate::graphs::{MEMBER, STR};
 use crate::natives::{self, Native};
 use crate::program::place;
+use crate::reasons;
 
 use super::capabilities::Capability;
 use super::repr::Repr;
@@ -107,8 +109,7 @@ impl<'a> Writer<'a> {
         let intrinsic = intrinsic.as_ref();
         let composite = matches!(expected, Some(Repr::Composite));
         if composite && !self.composes(value) {
-            let what = format!("this value of the type `{}`", value.ty);
-            return self.missing(at, what);
+            return self.missing_for(at, &reasons::VALUE_HERE, Some(&value.ty.to_string()));
         }
         // TYPE-10. One in its ordinary form is given that of the endpoint.
         if composite && self.converts(&value.ty) && !self.engines(value) {
@@ -183,14 +184,14 @@ impl<'a> Writer<'a> {
             }
             K::Ask(operation, inputs) => self.ask(*operation, inputs.as_deref(), at),
             K::Convert(_) if matches!(value.ty, Type::Result { .. }) => {
-                self.missing(at, "a result or child payload")
+                self.missing_for(at, &reasons::RESULT_PAYLOAD, None)
             }
             // TYPE-8. A boxed nullable has no scalar representation here.
             K::Convert(_) if value.ty == Type::Scalar(Scalar::Any) => {
-                self.missing(at, "a boxed nullable")
+                self.missing_for(at, &reasons::BOXED_NULLABLE, None)
             }
             K::Convert(_) if matches!(value.ty, Type::Nullable(_)) && intrinsic.is_none() => {
-                self.missing(at, "a nullable with an unsupported payload type")
+                self.missing_for(at, &reasons::NULLABLE_PAYLOAD, None)
             }
             K::Convert(of) => self.converted(of, value, depth),
             K::Take(Taken::Nullable, of) => {
@@ -279,9 +280,9 @@ impl<'a> Writer<'a> {
                     self.make_value(make, value, depth)
                 }
             }
-            K::Format(Err(_)) => self.missing(at, "a formatter with `Call.text`"),
-            K::Typed(_) => self.missing(at, "a `Typed` expression"),
-            K::Take(..) | K::OrNull(_) => self.missing(at, "a result or child payload"),
+            K::Format(Err(_)) => self.missing_for(at, &reasons::FORMATTER_TEXT, None),
+            K::Typed(_) => self.missing_for(at, &reasons::TYPED_EXPRESSION, None),
+            K::Take(..) | K::OrNull(_) => self.missing_for(at, &reasons::RESULT_PAYLOAD, None),
         };
         let (Some(expected), Some(given)) = (expected, intrinsic) else {
             return rust;
@@ -295,13 +296,7 @@ impl<'a> Writer<'a> {
             (Repr::Optional(payload), _) if widens(given, payload) => {
                 format!("Some({rust} as f64)")
             }
-            _ => self.missing(
-                at,
-                format_args!(
-                    "a value of the type `{}` where another is expected",
-                    value.ty
-                ),
-            ),
+            _ => self.missing_for(at, &reasons::VALUE_MISMATCH, Some(&value.ty.to_string())),
         }
     }
 
@@ -310,8 +305,8 @@ impl<'a> Writer<'a> {
     fn converted(&mut self, of: &Value, value: &Value, depth: usize) -> String {
         let (from, to) = (self.repr(&of.ty), self.repr(&value.ty));
         let Some(to) = to else {
-            let what = format!("a conversion to the type `{}`", value.ty);
-            return self.missing(value.at, what);
+            let ty = value.ty.to_string();
+            return self.missing_for(value.at, &reasons::CONVERSION, Some(&ty));
         };
         // An untyped null takes the type of its place.
         let Some(from) = from else {
@@ -332,7 +327,7 @@ impl<'a> Writer<'a> {
         let constants = &self.lowered.constants;
         let written = constants.get(id, None).and_then(|of| of.result.as_ref());
         if written.is_none_or(|ty| self.repr(ty).is_none()) {
-            return self.missing(at, "a computed named constant");
+            return self.missing_for(at, &reasons::COMPUTED_CONSTANT, None);
         }
         self.piece.uses((id.0, id.1, None), at, self.names.core);
         let path = self.names.path(self.module, id, None);
@@ -349,8 +344,13 @@ impl<'a> Writer<'a> {
         let at = call.site;
         let program = self.lowered.program;
         let (module, declaration) = match &call.target {
-            Ok(Target::Anonymous(_)) => return self.missing(at, "a `Target::Anonymous` call"),
-            Err(open) => return self.missing(at, format_args!("an unresolved call ({open:?})")),
+            Ok(Target::Anonymous(_)) => {
+                return self.missing_for(at, &reasons::ANONYMOUS_CALL, None);
+            }
+            Err(open) => {
+                let open = format!("{open:?}");
+                return self.missing_for(at, &reasons::UNRESOLVED_CALL, Some(&open));
+            }
             _ => call.declaration.expect("a resolved named call"),
         };
         let declared = &program.modules[module].declarations[declaration];
@@ -365,18 +365,19 @@ impl<'a> Writer<'a> {
             return self.change_place(call, mutation, name, depth);
         }
         for argument in &call.arguments {
-            let form = match argument.pass {
-                Pass::Place { .. } => "Pass::Place",
-                Pass::CopyBack => "Pass::CopyBack",
-                Pass::Endpoint(_) => "Pass::Endpoint",
+            let reason = match argument.pass {
+                Pass::Place { .. } => &reasons::PASS_PLACE,
+                Pass::CopyBack => &reasons::PASS_COPY_BACK,
+                Pass::Endpoint(_) => &reasons::PASS_ENDPOINT,
                 // TYPE-10. In a local a fixed list has the form of any other.
-                Pass::Entries if !self.entries_of_local(&argument.value) => "Pass::Entries",
+                Pass::Entries if !self.entries_of_local(&argument.value) => &reasons::PASS_ENTRIES,
                 _ => continue,
             };
-            return self.missing(at, format_args!("`{form}` in a call of `{name}`"));
+            return self.missing_for(at, reason, Some(name));
         }
         if let Some((_, _, stop)) = &call.stop {
-            return self.missing(at, format_args!("the call of `{name}` ({stop:?})"));
+            let called = format!("`{name}` ({stop:?})");
+            return self.missing_for(at, &reasons::STOPPED_CALL, Some(&called));
         }
         if let Ok(Target::Operation(id)) = call.target
             && let [hgl_analyser::Argument::Type(ty)] = call.generics.as_slice()
@@ -430,7 +431,8 @@ impl<'a> Writer<'a> {
                 Err(option) => {
                     let suffix =
                         option.map_or_else(String::new, |option| format!(" with {option}"));
-                    return self.missing(at, format_args!("the operation `{name}`{suffix}"));
+                    let operation = format!("`{name}`{suffix}");
+                    return self.missing_for(at, &reasons::OPERATION, Some(&operation));
                 }
             },
             _ => &natives::BOOL_EQUAL,
@@ -444,10 +446,8 @@ impl<'a> Writer<'a> {
             _ => false,
         };
         if !held {
-            return self.missing(
-                at,
-                format_args!("the result type `{}` of `{name}`", value.ty),
-            );
+            let result = format!("`{}` of `{name}`", value.ty);
+            return self.missing_for(at, &reasons::RESULT_TYPE, Some(&result));
         }
         self.operation(call, signature, native, at, depth)
     }
@@ -469,7 +469,7 @@ impl<'a> Writer<'a> {
                 .raises
                 .filter(|read| read.unsettled(self.gives_result))
             {
-                return self.missing(read.at, crate::reasons::RAISING_DEFAULT.text);
+                return self.missing_for(read.at, &reasons::RAISING_DEFAULT, None);
             }
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
@@ -485,7 +485,7 @@ impl<'a> Writer<'a> {
             .piece
             .calls(self.lowered, self.names.core, self.module, (module, at));
         noted
-            .map_err(|reason| self.decline(at, reason.text))
+            .map_err(|reason| self.decline_for(at, reason, None))
             .is_ok()
     }
 
@@ -528,16 +528,13 @@ impl<'a> Writer<'a> {
             Instance::Single => None,
             Instance::Made(position) => self.lowered.instances.at(position),
             Instance::Missing(_) => {
-                return self.missing(call.site, "a missing value function instance");
+                return self.missing_for(call.site, &reasons::MISSING_INSTANCE, None);
             }
         };
         let suffix = instance.map(|i| i.suffix.as_str());
         let Some(function) = self.lowered.functions.get(id, suffix) else {
             let name = &self.lowered.program.modules[id.0].declarations[id.1].name;
-            return self.missing(
-                call.site,
-                format_args!("the call of `{name}` without a lowered function"),
-            );
+            return self.missing_for(call.site, &reasons::UNLOWERED_CALL, Some(name));
         };
         if !self.may_call(id.0, call.site) {
             return String::new();
@@ -547,11 +544,11 @@ impl<'a> Writer<'a> {
             && self.repr(ty).is_none()
             && Repr::of(self.lowered.program, ty).is_some()
         {
-            let what = format!("a value of the type `{ty}` that a function gives to a node");
-            return self.missing(call.site, what);
+            let ty = ty.to_string();
+            return self.missing_for(call.site, &reasons::FUNCTION_RESULT, Some(&ty));
         }
         if function.parameters != call.order.len() {
-            return self.missing(call.site, "an incomplete value call");
+            return self.missing_for(call.site, &reasons::INCOMPLETE_CALL, None);
         }
         let mut before = String::new();
         let mut lent = Vec::new();
@@ -559,20 +556,20 @@ impl<'a> Writer<'a> {
         let get = self.gets(id) && call.order.len() == 3;
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
-                return self.missing(call.site, "an incomplete value call");
+                return self.missing_for(call.site, &reasons::INCOMPLETE_CALL, None);
             };
             // TIME-8. Naming a capability evaluates nothing, and the call borrows it.
             if let Some(kind) = Capability::of(self.lowered.program, &parameter.ty) {
                 // A node has one timer, and Rust lends it once at a time.
                 if kind.is_timer() && std::mem::replace(&mut lends_timer, true) {
-                    return self.missing(argument.value.at, "a timer given twice in one call");
+                    return self.missing_for(argument.value.at, &reasons::TIMER_TWICE, None);
                 }
                 lent.push((index, self.lent(kind, &argument.value)));
                 continue;
             }
             let Some(ty) = self.repr(&parameter.ty) else {
-                let what = format!("a function argument of the type `{}`", parameter.ty);
-                return self.missing(call.site, what);
+                let ty = parameter.ty.to_string();
+                return self.missing_for(call.site, &reasons::FUNCTION_ARGUMENT, Some(&ty));
             };
             // IDX-4, EXPR-2. Borrow unless another argument can change the dictionary.
             if get && argument.parameter == 0 {
@@ -666,7 +663,7 @@ impl<'a> Writer<'a> {
         let mut parameters = vec![String::new(); call.arguments.len()];
         for (index, argument) in evaluation(call) {
             let Some(parameter) = signature.parameters.get(argument.parameter) else {
-                return self.missing(at, "an expanded native argument");
+                return self.missing_for(at, &reasons::EXPANDED_ARGUMENT, None);
             };
             if !tolerance
                 && native.name == "eq_"
@@ -766,7 +763,7 @@ impl<'a> Writer<'a> {
                 let member = self.argument(argument, &member, depth);
                 let ruled = self.ruled_member(declared, &member);
                 if ruled.is_none() {
-                    self.decline(at, "an enum argument without a native representation");
+                    self.decline_for(at, &reasons::ENUM_ARGUMENT, None);
                 }
                 ruled
             }
@@ -782,8 +779,8 @@ impl<'a> Writer<'a> {
                 Some(("usize".to_owned(), format!("({list}).len()")))
             }
             _ => {
-                let what = format!("the argument type `{ty}` of `{}`", native.name);
-                self.decline(at, what);
+                let argument = format!("`{ty}` of `{}`", native.name);
+                self.decline_for(at, &reasons::ARGUMENT_TYPE, Some(&argument));
                 None
             }
         }
@@ -816,7 +813,7 @@ impl<'a> Writer<'a> {
                 format!("None::<{ty}>")
             }
             _ => crate::graphs::scalar_literal(literal)
-                .unwrap_or_else(|| self.missing(at, "a literal outside the scalar node types")),
+                .unwrap_or_else(|| self.missing_for(at, &reasons::LITERAL, None)),
         }
     }
 
@@ -854,7 +851,7 @@ impl<'a> Writer<'a> {
                     _ => format!("{name}.clone()"),
                 }
             }
-            _ => self.missing(at, "a read of a capability"),
+            _ => self.missing_for(at, &reasons::CAPABILITY_READ, None),
         }
     }
 
@@ -868,7 +865,7 @@ impl<'a> Writer<'a> {
         at: Location,
     ) -> String {
         let Some(node) = self.node else {
-            return self.missing(at, "an endpoint question outside a node");
+            return self.missing_for(at, &reasons::QUESTION_OUTSIDE, None);
         };
         let all: Vec<_> = node.inputs.iter().map(|input| input.local).collect();
         let selected = locals.unwrap_or(&all);
@@ -884,10 +881,7 @@ impl<'a> Writer<'a> {
                 .iter()
                 .any(|input| input.local == *local && input.active)
                 .to_string(),
-            _ => self.missing(
-                at,
-                format_args!("the `{}` endpoint question", operation.name()),
-            ),
+            _ => self.missing_for(at, &reasons::ENDPOINT_QUESTION, Some(operation.name())),
         }
     }
 
@@ -906,6 +900,19 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Declines with a refusal of the catalogue, and gives the empty text of what is not
+    /// written.
+    pub(super) fn missing_for(
+        &mut self,
+        at: Location,
+        reason: &'static Reason,
+        detail: Option<&str>,
+    ) -> String {
+        self.decline_for(at, reason, detail);
+        String::new()
+    }
+
+    /// The same in free text, for the files whose refusals have no name yet.
     pub(super) fn missing(&mut self, at: Location, what: impl std::fmt::Display) -> String {
         self.decline(at, what);
         String::new()

@@ -719,6 +719,47 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
     );
 }
 
+/// TIME-5, TIME-8, TYPE-10: a refusal of an expression of a node carries its name in the
+/// catalogue, with and without a detail in its text.
+#[test]
+fn value_refusals_have_a_name() {
+    let source = "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
+";
+    let said = lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect::<Vec<_>>()
+    });
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(
+        said,
+        [
+            (Some("UNRESOLVED_CALL"), "4: an unresolved call (Unread)"),
+            (Some("TIMER_TWICE"), "11: a timer given twice in one call"),
+            (
+                Some("PASS_ENTRIES"),
+                "14: `Pass::Entries` in a call of `len`"
+            ),
+        ]
+    );
+}
+
 /// TST-3, TST-4 and TST-10: tests name the first unsupported statement.
 #[test]
 fn test_refusals_name_the_statement() {
