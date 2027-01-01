@@ -403,33 +403,25 @@ impl<'a> Typer<'a> {
         value: ConstantValue,
         expected: Option<&Type>,
     ) -> ConstantValue {
-        if !matches!(value, ConstantValue::Named { .. })
-            || !matches!(
-                expected,
-                Some(Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                })
-            )
-        {
+        let (ConstantValue::Named { .. }, Some(expected)) = (&value, expected) else {
             return value;
-        }
-        // TYPE-3, TYPE-14: the root can be a child even when the name
-        // written at the call declares a parent or a nullable type.
-        if let ConstantValue::Named {
-            alias: Some(alias), ..
-        } = &value
-            && !matches!(
-                self.env.program.modules[alias.0].details.get(alias.1),
-                Some(Detail::Constant(ty)) if Some(ty) == expected
-            )
-        {
-            return value;
-        }
+        };
         self.value_scope(node, |_, scope| {
-            let found = crate::constant::given_type(scope.program, &value);
-            crate::constant::struct_argument(Typed::of(value, found), expected, scope).value
+            crate::constant::struct_argument(&value, expected, scope.program, scope.constants)
         })
+        .unwrap_or(value)
+    }
+
+    /// UNIT-13: a struct constant that a parameter takes by default is the
+    /// argument that the same constant written out is.
+    pub(super) fn normalize_default(
+        &self,
+        default: &SourceUse,
+        constant: &mut Constant,
+        expected: &Type,
+    ) {
+        let value = std::mem::replace(&mut constant.value, ConstantValue::Unknown);
+        constant.value = self.normalize_struct_argument(default.view(), value, Some(expected));
     }
 
     /// EXPR-2, EXPR-9, GEN-7l: a call may have consumed a duplicate
@@ -2037,6 +2029,17 @@ impl Program {
             return (read.ty == *ty).then_some(read.kind);
         }
         let element = |value: &ConstantValue, ty: &Type| -> Option<Expr> {
+            // TYPE-3: a struct in the place of its parent keeps its own type.
+            let ty = match (value, ty) {
+                (
+                    ConstantValue::Struct(actual, _),
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    },
+                ) => &**actual,
+                _ => ty,
+            };
             Some(Expr {
                 kind: self.constant(value, ty, at)?,
                 ty: ty.clone(),

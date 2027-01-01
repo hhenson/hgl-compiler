@@ -48,8 +48,8 @@ use crate::body::{
 use crate::constant::Constants;
 use crate::program::{Binding, DependentPack, Module, Program, Served};
 use crate::types::{
-    CallArguments, DeltaInput, Detail, GenericParameter, InstantiationCheck, KeyTypeInput, Type,
-    WrittenType,
+    Argument, CallArguments, Constant, ConstantValue, DeltaInput, Detail, GenericParameter,
+    InstantiationCheck, KeyTypeInput, NamedKind, StructType, Type, WrittenType,
 };
 
 use self::applications::OpenList;
@@ -235,79 +235,229 @@ pub(crate) fn normalize_read_pack_members(
     }
     let mut struct_changed = false;
     let lookup = |at: Location| packs.get(&at).copied();
+    for_each_published(program, &mut |published| match published {
+        Published::Type(ty) => normalize_type_pack_members(ty, &lookup),
+        Published::Layout(ty) => {
+            let before = requires_member.is_some().then(|| ty.clone());
+            normalize_type_pack_members(ty, &lookup);
+            struct_changed |= before.is_some_and(|old| old != *ty);
+        }
+        Published::Argument(argument) => normalize_argument_pack_members(argument, &lookup),
+    });
+    struct_changed
+}
+
+/// A type or a generic argument that the declaration reader published.
+enum Published<'t> {
+    /// A written type, or one of a declaration's.
+    Type(&'t mut Type),
+    /// A struct's parent or the type of a field it declares, which its
+    /// members are worked out from.
+    Layout(&'t mut Type),
+    /// An argument a call, a `serves` or an `instantiate` writes.
+    Argument(&'t mut Argument),
+}
+
+/// Calls `visit` with each type and generic argument that the declaration
+/// reader published, always in one order.
+fn for_each_published(program: &mut Program, visit: &mut dyn FnMut(Published<'_>)) {
+    use crate::types::GenericKind;
+
+    fn generic_types<'g>(
+        generics: &'g mut [crate::types::GenericParameter],
+    ) -> impl Iterator<Item = &'g mut Type> {
+        (generics.iter_mut()).filter_map(|generic| match &mut generic.kind {
+            GenericKind::Value(ty) => Some(ty),
+            _ => None,
+        })
+    }
     for module in &mut program.modules {
         for detail in &mut module.details {
             match detail {
-                Detail::Constant(ty) => normalize_type_pack_members(ty, &lookup),
+                Detail::Constant(ty) => visit(Published::Type(ty)),
                 Detail::Struct(read) => {
-                    for generic in &mut read.generics {
-                        if let GenericKind::Value(ty) = &mut generic.kind {
-                            normalize_type_pack_members(ty, &lookup);
-                        }
+                    for ty in generic_types(&mut read.generics) {
+                        visit(Published::Type(ty));
                     }
                     let fields = read.fields.iter_mut().filter_map(|field| field.ty.as_mut());
                     for ty in read.parents.iter_mut().chain(fields) {
-                        let before = requires_member.is_some().then(|| ty.clone());
-                        normalize_type_pack_members(ty, &lookup);
-                        struct_changed |= before.is_some_and(|old| old != *ty);
+                        visit(Published::Layout(ty));
                     }
                     for member in &mut read.members {
-                        normalize_type_pack_members(&mut member.ty, &lookup);
+                        visit(Published::Type(&mut member.ty));
                     }
                     for version in &mut read.versions {
-                        normalize_type_pack_members(&mut version.ty, &lookup);
+                        visit(Published::Type(&mut version.ty));
                     }
                 }
                 Detail::Callable(signature) => {
-                    for generic in &mut signature.generics {
-                        if let GenericKind::Value(ty) = &mut generic.kind {
-                            normalize_type_pack_members(ty, &lookup);
-                        }
+                    for ty in generic_types(&mut signature.generics) {
+                        visit(Published::Type(ty));
                     }
                     for parameter in &mut signature.parameters {
-                        normalize_type_pack_members(&mut parameter.ty, &lookup);
+                        visit(Published::Type(&mut parameter.ty));
                     }
                     if let Some(result) = &mut signature.result {
-                        normalize_type_pack_members(result, &lookup);
+                        visit(Published::Type(result));
                     }
                 }
                 Detail::Native(native) => {
                     for property in &mut native.properties {
-                        normalize_type_pack_members(&mut property.ty, &lookup);
+                        visit(Published::Type(&mut property.ty));
                     }
                 }
                 Detail::Enum(_) | Detail::Plain => {}
             }
         }
         for ty in module.annotation_types_mut() {
-            normalize_type_pack_members(ty, &lookup);
+            visit(Published::Type(ty));
         }
         for input in &mut module.delta_inputs {
-            normalize_type_pack_members(&mut input.payload, &lookup);
+            visit(Published::Type(&mut input.payload));
         }
         for input in &mut module.key_type_inputs {
-            normalize_type_pack_members(&mut input.ty, &lookup);
+            visit(Published::Type(&mut input.ty));
         }
         for (_, written) in &mut module.struct_applications {
-            normalize_type_pack_members(&mut written.ty, &lookup);
+            visit(Published::Type(&mut written.ty));
         }
         for check in &mut module.instantiation_checks {
             for argument in &mut check.arguments {
-                normalize_argument_pack_members(argument, &lookup);
+                visit(Published::Argument(argument));
             }
         }
         for served_list in &mut module.served {
             for served in served_list {
                 for (_, argument) in &mut served.arguments {
-                    normalize_argument_pack_members(argument, &lookup);
+                    visit(Published::Argument(argument));
                 }
             }
         }
         for argument in module.application_arguments_mut() {
-            normalize_argument_pack_members(argument, &lookup);
+            visit(Published::Argument(argument));
         }
     }
-    struct_changed
+}
+
+/// UNIT-13, TYPE-3: gives a struct constant that a written type holds by its
+/// name, the `C` of `W<C>`, the value a call's argument has: its fields
+/// ([`crate::constant::struct_argument`]). The two spellings are then one
+/// type. It runs once each struct's members are known, which an inherited
+/// field needs. Returns whether a struct's parents or fields changed, so that
+/// its members can be recomputed.
+pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
+    // The structs with a generic value parameter of a struct type. Most
+    // programs, and core, have none.
+    let takers: Takers = (program.modules.iter().enumerate())
+        .flat_map(|(module, unit)| {
+            (unit.details.iter().enumerate())
+                .map(move |(declaration, detail)| ((module, declaration), detail))
+        })
+        .filter_map(|(id, detail)| match detail {
+            Detail::Struct(read) if struct_slots(read).next().is_some() => Some((id, read.clone())),
+            _ => None,
+        })
+        .collect();
+    if takers.is_empty() {
+        return false;
+    }
+    let mut held = Vec::new();
+    for_each_struct_argument(program, &takers, &mut |constant, slot| {
+        held.push((constant.value.clone(), slot.clone()));
+        false
+    });
+    let constants = Constants::default();
+    let mut read = (held.iter())
+        .map(|(value, slot)| crate::constant::struct_argument(value, slot, program, &constants))
+        .collect::<Vec<_>>()
+        .into_iter();
+    // The same order as above: each answer meets the argument it was read for.
+    for_each_struct_argument(program, &takers, &mut |constant, _| {
+        let Some(Some(value)) = read.next() else {
+            return false;
+        };
+        constant.value = value;
+        true
+    })
+}
+
+/// The structs that take a struct constant, as they were declared.
+type Takers = HashMap<Id, StructType>;
+
+/// The generic value parameters of `read` of a struct type: each by its
+/// place, with that type.
+fn struct_slots(read: &StructType) -> impl Iterator<Item = (usize, &Type)> {
+    (read.generics.iter().enumerate()).filter_map(|(slot, generic)| match &generic.kind {
+        crate::types::GenericKind::Value(
+            ty @ Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            },
+        ) => Some((slot, ty)),
+        _ => None,
+    })
+}
+
+/// Calls `visit` with each constant held by its name that an application of
+/// one of `takers` gives a struct parameter, and that parameter's type. The
+/// answer says whether `visit` changed it. Returns whether a struct's layout
+/// changed.
+fn for_each_struct_argument(
+    program: &mut Program,
+    takers: &Takers,
+    visit: &mut dyn FnMut(&mut Constant, &Type) -> bool,
+) -> bool {
+    use crate::substitution::{TypePart, for_each_part};
+
+    fn within(
+        ty: &mut Type,
+        takers: &Takers,
+        visit: &mut dyn FnMut(&mut Constant, &Type) -> bool,
+    ) -> bool {
+        let mut changed = false;
+        if let Type::Named {
+            module,
+            declaration,
+            arguments,
+            ..
+        } = ty
+            && let Some(read) = takers.get(&(*module, *declaration))
+        {
+            for (slot, expected) in struct_slots(read) {
+                let taken = read.taken(slot, arguments.len());
+                for argument in &mut arguments[taken] {
+                    if let Argument::Constant(constant) = argument
+                        && matches!(constant.value, ConstantValue::Named { .. })
+                    {
+                        changed |= visit(constant, expected);
+                    }
+                }
+            }
+        }
+        for_each_part(ty, &mut |part| match part {
+            TypePart::Type(inner) | TypePart::Key(inner) => changed |= within(inner, takers, visit),
+            TypePart::Constant(constant) => {
+                if let ConstantValue::Type(inner) = &mut constant.value {
+                    changed |= within(inner, takers, visit);
+                }
+            }
+        });
+        changed
+    }
+
+    let mut layout_changed = false;
+    for_each_published(program, &mut |published| match published {
+        Published::Type(ty) => {
+            within(ty, takers, visit);
+        }
+        Published::Layout(ty) => layout_changed |= within(ty, takers, visit),
+        Published::Argument(argument) => {
+            if let Argument::Type(ty) = argument {
+                within(ty, takers, visit);
+            }
+        }
+    });
+    layout_changed
 }
 
 /// A declaration, by the position of its module in `Program::modules`

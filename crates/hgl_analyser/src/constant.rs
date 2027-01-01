@@ -1004,7 +1004,8 @@ pub(crate) fn fit(
         if let Some(ty @ Type::Nullable(_)) = &read.ty {
             // TYPE-10: a present nullable still has actual list lengths.
             sizes_hold(&read.value, expected, program)?;
-            return if fits(ty, expected) {
+            return if fits(ty, expected) || parts::inherits(non_null(ty), non_null(inner), program)
+            {
                 Ok(read.value)
             } else {
                 Err(Fault::Mismatch(Some(Box::new(ty.clone()))))
@@ -1093,7 +1094,11 @@ pub(crate) fn fit(
     };
     sizes_hold(&read.value, expected, program)?;
     match &read.ty {
-        Some(ty) if !fits(ty, expected) => Err(Fault::Mismatch(Some(Box::new(ty.clone())))),
+        // TYPE-3: a struct is a value where an abstract struct it inherits
+        // from is expected. The value keeps the type it was made with.
+        Some(ty) if !fits(ty, expected) && !parts::inherits(ty, expected, program) => {
+            Err(Fault::Mismatch(Some(Box::new(ty.clone()))))
+        }
         _ => Ok(read.value),
     }
 }
@@ -3803,6 +3808,11 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         let read = Typed::invalid_operation();
         return Ok(apart(read, mistyped, declared(), unchecked));
     }
+    if operator == BinaryOperator::Compare
+        && let Some(read) = scalar_outcome(&left.value, &right.value, scope.program)
+    {
+        return Ok(Typed { mistyped, ..read });
+    }
     // EXPR-6: "The operands of `&&`, `||`, and `!` are bools."
     let boolean = Type::Scalar(Scalar::Bool);
     let other = |read: &Typed| {
@@ -3878,6 +3888,32 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         return Ok(apart(read, mistyped, declared(), unchecked));
     }
     Ok(Typed { mistyped, ..read })
+}
+
+/// OPS-2, OPS-3: what `<=>` of two known scalars gives, a member of core's
+/// `CmpResult`. NUM-5: a NaN is `unordered` beside any number. `None` where
+/// the reader has no order for the two.
+fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, program: &Program) -> Option<Typed> {
+    use ConstantValue as V;
+    use std::cmp::Ordering;
+    let number = |value: &V| matches!(value, V::Int(_) | V::Float(_));
+    let nan = |value: &V| matches!(value, V::Float(value) if value.is_nan());
+    let name = if number(left) && number(right) && (nan(left) || nan(right)) {
+        "unordered"
+    } else {
+        match ordered(left, right)? {
+            Ordering::Less => "less",
+            Ordering::Equal => "equivalent",
+            Ordering::Greater => "greater",
+        }
+    };
+    let core = program.core()?;
+    let declaration = (program.modules[core].declarations.iter()).position(|declared| {
+        declared.kind == DeclarationKind::Enum && declared.name == "CmpResult"
+    })?;
+    let of = (core, declaration);
+    let value = member_named(program, of, name).ok()?;
+    Some(Typed::of(value, Some(enum_type(program, of))))
 }
 
 /// `read`, an operation that core's operators do not take. A candidate that a
@@ -4432,7 +4468,7 @@ pub(crate) fn binary_type(
         )
         | (BinaryOperator::Multiply, Some(Scalar::Tenor), Some(Scalar::I64))
         | (BinaryOperator::Multiply, Some(Scalar::I64), Some(Scalar::Tenor)) => Scalar::Tenor,
-        // `<=>` gives a `CmpResult` (OPS-3), which is not worked out.
+        // `<=>` gives a `CmpResult` (OPS-3), which `scalar_outcome` types.
         // Any other pairing has no constant result type here.
         _ => return None,
     };
@@ -5073,6 +5109,31 @@ pub(crate) fn compared_read(
         read.value = value;
     }
     read
+}
+
+/// GEN-8c: whether `value`, a generic argument, is a comparison that names no
+/// generic parameter and has no value in the scope of `constants`.
+pub(crate) fn unsettled_comparison(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+    select: CompareConstants,
+) -> bool {
+    let held = |value: &ConstantValue| {
+        matches!(
+            value,
+            ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
+        )
+    };
+    if !held(value)
+        || !has_comparison_operand(value)
+        || crate::type_facts::symbolic(value)
+        || has_deferred_type_query(value)
+    {
+        return false;
+    }
+    let read = compared_read(Typed::of(value.clone(), None), program, constants, select);
+    !read.failed && (held(&read.value) || !worked_out(&read.value))
 }
 
 /// [`compared_read`] with the comparison that the typing pass gave the

@@ -1234,6 +1234,7 @@ impl<'a> Typer<'a> {
                                 );
                                 constant.value = ConstantValue::Unknown;
                             }
+                            self.normalize_default(&default, &mut constant, &expected);
                             found[index] = Some(Argument::Constant(constant));
                             changed = true;
                         }

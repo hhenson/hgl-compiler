@@ -25,6 +25,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- A comparison of constants in a generic argument, a size or a guard compares a nullable part's payload, and a dictionary's values, by the `compare_` selected for the type (GEN-8c, `constant_comparisons`, #5275). Left: a set, an `any` or a result that holds a struct, where the program declares a comparison. It has no value there, and an argument reports `generic.argument_constant`.
 - Constant arguments order dates by calendar fields, times by clock fields and datetimes by UTC instant (GEN-8c).
 - Structural equality requests core's default `eq_` for an abstract struct part, so its instance selects the held fields' candidates in the comparison's view (OPS-12, OPS-14, #4630).
 - Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
@@ -99,6 +100,7 @@ hgl-rust: partial
 analyser: done
 
 - `a <=> b` and `compare_(a, b)` give the selected candidate's `CmpResult` in value functions, node hooks and graph composition.
+- The constant reader gives `<=>` and `compare_` of two known scalars their outcome, a NaN's `unordered` included (NUM-5, GEN-8c, `constant_comparisons`, #5275).
 
 hgl-rust: partial
 
@@ -300,6 +302,11 @@ hgl-rust: partial
   zero-divisor error from a raised one. Tagged result emission remains open.
 
 ## OPS-14
+
+analyser: partial
+
+- `==` and `!=` of two constants typed as one abstract struct compare the concrete structs they hold, at any depth (GEN-8c, `constant_comparisons`, SDK `demo.constant_comparisons`, #5275).
+- Left: their `<=>` and order as a generic argument, which report `generic.argument_constant` where the compiler does not work them out.
 
 hgraph: partial
 
