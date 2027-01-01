@@ -20,6 +20,7 @@ use crate::memory::{Frame, FrameMut, Layout, Lower, Node, Off, Others, Slab};
 use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up, tell};
 use crate::publications::{Publications, Report};
 use crate::reserve::{Limit, reserve};
+use crate::sched::Shared;
 use crate::table::Table;
 use crate::table::slots::Seen;
 use crate::views::News;
@@ -538,11 +539,11 @@ pub struct Work {
 }
 
 /// What a turn sees around the host: the graph that it is a node of, and what
-/// the run is given.
+/// all bodies of the run reach.
 #[derive(Clone, Copy)]
 pub(crate) struct Around<'t> {
     pub(crate) host: Lower<'t>,
-    pub(crate) given: &'t Given,
+    pub(crate) shared: &'t Shared,
     /// Which walk of the graph around it is at this time (TIME-2), and what
     /// was published in that so far, where it is not the first.
     pub(crate) walk: u64,
@@ -628,7 +629,7 @@ pub(crate) struct Joined<K> {
 /// the graph of a run.
 pub struct Graphs<K> {
     joined: Joined<K>,
-    given: Given,
+    shared: Shared,
     globals: Store,
     running: bool,
     /// A graph with no node, in place of the one around.
@@ -643,7 +644,7 @@ impl<K: Key> Graphs<K> {
         root.make(&layout, 1, |_| Ok::<_, ()>(())).unwrap();
         Self {
             joined: Joined::new(Arc::new(select), &[]),
-            given: Given::simulation(),
+            shared: Shared::new(Given::simulation()),
             globals: Store::default(),
             running: false,
             root,
@@ -669,7 +670,7 @@ impl<K: Key> Graphs<K> {
     pub fn implementation<V: Stored>(&mut self, mut plan: Plan, circle: fn(&K) -> V) -> usize {
         assert!(!self.running, "wire before starting the mesh");
         if plan.clocked {
-            self.given.times_cycles();
+            self.shared.given.times_cycles();
         }
         self.globals.include(std::mem::take(&mut plan.globals));
         let template = Template::new(plan, Ports::default(), circle);
@@ -704,16 +705,16 @@ impl<K: Key> Graphs<K> {
         // ERR-8. To copy a value of the store can run native code.
         let begun = caught(|| {
             if !self.running {
-                self.given.store = self.globals.snapshot();
+                self.shared.given.store = self.globals.snapshot();
                 self.running = true;
             }
             // CAP-8. Members start inside the turn and share its clock.
-            self.given.begins(Phase::Run)
+            self.shared.given.begins(Phase::Run)
         })
         .unwrap_or_else(|said| Err(Failure::panicked(said, MESH, Phase::Run)));
         let around = Around {
             host: self.root.read(),
-            given: &self.given,
+            shared: &self.shared,
             walk: 0,
             report: None,
         };
@@ -728,7 +729,7 @@ impl<K: Key> Graphs<K> {
     pub fn end(&mut self) -> Result<(), Failure> {
         let around = Around {
             host: self.root.read(),
-            given: &self.given,
+            shared: &self.shared,
             walk: 0,
             report: None,
         };
@@ -883,7 +884,7 @@ impl<K: Key> Joined<K> {
             self.keys.leave(s);
             return Err(failure);
         }
-        let failed_stops = around.given.failed_stops();
+        let failed_stops = around.shared.state.failed_stops();
         let started = caught(|| {
             let up = around.up(self.now, &[], false);
             let mut frame = slab.one(local).0.inside(&up);
@@ -904,7 +905,7 @@ impl<K: Key> Joined<K> {
                 }
             }
             let id = number(s, self.keys.generation(s));
-            let mut cx = Cx::new(self.now, id, &mut self.hints, true).of(plan, around.given);
+            let mut cx = Cx::new(self.now, id, &mut self.hints, true).of(plan, around.shared);
             cx.walk = around.walk;
             graph::start(plan, &mut frame, &mut cx)?;
             // MESH-2, CTRL-2. It sees each valid input now for the first time.
@@ -926,8 +927,8 @@ impl<K: Key> Joined<K> {
             Ok(unseen) => unseen,
             Err(Failures { first, stop }) => {
                 let key = &self.keys.key(s).1;
-                let given = around.given;
-                given.stops_inside(failed_stops, || member_step(key));
+                let state = &around.shared.state;
+                state.stops_inside(failed_stops, || member_step(key));
                 let failure = member_error(first, key);
                 // ERR-17. The start failure takes precedence over cleanup.
                 if let Some(stop) = stop {
@@ -1359,13 +1360,13 @@ impl<K: Key> Joined<K> {
         let mut frame = frame.inside(&up);
         let id = number(s, self.keys.generation(s));
         let mut cx = Cx::new(self.now, id, &mut self.hints, true)
-            .of(plan, around.given)
+            .of(plan, around.shared)
             .wanting(s, wants);
         cx.walk = around.walk;
         if around.report.is_some() {
             cx.publications = self.publications.as_deref_mut();
         }
-        let failed_stops = around.given.failed_stops();
+        let failed_stops = around.shared.state.failed_stops();
         let walked = graph::walk(plan, &mut frame, &mut cx);
         let (news, _) = (of.news)(&frame.read(), self.now, cx.report());
         let (stamp, result) = (of.result)(plan, frame.read());
@@ -1376,8 +1377,8 @@ impl<K: Key> Joined<K> {
             self.previous.insert(s, old);
         }
         let key = &self.keys.key(s).1;
-        let given = around.given;
-        given.stops_inside(failed_stops, || member_step(key));
+        let state = &around.shared.state;
+        state.stops_inside(failed_stops, || member_step(key));
         let walked = walked.map_err(|f| member_error(*f, key))?;
         self.apply(around, s, asks)?;
         if walked == Walked::Waits {
@@ -1521,18 +1522,18 @@ impl<K: Key> Joined<K> {
         let frame = kind.slab.one(m.local).0;
         let started = around.started(frame.read().started(), m.begun, self.now);
         let up = around.up(started, &m.unseen, true);
-        let failed_stops = around.given.failed_stops();
+        let failed_stops = around.shared.state.failed_stops();
         let ended = graph::end(
             &kind.of.plan,
             &mut frame.inside(&up),
             self.now,
             around.walk,
             u32::MAX,
-            around.given,
+            around.shared,
         );
         let key = &self.keys.key(s).1;
-        let given = around.given;
-        given.stops_inside(failed_stops, || member_step(key));
+        let state = &around.shared.state;
+        state.stops_inside(failed_stops, || member_step(key));
         let ended = ended.map_err(|failure| member_error(failure, key));
         let cleared = self.release_frame(s, m.kind, m.local);
         let dropped = caught(|| drop(m.circle)).map_err(|said| {
@@ -1546,7 +1547,7 @@ impl<K: Key> Joined<K> {
             .into_iter()
             .filter_map(|r| r.as_ref().err())
         {
-            given.stop_failed(failure);
+            state.stop_failed(failure);
         }
         self.work.stops += 1;
         ended.and(cleared).and(dropped)

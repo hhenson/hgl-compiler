@@ -61,13 +61,12 @@ impl<K: Key> Host<K> {
         own.before(now);
         let mut out = Out::new(out, now);
         let joined = &mut *out.inside().0;
-        let given = cx.given();
-        if let Some(book) = given.services.borrow_mut().of::<Address<K>>(self.book) {
+        if let Some(book) = cx.state().books.borrow_mut().of::<Address<K>>(self.book) {
             book.deliver(now, |address, join| joined.request(address, join));
         }
         let around = Around {
             host,
-            given,
+            shared: cx.shared(),
             walk: cx.walk,
             report: cx.report(),
         };
@@ -108,11 +107,10 @@ impl<K: Key> Called for Host<K> {
             Job::Stop(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);
                 *own = Wakes::new();
-                let given = cx.given();
                 let joined = &mut *out.inside_mut().0;
                 let around = Around {
                     host,
-                    given,
+                    shared: cx.shared(),
                     walk: cx.walk,
                     report: None,
                 };

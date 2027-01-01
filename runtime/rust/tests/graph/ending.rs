@@ -5,10 +5,12 @@
 use std::sync::Arc;
 
 use hgl_engine::{
-    Driver, Failure, Instance, InstanceId, Instances, Next, Phase, Plan, Run, Sched, Time, Wiring,
+    Driver, Failure, Instance, InstanceId, Instances, Next, Phase, Plan, Run, Sched, Set, Time,
+    Wiring,
 };
 
 use crate::common::every;
+use crate::common::refs::{keyed, row};
 use crate::nodes::{fail, log};
 use crate::timed::{AsksAndFails, Breaks, Once, OnceAfter, Ticking};
 
@@ -325,4 +327,41 @@ fn a_node_that_fails_leaves_no_hint() {
     assert_eq!(run.next(Driver::Simulation), Next::Cycle(T0 + 1));
     assert!(run.cycle(T0 + 1).is_err());
     assert_eq!(run.hints(), 0);
+}
+
+/// SVC-9, CRUN-6. Both have a service with the number 0. Each gathers the keys of its own
+/// clients, also once the one that started first has ended and held a key.
+#[test]
+fn a_part_keeps_its_books_as_another_ends() {
+    let asks = |keys: &str| {
+        let mut wiring = Wiring::new();
+        let assigned = keyed(&mut wiring, &[]);
+        let key = row(&mut wiring, keys);
+        let clients = |w: &mut Wiring, service: hgl_engine::Subscription<'_, i64>| {
+            service.call(w, key);
+        };
+        let ((), asked) = wiring.subscription(assigned, clients);
+        wiring.result(asked);
+        Arc::new(wiring.plan())
+    };
+    let asked = |part: &Instance, now| -> Vec<i64> {
+        let keys = part.result::<Set<i64>>().expect("it has a result");
+        let keys = keys.value().expect("it is valid").keys(now);
+        keys.members().copied().collect()
+    };
+    let mut sched = Sched::new(T0, T0 + 10);
+    let plans = [asks("7"), asks("5 _ 6")];
+    let parts = plans.map(|plan| Instance::start(&plan, T0, &mut sched).expect("it starts"));
+    let mut held = Held(parts.into());
+    assert_eq!(begin(&mut sched, &mut held), Some(T0));
+    for part in &mut held.0 {
+        part.cycle(T0, &mut sched).expect("no node fails");
+    }
+    assert_eq!(asked(&held.0[0], T0), [7]);
+    assert_eq!(asked(&held.0[1], T0), [5]);
+    held.0[0].end(sched.given()).expect("it stops");
+    assert_eq!(begin(&mut sched, &mut held), Some(T0 + 2));
+    held.0[1].cycle(T0 + 2, &mut sched).expect("no node fails");
+    assert_eq!(asked(&held.0[1], T0 + 2), [6]);
+    held.0[1].end(sched.given()).expect("it stops");
 }

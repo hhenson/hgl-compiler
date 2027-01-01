@@ -148,7 +148,7 @@ pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
 pub use plan::Plan;
 pub use refs::{Fields, Keyed, Named, Ref, Selected};
 pub use run::{ClockSource, Run};
-pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
+pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched, Shared};
 pub use scheduler::Scheduler;
 pub use services::{Feed, Subscription};
 pub use shape::{StructPart, StructType, StructWire, UnknownStruct};

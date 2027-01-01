@@ -2,14 +2,16 @@
 //! feed readers share one wire and subscribe readers follow ordinary weak
 //! dictionary designations. Only the other direction needs a book.
 //!
-//! A root lends its books to the scheduler during a walk. Member stops
-//! during that walk send leaves through the same path as key changes.
+//! The books of a root lie in the state of the run, and its nodes reach them
+//! during a walk. Member stops during that walk send leaves through the same
+//! path as key changes.
 //! Stops at graph shutdown have no further cycle and no book (CRUN-6).
 
 use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::numbers::ByNumber;
+use crate::sched::InstanceId;
 use crate::stored::registered;
 use crate::wants::Wantable;
 use crate::{
@@ -167,27 +169,67 @@ impl Wiring {
     }
 }
 
+/// The books of a run. Each instance that has services has its own, and nodes at any depth
+/// reach those of the one that is walked.
 #[derive(Default)]
 pub(crate) struct Books {
+    roots: Vec<Root>,
+    /// Which of `roots` is walked. Between two walks it is none.
+    walked: Option<usize>,
+}
+
+/// The books of one instance, by the numbers of its services.
+struct Root {
+    id: InstanceId,
     books: Vec<Box<dyn Closes>>,
-    pub(crate) paused: bool,
+    /// Whether its last walk waits (TIME-2): the next one goes on with it.
+    paused: bool,
 }
 
 impl Books {
-    pub(crate) fn new(services: &[Service]) -> Self {
-        Self {
+    /// The instance `id` has started, with these services.
+    pub(crate) fn open(&mut self, id: InstanceId, services: &[Service]) {
+        self.roots.push(Root {
+            id,
             books: services.iter().map(|service| (service.book)()).collect(),
             paused: false,
-        }
+        });
     }
 
-    pub(crate) fn delivers(&self, index: usize, now: Time) -> bool {
-        self.books[index].due().is_some_and(|at| at <= now)
+    /// A walk of the instance `id` begins. Gives whether it goes on with one that waits.
+    pub(crate) fn enter(&mut self, id: InstanceId) -> bool {
+        let at = self.roots.iter().position(|root| root.id == id);
+        let at = at.expect("an instance with services has books until it ends");
+        self.walked = Some(at);
+        self.roots[at].paused
     }
 
-    /// The book of a service, or `None` once the run has ended (CRUN-6).
+    /// That walk is over, and `paused` says whether it waits.
+    pub(crate) fn leave(&mut self, paused: bool) {
+        let at = self.walked.take().expect("a walk has begun");
+        self.roots[at].paused = paused;
+    }
+
+    /// The instance `id` ends, and its books go.
+    pub(crate) fn close(&mut self, id: InstanceId) {
+        self.roots.retain(|root| root.id != id);
+    }
+
+    /// Whether a service of the walked instance has changes for the cycle at `now`.
+    pub(crate) fn delivers(&mut self, index: usize, now: Time) -> bool {
+        let due = self.book(index).and_then(|book| book.due());
+        due.is_some_and(|at| at <= now)
+    }
+
+    /// The book of a service, or `None` outside a walk, so also as the run ends (CRUN-6).
+    fn book(&mut self, index: usize) -> Option<&mut (dyn Closes + 'static)> {
+        let root = &mut self.roots[self.walked?];
+        root.books.get_mut(index).map(|book| &mut **book)
+    }
+
+    /// The same, as one with keys `K`.
     pub(crate) fn of<K: Wantable>(&mut self, index: usize) -> Option<&mut Book<K>> {
-        let book: &mut dyn Any = &mut **self.books.get_mut(index)?;
+        let book: &mut dyn Any = self.book(index)?;
         Some(book.downcast_mut().expect("a book has keys of one type"))
     }
 }
@@ -319,7 +361,7 @@ pub(crate) fn send<K: Wantable>(book: usize, held: &mut Option<K>, next: Option<
     if next == *held {
         return;
     }
-    if let Some(book) = cx.given().services.borrow_mut().of::<K>(book) {
+    if let Some(book) = cx.state().books.borrow_mut().of::<K>(book) {
         if let Some(old) = held {
             book.change(old, false);
         }
@@ -423,18 +465,18 @@ impl Piece for Keys {
         out: &mut Out<'_, Set<i64>>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        const LENT: &str = "the root lends its books to the walk";
-        let mut services = cx.given().services.borrow_mut();
+        const OPEN: &str = "a walk reaches the books of its root";
+        let mut books = cx.state().books.borrow_mut();
         match *stage {
             Stage::Direct(i) => {
-                let book = services.of::<i64>(i).expect(LENT);
+                let book = books.of::<i64>(i).expect(OPEN);
                 book.gather();
                 book.publish(out)
             }
-            Stage::Entry(i) => services.of::<i64>(i).expect(LENT).publish(out),
+            Stage::Entry(i) => books.of::<i64>(i).expect(OPEN).publish(out),
             Stage::Close(i) => {
                 // CSVC-5. Keep a single net delta, including on a rewalk.
-                match services.books[i].close(cx.now() + 1) {
+                match books.book(i).expect(OPEN).close(cx.now() + 1) {
                     Some(at) => self.wakes.at(at),
                     None => self.wakes.clear(),
                 }
