@@ -970,7 +970,7 @@ edited and unrecorded databases.
 An export checks the database path against the sources on both cold and
 reused builds (#3550).
 
-The providers of the program's own native functions and adaptors
+The providers of the program's own native functions, adaptors and types (NATIVE-6)
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
 assembler writes `modules/check-MODULE.cpp` for each, which takes the address
 of each function its author defines, an adaptor's `make` and a native type's
