@@ -901,6 +901,49 @@ fn an_alternative_with_two_open_types_waits_for_one_of_them() {
     let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
     assert_eq!(codes, ["type/generic.unresolved"], "{}", open.report);
 
+    // GEN-10b.2: an `any` with an alternative that does not name K binds no K.
+    let any = each.replacen("each", "any", 1);
+    let open = module(&format!(
+        "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) => v, x)\n",
+        receiver(&format!("{each} && {any}"))
+    ));
+    let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/generic.unresolved"], "{}", open.report);
+
+    // GEN-10b.3: nor does one that leaves two generics of the receiver open.
+    let open = module(
+        r#"const fn ap<K, J, ...Ps, ...As>(f: const fn(...{Ps}) -> tuple<K, J>, args: ...{As for f}) -> i64
+    requires each a in arg_keys(As) { As[a] in {Ps[a], dict<K, dict<J, Ps[a]>>} }
+          && any a in arg_keys(As) { As[a] == dict<K, dict<J, Ps[a]>> } => 1
+const fn g(x: dict<str, dict<str, str>>) -> i64 => ap(fn(v) => (v, v), x)
+"#,
+    );
+    let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/generic.unresolved"], "{}", open.report);
+
+    // GEN-34.3: a result that the function writes gives K without its body.
+    for (argument, expected) in [
+        ("dict<str, str>", "str"),
+        ("dict<str, dict<i64, str>>", "dict<i64, str>"),
+    ] {
+        let checked = module(&format!(
+            "{}const fn g(x: {argument}) -> i64 => ap(fn(v) -> str => \"a\", x)\n",
+            receiver(each)
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{argument}: {}",
+            checked.report
+        );
+        assert_eq!(inputs(&checked, "g"), [expected], "{argument}");
+    }
+    let checked = module(&format!(
+        "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) -> str => v, x)\n",
+        receiver(each)
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["str"]);
+
     for condition in [format!("{each} && K == str"), format!("K == str && {each}")] {
         let checked = module(&format!(
             "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) => v, x)\n",
@@ -929,6 +972,36 @@ fn an_alternative_with_two_open_types_waits_for_one_of_them() {
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
     assert_eq!(inputs(&checked, "g"), ["f64", "set<str>"]);
+}
+
+/// EXPR-5, GEN-34.3: a `map` of many arguments does not try each way to split
+/// them. The candidate for nullable inputs refuses all of them, and so does
+/// every keyed candidate where the written `key` is of another type: 2^24
+/// trials here, which would end in `reading.limit`.
+#[test]
+fn a_wide_map_does_not_try_every_split() {
+    let wide = |collection: &str, key: &str| {
+        let list =
+            |item: &dyn Fn(usize) -> String| (0..24).map(item).collect::<Vec<_>>().join(", ");
+        module(&format!(
+            "fn g({}) -> i64 {{ let out = map(fn({key}{}) => 1, {})\nreturn 1 }}\n",
+            list(&|i| format!("a{i}: {collection}")),
+            list(&|i| format!("x{i}")),
+            list(&|i| format!("a{i}")),
+        ))
+    };
+    let checked = wide("list<i64, 2>", "");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["i64"; 24]);
+
+    let refused = wide("dict<str, i64>", "key: bool, ");
+    let codes: Vec<_> = refused.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        refused.report
+    );
 }
 
 /// FN-17, GEN-34: what the arguments leave open, or no candidate takes, is

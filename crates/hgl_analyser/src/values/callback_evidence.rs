@@ -9,7 +9,7 @@ use super::modes::Modes;
 use crate::body::Term;
 use crate::body::TokenSite;
 use crate::body::Use;
-use crate::body::terms::{Aggregate, CollectionMode, Predicate};
+use crate::body::terms::{Aggregate, CollectionMode, Operand, Predicate};
 use crate::hir::{self, Callee, Expr, ExprKind, PackKey, TypePackArgument, ValueCategory};
 use crate::program::{Binding, DeclarationKind, Role};
 use crate::types::{
@@ -29,7 +29,7 @@ use super::dependent_packs::{
 };
 use super::inference::{mentions, partial_bindings, reference_equations, unknown_argument};
 use super::operands::generic_default;
-use super::requirements::{conjoined_terms, pack_view};
+use super::requirements::{conjoined_terms, pack_view, trial_arguments};
 use super::selection::{Specific, alternative_specificity};
 use super::shared_packs::open_callback_places;
 use super::unification::{infer, infer_equations, same_argument, tuple_pack_bindings, type_pack};
@@ -43,8 +43,7 @@ use std::borrow::Cow;
 #[derive(Default)]
 pub(super) struct CallbackEvidence {
     arguments: Vec<ArgumentPatterns>,
-    /// The same patterns under a positive `any`: some argument has one (GEN-10b).
-    witnesses: Vec<ArgumentPatterns>,
+    witnesses: Vec<Witness>,
     receivers: Vec<Receiver>,
     results: Vec<Type>,
     enclosing_bindings: Vec<EnclosingBindings>,
@@ -57,13 +56,94 @@ struct Receiver {
     generics: Vec<GenericParameter>,
     found: Vec<Option<Argument>>,
     defaulted: Vec<usize>,
-    /// The generic pack of the arguments, `As`.
+    /// The generic pack of the arguments, `As`, and the callback's, `Ps`.
     source: usize,
+    target: usize,
+    /// The result of the callback as the declaration writes it.
+    result: Option<Type>,
+}
+
+impl Receiver {
+    /// The generics with what `resolved` and the readings of a trial bind.
+    fn known<'r>(
+        &self,
+        resolved: &[Supplied],
+        readings: impl IntoIterator<Item = &'r MemberReading<'r>>,
+    ) -> Vec<Option<Argument>> {
+        let mut known = self.found.clone();
+        let mut bind = |at: Location, value: &Argument| {
+            let slot = self.generics.iter().position(|generic| generic.at == at);
+            if let Some(slot) = slot {
+                known[slot].get_or_insert_with(|| value.clone());
+            }
+        };
+        for (at, value) in resolved {
+            if let Some(value) = value {
+                bind(*at, value);
+            }
+        }
+        for (at, value) in readings
+            .into_iter()
+            .flat_map(|reading| reading.shared_bindings())
+        {
+            bind(at, value);
+        }
+        known
+    }
+
+    /// What `found` has beyond what was known before the callback.
+    fn learned(&self, found: Vec<Option<Argument>>) -> impl Iterator<Item = Supplied> {
+        self.generics
+            .iter()
+            .zip(found)
+            .zip(&self.found)
+            .filter(|((_, now), before)| before.is_none() && now.is_some())
+            .map(|((generic, now), _)| (generic.at, now))
+    }
+}
+
+/// The patterns of an argument under a positive `any` (GEN-10b).
+struct Witness {
+    rule: ArgumentPatterns,
+    /// The generics that each alternative of the `any` names.
+    named: Vec<Location>,
+}
+
+impl Witness {
+    /// GEN-10b.2-3: the generic that the `any` binds where its argument is
+    /// `actual`. Each alternative has to name it, and no other generic of the
+    /// receiver may be open in the one that fits. The entry type `Ps[arg]` is
+    /// not counted: the same argument gives it, as the illustration of
+    /// GEN-34 and GEN-35 takes `dict<K, Ps[arg]>`.
+    fn supplies<'w>(
+        &'w self,
+        known: Option<&'w Type>,
+        actual: &'w Type,
+        supplied: &'w [Supplied],
+    ) -> impl Iterator<Item = Location> + 'w {
+        let rule = &self.rule;
+        rule.patterns.iter().filter_map(move |pattern| {
+            let mut open = rule.open_generics(pattern, supplied);
+            let only = open.next()?;
+            if open.next().is_some() || !self.named.contains(&only) {
+                return None;
+            }
+            let inferred = rule.fit(pattern, actual)?;
+            known
+                .zip(selected_type(&inferred, rule.target))
+                .is_none_or(|(known, ty)| same_type(known, ty) != Some(false))
+                .then_some(only)
+        })
+    }
 }
 
 /// A generic of a receiver that something other than an alternative under
 /// test supplies, with its value where that is already one (GEN-34.5).
 type Supplied = (Location, Option<Argument>);
+
+/// An input of an anonymous function that an argument reaches: its name, the
+/// type it has already, and the argument's.
+type ReachedInput<'i> = (&'i str, Option<&'i Type>, &'i Type);
 
 impl CallbackEvidence {
     /// Does any positive argument requirement give a type to this callback?
@@ -297,14 +377,42 @@ impl CallbackEvidence {
                 ArgumentPatterns::read(relation, *bound, source, target, &generics, &type_at)
             };
             let rules: Vec<_> = relations.iter().filter_map(read).collect();
-            if !rules.is_empty() {
-                evidence.witnesses.extend(offered.iter().filter_map(read));
+            let target_index = signature
+                .generics
+                .iter()
+                .position(|generic| generic.at == target.at);
+            if let Some(target_index) = target_index
+                && !rules.is_empty()
+            {
+                evidence
+                    .witnesses
+                    .extend(offered.iter().filter_map(|offer| {
+                        let set = (offer.0.predicate() == Some(Predicate::Membership))
+                            .then(|| offer.0.predicate_pair())
+                            .flatten()
+                            .map(|(_, set)| set);
+                        let named = own
+                            .iter()
+                            .copied()
+                            .filter(|&at| {
+                                set.as_ref().is_none_or(|set| {
+                                    super::quantifiers::every_alternative_names(program, set, at)
+                                })
+                            })
+                            .collect();
+                        Some(Witness {
+                            rule: read(offer)?,
+                            named,
+                        })
+                    }));
                 evidence.receivers.push(Receiver {
                     declaration: (module, declaration),
                     generics: signature.generics.clone(),
                     found: found.clone(),
                     defaulted: defaulted.to_vec(),
                     source: source_index,
+                    target: target_index,
+                    result: template.result.clone(),
                 });
             }
             evidence.arguments.extend(rules);
@@ -427,61 +535,68 @@ impl CallbackEvidence {
     }
 
     /// GEN-34.5: the generics that the call resolves without the types the
-    /// callback leaves out, for its `inputs`: the name of each, the type it
-    /// has already, and its argument. `None` is an argument no input takes.
+    /// callback leaves out. `written` is the result it writes, and `inputs`
+    /// has the name of each input, the type it has already, and its argument.
+    /// `None` is an argument no input takes.
     fn supplied_generics(
         &self,
         program: &Program,
-        inputs: &[Option<(&str, Option<&Type>, &Type)>],
+        written: Option<&Type>,
+        inputs: &[Option<ReachedInput<'_>>],
     ) -> Vec<Supplied> {
         let mut supplied: Vec<Supplied> = Vec::new();
-        for &(name, known, actual) in inputs.iter().flatten() {
-            // GEN-10b: some argument is a `dict<K, Ps[arg]>` under the `any`
-            // of a keyed `map`, which gives K beside its entry type (MAP-4).
-            for rule in self
-                .witnesses
-                .iter()
-                .filter(|rule| rule.applies(Some(name), None))
-            {
-                for inferred in
-                    (rule.patterns.iter()).filter_map(|pattern| rule.fit(pattern, actual))
+        // GEN-34.3: a written result is known before the body is read.
+        for receiver in &self.receivers {
+            if let (Some(expected), Some(written)) = (&receiver.result, written) {
+                let mut found = receiver.found.clone();
+                infer(expected, written, &receiver.generics, &mut found);
+                supplied.extend(receiver.learned(found));
+            }
+        }
+        // One generic that is resolved can leave an alternative only one more.
+        loop {
+            let before = supplied.len();
+            for &(name, known, actual) in inputs.iter().flatten() {
+                let mut found: Vec<Location> = self
+                    .witnesses
+                    .iter()
+                    .filter(|witness| witness.rule.applies(Some(name), None))
+                    .flat_map(|witness| witness.supplies(known, actual, &supplied))
+                    .collect();
+                // An input with its type written leaves an alternative only
+                // the receiver's own generics to resolve.
+                if let Some(known) = known
+                    && !self
+                        .rules(name)
+                        .any(|rule| rule.waits(true, actual, &supplied))
                 {
-                    let fits = known
-                        .zip(selected_type(&inferred, rule.target))
-                        .is_none_or(|(known, ty)| same_type(known, ty) != Some(false));
-                    if fits {
-                        let bound = rule.generics.iter().zip(&inferred).take(rule.target);
-                        supplied.extend(
-                            bound
-                                .filter(|(_, value)| value.is_some())
-                                .map(|(generic, _)| (generic.at, None)),
-                        );
+                    let mut readings = self.readings(Some(name), None, actual);
+                    readings.retain(|reading| reading.agrees_with(known));
+                    if let Some((first, others)) = readings.split_first() {
+                        found.extend(first.shared_bindings().map(|(at, _)| at).filter(|at| {
+                            others
+                                .iter()
+                                .all(|other| other.shared_bindings().any(|(one, _)| one == *at))
+                        }));
+                    }
+                }
+                for at in found {
+                    if !supplied.iter().any(|(other, _)| *other == at) {
+                        supplied.push((at, None));
                     }
                 }
             }
-            // An input with its type written leaves an alternative only the
-            // receiver's own generics to resolve.
-            if let Some(known) = known {
-                let mut readings = self.readings(Some(name), None, actual);
-                readings.retain(|reading| reading.agrees_with(known));
-                if let Some((first, others)) = readings.split_first() {
-                    supplied.extend(
-                        first
-                            .shared_bindings()
-                            .filter(|(at, _)| {
-                                others
-                                    .iter()
-                                    .all(|other| other.shared_bindings().any(|(one, _)| one == *at))
-                            })
-                            .map(|(at, _)| (at, None)),
-                    );
-                }
+            if supplied.len() == before {
+                break;
             }
         }
         // GEN-3c: the other conjuncts can read the arguments alone, as
         // `any T in types(As) { T == set<K> }` does.
         let waits = inputs.iter().flatten().any(|&(name, known, actual)| {
-            known.is_none() && self.rules(name).any(|rule| rule.waits(actual, &supplied))
+            known.is_none()
+                && self
+                    .rules(name)
+                    .any(|rule| rule.waits(false, actual, &supplied))
         });
         let entries: Option<Vec<_>> = inputs
             .iter()
@@ -492,7 +607,7 @@ impl CallbackEvidence {
         if let Some(entries) = entries.filter(|_| waits) {
             for receiver in &self.receivers {
                 let (module, declaration) = receiver.declaration;
-                let mut found = receiver.found.clone();
+                let mut found = receiver.known(&supplied, []);
                 super::quantifiers::bind(
                     program,
                     &program.modules[module].declarations[declaration],
@@ -500,15 +615,7 @@ impl CallbackEvidence {
                     &[TypePackArgument::keyed(receiver.source, entries.clone())],
                     &mut found,
                 );
-                supplied.extend(
-                    receiver
-                        .generics
-                        .iter()
-                        .zip(found)
-                        .zip(&receiver.found)
-                        .filter(|((_, now), before)| before.is_none() && now.is_some())
-                        .map(|((generic, now), _)| (generic.at, now)),
-                );
+                supplied.extend(receiver.learned(found));
             }
         }
         supplied
@@ -923,6 +1030,80 @@ pub(super) fn select_readings<'a>(
     Ok(selected)
 }
 
+/// Which readings a trial can still use, by argument and then by reading.
+struct PossibleReadings {
+    /// False where a conjunct is false with the reading, whatever the others are.
+    readings: Vec<Vec<bool>>,
+    /// For each conjunct that one argument satisfies, the readings that may.
+    witnesses: Vec<Vec<Vec<bool>>>,
+}
+
+impl PossibleReadings {
+    /// Whether some completion of `trial` may satisfy every conjunct.
+    fn allows(
+        &self,
+        choices: &[Vec<MemberReading<'_>>],
+        trial: &[Option<&MemberReading<'_>>],
+    ) -> bool {
+        let left = |index: usize, option: usize| {
+            self.readings[index][option]
+                && trial[index].is_none_or(|chosen| std::ptr::eq(chosen, &choices[index][option]))
+        };
+        let options = |index: usize| (0..choices[index].len()).filter(move |&o| left(index, o));
+        (0..choices.len()).all(|index| options(index).next().is_some())
+            && self.witnesses.iter().all(|holds| {
+                (0..choices.len()).any(|index| options(index).any(|option| holds[index][option]))
+            })
+    }
+}
+
+/// How one conjunct of a `requires` can be tested with a single reading.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PartTest {
+    /// It is true where it is true of every argument by itself.
+    EachArgument,
+    /// It is true where it is true of some argument by itself.
+    SomeArgument,
+    /// It is read whole, with the types of the other inputs unknown.
+    Whole,
+}
+
+impl PartTest {
+    /// `None` for a conjunct that asks a law or an operator, or that visits
+    /// anything but the arguments of the pack `source`.
+    fn of(program: &Program, part: &SourceUse, source: Location) -> Option<Self> {
+        let plain = |node: &SourceUse, views: bool| {
+            !node.operations().any(|inner| {
+                let view = pack_view(inner.clone()).is_some();
+                inner.quantifier().is_some() || view && !views || inner.constraint_call() && !view
+            })
+        };
+        let negated = part.predicate() == Some(Predicate::Not);
+        let term = if negated {
+            part.operand(Operand::Sole)?.condition_term()
+        } else {
+            part.clone()
+        };
+        let Some(mode) = term.quantifier() else {
+            return plain(part, true).then_some(Self::Whole);
+        };
+        let (view, pack) = pack_view(term.iteration_domain()?)?;
+        let over_arguments = view.bare_name() == Some("arg_keys")
+            && matches!(
+                program.binding_of(pack.owner, pack.used),
+                Some(Binding::Local { at, .. }) if *at == source
+            );
+        if !over_arguments || !plain(&term.iteration_body()?, false) {
+            return None;
+        }
+        Some(if (mode == CollectionMode::Any) == negated {
+            Self::EachArgument
+        } else {
+            Self::SomeArgument
+        })
+    }
+}
+
 /// Why the known types cannot choose a reading (GEN-3).
 pub(super) enum ReadingFailure {
     /// No complete reading agreed with the known types.
@@ -1111,16 +1292,34 @@ impl ArgumentPatterns {
         }
     }
 
+    /// The receiver's generics that `pattern` names and nothing has resolved,
+    /// without the callback's own member.
+    fn open_generics<'p>(
+        &'p self,
+        pattern: &'p Type,
+        supplied: &'p [Supplied],
+    ) -> impl Iterator<Item = Location> + 'p {
+        self.generics[..self.target]
+            .iter()
+            .map(|generic| generic.at)
+            .filter(move |at| {
+                !supplied.iter().any(|(other, _)| other == at) && mentions(pattern, &[*at])
+            })
+    }
+
     /// GEN-34.5: whether an alternative that could be `actual` names more
-    /// than one type that is not resolved. A size is not counted.
-    fn waits(&self, actual: &Type, supplied: &[Supplied]) -> bool {
+    /// than one type that is not resolved. A size is not counted, nor is the
+    /// callback's own member where it is `known`.
+    fn waits(&self, known: bool, actual: &Type, supplied: &[Supplied]) -> bool {
+        let member = self.generics[self.target].at;
         self.patterns.iter().any(|pattern| {
-            let open = self.generics.iter().filter(|generic| {
-                !matches!(generic.kind, GenericKind::Value(_))
-                    && !supplied.iter().any(|(at, _)| *at == generic.at)
-                    && mentions(pattern, &[generic.at])
+            let open = self.open_generics(pattern, supplied).filter(|at| {
+                !self.generics.iter().any(|generic| {
+                    generic.at == *at && matches!(generic.kind, GenericKind::Value(_))
+                })
             });
-            open.count() > 1 && self.fit(pattern, actual).is_some()
+            open.count() + usize::from(!known && mentions(pattern, &[member])) > 1
+                && self.fit(pattern, actual).is_some()
         })
     }
 
@@ -1262,6 +1461,13 @@ impl<'a> Typer<'a> {
         // The reading of the function reports what its written types do.
         let mark = self.mark();
         let parameters = self.anonymous_parameters(function);
+        let result = match function.term() {
+            Term::Lambda {
+                result: Some(result),
+                ..
+            } => self.anonymous_type(function, *result),
+            _ => None,
+        };
         self.take_back(mark, false);
         let names: Vec<_> = parameters.iter().map(|(name, _)| &*name.text).collect();
         let places = anonymous_places(
@@ -1286,7 +1492,7 @@ impl<'a> Typer<'a> {
                 Some((names[index], types[index].as_ref(), &value.ty))
             })
             .collect();
-        let resolved = evidence.supplied_generics(self.env.program, &taken);
+        let resolved = evidence.supplied_generics(self.env.program, result.as_ref(), &taken);
         let choices: Vec<_> = taken
             .iter()
             .map(|input| {
@@ -1327,17 +1533,48 @@ impl<'a> Typer<'a> {
         // split arguments of one map share its size or its key type, and a
         // written `key` has that type. So each trial that could be the best
         // is held to the `requires` before it is compared.
-        let mut tried = false;
+        let open: Vec<_> = (names.iter().zip(&types).skip(fixed))
+            .map(|(name, ty)| {
+                let ty = ty.clone().unwrap_or(Type::Unknown);
+                (PackKey::Name((*name).to_string()), ty)
+            })
+            .collect();
+        let variable = choices.iter().any(|options| options.len() > 1);
+        let mut possible: Option<PossibleReadings> = None;
+        let (mut tried, mut stopped) = (false, false);
         let selected = select_readings(&choices, |trial, whole_call| {
+            // EXPR-5: the first complete trial is part of reading the
+            // candidate. Each step after it spends the allowance, and the
+            // search ends with that.
+            stopped = stopped || tried && !self.may_reread();
+            if stopped
+                || possible
+                    .as_ref()
+                    .is_some_and(|possible| !possible.allows(&choices, trial))
+            {
+                return false;
+            }
             if !whole_call {
                 return true;
             }
-            // EXPR-5: the first is part of reading the candidate.
-            if std::mem::replace(&mut tried, true) && !self.may_reread() {
-                return false;
+            tried = true;
+            let refused = self.refuses_inputs(
+                (evidence, &resolved),
+                trial,
+                (&complete(trial), function.at()),
+                supplied,
+            );
+            // Most calls take their first trial. Where it is refused, what no
+            // trial can satisfy is found once, for all the others.
+            if refused && variable && possible.is_none() {
+                possible =
+                    Some(self.possible_readings((evidence, &resolved), &choices, (&taken, &open)));
             }
-            !self.refuses_inputs(evidence, trial, (&complete(trial), function.at()), supplied)
+            !refused
         });
+        if stopped {
+            return None;
+        }
         let (readings, refused) = match selected {
             Ok(readings) => (readings, false),
             Err(ReadingFailure::NoMatch) => (select_readings(&choices, |_, _| true).ok()?, true),
@@ -1356,7 +1593,7 @@ impl<'a> Typer<'a> {
     /// nothing.
     fn refuses_inputs(
         &mut self,
-        evidence: &CallbackEvidence,
+        (evidence, resolved): (&CallbackEvidence, &[Supplied]),
         trial: &[Option<&MemberReading<'_>>],
         (completed, at): (&FunctionType, Location),
         supplied: &[(Option<&str>, &Expr)],
@@ -1388,27 +1625,109 @@ impl<'a> Typer<'a> {
             widened: false,
         };
         evidence.receivers.iter().any(|receiver| {
-            let mut known = receiver.found.clone();
-            for (at, value) in trial
-                .iter()
-                .flatten()
-                .flat_map(|reading| reading.shared_bindings())
-            {
-                let slot = receiver
-                    .generics
-                    .iter()
-                    .position(|generic| generic.at == at);
-                if let Some(slot) = slot {
-                    known[slot].get_or_insert_with(|| value.clone());
-                }
-            }
             let requirement = ResultRequirement {
                 declaration: receiver.declaration,
-                known,
+                known: receiver.known(resolved, trial.iter().flatten().copied()),
                 defaulted: receiver.defaulted.clone(),
             };
             requirement.admits(self, &callback, supplied, &[]) == Some(false)
         })
+    }
+
+    /// What each reading alone says of the `requires`, for a search whose
+    /// first trial was refused (GEN-34.3). `each arg in arg_keys(As) { .. }`
+    /// tests one argument at a time, so an argument that fails it fails in
+    /// every trial, and an `any` holds only with an argument it holds of.
+    /// `inputs` has the arguments and the callback's own inputs, `Unknown`
+    /// where their types are still to be found.
+    fn possible_readings(
+        &mut self,
+        (evidence, resolved): (&CallbackEvidence, &[Supplied]),
+        choices: &[Vec<MemberReading<'_>>],
+        (arguments, inputs): (&[Option<ReachedInput<'_>>], &[(PackKey, Type)]),
+    ) -> PossibleReadings {
+        let program = self.env.program;
+        let mut possible = PossibleReadings {
+            readings: choices
+                .iter()
+                .map(|options| vec![true; options.len()])
+                .collect(),
+            witnesses: Vec::new(),
+        };
+        let Some(arguments) = arguments.iter().copied().collect::<Option<Vec<_>>>() else {
+            return possible;
+        };
+        let key = |name: &str| PackKey::Name(name.to_string());
+        let all: Vec<_> = (arguments.iter())
+            .map(|(name, _, actual)| (key(name), (*actual).clone()))
+            .collect();
+        let mark = self.mark();
+        for receiver in &evidence.receivers {
+            let (module, declaration) = receiver.declaration;
+            let declared = &program.modules[module].declarations[declaration];
+            let Some(condition) = declared.written_condition(program) else {
+                continue;
+            };
+            let mut parts = Vec::new();
+            conjoined_terms(
+                &condition,
+                &|part| part.predicate() != Some(Predicate::And),
+                &mut parts,
+            );
+            let source = receiver.generics[receiver.source].at;
+            for part in parts {
+                let Some(test) = PartTest::of(program, &part, source) else {
+                    continue;
+                };
+                let mut holds = possible.readings.clone();
+                for (index, options) in choices.iter().enumerate() {
+                    let (name, known, actual) = arguments[index];
+                    let name = key(name);
+                    for (option, reading) in options.iter().enumerate() {
+                        let ty = reading.evidence_type().or(known).unwrap_or(&Type::Unknown);
+                        let mut given = inputs.to_vec();
+                        if test != PartTest::Whole {
+                            given.retain(|(input, _)| *input == name);
+                        }
+                        for (input, slot) in &mut given {
+                            if *input == name {
+                                slot.clone_from(ty);
+                            }
+                        }
+                        let supplied = if test == PartTest::Whole {
+                            all.clone()
+                        } else {
+                            vec![(name.clone(), actual.clone())]
+                        };
+                        let generics = trial_arguments(
+                            &receiver.generics,
+                            &receiver.known(resolved, [reading]),
+                        );
+                        let packs = [
+                            TypePackArgument::keyed(receiver.source, supplied),
+                            TypePackArgument::keyed(receiver.target, given),
+                        ];
+                        holds[index][option] = self.condition_part_holds(
+                            receiver.declaration,
+                            (&generics, &packs),
+                            (&[], &[]),
+                            &part,
+                        ) != Some(false);
+                    }
+                }
+                if test == PartTest::SomeArgument {
+                    possible.witnesses.push(holds);
+                } else {
+                    for (kept, holds) in
+                        (possible.readings.iter_mut().flatten()).zip(holds.into_iter().flatten())
+                    {
+                        *kept &= holds;
+                    }
+                }
+            }
+        }
+        self.take_back(mark, false);
+        possible
     }
 
     /// The types that the `requires` offers the input `name` of an
@@ -1439,7 +1758,8 @@ impl<'a> Typer<'a> {
         }
         // GEN-34.5: a membership that waits supplies nothing. Another of the
         // same argument still can.
-        let ready = |rule: &&ArgumentPatterns| known.is_some() || !rule.waits(actual, resolved);
+        let ready =
+            |rule: &&ArgumentPatterns| known.is_some() || !rule.waits(false, actual, resolved);
         if evidence.rules(name).next().is_some() && !evidence.rules(name).any(|rule| ready(&rule)) {
             return Vec::new();
         }

@@ -1040,7 +1040,9 @@ does not write from the call's arguments, by the same evidence that types a
 bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
 They complete the template before the body is read, so a kept reading goes
 by them. Each complete choice of types is held to the `requires` before the
-choices are compared. An operator reads it under each candidate. One whose `requires` is
+choices are compared. The first one refused has each conjunct tested with each
+reading alone, which prunes the search, and each later step spends the
+construct's allowance (EXPR-5). An operator reads it under each candidate. One whose `requires` is
 false of those types, or whose alternatives are ambiguous (GEN-34.7), is left
 out first, without reading the body.
 
