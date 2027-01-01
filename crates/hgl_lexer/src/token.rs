@@ -276,7 +276,7 @@ pub struct Token {
     pub kind: TokenKind,
     /// Where it is.
     pub span: Span,
-    /// Whether an error was reported while this token was cut, as for a literal
+    /// Whether an error was found while this token was cut, as for a literal
     /// of the wrong shape. Its kind and span are kept for recovery.
     ///
     /// The values of literals are checked after that and do not set it: for

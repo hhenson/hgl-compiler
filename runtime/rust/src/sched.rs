@@ -135,6 +135,9 @@ pub(crate) struct RunState {
     stops: RefCell<Vec<Failure>>,
     /// Which of these the run reports, where it reports one of them first.
     leading: Cell<usize>,
+    /// What the run did so far.
+    #[cfg(any(test, feature = "work-counts"))]
+    pub(crate) work: Cell<crate::work::Work>,
 }
 
 impl RunState {
