@@ -461,11 +461,7 @@ impl Writer<'_> {
             if cell.publication.is_delta() {
                 self.decline(published.at, "a delta in a trace");
             }
-            // TYPE-7. A local of a program's enum has another Rust form than what a
-            // connection of one carries, so it is none that is written here.
-            let ty = &published.ty;
-            let named = simple::local(published)
-                .filter(|_| super::single_type(ty) == super::scalar_type(ty));
+            let named = simple::local(published);
             let value = match simple::literal(published).or(named) {
                 None if let Some(member) = self.member_literal(published) => member,
                 Some(value) => self.value(Some(value), published.at),
@@ -571,6 +567,9 @@ impl Writer<'_> {
         if let Some(value) = simple::fitted_literal(held).or_else(|| simple::local(held)) {
             return self.value(Some(value), held.at);
         }
+        if let Some(member) = self.member_literal(held) {
+            return member;
+        }
         let text = simple::scalar_literal(held).and_then(super::scalar_literal);
         text.unwrap_or_else(|| {
             self.decline(held.at, "a cell of a trace that is no literal");
@@ -615,7 +614,7 @@ impl Writer<'_> {
         {
             return scalar.to_owned();
         }
-        let scalar = super::scalar_type(ty).unwrap_or_else(|| {
+        let scalar = super::single_type(ty).unwrap_or_else(|| {
             self.decline(at, format!("the record of a result of type `{ty}`"));
             "()"
         });
