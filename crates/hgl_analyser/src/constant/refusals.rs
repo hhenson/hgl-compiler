@@ -132,6 +132,26 @@ impl Repeated {
         })
     }
 
+    /// ERR-9: whether `reports` has one of this very pair, for the argument
+    /// at `at`. It names the second as its primary place ([`Keyed::report`])
+    /// or, where it is placed at the call, both as related ones
+    /// ([`Self::placed_in`]). A place can be written with its grouping or
+    /// without (EXPR-1). One that holds both is that of an outer entry, whose
+    /// report says nothing of this pair.
+    pub(crate) fn reported_in(&self, reports: &[Diagnostic], at: Location) -> bool {
+        let (code, _) = self.given_to("call");
+        let (first, again) = self.places;
+        let names_first = |place| nested(place, first) && !nested(place, again);
+        let names_again = |place| nested(place, again) && !nested(place, first);
+        reports.iter().any(|report| {
+            let mut related = report.related.iter().map(|related| related.location);
+            report.code.as_str() == code
+                && nested(report.primary, at)
+                && related.clone().any(names_first)
+                && (names_again(report.primary) || related.any(names_again))
+        })
+    }
+
     /// The code of the report, and why, after what is given to `taker`: a
     /// `call`, or a `type` ([`NoDefault::report`]).
     fn given_to(&self, taker: &str) -> (&'static str, String) {
@@ -158,6 +178,14 @@ impl Repeated {
             .with_related(again, "this is the same constant as an earlier one")
             .with_related(first, "first written here")
     }
+}
+
+/// Whether one of two places holds the other.
+fn nested(one: Location, other: Location) -> bool {
+    let holds = |outer: Location, inner: Location| {
+        outer.span.start <= inner.span.start && inner.span.end <= outer.span.end
+    };
+    one.file == other.file && (holds(one, other) || holds(other, one))
 }
 
 /// Why the default of a generic value parameter gives what takes it no

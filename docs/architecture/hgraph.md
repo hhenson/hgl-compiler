@@ -948,7 +948,8 @@ from PCH and link steps, including across the full SDK gate.
 
 The [gate result survey](gate-results.md) covers possible reuse across landings.
 The packed SDK gate shares generated objects across programs for one
-invocation (#4228). Full nightly runs leave sharing off. Set
+invocation (#4228), and takes those of earlier runs where the tester offers
+them ([pull request checks](#pull-request-checks)). Full nightly runs leave sharing off. Set
 `HGL_SDK_OBJECTS=0` for a gate without sharing. The packed build tool
 locks each key until it can publish the object and Ninja dependency file
 together. The key covers the compiler, arguments, Apple SDK settings,
@@ -1058,6 +1059,9 @@ cannot be read to its end fails the build, with what was read. Each line
 is kept as
 Ninja's default form, `[%f/%t] `, gives it, so a failure reads as it does
 without progress. With no progress, Ninja runs as before.
+
+A failed build is reported by the first step that failed: its name, up to ten
+of its lines with `error:`, and then the first twenty of its other lines.
 
 The driver writes each generated file and `build.ninja` where its
 contents change. Module and type headers include `hglrt/hglrt.h` directly.
@@ -1170,9 +1174,10 @@ remaining files run afterwards in their original order. Declaration
 rejections also run in separate harnesses with individual results. A file
 with cases in a folder that no suite runs fails the step. The log marks
 proposed batch members as selected and reports elapsed time for the files
-that completed. It names a file with no case of its own, or one that does
-not fit in ten minutes, as "not run here". It also reports the number of
-runtime libraries built. The report,
+that completed. It names a file with no case of its own as "not run here".
+It fails if a file does not fit in ten minutes, and names it. Both steps
+fail if the pack has no comparison base (#5599). The log also reports the
+number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
@@ -1181,12 +1186,13 @@ edits in the sources of the cheat sheet or of an example, and no other test
 or command of the document ([Checked documents](../examples.md)). The packer
 finds them by their lines, and the document's own test in
 `hgraph/documents.rs` runs them by name. A release note is not among them.
-On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
+The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
 leave out, and the changed tests of the documents that they leave out. It
-fails if one does not fit or if the pack has no comparison base. Both steps
-unpack the SDK only if the change leaves them a file, which can be a
-companion module with no case.
+has a longer limit and the same two failures. It is paused on the landing
+train, whose groups only compile for now, and runs only when it is
+dispatched. It and `run-changed-fixtures` unpack the SDK only if the change
+leaves them a file, which can be a companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
@@ -1234,6 +1240,36 @@ could omit private stores or cover only a retry.
 
 These are run-local keys. They assume fixed SDK and system headers within
 the step. No log authorizes reuse across runs. Full runs bypass the launcher.
+
+Objects of earlier runs (#5595) have a key of their own, in
+`packed/objects/reuse.rs`. On Linux `gate-core` and `gate-sdk` look for them
+in the directory that `HGL_SDK_KEPT_OBJECTS` names. `tests.toml` sets it to
+the tester's `HGL_AI_REUSE_DIR`, a private copy for each attempt of a step.
+The tester keeps what passing main and release runs add, for a limited time.
+Without the directory each unit is compiled.
+
+- A passing run adds one entry, with the objects that it had to compile, one
+  file for each key. The entry's `list` gives their digests, and the digest
+  of the list is the entry's name. The gate reads all lists at its start and
+  writes one sorted index, in which each compilation seeks its key.
+- The key covers the command, the generated text, the compiler with `cc1plus`
+  and the assembler, and the contents of every directory the compiler
+  searches. The step's folders have fixed names in it. The precompiled
+  header is covered by what it is made of. The directories have the digest
+  of the kept runtime libraries (`crates/hgl_driver/src/digest.rs`).
+- Both gates give their sources by relative paths, as `#line` repeats them in
+  the generated text. Programs that a test writes to a scratch folder have
+  another path in each run, and are compiled.
+- An object with a piece of a step folder's path in it is not kept. The
+  dependency file is kept with the fixed names and gets the folders of the
+  step that takes it. A damaged file or list is a miss.
+- A test with an `HGL_NATIVE_CACHE` of its own neither takes nor keeps.
+
+The line `SDK objects of earlier runs` at the start of the log gives the
+entries and bytes received. `SDK units compiled: N, restored: M` counts the
+hits of both kinds, and the line after it those of earlier runs and the
+objects that were not kept. `SDK objects for later runs` gives what the run
+adds.
 
 The target's progress is counted in cases: core's runtime cases, and
 later the fixture programs' tests. Each case the target does not run is
@@ -1387,6 +1423,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `buffer_pool.h` | `BufferPool`, a value whose copies are one pool: `take`, on any thread, gives an `open_buffer`, which `close` makes a `bytes` of with no copy; `used_bytes`, `kept_bytes`; `pool_settings`, its buffer size, its two marks and how much it takes from the system at once; `fn_make_buffer_pool`. The memory, in `src/buffer_pool.cpp`: up to the low mark kept, up to the high one kept once used, above it mapped in pieces of 1 MiB, each given back as its last buffer returns. A piece that the system does not take back is emptied, counted and used again (#2825) | TIME-13, TYPE-24, core's CAP-9 |
 | `run_pools.h` | `run_pools`, the pools of the run that a thread makes and evaluates: `own`, and `constant`, one for each constant that is a pool; `given_pool`, what an option of the type `BufferPool?` gives. `testing::run` opens it (#2825) | TIME-13 |
 | `values.h` | HGL's scalars as hgraph's types (`i64`, `f64`, `bool`, `str`, `date`, `time`, `datetime`, `duration`, `civil_datetime`, `zoned_datetime`, `tenor`); `list<T>`, a `std::vector<T>` with a hash, registered with hgraph as an atomic; `delta_t<T>`, a scalar's, a nullable's (`nullable_delta`), a tuple's and a list's delta (`list_delta`, of the list and a position's delta); an enum's names, `EnumNames`, which the enum gives through `hgl_enum` (found by argument-dependent lookup) and by which the library names it, prints its members (`Side.buy`) and registers it with hgraph as an atomic; `hash_of`, the single hash chain over every value and key form; `value_form<T>`, the name, text and hash of a type another header declares (collections.h's sets, dictionaries and structs, failure.h's errors and results, any.h's `any`) | TYPE-1, TYPE-2, TYPE-4, TYPE-7, TYPE-8, TYPE-16 |
+| `tolerance.h` | The `abs` and `rel` of a comparison of traces, and the first two numbers too far apart. `close_to` in `any.h` compares two values with it, at any depth | TST-4, NUM-4, NUM-5 |
 | `any.h` | Boxed `any` (`hglrt::any`) with exact contained HGL type, deep-copy ownership, empty vs populated box distinction, equality across contained types false, failing missing equality/hash capabilities, and `f64`-in-`any` detection (`key.unstable`) | TYPE-1, TYPE-8, TYPE-14 |
 | `failure.h` | `error` (the SDK error fields plus private source locations), `result<T>` (`std::expected`); `Failure`, hgraph's `ExecutionFailure` with the place it was raised at; `fail`, `fail_uncoded`, `raise`; the catalogued codes it raises; the name, hash and text of an `error` and of a `result` (`value_form`) | ERR-1, ERR-2, ERR-4, ERR-5, ERR-8 |
 | `calls.h` | Per-graph call lookup, boundary identities and fresh SDK wiring | FN-3, FN-9 |

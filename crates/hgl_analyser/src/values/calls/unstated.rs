@@ -204,7 +204,7 @@ impl<'a> Typer<'a> {
             return Vec::new();
         }
         let caller = &self.env.signature.generics;
-        let inputs = match self.env.declaration.written_condition(self.env.program) {
+        let inputs = match self.env.declaration.stated_condition(self.env.program) {
             Some(own) => self.related_parameters(&own, caller, forwarded.iter().copied()),
             None => forwarded.clone(),
         };

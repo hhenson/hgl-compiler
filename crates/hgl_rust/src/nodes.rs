@@ -14,7 +14,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
 use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, indent, scalar_type, unsupported};
+use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
@@ -89,8 +89,9 @@ pub(crate) fn holds_struct(
 /// result, after a write of it.
 const EXITS: &str = "temp0.exits(&mut self.temp6);";
 
-/// The local of a node's `run` that says whether the evaluation invalidated the result.
-const CLEARED: &str = "temp7";
+/// The local of a node's `run` that says whether the evaluation invalidated the result. It
+/// is no numbered `temp`, as the arguments of a call take as many of those as they are.
+const CLEARED: &str = "_cleared";
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -109,10 +110,12 @@ pub(crate) fn write(
         unreachable!("a declared node has a callable signature");
     };
     let signature = instance.map_or(signature, |instance| &instance.signature);
+    let id = node.of.declaration;
+    let home = names.home(id, instance);
     let mut writer = Writer {
         lowered,
         node: Some(node),
-        module,
+        module: home,
         names,
         bindings: &node.locals,
         buffers: Default::default(),
@@ -289,7 +292,7 @@ pub(crate) fn write(
     }
 
     let mut text = String::new();
-    let public = names::is_public(lowered.program, (module, declaration));
+    let public = names::is_public(lowered.program, id) || names.is_opened(id, instance);
     let visibility = if public { "pub " } else { "" };
     parameters.insert(0, "wiring: &mut Wiring".into());
     let function = names.function((module, declaration), instance);
@@ -308,7 +311,7 @@ pub(crate) fn write(
     let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
     let input_types = tuple(inputs.into_iter());
     let input_names = tuple(node.inputs.iter().map(|input| &writer.locals[input.local]));
-    let desc = place(lowered, module, node.at);
+    let desc = place(lowered, home, node.at);
     let name = &declared.name;
     let mut given = String::new();
     for (local, setting) in &settings {
@@ -477,6 +480,7 @@ struct Writer<'a> {
     cycle: Cycle,
     /// FN-7. What a hook or the body of a source gives as it leaves.
     leaves: &'static str,
+    /// The module in whose crate the text stands ([`crate::homes`]).
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -490,6 +494,17 @@ impl Writer<'_> {
     /// hooks, storage and checks separately.
     fn decline(&mut self, at: Location, what: impl Display) {
         self.keep_report(unsupported(at, what));
+    }
+
+    /// The same for a refusal of the catalogue ([`crate::reasons`]), with `detail` where
+    /// its text has a place for it.
+    fn decline_for(
+        &mut self,
+        at: Location,
+        reason: &'static hgl_lower::reasons::Reason,
+        detail: Option<&str>,
+    ) {
+        self.keep_report(refused(at, reason, detail));
     }
 
     /// The same for the report of a form.
@@ -519,10 +534,12 @@ impl Writer<'_> {
     /// FMT-6, FMT-8, CORE-11. Whether this is a node by which core writes the `format` of
     /// a graph. Its texts can name the time of the cycle.
     fn formats(&self) -> bool {
-        let Some(node) = self.node.filter(|_| self.names.core == Some(self.module)) else {
+        let Some((module, declaration)) = self.node.map(|node| node.of.declaration) else {
             return false;
         };
-        let (module, declaration) = node.of.declaration;
+        if self.names.core != Some(module) {
+            return false;
+        }
         let name = &self.lowered.program.modules[module].declarations[declaration].name;
         name.starts_with("_format_on_")
     }

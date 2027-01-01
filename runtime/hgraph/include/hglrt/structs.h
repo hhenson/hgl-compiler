@@ -709,9 +709,13 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     /// with no field is valid once published.
     template <class E>
     static bool valid(const E& view) {
-        return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
-        }(std::index_sequence_for<F...>{});
+        if constexpr (sizeof...(F) == 0) {
+            return view.valid() && !detail::removal_pending(view);
+        } else {
+            return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (fn_valid(child<I>(view)) || ...);
+            }(std::index_sequence_for<F...>{});
+        }
     }
 
     /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,
@@ -842,9 +846,13 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     /// position is valid once `()` is published (TIME-7).
     template <class E>
     static bool valid(const E& view) {
-        return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
-        }(std::index_sequence_for<F...>{});
+        if constexpr (sizeof...(F) == 0) {
+            return view.valid() && !detail::removal_pending(view);
+        } else {
+            return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (fn_valid(child<I>(view)) || ...);
+            }(std::index_sequence_for<F...>{});
+        }
     }
 
     /// TIME-9, as a struct's: every position valid by its own `valid`.
@@ -1825,6 +1833,10 @@ struct atomic_trace {
     S value;
 
     friend bool operator==(const atomic_trace&, const atomic_trace&) = default;
+    /// TST-4: as `==`, with each number `within` a tolerance.
+    bool close_(const atomic_trace& other, detail::Tolerance& within) const {
+        return detail::close_to(value, other.value, within);
+    }
 };
 
 template <class S>
@@ -1897,17 +1909,19 @@ inline constexpr bool atomic_traced =
 /// the struct's whole values first differ (TST-4): the recording is read as
 /// one of the struct (`as_struct_recording`). Found by argument-dependent
 /// lookup from `expect_same` and `same`.
-template <class S, class Right>
+template <class S, class Right, class Within = Exactly>
     requires(!atomic_traced<Right>)
-std::optional<std::string> difference(const Recording<atomic_trace<S>>& left, const Right& right) {
-    return difference(as_struct_recording(left), right);
+std::optional<std::string> difference(const Recording<atomic_trace<S>>& left, const Right& right,
+                                      Within within = {}) {
+    return difference(as_struct_recording(left), right, within);
 }
 
 /// The same, the eval on the right.
-template <class Left, class S>
+template <class Left, class S, class Within = Exactly>
     requires(!atomic_traced<Left>)
-std::optional<std::string> difference(const Left& left, const Recording<atomic_trace<S>>& right) {
-    return difference(left, as_struct_recording(right));
+std::optional<std::string> difference(const Left& left, const Recording<atomic_trace<S>>& right,
+                                      Within within = {}) {
+    return difference(left, as_struct_recording(right), within);
 }
 
 namespace detail {

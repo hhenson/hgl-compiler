@@ -53,20 +53,7 @@ impl Typer<'_> {
                 .generics
                 .iter()
                 .find(|parameter| parameter.at == *at)?;
-            let GenericKind::Value(mark) = &parameter.kind else {
-                return None;
-            };
-            let types = match &parameter.stated_types {
-                Some(types) if *mark == Type::Unknown => types.clone(),
-                _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
-                Some(types) => types
-                    .iter()
-                    .filter(|ty| same_type(ty, mark) == Some(true))
-                    .cloned()
-                    .collect(),
-                None => vec![mark.clone()],
-            };
-            bounds.push((*at, types));
+            bounds.push((*at, declared_value_types(parameter)?));
         }
         let trials = combinations(&bounds);
         // Keep the extra combination that signals overflow. The caller
@@ -89,6 +76,48 @@ impl Typer<'_> {
                 })
                 .collect(),
         )
+    }
+
+    /// GEN-7c: the value parameters of the body that `generics` pass on as they
+    /// are, each once. Empty where one is given only as a part of an expression.
+    pub(super) fn values_passed_on(&self, generics: &[Argument]) -> Vec<Location> {
+        let own = self.env.generic_locations();
+        let mut passed = Vec::new();
+        for argument in generics {
+            let Argument::Constant(constant) = argument else {
+                continue;
+            };
+            if !constant.value.names_one_of(&own) {
+                continue;
+            }
+            match forwarded_parameter(argument) {
+                Some(at) if passed.contains(&at) => {}
+                Some(at) => passed.push(at),
+                None => return Vec::new(),
+            }
+        }
+        passed
+    }
+
+    /// GEN-7c, GEN-13b: `trials` of the types of the values passed on, by the
+    /// positions in `generics` at which each is given.
+    pub(super) fn linked_type_trials(
+        &self,
+        generics: &[Argument],
+        trials: Option<Vec<Vec<(Location, Type)>>>,
+    ) -> Option<Vec<Vec<(usize, Type)>>> {
+        let by_slot = |trial: Vec<(Location, Type)>| {
+            let slots = generics.iter().enumerate();
+            slots
+                .filter_map(|(slot, argument)| {
+                    let at = forwarded_parameter(argument)?;
+                    let (_, ty) = trial.iter().find(|(of, _)| *of == at)?;
+                    Some((slot, ty.clone()))
+                })
+                .collect()
+        };
+        let trials: Vec<_> = trials?.into_iter().map(by_slot).collect();
+        (!trials.is_empty()).then_some(trials)
     }
 
     /// Ordinary parameters that supply a reflected member's stated type
@@ -244,7 +273,7 @@ impl Typer<'_> {
         let predicates = self
             .env
             .declaration
-            .written_condition(self.env.program)
+            .stated_condition(self.env.program)
             .map(|condition| self.pack_predicates(&condition))
             .unwrap_or_default();
         let mut choices = Vec::new();
@@ -446,6 +475,24 @@ impl Typer<'_> {
             unless: Vec::new(),
         })
     }
+}
+
+/// GEN-7c, condition 2: the types that the declaration of a value parameter
+/// leaves for its value. `None` where it writes none that is known.
+pub(super) fn declared_value_types(parameter: &GenericParameter) -> Option<Vec<Type>> {
+    let GenericKind::Value(mark) = &parameter.kind else {
+        return None;
+    };
+    Some(match &parameter.stated_types {
+        Some(types) if mark.is_untold() => types.clone(),
+        _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
+        Some(types) => types
+            .iter()
+            .filter(|ty| same_type(ty, mark) == Some(true))
+            .cloned()
+            .collect(),
+        None => vec![mark.clone()],
+    })
 }
 
 /// A pack and key paired with the member types admitted for this trial.

@@ -183,7 +183,8 @@ pub(super) fn branch_takes_its_type(branch: &SourceUse) -> bool {
 }
 
 /// True when a branch's value, found as [`branch_takes_its_type`] finds
-/// it, is `null`.
+/// it, is `null`. An `ok(...)` or `err(...)` waits for its place too, and is
+/// no null (ERR-2).
 pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
     let branch = &ungrouped(branch.clone());
     match branch.term() {
@@ -194,8 +195,14 @@ pub(super) fn branch_is_null(branch: &SourceUse) -> bool {
             .into_iter()
             .filter_map(|yes| branch.branch(yes))
             .any(|inner| branch_is_null(&inner)),
-        _ => takes_its_type(branch) && !branch.implied(),
+        _ => written_null(branch),
     }
+}
+
+/// ERR-2: true when a branch's value, found as [`branch_takes_its_type`]
+/// finds it, is an `ok(...)` or an `err(...)`.
+pub(super) fn branch_is_tagged(branch: &SourceUse) -> bool {
+    branch_has_tail(branch, |tail| tail.result_tag().is_some())
 }
 
 /// TYPE-7, TYPE-14, EXPR-9: a written leaf whose place can give its type.
@@ -247,6 +254,17 @@ impl Declaration {
         self.owner?;
         self.requirement(program)
             .filter(|node| node.store.origin(node.site()).is_written())
+    }
+
+    /// GEN-7b, GEN-7c: what the body of this declaration is judged by: its
+    /// `requires`, or the one side of an `||` in it that is being tried
+    /// ([`Program::assume_side`]). A call of the declaration is held to
+    /// [`Self::written_condition`].
+    pub(crate) fn stated_condition(&self, program: &Program) -> Option<SourceUse> {
+        self.owner?;
+        program
+            .assumed_side(self.typing_owner())
+            .or_else(|| self.written_condition(program))
     }
 }
 

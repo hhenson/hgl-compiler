@@ -45,11 +45,12 @@ pub struct Run {
 /// One entry of a run's configuration, `length: 3s`, written in braces
 /// after `eval` or `run` in a test or after `run_config` in an `inject`
 /// (RUN-6): "Each entry names a field of the configuration, and its value
-/// is value code of that field's type".
+/// is value code of that field's type". A comparison of traces has its
+/// options in the same form, `abs` and `rel` (TST-4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigEntry {
     /// The field it names, a property of core's `RunConfig` (core's
-    /// CAP-7): `start`, `end` or `length`.
+    /// CAP-7): `start`, `end` or `length`. Of a comparison, its option.
     pub field: String,
     /// What it gives the field, of the field's type.
     pub value: Expr,
@@ -161,7 +162,10 @@ impl DefaultExpr {
                     &|ty| {
                         matches!(
                             ty,
-                            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                            Type::Parameter { .. }
+                                | Type::PackMember { .. }
+                                | Type::Unknown
+                                | Type::Hole
                         )
                     },
                     &|_| false,
@@ -245,7 +249,7 @@ impl DefaultExpr {
             // GEN-13b: a value parameter of no stated type is of the type
             // its argument has.
             if matches!(value.kind, ExprKind::Literal(Value::Type(_)))
-                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty == Type::Unknown
+                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty.is_untold()
                 || crate::type_facts::type_has_instance_query(&value.ty)
             {
                 return true;
@@ -409,16 +413,16 @@ pub enum EndpointOperation {
 impl EndpointOperation {
     /// Every operation, with the name it is written by.
     pub const ALL: [(&'static str, EndpointOperation); 10] = [
-        ("valid", EndpointOperation::Valid),
-        ("all_valid", EndpointOperation::AllValid),
-        ("modified", EndpointOperation::Modified),
-        ("delta_value", EndpointOperation::DeltaValue),
-        ("last_modified", EndpointOperation::LastModified),
-        ("invalidate", EndpointOperation::Invalidate),
-        ("scheduled", EndpointOperation::Scheduled),
-        ("activate", EndpointOperation::Activate),
-        ("passivate", EndpointOperation::Passivate),
-        ("is_active", EndpointOperation::IsActive),
+        (Self::Valid.name(), Self::Valid),
+        (Self::AllValid.name(), Self::AllValid),
+        (Self::Modified.name(), Self::Modified),
+        (Self::DeltaValue.name(), Self::DeltaValue),
+        (Self::LastModified.name(), Self::LastModified),
+        (Self::Invalidate.name(), Self::Invalidate),
+        (Self::Scheduled.name(), Self::Scheduled),
+        (Self::Activate.name(), Self::Activate),
+        (Self::Passivate.name(), Self::Passivate),
+        (Self::IsActive.name(), Self::IsActive),
     ];
 
     /// The operation written `name`, when it is one.
@@ -436,11 +440,20 @@ impl EndpointOperation {
     }
 
     /// The name the operation is written by.
-    pub fn name(self) -> &'static str {
-        Self::ALL
-            .iter()
-            .find(|(_, operation)| *operation == self)
-            .map_or("", |(written, _)| written)
+    // `const`, so that `ALL` and the list of reserved names can be made from it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::AllValid => "all_valid",
+            Self::Modified => "modified",
+            Self::DeltaValue => "delta_value",
+            Self::LastModified => "last_modified",
+            Self::Invalidate => "invalidate",
+            Self::Scheduled => "scheduled",
+            Self::Activate => "activate",
+            Self::Passivate => "passivate",
+            Self::IsActive => "is_active",
+        }
     }
 }
 
@@ -880,7 +893,7 @@ pub struct Case {
 }
 
 /// The value of a `switch` label, for telling two alike (CTRL-6).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LabelValue {
     /// An integer.
     Int(i64),
@@ -1364,7 +1377,8 @@ pub enum ExprKind {
     /// An `i64` taken as the `f64` of the same number, where an `f64`
     /// is wanted (EXPR-5, NUM-1), or a typed value boxed whole as `any`
     /// (TYPE-8, GEN-5k), or a nullable whose present payload is boxed
-    /// for `any?` (TYPE-14). The source writes nothing for it.
+    /// for `any?` (TYPE-14), or a struct that a generic value parameter of
+    /// its parent's type is given (TYPE-3). The source writes nothing for it.
     Widen(Box<Expr>),
     /// A nullable generic value materialized from its payload or a null
     /// literal (TYPE-14, GEN-8). The expression has the parameter's type.
@@ -1707,12 +1721,14 @@ pub enum ExprKind {
     /// `[0s: 7, 2s: 9]`, timed.
     Trace(Vec<Cell>),
     /// `left == right` or `left != right` of two traces (TST-4):
-    /// "Harness comparison is intrinsic: compare presence, exact
-    /// present data, and shape/length; overload candidates cannot
-    /// change it."
+    /// the harness's own comparison of presence, data and length, which
+    /// no candidate changes.
     TraceCompare {
         /// The left trace.
         left: Box<Expr>,
+        /// Its options, `abs` and `rel`, each an `f64`, in the order
+        /// written. They are evaluated between the two traces (EXPR-13).
+        within: Vec<ConfigEntry>,
         /// The right trace.
         right: Box<Expr>,
         /// True for `!=`.
@@ -3122,9 +3138,20 @@ impl Expr {
             | ExprKind::Index {
                 base: left,
                 index: right,
-            }
-            | ExprKind::TraceCompare { left, right, .. } => {
+            } => {
                 left.walk_nodes_at(child, visit)?;
+                right.walk_nodes_at(child, visit)?;
+            }
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                left.walk_nodes_at(child, visit)?;
+                for entry in within {
+                    entry.value.walk_nodes_at(child, visit)?;
+                }
                 right.walk_nodes_at(child, visit)?;
             }
             ExprKind::Call {
@@ -3326,9 +3353,20 @@ impl Expr {
             | ExprKind::Index {
                 base: left,
                 index: right,
-            }
-            | ExprKind::TraceCompare { left, right, .. } => {
+            } => {
                 left.walk_nodes_mut(visit);
+                right.walk_nodes_mut(visit);
+            }
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                left.walk_nodes_mut(visit);
+                for entry in within {
+                    entry.value.walk_nodes_mut(visit);
+                }
                 right.walk_nodes_mut(visit);
             }
             ExprKind::Call {

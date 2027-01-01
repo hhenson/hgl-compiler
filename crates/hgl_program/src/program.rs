@@ -12,13 +12,17 @@ use hgl_source::{FileId, Span};
 
 use crate::apart::Table;
 use crate::body::{OwnerId, Site, TermKey, Use, walk};
-use crate::hir::{Answer, Body, DefaultExpr, Run};
+use crate::hir::{Answer, Body, DefaultExpr, Expectations, Run};
+use crate::instance_set::InstanceSet;
+use crate::limits::{Limit, Limits, Tuning};
 use crate::program_tables::{InstanceSlot, RouteKey, SelectedDemand, StoreRoute};
 use crate::types::{
     Argument, CallArguments, DeltaInput, Detail, GenericKind, InstantiationCheck,
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 use crate::{BUFFER_POOL, MAKE_BUFFER_POOL, RUN_CONFIG};
+
+pub use crate::capability::Injectable;
 
 /// FMT-3, CTRL-16: unrolling can give a single pattern term several
 /// calls with different selected arguments. HIR keeps their locations.
@@ -99,14 +103,10 @@ impl ReportedParts {
     }
 }
 
-/// Local work limit per call, independent of the number of declarations
-/// instantiated (GEN-13). All GEN-10b witness groups share it.
-const WITNESS_LIMIT: usize = 65_536;
-
 #[cfg(any(test, feature = "test_hooks"))]
 thread_local! {
-    /// Lower the call limit for a single test thread.
-    pub static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(WITNESS_LIMIT) };
+    /// Lower [`Limit::WitnessPaths`] for a single test thread.
+    pub static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
 /// Nested calls have their own allowance. Restore the enclosing search
@@ -118,14 +118,15 @@ pub struct WitnessAllowance<'a> {
 
 impl<'a> WitnessAllowance<'a> {
     /// Give a call or an observational probe a separate bounded search.
+    /// Its limit does not depend on the number of declarations instantiated
+    /// (GEN-13), and all GEN-10b witness groups share it.
     pub fn enter(program: &'a Program) -> Self {
+        let limit = program.limits.of(Limit::WitnessPaths);
         #[cfg(any(test, feature = "test_hooks"))]
-        let limit = TEST_WITNESS_LIMIT.get();
-        #[cfg(not(any(test, feature = "test_hooks")))]
-        let limit = WITNESS_LIMIT;
+        let limit = limit.min(TEST_WITNESS_LIMIT.get());
         // None means outside a call. Reserve zero to distinguish an
         // attempted extra path from exactly using the allowance.
-        let outer = program.witness_paths.replace(Some(limit + 1));
+        let outer = program.witness_paths.replace(Some(limit.saturating_add(1)));
         Self { program, outer }
     }
 }
@@ -137,6 +138,38 @@ impl Drop for WitnessAllowance<'_> {
 }
 
 impl Program {
+    /// GEN-7b, condition 2, GEN-7c, condition 2: reads `side` in place of the
+    /// `requires` of its owner, or the whole `requires` again for `None`. The
+    /// caller puts that back when the side has been judged.
+    pub fn assume_side(&self, side: Option<crate::program_tables::SourceUse>) {
+        self.requirement_side.replace(side);
+    }
+
+    /// The side by which the body of `owner` is judged, where one is
+    /// ([`Program::assume_side`]).
+    pub fn assumed_side(
+        &self,
+        owner: crate::body::OwnerId,
+    ) -> Option<crate::program_tables::SourceUse> {
+        let side = self.requirement_side.borrow();
+        side.as_ref().filter(|side| side.owner == owner).cloned()
+    }
+
+    /// GEN-10: has the entries of `given` there while a requirement of them is
+    /// read, each by its pack and its key. Gives what
+    /// [`Self::take_entries_back`] takes.
+    pub fn give_entries(&self, given: Vec<(Location, crate::types::ConstantValue)>) -> usize {
+        let mut entries = self.given_entries.borrow_mut();
+        let outer = entries.len();
+        entries.extend(given);
+        outer
+    }
+
+    /// Takes back what [`Self::give_entries`] gave.
+    pub fn take_entries_back(&self, outer: usize) {
+        self.given_entries.borrow_mut().truncate(outer);
+    }
+
     /// GEN-17: whether the operator being read is given the entry of `pack` at
     /// `key` ([`Program::given_entries`]).
     pub fn gives_entry(&self, pack: Location, key: &crate::types::ConstantValue) -> bool {
@@ -292,6 +325,10 @@ type KeyOrders = HashMap<(String, String), Vec<usize>>;
 /// Every module found in the files analysed, in order of module path.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
+    /// The limits of the analysis, set when the program is made.
+    pub limits: Limits,
+    /// What tunes the analysis, set when the program is made.
+    pub tuning: Tuning,
     /// How to undo what a reading made apart writes ([`Program::read_apart`]).
     pub(crate) journal: crate::apart::Journal,
     /// UNIT-13, UNIT-14: independent typed programs in application path order
@@ -391,6 +428,10 @@ pub struct Program {
     /// being read is given. An instance that reads the operator has them, so
     /// what an `each` over the pack states holds of them in that reading.
     pub given_entries: std::cell::RefCell<Vec<(Location, crate::types::ConstantValue)>>,
+    /// GEN-7b, GEN-7c: the one side of an `||` by which the body being read is
+    /// judged, as a `requires` of its declaration that states that side alone
+    /// ([`Program::assume_side`]). `None` where the whole `requires` is read.
+    pub(crate) requirement_side: std::cell::RefCell<Option<crate::program_tables::SourceUse>>,
     /// What the reading of each body says of the requirements its
     /// declaration states (GEN-16i).
     pub requirement_uses: Table<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
@@ -447,6 +488,10 @@ pub struct Program {
     /// rejection case that cannot change what they say (TST-13). Each has no
     /// typed body. Empty for every other program.
     pub left_out: HashSet<OwnerId>,
+    /// The generic parameters written with no type of which nothing was
+    /// reported where they are declared, by that place. A call's argument can
+    /// say what such a value is of (GEN-13b), unless a struct placement does.
+    pub argument_typed: HashSet<Location>,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is
@@ -530,6 +575,9 @@ pub struct RejectedInstance {
     /// that give it the same generic arguments, as a field loop's for each
     /// field (CTRL-12). `None` where its generic arguments decide it.
     pub arguments: Option<Vec<Type>>,
+    /// True where the error that rejects it is reported in the callee's own
+    /// `requires`, and none at `at` (ERR-9).
+    pub reported_in_callee: bool,
 }
 
 impl Program {
@@ -574,6 +622,14 @@ impl Program {
     pub fn type_generic(&mut self, id: (usize, usize), place: usize, ty: Type) {
         if let Detail::Callable(signature) = &mut self.modules[id.0].details[id.1] {
             signature.generics[place].kind = GenericKind::Value(ty);
+        }
+    }
+
+    /// GEN-3: keeps the `requires` clauses that were read, by module and then by
+    /// declaration ([`Module::requires`]).
+    pub fn keep_requires(&mut self, read: Vec<Vec<Option<crate::requires::Requires>>>) {
+        for (module, clauses) in self.modules.iter_mut().zip(read) {
+            module.requires = clauses;
         }
     }
 
@@ -797,18 +853,16 @@ impl Program {
     /// capability with a capital". Core's CAP-1: "Each capability but
     /// `out` has a native type of core's module".
     pub fn capability_type(&self, capability: &str) -> Option<Type> {
-        let (_, name) = CAPABILITY_TYPES
-            .iter()
-            .find(|(injected, _)| *injected == capability)?;
+        let name = Injectable::of(capability).type_name()?;
         let core = self.core()?;
         let module = &self.modules[core];
-        let declaration = module.scope.get(*name)?.iter().copied().find(|&index| {
+        let declaration = module.scope.get(name)?.iter().copied().find(|&index| {
             let declaration = &module.declarations[index];
             declaration.kind == DeclarationKind::NativeType && declaration.is_public()
         })?;
         Some(Type::Named {
             widths: None,
-            name: (*name).to_string(),
+            name: name.to_string(),
             module: core,
             declaration,
             arguments: Vec::new(),
@@ -840,9 +894,9 @@ impl Program {
         }
         let declaration = &self.modules[*module].declarations[*declaration];
         declaration.kind == DeclarationKind::NativeType
-            && CAPABILITY_TYPES
+            && Injectable::ALL
                 .iter()
-                .any(|(_, name)| *name == declaration.name)
+                .any(|capability| capability.type_name() == Some(declaration.name.as_str()))
     }
 
     /// The type of a buffer pool, core's `BufferPool` (TIME-13). `None`
@@ -1030,6 +1084,10 @@ pub struct Module {
     /// The function and exclusions named by each pack declared with `for` (FN-8),
     /// indexed by the pack parameter's declaration.
     pub dependent_packs: HashMap<Location, DependentPack>,
+    /// What the `requires` clause of each declaration asks (GEN-3): one
+    /// entry for each of `declarations`, in the same order, `None` for a
+    /// declaration that writes none.
+    pub requires: Vec<Option<crate::requires::Requires>>,
     /// Every type written in the module, with what it means, in file
     /// order and then source order. A type inside another is part of
     /// that one and not listed again.
@@ -1174,6 +1232,9 @@ pub struct Module {
 /// [`Program`] and [`Module`] have a method for each public field of the typing.
 const _: fn(&Program, &Module) = |program, module| {
     let Program {
+        // Declared: set when the program is made.
+        limits: _,
+        tuning: _,
         // Declared.
         module_by_header: _,
         sources: _,
@@ -1181,6 +1242,7 @@ const _: fn(&Program, &Module) = |program, module| {
         has_dependent_type_queries: _,
         struct_constants: _,
         rejected_recursive_fields: _,
+        argument_typed: _,
         // Declared: summaries of the struct fields, made when first asked for.
         type_value_storage: _,
         float_key_storage: _,
@@ -1219,6 +1281,7 @@ const _: fn(&Program, &Module) = |program, module| {
         instance_set: _,
         deferred_uses: _,
         given_entries: _,
+        requirement_side: _,
         requirement_uses: _,
         cold_pool_reads: _,
         rejected_instances: _,
@@ -1255,6 +1318,7 @@ const _: fn(&Program, &Module) = |program, module| {
         decided: _,
         details: _,
         dependent_packs: _,
+        requires: _,
         annotation_keys: _,
         annotation_slots: _,
         application_keys: _,
@@ -1300,6 +1364,21 @@ const _: fn(&Program, &Module) = |program, module| {
 /// The typing, read. A field that only this crate sees is read by a method for its
 /// question, such as [`Program::declared_test`] or [`Program::retained_operand`].
 impl Program {
+    /// True where an adaptor that serves the interface `declaration` of `module`
+    /// assigns an output for it: a channel with no result type has none (SVC-9
+    /// item 6), and neither has a `publish` (SVC-50 item 3).
+    pub fn has_output(&self, (module, declaration): (usize, usize)) -> bool {
+        let module = &self.modules[module];
+        match module.declarations[declaration].kind.interface() {
+            Some(InterfaceKind::Channel) => matches!(
+                module.details.get(declaration),
+                Some(Detail::Callable(signature)) if signature.result.is_some()
+            ),
+            Some(InterfaceKind::Publish) => false,
+            _ => true,
+        }
+    }
+
     /// UNIT-14: the program as each application reads it, where they differ.
     pub fn application_views(&self) -> &[Program] {
         &self.application_views
@@ -1531,16 +1610,166 @@ impl Module {
     }
 }
 
-impl Module {
-    /// The typed bodies of what is no declaration, but for the run
-    /// statement: each test's block, the statements that set an
-    /// application's store, and each `bind`.
-    pub fn statement_bodies(&self) -> impl Iterator<Item = &Body> {
-        self.test_bodies
+/// Where a typed piece of a module stands. The number is a position in the
+/// list of the module that the variant names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Home {
+    /// The body of a declaration, in [`Module::declarations`].
+    Declaration(usize),
+    /// A default: its declaration, and its position among that one's
+    /// [`Module::defaults`] (UNIT-8, TYPE-4).
+    Default(usize, usize),
+    /// The value of a constant, in [`Module::declarations`] (UNIT-13).
+    Constant(usize),
+    /// The `expect` lines of a declaration, in [`Module::declarations`] (FN-20).
+    Expect(usize),
+    /// The block of a named test, in [`Module::tests`] (TST-2).
+    Test(usize),
+    /// A `bind`, in [`Module::binds`] (SVC-11).
+    Bind(usize),
+    /// The statements that set the store of the run (UNIT-14).
+    Store,
+    /// The run statement (RUN-1).
+    Run,
+}
+
+/// What typing made of what stands at a [`Home`].
+#[derive(Debug, Clone, Copy)]
+pub enum Typed<'a> {
+    /// Statements, with their locals.
+    Body(&'a Body),
+    /// The value of a default or of a constant.
+    Value(&'a DefaultExpr),
+    /// The `expect` lines of one declaration.
+    Expectations(&'a Expectations),
+    /// The run statement.
+    Run(&'a Run),
+}
+
+/// The entries of `list` that are there, each with its position.
+fn present<T>(list: &[Option<T>]) -> impl Iterator<Item = (usize, &T)> {
+    list.iter()
+        .enumerate()
+        .filter_map(|(index, entry)| Some((index, entry.as_ref()?)))
+}
+
+impl Program {
+    /// Every typed body of the program: those of each module
+    /// ([`Module::typed`]), and then those of `instances`, which is what
+    /// [`Program::instances`] lends. The caller holds that loan, as an
+    /// iterator cannot borrow from one that it owns.
+    pub fn typed_bodies<'a>(
+        &'a self,
+        instances: &'a InstanceSet,
+    ) -> impl Iterator<Item = &'a Body> {
+        self.modules
             .iter()
-            .flatten()
-            .chain(&self.store_body)
-            .chain(self.bind_bodies.iter().flatten())
+            .flat_map(|module| module.typed())
+            .filter_map(|(_, typed)| match typed {
+                Typed::Body(body) => Some(body),
+                Typed::Value(_) | Typed::Expectations(_) | Typed::Run(_) => None,
+            })
+            .chain(instances.instances().iter().map(|instance| instance.body()))
+    }
+}
+
+impl Module {
+    /// Each typed piece of the module once, with its place: the bodies of the
+    /// declarations, the tests' blocks, the store's statements, the `bind`s,
+    /// the run statement, the constants, the defaults, and the `expect` lines
+    /// of each declaration that has any.
+    pub fn typed(&self) -> impl Iterator<Item = (Home, Typed<'_>)> {
+        // No `..`: a new field does not compile until this walk gives it or
+        // leaves it out.
+        let Module {
+            bodies,
+            test_bodies,
+            store_body,
+            bind_bodies,
+            run_body,
+            constants,
+            defaults,
+            expectations,
+            // Each is the body of an anonymous function that one of those holds.
+            direct_anonymous: _,
+            // No typed code.
+            path: _,
+            application: _,
+            files: _,
+            declarations: _,
+            tests: _,
+            prelude_names: _,
+            uses: _,
+            references: _,
+            contextual_type_reports: _,
+            default_type_reports: _,
+            paired_default_names: _,
+            field_name_arguments: _,
+            folded_structs: _,
+            hidden_callables: _,
+            hidden_callable_sites: _,
+            hidden_declarations: _,
+            decisions: _,
+            bindings: _,
+            pack_key_loops: _,
+            decided: _,
+            details: _,
+            dependent_packs: _,
+            requires: _,
+            written: _,
+            pass_types: _,
+            annotation_keys: _,
+            annotation_slots: _,
+            application_keys: _,
+            delta_inputs: _,
+            key_type_inputs: _,
+            struct_applications: _,
+            instantiation_checks: _,
+            served: _,
+            instantiation_requests: _,
+            call_arguments: _,
+            run: _,
+            store: _,
+            binds: _,
+            phases: _,
+            sources: _,
+            scope: _,
+            instantiations: _,
+            error_blocks: _,
+            error_codes: _,
+            accepted_codes: _,
+            selecting: _,
+            expect_selecting: _,
+            default_selecting: _,
+            warning_reads: _,
+            graph_return_checks: _,
+        } = self;
+        let store = store_body
+            .iter()
+            .map(|body| (Home::Store, Typed::Body(body)));
+        let run = run_body.iter().map(|run| (Home::Run, Typed::Run(run)));
+        let defaults = defaults.iter().enumerate().flat_map(|(declaration, own)| {
+            // `move` gives the inner closure its own copy of `declaration`.
+            present(own)
+                .map(move |(index, value)| (Home::Default(declaration, index), Typed::Value(value)))
+        });
+        let expectations = expectations
+            .iter()
+            .enumerate()
+            .filter(|(_, expected)| !expected.lines.is_empty())
+            .map(|(index, expected)| (Home::Expect(index), Typed::Expectations(expected)));
+        present(bodies)
+            .map(|(index, body)| (Home::Declaration(index), Typed::Body(body)))
+            .chain(present(test_bodies).map(|(index, body)| (Home::Test(index), Typed::Body(body))))
+            .chain(store)
+            .chain(present(bind_bodies).map(|(index, body)| (Home::Bind(index), Typed::Body(body))))
+            .chain(run)
+            .chain(
+                present(constants)
+                    .map(|(index, value)| (Home::Constant(index), Typed::Value(value))),
+            )
+            .chain(defaults)
+            .chain(expectations)
     }
 
     /// True when `code` is an accepted code of the module: an execution
@@ -1923,6 +2152,42 @@ impl DeclarationKind {
         }
     }
 
+    /// The role of a declaration whose body is a function's, written in HGL:
+    /// a function, a mesh, a dispatch or an operator's HGL candidate. `None`
+    /// for a native one, whose body is a contract (NATIVE-3), for an adaptor,
+    /// which is no function (SVC-10), and for what has no body.
+    pub fn body_role(self) -> Option<Role> {
+        match self {
+            DeclarationKind::Function(role) | DeclarationKind::Implementation(role, _) => {
+                Some(role)
+            }
+            DeclarationKind::Mesh | DeclarationKind::Dispatch => Some(Role::Temporal),
+            _ => None,
+        }
+    }
+
+    /// What the declaration is to one who names it, with its article:
+    /// `a function`, `an operator`.
+    pub fn article(self) -> &'static str {
+        match self {
+            DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_) => "a function",
+            DeclarationKind::Dispatch => "a dispatch",
+            DeclarationKind::Mesh => "a mesh",
+            DeclarationKind::Operator => "an operator",
+            DeclarationKind::NativeImplementation(_)
+            | DeclarationKind::Implementation(..)
+            | DeclarationKind::NativeCandidate(..)
+            | DeclarationKind::NativeCandidateImplementation(_)
+            | DeclarationKind::NativeAdaptorImplementation => "an implementation",
+            DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType => {
+                "a type"
+            }
+            DeclarationKind::Constant => "a constant",
+            DeclarationKind::Interface(_) => "an interface",
+            DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => "an adaptor",
+        }
+    }
+
     /// For a candidate of an operator, HGL or native: its role and the
     /// operator it was found to name (GEN-4).
     pub fn candidate(self) -> Option<(Role, Option<OperatorRef>)> {
@@ -1969,19 +2234,6 @@ impl DeclarationKind {
         }
     }
 }
-
-/// Each capability that has a type, with the type's name (TIME-8):
-/// "`Logger`, `Clock`, `Scheduler`, `Alarm`, `GlobalState`,
-/// `RunConfig`, `BufferPool`". `out` is the node's result, and has none.
-pub const CAPABILITY_TYPES: [(&str, &str); 7] = [
-    ("logger", "Logger"),
-    ("clock", "Clock"),
-    ("scheduler", "Scheduler"),
-    ("alarm", "Alarm"),
-    ("global_state", "GlobalState"),
-    (RUN_CONFIG, "RunConfig"),
-    (BUFFER_POOL, "BufferPool"),
-];
 
 /// Where an operator is declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2225,57 +2477,6 @@ pub enum Binding {
     },
 }
 
-/// What an `inject` binds (TIME-8): "The injectables are `out`,
-/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
-/// `run_config`, and `buffer_pool`; `inject` names no other." The analyser reads the name
-/// once, where it binds it ([`Injectable::of`]); a stage after it reads
-/// this kind, and not the name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Injectable {
-    /// `out`, the node's result (TIME-7).
-    Out,
-    /// `logger`.
-    Logger,
-    /// `clock`.
-    Clock,
-    /// `scheduler`: wakes the node beside its inputs (CAP-4, TIME-9).
-    Scheduler,
-    /// `alarm`: wakes the node beside its inputs (CAP-5, TIME-9).
-    Alarm,
-    /// `global_state`.
-    GlobalState,
-    /// `run_config` (RUN-6).
-    RunConfig,
-    /// `buffer_pool`, the run's own (TIME-13).
-    BufferPool,
-    /// A name `inject` may not name. It is reported where it is bound
-    /// (TIME-8) and bound all the same, so that its uses find it.
-    Unknown,
-}
-
-impl Injectable {
-    /// The capability named `name`: `Unknown` for a name that is none.
-    pub fn of(name: &str) -> Injectable {
-        match name {
-            "out" => Injectable::Out,
-            "logger" => Injectable::Logger,
-            "clock" => Injectable::Clock,
-            "scheduler" => Injectable::Scheduler,
-            "alarm" => Injectable::Alarm,
-            "global_state" => Injectable::GlobalState,
-            RUN_CONFIG => Injectable::RunConfig,
-            BUFFER_POOL => Injectable::BufferPool,
-            _ => Injectable::Unknown,
-        }
-    }
-
-    /// True for the capabilities that wake a node beside its inputs, the
-    /// scheduler and the alarm (TIME-9).
-    pub fn is_timer(self) -> bool {
-        matches!(self, Injectable::Scheduler | Injectable::Alarm)
-    }
-}
-
 /// What declares a binding inside a declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalKind {
@@ -2496,5 +2697,168 @@ mod tests {
         // TYPE-18: the type that typing resolved.
         let written: Vec<_> = module.annotations().map(|written| &written.ty).collect();
         assert_eq!(written, [&Type::TypeValue]);
+    }
+
+    /// Each kind of declaration, with its role as a name, its role as a body
+    /// and what it is called.
+    #[test]
+    fn each_kind_of_declaration_has_its_roles_and_its_article() {
+        use DeclarationKind::*;
+        use Role::{Temporal, Value};
+        let (temporal, value) = (Some(Temporal), Some(Value));
+        let table = [
+            (Function(Temporal), temporal, temporal, "a function"),
+            (Function(Value), value, value, "a function"),
+            (Dispatch, temporal, temporal, "a dispatch"),
+            (Mesh, temporal, temporal, "a mesh"),
+            (NativeFunction(Temporal), temporal, None, "a function"),
+            (NativeFunction(Value), value, None, "a function"),
+            (
+                NativeImplementation(Temporal),
+                None,
+                None,
+                "an implementation",
+            ),
+            (Operator, None, None, "an operator"),
+            (
+                Implementation(Temporal, None),
+                None,
+                temporal,
+                "an implementation",
+            ),
+            (
+                Implementation(Value, None),
+                None,
+                value,
+                "an implementation",
+            ),
+            (
+                NativeCandidate(Temporal, None),
+                None,
+                None,
+                "an implementation",
+            ),
+            (
+                NativeCandidateImplementation(Value),
+                None,
+                None,
+                "an implementation",
+            ),
+            (Struct, None, None, "a type"),
+            (Enum, None, None, "a type"),
+            (NativeType, None, None, "a type"),
+            (Constant, None, None, "a constant"),
+            (
+                Interface(InterfaceKind::Feed),
+                temporal,
+                None,
+                "an interface",
+            ),
+            (Adaptor, None, None, "an adaptor"),
+            (NativeAdaptor, None, None, "an adaptor"),
+            (NativeAdaptorImplementation, None, None, "an implementation"),
+        ];
+        // The roles of one kind are one variant.
+        let variants: HashSet<_> = table
+            .iter()
+            .map(|(kind, ..)| std::mem::discriminant(kind))
+            .collect();
+        assert_eq!(variants.len(), 17);
+        for (kind, binding, body, article) in table {
+            assert_eq!(kind.binding_role(), binding, "{kind:?}");
+            assert_eq!(kind.body_role(), body, "{kind:?}");
+            assert_eq!(kind.article(), article, "{kind:?}");
+        }
+    }
+
+    /// A module with one of each home gives each once, and a place with
+    /// nothing typed gives none.
+    #[test]
+    fn a_module_gives_each_typed_piece_once() {
+        let store = crate::body::test_inputs::store("module m\n");
+        let mut program = crate::assemble::assemble(&store, &[], &mut Diagnostics::new());
+        let module = &mut program.modules[0];
+        assert_eq!(module.typed().count(), 0);
+
+        let at = module.files[0].path_at;
+        let value = |number: i64| {
+            crate::hir::Expr::unsettled(
+                crate::hir::ExprKind::Literal(crate::hir::Value::Int(number)),
+                Type::Unknown,
+                at,
+            )
+        };
+        // Each piece holds a number of its own, so that it is known again.
+        let body = |number| Body {
+            locals: Vec::new(),
+            statements: vec![crate::hir::Stmt::Expr(value(number))],
+        };
+        let default = |number| DefaultExpr {
+            value: value(number),
+            locals: Vec::new(),
+        };
+        module.bodies = vec![None, Some(body(0))];
+        module.test_bodies = vec![Some(body(1)), None];
+        module.store_body = Some(body(2));
+        module.bind_bodies = vec![None, None, Some(body(3))];
+        module.run_body = Some(Run {
+            real_time: false,
+            locals: Vec::new(),
+            call: value(4),
+            at,
+        });
+        module.constants = vec![Some(default(5)), None];
+        module.defaults = vec![Vec::new(), vec![None, Some(default(6))]];
+        module.expectations = vec![
+            Expectations::default(),
+            Expectations {
+                lines: vec![crate::hir::Expectation {
+                    condition: value(7),
+                    written: String::new(),
+                    code: String::new(),
+                    at,
+                }],
+                locals: Vec::new(),
+            },
+        ];
+        let number = |expr: &crate::hir::Expr| match expr.kind {
+            crate::hir::ExprKind::Literal(crate::hir::Value::Int(number)) => number,
+            _ => panic!("a number was put there"),
+        };
+        let first = |body: &Body| match &body.statements[..] {
+            [crate::hir::Stmt::Expr(expr)] => number(expr),
+            _ => panic!("one expression was put there"),
+        };
+        let module = &program.modules[0];
+        let found: Vec<_> = module
+            .typed()
+            .map(|(home, typed)| {
+                let held = match typed {
+                    Typed::Body(body) => first(body),
+                    Typed::Value(value) => number(&value.value),
+                    Typed::Expectations(expected) => number(&expected.lines[0].condition),
+                    Typed::Run(run) => number(&run.call),
+                };
+                (home, held)
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (Home::Declaration(1), 0),
+                (Home::Test(0), 1),
+                (Home::Store, 2),
+                (Home::Bind(2), 3),
+                (Home::Run, 4),
+                (Home::Constant(0), 5),
+                (Home::Default(1, 1), 6),
+                (Home::Expect(1), 7),
+            ]
+        );
+        let bodies: Vec<_> = program
+            .typed_bodies(&program.instances())
+            .map(first)
+            .collect();
+        assert_eq!(bodies, [0, 1, 2, 3]);
     }
 }

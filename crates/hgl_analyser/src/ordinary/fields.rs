@@ -62,8 +62,29 @@ pub(super) struct Choice {
     pub(super) counts: Runs,
     /// The places whose arguments have to be ordinary, each of them.
     pub(super) places: Places,
-    /// Whether a type of the pack has to be ordinary too, any one.
-    pub(super) member: bool,
+    /// The part of the pack in which one type has to be ordinary too, any
+    /// one. `None` where the pack is not asked.
+    pub(super) member: Option<Reach>,
+}
+
+/// The arguments with at least so many in front and so many behind. A key
+/// that is none of the tried ones selects its member among them (GEN-17a).
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Reach {
+    /// The least number of arguments in front.
+    pub(super) front: u64,
+    /// The least number of arguments behind.
+    pub(super) back: u64,
+}
+
+impl Reach {
+    /// The least that holds what is in either.
+    fn or(self, other: Reach) -> Reach {
+        Reach {
+            front: self.front.min(other.front),
+            back: self.back.min(other.back),
+        }
+    }
 }
 
 /// How many choices one key holds apart, and how many selections a struct
@@ -105,7 +126,12 @@ impl Choice {
                     next.choose(&Choice {
                         counts: asked.both(&choice.counts),
                         places,
-                        member: way.member || choice.member,
+                        // Each asks for a member of its own. One where
+                        // either looks is the less that both ask.
+                        member: match (way.member, choice.member) {
+                            (Some(one), Some(other)) => Some(one.or(other)),
+                            (one, other) => one.or(other),
+                        },
                     });
                 }
             }
@@ -133,16 +159,16 @@ impl Selection {
             CHOICES => self.choices.push(Choice {
                 counts: Runs::of(ALL),
                 places: Places::default(),
-                member: false,
+                member: None,
             }),
             _ => {}
         }
     }
 
     /// Adds the member that is `all` together, with a number of arguments in
-    /// `run`. Where it is ordinary whatever the arguments are, nothing is
-    /// asked any more.
-    fn offer(&mut self, run: Run, all: &Part) {
+    /// `run`. A type of the pack that it shows is one in `reach`. Where it is
+    /// ordinary whatever the arguments are, nothing is asked any more.
+    fn offer(&mut self, run: Run, all: &Part, reach: Reach) {
         // One that is no ordinary type itself never is the member, whatever
         // the outer arguments are.
         let mut ordinary = Runs::of(run);
@@ -161,7 +187,7 @@ impl Selection {
         self.counts = self.counts.without(&settled);
         let ordinary = ordinary.without(&settled);
         let (alone, beside) = (ordinary.without(&all.each), ordinary.both(&all.each));
-        for (counts, member) in [(alone, false), (beside, true)] {
+        for (counts, member) in [(alone, None), (beside, Some(reach))] {
             let choice = Choice {
                 counts,
                 places: all.shown.places.clone(),
@@ -307,6 +333,25 @@ impl Span {
             spread: self.spread + u64::from(spread),
         }
     }
+
+    /// All the arguments, of which `spread` says whether each is an
+    /// expansion; then for each, what is in front of it and what is behind it.
+    fn around(spread: &[bool]) -> (Span, Vec<(Span, Span)>) {
+        let whole = spread
+            .iter()
+            .fold(Span::default(), |sum, &one| sum.with(one));
+        let (mut front, mut sides) = (Span::default(), Vec::with_capacity(spread.len()));
+        for &one in spread {
+            let next = front.with(one);
+            let back = Span {
+                single: whole.single - next.single,
+                spread: whole.spread - next.spread,
+            };
+            sides.push((front, back));
+            front = next;
+        }
+        (whole, sides)
+    }
 }
 
 /// The struct whose fields are read, and what it is read with.
@@ -349,6 +394,17 @@ impl Scope<'_> {
                 back: ALL,
             },
         }
+    }
+
+    /// The whole pack, where the struct has one.
+    fn reach(&self) -> Reach {
+        self.shape.pack.map_or_else(Reach::default, |(slot, _)| {
+            let own = self.taken(slot);
+            Reach {
+                front: own.front.0,
+                back: own.back.0,
+            }
+        })
     }
 
     /// True where `ty` spreads the struct's pack by its bare name, `...Us`.
@@ -553,11 +609,20 @@ impl<'p> Fields<'p> {
                         ConstantValue::Parameter { at, .. } => match self.key_trial(at) {
                             Some(KeyTrial::Index(index)) => index,
                             trial => {
-                                let offset = match trial {
-                                    Some(KeyTrial::Outside(offset)) => offset as u64,
-                                    _ => 0,
+                                // GEN-17a: an index counts from one end, so
+                                // those past a tried offset leave out the
+                                // types up to it at that end.
+                                let (front, back) = match trial {
+                                    Some(KeyTrial::Front(offset)) => (offset, 0),
+                                    Some(KeyTrial::Back(offset)) => (0, offset),
+                                    _ => (0, 0),
                                 };
-                                let last = fixed.saturating_add(offset);
+                                let pack = scope.reach();
+                                let reach = Reach {
+                                    front: pack.front.saturating_add(front),
+                                    back: pack.back.saturating_add(back),
+                                };
+                                let last = fixed.saturating_add(front.max(back));
                                 part.shown.lost = Runs::of((fixed, last));
                                 let counts = Runs::of((last.saturating_add(1), END));
                                 part.shown.selections.push(Selection {
@@ -565,7 +630,7 @@ impl<'p> Fields<'p> {
                                     choices: vec![Choice {
                                         counts,
                                         places: Places::default(),
-                                        member: true,
+                                        member: Some(reach),
                                     }],
                                 });
                                 return part;
@@ -686,23 +751,7 @@ impl<'p> Fields<'p> {
             part.shown.lost.add(run);
         }
         let spread: Vec<bool> = given.iter().map(|given| given.spread).collect();
-        let sum = |spread: &[bool]| {
-            spread
-                .iter()
-                .fold(Span::default(), |sum, &one| sum.with(one))
-        };
-        let whole = sum(&spread);
-        // What is in front of each argument, and what is behind it.
-        let (mut front, mut sides) = (Span::default(), Vec::with_capacity(spread.len()));
-        for &one in &spread {
-            let next = front.with(one);
-            let back = Span {
-                single: whole.single - next.single,
-                spread: whole.spread - next.spread,
-            };
-            sides.push((front, back));
-            front = next;
-        }
+        let (whole, sides) = Span::around(&spread);
         let mut unfit = Runs::of(scope.counts());
         let constants = shape.constants(arguments, &spread);
         if let Some(constants) = &constants {
@@ -751,23 +800,31 @@ impl<'p> Fields<'p> {
                     .map_or_else(Part::default, |run| given.part.within(run))
             }
         };
-        if let Some((slot, _)) = shape.pack
-            && !shown.selections.is_empty()
-        {
-            // The arguments that reach the pack, and the numbers with which
-            // each does.
-            let behind = (read.generics.len() - slot - 1) as u64;
-            let members: Vec<(Run, &Part)> = given
-                .iter()
-                .zip(&sides)
-                .filter_map(|(given, &(front, back))| {
-                    let run = scope.fitting(&[
-                        (front.with(given.spread), (slot as u64 + 1, END)),
-                        (back.with(given.spread), (behind + 1, END)),
-                    ])?;
-                    Some((run, &given.part))
-                })
-                .collect();
+        if !shown.selections.is_empty() {
+            // The arguments that a key can select in a part of the pack, each
+            // with the numbers with which it does, and where its own types
+            // of the pack then are.
+            let members = |reach: Reach| -> Vec<(Run, &Part, Reach)> {
+                given
+                    .iter()
+                    .zip(&sides)
+                    .filter_map(|(given, &(front, back))| {
+                        let run = scope.fitting(&[
+                            (
+                                front.with(given.spread),
+                                (reach.front.saturating_add(1), END),
+                            ),
+                            (back.with(given.spread), (reach.back.saturating_add(1), END)),
+                        ])?;
+                        let own = if given.spread {
+                            Given::reached(scope, (front, back), reach)?
+                        } else {
+                            scope.reach()
+                        };
+                        Some((run, &given.part, own))
+                    })
+                    .collect()
+            };
             let fitted = |counts: &Runs| {
                 let mut fitted = Runs::default();
                 for run in counts.iter() {
@@ -778,7 +835,6 @@ impl<'p> Fields<'p> {
                 fitted
             };
             let empty = Part::default();
-            let lone = [(ALL, &empty)];
             for selection in &shown.selections {
                 let mut asked = Selection {
                     counts: fitted(&selection.counts),
@@ -792,20 +848,21 @@ impl<'p> Fields<'p> {
                             shared.add(&projection(given, sides, area));
                         }
                     }
-                    let members = if choice.member {
-                        members.as_slice()
-                    } else {
-                        &lone
+                    let members = match choice.member {
+                        Some(reach) => members(reach),
+                        None => vec![(ALL, &empty, scope.reach())],
                     };
                     let counts = fitted(&choice.counts);
-                    for (run, member) in counts
+                    for (run, member, own) in counts
                         .iter()
                         .flat_map(|counts| members.iter().map(move |one| (counts, one)))
-                        .filter_map(|(counts, &(run, member))| Some((common(counts, run)?, member)))
+                        .filter_map(|(counts, &(run, member, own))| {
+                            Some((common(counts, run)?, member, own))
+                        })
                     {
                         let mut all = shared.within(run);
                         all.add(&member.within(run));
-                        asked.offer(run, &all);
+                        asked.offer(run, &all, own);
                     }
                 }
                 // An ordinary nested choice must show an outer argument when
@@ -858,12 +915,27 @@ impl Given {
         self.where_seen(scope, Default::default(), every)
     }
 
-    /// What an expansion shows where the places in `area` of the list it
-    /// stands in are seen, with `front` and `back` beside it in that list.
-    fn where_seen(&self, scope: &Scope<'_>, (front, back): (Span, Span), area: Area) -> Part {
-        let mut part = Part::default();
+    /// The least part of the struct's pack that holds each type an expansion
+    /// has in `reach` of the list it stands in. `None` where it has none.
+    fn reached(scope: &Scope<'_>, sides: (Span, Span), reach: Reach) -> Option<Reach> {
+        let area = Area {
+            front: (reach.front, END),
+            back: (reach.back, END),
+        };
+        let seen = Self::seen(scope, sides, area).into_iter();
+        seen.map(|area| Reach {
+            front: area.front.0,
+            back: area.back.0,
+        })
+        .reduce(Reach::or)
+    }
+
+    /// The places of the struct's pack whose types an expansion puts in
+    /// `area` of the list it stands in, with `front` and `back` beside it in
+    /// that list.
+    fn seen(scope: &Scope<'_>, (front, back): (Span, Span), area: Area) -> Vec<Area> {
         let Some((slot, _)) = scope.shape.pack else {
-            return part;
+            return Vec::new();
         };
         let own = scope.taken(slot);
         let fixed = i128::from(scope.fixed());
@@ -886,11 +958,18 @@ impl Given {
                 run: area.back,
             },
         ];
+        solved(own, &lines)
+    }
+
+    /// What an expansion shows where the places in `area` of the list it
+    /// stands in are seen, with what is beside it in that list as `sides`.
+    fn where_seen(&self, scope: &Scope<'_>, sides: (Span, Span), area: Area) -> Part {
+        let mut part = Part::default();
         let rest = Part {
             each: Runs::default(),
             ..self.part.clone()
         };
-        for seen in solved(own, &lines) {
+        for seen in Self::seen(scope, sides, area) {
             for run in self.part.each.iter() {
                 for area in solved(seen, &[Line::count(run)]) {
                     part.shown.places.add(area);

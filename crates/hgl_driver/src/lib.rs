@@ -6,6 +6,7 @@ pub mod case_outcome;
 pub mod case_results;
 pub mod cases;
 pub mod checked;
+pub mod digest;
 pub mod launch;
 pub mod notice;
 pub mod program;

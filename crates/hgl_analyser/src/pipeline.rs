@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
+use hgl_diagnostics::nearest::Allowance;
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
@@ -21,7 +22,7 @@ use crate::ParsedFile;
 use crate::rejection_cases::{ModuleTests, ProgramKeys, Surviving};
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, return_labels,
+    expected_calls, forms, imports, laws, near_names, open_calls, phases, pools, read, resolve,
     selections, services, signatures, store_keys, test_candidates, trace_order, values, warnings,
 };
 
@@ -29,7 +30,8 @@ use crate::{
 /// whether its warnings are wanted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
-    /// A production build: no test candidate, all diagnostics.
+    /// A production build: every error of the tests' view (TST-24), no
+    /// warning of a tie with a test's candidate, and no test in the program.
     Production,
     /// The tests' view, all diagnostics.
     Tests,
@@ -50,9 +52,12 @@ struct Asked<'a> {
     surviving: Option<&'a Surviving>,
     /// For the modules alone, where to put what their tests need.
     needed: Option<&'a RefCell<cycles::Needed>>,
-    /// Beside `surviving`: a place in the one function or test whose body is
-    /// not what it is there (CTRL-6).
-    replaced: Option<Location>,
+    /// Whether this is one reading of several of a program (UNIT-14). What the
+    /// form of the source alone decides is then reported beside them, once.
+    apart: bool,
+    /// What the search for near names may still cost, where this is one of
+    /// several readings of a program.
+    allowance: Option<&'a Allowance>,
 }
 
 impl From<View> for Asked<'_> {
@@ -62,7 +67,8 @@ impl From<View> for Asked<'_> {
             reports: None,
             surviving: None,
             needed: None,
-            replaced: None,
+            apart: false,
+            allowance: None,
         }
     }
 }
@@ -289,54 +295,12 @@ impl RejectionChecks<'_> {
     }
 }
 
-/// CTRL-6: `return case default:` takes the value, and is warned of where the
-/// program would be accepted too with the `return` ended before the name.
-/// Each is judged alone, by the errors of that whole program. Its function is
-/// then to the rest what the item of a rejection case is, so the bodies it
-/// cannot change are left unread ([`RejectionChecks::errors_in`]).
-fn warn_return_labels(
-    files: &[ParsedFile],
-    program: &Program,
-    checks: &RejectionChecks<'_>,
-    view: View,
-    diagnostics: &mut Diagnostics,
-) {
-    // A program with an error is accepted in neither reading.
-    if view == View::TestErrors || diagnostics.has_errors() {
-        return;
-    }
-    let errors_only = match view {
-        View::Production => View::Production,
-        View::Tests | View::TestErrors => View::TestErrors,
-    };
-    return_labels::warn(program, diagnostics, |name| {
-        let store = Arc::new(checks.store.with_return_ended(files, name));
-        let asked = Asked {
-            replaced: Some(name),
-            ..errors_only.into()
-        };
-        let mut found = Diagnostics::new();
-        checks.errors_in(asked, &mut found, |asked, found| {
-            analyse_store(
-                &store,
-                &checks.omitted,
-                &checks.rejection_owners,
-                checks.core,
-                found,
-                asked,
-            )
-        });
-        !found.has_errors()
-    });
-}
-
 fn analyse_in<'a>(
     files: &'a [ParsedFile],
     kept: &'a Kept,
     diagnostics: &mut Diagnostics,
     asked: Asked<'_>,
 ) -> (Program, RejectionChecks<'a>) {
-    let given = files;
     // UNIT-1, UNIT-11: reserve the same headers and preorder owner ids for
     // core in every program. Stable sorting preserves the caller's user
     // order. Omissions and rejection flags must follow the same headers.
@@ -382,7 +346,6 @@ fn analyse_in<'a>(
         rejection_owners,
         surviving,
     };
-    warn_return_labels(given, &program, &checks, asked.view, diagnostics);
     (program, checks)
 }
 
@@ -577,7 +540,7 @@ fn check_ordinary_inputs(
 }
 
 /// Read declarations up to the point where GEN-6 can judge a call.
-fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
+fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     let selected = program.body_tree.clone();
     let store = &selected;
     let indexed = read::index(program, diagnostics);
@@ -593,7 +556,8 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     if read::normalize_struct_arguments(program) || resolved {
         declared::refresh_members(program);
     }
-    // OPS-2, UNIT-13: a type whose argument compares two struct constants.
+    // OPS-2, UNIT-13: each type whose argument compares two struct constants,
+    // in a declaration, a body or a generic argument.
     if values::settle_declared_comparisons(program) {
         declared::refresh_members(program);
     }
@@ -607,8 +571,11 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     laws::check_requirements(program, store, diagnostics);
     values::check_requirement_operands(program, diagnostics);
     laws::check_properties(program, store, diagnostics);
-    signatures::check_shapes(program, diagnostics, tests);
+    signatures::check_shapes(program, diagnostics);
     signatures::check_parameters(program, store, values::native_relation, diagnostics);
+    // GEN-3: once the types and constants in the clauses are settled.
+    let requires = signatures::read_requires(program);
+    program.keep_requires(requires);
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
@@ -622,15 +589,16 @@ fn analyse_store(
     asked: Asked<'_>,
 ) -> (Program, ProgramKeys) {
     let unbound = store;
+    let own_allowance = Allowance::default();
     let view = asked.view;
     let tests = view != View::Production;
     let (mut program, before_bodies) =
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    prepare_signatures(&mut program, diagnostics, tests);
+    prepare_signatures(&mut program, diagnostics);
     if let Some(surviving) = asked.surviving {
-        program.left_out = surviving.left_out(&program, asked.replaced);
+        program.left_out = surviving.left_out(&program);
     }
     values::check_candidate_contracts(&program, diagnostics);
     if view != View::TestErrors {
@@ -651,6 +619,12 @@ fn analyse_store(
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
+    // CTRL-6: asked while the program still has its tests.
+    let by_form = if asked.apart {
+        Vec::new()
+    } else {
+        warnings::names_before_labels(&program)
+    };
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, &headers, diagnostics);
@@ -685,6 +659,14 @@ fn analyse_store(
     values::warn_unmatched(&program, diagnostics);
     crate::key_types::warn_unstable_keys(&program, diagnostics);
     diagnostics.publish_warnings();
+    // Every report of this analysis is made. The names are looked for in the
+    // store they were resolved in, before the test declarations go.
+    if separate || alone {
+        // Independent readings replace these below.
+        diagnostics.truncate(before_bodies);
+    }
+    let allowance = asked.allowance.unwrap_or(&own_allowance);
+    near_names::suggest(&program, unbound, allowance, diagnostics);
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
     }
@@ -692,13 +674,14 @@ fn analyse_store(
         // UNIT-14, GEN-5: retain common assembly and import reports, including
         // collisions between applications. A size, generic argument or label
         // may already have been judged against the first application's value.
-        // Replace those reports with the ones from independent readings.
-        diagnostics.truncate(before_bodies);
+        // Those reports are gone: the ones from independent readings follow.
         let apart = Apart {
             unbound,
             asked: Asked {
                 reports: None,
                 needed: None,
+                apart: true,
+                allowance: Some(allowance),
                 ..asked
             },
             analyse: &|single, asked, local| {
@@ -718,6 +701,7 @@ fn analyse_store(
             }
         }
     }
+    diagnostics.extend(by_form);
     (program, keys)
 }
 
@@ -791,9 +775,6 @@ impl Apart<'_> {
     /// Without one, a declaration that calls it is in error. That is no error
     /// of a program whose tests do not evaluate the call
     /// ([`cycles::Needed`]), so the declaration is left out here.
-    ///
-    /// Where a body is replaced (CTRL-6), a surviving test can call it. What
-    /// that test needs is in its own body, so every body is read here then.
     fn modules_alone(
         &self,
         tests: &ModuleTests,
@@ -807,7 +788,6 @@ impl Apart<'_> {
             let needed = RefCell::default();
             let asked = Asked {
                 needed: Some(&needed),
-                surviving: (self.asked.surviving).filter(|_| self.asked.replaced.is_none()),
                 ..self.asked
             };
             let (mut typed, keys) = (self.analyse)(modules.clone(), asked, &mut local);
@@ -879,7 +859,7 @@ fn embedded_core_has_no_ties() {
     assert_eq!(program.modules.len(), 1);
     assert_eq!(program.core(), Some(0));
     let dependencies = values::CoreTies::build(&program);
-    prepare_signatures(&mut program, &mut diagnostics, false);
+    prepare_signatures(&mut program, &mut diagnostics);
     dependencies.assert_no_ties(&program, &diagnostics);
 }
 
@@ -976,8 +956,8 @@ fn core_ties_follow_witnesses_and_requirements() {
         impl const fn choose<T>(a: i64, b: T) -> i64 requires helper(T) -> i64 => 1\n\
         impl const fn choose<T>(a: T, b: i64) -> i64 requires helper(T) -> i64 => 2\n\
         export operator pick<T>(x: i64) -> i64 requires T in enum\n\
-        impl const fn pick(x: i64) -> i64 => 0\n\
-        impl const fn pick(x: i64) -> i64 => 1\n\
+        impl const fn pick<T>(x: i64) -> i64 => 0\n\
+        impl const fn pick<T>(x: i64) -> i64 => 1\n\
         export operator narrow<A, B>(a: A, b: B) -> i64\n\
         impl const fn narrow<B>(a: i64, b: B) -> i64 => 1\n\
         export operator amb<A, B>(a: A, b: B) -> i64\n\

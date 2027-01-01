@@ -94,11 +94,12 @@ pub use hgl_program::{
     NativeType, OperatorRef, Pack, Parameter, PartEquality, Phase, PreludeName, Program,
     REQUEST_TIMEOUT, RESULT_FORMS, RUN_CONFIG, ReflectedPack, Role, Scalar, ScalarProperty,
     Signature, StructType, Test, TestCandidateScope, TraceStyle, Type, WrittenType, canonical,
-    codes, hir, instance_set, octets, selections,
+    codes, hir, instance_set, octets, requires, selections,
 };
 use hgl_program::{
-    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, local_warning,
-    program, program_tables, resolve, signals, test_candidates, type_facts, types, warning,
+    FIELD_TYPES, assemble, body, candidate_options, declare, error, error_codes, imports,
+    local_error, local_warning, near_names, program, program_tables, resolve, signals,
+    test_candidates, type_facts, types, warning,
 };
 
 mod bindings;
@@ -140,7 +141,6 @@ mod pools;
 mod read;
 mod rejection_cases;
 mod relation;
-mod return_labels;
 mod service_instances;
 mod services;
 mod signatures;

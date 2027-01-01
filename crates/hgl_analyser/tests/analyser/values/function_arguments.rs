@@ -250,7 +250,7 @@ fn explicit_operator_references_diagnose_unresolved_and_mismatched_templates() {
     let checked = module(concat!(
         "const fn take_integer(f: const fn(i64) -> i64) -> i64 => f(1)\n",
         "operator unresolved<T, Unused>(value: T) -> T\n",
-        "impl const fn unresolved(value: i64) -> i64 => value\n",
+        "impl const fn unresolved<Unused>(value: i64) -> i64 => value\n",
         "operator changed<R, V>(value: V) -> R\n",
         "impl const fn changed(value: i64) -> f64 => 1.0\n",
         "const fn missing() -> i64 => take_integer(unresolved<i64>)\n",

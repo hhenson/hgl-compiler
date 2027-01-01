@@ -13,6 +13,8 @@ use regex::Regex;
 use toml::Value;
 use walkdir::WalkDir;
 
+use crate::test_pack::changed::inputs::{READERS, Reader};
+
 mod sources;
 
 /// The crate whose tests `hgl-rust-cargo` runs.
@@ -192,6 +194,37 @@ fn crate_inputs(tree: &Tree, folder: &str, tests: bool) -> BTreeSet<String> {
         inputs.extend(sources::named_by_build_script(tree, folder, &script));
     }
     inputs
+}
+
+/// #5637: each test in `READERS` is there and needs no Cargo, and `test-changed` starts for
+/// each program that it reads.
+#[test]
+fn the_changed_tests_start_for_each_program_they_read() {
+    let tree = Tree::repository();
+    let mut inputs = BTreeSet::new();
+    for Reader {
+        program,
+        test,
+        inputs: read,
+    } in READERS
+    {
+        let krate = program.split_once("-lib-").unwrap().1;
+        let (module, name) = test.rsplit_once("::").unwrap();
+        let file = format!("crates/{krate}/src/{}.rs", module.replace("::", "/"));
+        let text = tree.text(&file);
+        assert!(
+            text.contains(&format!("#[test]\nfn {name}()")),
+            "{file} has no plain test {name}"
+        );
+        for path in *read {
+            let files = tree.files(path.trim_end_matches('/'));
+            assert!(!files.is_empty(), "{path}");
+            inputs.extend(files);
+        }
+    }
+    let plan = tree.table("tests.toml");
+    let filter = Filter::new(&step(&plan, "test-changed")["paths"]);
+    filter.covers("test-changed", &inputs);
 }
 
 #[test]
@@ -802,6 +835,62 @@ fn a_fixture_that_cannot_be_told_is_refused() {
             let refused = std::panic::catch_unwind(search).unwrap_err();
             let said = refused.downcast_ref::<String>().unwrap();
             assert!(said.contains("cannot tell what fixture!"), "{said}");
+        }
+    }
+}
+
+/// The real `fixture!` takes one literal, a crate's own can take more.
+#[test]
+fn all_that_a_macro_named_fixture_is_given_is_read() {
+    let library = r#"
+        macro_rules! fixture {
+            ($name:literal, $text:expr) => { $text };
+            ($name:literal; $text:expr) => { $text };
+        }
+        const A: &str = fixture!("Cargo.toml", include_str!("data.txt"));
+        const B: &[&str] = &wrapped![fixture!("Cargo.toml", include_str!("more.txt"))];
+        const C: &str = fixture!("Cargo.toml"; include_str!("last.txt"));
+    "#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    for found in [
+        sources::compiled(&tree, "a", "a/src/lib.rs", false),
+        sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra"),
+    ] {
+        assert!(found.contains("a/src/data.txt"), "{found:?}");
+        assert!(found.contains("a/src/more.txt"), "{found:?}");
+        assert!(found.contains("a/src/last.txt"), "{found:?}");
+    }
+}
+
+/// The name of a fixture is a path, also where it looks like a command.
+#[test]
+fn the_name_of_a_fixture_is_no_command() {
+    let library = r#"const A: &str = fixture!("cat extra/in.txt");"#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
+    assert!(found.contains("cat extra/in.txt"), "{found:?}");
+    assert!(!found.contains("extra/in.txt"), "{found:?}");
+}
+
+#[test]
+fn a_fixture_inside_a_path_is_found() {
+    let base = r#"Path::new(env!("CARGO_MANIFEST_DIR"))"#;
+    let fixture = r#"hgl_test_paths::fixture!("extra/name.txt")"#;
+    for body in [
+        format!("let p = {base}.join({fixture});"),
+        format!("let p = {base}.join({fixture}).join(\"in.txt\");"),
+        format!("fs::read({base}.join({fixture}));"),
+        format!("fs::read({base}.join({fixture}).join(\"in.txt\"));"),
+        format!("fs::read(&{base}.join({fixture}));"),
+        format!("let p = Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture}));"),
+        format!("fs::read(Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture})).join(\"in.txt\"));"),
+    ] {
+        let (_root, tree) = crate_with(&format!("fn t() {{ {body} }}"), "fn main() {}");
+        for found in [
+            sources::compiled(&tree, "a", "a/src/lib.rs", true),
+            sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", true, "extra"),
+        ] {
+            assert!(found.contains("extra/name.txt"), "{body}: {found:?}");
         }
     }
 }

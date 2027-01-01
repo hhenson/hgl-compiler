@@ -10,11 +10,13 @@ mod composites;
 mod core_examples;
 mod format;
 mod graph_code;
+mod homes;
 mod hooks;
 mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
+mod signals;
 mod sources;
 mod structs;
 mod traces;
@@ -114,6 +116,19 @@ pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
     })
 }
 
+/// The name in the catalogue, if any, and the `LINE: WHAT` of each report on the module
+/// `source`.
+fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect()
+    })
+}
+
 /// `LINE: WHAT` of a report that the target does not write something yet.
 fn said_at(lowered: &Lowered, report: &hgl_diagnostics::Diagnostic) -> String {
     let what = report
@@ -129,6 +144,26 @@ pub(crate) fn module(source: &str) -> (String, Vec<String>) {
     let (output, said) = written(&[("m.hgl", source)]);
     let text = output.files.first().map(|file| file.text.clone());
     (text.unwrap_or_default(), said)
+}
+
+/// The text of the crate `name`.
+pub(crate) fn crate_text<'a>(output: &'a Output, name: &str) -> &'a str {
+    let path = format!("crates/{name}/src/lib.rs");
+    let file = output.files.iter().find(|file| file.path == path);
+    &file.unwrap_or_else(|| panic!("no {path}")).text
+}
+
+/// `text` has each of `parts`.
+pub(crate) fn holds(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// Whether the crate `name`, one of `made`, uses the crate `used`.
+pub(crate) fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
+    let made = made.iter().find(|made| made.name == name);
+    made.unwrap().uses.iter().any(|name| name == used)
 }
 
 pub(crate) fn golden(path: &str) -> String {
@@ -672,10 +707,9 @@ test unbound { eval client(1) }
     assert!(main.contains("::m::tests::runs"), "{main}");
 }
 
-/// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written. A refusal of
-/// `graphs.rs` or `graphs/loops.rs` carries its name in the catalogue, and one in free text
-/// has none.
+/// TYPE-14, UNIT-8, CTRL-12 and EXPR-17: label the unsupported argument or graph construct
+/// at the location it was written, by its name in the catalogue. FN-8, FN-17: `apply` and
+/// `collect`, which nothing calls, have no function of their own and are not refused.
 #[test]
 fn graph_refusals_name_the_construct() {
     let source = "module m
@@ -694,23 +728,62 @@ fn wait(x: i64, const again: bool) -> i64 {
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
 ";
-    let said = lowered(&[("m.hgl", source)], |lowered| {
-        let mut diagnostics = Diagnostics::new();
-        transpile(lowered, &mut diagnostics);
-        let reports = diagnostics.as_slice().iter();
-        reports
-            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
-            .collect::<Vec<_>>()
-    });
+    let said = refusals(source);
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(
+        said,
+        [(
+            Some("COMPREHENSION_COLLECTION"),
+            "7: a list comprehension over a collection in a graph"
+        ),]
+    );
+}
+
+/// TIME-9: the refusal of a question of a part carries its name in the catalogue too. Those
+/// of a test body are in `traces::what_no_trace_takes_is_named`, and those of a capability
+/// in `sources::the_other_sources_are_named`.
+#[test]
+fn a_part_refusal_carries_its_name() {
+    let said = refusals(
+        "module m
+fn asked(poke: i64, xs: list<i64, 2>) -> bool {
+    when modified(poke) { return valid(xs[poke]) }
+}
+",
+    );
+    let text = "3: a question of a part at a computed index";
+    assert_eq!(said, [(Some("PART_INDEX_QUESTION"), text.to_owned())]);
+}
+
+/// TIME-5, TIME-8, TYPE-10: a refusal of an expression of a node carries its name in the
+/// catalogue, with and without a detail in its text.
+#[test]
+fn value_refusals_have_a_name() {
+    let source = "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
+";
+    let said = refusals(source);
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            (None, "2: the callable parameter `callback` of `apply`"),
-            (None, "3: the pack parameter `items` of `collect`"),
+            (Some("UNRESOLVED_CALL"), "4: an unresolved call (Unread)"),
+            (Some("TIMER_TWICE"), "11: a timer given twice in one call"),
             (
-                Some("COMPREHENSION_COLLECTION"),
-                "7: a list comprehension over a collection in a graph"
+                Some("PASS_ENTRIES"),
+                "14: `Pass::Entries` in a call of `len`"
             ),
         ]
     );
@@ -1065,6 +1138,96 @@ test nullable {
     );
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
+}
+
+/// The `parts` are in `text`, each after the one before it.
+fn in_order(text: &str, parts: &[&str]) {
+    let mut from = 0;
+    for part in parts {
+        let found = text[from..].find(part);
+        from += found.unwrap_or_else(|| panic!("{part}\n{text}")) + part.len();
+    }
+}
+
+/// TST-4, EXPR-13. The left trace, the options as they are written, and the right trace are
+/// evaluated in this order. With no option a trace is checked as the eval runs.
+#[test]
+fn a_trace_tolerance_is_given_to_the_host() {
+    let (tests, said) = evals(
+        "module m
+fn pass(x: f64) -> f64 => x
+test after { assert eval pass([1.0]) =={rel: 0.5, abs: 0.25} [1.0] }
+test before { assert [1.0] !={abs: 0.25} eval pass([1.0]) }
+test exact { assert eval pass([1.0]) == [1.0] }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    in_order(
+        &tests[0],
+        &[
+            "let _left = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Whole, |wiring, _started| {",
+            "test.reach(1);\nlet temp1: f64 = 0.5_f64;\nlet temp2: f64 = 0.25_f64;\n",
+            "_left.expect(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: false, left: false, \
+             within: Some(::hgl_test_host::Within { abs: temp2, rel: temp1, at: crate::at(3) }) })?;",
+        ],
+    );
+    in_order(
+        &tests[1],
+        &[
+            "test.reach(1);\nlet temp1: f64 = 0.25_f64;\n",
+            "let _right = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Whole, |wiring, _started| {",
+            "_right.expect(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: true, left: true, \
+             within: Some(::hgl_test_host::Within { abs: temp1, rel: 0.0, at: crate::at(4) }) })?;",
+        ],
+    );
+    in_order(
+        &tests[2],
+        &[
+            "test.evaluate::<f64>(1, None, Some(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: false, left: false, within: None }), |wiring| {",
+        ],
+    );
+}
+
+/// TST-3, TST-4, TST-16. Two evals are kept and compared, and share the names of a composite
+/// result. An option makes the runs of its own statements in its turn.
+#[test]
+fn two_evals_are_compared_after_their_options() {
+    let (tests, said) = evals(
+        "module m
+struct Quote { bid: f64 }
+fn pass(x: f64) -> f64 => x
+fn same(q: Quote) -> Quote => q
+test nested {
+    assert eval pass([1.0]) =={abs: {
+        eval pass([2.0])
+        0.1
+    }} eval pass([3.0])
+}
+test parts { assert eval same([Quote(bid: 1.0)]) != eval same([Quote(bid: 2.0)]) }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    in_order(
+        &tests[0],
+        &[
+            "let _left = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Change, |wiring, _started| {",
+            "(0, 1.0)",
+            "let temp1: f64 = ",
+            "test.eval::<f64>(1, |wiring| {",
+            "(0, 2.0)",
+            "let _right = test.keep::<f64>(1, None, ::hgl_test_host::Kept::Change, |wiring, _started| {",
+            "(0, 3.0)",
+            "_left.compare(&_right, false, Some(::hgl_test_host::Within { abs: temp1, rel: 0.0, at: crate::at(6) }))?;",
+        ],
+    );
+    let record = |name: &str| {
+        let (_, kept) = tests[1]
+            .split_once(&format!("let {name} = test.keep::<"))
+            .unwrap();
+        kept.split_once(">(1, ").unwrap().0.to_owned()
+    };
+    assert_eq!(record("_left"), record("_right"));
+    assert!(tests[1].contains("_left.compare(&_right, true, None)?;"));
 }
 
 /// TST-7, ERR-19: construction fails inside raises, even for literal times.

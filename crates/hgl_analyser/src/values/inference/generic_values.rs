@@ -5,9 +5,81 @@
 use super::*;
 use crate::constant::{Refused, Typed};
 use crate::hir::UnaryOperator;
+use crate::services::placed_value_patterns;
 use crate::values::dependent_packs::given_generic;
-use crate::values::shared_packs::packed_value_pattern;
+use crate::values::shared_packs::{named_packs, packed_value_pattern};
 use crate::values::unification::{binding_pattern, result_match};
+
+/// The type of `generic`, a parameter that nothing in its signature gives
+/// one: a hole where a call's argument says it (GEN-13b), and unknown where
+/// its declaration was reported (ERR-9).
+fn unplaced_type(program: &Program, generic: &GenericParameter) -> Type {
+    if program.argument_typed.contains(&generic.at) {
+        Type::Hole
+    } else {
+        Type::Unknown
+    }
+}
+
+/// GEN-13a: the types that the signature gives value parameter `slot`, or
+/// its [`unplaced_type`]. None for a parameter that is no value.
+fn written_value_patterns(program: &Program, signature: &Signature, slot: usize) -> Vec<Type> {
+    let generic = &signature.generics[slot];
+    let mut types = placed_value_patterns(program, signature, slot);
+    if types.is_empty() && matches!(generic.kind, GenericKind::Value(_)) {
+        types.push(unplaced_type(program, generic));
+    }
+    types
+}
+
+/// Whether a part of `ty` is unknown: reported, and not still to be inferred
+/// (ERR-9).
+fn has_unknown(ty: &Type) -> bool {
+    ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+}
+
+/// ERR-9: whether a part of the place `declared` was reported: a part that is
+/// declared, or one that the call gives it by a generic argument or an entry
+/// of a pack. `expanded` is what [`packed_value_pattern`] gives for it: no
+/// type is expanded here. A pack still undecided has reported nothing, and the
+/// unknown type that `found` holds for a pack is a marker alone
+/// ([`tuple_pack_bindings`](crate::values::unification::tuple_pack_bindings)).
+fn place_reported(
+    (declared, expanded): (&Type, &Type),
+    generics: &[GenericParameter],
+    packs: &[hir::TypePackArgument],
+    found: &[Option<Argument>],
+) -> bool {
+    let named = || named_packs(declared, generics, packs);
+    let in_packs = if named().all(|(_, pack)| pack.is_some()) {
+        has_unknown(expanded)
+    } else {
+        // Nothing is expanded beside an undecided pack, so the entries of the
+        // others say it.
+        has_unknown(declared)
+            || named().any(|(at, pack)| {
+                pack.is_some_and(|pack| pack.types.iter().any(has_unknown)) && spreads(declared, at)
+            })
+    };
+    in_packs
+        || generics.iter().zip(found).any(|(generic, given)| {
+            !matches!(generic.kind, GenericKind::Pack { .. })
+                && matches!(given, Some(Argument::Type(given)) if has_unknown(given))
+                && mentions(declared, &[generic.at])
+        })
+}
+
+/// GEN-10, GEN-30: whether `ty` spreads the pack declared at `pack`, and does
+/// not only name a member of it.
+fn spreads(ty: &Type, pack: Location) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(part, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+                if *at == pack)
+        },
+        &|_| false,
+    )
+}
 
 impl<'a> Typer<'a> {
     /// The named arguments of a call that give a generic value
@@ -52,7 +124,9 @@ impl<'a> Typer<'a> {
             // Read as a value of the parameter's type where that names
             // no other parameter: one that does is held to it once that
             // is known (`generic_values`), and its type reported there.
-            let pattern = callable_value_pattern(self.env.program, signature, index);
+            let pattern = written_value_patterns(self.env.program, signature, index)
+                .into_iter()
+                .next();
             let expected = pattern.as_ref().filter(|ty| !names_parameter(ty));
             self.remember_type_queries_in(&value);
             let dictionary = pattern
@@ -119,11 +193,24 @@ impl<'a> Typer<'a> {
         }
         // GEN-13: a parameter written without a type, which nothing in the
         // signature places, says none.
-        let ty = callable_value_pattern(self.env.program, signature, slot).unwrap_or(Type::Unknown);
+        let program = self.env.program;
+        let ty = written_value_patterns(program, signature, slot)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| unplaced_type(program, &signature.generics[slot]));
         if names_parameter(&ty) || inferred_value_place(signature, slot, &ty) {
             return true;
         }
-        let ty = if whole(&ty) { ty } else { Type::Unknown };
+        // A type with a reported part is not known as a whole (ERR-9).
+        let ty = match ty {
+            Type::Hole => Type::Hole,
+            ty if whole(&ty) => ty,
+            _ => Type::Unknown,
+        };
+        #[cfg(test)]
+        WRITTEN_VALUE_PLACES.with_borrow_mut(|places| {
+            places.push((signature.generics[slot].name.clone(), ty.clone()));
+        });
         let node = node.retain();
         if !matches!(
             self.source_constant(&node, Some(&ty)),
@@ -133,7 +220,7 @@ impl<'a> Typer<'a> {
         }
         let reported = self.results.diagnostics.len();
         let value = self.read_generic_argument(&node, &ty);
-        if ty != Type::Unknown {
+        if !ty.is_untold() {
             let name = &signature.generics[slot].name;
             self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
         }
@@ -226,7 +313,7 @@ impl<'a> Typer<'a> {
     /// GEN-13a, EXPR-5: fit written generic values after their places settle.
     pub(in crate::values) fn generic_values(
         &mut self,
-        callee: &TokenSite,
+        callee: &str,
         signature: &Signature,
         named: &[(usize, SourceUse)],
         packs: &[hir::TypePackArgument],
@@ -239,7 +326,8 @@ impl<'a> Typer<'a> {
         let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
         ordered.sort_by_key(|(index, _)| *index);
         for (index, node) in ordered {
-            let patterns: Vec<_> = callable_value_patterns(self.env.program, signature, *index)
+            let declared = written_value_patterns(self.env.program, signature, *index);
+            let patterns: Vec<_> = declared
                 .iter()
                 .map(|ty| packed_value_pattern(ty, generics, packs))
                 .collect();
@@ -252,17 +340,15 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let slot_type = |pattern: &Type, found: &[_]| generic_value_place(pattern, &own, found);
-            let pattern = patterns
-                .iter()
-                .find(|ty| whole(&slot_type(ty, found)))
-                .unwrap_or(first);
+            let chosen = patterns.iter().position(|ty| whole(&slot_type(ty, found)));
+            let pattern = chosen.map_or(first, |chosen| &patterns[chosen]);
             let expected = slot_type(pattern, found);
             if self
                 .env
                 .program
                 .is_field_name_argument(node.owner, node.used)
             {
-                let place = format!("`{}` of `{}`", generics[*index].name, callee.text.as_ref());
+                let place = format!("`{}` of `{callee}`", generics[*index].name);
                 for ty in &patterns {
                     let expected = slot_type(ty, found);
                     if whole(&expected)
@@ -308,9 +394,20 @@ impl<'a> Typer<'a> {
             let reported = self.results.diagnostics.len();
             let context = if whole(&expected) {
                 &expected
-            } else {
+            } else if place_reported(
+                (&declared[chosen.unwrap_or(0)], pattern),
+                generics,
+                packs,
+                found,
+            ) {
                 &Type::Unknown
+            } else {
+                &Type::Hole
             };
+            #[cfg(test)]
+            WRITTEN_VALUE_PLACES.with_borrow_mut(|places| {
+                places.push((generics[*index].name.clone(), context.clone()));
+            });
             let value = self.read_generic_argument(node, context);
             for ty in &patterns {
                 infer(ty, &value.ty, generics, found);
@@ -363,7 +460,7 @@ impl<'a> Typer<'a> {
         // GEN-13a, EXPR-5: check all alternatives of a forwarded value.
         if !named.is_empty() {
             self.misforwarded_in(
-                &callee.text,
+                callee,
                 generics,
                 &known_arguments(generics, found, None),
                 named.iter().filter_map(|(slot, node)| {
@@ -419,7 +516,7 @@ impl<'a> Typer<'a> {
                 Some(crate::constant::enum_type(self.env.program, of.declared))
             }
             ConstantValue::List(values) => {
-                let mut element = Type::Unknown;
+                let mut element = Type::Hole;
                 let mut null = false;
                 for value in values {
                     match infer(value) {
@@ -439,7 +536,7 @@ impl<'a> Typer<'a> {
             ConstantValue::Tuple(values) => Some(Type::Tuple(
                 values
                     .iter()
-                    .map(|value| infer(value).unwrap_or(Type::Unknown))
+                    .map(|value| infer(value).unwrap_or(Type::Hole))
                     .collect(),
             )),
             value => crate::constant::given_type(self.env.program, value),
@@ -571,7 +668,7 @@ impl<'a> Typer<'a> {
             value.clone(),
             // GEN-13b: an unmarked struct parameter has the type of
             // its argument. Its placeholder must not hide that type.
-            slot.filter(|ty| *ty != Type::Unknown)
+            slot.filter(|ty| !ty.is_untold())
                 .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);
@@ -695,4 +792,139 @@ impl<'a> Typer<'a> {
             return;
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The type each written generic value was read at, by its parameter.
+    static WRITTEN_VALUE_PLACES: std::cell::RefCell<Vec<(String, Type)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// GEN-8, GEN-13, GEN-13b, ERR-9: a call reads a value, written by position
+/// or by name, at a hole where its parameter has no type and nothing was
+/// reported of it. It reads one at an unknown type where the declared type, a
+/// part of it, or the parameter's kind was reported.
+#[test]
+fn a_written_value_is_read_at_a_hole_unless_its_parameter_was_reported() {
+    let (reports, places) = crate::tests::analyse_with_core(
+        "const fn open<Open>() -> i64 => 1
+const fn stated<Stated>() -> i64 requires Stated == 1 => 1
+const fn typed<const Typed: i64>() -> i64 => 1
+const fn missing<const Missed: Missing>() -> i64 => 1
+const fn clash<Clash>(x: Clash) -> list<i64, Clash> => [1]
+const fn given<Given>() -> i64 requires Given == 1 => 1
+const fn kept<const Kept: i64>() -> i64 => 1
+const fn partly<const Partly: list<Missing>>() -> i64 => 1
+const fn a() -> i64 => open<1>()
+const fn b() -> i64 => stated<1>()
+const fn c() -> i64 => typed<1>()
+const fn d() -> i64 => missing<1>()
+const fn e() -> list<i64, 1> => clash<1>(1)
+const fn f() -> i64 => given(Given: 1)
+const fn g() -> i64 => kept(Kept: 1)
+const fn h() -> i64 => partly(Partly: [1])
+",
+        || WRITTEN_VALUE_PLACES.with_borrow_mut(Vec::clear),
+        || WRITTEN_VALUE_PLACES.take(),
+    );
+    let conflicts = (reports.as_slice().iter())
+        .filter(|report| report.code.as_str() == codes::GENERIC_KIND_CONFLICT);
+    assert_eq!(conflicts.count(), 1, "{:?}", reports.as_slice());
+    for (name, expected) in [
+        ("Open", Type::Hole),
+        ("Stated", Type::Hole),
+        ("Typed", Type::Scalar(Scalar::I64)),
+        ("Missed", Type::Unknown),
+        ("Clash", Type::Unknown),
+        ("Given", Type::Hole),
+        ("Kept", Type::Scalar(Scalar::I64)),
+        ("Partly", Type::Unknown),
+    ] {
+        let read: Vec<_> = (places.iter())
+            .filter(|(parameter, _)| parameter == name)
+            .map(|(_, ty)| ty)
+            .collect();
+        assert!(!read.is_empty(), "`{name}` is read: {places:?}");
+        assert!(read.iter().all(|ty| **ty == expected), "{name}: {read:?}");
+    }
+}
+
+/// Two packs `Ts` and `Us`, and the places `tuple<...Ts>` and
+/// `tuple<...Ts, ...Us>`.
+#[cfg(test)]
+fn places_of_packs() -> ([GenericParameter; 2], [Type; 2]) {
+    use hgl_source::{SourceMap, Span};
+    let file = SourceMap::new().add("m.hgl", "Ts Us").unwrap();
+    let generics = [("Ts", 0), ("Us", 3)].map(|(name, start)| GenericParameter {
+        name: name.into(),
+        at: Location::new(file, Span::new(start, start + 2)),
+        kind: GenericKind::Pack {
+            minimum: 0,
+            maximum: None,
+        },
+        inferred_list_size: false,
+        stated_types: None,
+        result_only: false,
+        keyed_by_name: false,
+    });
+    let spread = |generic: &GenericParameter| Type::Parameter {
+        name: generic.name.as_str().into(),
+        at: generic.at,
+    };
+    let first = Type::Tuple(vec![spread(&generics[0])]);
+    let both = Type::Tuple(generics.iter().map(spread).collect());
+    (generics, [first, both])
+}
+
+/// GEN-10, ERR-9: an unknown entry of a pack that the place spreads was
+/// reported. A pack still undecided, one the place does not name, and the
+/// marker kept for a pack captured from a tuple say nothing of it.
+#[test]
+fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
+    let (generics, [first, both]) = places_of_packs();
+    let whole_entry = Type::Scalar(Scalar::I64);
+    let reported = hir::TypePackArgument::positional(0, vec![whole_entry.clone(), Type::Unknown]);
+    let known = hir::TypePackArgument::positional(0, vec![whole_entry]);
+    let other = hir::TypePackArgument::positional(1, vec![Type::Unknown]);
+    let pending = hir::TypePackArgument {
+        infer_from_arguments: true,
+        ..reported.clone()
+    };
+    let marker = Some(Argument::Type(Type::Unknown));
+    for (place, packs, expected) in [
+        (&first, vec![reported.clone()], true),
+        (&both, vec![reported], true),
+        (&first, vec![known.clone()], false),
+        (&both, vec![known.clone()], false),
+        (&first, vec![known, other], false),
+        (&first, vec![pending], false),
+        (&first, Vec::new(), false),
+    ] {
+        for found in [[None, None], [marker.clone(), marker.clone()]] {
+            let expanded = packed_value_pattern(place, &generics, &packs);
+            let read = place_reported((place, &expanded), &generics, &packs, &found);
+            assert_eq!(read, expected, "{place:?} of {packs:?}, {found:?}");
+        }
+    }
+}
+
+/// GEN-10, GEN-13d: nothing is expanded in a place that names an undecided
+/// pack, so a decided pack past the size limit registers no refusal there.
+#[test]
+fn a_place_with_an_undecided_pack_is_not_expanded() {
+    use crate::substitution::{WEIGHT, size_failures};
+    let (generics, [_, both]) = places_of_packs();
+    let entry = Type::Scalar(Scalar::I64);
+    let heavy = hir::TypePackArgument::positional(0, vec![entry.clone(); WEIGHT]);
+    let light = hir::TypePackArgument::positional(1, vec![entry]);
+    let refusals = |packs: &[hir::TypePackArgument]| {
+        let before = size_failures();
+        let expanded = packed_value_pattern(&both, &generics, packs);
+        assert_eq!(expanded, Type::Unknown);
+        let reported = place_reported((&both, &expanded), &generics, packs, &[None, None]);
+        (size_failures() - before, reported)
+    };
+    assert_eq!(refusals(std::slice::from_ref(&heavy)), (0, false));
+    assert_eq!(refusals(&[heavy, light]), (1, true));
 }

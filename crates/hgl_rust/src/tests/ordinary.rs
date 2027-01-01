@@ -2,14 +2,7 @@
 //! computed constants. The driver's `generated::ordinary` compiles and runs a program
 //! of them.
 
-use crate::tests::{module, written};
-
-/// Asserts that `text` has each of `parts`.
-fn holds(text: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(text.contains(part), "no `{part}` in\n{text}");
-    }
-}
+use crate::tests::{holds, module, uses, written};
 
 /// FN-1, EXPR-7, EXPR-8, OPS-2, OPS-14, TYPE-14: a value function takes and gives a struct, a set
 /// and a nullable, and two are compared as their type is.
@@ -201,13 +194,6 @@ fn crates(files: &[(&str, &str)]) -> (Vec<Option<String>>, Vec<crate::Crate>) {
     (blocked.collect(), output.crates)
 }
 
-/// Whether the crate `name` uses the crate `used`.
-fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
-    let made = made.iter().find(|made| made.name == name);
-    made.unwrap().uses.iter().any(|name| name == used)
-}
-
-const BACK: &str = "a specialization that calls back into a crate that uses its own";
 /// `client` imports `lower` and `grades`, and neither of those the other. The driver's
 /// `generated::ordinary` builds and runs the same files.
 const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
@@ -215,8 +201,8 @@ const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callba
 const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
 
 /// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
-/// crate. One that would call the `==` of a module whose crate uses that one is left out,
-/// and with it what calls it.
+/// crate. One that calls the `==` of a module whose crate uses that one stands in the crate
+/// of the `==`.
 #[test]
 fn an_instance_calls_no_crate_that_uses_its_own() {
     let upper = "module upper
@@ -233,8 +219,7 @@ test plain { assert same(1, 1) }
 test here { assert graded(1) == graded(1) }
 ";
     let (blocked, made) = crates(&[("lower.hgl", LOWER), ("upper.hgl", upper)]);
-    let back = Some(BACK.to_owned());
-    assert_eq!(blocked, [back.clone(), back, None, None]);
+    assert_eq!(blocked, [None, None, None, None]);
     assert!(uses(&made, "upper", "lower") && !uses(&made, "lower", "upper"));
 }
 
@@ -254,8 +239,8 @@ fn an_instance_calls_a_module_that_it_does_not_import() {
 }
 
 /// A function that is left out makes no crate use another: here one of `grades` that calls
-/// `lower`, and a third that is not written. Where nothing is left out, the crates would use
-/// each other.
+/// `lower`, and a third that is not written. Where nothing is left out, the instance that
+/// would close the circle stands in `grades`.
 #[test]
 fn a_function_that_is_left_out_makes_no_circle() {
     let grades = |more: &str| {
@@ -271,25 +256,22 @@ const fn point() -> Point => Point(x: 1)
 const fn helper() -> bool => same(1, 1) && point().x == 1
 ";
     let helper = "const fn helper() -> bool => same(1, 1)\n";
-    let back = Some(BACK.to_owned());
-    let cases = [
-        (grades(unwritten), [None, None], true),
-        (grades(helper), [back.clone(), back], false),
-    ];
-    for (grades, wanted, used) in cases {
+    for (more, used) in [(unwritten, true), (helper, false)] {
         let files = [
             ("lower.hgl", LOWER),
-            ("grades.hgl", &*grades),
+            ("grades.hgl", &*grades(more)),
             ("client.hgl", CLIENT),
         ];
         let (blocked, made) = crates(&files);
-        assert_eq!(blocked, wanted);
+        assert_eq!(blocked, [None, None]);
         assert_eq!(uses(&made, "lower", "grades"), used);
+        assert_eq!(uses(&made, "grades", "lower"), !used);
     }
 }
 
 /// Two generic modules, neither of which imports the other, can each call back into the
-/// other. The first call is written, and the one that would close the circle is not.
+/// other. One of the two stays in its own crate, and the one that would then close the
+/// circle stands in the other's.
 #[test]
 fn two_modules_that_call_back_into_each_other_are_no_circle() {
     let part = |name: &str, of: &str| {
@@ -317,8 +299,8 @@ test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \
         ("client.hgl", client),
     ];
     let (blocked, made) = crates(&files);
-    assert_eq!(blocked, [None, Some(BACK.to_owned())]);
-    assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
+    assert_eq!(blocked, [None, None]);
+    assert!(uses(&made, "left", "right") != uses(&made, "right", "left"));
 }
 
 /// EXPR-9, ERR-6. Repeated reads use the index stored with the parameter.
@@ -378,4 +360,86 @@ const fn same(a: bool, b: bool) -> bool => a == b
     );
     assert!(said.is_empty(), "{said:?}");
     holds(&text, &["crate::compare_(", "CmpResult::number("]);
+}
+
+/// CTRL-5, CTRL-10: a block that stands as a statement is a Rust block. It assigns a
+/// variable outside it, keeps its names to itself (UNIT-12), and leaves the function.
+#[test]
+fn a_block_of_a_value_function_is_written() {
+    let (text, said) = module(
+        "module m
+const fn nested(x: i64) -> i64 {
+    var n = x
+    {
+        n = 7
+        {
+            let y = 40
+            n = y
+            if n > 50 { return 9 }
+        }
+    }
+    {
+        let y = 2
+        n += y
+    }
+    return n
+}
+const fn leaves(x: i64) -> i64 {
+    { return x }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "    {\n        n = 7_i64;\n        {\n            let y: i64 = 40_i64;\n            n = y;\n",
+            "return Ok(9_i64);",
+            "    {\n        let y: i64 = 2_i64;\n",
+            "    {\n        return Ok(x);\n    }\n",
+        ],
+    );
+}
+
+/// CTRL-16, CTRL-17, GEN-17b: each pass of an unrolled loop, over the keys of a pack or
+/// the fields of a struct, is a block. The struct is evaluated once, and a loop over no
+/// key has no pass.
+#[test]
+fn an_unrolled_loop_of_a_value_function_is_written() {
+    let (text, said) = module(
+        "module m
+struct Point {
+    x: i64
+    y: i64
+}
+const fn point() -> Point => Point(x: 1, y: 2)
+const fn count<...Ts>(items: ...Ts) -> i64 {
+    var n = 0
+    for k in arg_keys(Ts) { n += 1 }
+    return n
+}
+const fn fields() -> i64 {
+    var n = 0
+    for name, v in point() {
+        if name == \"y\" { return n + v }
+        n += v
+    }
+    return n
+}
+test sizes {
+    assert count() == 0
+    assert count(1, true) == 2
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("crate::point()?").count(), 1, "{text}");
+    // One block inside the function and the loop's for each key.
+    let mut passes: Vec<_> = text
+        .split("pub fn ")
+        .filter(|function| function.starts_with("count"))
+        .map(|function| function.matches("\n        {\n").count())
+        .collect();
+    passes.sort_unstable();
+    assert_eq!(passes, [0, 2], "{text}");
 }

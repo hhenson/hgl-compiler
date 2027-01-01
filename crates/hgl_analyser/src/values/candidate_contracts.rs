@@ -4,8 +4,8 @@
 //! before bodies are typed.
 
 use super::candidates::{
-    Input, InputScope, ParameterTypes, Unpaired, compared_inputs, operator_types, parameter_types,
-    payload_fits,
+    Input, InputScope, ParameterTypes, Unpaired, compared_inputs, missing_type_parameter,
+    operator_types, parameter_types, payload_fits,
 };
 use super::equal_types::{EqualTypes, Slots};
 use crate::values::operands::DeclarationOperands;
@@ -97,6 +97,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
             }
             if let Some(problem) = modifier_problem(public, signature)
                 .or_else(|| core_read(program, (index, candidate, signature), operator, declared))
+                .or_else(|| unnamed_type(program, (candidate, signature), (declared, public)))
             {
                 diagnostics.emit(problem);
                 continue;
@@ -309,7 +310,7 @@ fn settle_output(
         {
             if !matches!(generic.kind, GenericKind::Pack { .. })
                 && only_output(generic)
-                && matches!(argument, Argument::Type(Type::Unknown))
+                && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                 && let Some(inferred) = inferred
             {
                 *argument = inferred;
@@ -331,7 +332,7 @@ fn settle_absent_result(public: &Signature, candidate: &Signature, arguments: &m
                 .find_map(|(generic, argument)| {
                     (generic.at == *at && generic.result_only).then_some(argument)
                 })
-        && matches!(argument, Argument::Type(Type::Unknown))
+        && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
     {
         *argument = Argument::NoResult;
     }
@@ -681,6 +682,28 @@ fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnos
                 .with_related(parameter.at, "the operator's parameter"),
             )
         })
+}
+
+/// GEN-6, GEN-8d (hgl_spec#754): a type parameter that only the operator's
+/// own list names goes to a candidate by its name. A candidate without one of
+/// that name would lose what a call writes for it.
+fn unnamed_type(
+    program: &Program,
+    (candidate, signature): (&Declaration, &Signature),
+    (declared, public): (&Declaration, &Signature),
+) -> Option<Diagnostic> {
+    let missing = missing_type_parameter(program, declared, public, signature)?;
+    let message = format!(
+        "this candidate must declare the operator's type parameter `{}` by that name: no \
+         parameter and no result says what it is",
+        missing.name
+    );
+    Some(parameter_problem(
+        candidate.at,
+        message,
+        missing.at,
+        declared,
+    ))
 }
 
 /// GEN-6c.5: "A native candidate may take a parameter its operator declares

@@ -494,14 +494,13 @@ impl Emitter<'_> {
         "0".to_string()
     }
 
-    /// Records the diagnostic for the current piece and deduplicates reports.
+    /// Records the diagnostic for the current piece. The sink holds an equal
+    /// report once (ERR-9).
     fn record(&mut self, diagnostic: Diagnostic) {
         if self.piece.reach.broken.is_none() {
             self.piece.reach.broken = Some(diagnostic.clone());
         }
-        if !self.diagnostics.as_slice().contains(&diagnostic) {
-            self.diagnostics.emit(diagnostic);
-        }
+        self.diagnostics.emit(diagnostic);
     }
 
     /// The `#line` directive that gives what follows it the HGL file and

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::values::fit::{display_sized_type, unsized_at_sized_pattern};
-use crate::values::shared_packs::{fixed_inputs, key_name};
+use crate::values::shared_packs::{entries_by_name, fixed_inputs, in_entry_order, key_name};
 use crate::values::unification::whole_parameter;
 
 impl<'a> Typer<'a> {
@@ -35,8 +35,8 @@ impl<'a> Typer<'a> {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     ty: match &parameter.ty {
-                        Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
-                        _ => Type::Unknown,
+                        Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Hole)),
+                        _ => Type::Hole,
                     },
                     required: must_be_given(parameter),
                     pack: parameter.pack,
@@ -143,7 +143,7 @@ impl<'a> Typer<'a> {
             .map(|argument| argument.pack.as_ref().and_then(key_name))
             .collect();
         let inputs = fixed_inputs(&read.read.value_prefixes, index, &names);
-        let entries: Vec<_> = given
+        let mut entries: Vec<_> = given
             .into_iter()
             .zip(inputs)
             .enumerate()
@@ -163,6 +163,16 @@ impl<'a> Typer<'a> {
                 (key, ty)
             })
             .collect();
+        // FN-8b, GEN-17: a forwarding callback gives the pack the order of its
+        // inputs. Types still to come are filled in the order written.
+        if written.is_none()
+            && entries.iter().all(|(_, ty)| whole(ty))
+            && let Some(prefix) = (read.read.value_prefixes.iter())
+                .find(|pack| pack.parameter == index && pack.forwarded_from.is_some())
+        {
+            let order = entries_by_name(&prefix.keys, names.iter().copied());
+            entries = in_entry_order(order, entries);
+        }
         let mut pack = hir::TypePackArgument::keyed(index, entries);
         let deferred_borrow = arguments.iter().any(|argument| {
             argument.parameter == Some(slot)
@@ -235,7 +245,7 @@ impl<'a> Typer<'a> {
             // GEN-13: a pending witness can still supply the place
             // of a written literal. Its retained source is read then.
             let ready = ready_values(program, signature, values, found, &packs.known);
-            self.generic_values(name, signature, &ready, &packs.known, found);
+            self.generic_values(&name.text, signature, &ready, &packs.known, found);
         } else {
             self.settle_omitted_generics(call, read, packs);
         }
@@ -282,7 +292,7 @@ impl<'a> Typer<'a> {
             let mut trial = found.clone();
             settle(self, &defaults, &mut trial);
             let open: Vec<bool> = trial.iter().map(Option::is_none).collect();
-            self.generic_values(name, signature, values, &packs.known, &mut trial);
+            self.generic_values(&name.text, signature, values, &packs.known, &mut trial);
             for (index, value) in trial.into_iter().enumerate() {
                 if open[index] || values.iter().any(|(written, _)| *written == index) {
                     found[index] = value;

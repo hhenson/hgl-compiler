@@ -1299,6 +1299,66 @@ fn an_anonymous_callback_keeps_its_name_across_core_changes() {
     assert_eq!(baseline, written(&renamed));
 }
 
+/// FN-17, UNIT-14: a declaration added to another module leaves the C++ of
+/// a module that gives a function of it to a parameter unchanged (#4170).
+#[test]
+fn an_instance_given_a_function_keeps_its_name_across_unrelated_changes() {
+    let written = |added: &str| {
+        let library = format!("module lib\n{added}export const fn twice(x: i64) -> i64 => x + x\n");
+        let emitted = emit_with(
+            &[
+                ("lib.hgl", &library),
+                (
+                    "m.hgl",
+                    concat!(
+                        "module m\n",
+                        "use lib::{twice}\n",
+                        "const fn applied(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)\n",
+                        "export const fn run_it(x: i64) -> i64 => applied(twice, x)\n",
+                    ),
+                ),
+            ],
+            &hgl_hgraph::runtime::provides,
+        );
+        assert_eq!(emitted.reported, Vec::<String>::new());
+        emitted.module_cpp("m")
+    };
+    let baseline = written("");
+    assert!(baseline.contains("applied"), "{baseline}");
+    assert_eq!(baseline, written("const UNRELATED: i64 = 0\n"));
+}
+
+/// TST-1, GEN-3: so does one that a test's candidate answers a requirement
+/// of, where the module has another declaration before it (#4170).
+#[test]
+fn an_instance_of_a_test_keeps_its_name_across_unrelated_changes() {
+    // The definitions alone: the added constant has a line of its own.
+    let names = |added: &str| {
+        let text = module(&format!(
+            "module m
+{added}operator shown<T>(x: T) -> i64
+impl const fn shown(x: i64) -> i64 => x
+const fn total<T>(x: T) -> i64 requires shown(T) -> i64 => shown(x)
+test own {{
+    impl const fn shown(x: str) -> i64 => 7
+    assert total(\"a\") == 7
+}}
+"
+        ));
+        let mut names: Vec<String> = text
+            .split(|part: char| !part.is_ascii_alphanumeric() && part != '_')
+            .filter(|name| name.contains("test_requirements"))
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    };
+    let baseline = names("");
+    assert!(!baseline.is_empty());
+    assert_eq!(baseline, names("const UNRELATED: i64 = 0\n"));
+}
+
 /// FN-17, GEN-21h: whitespace before an empty connected slice leaves
 /// the synthetic adapter's contribution to the callback key unchanged.
 #[test]
@@ -3005,7 +3065,7 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
                 "operator choose_member<R, T>(value: T) -> R\n",
                 "impl const fn choose_member<T>(value: T) -> T => value\n",
                 "operator inspect_any<R>(value: any) -> i64\n",
-                "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
+                "impl const fn inspect_any<R, T>(value: any) -> i64 => 7\n",
                 "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
                 "impl const fn energy<U, const M: i64>(values: list<U, M>) -> i64 => 0\n",
                 "abstract struct Base { x: i64 }\n",

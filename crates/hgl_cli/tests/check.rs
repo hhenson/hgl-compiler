@@ -413,6 +413,79 @@ fn the_limits_options_apply() {
     );
 }
 
+/// FN-17, SVC-11 item 7: a run is admitted under the command's limits. A
+/// graph past them has no instance, so what it subscribes to is not known.
+#[test]
+fn the_limits_of_lowering_apply() {
+    let root = scratch("lowering-limits");
+    write(
+        &root,
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "subscribe quotes(symbol: str) -> f64\n",
+            "fn all(keys: set<str>) -> dict<str, f64> { when { } }\n",
+            "adaptor fix serves quotes { quotes = all(quotes.keys) }\n",
+            "fn plain(s: str) -> f64 => 1.0\n",
+            "fn beside(f: fn(str) -> f64, s: str) -> f64 => f(s) + quotes(s)\n",
+            "fn entry(s: str) -> f64 => beside(plain, s)\n",
+            "test t {\n",
+            "    bind fix\n",
+            "    let seen = eval entry([\"x\"])\n",
+            "}\n",
+        ),
+    );
+    let root = argument(&root);
+    let within = hgl(&["check", &root]);
+    assert_eq!(within.status.code(), Some(0), "{}", text(&within.stderr));
+    let past = hgl(&["check", &root, "--instance-size-limit", "1"]);
+    let stderr = text(&past.stderr);
+    assert_eq!(past.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("admission.graph_unmade"), "{stderr}");
+}
+
+/// FN-17, SVC-11: the weather station's README shows what the check prints
+/// under the default limits, and what it and `hgl emit` for a target print
+/// under one that leaves a graph no instance.
+#[test]
+fn the_weather_station_shows_a_limit_of_lowering() {
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
+    let example = root.join("examples/weather-station");
+    let readme = fs::read_to_string(example.join("README.md")).unwrap();
+    let example = argument(&example);
+    let written = scratch("weather-station-limit").join("written");
+    let out = argument(&written);
+    let limit = ["--instance-size-limit", "1"];
+    let emit = ["emit", &example, "--target", "hgraph", "--out", &out];
+    for (line, status, shown) in [
+        (vec!["check", &example], 0, "$ hgl check .\n"),
+        (
+            [&["check", example.as_str()], &limit[..]].concat(),
+            1,
+            "$ hgl check . --instance-size-limit 1\n? 1\n",
+        ),
+        (
+            [&emit[..], &limit].concat(),
+            1,
+            "$ hgl emit . --target hgraph --out written --instance-size-limit 1\n? 1\n",
+        ),
+    ] {
+        let output = hgl(&line);
+        let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(status), "{stdout}{stderr}");
+        assert!(
+            readme.contains(&format!("{shown}{stdout}```")),
+            "{stdout}{stderr}"
+        );
+        assert_eq!(
+            stderr.contains("admission.graph_unmade"),
+            status == 1,
+            "{stderr}"
+        );
+    }
+    assert!(!written.exists());
+}
+
 /// The modules of core's conformance packs other than the language pack's
 /// rejected root, each with its directory under `tests/conformance/`, one
 /// of its parts and one of its tests.
@@ -594,6 +667,28 @@ fn json_preserves_diagnostic_identity_and_editor_ranges() {
     assert_eq!(
         d["related"][0],
         json!({"message":"first declared here, as a temporal function", "location":{"file":first,"start":{"line":1,"character":3},"end":{"line":1,"character":8}}})
+    );
+}
+
+/// UNIT-10: the name that was probably meant is a note of the one report.
+#[test]
+fn json_carries_the_note_of_a_near_name() {
+    let root = scratch("json-near-name");
+    write(
+        &root,
+        "m.hgl",
+        "module m\nconst fn total(a: i64) -> i64 => totl(a)\n",
+    );
+    let output = hgl(&["check", "--json", &argument(&root)]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let items = report["diagnostics"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{report}");
+    assert_eq!(items[0]["code"], "name.unknown");
+    assert_eq!(items[0]["rule"], "UNIT-10");
+    assert_eq!(
+        items[0]["notes"],
+        serde_json::json!(["`total` is declared in this module, at line 2"])
     );
 }
 
@@ -1256,7 +1351,12 @@ export const fn paint() -> i64 => shade([.red])",
         let ordinary = hgl(&["check", &argument(&root)]);
         assert_eq!(ordinary.status.code(), Some(0), "{operator}");
         let output = hgl(&["check", "--open-calls", &argument(&root)]);
-        assert_eq!(text(&output.stderr), text(&ordinary.stderr), "{operator}");
+        // The list fails the check, whose last line names `hgl explain`.
+        let reports = format!(
+            "{}`hgl explain CODE` shows the rule\n",
+            text(&ordinary.stderr)
+        );
+        assert_eq!(text(&output.stderr), reports, "{operator}");
         assert_eq!(output.status.code(), Some(1), "{operator}");
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let calls = report["calls"].as_array().unwrap();
@@ -1294,7 +1394,7 @@ fn open_calls_are_listed_beside_the_ordinary_check() {
     let generic = "impl const fn plus_one<T>(value: T) -> i64 => 1\n";
     let output = check(&format!("{generic}{call}"));
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(text(&output.stderr), "");
+    assert_eq!(text(&output.stderr), "`hgl explain CODE` shows the rule\n");
     let at = |line: u32, from: u32, to: u32| place(&argument(&file), (line, from), (line, to));
     let reason = "the candidate is generic: one for these types alone outranks it (GEN-5n)";
     let entry = json!({

@@ -58,24 +58,33 @@ impl Writer<'_> {
         if self.publishes_itself(input, value) || !matches!(value.ty, Type::Result { .. }) {
             return self.take(read, "value.unset_read", value.at);
         }
-        // ERR-14, TYPE-14. The success that the place asks for can be wider than what was
-        // published: an `i64?` for an `i64`.
         let published = Type::delta(self.bindings[input].ty.omission_removed().clone());
-        let read = match (self.repr(&published), self.repr(&value.ty)) {
-            (Some(given), Some(Repr::Checked(wanted))) if given != *wanted => {
-                let Some(held) = wanted.takes(&given, "temp3".to_owned()) else {
-                    let what = format!("this `delta_value` as a `{}`", value.ty);
-                    return self.missing(value.at, what);
-                };
-                format!("{read}.map(|temp3| {held})")
-            }
-            _ => read,
-        };
+        let read = self.widened(read, &published, value);
         let at = place(self.lowered, self.module, value.at);
         format!(
             "{OUTCOME}::from(({read}).ok_or_else(|| \
              ::hgl_engine::Fault::new(\"value.unset_read\", {at})))"
         )
+    }
+
+    /// ERR-14, TYPE-14. `read`, an `Option` or a `Result` of a value of the type `held`, for
+    /// the result `value`. The success that the place asks for can be wider than that: an
+    /// `i64?` for an `i64`.
+    pub(super) fn widened(&mut self, read: String, held: &Type, value: &Value) -> String {
+        match (self.repr(held), self.repr(&value.ty)) {
+            (Some(given), Some(Repr::Checked(wanted))) if given != *wanted => {
+                let Some(held) = wanted.takes(&given, "temp3".to_owned()) else {
+                    let what = format!("this checked read as a `{}`", value.ty);
+                    return self.missing(value.at, what);
+                };
+                // The change of a nullable has the Rust type of the nullable.
+                if held == "temp3" {
+                    return read;
+                }
+                format!("{read}.map(|temp3| {held})")
+            }
+            _ => read,
+        }
     }
 
     /// TYPE-16a. Whether `value`, the `delta_value` of `input`, has the type of that input. One
@@ -285,7 +294,7 @@ impl Writer<'_> {
 /// What `value` does, where that is a change written out by its positions or with what it
 /// takes away.
 pub(super) fn moves_of(value: &Value) -> Option<&[Move]> {
-    match (&value.make, value.collection.as_deref()) {
+    match (value.make(), value.collection()) {
         (None, Some(Collection::Moves(moves))) => Some(moves),
         _ => None,
     }
