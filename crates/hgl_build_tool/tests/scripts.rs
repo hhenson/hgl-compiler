@@ -144,6 +144,82 @@ printf '%s' "$HGL_HGRAPH_SDK" > "$HGL_NATIVE_LIBRARIES/key/digest"
     assert!(!at("build/kept-runtime.tar").exists());
 }
 
+/// #5593: the packed test program of hgl_rust_driver runs as `cargo test` would
+/// run it, its result is the script's, and a pack without it fails.
+#[test]
+fn the_packed_rust_driver_tests_run_as_cargo_runs_them() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    // `pwd` in the script gives the path without symbolic links.
+    let root = root.path().canonicalize().unwrap();
+    let at = |path: &str| root.join(path);
+    for directory in [
+        "build",
+        "crates/hgl_rust_driver",
+        "tools",
+        "toolchain/bin",
+        "tree/target/debug/tests",
+    ] {
+        std::fs::create_dir_all(at(directory)).unwrap();
+    }
+    let program = |path: &str, text: &str| {
+        executable::publish_executable(
+            &at(path),
+            format!("#!/bin/sh\nset -eu\n{text}\n").as_bytes(),
+            std::fs::Permissions::from_mode(0o755),
+        );
+    };
+    program("tools/rustc", r#"echo "$ROOT/toolchain""#);
+    program("tools/cargo", r#"echo "$*" > "$ROOT/fetched""#);
+    program("toolchain/bin/cargo", "echo pinned");
+    let packed = "tree/target/debug/tests/hgl_rust_driver-lib-hgl_rust_driver";
+    program(
+        packed,
+        r#"echo "$* $CARGO_BUILD_JOBS $RUST_TEST_THREADS $(cargo)"
+pwd
+echo "$CARGO_MANIFEST_DIR"
+exit "$RESULT""#,
+    );
+    let pack = |member: &str| {
+        let status = Command::new("tar")
+            .current_dir(&root)
+            .args(["-czf", "build/test-programs.tar.gz", member])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let path = std::env::var("PATH").unwrap();
+    let run = |result: &str| {
+        shell()
+            .arg(workspace().join("scripts/pack/run-rust-driver-tests"))
+            .current_dir(&root)
+            .env("HGL_AI_BUILD_DIR", at("build"))
+            .env("CARGO_BUILD_JOBS", "6")
+            .env("PATH", format!("{}:{path}", at("tools").display()))
+            .env("ROOT", &root)
+            .env("RESULT", result)
+            .output()
+            .unwrap()
+    };
+    pack("tree");
+    let output = run("0");
+    assert!(output.status.success(), "{output:?}");
+    let folder = at("crates/hgl_rust_driver").display().to_string();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("--ignored 1 6 pinned\n{folder}\n{folder}\n")
+    );
+    let fetched = std::fs::read_to_string(at("fetched")).unwrap();
+    assert_eq!(fetched, "fetch --locked\n");
+
+    // The program of the run that failed is still there, and is not taken again.
+    assert_eq!(run("101").status.code(), Some(101));
+    assert!(at("build/rust-driver-tests").join(packed).exists());
+    pack("tools");
+    assert!(!run("0").status.success());
+}
+
 /// #5317: a pull request builds the C++ test files that it adds or edits, and
 /// every one where there is no base or it only removes some.
 #[test]

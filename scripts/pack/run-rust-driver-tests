@@ -1,0 +1,24 @@
+#!/bin/sh
+# run-rust-driver-tests: runs the tests of hgl_rust_driver that need Cargo, from the test
+# program that the step `test-programs` built and packed (#5593). Nothing of this workspace is
+# compiled here. What the tests generate is, by the Cargo that they start.
+set -eu
+jobs=${CARGO_BUILD_JOBS:-1}
+root=$PWD
+work="$HGL_AI_BUILD_DIR/rust-driver-tests"
+program=tree/target/debug/tests/hgl_rust_driver-lib-hgl_rust_driver
+# No program of an earlier build is run.
+rm -rf "$work"
+mkdir -p "$work"
+tar -xzf "$HGL_AI_BUILD_DIR/test-programs.tar.gz" -C "$work" "$program"
+# The tests build offline. The first build in a new Cargo home has nothing to read then. On
+# macOS the builder has fetched already, and Cargo needs no network to see that.
+cargo fetch --locked
+# What `cargo test` gives a test program: the folder of its crate, and the pinned toolchain
+# also in a folder outside this checkout, where no rust-toolchain.toml says which.
+PATH="$(rustc --print sysroot)/bin:$PATH"
+export PATH CARGO_MANIFEST_DIR="$root/crates/hgl_rust_driver"
+cd "$CARGO_MANIFEST_DIR"
+# Each test's Cargo has one job.
+CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs "$work/$program" --ignored
+rm -rf "$work"
