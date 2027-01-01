@@ -102,7 +102,7 @@ driver: done
 
 lowering: done
 
-- An eval's configuration is held in the order written where its parts may fail, and its fields left out are the injected `run_config`'s (`hgl_lower::runs::Bounds`).
+- An eval's configuration is held in written order when two entries may fail or one may assign through a block or `var` call (EXPR-13, FN-15). Omitted fields come from the injected `run_config` (`hgl_lower::runs::Bounds`). Tested in `runs` and `demo.timing`.
 - Every field of an application's run is the `run_config` it injects (`hgl_lower::runs::Runs::application`).
 
 hgraph: done

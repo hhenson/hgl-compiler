@@ -250,7 +250,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::typed(used, expected, scope)
+            crate::constant::typed(used, expected, scope).map(|read| {
+                crate::constant::compared_read(
+                    read,
+                    scope.program,
+                    scope.constants,
+                    super::part_equalities::compare_constants,
+                )
+            })
         })
     }
 
@@ -281,7 +288,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::computed(used, expected, scope)
+            crate::constant::computed(used, expected, scope).map(|read| {
+                crate::constant::compared_read(
+                    read,
+                    scope.program,
+                    scope.constants,
+                    super::part_equalities::compare_constants,
+                )
+            })
         })
     }
 
@@ -335,6 +349,31 @@ impl<'a> Typer<'a> {
             .collect();
         self.in_constant_scope(node, &|at| self.value_parameter(at), &arguments, |scope| {
             read((node.owner, node.used), scope)
+        })
+    }
+
+    /// GEN-13: normalize a named struct once its generic slot and field
+    /// layout are available, even if the declaration reader lacked them.
+    pub(super) fn normalize_struct_argument(
+        &self,
+        node: Written<'_>,
+        value: ConstantValue,
+        expected: Option<&Type>,
+    ) -> ConstantValue {
+        if !matches!(value, ConstantValue::Named { .. })
+            || !matches!(
+                expected,
+                Some(Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                })
+            )
+        {
+            return value;
+        }
+        self.value_scope(node, |_, scope| {
+            let found = crate::constant::given_type(scope.program, &value);
+            crate::constant::struct_argument(Typed::of(value, found), expected, scope).value
         })
     }
 
@@ -805,7 +844,7 @@ impl<'a> Typer<'a> {
     /// expected type of the default expression (EXPR-5).
     pub(super) fn instance_default_value(
         &self,
-        select: crate::constant::CoreEquality,
+        select: crate::constant::CompareConstants,
         node: Written<'_>,
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),
@@ -818,7 +857,7 @@ impl<'a> Typer<'a> {
     /// OPS-2: the caller supplies equality selection for comparisons that settle here.
     pub(super) fn instance_value_with_keys(
         &self,
-        select: crate::constant::CoreEquality,
+        select: crate::constant::CompareConstants,
         node: Written<'_>,
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),

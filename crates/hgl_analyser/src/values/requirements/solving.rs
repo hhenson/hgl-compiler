@@ -1654,6 +1654,17 @@ impl<'a> Typer<'a> {
         ty: &Type,
         expected: (usize, usize),
     ) -> bool {
+        self.selects_comparison(ty, expected, "ne_")
+    }
+
+    /// GEN-44, OPS-12: check a closed comparison's ordinary admission,
+    /// including the order predicate where the symbol asks for it.
+    pub(in crate::values) fn selects_comparison(
+        &mut self,
+        ty: &Type,
+        expected: (usize, usize),
+        name: &str,
+    ) -> bool {
         let program = self.env.program;
         let unit = &program.modules[expected.0];
         let Some(condition) = unit.declarations[expected.1].written_condition(program) else {
@@ -1664,7 +1675,7 @@ impl<'a> Typer<'a> {
         let [call] = calls.as_slice() else {
             return false;
         };
-        let Some(declaration) = unit.scope.get("ne_").and_then(|indices| {
+        let Some(declaration) = unit.scope.get(name).and_then(|indices| {
             indices
                 .iter()
                 .copied()

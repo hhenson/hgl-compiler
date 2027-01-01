@@ -348,6 +348,11 @@ const fn flag_value<const m: bool, const j: bool, const k: bool = if m { true } 
 
 const fn forwarded_flag<const m: bool>(input: Flagged<m>) -> i64 => flag_value(input)
 
+# GEN-3c, GEN-2d. Both value parameters are concrete in the instance.
+test a_default_supplies_an_equal_parameter {
+    assert forwarded_flag(Flagged<true>(value: 7)) == 7
+}
+
 # GEN-3c, GEN-7. A size computed from another, in the body and in a call.
 const fn fenced<const posts: i64, const gaps: i64>(at: list<i64, posts>, widths: list<i64, gaps>) -> list<i64, gaps + 1>
     requires posts == gaps + 1 => at

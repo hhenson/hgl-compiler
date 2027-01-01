@@ -1,9 +1,9 @@
 //! EXPR-3, FN-13. Decide how to bind a value after copy analysis.
 //! Typed code that has yet to move to lowering uses the same decision.
 
-use crate::calls::{changes, may_fail};
+use crate::calls::{changes_in_scope, may_fail};
 use crate::copies::Copies;
-use hgl_analyser::hir::{Expr, ExprKind, LocalId};
+use hgl_analyser::hir::{Expr, ExprKind, Local, LocalId};
 use hgl_analyser::{DeclarationKind, NamedKind, Program, Scalar, Type};
 
 /// How a let keeps its value (EXPR-3).
@@ -72,8 +72,10 @@ pub trait Reads {
     }
 
     /// EXPR-7. An ordered read yields its own value.
-    fn held_read(&self, base: &Expr, index: &Expr) -> bool {
-        changes(base) || changes(index) || (self.may_fail_here(base) && self.may_fail_here(index))
+    fn held_read(&self, program: &Program, locals: &[Local], base: &Expr, index: &Expr) -> bool {
+        changes_in_scope(program, locals, base)
+            || changes_in_scope(program, locals, index)
+            || (self.may_fail_here(base) && self.may_fail_here(index))
     }
 
     /// EXPR-2. Whether an index of the place `place`, at any depth, may fail.
@@ -90,17 +92,17 @@ pub trait Reads {
     }
 
     /// Whether this names an existing value or a part of one (FN-13).
-    fn refers(&self, value: &Expr) -> bool {
+    fn refers(&self, program: &Program, locals: &[Local], value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => !self.input(*local),
             ExprKind::Constant { .. } => true,
             ExprKind::Index { base, index } => {
                 crate::wire::property(value).is_none()
-                    && !self.held_read(base, index)
-                    && self.refers(base)
+                    && !self.held_read(program, locals, base, index)
+                    && self.refers(program, locals, base)
             }
             ExprKind::Field { base, member } => {
-                field_refers(&base.ty, *member) && self.refers(base)
+                field_refers(&base.ty, *member) && self.refers(program, locals, base)
             }
             _ => false,
         }
@@ -110,6 +112,7 @@ pub trait Reads {
     fn bind(
         &self,
         program: &Program,
+        locals: &[Local],
         copies: &Copies,
         local: LocalId,
         ty: &Type,
@@ -118,7 +121,11 @@ pub trait Reads {
         let boxed = ty != &value.ty
             && (matches!(ty, Type::Scalar(Scalar::Any))
                 || matches!(ty, Type::Nullable(inner) if **inner == Type::Scalar(Scalar::Any)));
-        if by_value(program, ty) || copies.copied(local) || boxed || !self.refers(value) {
+        if by_value(program, ty)
+            || copies.copied(local)
+            || boxed
+            || !self.refers(program, locals, value)
+        {
             Bind::Own
         } else {
             Bind::Refer

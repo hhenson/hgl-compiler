@@ -150,8 +150,16 @@ test a_size_from_a_field {
 }
 
 # GEN-5d, TYPE-10: a nullable pair keeps its null at an unsized parameter.
-const fn missing_batch(xs: list<i64>?) -> bool => xs == null
+# UNIT-8: an omitted argument keeps the default pair's null.
+const NO_BATCH: list<i64, 2>? = null
+const fn missing_batch(xs: list<i64>? = NO_BATCH) -> bool => xs == null
 const fn missing_pair(pair: list<i64, 2>?) -> bool => missing_batch(pair)
+
+test optional_pairs {
+    assert missing_batch()
+    assert missing_pair(null)
+    assert !missing_pair([1, 2])
+}
 
 struct LimitsByRule {
     if: i64
@@ -1468,7 +1476,10 @@ struct OrderedPart<T> { value: T }
 impl const fn compare_<T>{ordered: requires lt_(T, T) -> bool}(a: OrderedPart<T>, b: OrderedPart<T>) -> CmpResult
     requires compare_(T, T) -> CmpResult => a.value <=> b.value
 
+const fn account_match<const Matches: bool>() -> bool => Matches
+
 test comparison_order {
+    assert account_match<(Account(id: 7) == Account(id: 7))>()
     assert Account(id: 7) == Account(id: 7)
     assert Account(id: 7) != Account(id: 9)
     assert (Account(id: 7) <=> Account(id: 9)) == .unordered
