@@ -33,7 +33,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
 | `switch side { case .buy: { return 1 } case .sell: { return -1 } default: {} }` | Both sides return. The compiler checks the default, but no side can select it. | [CTRL-6][ctrl], [CTRL-11][ctrl] |
 | `default: switch choice { case 1: return x }` | A temporal switch wires even a default that no value selects. The ordinary switch inside it fails at wiring if `choice` is 2. With both named arms empty, execution continues in the parent graph. | [FN-3][fn], [CTRL-6][ctrl] |
-| `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case` | [CTRL-6][ctrl] |
+| `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case`. Under `capture{restart: false}` an outside price that the last arm returned [goes on](failures.md) | [CTRL-6][ctrl], [ERR-8][err] |
 | `switch key { case 0: return x`<br>`default: let y = x + 1 }`<br>`return (fn(v: i64) => v + y)(x)` | The default binds `y` in the surrounding block. The anonymous call captures it on the path that reaches the call. | [CTRL-6][ctrl], [UNIT-12][unit], [FN-14][fn] |
 
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
