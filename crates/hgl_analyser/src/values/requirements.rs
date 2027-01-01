@@ -729,6 +729,9 @@ impl<'a> Typer<'a> {
         else {
             return true;
         };
+        if held.is_some() && self.skipped_index_rejects(at, callee, (generics, &[])) {
+            return true;
+        }
         let program = self.env.program;
         let own = self.stated_for();
         // GEN-7c: callable bodies must justify struct applications as
@@ -750,9 +753,6 @@ impl<'a> Typer<'a> {
                         && passes_on(generics, &[parameter.at])
                 }))
         };
-        if held.is_some() && self.skipped_index_rejects(at, callee, (generics, &[])) {
-            return true;
-        }
         // A construction that writes its generic arguments,
         // `Sized<str>(value: "x")`, writes a type, of which the same
         // has been reported ([`applications`]). A second application
