@@ -49,15 +49,12 @@ impl Trial {
 }
 
 /// Comparison fragments indexed by the run's byte range and comma
-/// context. The same bytes may occur in two different trials. The second
-/// readings of a `return` before a label are kept here too (CTRL-6).
+/// context. The same bytes may occur in two different trials.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Comparisons(
     pub(crate) HashMap<(Span, bool), (GreenNode, bool)>,
     // GEN-14c: nested call span to enclosing call span and shorter reading.
     pub(crate) HashMap<Span, (Span, GreenNode)>,
-    // CTRL-6: the name a `return` takes to the label it begins without it.
-    pub(crate) HashMap<Span, GreenNode>,
 );
 
 /// GEN-14: two expressions with the same byte range. The original
@@ -73,14 +70,7 @@ pub struct Fork {
 }
 
 impl Comparisons {
-    pub(crate) fn build(
-        input: &Input<'_>,
-        file: FileId,
-        limits: Limits,
-        trials: Trials,
-        labels: crate::return_labels::Labels,
-        tree: &GreenNode,
-    ) -> Self {
+    pub(crate) fn build(input: &Input<'_>, file: FileId, limits: Limits, trials: Trials) -> Self {
         let mut readings = Self::default();
         let span = |start, end: usize| Span::new(input.span(start).start, input.span(end - 1).end);
         for ((start, end, comma_list, _), trial) in trials {
@@ -99,28 +89,6 @@ impl Comparisons {
                 readings
                     .0
                     .insert((outer, comma_list), (fragment, trial.may_split()));
-            }
-        }
-        if labels.is_empty() {
-            return readings;
-        }
-        let root = SyntaxNode::new_root(tree.clone());
-        for (name, events) in labels {
-            let mut reports = Vec::new();
-            let fragment = event::replay(
-                input,
-                &events,
-                limits.tree_depth,
-                Some(name),
-                file,
-                &mut reports,
-            );
-            // CTRL-6: a label deeper than a tree may be is no other reading.
-            let name = input.span(name);
-            if reports.is_empty()
-                && crate::return_labels::fits(&root, name, &fragment, limits.tree_depth)
-            {
-                readings.2.insert(name, fragment);
             }
         }
         readings

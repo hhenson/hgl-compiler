@@ -73,7 +73,10 @@ fn the_declaration_of_the_selected_comparison_is_told() {
     assert_marked(
         "module m
 enum Side { buy, sell }
-struct Quote { bid: f64, ask: f64 }
+struct Quote {
+    bid: f64
+    ask: f64
+}
 struct Order { side: Side }
 struct Whole { value: f64 }
 impl const fn compare_(a: Whole, b: Whole) -> CmpResult => (a.value // 1.0) <=> (b.value // 1.0)
