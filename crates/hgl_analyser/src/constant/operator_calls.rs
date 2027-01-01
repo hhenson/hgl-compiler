@@ -23,8 +23,8 @@ use super::generic_reads;
 use crate::TestCandidateScope;
 use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
-    Aggregate, Binder, CoreName, Head, Literal, Match, NameKey, Operand, Passing, Policy,
-    Predicate, Primitive, Role, TypeConstructor,
+    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Passing, Policy, Predicate,
+    Primitive, Role, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
@@ -441,10 +441,10 @@ fn may_bind(
         }
         match body.term(walk::ungrouped(body, target).term) {
             // GEN-6f.3: a constant alone is tested.
-            Term::Ref(_) => match reads_each_part(body, source) {
-                true => !given.is_empty() && given.iter().all(has_value),
-                false => given.iter().any(has_value),
-            },
+            Term::Ref(_) => {
+                let known = |used: Use| reads(used).iter().all(has_value);
+                !given.is_empty() && may_have_value(body, source, &known)
+            }
             // GEN-3: a type is solved for one parameter.
             Term::Apply {
                 head: Head::Primitive(Primitive::Type(_) | Primitive::Specialize),
@@ -459,29 +459,63 @@ fn may_bind(
     binds(left.value, right.value) || binds(right.value, left.value)
 }
 
-/// Whether the value written at `used` needs that of each name in it: one of
-/// names, literals, tuples, lists and arithmetic. A call, an index or a condition
-/// may leave one out (EXPR-6).
-fn reads_each_part(body: &OwnerBody, used: Use) -> bool {
-    walk::reached(body, [used])
-        .iter()
-        .all(|reached| match body.term(reached.term) {
-            Term::Atom(_) | Term::Ref(_) => true,
-            Term::Apply { head, .. } => matches!(
-                head,
-                Head::Primitive(Primitive::Aggregate(
-                    Aggregate::Product | Aggregate::Sequence
-                )) | Head::Identity(CoreName::Binary(
-                    BinaryOperator::Add
-                        | BinaryOperator::Subtract
-                        | BinaryOperator::Multiply
-                        | BinaryOperator::Divide
-                        | BinaryOperator::FloorDivide
-                        | BinaryOperator::Modulo
-                ))
-            ),
-            _ => false,
-        })
+/// Whether the value written at `used` may be told where `known` says which names
+/// have one. Each name it needs has to: a call needs its arguments, as EXPR-2
+/// evaluates all of them, and so does any operation but these:
+///
+/// - `&&` and `||` may skip the right operand (EXPR-6);
+/// - a choice needs what it tests first and one of its arms (CTRL-10);
+/// - a read of a part written in place may need that part alone.
+fn may_have_value(body: &OwnerBody, used: Use, known: &dyn Fn(Use) -> bool) -> bool {
+    let mut needed = vec![used];
+    while let Some(used) = needed.pop() {
+        let used = walk::ungrouped(body, used);
+        let term = body.term(used.term);
+        match term {
+            Term::Ref(_) if !known(used) => return false,
+            Term::Apply {
+                head:
+                    Head::Identity(CoreName::Binary(BinaryOperator::And | BinaryOperator::Or))
+                    | Head::Primitive(Primitive::Predicate(Predicate::And | Predicate::Or)),
+                inputs,
+            } if !walk::configured(body, used) => {
+                needed.extend(inputs.first().map(|left| left.value));
+            }
+            Term::Apply {
+                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr),
+                inputs,
+            } => {
+                for input in inputs {
+                    // The name of a member reads nothing.
+                    let parts = match body.term(walk::ungrouped(body, input.value).term) {
+                        Term::Apply {
+                            head: Head::Primitive(Primitive::Aggregate(_)) | Head::Callable(_),
+                            inputs,
+                        } if !inputs.is_empty() => inputs,
+                        _ => {
+                            needed.push(input.value);
+                            continue;
+                        }
+                    };
+                    if !(parts.iter()).any(|part| may_have_value(body, part.value, known)) {
+                        return false;
+                    }
+                }
+            }
+            Term::Select { subject, arms } => {
+                let first = arms.first().and_then(|arm| match &arm.test {
+                    Match::Boolean(test) | Match::Label(test) => Some(*test),
+                    Match::Default | Match::Static(_) => None,
+                });
+                needed.extend(subject.iter().copied().chain(first));
+                if !(arms.iter()).any(|arm| may_have_value(body, arm.body, known)) {
+                    return false;
+                }
+            }
+            _ => needed.extend(term.uses()),
+        }
+    }
+    true
 }
 
 /// GEN-2b: whether the type of one of the `inputs` that a call gives, or of the

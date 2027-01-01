@@ -16,11 +16,12 @@ use crate::body::{
     origin::TokenRole,
     terms::{Aggregate, CoreName, Head, Operand, Policy, Primitive},
 };
+use crate::near_names::{among_call, among_unwritten};
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Code, Location};
+use hgl_diagnostics::{Category, Code, Location, Section};
 use hgl_source::Span;
 use std::collections::HashSet;
 
@@ -33,8 +34,8 @@ use super::read_state::ExpressionFit;
 use super::requests::{from_place, public_inputs};
 use super::{BOOL, Typer};
 use crate::hir::{
-    Argument, BinaryOperator, Callee, DeferredOperator, DeferredOption, Expr, ExprKind, Form,
-    UnaryOperator, Value, ValueCategory,
+    Argument, BinaryOperator, Callee, ConfigEntry, DeferredOperator, DeferredOption, Expr,
+    ExprKind, Form, UnaryOperator, Value, ValueCategory,
 };
 use crate::program::{Binding, OperatorRef};
 
@@ -458,10 +459,9 @@ impl<'a> Typer<'a> {
         // the right one gives a trace, what it is of is learned from a
         // reading that is taken back, and the left is then read as a
         // trace of that before the right is read where it stands.
-        let reported = self.results.diagnostics.len();
-        let (left, right) = if left_leads {
+        let (left, within, right) = if left_leads {
             let left = self.read_source(left, None);
-            self.read_trace_options(operator, config);
+            let within = self.read_trace_options(operator, config);
             // An eval of a target with no result has been reported,
             // and what it is compared with is not judged (ERR-9).
             let expected = match &left.ty {
@@ -470,7 +470,7 @@ impl<'a> Typer<'a> {
             };
             let right = self.read_source(right, Some(&expected));
             let right = self.fit(right, &expected, "the trace it is compared with");
-            (left, right)
+            (left, within, right)
         } else {
             let expected = if self.may_reread() {
                 let mark = self.mark();
@@ -484,7 +484,7 @@ impl<'a> Typer<'a> {
                 Type::Unknown
             };
             let left = self.read_source(left, Some(&expected));
-            self.read_trace_options(operator, config);
+            let within = self.read_trace_options(operator, config);
             let right = self.read_source(right, None);
             // The right says what the left is to be, now that it is
             // read where it stands.
@@ -493,31 +493,13 @@ impl<'a> Typer<'a> {
                 _ => Type::Unknown,
             };
             let left = self.fit(left, &expected, "the trace it is compared with");
-            (left, right)
+            (left, within, right)
         };
         self.trace_expectation(&left, &right, true);
         self.trace_expectation(&right, &left, false);
-        if let Some(config) = config {
-            if self.results.diagnostics.len() == reported
-                && matches!(
-                    (&left.ty, &right.ty),
-                    (Type::Trace { .. }, Type::Trace { .. })
-                )
-            {
-                self.results.diagnostics.emit(
-                    hgl_diagnostics::Diagnostic::error(
-                        Category::Operator,
-                        Code::Local(codes::local::TRACE_TOLERANCE_UNSUPPORTED),
-                        config.at(),
-                        "trace comparison tolerances are not supported yet",
-                    )
-                    .with_rule("TST-4"),
-                );
-            }
-            return (ExprKind::Unread, BOOL);
-        }
         let kind = ExprKind::TraceCompare {
             left: Box::new(left),
+            within,
             right: Box::new(right),
             negated: operator == BinaryOperator::NotEqual,
         };
@@ -653,25 +635,36 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// TST-4: configured trace comparisons use only the harness's options.
-    fn read_trace_options(&mut self, operator: BinaryOperator, config: Option<&SourceUse>) {
+    /// TST-4: configured trace comparisons use only the harness's options,
+    /// given back in the order written.
+    fn read_trace_options(
+        &mut self,
+        operator: BinaryOperator,
+        config: Option<&SourceUse>,
+    ) -> Vec<ConfigEntry> {
+        let mut within = Vec::new();
         let Some(config) = config else {
-            return;
+            return within;
         };
         let mut names = HashSet::new();
         for (name, value) in config.configuration() {
             let text = name.text.as_ref();
             if !matches!(text, "abs" | "rel") {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    Location::new(self.env.file, name.span),
-                    format!(
-                        "`{}` has no trace comparison option `{text}`",
-                        operator.symbol()
-                    ),
-                    "TST-4",
-                ));
+                let of = format!("`{}`", operator.symbol());
+                let call = (config.owner, config.used);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        Location::new(self.env.file, name.span),
+                        format!(
+                            "`{}` has no trace comparison option `{text}`",
+                            operator.symbol()
+                        ),
+                        "TST-4",
+                    )
+                    .seeking(text, among_unwritten(of, "an option", ["abs", "rel"], call)),
+                );
             } else if !names.insert(name.text.clone()) {
                 self.results.diagnostics.emit(error(
                     Category::Name,
@@ -684,13 +677,16 @@ impl<'a> Typer<'a> {
             let expected = matches!(text, "abs" | "rel").then_some(Type::Scalar(Scalar::F64));
             let read = self.read_source(&value, expected.as_ref());
             if let Some(expected) = expected {
-                self.fit(
+                let value = self.fit(
                     read,
                     &expected,
                     &format!("the trace comparison option `{text}`"),
                 );
+                let field = text.to_owned();
+                within.push(ConfigEntry { field, value });
             }
         }
+        within
     }
 
     // EXPR-6: nested Boolean operands recurse through binary_link. Keep
@@ -2433,13 +2429,19 @@ impl<'a> Typer<'a> {
             let operand =
                 key.public_parameter(public).is_some() && !matches!(key, Key::Configuration(_));
             if key.public_parameter(public).is_none() && !options.accepts_name(&key) {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{symbol}` has no option `{text}`"),
-                    "EXPR-10",
-                ));
+                let callee = (operator.module, operator.declaration);
+                let call = (config.owner, config.used);
+                let near = among_call(symbol, Some(callee), call, Section::Configuration);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{symbol}` has no option `{text}`"),
+                        "EXPR-10",
+                    )
+                    .seeking(text, near),
+                );
             } else if operand || !names.insert(text.to_string()) {
                 self.results.diagnostics.emit(error(
                     Category::Name,
@@ -2671,13 +2673,27 @@ impl<'a> Typer<'a> {
                 .and_then(|given| given.source().parent())
                 .map_or(symbol.at, |node| node.at());
             let provisional = (selected.len() == 1).then(|| &mut selected[0]);
+            let asked = (&wanted, None, &operator_generics[..]);
+            let sets = (&result_sets[..], &[][..]);
+            let places = (symbol.form, written, symbol.at);
             let settled = self.select_per_instance(
                 operator,
                 &given,
-                (&wanted, None, &operator_generics),
-                (&result_sets, &[]),
-                (symbol.form, written, symbol.at),
+                asked,
+                sets,
+                places,
                 (untold, provisional),
+            );
+            // GEN-7b, condition 2: each side of an `||` can prove the use.
+            let known = selected.len() == 1 && !untold;
+            let uses = (operator, &candidates[..], &given[..]);
+            let settled = self.select_by_sides(
+                uses,
+                asked,
+                sets,
+                places,
+                None,
+                (settled, known, past_requiring),
             );
             match settled {
                 Settled::Deferred(ty) => {

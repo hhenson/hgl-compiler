@@ -79,6 +79,7 @@ use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
 use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
+use crate::near_names::among_members;
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -319,7 +320,8 @@ pub(crate) enum Fault {
     Mismatch(Option<Box<Type>>),
     /// It names a member its enum does not have (TYPE-7): what it names,
     /// for the message: `` `fast` ``, `` named `fast` `` or `numbered 7`.
-    NoMember(String),
+    /// And the name alone, where it is one.
+    NoMember(String, Option<String>),
     /// It is `.member` where no enum is expected (TYPE-7: "With no enum
     /// type expected, `.member` rejects").
     NoEnum,
@@ -598,12 +600,16 @@ impl Fault {
                     "EXPR-5",
                 )
             }
-            Fault::NoMember(what) => crate::error(
+            Fault::NoMember(what, name) => crate::error(
                 Category::Name,
                 codes::MEMBER_UNKNOWN,
                 at,
                 format!("`{expected}` has no member {what}"),
                 "TYPE-7",
+            )
+            .seeking(
+                name.as_deref().unwrap_or_default(),
+                name.as_ref().and_then(|_| among_members(expected)),
             ),
             Fault::NoEnum => crate::error(
                 Category::Type,
@@ -2921,7 +2927,7 @@ pub(crate) fn enum_values(program: &Program, of: (usize, usize)) -> Option<Vec<C
 fn member_named(program: &Program, of: (usize, usize), name: &str) -> Result<ConstantValue, Fault> {
     match members(program, of) {
         Some(members) if !members.iter().any(|member| member.name == name) => {
-            Err(Fault::NoMember(format!("`{name}`")))
+            Err(Fault::NoMember(format!("`{name}`"), Some(name.to_string())))
         }
         Some(_) => Ok(member_of(enum_of(program, of), name)),
         None => Ok(ConstantValue::Unevaluated),
@@ -3056,12 +3062,12 @@ fn constructed_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
             members
                 .iter()
                 .find(|member| member.value == Some(number))
-                .ok_or_else(|| Fault::NoMember(format!("numbered {number}")))?
+                .ok_or_else(|| Fault::NoMember(format!("numbered {number}"), None))?
         }
         ConstantValue::Str(name) => members
             .iter()
             .find(|member| member.name == name)
-            .ok_or_else(|| Fault::NoMember(format!("named `{name}`")))?,
+            .ok_or_else(|| Fault::NoMember(format!("named `{name}`"), Some(name.clone())))?,
         // Of a generic value parameter: which member is known once it
         // is given a value.
         given @ (ConstantValue::Parameter { .. }

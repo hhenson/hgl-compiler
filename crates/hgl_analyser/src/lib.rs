@@ -97,8 +97,9 @@ pub use hgl_program::{
     codes, hir, instance_set, octets, requires, selections,
 };
 use hgl_program::{
-    FIELD_TYPES, assemble, body, declare, error, error_codes, imports, local_error, local_warning,
-    program, program_tables, resolve, signals, test_candidates, type_facts, types, warning,
+    FIELD_TYPES, assemble, body, candidate_options, declare, error, error_codes, imports,
+    local_error, local_warning, near_names, program, program_tables, resolve, signals,
+    test_candidates, type_facts, types, warning,
 };
 
 mod bindings;

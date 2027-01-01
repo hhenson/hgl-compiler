@@ -710,18 +710,19 @@ fn may_take_call(
         }
         // GEN-6f.2: each argument has a parameter of its own, or stands in a pack.
         let mut names = names.clone();
-        // The types of the arguments that each slot takes.
-        let mut filled: BTreeMap<usize, Vec<&Type>> = BTreeMap::new();
+        // How many arguments each slot takes. A call that still has a spread to
+        // expand selects no candidate, so each argument here is one entry (FN-19).
+        let mut filled: BTreeMap<usize, u64> = BTreeMap::new();
         for (to, argument) in bound {
             let Some(to) = to else { return false };
             if !may_take(program, &taking.parameters[to].ty, &argument.value.ty) {
                 return false;
             }
-            filled.entry(to).or_default().push(&argument.value.ty);
+            *filled.entry(to).or_default() += 1;
         }
-        for (to, given) in filled {
+        for (to, count) in filled {
             let parameter = &taking.parameters[to];
-            if !may_hold(program, parameter, &given) {
+            if !may_hold(program, parameter, count) {
                 return false;
             }
             names.push(&parameter.name);
@@ -730,22 +731,16 @@ fn may_take_call(
     })
 }
 
-/// FN-8, FN-19: whether `parameter` takes as many arguments as those of the types
-/// `given`: one, or for a pack a number within its own bounds and those of the type
-/// pack it takes its types from.
-fn may_hold(program: &Program, parameter: &Parameter, given: &[&Type]) -> bool {
+/// FN-8, FN-19: whether `parameter` takes `count` arguments: one, or for a pack a
+/// number within its own bounds and those of the type pack it takes its types from.
+fn may_hold(program: &Program, parameter: &Parameter, count: u64) -> bool {
     if parameter.pack.is_none() {
-        return given.len() == 1;
-    }
-    // One with no type yet may be a spread, of any number of entries.
-    if given.iter().any(|ty| undecided(ty)) {
-        return true;
+        return count == 1;
     }
     let of_types = match &parameter.ty {
         Type::Parameter { at, .. } => type_pack_bounds(program, *at),
         _ => None,
     };
-    let count = given.len() as u64;
     (of_types.into_iter().chain([parameter.pack_bounds]))
         .all(|(least, most)| least <= count && most.is_none_or(|most| count <= most))
 }
