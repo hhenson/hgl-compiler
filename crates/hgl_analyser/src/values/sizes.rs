@@ -1241,7 +1241,9 @@ fn fault_in(
         // refer to its module constant by name. Read that part before
         // judging the operation, leaving pending reads alone.
         let known = (program, &crate::constant::Constants::default());
-        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, None);
+        // OPS-12: a guard in it may compare by a candidate of the program.
+        let select = program.comparisons.compare;
+        let unvalued = crate::constant::unvalued_when_given(&size.value, &given, known, select);
         // EXPR-9: braces in it that repeat a member or a key fail too.
         matches!(
             unvalued,

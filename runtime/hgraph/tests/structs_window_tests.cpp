@@ -1,6 +1,7 @@
 // Unit tests of the traces of a struct with a window field (structs.h, traces.h): the
 // arrivals that each cell written whole or as a delta leaves the window with, the struct
-// nested in another, a list, a tuple or a dictionary among them.
+// nested in another, a list, a tuple or a dictionary among them. Also the delta of what
+// holds a list that loses its last window value as a sample leaves another window.
 #include "structs_quote.h"
 
 #include <chrono>
@@ -134,6 +135,28 @@ struct WindowPair {
 
 } // namespace d_
 
+/// `struct RowsAndPrice { rows: list<rolling_window<i64, 2us, 0us>>,
+/// price: rolling_window<i64, 2us, 0us> }` (#5898).
+struct RowsAndPrice {
+    hglrt::list<hglrt::list<i64>> rows;
+    hglrt::list<i64> price;
+
+    friend bool operator==(const RowsAndPrice&, const RowsAndPrice&) = default;
+};
+
+namespace d_ {
+
+/// `delta<RowsAndPrice>`.
+struct RowsAndPrice {
+    std::optional<hglrt::list_delta<hglrt::list<hglrt::list<i64>>, i64>> rows{};
+    std::optional<i64> price{};
+    hglrt::set<hglrt::str> removed_{};
+
+    friend bool operator==(const RowsAndPrice&, const RowsAndPrice&) = default;
+};
+
+} // namespace d_
+
 /// `struct AnyWindow { samples: rolling_window<any, 3> }`: a window of
 /// `any`, whose arrival, an `any`, could box the held samples.
 struct AnyWindow {
@@ -208,6 +231,31 @@ struct hgraph::native_bundle<t::WindowPair> {
     using schema = NominalBundle<"test.structs", "WindowPair", false, BundleParents<>, BundleArguments<>,
                                  Field<"pair", hglrt::tuple_value<hglrt::list_value<hglrt::list_value<Int, 3>>, Int>>>;
     static constexpr auto members = ::hglrt::fields<t::WindowPair>::members;
+};
+template <>
+struct hglrt::delta_of<t::RowsAndPrice> {
+    using type = t::d_::RowsAndPrice;
+};
+template <>
+struct hglrt::fields<t::RowsAndPrice> {
+    static constexpr auto members = std::tuple{&t::RowsAndPrice::rows, &t::RowsAndPrice::price};
+};
+template <>
+struct hglrt::fields<t::d_::RowsAndPrice> {
+    static constexpr auto members = std::tuple{&t::d_::RowsAndPrice::rows, &t::d_::RowsAndPrice::price};
+};
+template <>
+struct hglrt::type_named<t::d_::RowsAndPrice> {
+    static constexpr std::string_view name = "delta<test::RowsAndPrice>";
+    static constexpr std::array<std::string_view, 2> fields{"rows", "price"};
+    static constexpr bool delta = true;
+};
+template <>
+struct hgraph::native_bundle<t::RowsAndPrice> {
+    using schema =
+        NominalBundle<"test.structs", "RowsAndPrice", false, BundleParents<>, BundleArguments<>,
+                      Field<"rows", hglrt::list_value<hglrt::list_value<Int>>>, Field<"price", hglrt::list_value<Int>>>;
+    static constexpr auto members = ::hglrt::fields<t::RowsAndPrice>::members;
 };
 template <>
 struct hglrt::delta_of<t::AnyWindow> {
@@ -530,6 +578,135 @@ TEST_CASE("a recursive nullable written whole beside a window collection is no w
               Dense<Held, Change>{Whole<Held>{Held{two, {}}}, Whole<Held>{Held{std::nullopt, {}}}}, start) ==
           Recorded<Change>{{start, Change{{hglrt::nullable_delta<t::Chain, t::Chain>{two}, Rows{}}}},
                            {start + 1us, Change{{hglrt::nullable_delta<t::Chain, t::Chain>{}, Rows{}}}}});
+}
+
+// ---- A list that loses its last window value beside a departure (#5898) ------
+
+/// `rolling_window<i64, 2us, 0us>`: a sample leaves in the third cycle after its own.
+using Timed = hgraph::TSWDuration<i64, 2, 0>;
+using TimedRows = hgraph::TSL<Timed>;
+
+/// A tuple, a struct and a dictionary, each with a list of windows that can lose its
+/// only value, `row`, and a window beside it that a sample leaves, `stays`. `lost` is
+/// the delta of the cycle that has both.
+struct InTuple {
+    using Schema = hgraph::UnNamedTSB<hgraph::Field<"0", TimedRows>, hgraph::Field<"1", Timed>>;
+    using Delta = hglrt::endpoint_read<Schema>::delta_type;
+
+    static auto row(auto& inner) { return hglrt::child<0>(inner); }
+    static void stays(auto& inner, auto act) { act(hglrt::child<1>(inner)); }
+    static void grow(auto&) {}
+    static Delta lost() {
+        Delta change;
+        change.removed.insert(0);
+        return change;
+    }
+};
+
+struct InStruct {
+    using Schema =
+        hgraph::NominalTSB<t::RowsAndPrice, hgraph::Field<"rows", TimedRows>, hgraph::Field<"price", Timed>>;
+    using Delta = hglrt::endpoint_read<Schema>::delta_type;
+
+    static auto row(auto& inner) { return hglrt::child<0>(inner); }
+    static void stays(auto& inner, auto act) { act(hglrt::child<1>(inner)); }
+    static void grow(auto&) {}
+    static Delta lost() {
+        Delta change;
+        change.removed_.emplace("rows");
+        return change;
+    }
+};
+
+struct InDictionary {
+    using Schema = hgraph::TSD<i64, TimedRows>;
+    using Delta = hglrt::endpoint_read<Schema>::delta_type;
+
+    static auto row(auto& inner) { return inner[1]; }
+    static void stays(auto& inner, auto act) {
+        auto list = inner[2];
+        act(list[0]);
+    }
+    static void grow(auto& inner) { inner[2].resize(1); }
+    static Delta lost() {
+        Delta change;
+        change.removed.insert(1);
+        return change;
+    }
+};
+
+/// What holds the form, and reads its delta as that of a part.
+template <class Form>
+using Around = hgraph::UnNamedTSB<hgraph::Field<"0", typename Form::Schema>>;
+
+/// Writes `stays` in the cycles of 1 and 2 and the only window of `row` in that of 2.
+/// 0 invalidates that window alone, and nothing else is written then.
+template <class Form>
+struct WriteBeside {
+    static constexpr auto name = "test::write_beside";
+
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<Around<Form>> out) {
+        auto inner = hglrt::child<0>(out);
+        if (tick.value() == 0) {
+            auto row = Form::row(inner);
+            hglrt::window_invalidate(row[0]);
+            return;
+        }
+        if (tick.value() == 1) {
+            Form::grow(inner);
+        } else {
+            auto row = Form::row(inner);
+            row.resize(1);
+            row[0].push(tick.value());
+        }
+        Form::stays(inner, [&](const auto& window) { window.push(tick.value()); });
+    }
+};
+
+/// The delta in the cycle in which the first sample leaves `stays` and the second stays.
+template <class Form>
+struct ReadBeside {
+    static constexpr auto name = "test::read_beside";
+    static inline std::optional<typename hglrt::endpoint_read<Around<Form>>::delta_type> seen;
+
+    static void eval(hgraph::In<"whole", Around<Form>> whole, hgraph::DateTime now) {
+        if (now != start + 3us) {
+            return;
+        }
+        const auto inner = hglrt::child<0>(whole);
+        Form::stays(inner, [](const auto& window) {
+            CHECK(hglrt::fn_modified(window));
+            CHECK_FALSE(hglrt::has_delta(window));
+        });
+        seen = hglrt::fn_delta_value(whole);
+    }
+};
+
+template <class Form>
+void loses_beside_a_departure() {
+    using Read = ReadBeside<Form>;
+    const auto run = [](const Dense<i64>& ticks) {
+        Read::seen.reset();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, hglrt::datetime) {
+            const auto tick = hglrt_test::replayed(wiring, ticks);
+            hgraph::wire<Read>(wiring, hgraph::wire<WriteBeside<Form>>(wiring, tick));
+        });
+        REQUIRE(Read::seen.has_value());
+        CHECK(Read::seen->removed.empty());
+        return std::get<0>(Read::seen->updated);
+    };
+    // The departure alone names no change.
+    CHECK_FALSE(run(Dense<i64>{1, 2}).has_value());
+    const auto change = run(Dense<i64>{1, 2, std::nullopt, 0});
+    REQUIRE(change.has_value());
+    CHECK(*change == Form::lost());
+}
+
+TEST_CASE("a list that loses its last window value is removed beside a window departure (TIME-7, END-5, "
+          "TYPE-16, #5898)") {
+    SUBCASE("in a tuple") { loses_beside_a_departure<InTuple>(); }
+    SUBCASE("in a struct") { loses_beside_a_departure<InStruct>(); }
+    SUBCASE("in a dictionary") { loses_beside_a_departure<InDictionary>(); }
 }
 
 } // namespace

@@ -489,7 +489,8 @@ test scoped {{
 /// OPS-14, TST-1: two values of an abstract struct, a list or a tuple are equal
 /// where each part is equivalent by its order, which a program can declare
 /// apart from the part's `==`. A part with no order, as a nullable one or a
-/// dictionary's value, counts by its `==` (OPS-2).
+/// dictionary's value, counts by its `==` (OPS-2), and so does a struct with
+/// such a field, whatever the order of its other fields.
 #[test]
 fn an_ordered_part_counts_by_its_order() {
     let checked = module(&format!(
@@ -506,7 +507,16 @@ struct Parts : Named {
     counts: dict<str, i64>
 }
 struct Plain { n: i64 }
+struct Outer { inner: Inner }
+struct Mixed {
+    inner: Inner
+    loose: Loose
+}
+struct Deep : Named { outer: Outer }
+struct Blend : Named { mixed: Mixed }
 const A: Base = Child(n: 1, m: 1)
+const O: Named = Deep(name: "a", outer: Outer(inner: Inner(n: 1)))
+const M: Named = Blend(name: "a", mixed: Mixed(inner: Inner(n: 1), loose: Loose(n: 1)))
 const H: Named = Holds(name: "a", inner: Inner(n: 1))
 const P: Named = Parts(name: "a", loose: Loose(n: 1), counts: {"k": 1})
 const L: list<i64> = [1]
@@ -516,11 +526,13 @@ const LA: list<Base> = [A]
 const D: dict<str, i64> = {"k": 1}
 const S: Plain = Plain(n: 1)
 const fn holds(x: Flag<true>) -> bool => true
-const fn outside() -> Flag<true> => flag<(A == A && H == H && L == L && T == T && LA == LA)>()
+const fn outside() -> Flag<true> => flag<(A == A && H == H && L == L && T == T && LA == LA && O == O && M == M)>()
 test scoped {
     impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less
     assert holds(flag<(A != A)>())
     assert holds(flag<(H != H)>())
+    assert holds(flag<(O != O)>())
+    assert holds(flag<(M == M)>())
     assert holds(flag<(L != L)>())
     assert holds(flag<(T != T)>())
     assert holds(flag<(LA != LA)>())
