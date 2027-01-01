@@ -477,7 +477,7 @@ pub struct Local {
 
 /// The endpoint that an inferred `let` of a hook holds (ERR-14). An instance
 /// that reads an operand of a call again finds it here (GEN-7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// The whole temporal input declared here, `let x = a`. A use of the name
     /// is a use of that input, so no statement declares the local and no
@@ -486,6 +486,22 @@ pub enum Held {
     /// A child of an input, `let x = a[0]`. The local's type is the endpoint
     /// of the child, and an [`ExprKind::BoundChild`] reads it.
     Child,
+    /// A whole entry of a pack of temporal inputs, `let x = d[0]` (FN-19). The
+    /// local's type is the one the entry is declared with, and a use of the
+    /// name reads that entry, as a plain input is read.
+    Entry(HeldEntry),
+}
+
+/// The pack entry that a `let` holds ([`Held::Entry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldEntry {
+    /// Where the pack is declared.
+    pub pack: Location,
+    /// The entry's key. `None` until an instance fits the pack: no statement
+    /// declares the local from then on.
+    pub key: Option<PackKey>,
+    /// Where the entry is selected, the initializer of the `let`.
+    pub at: Location,
 }
 
 /// As the derived form has it, with [`Local::holds`] only where there is one.

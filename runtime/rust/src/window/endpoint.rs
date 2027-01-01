@@ -94,8 +94,9 @@ macro_rules! endpoint {
                 self.arrival().ok_or_else(|| unset(at))
             }
 
-            /// TST-16. A recorder omits a missing arrival.
-            pub(crate) fn arrival(self) -> Option<&'c T> {
+            /// TIME-7, TST-16. What arrived in this cycle. An input passed on and a
+            /// recorder both omit a missing arrival.
+            pub fn arrival(self) -> Option<&'c T> {
                 self.following().and_then(|w| w.arrived(self.now()))
             }
 
