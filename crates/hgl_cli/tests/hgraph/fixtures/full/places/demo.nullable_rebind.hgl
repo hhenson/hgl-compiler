@@ -67,12 +67,12 @@ test a_compound_write {
     assert eval raised(by: [2], quote: [null]) == [null]
 }
 
-fn placed(row: list<i64>?, i: i64, price: i64) -> list<i64>? {
+fn placed(i: i64, price: i64, row: list<i64>?) -> list<i64>? {
     var next = row
     next[i] = price
     return next
 }
-fn last(row: list<i64>?, price: i64) -> list<i64>? {
+fn last(price: i64, row: list<i64>?) -> list<i64>? {
     var next = row
     next[-1] = price
     return next
@@ -88,12 +88,12 @@ test a_growing_list {
     assert raises("value.index_out_of_range") { eval last(row: [null], price: [9]) }
 }
 
-fn paired(row: list<i64, 2>?, i: i64, price: i64) -> list<i64, 2>? {
+fn paired(i: i64, price: i64, row: list<i64, 2>?) -> list<i64, 2>? {
     var next = row
     next[i] = price
     return next
 }
-fn first_of_pair(row: list<i64, 2>?, price: i64) -> list<i64, 2>? {
+fn first_of_pair(price: i64, row: list<i64, 2>?) -> list<i64, 2>? {
     var next = row
     next[0] = price
     return next
@@ -117,7 +117,7 @@ test a_fixed_list {
     assert raises("value.index_out_of_range") { eval plain_pair(row: [[1, 2]], i: [-3], price: [9]) }
 }
 
-fn marked(book: dict<str, i64>?, key: str, price: i64) -> dict<str, i64>? {
+fn marked(key: str, price: i64, book: dict<str, i64>?) -> dict<str, i64>? {
     var next = book
     next[key] = price
     return next
@@ -130,12 +130,12 @@ test a_dictionary {
     assert eval marked(book: [{"a": 1}, null], key: ["b"], price: [9]) == [{"a": 1, "b": 9}, {"b": 9}]
 }
 
-fn positioned(pair: tuple<i64, str>?, price: i64) -> tuple<i64, str>? {
+fn positioned(price: i64, pair: tuple<i64, str>?) -> tuple<i64, str>? {
     var next = pair
     next[0] = price
     return next
 }
-fn first_position(pair: tuple<i64, str>?, price: i64) -> i64 => positioned(pair, price)[0]
+fn first_position(price: i64, pair: tuple<i64, str>?) -> i64 => positioned(price, pair)[0]
 
 test a_tuple {
     assert eval positioned(pair: [(1, "a")], price: [5]) == [(5, "a")]
