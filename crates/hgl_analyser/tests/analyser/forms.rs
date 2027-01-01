@@ -1010,6 +1010,32 @@ fn each_admitted_choice_of_listed_types_gives_the_operators_result() {
             "p<N, U>(x: U) -> str requires type(N) == i64 && U in {i64, str} && !(U == i64) => \"a\"",
             None,
         ),
+        // GEN-6b.5: the operator's `requires` asks for the value's type too.
+        (
+            "p<N>(x: i64) -> i64 requires type(N) in {str, bool}",
+            "p<N>(x: i64) -> i64 requires type(N) == i64 => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<N>(x: i64) -> i64 requires type(N) in {str, bool}",
+            "p<N>(x: i64) -> i64 requires type(N) in {i64, str} => 1",
+            None,
+        ),
+        (
+            "p<N, T>(x: T) -> i64 requires type(N) == T",
+            "p<N, U>(x: U) -> i64 requires type(N) == i64 && U in {str, bool} => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<N, T>(x: T) -> i64 requires type(N) == T",
+            "p<N, U>(x: U) -> i64 requires type(N) == i64 && U in {i64, bool} => 1",
+            None,
+        ),
+        (
+            "p<const N: i64?>(x: i64) -> i64 requires type(N) == i64?",
+            "p<N>(x: i64) -> i64 requires type(N) == i64 => 1",
+            None,
+        ),
         // GEN-6b.5: what the operator requires is no proof that it is met.
         (
             "p<const N: i64, T>(x: T) -> i64 requires T == str",

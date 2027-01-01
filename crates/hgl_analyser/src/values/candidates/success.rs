@@ -9,6 +9,7 @@ use crate::types::Parameter;
 use crate::values::dependent_packs::{
     covers_widths, reflect, reflected_argument, reflected_bounds,
 };
+use crate::values::fit::uninferred;
 use crate::values::pack_lengths::{indexed_member, names_inputs_of};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::unification::same_argument;
@@ -281,7 +282,8 @@ pub(in crate::values) fn operator_types<'a>(
         &candidate.generics,
     );
     let reflected = reflected_packs(&written_packs(public, &inputs), &mut captured);
-    let mut parameters = ParameterTypes::new(arguments, packs, tuple_pack, captured);
+    let mut parameters =
+        ParameterTypes::new(&public.generics, arguments, packs, tuple_pack, captured);
     parameters.reflected = reflected;
     Ok((parameters, inputs))
 }
@@ -458,6 +460,7 @@ pub(in crate::values) fn parameter_types<'a>(
         &inputs,
     )?;
     Ok(ParameterTypes::new(
+        &public.generics,
         arguments,
         paired.packs,
         paired.tuple_pack,
@@ -772,6 +775,7 @@ fn has_free_name(pack: &hir::TypePackArgument) -> bool {
 impl<'a> ParameterTypes<'a> {
     /// A generic parameter that no input decides stays open.
     fn new(
+        generics: &[GenericParameter],
         arguments: Vec<Option<Argument>>,
         packs: HashMap<Location, &'a ReflectedPack>,
         tuple_pack: Option<HomogeneousPack<'a>>,
@@ -780,7 +784,8 @@ impl<'a> ParameterTypes<'a> {
         Self {
             arguments: arguments
                 .into_iter()
-                .map(|argument| argument.unwrap_or(Argument::Type(Type::Unknown)))
+                .zip(generics)
+                .map(|(argument, generic)| argument.unwrap_or_else(|| uninferred(generic)))
                 .collect(),
             packs,
             captured,
@@ -873,7 +878,8 @@ impl ParameterTypes<'_> {
             .zip(&self.arguments)
             .enumerate()
             .filter(|(index, (_, argument))| {
-                !matches!(argument, Argument::Type(Type::Unknown)) || self.captures(*index)
+                !matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
+                    || self.captures(*index)
             })
             .map(|(_, (generic, argument))| (generic.at, argument))
             .collect();
@@ -910,7 +916,7 @@ impl ParameterTypes<'_> {
         key: &Constant,
         symbolic: Option<Type>,
     ) -> Option<Type> {
-        let open = || Some(symbolic.unwrap_or(Type::Unknown));
+        let open = || Some(symbolic.unwrap_or(Type::Hole));
         let Some(pack) = self.reflected_pack(public, at) else {
             return self
                 .tuple_member((public, candidate), at, key)

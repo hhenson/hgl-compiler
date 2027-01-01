@@ -4,8 +4,8 @@
 //! before bodies are typed.
 
 use super::candidates::{
-    Input, InputScope, ParameterTypes, StatedValue, Unpaired, compared_inputs, operator_types,
-    parameter_types, payload_fits,
+    Input, InputScope, ParameterTypes, StatedValue, Unpaired, compared_inputs, in_instance,
+    operator_types, parameter_types, payload_fits,
 };
 use super::equal_types::{EqualTypes, Slots, combinations};
 use crate::values::operands::DeclarationOperands;
@@ -178,7 +178,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                     program,
                     operator,
                     public,
-                    (readers(index), candidate, signature),
+                    (readers(index), candidate, signature, stated),
                     (&parameters, trials),
                     &constants,
                 ) {
@@ -422,7 +422,7 @@ fn settle_output(
         {
             if !matches!(generic.kind, GenericKind::Pack { .. })
                 && only_output(generic)
-                && matches!(argument, Argument::Type(Type::Unknown))
+                && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                 && let Some(inferred) = inferred
             {
                 *argument = inferred;
@@ -444,7 +444,7 @@ fn settle_absent_result(public: &Signature, candidate: &Signature, arguments: &m
                 .find_map(|(generic, argument)| {
                     (generic.at == *at && generic.result_only).then_some(argument)
                 })
-        && matches!(argument, Argument::Type(Type::Unknown))
+        && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
     {
         *argument = Argument::NoResult;
     }
@@ -483,12 +483,18 @@ fn unmet_requirement(candidate: &Declaration, declared: &Declaration) -> Diagnos
 
 /// GEN-6b.5: a candidate must satisfy the public requirement wherever
 /// its declared parameters already decide the answer. `trials` are those of the
-/// reading that is judged ([`reading_trials`]), where it has been given them.
+/// reading that is judged ([`reading_trials`]), where it has been given them,
+/// and `stated` the values whose types it states.
 fn violates_requirement(
     program: &Program,
     operator: OperatorRef,
     public: &Signature,
-    (module, candidate, signature): (&BareReaders, &Declaration, &Signature),
+    (module, candidate, signature, stated): (
+        &BareReaders,
+        &Declaration,
+        &Signature,
+        &[StatedValue],
+    ),
     (parameters, trials): (&ParameterTypes, Option<&[Trial]>),
     constants: &Constants,
 ) -> bool {
@@ -509,16 +515,18 @@ fn violates_requirement(
             }
             packs
         };
+        let types = public_value_types(public, arguments, signature, stated, map);
         let packs = placed(&keyed);
         let given = (arguments, packs.as_slice());
         in_scope(program, owner, public, given, constants, |scope| {
-            declared_condition(scope, owner, given, &condition) == Some(false)
+            declared_condition(scope, owner, given, &condition, &types) == Some(false)
                 || excluded_shape(program, &condition, scope.arguments)
         }) || !terms.is_empty() && {
             let packs = placed(&known);
             let given = (arguments, packs.as_slice());
             in_scope(program, owner, public, given, constants, |scope| {
-                let fails = |term| declared_condition(scope, owner, given, term) == Some(false);
+                let fails =
+                    |term| declared_condition(scope, owner, given, term, &types) == Some(false);
                 terms.iter().any(fails)
             })
         }
@@ -547,6 +555,52 @@ fn violates_requirement(
                 .collect();
             violates(&placed, &map)
         })
+}
+
+/// GEN-6b.5, GEN-13b: what `type(N)` is in the operator's `requires` for each
+/// generic value of which the candidate states the type, by the operator's
+/// slot: the type that the operator declares, with `arguments` in place, or else
+/// the one that the candidate states, with `map`. A type that is not known in
+/// full is left out. The value itself stays open.
+fn public_value_types(
+    public: &Signature,
+    arguments: &[Argument],
+    signature: &Signature,
+    stated: &[StatedValue],
+    map: &[(Location, &Argument)],
+) -> Vec<(usize, Type)> {
+    if stated.is_empty() {
+        return Vec::new();
+    }
+    let bindings: Vec<_> = public
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .zip(arguments)
+        .collect();
+    let known = |ty: &Type| {
+        !crate::declared::names_parameter(ty)
+            && !ty.any_part(&|part| *part == Type::Unknown, &|_| false)
+    };
+    let slots = public.generics.iter().enumerate();
+    slots
+        .filter_map(|(slot, generic)| {
+            let GenericKind::Value(declared) = &generic.kind else {
+                return None;
+            };
+            let own = signature
+                .generics
+                .iter()
+                .find(|own| own.name == generic.name)?;
+            let (_, types) = stated.iter().find(|(at, _)| *at == own.at)?;
+            let ty = if *declared == Type::Unknown {
+                substitute_within(types.first()?, map)
+            } else {
+                substitute_within(declared, &bindings)
+            };
+            known(&ty).then_some((slot, ty))
+        })
+        .collect()
 }
 
 /// What one choice from the finite domains of a candidate makes of its generic
@@ -1199,22 +1253,14 @@ impl Reading {
     /// This reading with what `trial` gives the candidate's parameters.
     fn placed(&self, trial: &[(Location, Argument)]) -> Self {
         let map: Vec<_> = trial.iter().map(|(at, arg)| (*at, arg)).collect();
-        let place = |ty: &mut Type| *ty = substitute_within(ty, &map);
-        let mut signature = self.signature.clone();
-        for input in &mut signature.parameters {
-            place(&mut input.ty);
-        }
-        for generic in &mut signature.generics {
-            if let GenericKind::Value(ty) = &mut generic.kind {
-                place(ty);
-            }
-        }
-        signature.result.iter_mut().for_each(place);
         let mut stated = self.stated.clone();
         for ty in stated.iter_mut().flat_map(|(_, types)| types) {
-            place(ty);
+            *ty = substitute_within(ty, &map);
         }
-        Self { signature, stated }
+        Self {
+            signature: in_instance(&self.signature, &map),
+            stated,
+        }
     }
 }
 
