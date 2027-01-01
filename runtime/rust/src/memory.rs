@@ -72,6 +72,13 @@ pub unsafe trait Stored: 'static + Send + Sync {
     #[doc(hidden)]
     const OPTIONAL: bool = false;
 
+    /// TIME-1, END-9. Whether a value that is there can be read whole. A window cannot
+    /// before its minimum.
+    #[doc(hidden)]
+    fn readable(&self) -> bool {
+        true
+    }
+
     /// TIME-7, TIME-9. Carry child history into a whole write and report validity.
     #[doc(hidden)]
     fn prepare_write(&mut self, _previous: Option<&Self>, _now: Time, _write: Write) -> bool

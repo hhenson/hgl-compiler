@@ -63,6 +63,13 @@ impl Scalar for hgl_value_rules::compare::CmpResult {
     }
 }
 
+/// TYPE-7. Its place. The function that takes it says of which enum it is.
+impl Scalar for crate::types::Member {
+    fn bits(&self) -> u64 {
+        u64::from(self.index())
+    }
+}
+
 impl Scalar for i64 {
     fn bits(&self) -> u64 {
         *self as u64
