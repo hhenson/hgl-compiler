@@ -33,6 +33,12 @@ hgraph: done
   are each checked first, as a whole read checks them (TIME-1), with no copy of
   a position or a sample.
 
+hgl-rust: partial
+
+- Ordinary dictionaries use a key-to-position index for lookup, assignment
+  and removal in locals, state and cache (#5363). TYPE-1 excludes `f64` keys.
+  Projected keys remain unsupported (TYPE-25).
+
 ## COLL-3
 
 hgraph: done
@@ -44,6 +50,8 @@ hgraph: done
 
 hgl-rust: partial
 
+- Ordinary sets keep a position index across reads, insertions and removals
+  in locals, state and cache (#5363).
 - Value code uses the same membership lookup for `has` and `_set_has`
   on a local set or through an input view (#5127), and a lifted `has` of a set or a
   dictionary (#5199). `any` keys remain unsupported.
@@ -134,8 +142,7 @@ hgraph and hgl-rust: partial
 - The private insertion preserves the first equal member and leaves earlier
   snapshots unchanged (#4950). Runtime tests cover atomic list payloads and
   member types with equality on one field. The targets still lack HGL
-  projected set keys (TYPE-25, #3966). Rust value sets currently scan their
-  members for a match.
+  projected set keys (TYPE-25, #3966).
 
 hgl-rust: partial
 

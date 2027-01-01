@@ -583,8 +583,7 @@ const fn octets(data: bytes, order: ByteOrder) -> result<i64, error> =>
     );
 }
 
-/// IDX-4: a read gives the value, a held null too, or the failure of a strict read as data. A
-/// parameter that cannot change has one index for all its reads.
+/// IDX-4: a read gives the value, a held null too, or the failure of a strict read as data.
 #[test]
 fn a_dictionary_read_gives_a_result() {
     writes(
@@ -597,7 +596,7 @@ const fn earlier(a: set<i64>, b: set<i64>) -> bool => a < b
 ",
         &[
             "::hgl_engine::Outcome<i64>",
-            "::hgl_engine::Outcome::from((positions_0.get_or_init(",
+            "::hgl_engine::Outcome::from((::hgl_engine::collections::entry(temp3, &temp4).cloned())",
             ".ok_or_else(|| ::hgl_engine::Fault::new(\"value.missing_key\", crate::at(2)))",
             ".taken(crate::at(4))?",
         ],

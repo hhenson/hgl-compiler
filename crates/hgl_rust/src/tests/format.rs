@@ -50,14 +50,15 @@ fn what_is_not_written_is_named() {
     let (_, said) = module(
         "module m
 const fn quoted(x: str) -> str => format(\"{:>10?}\", x)
-const fn moved(x: zoned_datetime) -> str => format(\"{}\", x)
+const fn moved(x: zoned_datetime) -> str => format(\"{}\", x.year)
+const fn told(x: tenor) -> str => format(\"{}\", x)
 ",
     );
     assert_eq!(
         said,
         [
             "2: the specifier `>10?` of the type `str` in `format`",
-            // A zoned time has no Rust form yet, so its function is left out before `format`.
+            // A zoned time has no Rust form yet, so its function is left out. A tenor is written.
             "3: the parameter type `zoned_datetime` of `moved`",
         ]
     );
@@ -272,7 +273,7 @@ fn names(held: set<str>) { debug_print("{}", held) }
          ::hgl_value_rules::output::write(&temp3, if temp4.index() == 0 { ",
         "out.write(::hgl_value_rules::output::write(&p0, if settings.p1 { ",
         "Settings0 { p1: true, p2: true, ",
-        "held.members().collect::<::std::vec::Vec<_>>()",
+        "held.members().collect::<::hgl_engine::collections::Members<::hgl_engine::types::Str>>()",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }

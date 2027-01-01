@@ -87,7 +87,7 @@ impl Writer<'_> {
         };
         // EXPR-2, ERR-6. The dictionary, and then the key.
         let from = self.list(&of.of, key.changes, depth);
-        let lookup = self.lookup(&of.of, key.changes, &held);
+        let lookup = self.lookup(&of.of, key.changes);
         let key = self.fitted(key, Some(&*held), depth);
         let found = self.take(lookup, "value.missing_key", value.at);
         format!(
@@ -96,24 +96,14 @@ impl Writer<'_> {
         )
     }
 
-    /// EXPR-9. The value of the key `temp4`, of the form `held`, in the dictionary `of`,
-    /// which `temp3` borrows: an `Option`. The key's own evaluation can `change` a local.
-    pub(super) fn lookup(&mut self, of: &Value, changes: bool, held: &Repr) -> String {
-        // Index immutable parameters on demand. The entries stay in
-        // iteration order, and collecting positions retains the last value.
-        if let ValueKind::Read(local) = of.kind
-            && self.dictionaries.contains(&local)
-            && !changes
-            && !matches!(held, Repr::Scalar("f64"))
-        {
-            self.indexed.insert(local);
-            format!(
-                "positions_{local}.get_or_init(|| temp3.iter().enumerate()\
-                 .map(|(i, entry)| (&entry.0, i)).collect::<::std::collections::HashMap<_, _>>())\
-                 .get(&temp4).map(|&i| temp3[i].1.clone())"
-            )
+    /// EXPR-9. The value of the key `temp4` in the dictionary `of`, which `temp3` borrows:
+    /// an `Option`. The key's own evaluation can `change` a local. What a change of a
+    /// dictionary updated is a list, and has no index.
+    pub(super) fn lookup(&self, of: &Value, changes: bool) -> String {
+        if self.property_place(of).is_some() && !changes {
+            format!("{COLLECTIONS}::delta_entry(temp3, &temp4).cloned()")
         } else {
-            "temp3.iter().find(|temp5| temp5.0 == temp4).map(|temp5| temp5.1.clone())".to_owned()
+            format!("{COLLECTIONS}::entry(temp3, &temp4).cloned()")
         }
     }
 
