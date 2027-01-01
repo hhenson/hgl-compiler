@@ -194,7 +194,7 @@ impl<'a> Typer<'a> {
                 (ExprKind::Literal(Value::Null), _) => right,
                 _ => return kind,
             };
-            if self.build_time_cast(tested) && self.composes_with_packs(tested) {
+            if self.build_time_cast(tested) && self.composes(tested) {
                 return ExprKind::CastPresence {
                     value: tested.clone(),
                     present: *operator == BinaryOperator::NotEqual,

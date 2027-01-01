@@ -994,7 +994,7 @@ impl<'a> Typer<'a> {
         if kind == LocalKind::Let
             && let Some(value) = &value
         {
-            if self.build_time_cast(value) && self.composes_with_packs(value) {
+            if self.build_time_cast(value) && self.composes(value) {
                 self.flow.record_cast(local);
             }
             self.remember_immediate_local(local, value);

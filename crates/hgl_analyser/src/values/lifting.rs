@@ -408,19 +408,6 @@ impl<'a> Typer<'a> {
         self.in_composition() && self.category(value) == ValueCategory::Connection
     }
 
-    /// [`Typer::composes`], where a read of a temporal pack that awaits its
-    /// instance is the connection it is known to be (FN-19).
-    pub(super) fn composes_with_packs(&self, value: &Expr) -> bool {
-        self.in_composition()
-            && match self.category(value) {
-                ValueCategory::Connection => true,
-                ValueCategory::Unsettled => {
-                    self.constant_place_category(value) == ValueCategory::Connection
-                }
-                ValueCategory::Value => false,
-            }
-    }
-
     /// True while a graph's composition is read, where a place expects a
     /// connection (FN-3).
     pub(super) fn in_composition(&self) -> bool {

@@ -15,7 +15,7 @@ use crate::hir::{
     UnaryOperator, Value, walk_statements,
 };
 use crate::program::LocalKind;
-use crate::types::{Argument as GenericArgument, Constant, ConstantValue, NamedKind, Type};
+use crate::types::{Constant, ConstantValue, NamedKind, Type};
 use crate::values::children;
 use crate::values::list_extent::{Extent, Key, ListConstant, Step};
 use crate::{codes, error};
@@ -133,14 +133,8 @@ struct Handler<'t> {
     /// What each loop read so far, by where it is written, finds in the
     /// lists at its head: a loop inside another is read again with it.
     heads: HashMap<Location, Extent>,
-    /// The passes of loops over packs that the reading stands in.
-    passes: Vec<PassKey>,
     rejected: Vec<Rejected>,
 }
-
-/// The name of a loop over the keys of a pack, by where it is declared, and
-/// the constant it is in one pass (CTRL-16).
-type PassKey = (Location, GenericArgument);
 
 /// What the pass is told of the node.
 pub(super) struct Node<'t> {
@@ -168,12 +162,8 @@ pub(super) struct Node<'t> {
     /// What a position or a property of a list's delta comes to, by where
     /// it is written, where that is a constant (TYPE-16).
     pub(super) constants: &'t HashMap<Location, Option<ListConstant>>,
-    /// END-11: read an index or update key with collection equality, in the
-    /// passes of the loops over packs that it stands in.
-    pub(super) key: &'t dyn Fn(&Type, &Expr, &[PassKey]) -> Option<Key>,
-    /// The key of each pass of a loop over a pack, by where the loop is
-    /// (CTRL-16). Its block holds a block for each, in the same order.
-    pub(super) pack_loops: &'t HashMap<Location, Vec<PassKey>>,
+    /// END-11: read an index or update key with collection equality.
+    pub(super) key: &'t dyn Fn(&Type, &Expr) -> Option<Key>,
     /// The position that an index into a value of a type names, where it is
     /// a constant (EXPR-7).
     pub(super) position: &'t dyn Fn(&Type, &Expr) -> Option<i64>,
@@ -205,7 +195,6 @@ pub(super) fn writes_after_invalidate(node: Node<'_>, statements: &[Stmt]) -> Ve
         endpoints: node.inputs.clone(),
         path: start.clone(),
         heads: HashMap::new(),
-        passes: Vec::new(),
         rejected: Vec::new(),
     };
     for statement in statements {
@@ -467,18 +456,7 @@ impl Handler<'_> {
                 ExprKind::Block {
                     statements, value, ..
                 } => {
-                    match self.node.pack_loops.get(&part.at) {
-                        // A pass is at the place of its loop, and is read here
-                        // again with the loop's name in place.
-                        Some(keys) if !self.in_pass(keys) => {
-                            for (pass, key) in statements.iter().zip(keys) {
-                                self.passes.push(key.clone());
-                                self.statement(pass);
-                                self.passes.pop();
-                            }
-                        }
-                        _ => self.statements(statements),
-                    }
+                    self.statements(statements);
                     if let Some(value) = value {
                         self.expression(value);
                     }
@@ -618,7 +596,7 @@ impl Handler<'_> {
                         part: self.position(&of, index),
                         grows: matches!(of, Type::List { size: None, .. }),
                     },
-                    Type::Dict { key, .. } => Step::Dictionary(self.key(key, index)),
+                    Type::Dict { key, .. } => Step::Dictionary((self.node.key)(key, index)),
                     _ => return None,
                 };
                 (base, step)
@@ -637,17 +615,6 @@ impl Handler<'_> {
         let mut steps = self.steps(base)?;
         steps.push(step);
         Some(steps)
-    }
-
-    /// Whether the reading stands in a pass of the loop with these `keys`.
-    fn in_pass(&self, keys: &[PassKey]) -> bool {
-        keys.first()
-            .is_some_and(|(name, _)| self.passes.iter().any(|(at, _)| at == name))
-    }
-
-    /// The constant that `index` is as a key of the type `of`, in this pass.
-    fn key(&self, of: &Type, index: &Expr) -> Option<Key> {
-        (self.node.key)(of, index, &self.passes)
     }
 
     /// The position that `index`, a constant, names in a value of the type
@@ -852,9 +819,7 @@ impl Handler<'_> {
             return false;
         };
         for (index, entry) in entries.iter().rev() {
-            let same = self
-                .key(key, index)
-                .and_then(|k| k.value.equals(&wanted.value));
+            let same = (self.node.key)(key, index).and_then(|k| k.value.equals(&wanted.value));
             if same == Some(false) {
                 continue;
             }
@@ -1141,7 +1106,7 @@ impl Handler<'_> {
                 };
                 let before = held.clone();
                 for (index, entry) in entries {
-                    let Some(at) = self.key(key, index).and_then(|k| k.slot) else {
+                    let Some(at) = (self.node.key)(key, index).and_then(|k| k.slot) else {
                         held.forget_parts();
                         continue;
                     };

@@ -262,11 +262,6 @@ pub(super) struct Typer<'a> {
     /// passes of a loop over a pack give two. A reading taken back leaves
     /// it as it is, for it reads the same constant again.
     pub(super) delta_constants: HashMap<Location, Option<ListConstant>>,
-    /// CTRL-16, TIME-7: the name of each loop over the keys of a pack, by
-    /// where the loop is, with the constant it is in each pass. The passes
-    /// share one source, so a later reader of a pass's source needs it. A
-    /// reading taken back leaves it as it is, for it reads the same pack again.
-    pub(super) pack_loops: HashMap<Location, Vec<(Location, Argument)>>,
     /// GEN-7, TIME-1: each child read of the generic body that is checked
     /// when it runs, by where it is, with whether `all_valid` of its parent
     /// admits it. An instance reads the operands of a call again with no
@@ -400,7 +395,6 @@ impl<'a> Typer<'a> {
             pack_connections: HashSet::new(),
             scoped_symbol: None,
             delta_constants: HashMap::new(),
-            pack_loops: HashMap::new(),
             checked_reads: HashMap::new(),
             proved_reads: HashMap::new(),
             admitted: None,

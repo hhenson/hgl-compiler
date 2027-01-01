@@ -615,35 +615,3 @@ fn use_pack(shape: Shape) -> bool => inspect(shape)
         checked.report
     );
 }
-
-/// EXPR-34.9, FN-19 (#5297): a null test of a cast of a pack's entry asks the
-/// struct alone, so it is a constant where one is required.
-#[test]
-fn a_null_test_of_a_cast_of_a_pack_entry_is_a_constant() {
-    let declared = "const fn kb(const x: bool) -> i64 => 1
-abstract struct Shape { name: str }
-struct Round: Shape { radius: i64 }
-";
-    for body in [
-        "let r = rest[0] as Round\n return kb(r != null)",
-        "let r = rest[0] as Round\n return kb(null == r)",
-        "return kb((rest[0] as Round) != null)",
-        "var s = 0\n for x in rest { let r = x as Round\n s = s + kb(r != null) }\n return s",
-    ] {
-        let checked = common::module(&format!(
-            "{declared}fn f(rest: ...Shape{{2}}) -> i64 {{\n {body}\n}}
-fn g(a: Shape, b: Round) -> i64 => f(a, b)"
-        ));
-        assert!(checked.findings.is_empty(), "{body}: {}", checked.report);
-    }
-    // A field of the entry is still a connection (FN-3).
-    let checked = common::module(&format!(
-        "{declared}fn f(rest: ...Shape{{2}}) -> i64 => kb(rest[0].name == \"a\")"
-    ));
-    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
-    assert_eq!(
-        checked.findings[0].code, "phase/connection.as_constant",
-        "{}",
-        checked.report
-    );
-}

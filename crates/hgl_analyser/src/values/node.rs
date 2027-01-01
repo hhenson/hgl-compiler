@@ -129,20 +129,10 @@ impl<'a> Typer<'a> {
             // including both arms of a branch and repeated loop passes.
             let slots = std::cell::RefCell::new(HashMap::new());
             let node = invalidated::Node {
-                key: &|ty, index, passes| {
+                key: &|ty, index| {
                     let written = self.index_source(index, None)?;
-                    let mut value =
+                    let value =
                         self.constant_key(written, ty, Some(index), &mut keys.borrow_mut())?;
-                    // CTRL-16: the source is read here with no pass in place,
-                    // so the name of a loop over a pack is still itself.
-                    if !passes.is_empty() {
-                        value = value.substituted(&|at| {
-                            passes.iter().find_map(|(name, key)| match key {
-                                Argument::Constant(key) if *name == at => Some(key.value.clone()),
-                                _ => None,
-                            })
-                        });
-                    }
                     let slot = value.key().and_then(|key| {
                         let mut slots = slots.borrow_mut();
                         let next = i64::try_from(slots.len()).ok()?;
@@ -175,7 +165,6 @@ impl<'a> Typer<'a> {
                         .or_else(|| self.packed_input(read))
                 },
                 constants: &self.delta_constants,
-                pack_loops: &self.pack_loops,
                 position: &|of, index| match self.step(of, index) {
                     Some(Step::Position(position) | Step::DependentPosition(position)) => {
                         Some(position)
