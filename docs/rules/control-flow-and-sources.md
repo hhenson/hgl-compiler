@@ -196,17 +196,21 @@ lowering: partial
   `if` that initializes a binding in a wiring-time arm, and distinct bindings that
   reuse the same source spelling across a returning initializer and its branch keep
   separate C++ identities in generated selection children (#1506, UNIT-10, UNIT-12,
-  CTRL-14). Expansion stops at the budget of passes the target gives
-  (`PASS_EXPANSION_LIMIT`). A pass counts once for each copy written: a guarded
+  CTRL-14). Expansion stops at the budget of passes that the command gives
+  (`PASS_EXPANSION_LIMIT`): `Limits::returning_passes`, 128 by default and the same
+  for each target. The hgraph driver's test `the_commands_limits_reach_lowering`
+  refuses two passes under a budget of one. A pass counts once for each copy written: a guarded
   pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
   The report names the first loop whose range alone is past what is left of the
   budget, and with none the first whose written copies exceed it (#1591).
 - CTRL-5, CTRL-14 (#1571). In every graph, including one without loops,
   each continuing arm after the first adds a copy of the remaining statements.
   Two such guards in sequence add three copies, one at the first guard and
-  two at the second. Lowering counts these separately against the same target
-  budget (128 for hgraph and hgl-rust). It reports `CONTINUATION_LIMIT` at
-  the first top-level statement that takes the graph over budget.
+  two at the second. Lowering counts these separately against the same
+  budget. It reports `CONTINUATION_LIMIT` at
+  the first top-level statement that takes the graph over budget. The hgl-rust
+  driver's test `the_commands_limits_reach_lowering` refuses one copy under a budget
+  of zero.
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -236,8 +240,8 @@ lowering: partial
 hgraph: partial
 
 - Writes the selections and continuations `lowering` gives for a temporal return (`emit/control.rs`).
-- Gives lowering a budget of 128 expanded passes per graph for the nested selections, so
-  eight guarded passes whose arms both continue exceed it at the loop (`RETURNING_PASSES`, `lib.rs`).
+- Its nested selections are as many as the `lowering` entry's budget admits. Under the
+  default, eight guarded passes whose arms both continue exceed it at the loop.
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial

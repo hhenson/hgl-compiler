@@ -199,6 +199,7 @@ fn marked(a: i64, b: i64) -> str => format{ticked: "!"}("{*} {*}", a, b)
 fn sampled(a: i64) -> str => format{sample: 2}("{}", a)
 fn opened() -> str => format("open {engine_time:%H:%M}")
 fn on_beat(a: i64, beat: bool) -> str => format{trigger: beat}("{}", a)
+fn beats(beat: bool) -> str => format{trigger: beat}("beat")
 
 fn watched(a: i64, beat: bool) -> i64 {
     # `hgl check --deny debug-print` rejects this call: `denied.debug_print`.
@@ -215,6 +216,7 @@ test formats {
     assert eval sampled(a: [1, 2, 3, 4]) == [_, "2", _, "4"]
     assert eval{start: @2026-01-05T09:30:00Z} opened() == ["open 09:30"]
     assert eval on_beat(a: [1, 2], beat: [_, true]) == [_, "2"]
+    assert eval beats(beat: [_, true, false]) == [_, "beat", "beat"]
     assert eval watched(a: [1], beat: [true]) == [1]
 }
 

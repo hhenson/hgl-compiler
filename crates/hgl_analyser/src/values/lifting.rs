@@ -758,7 +758,8 @@ pub(super) fn report_instance_checks(
         }
         for (index, &root) in from.iter().enumerate() {
             let told = |existing: &Diagnostic| told_at(existing, report, root);
-            if diagnostics.as_slice().iter().any(told) {
+            if let Some(index) = diagnostics.as_slice().iter().position(told) {
+                diagnostics.note(index);
                 continue;
             }
             let mut here = report.clone().with_related(report.primary, message);

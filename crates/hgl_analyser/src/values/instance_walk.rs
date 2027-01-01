@@ -29,14 +29,13 @@ use super::law_calls::{LexicalLaws, callback_law, function_laws};
 use super::part_equalities::compared_by_parts;
 use super::requirements::branch_types::{self, InstanceBranches};
 use super::requirements::instances::{
-    ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceFault, InstanceRoot,
-    Made, MakingPath, OtherRoutes, PACK_GROWTH, PackShape, Parent, RepeatedCall, ReportMark,
-    ToldPaths, answered_in, applied_in, applies_arguments, argument_fails, body_already_reported,
-    computed, contains_location, emit_instance_report, emit_label_report, given_in,
-    has_generic_value_label, instance_key, made_arguments, made_inputs, make_call,
-    name_other_routes, packs_pass_on, passes_on, past_pack_growth_limit, past_the_limit,
-    place_packs, project_members, rejected_instance, report_instance_result_uses, spread_call,
-    substitution_exceeded,
+    ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceFaults, InstanceRoot,
+    Made, MakingPath, OtherRoutes, PACK_GROWTH, PackShape, Parent, RepeatedCall, ToldPaths,
+    answered_in, applied_in, applies_arguments, argument_fails, body_already_reported, computed,
+    contains_location, emit_instance_report, emit_label_report, given_in, has_generic_value_label,
+    instance_key, made_arguments, made_inputs, make_call, name_other_routes, packs_pass_on,
+    passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
+    rejected_instance, report_instance_result_uses, spread_call, substitution_exceeded,
 };
 use super::requirements::{
     LawAnswer, all_known, default_passes_arguments, fields, line_reports, rejected_call, required,
@@ -383,7 +382,7 @@ fn walk_instances(
     };
     let mut reports = WalkReports {
         told: HashSet::new(),
-        faults: Vec::new(),
+        faults: InstanceFaults::new(),
         rejected_calls: InstanceCallRejections::default(),
         store_keys,
         diagnostics,
@@ -893,7 +892,7 @@ struct WalkReports<'a> {
     /// instance a walk follows carries the root's calls not yet told it.
     told: HashSet<(InstanceKey, Location)>,
     /// The instances that are reported, for the other routes to each (GEN-7p).
-    faults: Vec<InstanceFault>,
+    faults: InstanceFaults,
     /// The rejected calls, told after the last walk.
     rejected_calls: InstanceCallRejections,
     store_keys: StoreKeys<'a>,
@@ -1109,11 +1108,12 @@ impl InstanceWalk<'_> {
             keys: Vec::new(),
             followed: HashMap::new(),
         };
-        let mut before = ReportMark::at(all_calls, reports.diagnostics);
         while let Some(next) = walk.waiting.pop_front() {
             let (parent, making) = (next.1, next.2.clone());
             let told = RefCell::default();
+            reports.diagnostics.start_noting();
             let ended = self.judge_instance(&mut walk, next, &told, reports);
+            let noted = reports.diagnostics.noted();
             let told: ToldPaths = told.into_inner();
             if !told.is_empty() {
                 let routes = walk.other_routes();
@@ -1121,10 +1121,8 @@ impl InstanceWalk<'_> {
                     .flat_map(|parent| routes.keys_out(parent).cloned())
                     .collect();
                 let roots: Vec<_> = making.iter().map(|&root| &all_calls[root]).collect();
-                let faults =
-                    InstanceFault::of(told, &callers, &roots, &before, reports.diagnostics);
-                reports.faults.extend(faults);
-                before = ReportMark::at(all_calls, reports.diagnostics);
+                let (diagnostics, faults) = (&*reports.diagnostics, &mut reports.faults);
+                told.add_faults(&callers, &roots, &noted, diagnostics, faults);
             }
             if ended.is_break() {
                 break;

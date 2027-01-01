@@ -6,6 +6,7 @@
 use crate::INSTANCES;
 use crate::declared::{WEIGHT, argument_weight};
 use crate::substitution::Specialization;
+use hgl_diagnostics::ReportId;
 use std::borrow::Cow;
 
 use super::*;
@@ -432,8 +433,13 @@ impl InstanceChain<'_> {
                 _ => true,
             });
             for report in reports.as_slice() {
-                let untold = |path: &&Vec<_>| !told_on(diagnostics, report, path);
-                let untold: Vec<_> = paths.iter().filter(untold).cloned().collect();
+                let mut untold = Vec::new();
+                for path in &paths {
+                    match told_on(diagnostics, report, path) {
+                        Some(index) => diagnostics.note(index),
+                        None => untold.push(path.clone()),
+                    }
+                }
                 emit_instance_report(report.clone(), &untold, diagnostics);
             }
         }
@@ -613,18 +619,21 @@ pub(in crate::values) fn emit_label_report(
     diagnostics: &mut Diagnostics,
 ) {
     let untold = untold_paths(&report, paths, diagnostics);
-    for (mut here, calls) in at_outer_calls(&report, &untold, REJECTS_HERE) {
+    for (here, calls) in at_outer_calls(&report, &untold, REJECTS_HERE) {
+        let calls = calls.into_iter().flatten();
         let told = |existing: &Diagnostic| told_at(existing, &report, here.primary);
-        if let Some(index) = diagnostics.as_slice().iter().position(told) {
-            let mut told = diagnostics.remove(index);
+        let Some(index) = diagnostics.as_slice().iter().position(told) else {
+            diagnostics.emit(naming_instances(here, calls));
+            continue;
+        };
+        diagnostics.amend(index, |mut told| {
             for label in here.related {
                 if !told.related.contains(&label) {
                     told.related.push(label);
                 }
             }
-            here = told;
-        }
-        diagnostics.emit(naming_instances(here, calls.into_iter().flatten()));
+            naming_instances(told, calls)
+        });
     }
 }
 
@@ -723,12 +732,11 @@ fn drop_forwarded_repeats(diagnostics: &mut Diagnostics, report: &Diagnostic, in
     }
 }
 
-/// True when `diagnostics` tells `report` already at the call at the end of
+/// Where `diagnostics` tells `report` already at the call at the end of
 /// `path`, the one written outside every generic body (GEN-7p, ERR-9).
-fn told_on(diagnostics: &Diagnostics, report: &Diagnostic, path: &[MakingCall]) -> bool {
-    path.last().is_some_and(|call| {
-        (diagnostics.as_slice().iter()).any(|existing| told_at(existing, report, call.at))
-    })
+fn told_on(diagnostics: &Diagnostics, report: &Diagnostic, path: &[MakingCall]) -> Option<usize> {
+    let call = path.last()?;
+    (diagnostics.as_slice().iter()).position(|existing| told_at(existing, report, call.at))
 }
 
 /// Report an instance error with a label that identifies its failing source.
@@ -772,7 +780,7 @@ fn at_outer_calls<'p>(
 /// two instances that one call leads to can have the same fault. It is told
 /// once, naming both routes.
 fn emit_once<'c>(
-    mut here: Diagnostic,
+    here: Diagnostic,
     calls: impl Iterator<Item = &'c MakingCall>,
     diagnostics: &mut Diagnostics,
 ) {
@@ -784,9 +792,10 @@ fn emit_once<'c>(
     };
     let repeated = diagnostics.as_slice().iter().position(repeats);
     if let Some(index) = repeated {
-        here = diagnostics.remove(index);
+        diagnostics.amend(index, |told| naming_instances(told, calls));
+    } else {
+        diagnostics.emit(naming_instances(here, calls));
     }
-    diagnostics.emit(naming_instances(here, calls));
 }
 
 /// How a label or a note that names an instance begins. Its name and a closing
@@ -850,123 +859,53 @@ pub(in crate::values) struct RepeatedCall {
 /// An instance that is reported at one call outside every generic body.
 pub(in crate::values) struct InstanceFault {
     key: InstanceKey,
-    /// The outside call.
-    outside: Location,
-    /// The first route, from the instance out.
-    path: Vec<MakingCall>,
-    /// The code and the message of each report of the instance there.
-    reports: Vec<(Code, String)>,
+    /// The reports there that judging the instance told. Another instance can
+    /// have the same name and path, and a fault with the same message.
+    reports: Vec<ReportId>,
     /// The instances on the routes that the reports name.
     named: HashSet<InstanceKey>,
 }
+
+/// The faults told so far, by the outside call.
+pub(in crate::values) type InstanceFaults = HashMap<Location, Vec<InstanceFault>>;
 
 impl ToldPaths {
     /// Whether no report of the instance asked for a path.
     pub(in crate::values) fn is_empty(&self) -> bool {
         self.key.is_none()
     }
-}
 
-impl InstanceFault {
-    /// The faults of an instance that `told` reports gave, where `callers` are
-    /// the instances on its first route and `roots` the calls it is judged for.
-    /// `before` marks the reports there were before it was judged.
-    pub(in crate::values) fn of(
-        told: ToldPaths,
+    /// Adds the faults of the instance to `faults`. `callers` are the instances
+    /// on its first route, `roots` the calls it is judged for, and `noted` the
+    /// reports that judging it told.
+    pub(in crate::values) fn add_faults(
+        self,
         callers: &[InstanceKey],
         roots: &[&InstanceRoot],
-        before: &HashSet<ReportMark>,
+        noted: &[ReportId],
         diagnostics: &Diagnostics,
-    ) -> Vec<Self> {
-        let Some(key) = told.key else {
-            return Vec::new();
-        };
-        let fault = |path: Vec<MakingCall>| {
-            let outside = path.last()?.at;
-            let naming: Vec<_> = (diagnostics.as_slice().iter())
-                .filter(|report| is_outside(report.primary, outside, roots.iter().copied()))
-                .filter(|report| names_calls(report, &path))
-                .collect();
-            let is_new = |report: &&&Diagnostic| !before.contains(&ReportMark::of(report));
-            let mut reports: Vec<_> = naming.iter().filter(is_new).copied().collect();
-            // A report that says no more than one before it is that one.
-            if reports.is_empty() {
-                reports = naming;
-            }
-            Some(Self {
+        faults: &mut InstanceFaults,
+    ) {
+        let Some(key) = self.key else { return };
+        // A report that names no instance, such as one of a limit, is left.
+        let told: Vec<_> = (noted.iter())
+            .filter_map(|&id| Some((id, &diagnostics.as_slice()[diagnostics.index_of(id)?])))
+            .collect();
+        for path in &self.paths {
+            let Some(outer) = path.last() else { continue };
+            let here = |report: &Diagnostic| {
+                let at = report.primary;
+                let made_by = |root: &&InstanceRoot| root.at == at && root.outermost() == outer.at;
+                (at == outer.at || roots.iter().any(made_by)) && names_calls(report, path)
+            };
+            faults.entry(outer.at).or_default().push(InstanceFault {
                 key: key.clone(),
-                outside,
-                path,
-                reports: (reports.into_iter())
-                    .map(|report| (report.code.clone(), report.message.clone()))
+                reports: (told.iter())
+                    .filter(|(_, report)| here(report))
+                    .map(|&(id, _)| id)
                     .collect(),
                 named: callers.iter().chain([&key]).cloned().collect(),
-            })
-        };
-        told.paths.into_iter().filter_map(fault).collect()
-    }
-
-    /// Whether `report` is one of this fault's.
-    fn tells<'r>(
-        &self,
-        report: &Diagnostic,
-        mut roots: impl Iterator<Item = &'r InstanceRoot>,
-    ) -> bool {
-        (self.reports.iter())
-            .any(|(code, message)| (code, message) == (&report.code, &report.message))
-            && is_outside(report.primary, self.outside, &mut roots)
-            && names_calls(report, &self.path)
-    }
-}
-
-/// Whether a report at `primary` is told at the outside call `outside`: there,
-/// or at the call of one of `roots` that it makes.
-fn is_outside<'r>(
-    primary: Location,
-    outside: Location,
-    mut roots: impl Iterator<Item = &'r InstanceRoot>,
-) -> bool {
-    primary == outside || roots.any(|root| root.at == primary && root.outermost() == outside)
-}
-
-/// What tells a report from itself with more routes added, and from most
-/// others, without a copy of it.
-#[derive(PartialEq, Eq, Hash)]
-pub(in crate::values) struct ReportMark {
-    code: Code,
-    primary: Location,
-    first: Option<Location>,
-    last: Option<Location>,
-    lengths: (usize, usize),
-}
-
-impl ReportMark {
-    /// The marks of the reports told at `roots`.
-    pub(in crate::values) fn at(
-        roots: &[InstanceRoot],
-        diagnostics: &Diagnostics,
-    ) -> HashSet<Self> {
-        if diagnostics.is_empty() {
-            return HashSet::new();
-        }
-        let places: HashSet<Location> = roots
-            .iter()
-            .flat_map(|root| [root.at, root.outermost()])
-            .collect();
-        (diagnostics.as_slice().iter())
-            .filter(|report| places.contains(&report.primary))
-            .map(Self::of)
-            .collect()
-    }
-
-    /// The mark of `report`.
-    fn of(report: &Diagnostic) -> Self {
-        Self {
-            code: report.code.clone(),
-            primary: report.primary,
-            first: report.related.first().map(|label| label.location),
-            last: report.related.last().map(|label| label.location),
-            lengths: (report.related.len(), report.notes.len()),
+            });
         }
     }
 }
@@ -978,31 +917,30 @@ impl ReportMark {
 pub(in crate::values) fn name_other_routes(
     program: &Program,
     routes: &OtherRoutes<'_>,
-    faults: &mut [InstanceFault],
+    faults: &mut InstanceFaults,
     rejections: &mut InstanceCallRejections,
     diagnostics: &mut Diagnostics,
 ) {
-    if routes.repeated.is_empty() {
+    if routes.repeated.is_empty() || faults.is_empty() {
         return;
     }
-    let outside: HashSet<Location> = routes.roots.iter().map(InstanceRoot::outermost).collect();
-    for fault in faults {
-        if !outside.contains(&fault.outside) {
+    let mut seen = HashSet::new();
+    for outside in routes.roots.iter().map(InstanceRoot::outermost) {
+        if !seen.insert(outside) {
             continue;
         }
-        let added = routes.unnamed(program, fault.outside, &mut fault.named);
-        if added.is_empty() {
-            continue;
+        for fault in faults.get_mut(&outside).into_iter().flatten() {
+            let added = routes.unnamed(program, outside, &mut fault.named);
+            if added.is_empty() {
+                continue;
+            }
+            for &id in &fault.reports {
+                if let Some(index) = diagnostics.index_of(id) {
+                    diagnostics.amend(index, |report| naming_instances(report, added.iter()));
+                }
+            }
+            rejections.add_route(&fault.key, outside, &added);
         }
-        let told: Vec<usize> = (diagnostics.as_slice().iter().enumerate())
-            .filter(|(_, report)| fault.tells(report, routes.roots.iter()))
-            .map(|(index, _)| index)
-            .collect();
-        for (moved, index) in told.into_iter().enumerate() {
-            let report = diagnostics.remove(index - moved);
-            diagnostics.emit(naming_instances(report, added.iter()));
-        }
-        rejections.add_route(&fault.key, fault.outside, &added);
     }
 }
 
@@ -2386,11 +2324,15 @@ pub(in crate::values) fn answered_in(
 
 #[cfg(test)]
 mod tests {
-    use super::spread_arguments;
+    use super::{
+        InstanceCallRejections, InstanceFaults, InstanceRoot, MakingCall, OtherRoutes,
+        RepeatedCall, ToldPaths, name_other_routes, names_calls, naming_instances,
+        spread_arguments,
+    };
     use crate::hir::TypePackArgument;
     use crate::types::{Argument, GenericKind, GenericParameter, Scalar, Type};
     use crate::values::dependent_packs::PackTypes;
-    use hgl_diagnostics::Location;
+    use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
     use hgl_source::{SourceMap, Span};
     use std::cell::Cell;
 
@@ -2438,5 +2380,85 @@ mod tests {
         assert_eq!(spread_times(49).map(|given| given.len()), Some(49));
         assert_eq!(spread_times(300), None);
         assert_eq!(made.get(), 50);
+    }
+
+    /// GEN-7p (#5809): two instances can have one name, one path and the same
+    /// message, for faults at two places. Another route to one of them is added
+    /// to its own report alone.
+    #[test]
+    fn a_route_is_added_to_the_reports_of_its_own_instance() {
+        let mut sources = SourceMap::new();
+        let text = "module m\nconst fn sink() -> i64 => 0\nconst fn twin() -> i64 => 0\n\
+                    const fn root() -> i64 => 0\nconst fn right() -> i64 => 0\n";
+        let file = sources.add("m.hgl", text).unwrap();
+        let mut diagnostics = Diagnostics::new();
+        let limits = hgl_parser::Limits::default();
+        let entry = hgl_parser::Entry::SourceFile;
+        let tree = hgl_parser::parse_file(&sources, file, entry, limits, &mut diagnostics);
+        let program = crate::analyse(&[crate::ParsedFile::new(file, &tree)], &mut diagnostics);
+        // The reports below stand for those of a walk.
+        let mut diagnostics = Diagnostics::new();
+        let key = |position| {
+            program.instance_key((0, position), &[], &[], crate::InstanceInputs::default())
+        };
+        let (sink, twin, root, right) = (key(0), key(1), key(2), key(3));
+        let at = |start| Location::new(file, Span::new(start, start + 1));
+        let call = |name: &str, start| MakingCall {
+            at: at(start),
+            instance: name.to_string(),
+        };
+        let outside = at(0);
+        let roots = [InstanceRoot {
+            at: outside,
+            via: None,
+        }];
+        let path = vec![call("sink", 1), call("root", 0)];
+        let mut faults = InstanceFaults::new();
+        for (key, source) in [(&sink, 10), (&twin, 11)] {
+            diagnostics.start_noting();
+            let report = Diagnostic::error(
+                hgl_diagnostics::Category::Type,
+                Code::Local("same"),
+                outside,
+                "the same fault",
+            )
+            .with_related(at(source), "here");
+            diagnostics.emit(naming_instances(report, path.iter()));
+            let noted = diagnostics.noted();
+            let told = ToldPaths {
+                key: Some(key.clone()),
+                paths: vec![path.clone()],
+            };
+            let callers = [root.clone()];
+            told.add_faults(&callers, &[&roots[0]], &noted, &diagnostics, &mut faults);
+        }
+        let parents = [(call("root", 0), None), (call("right", 2), Some(0))];
+        let repeated = [RepeatedCall {
+            key: sink,
+            callee: (0, 0),
+            generics: Vec::new(),
+            type_packs: Vec::new(),
+            at: at(3),
+            caller: 1,
+            roots: vec![0],
+        }];
+        let routes = OtherRoutes {
+            roots: &roots,
+            parents: &parents,
+            keys: &[Some(root), Some(right)],
+            repeated: &repeated,
+        };
+        let rejections = &mut InstanceCallRejections::default();
+        name_other_routes(&program, &routes, &mut faults, rejections, &mut diagnostics);
+        assert_eq!(diagnostics.len(), 2);
+        for (source, routed) in [(10, true), (11, false)] {
+            let of_source = |report: &&Diagnostic| report.related[0].location == at(source);
+            let report = diagnostics.as_slice().iter().find(of_source).unwrap();
+            assert_eq!(
+                names_calls(report, &[call("right", 2)]),
+                routed,
+                "{report:?}"
+            );
+        }
     }
 }
