@@ -41,16 +41,11 @@ fn a_struct_of_a_channel_is_named_without_a_bundle() {
     assert!(!types.contains("native_bundle<"), "{types}");
 }
 
-/// TYPE-9, TYPE-3, GEN-10, CSVC-6: each other reason for no bundle leaves
-/// the struct its name: an optional id, a window maximum computed from a
-/// parameter, a type pack beside a generic value.
+/// TYPE-9, TYPE-3, GEN-10: a computed window maximum or a pack beside
+/// a generic value leaves the struct its name even without a bundle.
 #[test]
 fn a_struct_without_a_bundle_is_named() {
     for (declared, arguments) in [
-        (
-            "struct S {\n    client: requestor_id\n    last: request_id?\n}",
-            "",
-        ),
         (
             "struct S<N> { cells: tuple<i64, rolling_window<i64, N + 1, 1>> }",
             "<N_p_>",
@@ -119,6 +114,8 @@ fn a_self_holding_abstract_struct_has_no_scalar_written() {
 #[test]
 fn a_struct_with_a_bundle_is_named_once() {
     for declared in [
+        // CSVC-6, TYPE-14: service IDs also have a bundle form when optional.
+        "struct S {\n    client: requestor_id\n    last: request_id?\n}",
         "struct S { size: i64 }",
         "struct S { }",
         "struct S { unit: tuple<> }",

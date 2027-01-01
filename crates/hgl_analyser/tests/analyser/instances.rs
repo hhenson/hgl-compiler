@@ -165,8 +165,9 @@ fn a_request_works_out_the_defaults_it_takes() {
         "operator op<T, const size: i64 = 3>(x: list<T, size>) -> result<list<T, size>, error>\n",
         "impl const fn op<T, const size: i64 = 5>(x: list<T, size>) -> list<T, size> => x\n",
     );
+    // GEN-6b: both declarations agree on the nullable input.
     let nullable = concat!(
-        "operator op<T, const n: i64 = 3>(x: T, y: T) -> T?\n",
+        "operator op<T, const n: i64 = 3>(x: T, y: T?) -> T?\n",
         "impl const fn op<U, const n: i64>(x: U, y: U?) -> U requires U in {i64} => x\n",
     );
     // GEN-15: the operator's `requires` reads a parameter the candidate
