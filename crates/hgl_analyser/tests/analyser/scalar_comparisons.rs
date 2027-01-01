@@ -400,6 +400,208 @@ fn a_comparison_with_no_known_outcome_is_no_constant() {
     }
 }
 
+/// The codes that `text` is rejected with.
+fn codes(text: &str) -> Vec<String> {
+    let checked = case(text);
+    (checked.findings.iter())
+        .map(|finding| finding.code.clone())
+        .collect()
+}
+
+/// GEN-8c, GEN-2d.7, OPS-12: nor does one that reaches the parameter through
+/// another parameter or a default. The comparison is of a type of the
+/// program's own.
+#[test]
+fn a_comparison_with_no_outcome_is_none_through_a_parameter_or_a_default() {
+    let native = "native impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult
+const fn told<const B: bool>() -> bool => B
+const fn defaulted<const N: Tone, const B: bool = N < Tone.light>() -> bool => B
+";
+    let rejected = [
+        "const fn indirect<const N: Tone>() -> bool => told<(N < Tone.light)>()
+const fn calls() -> bool => indirect<Tone.dark>()
+",
+        "const fn calls() -> bool => defaulted<Tone.dark>()\n",
+        "const fn outer<const N: Tone>() -> bool => defaulted<N>()
+const fn calls() -> bool => outer<Tone.dark>()
+",
+        "struct Toned<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn calls() -> i64 => Toned(value: 1).value
+",
+        "struct Bare<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn calls(x: Bare) -> i64 => 1
+",
+        "operator toned<const N: Tone>(x: i64) -> bool
+impl const fn toned<const N: Tone, const B: bool = N < Tone.light>(x: i64) -> bool => B
+const fn calls() -> bool => toned(1, N: Tone.dark)
+",
+        // GEN-6g: the operator alone declares the parameter.
+        "operator toned<const N: Tone, const B: bool = N < Tone.light>(x: i64) -> bool
+impl const fn toned<const N: Tone>(x: i64) -> bool => true
+const fn calls() -> bool => toned(1, N: Tone.dark)
+",
+        // UNIT-8: the call decides the type that the default is judged in.
+        "const fn typed<T, const B: T = Tone.dark < Tone.light>() -> T => B
+const fn calls() -> bool => typed<bool>()
+",
+        "operator own<T>(x: T) -> T
+impl const fn own<T, const B: T = Tone.dark < Tone.light>(x: T) -> T => B
+const fn calls() -> bool => own(true)
+",
+        "operator theirs<T, const B: T = Tone.dark < Tone.light>(x: T) -> T
+impl const fn theirs<T, const B: T>(x: T) -> T => B
+const fn calls() -> bool => theirs(true)
+",
+        // GEN-2d.8: one that no call decides is reported where it is declared.
+        "const fn fixed<const B: bool = Tone.dark < Tone.light>() -> bool => B
+const fn calls() -> bool => fixed()
+",
+    ];
+    let other: Vec<_> = (rejected.iter())
+        .map(|text| (text, codes(&format!("{native}{text}"))))
+        .filter(|(_, codes)| *codes != ["type/generic.argument_constant"])
+        .collect();
+    assert!(other.is_empty(), "{other:#?}");
+    // EXPR-6: `true ||` does not evaluate the comparison.
+    let skipped = format!(
+        "{native}const fn either<const S: bool, const N: Tone, const B: bool = S || N < Tone.light>() -> bool => B
+const fn calls() -> bool => either<true, Tone.dark>()
+"
+    );
+    assert_eq!(codes(&skipped), NONE, "{skipped}");
+}
+
+/// EXPR-6, GEN-7l: where a parameter of the enclosing function decides whether
+/// the comparison is evaluated, each instance judges it.
+#[test]
+fn an_instance_decides_whether_a_comparison_with_no_outcome_is_skipped() {
+    let compares = "S || (Tone.dark < Tone.light)";
+    let bodies = [
+        // The candidate's own default.
+        format!(
+            "operator toned<const S: bool>(x: i64) -> bool
+impl const fn toned<const S: bool, const B: bool = {compares}>(x: i64) -> bool => B
+const fn outer<const Skip: bool>() -> bool => toned(1, S: Skip)
+"
+        ),
+        // The operator's, which the candidate does not declare.
+        format!(
+            "operator toned<const S: bool, const B: bool = {compares}>(x: i64) -> bool
+impl const fn toned<const S: bool>(x: i64) -> bool => true
+const fn outer<const Skip: bool>() -> bool => toned(1, S: Skip)
+"
+        ),
+        // A function's.
+        format!(
+            "const fn either<const S: bool, const B: bool = {compares}>() -> bool => B
+const fn outer<const Skip: bool>() -> bool => either<Skip>()
+"
+        ),
+    ];
+    let mut other = Vec::new();
+    for body in &bodies {
+        for (skip, expected) in [("true", ""), ("false", "type/generic.argument_constant")] {
+            let found = codes(&format!(
+                "native impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult
+{body}const fn calls() -> bool => outer<{skip}>()
+"
+            ));
+            if found.join(" ") != expected {
+                other.push((body, skip, expected, found));
+            }
+        }
+    }
+    assert!(other.is_empty(), "{other:#?}");
+}
+
+/// GEN-2d, OPS-12: the defaults of a struct named bare, and what its `requires`
+/// equates, compare by the declared candidate in whatever order the parameters
+/// stand.
+#[test]
+fn a_bare_struct_takes_a_scoped_comparison_from_a_default_or_an_equality() {
+    for (declared, applied) in [
+        (
+            "<const B: bool = N < Tone.light, const N: Tone = Tone.dark>",
+            "<false, Tone.dark>",
+        ),
+        (
+            "<const C: bool = !B, const B: bool = N < Tone.light, const N: Tone = Tone.dark>",
+            "<true, false, Tone.dark>",
+        ),
+        // The equality binds B before any default is taken.
+        (
+            "<const B: bool = true> requires B == (Tone.dark < Tone.light)",
+            "<false>",
+        ),
+        // B and C wait for each other, and the equality for N.
+        (
+            "<const B: bool = C, const C: bool = B, const N: Tone = Tone.dark> \
+             requires B == (N < Tone.light)",
+            "<false, false, Tone.dark>",
+        ),
+    ] {
+        let text = format!(
+            "impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .greater
+struct Bare{declared} {{ value: i64 }}
+const fn keep(x: Bare) -> Bare{applied} => x
+const fn held(x: Bare{applied}) -> i64 {{
+    let y: Bare = x
+    return y.value
+}}
+"
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// GEN-7l, ERR-9, OPS-12: the declared candidate decides which entry a size
+/// reads, and the size fails with the one it takes, or where there is none
+/// (EXPR-7). A size admits no `if` (UNIT-13), so a dictionary selects here.
+#[test]
+fn a_size_that_a_scoped_comparison_selects_reports_its_failure() {
+    let size = "PRESENT[N > Tone.light]";
+    let window = |size: &str| {
+        format!(
+            "struct Recent<const N: Tone> {{ ticks: rolling_window<i64, {size}> }}
+fn calls(x: Recent<Tone.dark>) {{}}
+"
+        )
+    };
+    let other: Vec<_> = [
+        format!(
+            "native const fn sized<const N: Tone>() -> list<i64, {size}>
+const fn calls() -> i64 {{
+    let x = sized<Tone.dark>()
+    return 1
+}}
+"
+        ),
+        format!(
+            "struct Row<const N: Tone> {{ items: list<i64, {size}> }}
+fn calls(x: Row<Tone.dark>) {{}}
+"
+        ),
+        window(size),
+        window("(1 // WIDTHS[N > Tone.light])"),
+    ]
+    .iter()
+    .flat_map(|text| {
+        [("less", ""), ("greater", "type/constant.failure")].map(|(outcome, expected)| {
+            let found = codes(&format!(
+                "const WIDTHS: dict<bool, i64> = {{true: 0, false: 1}}
+const PRESENT: dict<bool, i64> = {{false: 1}}
+impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .{outcome}
+{text}"
+            ));
+            (outcome, text.clone(), expected, found.join(" "))
+        })
+    })
+    .filter(|(_, _, expected, found)| found != expected)
+    .collect();
+    assert!(other.is_empty(), "{other:#?}");
+}
+
 /// A tuple's position with no `compare_`, so that core declares none for the
 /// tuple (OPS-14), and two strings that the program's candidate has equal.
 const SAME_TEXT: &str = "enum Marker { ready }
