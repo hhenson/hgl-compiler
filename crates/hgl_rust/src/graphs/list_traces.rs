@@ -7,6 +7,7 @@
 //!                                                ListEdit::Delta(ListDelta { .. })
 //! ```
 
+use hgl_analyser::Type;
 use hgl_analyser::hir::{Cell, Expr};
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::simple::{self, Positions};
@@ -27,16 +28,21 @@ impl Writer<'_> {
             self.decline(replayed.at, "a trace that is not written out");
             return String::new();
         };
-        let cells = self.list_cells(cells, start);
+        let cells = self.list_cells(cells, &replayed.ty, start);
         format!("wiring.replay_list::<{element}>(vec![{cells}])")
     }
 
     /// The cells of such a trace that publish, each with its time: to be published, or to
-    /// be compared with what was.
-    pub(super) fn list_cells(&mut self, cells: &[Cell], start: i64) -> String {
-        let cells = self.each_cell(cells, start, simple::positions, |writer, positions, _| {
-            writer.list_edit(positions)
-        });
+    /// be compared with what was. `ty` is the type of the list.
+    pub(super) fn list_cells(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
+        let plain = crate::nodes::ordinary_type(self.lowered.program, ty);
+        let cells = self.each_cell(
+            (cells, plain.as_deref()),
+            start,
+            simple::positions,
+            |writer, positions, _| writer.list_edit(positions),
+            |whole| format!("{PATH}::ListEdit::Whole({whole})"),
+        );
         timed(&cells)
     }
 

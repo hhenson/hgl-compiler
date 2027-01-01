@@ -28,7 +28,7 @@ use hgl_lower::Lowered;
 use hgl_lower::choice::Choice;
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::selection::{Form, Key};
-use hgl_lower::simple::{self, Leaf, Leaves, Simple};
+use hgl_lower::simple::{self, Leaf, Simple};
 use hgl_lower::types::{ancestors, field_of, fields_of};
 use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
@@ -48,11 +48,14 @@ const ORDINARY: &str = "an ordinary value as a connection";
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
 
-/// A composite trace cell with its publication form and resolved time.
-struct PartCell<'a> {
-    time: i64,
+/// The Rust of each leaf that a cell gives, with the way that leads to it.
+type Leaves = Vec<(Vec<String>, String)>;
+
+/// A composite trace cell with its publication form and the Rust of its time.
+struct PartCell {
+    time: String,
     at: Location,
-    leaves: Leaves<'a>,
+    leaves: Leaves,
     delta: bool,
 }
 
@@ -776,19 +779,17 @@ impl Writer<'_> {
         let mut published = Columns::new();
         for PartCell { time, leaves, .. } in self.replay_cells(replayed, ty, start) {
             for (path, leaf) in leaves {
-                published.entry(path).or_default().push((time, leaf));
+                published
+                    .entry(path)
+                    .or_default()
+                    .push((time.clone(), leaf));
             }
         }
         self.replayed(ty, at, &mut Vec::new(), &published)
     }
 
     /// CEVAL-1. Only written traces can supply replay wires.
-    fn replay_cells<'t>(
-        &mut self,
-        replayed: &'t Replayed,
-        ty: &Type,
-        start: i64,
-    ) -> Vec<PartCell<'t>> {
+    fn replay_cells(&mut self, replayed: &Replayed, ty: &Type, start: i64) -> Vec<PartCell> {
         let Trace::Cells(cells) = &replayed.trace else {
             self.decline(replayed.at, "a trace that is not written out");
             return Vec::new();
@@ -798,12 +799,8 @@ impl Writer<'_> {
 
     /// TST-4, TST-5. Replay needs only the published leaves. An expectation
     /// must also distinguish an empty child update from an omitted child.
-    fn trace_leaves<'t>(
-        &mut self,
-        ty: &Type,
-        value: &'t Expr,
-        usage: TraceUse,
-    ) -> Option<Leaves<'t>> {
+    fn trace_leaves(&mut self, ty: &Type, value: &Expr, usage: TraceUse) -> Option<Leaves> {
+        let value_at = value.at;
         let leaves = simple::leaves(self.lowered.program, ty, value)?;
         if matches!(usage, TraceUse::Expected)
             && let Some(at) = leaves.empty_child
@@ -811,17 +808,77 @@ impl Writer<'_> {
             self.decline(at, "an empty nested delta in a trace expectation");
             return None;
         }
-        Some(leaves.paths)
+        let mut written = Leaves::new();
+        for (mut path, leaf) in leaves.paths {
+            let text = match leaf {
+                Leaf::Simple(value) => self.value(Some(value), value_at),
+                Leaf::Text(text) => format!("{text:?}.into()"),
+                Leaf::Computed(given) => {
+                    let given = simple::payload(given);
+                    let mut parts = Leaves::new();
+                    self.spread(&given.ty, String::new(), &mut path, &mut parts)?;
+                    // EXPR-2. It is evaluated once, however many parts it has.
+                    let name = self.worked_out(&given, &given.ty)?;
+                    let parts = parts.into_iter().map(|(path, way)| {
+                        let clone = if way.is_empty() { "" } else { ".clone()" };
+                        (path, format!("{name}{way}{clone}"))
+                    });
+                    written.extend(parts);
+                    continue;
+                }
+            };
+            written.push((path, text));
+        }
+        Some(written)
+    }
+
+    /// TYPE-5. The Rust that leads from an ordinary value of `ty` to each scalar in it, in
+    /// `found`: `path` leads to the value in the cell, and `way` from the whole value that
+    /// the test works out. `None` for a type that is no scalar and has no such parts.
+    fn spread(
+        &self,
+        ty: &Type,
+        way: String,
+        path: &mut Vec<String>,
+        found: &mut Leaves,
+    ) -> Option<()> {
+        if scalar_type(ty).is_some() {
+            found.push((path.clone(), way));
+            return Some(());
+        }
+        let parts = match ty {
+            Type::Tuple(_)
+            | Type::List { .. }
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => self.parts_of(ty),
+            _ => return None,
+        };
+        if parts.is_empty() {
+            return None;
+        }
+        for (place, (name, part)) in parts.into_iter().enumerate() {
+            let step = match ty {
+                // A fixed list is a `Vec` in value code.
+                Type::List { .. } => format!("[{place}]"),
+                _ => composites::member(place),
+            };
+            path.push(name);
+            self.spread(&part, format!("{way}{step}"), path, found)?;
+            path.pop();
+        }
+        Some(())
     }
 
     /// TST-5 to TST-7. Skip holes and resolve each written publication once.
-    fn cells_of<'t>(
+    fn cells_of(
         &mut self,
-        cells: &'t [Cell],
+        cells: &[Cell],
         ty: &Type,
         start: i64,
         usage: TraceUse,
-    ) -> Vec<PartCell<'t>> {
+    ) -> Vec<PartCell> {
         let mut published = Vec::new();
         for (index, cell) in (0..).zip(cells) {
             let Some(value) = &cell.value else {
@@ -911,7 +968,7 @@ impl Writer<'_> {
         } in self.replay_cells(replayed, whole, start)
         {
             let leaves = leaves.into_iter().collect();
-            match self.plain(whole, &mut Vec::new(), &leaves, at) {
+            match self.plain(whole, &mut Vec::new(), &leaves) {
                 Some(text) => {
                     let _ = write!(written, "({time}, {text}), ");
                 }
@@ -927,17 +984,15 @@ impl Writer<'_> {
         &mut self,
         ty: &Type,
         path: &mut Vec<String>,
-        leaves: &HashMap<Vec<String>, Leaf<'_>>,
-        at: Location,
+        leaves: &HashMap<Vec<String>, String>,
     ) -> Option<String> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
             let part = if scalar_type(&ty).is_some() {
-                let leaf = leaves.get(path)?;
-                self.leaf(leaf, at)
+                leaves.get(path)?.clone()
             } else {
-                self.plain(&ty, path, leaves, at)?
+                self.plain(&ty, path, leaves)?
             };
             path.pop();
             parts.push(part);
@@ -957,12 +1012,15 @@ impl Writer<'_> {
         ty: &Type,
         start: i64,
         usage: TraceUse,
-    ) -> Vec<(i64, String)> {
+    ) -> Vec<(String, String)> {
         const EDIT: &str = "::hgl_engine::collections::EntriesEdit";
         let Some(held) = Entries::held(self.lowered.program, ty) else {
             unreachable!("the caller asked what its entries are");
         };
-        self.edits(cells, ty, start, |writer, entries, whole| {
+        let plain = Entries::of(self.lowered.program, ty).map(|entries| entries.value());
+        let made = |whole: &str| format!("{EDIT}::Whole({whole})");
+        let cells = (cells, plain.as_deref());
+        let edit = |writer: &mut Self, entries: simple::Entries<'_>, whole: bool| {
             let mut given = Vec::new();
             for (key, value) in entries.changed {
                 let key = writer.held_literal(key);
@@ -972,9 +1030,9 @@ impl Writer<'_> {
                     let leaves = leaves.into_iter().collect();
                     let path = &mut Vec::new();
                     if whole {
-                        writer.plain(held, path, &leaves, value.at)
+                        writer.plain(held, path, &leaves)
                     } else {
-                        Some(writer.moved(held, path, &leaves, value.at))
+                        Some(writer.moved(held, path, &leaves))
                     }
                 });
                 match entry {
@@ -994,7 +1052,8 @@ impl Writer<'_> {
                 "{EDIT}::Delta(::hgl_engine::collections::DictDelta {{ updated: vec![{given}], \
                  removed: {removed} }})"
             )
-        })
+        };
+        self.edits(cells, ty, start, edit, made)
     }
 
     /// The replay of such a trace.
@@ -1016,16 +1075,14 @@ impl Writer<'_> {
         &mut self,
         ty: &Type,
         path: &mut Vec<String>,
-        leaves: &HashMap<Vec<String>, Leaf<'_>>,
-        at: Location,
+        leaves: &HashMap<Vec<String>, String>,
     ) -> String {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
             let part = if scalar_type(&ty).is_none() {
-                self.moved(&ty, path, leaves, at)
+                self.moved(&ty, path, leaves)
             } else if let Some(leaf) = leaves.get(path) {
-                let leaf = self.leaf(leaf, at);
                 format!("{PATH}::Moved::Given({leaf})")
             } else {
                 format!("{PATH}::Moved::Kept")
@@ -1081,8 +1138,8 @@ impl Writer<'_> {
             let leaves = leaves.into_iter().collect();
             let mut path = Vec::new();
             let (kind, data) = if delta {
-                ("delta", self.moved(ty, &mut path, &leaves, at))
-            } else if let Some(whole) = self.plain(ty, &mut path, &leaves, at) {
+                ("delta", self.moved(ty, &mut path, &leaves))
+            } else if let Some(whole) = self.plain(ty, &mut path, &leaves) {
                 ("whole", whole)
             } else {
                 self.decline(at, NO_LITERAL);
@@ -1170,21 +1227,13 @@ impl Writer<'_> {
         }
     }
 
-    /// A literal of a trace.
-    fn leaf(&mut self, leaf: &Leaf<'_>, at: Location) -> String {
-        match leaf {
-            Leaf::Simple(value) => self.value(Some(*value), at),
-            Leaf::Text(text) => format!("{text:?}.into()"),
-        }
-    }
-
     /// The replay of the composite `ty`, to which `path` leads in the trace's.
     fn replayed(
         &mut self,
         ty: &Type,
         at: Location,
         path: &mut Vec<String>,
-        published: &Columns<'_>,
+        published: &Columns,
     ) -> String {
         // Paths with the same prefix are adjacent in the ordered map.
         let first = published.range(path.clone()..).next();
@@ -1213,8 +1262,7 @@ impl Writer<'_> {
                 let mut cells = Vec::new();
                 if let Some(column) = published.get(path) {
                     for (time, leaf) in column {
-                        let value = self.leaf(leaf, at);
-                        cells.push(format!("({time}, {value})"));
+                        cells.push(format!("({time}, {leaf})"));
                     }
                 }
                 let leaf = self.scalar(&ty, at);
@@ -1294,4 +1342,4 @@ fn identity(program: &Program, ty: &Type) -> String {
 }
 
 /// TST-7. Each scalar path and the cells that publish it, in trace order.
-type Columns<'a> = BTreeMap<Vec<String>, Vec<(i64, Leaf<'a>)>>;
+type Columns = BTreeMap<Vec<String>, Vec<(String, String)>>;

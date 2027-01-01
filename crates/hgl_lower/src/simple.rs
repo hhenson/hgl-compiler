@@ -60,10 +60,30 @@ pub fn nullable_payload(value: &Expr) -> Option<Expr> {
         ExprKind::Delta { arguments } => &arguments.first()?.value,
         _ => value,
     };
-    (!null(value)).then(|| Expr {
+    (!null(value)).then(|| payload(value))
+}
+
+/// TYPE-14. `value` as its own type has it, where its place takes a nullable of that.
+pub fn payload(value: &Expr) -> Expr {
+    Expr {
         widened: false,
         ..value.clone()
-    })
+    }
+}
+
+/// TST-3, TST-5, TST-7. A value of a trace, or the time of a cell, as value code of the
+/// test whose `locals` those are: for one that is no literal. The cell keeps the typed
+/// expression beside it.
+pub fn worked_out(
+    lowered: &crate::Lowered,
+    locals: &[hgl_analyser::hir::Local],
+    value: &Expr,
+) -> (Vec<crate::nodes::Local>, crate::code::Value) {
+    let body = hgl_analyser::hir::Body {
+        locals: locals.to_vec(),
+        statements: Vec::new(),
+    };
+    crate::code::isolated(lowered, &body, value)
 }
 
 /// A leaf of a composite that is written out: a part of a scalar type.
@@ -73,6 +93,9 @@ pub enum Leaf<'a> {
     Simple(Simple),
     /// A `str` literal, escapes decoded (LEX-8).
     Text(&'a str),
+    /// A value that the test works out: that of a scalar part, or of a part that has
+    /// parts itself, whose way then leads to the whole of it ([`worked_out`]).
+    Computed(&'a Expr),
 }
 
 /// The leaves of one cell, each with the way that leads to it, the outermost
@@ -92,8 +115,9 @@ pub struct CellLeaves<'a> {
 /// The leaves that `value`, a cell of the trace of a struct, a tuple or a fixed
 /// list, publishes. `of` is the type of the trace. A whole value gives every leaf
 /// of `of`, and the fields of its own struct beside them (TIME-9a.1, TYPE-5), and
-/// a delta those that it names (TYPE-16). `None` where a part of it is not
-/// written out, and for a delta that takes a value away.
+/// a delta those that it names (TYPE-16). A part that is no literal is a
+/// [`Leaf::Computed`], and so is a whole `value` that is none, whose way is empty.
+/// `None` for a delta that takes a value away, and for a null where a scalar is.
 pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellLeaves<'a>> {
     let parts: Vec<(String, Type, &'a Expr)> = match (&value.kind, of) {
         (ExprKind::Tuple(entries), Type::Tuple(positions)) if entries.len() == positions.len() => {
@@ -136,12 +160,11 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
                 .map(|(place, (entry, ty))| (place.to_string(), ty.clone(), entry))
                 .collect()
         }
-        (ExprKind::Construct { arguments, .. }, _) => {
-            let fields = fields_of(program, &value.ty)?;
-            // TYPE-5: a default that a whole value takes is evaluated, not written.
-            if arguments.len() != fields.len() {
-                return None;
-            }
+        // TYPE-5: a default that a whole value takes is evaluated, not written.
+        (ExprKind::Construct { arguments, .. }, _)
+            if let Some(fields) = fields_of(program, &value.ty)
+                && arguments.len() == fields.len() =>
+        {
             named(fields, arguments)?
         }
         (ExprKind::Delta { arguments }, _) => {
@@ -150,7 +173,13 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
             fields.retain(|(_, _, field)| !null(field));
             fields
         }
-        _ => return None,
+        _ if null(value) => return None,
+        _ => {
+            return Some(CellLeaves {
+                paths: vec![(Vec::new(), Leaf::Computed(value))],
+                empty_child: None,
+            });
+        }
     };
     let mut found = CellLeaves::default();
     for (name, ty, given) in parts {
@@ -171,11 +200,11 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
             ExprKind::Literal(Value::Str(text)) => Leaf::Text(text),
             _ => {
                 // TYPE-16i: a delta takes a field's value as a nullable.
-                let given = Expr {
-                    widened: false,
-                    ..given.clone()
-                };
-                Leaf::Simple(fitted_literal(&given).filter(|value| *value != Simple::Null)?)
+                match fitted_literal(&payload(given)) {
+                    Some(Simple::Null) => return None,
+                    Some(value) => Leaf::Simple(value),
+                    None => Leaf::Computed(given),
+                }
             }
         };
         found.paths.push((vec![name], leaf));
@@ -498,10 +527,6 @@ impl crate::statement::Ordinary {
         if !self.inside.is_empty() {
             return None;
         }
-        let body = hgl_analyser::hir::Body {
-            locals: locals.to_vec(),
-            statements: Vec::new(),
-        };
-        Some(crate::code::isolated(lowered, &body, &self.value))
+        Some(worked_out(lowered, locals, &self.value))
     }
 }

@@ -192,7 +192,7 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
             "15: an `if` that gives a connection of `Shape`",
             "16: the type `list<Round>`",
             "18: the record of a result of type `Shape`",
-            "19: a cell of a trace that is no literal",
+            "19: the record of a result of type `Shape`",
         ]
     );
 }
