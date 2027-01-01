@@ -2,6 +2,8 @@
 
 #include <hglrt/key_sets.h>
 
+#include "map_entries.h"
+
 #include <hgraph/types/subgraph_wiring.h>
 #include <hgraph/types/time_series/ts_delta.h>
 
@@ -109,6 +111,11 @@ struct MapSplit {
         const hgraph::TSDInputView& entries = source;
         const hgraph::TSDOutputView& result = out;
         const bool rebound = source.base().delta_is_sampled_rebind();
+        // MAP-7, CTRL-13: the old endpoint can lose a key before the switch.
+        // Compare the new membership with the slots the map actually holds.
+        if (source.valid() && (rebound || keys.base().delta_is_sampled_rebind())) {
+            keyed_detail::drop_absent(out.base(), entries);
+        }
         if (!source.valid() && !entries.empty()) {
             keyed_detail::forward_silent(out.base(), source.base(), keys);
         } else if (source.valid() && (rebound || (!out.valid() && result.empty()))) {
@@ -124,6 +131,12 @@ struct MapSplit {
         } else {
             // END-2, END-5: ordinary writes tick only the changed entries.
             keyed_detail::forward_map_entry(out.base(), source.base());
+            // A newly selected map can publish its own sparse delta. Once
+            // arrivals are in place, even a one-for-one exchange exposes
+            // a missed departure as an extra slot (MAP-7).
+            if (result.size() > entries.size()) {
+                keyed_detail::drop_absent(out.base(), entries);
+            }
         }
     }
 };
