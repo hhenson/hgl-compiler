@@ -314,7 +314,9 @@ driver writes the names and the lines of the source
 (`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
 (`runtime/rust/test_host`) has the same command line and results file, but its
 lines are those of the HGL source, and it writes cells of scalars, of enums, of sets and
-dictionaries of scalars and of dictionaries of structs, tuples and fixed lists only.
+dictionaries of scalars, of structs, tuples and fixed lists, of dictionaries of these,
+and of an `atomic` struct, tuple or list, of a fixed length or not, whose parts have a
+text here.
 A test with a result of another type is `not run`.
 
 ### A trace on the hgl-rust target
@@ -334,7 +336,11 @@ microseconds, and values:
   it is, an equal one too (CEVAL-3). An empty list makes no cycle.
 - Two traces with a value at one time make one cycle.
 - The trace of a struct is one list for each field that its declared type has, down
-  to the scalars. A cell gives a value to each field that it names (TST-5).
+  to the scalars. A cell gives a value to each field that it names (TST-5). A whole
+  value gives null to an optional field that it leaves out (TYPE-5), and a null in a
+  delta is no update (TYPE-16).
+- That of an `atomic` struct, tuple or list, of a fixed length or not, is one list of
+  whole values (TYPE-9).
 - The trace of a set or a dictionary of scalars is given to `Wiring::replay_edits`.
   Each cell is an edit: a whole value or a change (TST-5, TYPE-16). It publishes the
   net change of what the source holds (TIME-7). So a set given the members that it

@@ -542,7 +542,8 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 # Without a base, each builds every test, so the limits are those of the plain steps. A change
 # that edits no such file waits for main. No step of tests.toml runs the archives yet: a Ready
 # builds with main's recipe, so these steps have to be on main before one that unpacks them.
-# For the same reason a branch without build-changed-runtime fails here until it takes main in.
+# For the same reason a branch from before #5317 comes here without build-changed-runtime: what
+# follows the `if` builds every test for it. Remove that once no such branch is open.
 [[step]]
 name = "runtime-changed"
 compile = "build"
@@ -552,7 +553,15 @@ paths = [
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
 ]
 cxx_cache = { source = "ccache-linux", mode = "plain" }
-run = "sh scripts/pack/build-changed-runtime cpp-changed"
+run = '''
+set -eu
+if [ -f scripts/pack/build-changed-runtime ]; then exec sh scripts/pack/build-changed-runtime cpp-changed; fi
+export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}" PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+cmake --fresh -S runtime/hgraph -B "$HGL_AI_BUILD_DIR/cpp-changed" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
+  -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
+cmake --build "$HGL_AI_BUILD_DIR/cpp-changed"
+"$HGL_AI_BUILD_DIR/pack-runtime" cpp-changed
+'''
 platforms = ["linux"]
 env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 cargo_group = "cpp-changed"
@@ -574,7 +583,15 @@ paths = [
     "scripts/pack/build-changed-runtime", "scripts/pack/changed-runtime-tests",
 ]
 cxx_cache = { source = "ccache-macos", mode = "plain" }
-run = "sh scripts/pack/build-changed-runtime cpp-macos-changed"
+run = '''
+set -eu
+if [ -f scripts/pack/build-changed-runtime ]; then exec sh scripts/pack/build-changed-runtime cpp-macos-changed; fi
+export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}" PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+cmake --fresh -S runtime/hgraph -B "$HGL_AI_BUILD_DIR/cpp-macos-changed" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
+  -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3"
+cmake --build "$HGL_AI_BUILD_DIR/cpp-macos-changed"
+"$HGL_AI_BUILD_DIR/pack-runtime" cpp-macos-changed
+'''
 platforms = ["macos"]
 env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS" }
 cargo_group = "cpp-changed"
