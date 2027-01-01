@@ -834,4 +834,7 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
             }
         }
     }
+    // A landing group runs none of them, and is known as in the other pull-request steps.
+    let script = include_str!("../../../scripts/pack/build-changed-runtime");
+    assert!(script.contains(&format!("if {}; then", crate::pr_steps::GROUP)));
 }

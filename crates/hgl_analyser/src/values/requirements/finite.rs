@@ -857,7 +857,7 @@ impl FiniteDomain {
 /// UNIT-13), and so two instances of a generic declaration (GEN-13). The
 /// body is checked under each (GEN-7): `positive<1.0 / M>` holds for
 /// `M = 0.0` and fails for `M = -0.0`.
-fn admitted_identities(choices: Vec<Argument>) -> Vec<Argument> {
+pub(in crate::values) fn admitted_identities(choices: Vec<Argument>) -> Vec<Argument> {
     let mut admitted = choices;
     let mut opposite = Vec::new();
     for choice in &admitted {

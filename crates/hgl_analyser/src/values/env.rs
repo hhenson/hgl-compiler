@@ -216,6 +216,17 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Supplies the type packs of an instance (GEN-7e, GEN-17).
+    pub(super) fn with_type_packs(self, packs: &'a PackTypes<'a>) -> Self {
+        Self {
+            inputs: InstanceInputs {
+                type_packs: Some(packs),
+                ..self.inputs
+            },
+            ..self
+        }
+    }
+
     /// True when a body read in `other` reads as one read in this: the
     /// same declaration, anonymous scope and inputs, the instance's or a
     /// trial's arguments compared by value (GEN-3, GEN-7), the rest by
