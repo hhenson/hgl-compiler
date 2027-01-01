@@ -14,6 +14,7 @@ mod branches;
 mod capabilities;
 mod captures;
 mod composites;
+mod hooks;
 mod keyed;
 mod lines;
 mod maps;
