@@ -2210,9 +2210,9 @@ pub(super) fn collected(pattern: &Type, value: &Expr, actual: Type) -> Type {
 }
 
 /// True when a type is known all the way down: no part of it is
-/// `Type::Unknown`.
+/// `Type::Unknown` or `Type::Hole`.
 pub(super) fn whole(ty: &Type) -> bool {
-    !ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+    !ty.holds_unsolved()
 }
 
 /// ERR-9: only a missing type suppresses further checking.
@@ -3139,5 +3139,20 @@ impl<'a> Typer<'a> {
             "FN-17",
         );
         self.report_conversion_failure(report, expected.types().chain(actual.types()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A type still to be inferred is no more known than one that was reported.
+    #[test]
+    fn a_type_with_a_hole_is_not_whole() {
+        for open in [Type::Unknown, Type::Hole] {
+            assert!(!whole(&open), "{open:?}");
+            assert!(!whole(&Type::Set(Box::new(open.clone()))), "{open:?}");
+        }
+        assert!(whole(&Type::Set(Box::new(Type::Scalar(Scalar::I64)))));
     }
 }

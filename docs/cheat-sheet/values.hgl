@@ -1781,6 +1781,18 @@ test comparison_order {
     assert OrderedPart(value: Account(id: 7)) == OrderedPart(value: Account(id: 7))
 }
 
+# OPS-12, TST-1: a comparison of constants uses the test's own candidate.
+# Core's `==` of two numbers is more specific than one that reads `compare_`.
+enum Marker { ready }
+
+test scoped_constant_comparison {
+    impl const fn compare_(a: i64, b: i64) -> CmpResult => .greater
+    impl const fn compare_(a: str, b: str) -> CmpResult => .equivalent
+    assert !account_match<(1 < 2)>()
+    assert account_match<(1 == 1)>()
+    assert account_match<(("a", Marker.ready) == ("b", Marker.ready))>()
+}
+
 # GEN-44, GEN-46: neither type supplies an ordering candidate.
 # expect-error(operator, "operator.unordered")
 const fn account_before(a: Account, b: Account) -> bool => a < b

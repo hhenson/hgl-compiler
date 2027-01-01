@@ -384,3 +384,71 @@ fn a_comparison_with_no_known_outcome_is_no_constant() {
         );
     }
 }
+
+/// A tuple's position with no `compare_`, so that core declares none for the
+/// tuple (OPS-14), and two strings that the program's candidate has equal.
+const SAME_TEXT: &str = "enum Marker { ready }
+impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent
+";
+
+/// OPS-2, OPS-14: `==` of two tuples, and of two lists, compares each position
+/// by the `==` of its own type, whether or not every position has a `compare_`.
+#[test]
+fn a_position_compares_by_the_declared_candidate() {
+    holds(
+        SAME_TEXT,
+        &[
+            ("(\"a\", Marker.ready) == (\"b\", Marker.ready)", true),
+            ("(\"a\", Marker.ready) != (\"b\", Marker.ready)", false),
+            (
+                "((\"a\", 1), Marker.ready) == ((\"b\", 1), Marker.ready)",
+                true,
+            ),
+            (
+                "((\"a\", 1), Marker.ready) == ((\"b\", 2), Marker.ready)",
+                false,
+            ),
+            ("[(\"a\", Marker.ready)] == [(\"b\", Marker.ready)]", true),
+            // Every position has a `compare_`, and so has the tuple.
+            ("(\"a\", 1) == (\"b\", 1)", true),
+            ("(\"a\", 1) == (\"b\", 2)", false),
+            ("[\"a\"] == [\"b\"]", true),
+            ("[\"a\"] == [\"b\", \"c\"]", false),
+            // No candidate takes these.
+            ("(1, Marker.ready) == (1, Marker.ready)", true),
+            ("(1, Marker.ready) == (2, Marker.ready)", false),
+        ],
+    );
+}
+
+/// OPS-2, OPS-12: core's own `==` of two numbers is that of a position too.
+/// The `compare_` that core has for a tuple asks each position's instead.
+#[test]
+fn a_number_at_a_position_compares_as_its_tuple_does() {
+    holds(
+        &format!("enum Marker {{ ready }}\n{GREATER}"),
+        &[
+            ("(1, Marker.ready) == (1, Marker.ready)", true),
+            ("(1, Marker.ready) == (2, Marker.ready)", false),
+            ("(1, 2) == (1, 2)", false),
+        ],
+    );
+}
+
+/// GEN-7, GEN-3, TST-1: a position that an instance gives, a whole tuple that
+/// it gives, and a `requires` compare by the same candidate.
+#[test]
+fn an_instance_compares_positions_by_the_declared_candidate() {
+    let checked = case(&format!(
+        "{SAME_TEXT}const fn part<const N: str>(x: Truth<((N, Marker.ready) == (\"b\", Marker.ready))>) -> i64 => 1
+const fn given_part(x: Truth<true>) -> i64 => part<\"a\">(x)
+const fn told<const B: bool>() -> bool => B
+const fn whole<const P: tuple<str, Marker>>() -> bool => told<(P == (\"b\", Marker.ready))>()
+const fn given_whole() -> bool => whole<(\"a\", Marker.ready)>()
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let keys = told_keys(&checked);
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert!(keys[0].contains("true"), "{keys:?}");
+}

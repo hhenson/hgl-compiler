@@ -3019,7 +3019,10 @@ pub(crate) fn is_unsaid(constant: &Constant) -> bool {
 /// GEN-2: a type with an open type or value anywhere in it. It cannot
 /// decide a parameter on its own.
 pub(crate) fn incomplete(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Unknown), &is_unsaid)
+    ty.any_part(
+        &|part| matches!(part, Type::Unknown | Type::Hole),
+        &is_unsaid,
+    )
 }
 
 /// The types of a struct's generic arguments, where each is a type.
@@ -3148,8 +3151,7 @@ pub(crate) fn constants_agree_as(
 /// TYPE-9, TYPE-16: an atomic or delta can normalize to another form
 /// once its unknown payload is resolved.
 fn unread_form(ty: &Type) -> bool {
-    matches!(ty, Type::Atomic(_) | Type::Delta(_))
-        && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
+    matches!(ty, Type::Atomic(_) | Type::Delta(_)) && ty.holds_unsolved()
 }
 
 /// Compare the known parts, deciding whether an unresolved constant

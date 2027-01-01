@@ -3392,9 +3392,7 @@ fn settled_by_instance(case: &hir::Case) -> bool {
         names |= match &part.kind {
             ExprKind::GenericValue { .. } => true,
             ExprKind::Literal(hir::Value::Type(ty)) => {
-                mentions_any(ty)
-                    || type_has_instance_query(ty)
-                    || ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+                mentions_any(ty) || type_has_instance_query(ty) || ty.holds_unsolved()
             }
             _ => false,
         };

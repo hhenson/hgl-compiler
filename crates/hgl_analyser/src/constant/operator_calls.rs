@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use hgl_source::FileId;
 
@@ -31,7 +32,7 @@ use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
 use crate::test_candidates::operator_candidates;
-use crate::types::{NamedKind, Scalar, Type};
+use crate::types::{ConstantValue, NamedKind, Scalar, Type};
 
 /// The module and the position in it of a declaration.
 type Id = (usize, usize);
@@ -289,22 +290,76 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
 /// view counts: a body is read once for the callers of every view, and its
 /// instance selects in its own (TST-1, UNIT-14).
 pub(super) fn may_compare(program: &Program, ty: Option<&Type>) -> bool {
-    let (Some(compared), Some((module, declaration))) =
-        (compared_shape(ty), compare_operator(program))
-    else {
-        return false;
+    compared_shape(ty).is_some_and(|compared| {
+        (declared_comparisons(program).iter()).any(|&id| takes_two(program, id, compared))
+    })
+}
+
+/// The candidates of `compare_` declared outside core, in every view.
+fn declared_comparisons(program: &Program) -> Arc<[Id]> {
+    let Some((module, declaration)) = compare_operator(program) else {
+        return Arc::new([]);
     };
     let operator = OperatorRef {
         module,
         declaration,
     };
-    let declared = program.comparisons.outside_core(|| {
+    program.comparisons.outside_core(|| {
         operator_candidates(program, operator, false)
             .map(|(module, declaration, _)| (module, declaration))
             .filter(|id| id.0 != module)
             .collect()
-    });
-    (declared.iter()).any(|&id| takes_two(program, id, compared))
+    })
+}
+
+/// OPS-12: whether a `compare_` declared outside core may take the list or the
+/// tuple `value` whole, and so decide without its positions.
+pub(super) fn may_compare_whole(program: &Program, value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Tuple(_) => collection_may_compare(program, TypeConstructor::Tuple),
+        ConstantValue::List(_) => collection_may_compare(program, TypeConstructor::List),
+        _ => false,
+    }
+}
+
+/// [`may_compare_whole`] of the collections that `constructor` makes.
+fn collection_may_compare(program: &Program, constructor: TypeConstructor) -> bool {
+    let compared = Some(Shape::Collection(constructor));
+    (declared_comparisons(program).iter()).any(|&id| takes_two(program, id, compared))
+}
+
+/// OPS-2, OPS-12: whether `==` of two lists or two tuples, one of which is
+/// `value`, may ask a `compare_` declared outside core: one of the two whole,
+/// or of a scalar or an enum member at a position, at any depth.
+pub(super) fn positions_may_compare(program: &Program, value: &ConstantValue) -> bool {
+    match value {
+        ConstantValue::Tuple(values) | ConstantValue::List(values) => {
+            may_compare_whole(program, value)
+                || (values.iter()).any(|value| positions_may_compare(program, value))
+        }
+        value => match super::ordinary_type(program, value) {
+            Some(ty) => may_compare(program, Some(&ty)),
+            // An instance gives this one.
+            None => super::needs_evaluation(value) && may_compare(program, None),
+        },
+    }
+}
+
+/// [`positions_may_compare`] of the type `ty`, for an operand that an
+/// instance gives: its positions are not known yet.
+pub(super) fn type_may_compare(program: &Program, ty: &Type) -> bool {
+    match ty {
+        Type::Nullable(inner) => type_may_compare(program, inner),
+        Type::Tuple(types) => {
+            collection_may_compare(program, TypeConstructor::Tuple)
+                || types.iter().any(|ty| type_may_compare(program, ty))
+        }
+        Type::List { element, .. } => {
+            collection_may_compare(program, TypeConstructor::List)
+                || type_may_compare(program, element)
+        }
+        ty => may_compare(program, Some(ty).filter(|ty| !super::unknown(ty))),
+    }
 }
 
 /// The type that the candidate `id` gives, where it takes two operands of

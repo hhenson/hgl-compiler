@@ -808,6 +808,19 @@ fn compare(
     {
         return None;
     }
+    // OPS-2: two lists or two tuples marked to wait for selection, to which an
+    // instance has given a struct or a named constant.
+    let operands = operands.map(|operand| match operand {
+        ConstantValue::Compared(of)
+            if matches!(
+                super::given_type(program, of),
+                Some(Type::List { .. } | Type::Tuple(_))
+            ) =>
+        {
+            &**of
+        }
+        operand => operand,
+    });
     let [left, right] = operands;
     let ty = super::given_type(program, left)?;
     if ty != super::given_type(program, right)? {
@@ -855,10 +868,10 @@ fn compare(
     }
 }
 
-/// GEN-5, OPS-12: what the comparison `held` of two scalars, or of two
-/// members of an enum, comes to by the candidate selected in the view of
-/// `constants`. `None` for any other value, and where an operand or the
-/// selection is not known.
+/// GEN-5, OPS-12: what the comparison `held` of two scalars, of two members
+/// of an enum, or of two lists or tuples (OPS-2) comes to by the candidate
+/// selected in the view of `constants`. `None` for any other value, and where
+/// an operand or the selection is not known.
 fn compare_scalars(
     held: &ConstantValue,
     program: &Program,
@@ -869,17 +882,33 @@ fn compare_scalars(
     if constants.defer_comparisons || [left, right].into_iter().any(super::needs_evaluation) {
         return None;
     }
-    let core = || Some(super::combined(operator, left, right));
+    let positional = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual)
+        && matches!(
+            (left, right),
+            (ConstantValue::List(_), ConstantValue::List(_))
+                | (ConstantValue::Tuple(_), ConstantValue::Tuple(_))
+        )
+        && super::one_type(left, right);
+    let core = || match positional {
+        true => equal_positions(operator, [left, right], program, constants, select),
+        false => Some(super::combined(operator, left, right)),
+    };
+    // A `null` or an empty list leaves the type of the two open, and so
+    // whether a candidate for the whole of them is selected.
+    let untyped = || {
+        let open = positional && super::operator_calls::may_compare_whole(program, left);
+        if open { None } else { core() }
+    };
     // A null beside a `T`, and an `i64` beside an `f64`, whose candidates of
     // core are exact: no candidate of the one type takes the two.
     let (Some(ty), Some(other)) = (
         super::given_type(program, left),
         super::given_type(program, right),
     ) else {
-        return core();
+        return untyped();
     };
     if ty != other {
-        return core();
+        return untyped();
     }
     let select = select?;
     let view = constants.left_out.borrow().view();
@@ -893,6 +922,48 @@ fn compare_scalars(
         Comparison::Deferred => None,
         Comparison::Structural => core(),
     }
+}
+
+/// OPS-2: `==` or `!=` of two lists or two tuples with no `compare_` of their
+/// own: "equal when they are of one length and each position is equal", each
+/// "as `==` of its own type has it, at every depth". `None` where a position
+/// is not told.
+fn equal_positions(
+    operator: BinaryOperator,
+    operands: [&ConstantValue; 2],
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CompareConstants>,
+) -> Option<ConstantValue> {
+    use ConstantValue as V;
+    let ([V::List(left), V::List(right)] | [V::Tuple(left), V::Tuple(right)]) = operands else {
+        return None;
+    };
+    let equality = BinaryOperator::Equal;
+    let number = |value: &V| matches!(value, V::Int(_) | V::Float(_));
+    let mut equal = left.len() == right.len();
+    if equal {
+        for (left, right) in left.iter().zip(right) {
+            // OPS-12: core's own `==` of two numbers is the one selected.
+            let part = if number(left) && number(right) {
+                super::combined(equality, left, right)
+            } else {
+                compare(equality, [left, right], program, constants, select).or_else(|| {
+                    let [left, right] =
+                        [left, right].map(|value| Box::new(value.clone().compared_operand()));
+                    let held = V::Binary(equality, left, right);
+                    compare_scalars(&held, program, constants, select)
+                })?
+            };
+            match part {
+                V::Bool(same) => equal &= same,
+                // ERR-9: this position's comparison fails.
+                failure @ V::Entry(..) => return Some(failure),
+                _ => return None,
+            }
+        }
+    }
+    Some(V::Bool(equal == (operator == equality)))
 }
 
 /// UNIT-13, GEN-13: a named struct whose fields can all be read has

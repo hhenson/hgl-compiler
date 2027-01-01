@@ -713,6 +713,13 @@ impl Type {
         self.any_part_within(test, constant, &|_| true)
     }
 
+    /// Whether this type, or a part of it, is not known: reported
+    /// ([`Type::Unknown`]) or still to be inferred ([`Type::Hole`]).
+    pub fn holds_unsolved(&self) -> bool {
+        let unsolved = |part: &Type| matches!(part, Type::Unknown | Type::Hole);
+        self.any_part(&unsolved, &|_| false)
+    }
+
     /// TYPE-8, TYPE-11, TYPE-16b: a delta keeps the window bounds in
     /// its identity even when nested inside another value.
     pub fn contains_window_delta(&self) -> bool {

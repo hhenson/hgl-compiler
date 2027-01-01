@@ -697,7 +697,7 @@ fn outside_pack<'a>(
 
 /// True where `ty`, or a part of it, is not known.
 pub(crate) fn holds_unknown(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+    ty.holds_unsolved()
 }
 
 /// Where each type pack among `generics` is declared.
@@ -4103,7 +4103,7 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
             Type::Delta(of)
                 if !matches!(**of, Type::Atomic(_))
                     && delta_may_normalize(of)
-                    && of.any_part(&|part| *part == Type::Unknown, &|_| false) =>
+                    && of.holds_unsolved() =>
             {
                 *ty = Type::Unknown;
             }
@@ -4141,7 +4141,7 @@ pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
     match (expected, actual) {
         (Type::Delta(of), _) => {
             matches!(under_null(of), Type::Delta(_))
-                && of.any_part(&|part| *part == Type::Unknown, &|_| false)
+                && of.holds_unsolved()
                 && match under_null(actual) {
                     Type::Tuple(elements) => {
                         (elements.iter()).any(|element| !matches!(element, Type::Nullable(_)))
@@ -4212,7 +4212,7 @@ fn open_result_form(ty: &Type, other: &Type) -> bool {
     may_change
         && ty.any_part(
             &|part| {
-                matches!(part, Type::Unknown | Type::Parameter { .. })
+                matches!(part, Type::Unknown | Type::Hole | Type::Parameter { .. })
                     || matches!(part, Type::Function(template) if template.named_pack.is_some())
             },
             &|constant| constant.value.key().is_none(),

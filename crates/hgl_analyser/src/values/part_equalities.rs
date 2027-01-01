@@ -276,6 +276,14 @@ fn select_comparison(
     Some(ComparisonSelection::Selected(compare.clone(), at))
 }
 
+/// What a selected `compare_` gives for a pair of constants.
+enum Outcome {
+    /// The member of `CmpResult` of this name.
+    Member(String),
+    /// The evaluation fails (ERR-9).
+    Failed,
+}
+
 /// Evaluate a pair with a previously selected comparison candidate.
 fn evaluate_comparison(
     program: &Program,
@@ -285,55 +293,16 @@ fn evaluate_comparison(
     operator: BinaryOperator,
     operands: [&crate::ConstantValue; 2],
 ) -> Option<Comparison> {
-    use crate::known_constants::{Evaluated, Reader, comparison_call};
-    let [left, right] = operands.map(|value| {
-        Some(Expr::unsettled(
-            program.constant(value, ty, at)?,
-            ty.clone(),
-            at,
-        ))
-    });
-    let call = comparison_call(program, compare, [left?, right?], (scope, at))?;
-    let calls = super::pack_entries::GuardCalls(program);
-    let outcome = Reader::new(program).constant_outcome(&calls, &call);
-    let outcome = match outcome {
-        Evaluated::Value(member) => member.to_string(),
-        Evaluated::None => return Some(Comparison::Failed),
-        Evaluated::ReaderLimit => return None,
-        Evaluated::Unsupported => {
-            let Answer::Candidate {
-                operator,
-                module,
-                declaration,
-                generics,
-                ..
-            } = compare
-            else {
-                return None;
-            };
-            if !generics.is_empty() || Some(*module) == program.core() {
-                return None;
-            }
-            match crate::constant::selected_comparison(
-                program,
-                scope,
-                (*module, *declaration),
-                *operator,
-                ty,
-                operands,
-            ) {
-                Ok(crate::ConstantValue::Member(member)) => member.name,
-                Err(crate::constant::Fault::Failed) => return Some(Comparison::Failed),
-                _ => return None,
-            }
-        }
+    let (outcome, result) = selected_outcome(program, (compare, at), ty, scope, operands)?;
+    let Outcome::Member(outcome) = outcome else {
+        return Some(Comparison::Failed);
     };
     if operator == BinaryOperator::Compare {
         let Type::Named {
             module,
             declaration,
             ..
-        } = call.ty
+        } = result
         else {
             return None;
         };
@@ -344,6 +313,107 @@ fn evaluate_comparison(
     }
     let value = crate::known_constants::comparison_truth(operator, &outcome)?;
     Some(Comparison::Value(crate::ConstantValue::Bool(value)))
+}
+
+/// The outcome of the candidate `compare` for two constants of `ty`, and the
+/// type of that outcome. `None` where it is not worked out.
+fn selected_outcome(
+    program: &Program,
+    (compare, at): (&Answer, Location),
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operands: [&crate::ConstantValue; 2],
+) -> Option<(Outcome, Type)> {
+    use crate::known_constants::{Evaluated, Reader, comparison_call};
+    let [left, right] = operands.map(|value| {
+        Some(Expr::unsettled(
+            program.constant(value, ty, at)?,
+            ty.clone(),
+            at,
+        ))
+    });
+    let call = comparison_call(program, compare, [left?, right?], (scope, at))?;
+    let calls = super::pack_entries::GuardCalls(program);
+    let outcome = match Reader::new(program).constant_outcome(&calls, &call) {
+        Evaluated::Value(member) => Outcome::Member(member.to_string()),
+        Evaluated::None => Outcome::Failed,
+        Evaluated::ReaderLimit => return None,
+        Evaluated::Unsupported => {
+            let Answer::Candidate {
+                operator,
+                module,
+                declaration,
+                generics,
+                requirements,
+                ..
+            } = compare
+            else {
+                return None;
+            };
+            if Some(*module) == program.core() {
+                outcome_by_position(program, (requirements, at), ty, scope, operands)?
+            } else if !generics.is_empty() {
+                return None;
+            } else {
+                match crate::constant::selected_comparison(
+                    program,
+                    scope,
+                    (*module, *declaration),
+                    *operator,
+                    ty,
+                    operands,
+                ) {
+                    Ok(crate::ConstantValue::Member(member)) => Outcome::Member(member.name),
+                    Err(crate::constant::Fault::Failed) => Outcome::Failed,
+                    _ => return None,
+                }
+            }
+        }
+    };
+    Some((outcome, call.ty))
+}
+
+/// OPS-14: the outcome of core's `compare_` of two lists or two tuples, where
+/// the body of a position's candidate is not typed yet: that of the first
+/// position that is not `equivalent`, and of two lists their lengths' first.
+/// `requirements` holds the candidate of each position of a tuple, and the one
+/// of a list's elements.
+fn outcome_by_position(
+    program: &Program,
+    (requirements, at): (&[Answer], Location),
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operands: [&crate::ConstantValue; 2],
+) -> Option<Outcome> {
+    use crate::ConstantValue as V;
+    let member = |name: &str| Some(Outcome::Member(name.to_string()));
+    let (lefts, rights) = match (ty, operands) {
+        (Type::Tuple(types), [V::Tuple(left), V::Tuple(right)])
+            if [left.len(), right.len(), requirements.len()] == [types.len(); 3] =>
+        {
+            (left, right)
+        }
+        (Type::List { .. }, [V::List(left), V::List(right)]) if requirements.len() == 1 => {
+            match left.len().cmp(&right.len()) {
+                std::cmp::Ordering::Less => return member("less"),
+                std::cmp::Ordering::Greater => return member("greater"),
+                std::cmp::Ordering::Equal => (left, right),
+            }
+        }
+        _ => return None,
+    };
+    for (index, (left, right)) in lefts.iter().zip(rights).enumerate() {
+        let (part, compare) = match ty {
+            Type::Tuple(types) => (types.get(index)?, requirements.get(index)?),
+            Type::List { element, .. } => (&**element, requirements.first()?),
+            _ => return None,
+        };
+        match selected_outcome(program, (compare, at), part, scope, [left, right])?.0 {
+            Outcome::Member(name) if name == "equivalent" => {}
+            decided => return Some(decided),
+        }
+    }
+    member("equivalent")
 }
 
 /// The equality of each part of a value.

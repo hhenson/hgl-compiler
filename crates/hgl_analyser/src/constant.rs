@@ -4019,7 +4019,8 @@ fn apart(
 /// GEN-5, OPS-12: whether `left operator right`, two scalars or two members of
 /// an enum, waits until a candidate of `compare_` is selected: the program
 /// declares one that may take the two. Each has a value, or is given one by an
-/// instance.
+/// instance. OPS-2: so does `==` of two lists or two tuples where a position
+/// may have such a candidate.
 fn waits_for_selection(
     operator: BinaryOperator,
     (left, right): (&Typed, &Typed),
@@ -4044,7 +4045,24 @@ fn waits_for_selection(
         let ty = read.ty.as_ref().map(non_null)?;
         (!unknown(ty)).then(|| ty.clone())
     };
-    let ty = match (known(left), known(right)) {
+    let types = [known(left), known(right)];
+    let positional = [left, right].into_iter().zip(&types).any(|(read, ty)| {
+        matches!(read.value, ConstantValue::List(_) | ConstantValue::Tuple(_))
+            || matches!(ty, Some(Type::List { .. } | Type::Tuple(_)))
+    });
+    if equality && positional {
+        let values = [&left.value, &right.value];
+        // One that holds a struct or a named constant waits by itself.
+        return (values.into_iter())
+            .all(|value| worked_out(value) && !has_comparison_operand(value))
+            && (values
+                .into_iter()
+                .any(|value| operator_calls::positions_may_compare(scope.program, value))
+                || (types.iter().flatten())
+                    .any(|ty| operator_calls::type_may_compare(scope.program, ty)));
+    }
+    let [left, right] = types;
+    let ty = match (left, right) {
         (Some(left), Some(right)) if left != right => return false,
         (left, right) => left.or(right),
     };
@@ -5024,7 +5042,12 @@ pub(crate) fn awaits_selection(value: &ConstantValue) -> bool {
 /// GEN-3, OPS-12: whether `==` of the known scalar or enum member `value` is for
 /// the scope to answer ([`equal`]): the program declares a `compare_` that may
 /// take its type. Core's own `==` of two numbers is always the one selected.
+/// OPS-2: of a list or a tuple, whether it may take a position's.
 pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> bool {
+    if matches!(value, ConstantValue::List(_) | ConstantValue::Tuple(_)) {
+        return !has_comparison_operand(value)
+            && operator_calls::positions_may_compare(program, value);
+    }
     ordinary_type(program, value).is_some_and(|ty| {
         !matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64))
             && operator_calls::may_compare(program, Some(&ty))
