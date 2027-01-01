@@ -347,7 +347,24 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
     }
 };
 
+/// The endpoint of a position that a list does not have yet, for
+/// `gives_value` and `delta_check`: it holds nothing.
+struct not_held {};
+
 namespace detail {
+
+/// Only a growing list can report a resize without a publication (TIME-7).
+/// Follow the schemas that propagate that write to their enclosing endpoint.
+template <class S>
+inline constexpr bool can_resize = false;
+template <class C, auto N>
+inline constexpr bool can_resize<hgraph::TSL<C, N>> = N == hgraph::unbounded_tsl_size || can_resize<C>;
+template <class K, class V>
+inline constexpr bool can_resize<hgraph::TSD<K, V>> = can_resize<V>;
+template <class T, class... F>
+inline constexpr bool can_resize<hgraph::NominalTSB<T, F...>> = (can_resize<typename F::schema> || ...);
+template <class... F>
+inline constexpr bool can_resize<hgraph::UnNamedTSB<F...>> = (can_resize<typename F::schema> || ...);
 
 /// Whether `E` is a place of an evaluation that holds its writes, a part of
 /// what it holds and no view of hgraph's (TIME-7, part_writes.h).
@@ -357,12 +374,14 @@ concept staged_place = requires { typename std::remove_cvref_t<E>::staged_place;
 /// Fails where the publication of `delta`, a delta of the form `S`, would fail for
 /// what it names: a part that the form has not, at any depth (TYPE-16f, TYPE-16i).
 /// An evaluation that holds its writes asks before it records any of it, so that a
-/// write that fails leaves those before it as they were (ERR-8). A form whose
-/// delta names parts specializes this beside its `publisher`.
+/// write that fails leaves those before it as they were (ERR-8). `at` is what the
+/// delta is about to be added to, or `not_held`: a growing list's size says what a
+/// delta of it may name (TYPE-16e), so it is asked of a form with such a list alone.
+/// A form whose delta names parts specializes this beside its `publisher`.
 template <class S>
 struct delta_check {
-    template <class D>
-    static void of(const D&, std::source_location) {}
+    template <class E, class D>
+    static void of(const E&, const D&, std::source_location) {}
 };
 
 /// How a value is published to the output `O` of the schema `S`: as `publisher`
@@ -393,7 +412,11 @@ void publish(O&& out, const V& value, std::source_location where = std::source_l
     using Delta = typename endpoint_read<S>::delta_type;
     [[maybe_unused]] const auto change = [&](const auto& delta) {
         if constexpr (detail::staged_place<O>) {
-            detail::delta_check<S>::of(delta, where);
+            if constexpr (detail::can_resize<S>) {
+                out.state([&](const auto& at) { detail::delta_check<S>::of(at, delta, where); });
+            } else {
+                detail::delta_check<S>::of(not_held{}, delta, where);
+            }
         }
         Form::change(out, delta, where);
     };
@@ -436,10 +459,6 @@ struct gives_value {
         return true;
     }
 };
-
-/// The endpoint of a position that a list does not have yet, for
-/// `gives_value`: it holds nothing.
-struct not_held {};
 
 /// `valid<T>(input: endpoint<T>) -> bool` (END-1, END-7, END-9, END-10):
 /// whether the endpoint holds a payload, of a collection whether any child
@@ -793,18 +812,6 @@ bool fn_all_valid(const E& endpoint) {
 
 namespace detail {
 
-/// Only a growing list can report a resize without a publication (TIME-7).
-/// Follow the schemas that propagate that write to their enclosing endpoint.
-template <class S>
-inline constexpr bool can_resize = false;
-template <class C, auto N>
-inline constexpr bool can_resize<hgraph::TSL<C, N>> = N == hgraph::unbounded_tsl_size || can_resize<C>;
-template <class K, class V>
-inline constexpr bool can_resize<hgraph::TSD<K, V>> = can_resize<V>;
-template <class T, class... F>
-inline constexpr bool can_resize<hgraph::NominalTSB<T, F...>> = (can_resize<typename F::schema> || ...);
-template <class... F>
-inline constexpr bool can_resize<hgraph::UnNamedTSB<F...>> = (can_resize<typename F::schema> || ...);
 
 /// Whether `S` is, or has in it, a dictionary whose entries can have a size and
 /// no value.

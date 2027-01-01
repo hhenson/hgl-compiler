@@ -23,6 +23,7 @@ use std::ops::Range;
 use super::env::{Env, InstanceInputs};
 use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
+use super::modes::Modes;
 use super::operands::{Read, SourceUse, ungrouped, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use super::{PackInputs, PackTypes, Typer};
@@ -385,6 +386,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-8c: both explicit arguments and resolved generic slots given
     /// by name or configuration take the same lexical evaluation path.
+    /// FN-7, UNIT-13: a direct call in one is no composition.
     pub(super) fn read_generic_argument(&mut self, node: &SourceUse, expected: &Type) -> Expr {
         let skipped = if self.env.instance().is_empty() {
             None
@@ -395,8 +397,10 @@ impl<'a> Typer<'a> {
             });
             (!parts.is_empty()).then(|| parts.into())
         };
-        self.with_position(super::modes::Modes::SKIPPED, skipped, |typer| {
-            typer.read_source(node, Some(expected))
+        self.with_position(Modes::SKIPPED, skipped, |typer| {
+            typer.with_position(Modes::COMPILE_TIME, true, |typer| {
+                typer.read_source(node, Some(expected))
+            })
         })
     }
 

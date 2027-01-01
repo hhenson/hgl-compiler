@@ -317,6 +317,7 @@ fn a_struct_application_reports_an_index_outside_a_written_tuple() {
 fn each_application_in_an_annotation_reports_its_own_index() {
     let declared = "struct Indexed<const m: i64> requires (true, 5)[m] == 5 { v: i64 }\n\
         struct Other<const m: i64> requires (5, true, 5)[m] == 5 { v: i64 }\n\
+        struct Pick<const row: i64, const i: i64> requires ((4,), (5, 6))[row][i] == 5 { v: i64 }\n\
         struct Flag<const b: bool> requires b == true { v: i64 }\n";
     let (index, unmet) = ("type/tuple.index", "constraint/requires.unmet");
     for (annotation, expected) in [
@@ -335,6 +336,18 @@ fn each_application_in_an_annotation_reports_its_own_index() {
             .collect();
         found.sort_unstable();
         assert_eq!(found, expected, "{annotation}: {}", checked.report);
+    }
+    // One index with one value, in two tuples of different lengths.
+    let checked = module(&format!(
+        "{declared}const fn e(x: tuple<Pick<0, 2>, Pick<1, 2>, Pick<1, 2>>) -> i64 => 1\n"
+    ));
+    let codes: Vec<_> = (checked.findings.iter())
+        .map(|finding| finding.code.as_str())
+        .collect();
+    assert_eq!(codes, [index, index], "{}", checked.report);
+    for bounds in ["one of -1 to 0", "one of -2 to 1"] {
+        let found = checked.report.matches(bounds).count();
+        assert_eq!(found, 1, "{bounds}: {}", checked.report);
     }
 }
 
