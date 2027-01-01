@@ -71,7 +71,7 @@ impl ExpressionFit {
 
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
-            Self::Value | Self::Publication | Self::NullTest => None,
+            Self::Value | Self::Publication | Self::FixedListPublication | Self::NullTest => None,
             Self::ListParameter | Self::LiftedParameter
                 if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
             {
@@ -1679,25 +1679,7 @@ impl<'a> Typer<'a> {
             );
         }
         let ty = match (expected, &sides) {
-            // TST-5 and EXPR-9: a column the place leaves open takes its
-            // type from the entries, as one written with no place does
-            // (`keyed_literal`): an eval cell of a generic target's
-            // `dict<str, V>` says what `V` is from its values (#838).
             (Some(Type::Dict { .. }), Some((key, value))) => {
-                let side = |declared: &Type, column: &[&Expr], has_null: bool, waits: bool| {
-                    if whole(declared) {
-                        return declared.clone();
-                    }
-                    if waits {
-                        return awaited_element(declared, has_null);
-                    }
-                    let known: Vec<&Type> = column
-                        .iter()
-                        .map(|entry| &entry.ty)
-                        .filter(|ty| whole(ty))
-                        .collect();
-                    sequence_element(&known, has_null).unwrap_or_else(|| declared.clone())
-                };
                 let keys: Vec<&Expr> = entries.iter().map(|(key, _)| key).collect();
                 let values: Vec<&Expr> = entries.iter().map(|(_, value)| value).collect();
                 let waits = self.columns_wait([&keys, &values], [key_null, value_null]);
@@ -1710,9 +1692,9 @@ impl<'a> Typer<'a> {
                     None
                 };
                 Type::Dict {
-                    key: Box::new(side(key, &keys, key_null, waits[0])),
+                    key: Box::new(column_type(key, &keys, key_null, waits[0])),
                     value: Box::new(
-                        wired.unwrap_or_else(|| side(value, &values, value_null, waits[1])),
+                        wired.unwrap_or_else(|| column_type(value, &values, value_null, waits[1])),
                     ),
                 }
             }
@@ -2254,6 +2236,24 @@ impl<'a> Typer<'a> {
             self.signal_position(entry.at, what, rule);
         }
     }
+}
+
+/// TST-5, EXPR-9. Infer an open dictionary column from its entries.
+/// For example, the values in an eval cell can determine `V` in
+/// a generic target's `dict<str, V>` (#838).
+fn column_type(declared: &Type, column: &[&Expr], has_null: bool, waits: bool) -> Type {
+    if whole(declared) {
+        return declared.clone();
+    }
+    if waits {
+        return awaited_element(declared, has_null);
+    }
+    let known: Vec<&Type> = column
+        .iter()
+        .map(|entry| &entry.ty)
+        .filter(|ty| whole(ty))
+        .collect();
+    sequence_element(&known, has_null).unwrap_or_else(|| declared.clone())
 }
 
 /// TYPE-14, EXPR-9: the type of a collection's entries, `declared` as far as

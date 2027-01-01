@@ -4,10 +4,15 @@
 use super::expressions::ExpressionFit;
 use super::fit::{accepts_float, as_tuple_delta, is_integer_literal, open};
 use super::held::ordinary_place;
+use super::lifting::fixed_list_extent;
 use super::modes::Modes;
 use super::operands::{SourceOperands, ungrouped};
 use super::symbols::symbol_span;
 use super::{SourceUse, Typer};
+use crate::body::{
+    Term,
+    terms::{CoreName, Head},
+};
 use crate::codes;
 use crate::hir::{Expr, ExprKind, Publication};
 use crate::program::Program;
@@ -136,6 +141,21 @@ impl Typer<'_> {
         // TIME-7, TIME-9a.3: forwarding a plain endpoint publishes
         // the declared children. It does not read a whole abstract value.
         let source = node.ungrouped();
+        // TIME-7 applies to the endpoint named by the publication itself.
+        // A list inside an atomic result or a larger expression is a value.
+        let fit = if whole == result
+            && fixed_list_extent(result).is_some()
+            && matches!(
+                source.term(),
+                Term::Apply {
+                    head: Head::Identity(CoreName::GetItem),
+                    ..
+                }
+            ) {
+            ExpressionFit::FixedListPublication
+        } else {
+            ExpressionFit::Publication
+        };
         if self.reads_children()
             && let Some(local) = self.source_local(&source)
             && self.is_temporal_input(local)
@@ -145,17 +165,17 @@ impl Typer<'_> {
         {
             self.input_read(local, source.at(), false);
             self.with_position(Modes::NAMING, Some(source.at()), |typer| {
-                typer.read_source_with_fit(node, Some(whole), ExpressionFit::Publication)
+                typer.read_source_with_fit(node, Some(whole), fit)
             })
         } else if self.reads_children() && self.requires_whole_admission(result) {
             // TIME-1, TIME-7: a matching endpoint supplies its delta. A
             // conversion or a nested operand still reads the whole value.
             let relay = Some(std::rc::Rc::new((source.at(), result.clone())));
             self.with_position(Modes::RELAY, relay, |typer| {
-                typer.read_source_with_fit(node, Some(whole), ExpressionFit::Publication)
+                typer.read_source_with_fit(node, Some(whole), fit)
             })
         } else {
-            self.read_source_with_fit(node, Some(whole), ExpressionFit::Publication)
+            self.read_source_with_fit(node, Some(whole), fit)
         }
     }
 

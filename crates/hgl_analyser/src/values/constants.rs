@@ -420,6 +420,18 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
+        // TYPE-3, TYPE-14: the root can be a child even when the name
+        // written at the call declares a parent or a nullable type.
+        if let ConstantValue::Named {
+            alias: Some(alias), ..
+        } = &value
+            && !matches!(
+                self.env.program.modules[alias.0].details.get(alias.1),
+                Some(Detail::Constant(ty)) if Some(ty) == expected
+            )
+        {
+            return value;
+        }
         self.value_scope(node, |_, scope| {
             let found = crate::constant::given_type(scope.program, &value);
             crate::constant::struct_argument(Typed::of(value, found), expected, scope).value

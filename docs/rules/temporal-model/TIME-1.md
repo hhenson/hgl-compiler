@@ -2,6 +2,7 @@
 
 analyser: partial
 
+- A direct fixed-list pack entry passed to a matching result needs ordinary admission. A mutable copy still requires `all_valid` of the entry (FN-19, TIME-7, #5176).
 - A `V?` of a struct, a tuple or a fixed list is read whole under its `all_valid`, and a child of one under the child's own guard. A comparison with null needs `valid` alone (TYPE-9, TIME-9, ERR-12, #1605).
 - A temporal input's payload is read where its `when` header or a guard proves it valid, and nowhere else: unguarded in a `when` or in `stop` (`payload.unguarded`, TIME-4, TIME-5), in `start` (`input.lifecycle`), in a `state`'s initialiser (`state.input_read`) and in a `cache`'s, which runs on every start (`cache.input_read`, TIME-5 and TIME-6)
 - A read in an anonymous function is held to the admission where the function is written (FN-14), the callee of a call among them, which is read as any expression is
@@ -13,7 +14,7 @@ analyser: partial
 - A checked child or cycle read given to `result<T, error>?` keeps the result whole (ERR-14, ERR-15). A null comparison in an immediately called function keeps the checked read in the body (FN-14).
 - An inferred `let` holds the endpoint of a child or of a whole input. A hook's `var` reads its value at initialization (ERR-14).
 - A `return` to a `ref` result names an input or a child and reads no payload, so it needs no admission (FN-16)
-- Passing a non-`ref` composite input or child directly to a matching result or output place, including a nullable target, publishes its delta (TIME-4, TIME-7). It needs the same admission as `delta_value`. With `valid(q)`, both `return q` and `out.quote = q` can pass a `Quote` to a `Quote?` place. An atomic field takes a whole value. A fixed-list pack entry still requires `all_valid` when passed on (#5176).
+- Passing a non-`ref` composite input or child directly to a matching result or output place, including a nullable target, publishes its delta (TIME-4, TIME-7). It needs the same admission as `delta_value`. With `valid(q)`, both `return q` and `out.quote = q` can pass a `Quote` to a `Quote?` place. An atomic field takes a whole value.
 - A struct, a tuple or a fixed list read whole, an input or a child named when the program is compiled, `var copy = quote`, `var first = rows[0]`, is admitted only by its own `all_valid`, in a header or as a guard: `valid` of it, and `all_valid` of what holds it, do not admit it (`payload.unguarded`); a dictionary and an unsized list are read whole where `valid` holds, an `atomic<V>` as any value that publishes whole
 - A whole read in a generic hook needs `all_valid` at the declaration when the requirement already proves a struct or another shape that needs whole-value admission (GEN-7 D1, #2430).
 - A generic hook checks a whole read of an input, or of a child of one such as `d["a"]` of a `dict<str, T>`, against the shape the instance gives it, including the `all_valid` guard for a fixed composite and the nullable form of a failing dictionary or unsized-list read (GEN-7q, ERR-14).

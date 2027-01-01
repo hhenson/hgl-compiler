@@ -685,13 +685,14 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
         value.kind.clone()
     };
     // GEN-13, TYPE-5: both arguments materialize in the instance.
-    let ExprKind::Construct { arguments, .. } = returned("inline_fee") else {
+    let inline = returned("inline_fee");
+    assert_eq!(returned("named_fee"), inline);
+    let ExprKind::Construct { arguments, .. } = inline else {
         panic!("the inline fee must construct an amount");
     };
     assert_eq!(arguments.len(), 1);
     assert_eq!(arguments[0].parameter, Some(0));
     assert_eq!(arguments[0].value.kind, ExprKind::Literal(Value::Int(25)));
-    assert!(matches!(returned("named_fee"), ExprKind::Constant { .. }));
     let ExprKind::Construct { arguments, .. } = returned("billed") else {
         panic!("the bill must construct its named fee");
     };

@@ -4,7 +4,6 @@ use crate::body::Site;
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
-use super::Typer;
 use crate::hir::Hook;
 use crate::types::Type;
 
@@ -145,9 +144,16 @@ impl ArmAdmission {
     }
 }
 
-/// One temporary position of [`Modes`], for [`Typer::with_position`]. Only
+/// One temporary position of [`Modes`], for [`super::Typer::with_position`]. Only
 /// this file can reach the field.
 pub(super) struct Position<T>(fn(&mut Modes) -> &mut T);
+
+impl<T> Position<T> {
+    /// Exchange this position with its saved value on entry and exit.
+    pub(super) fn swap(&self, modes: &mut Modes, saved: &mut T) {
+        std::mem::swap((self.0)(modes), saved);
+    }
+}
 
 /// The positions a reader can take for a time.
 impl Modes {
@@ -171,8 +177,9 @@ impl Modes {
     /// The call an `eval` takes (TST-5).
     pub(super) const EVALUATING: Position<bool> = Position(|modes| &mut modes.evaluating);
     /// The cold operand of `type(...)` (TYPE-18).
-    const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
-    const QUERY_PAYLOAD: Position<bool> = Position(|modes| &mut modes.query_payload);
+    pub(super) const TYPE_QUERY: Position<bool> = Position(|modes| &mut modes.type_query);
+    /// Whether a cold query may read a temporal payload (TYPE-18).
+    pub(super) const QUERY_PAYLOAD: Position<bool> = Position(|modes| &mut modes.query_payload);
     /// A dictionary entry with partial tuple context (EXPR-9).
     pub(super) const INFERRED_TUPLE: Position<Option<Rc<[Location]>>> =
         Position(|modes| &mut modes.inferred_tuple);
@@ -482,51 +489,5 @@ impl Modes {
     /// Ends what [`Modes::enter_pass`] began.
     pub(super) fn leave_pass(&mut self) {
         self.generating = false;
-    }
-}
-
-/// Owns the mutable reader until the saved position has been restored.
-struct PositionGuard<'read, 'a, T> {
-    typer: &'read mut Typer<'a>,
-    field: fn(&mut Modes) -> &mut T,
-    saved: T,
-}
-
-impl<T> Drop for PositionGuard<'_, '_, T> {
-    fn drop(&mut self) {
-        std::mem::swap((self.field)(&mut self.typer.modes), &mut self.saved);
-    }
-}
-
-impl Typer<'_> {
-    /// Reads with one temporary position. The guard restores the previous
-    /// position when it leaves scope, including during unwinding.
-    #[inline]
-    pub(super) fn with_position<T, R>(
-        &mut self,
-        Position(field): Position<T>,
-        position: T,
-        read: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        let saved = std::mem::replace(field(&mut self.modes), position);
-        let guard = PositionGuard {
-            typer: self,
-            field,
-            saved,
-        };
-        // Reborrow the reader for the call so the guard still owns it on exit.
-        read(&mut *guard.typer)
-    }
-
-    /// Reads a cold operand outside any hook or initializer (TYPE-18).
-    pub(super) fn in_type_query<R>(&mut self, read: impl FnOnce(&mut Self) -> R) -> R {
-        let payload = self.modes.hook().is_some() || self.modes.query_payload();
-        self.with_position(Modes::QUERY_PAYLOAD, payload, |typer| {
-            typer.with_position(Modes::TYPE_QUERY, true, |typer| {
-                typer.with_position(Modes::HOOK, None, |typer| {
-                    typer.with_position(Modes::INITIALIZER, None, read)
-                })
-            })
-        })
     }
 }

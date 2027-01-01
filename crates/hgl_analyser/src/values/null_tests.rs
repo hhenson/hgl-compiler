@@ -173,13 +173,8 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
         inputs,
         child_guard,
         pack_guard,
-        met,
+        ..
     } = proofs;
-    let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> { met(&[&first, &second]) };
-    let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
-        first.extend(second);
-        first
-    };
     match &condition.kind {
         // `valid(value)`, `valid([a, b])`, `valid()`: every endpoint
         // named is valid where it holds. Where it does not, one of them
@@ -296,41 +291,63 @@ fn null_tests(condition: &Expr, proofs: &Proofs, assumed: &[Fact]) -> (Vec<Fact>
             left,
             right,
             ..
-        } => match operator {
-            BinaryOperator::Equal | BinaryOperator::NotEqual => {
-                let tested = match (&left.kind, &right.kind) {
-                    (_, ExprKind::Literal(Value::Null)) => left,
-                    (ExprKind::Literal(Value::Null), _) => right,
-                    _ => return (Vec::new(), Vec::new()),
-                };
-                let Some(local) = binding(tested).filter(|local| refinable(*local)) else {
-                    return (Vec::new(), Vec::new());
-                };
-                match operator {
-                    BinaryOperator::NotEqual => (vec![Fact::Present(local)], Vec::new()),
-                    _ => (Vec::new(), vec![Fact::Present(local)]),
-                }
+        } => binary_facts(*operator, left, right, proofs, assumed),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
+/// ERR-3, ERR-12: combine the facts on each path through a binary test.
+fn binary_facts(
+    operator: BinaryOperator,
+    left: &Expr,
+    right: &Expr,
+    proofs: &Proofs,
+    assumed: &[Fact],
+) -> (Vec<Fact>, Vec<Fact>) {
+    let Proofs {
+        binding,
+        refinable,
+        met,
+        ..
+    } = proofs;
+    let both = |first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> { met(&[&first, &second]) };
+    let either = |mut first: Vec<Fact>, second: Vec<Fact>| -> Vec<Fact> {
+        first.extend(second);
+        first
+    };
+    match operator {
+        BinaryOperator::Equal | BinaryOperator::NotEqual => {
+            let tested = match (&left.kind, &right.kind) {
+                (_, ExprKind::Literal(Value::Null)) => left,
+                (ExprKind::Literal(Value::Null), _) => right,
+                _ => return (Vec::new(), Vec::new()),
+            };
+            let Some(local) = binding(tested).filter(|local| refinable(*local)) else {
+                return (Vec::new(), Vec::new());
+            };
+            match operator {
+                BinaryOperator::NotEqual => (vec![Fact::Present(local)], Vec::new()),
+                _ => (Vec::new(), vec![Fact::Present(local)]),
             }
-            // Both hold where `&&` does; one or other fails where it
-            // does not.
-            BinaryOperator::And => {
-                // The right operand is evaluated where the left
-                // holds: what the left proves is known there.
-                let (left_true, left_false) = null_tests(left, proofs, assumed);
-                let known = [assumed, left_true.as_slice()].concat();
-                let (right_true, right_false) = null_tests(right, proofs, &known);
-                (either(left_true, right_true), both(left_false, right_false))
-            }
-            BinaryOperator::Or => {
-                // The right operand is evaluated where the left does
-                // not hold.
-                let (left_true, left_false) = null_tests(left, proofs, assumed);
-                let known = [assumed, left_false.as_slice()].concat();
-                let (right_true, right_false) = null_tests(right, proofs, &known);
-                (both(left_true, right_true), either(left_false, right_false))
-            }
-            _ => (Vec::new(), Vec::new()),
-        },
+        }
+        // Both hold where `&&` does; one or other fails where it
+        // does not.
+        BinaryOperator::And => {
+            // The right operand is evaluated where the left
+            // holds: what the left proves is known there.
+            let (left_true, left_false) = null_tests(left, proofs, assumed);
+            let known = [assumed, left_true.as_slice()].concat();
+            let (right_true, right_false) = null_tests(right, proofs, &known);
+            (either(left_true, right_true), both(left_false, right_false))
+        }
+        BinaryOperator::Or => {
+            // The right operand is evaluated where the left does
+            // not hold.
+            let (left_true, left_false) = null_tests(left, proofs, assumed);
+            let known = [assumed, left_false.as_slice()].concat();
+            let (right_true, right_false) = null_tests(right, proofs, &known);
+            (both(left_true, right_true), either(left_false, right_false))
+        }
         _ => (Vec::new(), Vec::new()),
     }
 }
