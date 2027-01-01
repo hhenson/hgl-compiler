@@ -1348,9 +1348,11 @@ class KeyedEvaluation {
         return wrote_ ? detail::whole_after(staged_, output_) : whole<schema>::read(output_);
     }
 
-    /// The output as the evaluation began, which the writes so far are over;
-    /// none once `invalidate(out)` has dropped it.
-    const O* held() const { return cleared_ ? nullptr : &output_; }
+    /// The output as the evaluation began, which the writes so far are over.
+    const O& original_output() const { return output_; }
+
+    /// Whether `invalidate(out)` has dropped what the output holds.
+    bool cleared() const { return cleared_; }
 
     /// The writes so far, by key.
     const keyed_detail::KeyedWrites<schema>& writes() const {
@@ -1469,8 +1471,9 @@ class KeyedEvaluation<O> {
     std::optional<Value> staged_whole() const {
         return cleared_ ? std::nullopt : whole<schema>::read(output_);
     }
-    /// The output, which holds the writes so far; none after `invalidate(out)`.
-    const O* held() const { return cleared_ ? nullptr : &output_; }
+    /// The output, which holds the writes so far until `invalidate(out)`.
+    const O& original_output() const { return output_; }
+    bool cleared() const { return cleared_; }
     /// `out[key]` as the place that an assignment writes (TIME-7, GEN-20).
     auto entry(const typename Value::key_type& key) { return out_entry(output_, key); }
 
@@ -1833,7 +1836,8 @@ namespace keyed_detail {
 /// `out[key]`, or an entry of one, read in an evaluation that holds its writes
 /// (TIME-1, TIME-7): `writes`, what the evaluation has written of the entry, or
 /// none, over `held`, the entry as the evaluation began. A key that the
-/// dictionary has not, or has no more, is an endpoint that is not valid. It
+/// dictionary has not, or has no more (`gone`), is an endpoint that is not valid,
+/// and the second still says when it was last published (TIME-9). It
 /// reads the evaluation's own state, so it is used before the next write.
 template <class S, class H>
 class KeyedEntry {
@@ -1842,16 +1846,20 @@ class KeyedEntry {
     using Value = typename keyed_form<S>::type;
 
     KeyedEntry() = default;
-    KeyedEntry(const KeyedWrites<S>* writes, H held) : writes_(writes), held_(std::move(held)) {}
+    KeyedEntry(const KeyedWrites<S>* writes, H held, bool gone)
+        : writes_(writes), held_(std::move(held)), gone_(gone) {}
 
     /// A write of an entry makes it valid.
-    [[nodiscard]] bool valid() const { return writes_ != nullptr || fn_valid(held_); }
+    [[nodiscard]] bool valid() const { return writes_ != nullptr || (!gone_ && fn_valid(held_)); }
 
     /// Read whole, an entry that is not valid is no null (TIME-1).
     [[nodiscard]] bool is_entry() const noexcept { return true; }
 
     /// The entry's value now, or nothing where it is not valid.
     std::optional<Value> staged_whole() const {
+        if (gone_) {
+            return std::nullopt;
+        }
         if (writes_ == nullptr) {
             return whole<S>::read(held_);
         }
@@ -1862,7 +1870,7 @@ class KeyedEntry {
     [[nodiscard]] bool staged_all_valid() const
         requires detail::is_dict<Value>::value
     {
-        return writes_ == nullptr ? fn_all_valid(held_) : every_entry_valid(*writes_, held_);
+        return !gone_ && (writes_ == nullptr ? fn_all_valid(held_) : every_entry_valid(*writes_, held_));
     }
 
     /// What the evaluation has written of the entry, or none.
@@ -1871,29 +1879,33 @@ class KeyedEntry {
     /// The entry as the evaluation began.
     const H& held() const noexcept { return held_; }
 
+    /// Whether the evaluation has taken the entry, or what it is in, and has not
+    /// written it since.
+    bool gone() const noexcept { return gone_; }
+
   private:
     const KeyedWrites<S>* writes_{};
     H held_{};
+    bool gone_{};
 };
 
 /// The entry of `key` of a dictionary: `writes`, those of the dictionary or
 /// none, over `held`, the entry of `key` as the evaluation began. One with parts
-/// is read part by part (part_writes.h).
+/// is read part by part (part_writes.h). `gone`: the dictionary itself is, and
+/// nothing is written of it since.
 template <class K, class V, class H>
-auto staged_entry(const KeyedWrites<hgraph::TSD<K, V>>* writes, H held, const K& key) {
+auto staged_entry(const KeyedWrites<hgraph::TSD<K, V>>* writes, H held, const K& key, bool gone = false) {
     const KeyedWrites<V>* child = nullptr;
-    bool removed = false;
     if (writes != nullptr) {
         if (const auto found = writes->entries.find(key); found != writes->entries.end()) {
-            removed = !found->second.member.current;
-            child = removed ? nullptr : &found->second.child;
+            gone = !found->second.member.current;
+            child = gone ? nullptr : &found->second.child;
         }
     }
-    H began = removed ? H{} : std::move(held);
     if constexpr (detail::staged_parts<V>) {
-        return StagedPart<H, const KeyedWrites<V>>{child, std::move(began), true};
+        return StagedPart<H, const KeyedWrites<V>>{child, std::move(held), true, gone};
     } else {
-        return KeyedEntry<V, H>{child, std::move(began)};
+        return KeyedEntry<V, H>{child, std::move(held), gone};
     }
 }
 
@@ -1956,14 +1968,13 @@ read_over(const KeyedWrites<hgraph::TSD<K, V>>& writes, const E& held) {
 template <class O, class K>
 auto keyed_child(const KeyedEvaluation<O>& out, const K& key) {
     using Schema = schema_of<O>;
-    using Held = decltype(keyed_child(std::declval<const O&>(), key));
-    const O* output = out.held();
-    Held held = output != nullptr ? keyed_child(*output, key) : Held{};
     if constexpr (keyed_detail::needs_ordered_writes<Schema>::value) {
-        return held;
+        using Held = decltype(keyed_child(out.original_output(), key));
+        return out.cleared() ? Held{} : keyed_child(out.original_output(), key);
     } else {
         const typename keyed_form<Schema>::type::key_type& wanted = key;
-        return keyed_detail::staged_entry(&out.writes(), std::move(held), wanted);
+        return keyed_detail::staged_entry(&out.writes(), keyed_child(out.original_output(), key), wanted,
+                                          out.cleared());
     }
 }
 
@@ -1971,10 +1982,9 @@ auto keyed_child(const KeyedEvaluation<O>& out, const K& key) {
 /// `out.book[key]`, `out[outer].book[key]` (part_writes.h).
 template <class E, class W, class K>
 auto keyed_child(const StagedPart<E, W>& book, const K& key) {
-    using Held = decltype(keyed_child(book.original(), key));
     const typename keyed_form<schema_of<E>>::type::key_type& wanted = key;
-    Held held = book.cleared() ? Held{} : keyed_child(book.original(), key);
-    return keyed_detail::staged_entry(book.keyed_writes(), std::move(held), wanted);
+    return keyed_detail::staged_entry(book.keyed_writes(), keyed_child(book.original(), key), wanted,
+                                      book.cleared());
 }
 
 /// TIME-9, END-6: the node's own writes do not move it within the evaluation.
@@ -1987,7 +1997,7 @@ std::optional<datetime> fn_last_modified(const keyed_detail::KeyedEntry<S, H>& e
 template <class S, class H, class K>
 auto keyed_child(const keyed_detail::KeyedEntry<S, H>& parent, const K& key) {
     const typename keyed_form<S>::type::key_type& wanted = key;
-    return keyed_detail::staged_entry(parent.writes(), keyed_child(parent.held(), key), wanted);
+    return keyed_detail::staged_entry(parent.writes(), keyed_child(parent.held(), key), wanted, parent.gone());
 }
 
 /// TIME-1, ERR-14: require a valid child for a structure read. TIME-9a.3

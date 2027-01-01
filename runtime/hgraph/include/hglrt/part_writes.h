@@ -317,14 +317,16 @@ class StagedPart {
     using staged_place = void;
     using Value = schema_value_t<schema>;
 
-    StagedPart(W* writes, E original, bool entry = false)
-        : writes_(writes), original_(std::forward<E>(original)), entry_(entry) {}
+    /// `gone`: the evaluation has taken what `original` holds, with the entry or the
+    /// dictionary that it is in, and has written nothing of it since.
+    StagedPart(W* writes, E original, bool entry = false, bool gone = false)
+        : writes_(writes), original_(std::forward<E>(original)), entry_(entry), gone_(gone) {}
 
     /// END-7, TIME-9: whether it is valid after the actions so far. What has parts is
     /// where a part is.
     [[nodiscard]] bool staged_valid() const {
         if (writes_ == nullptr) {
-            return fn_valid(original_);
+            return !gone_ && fn_valid(original_);
         }
         if constexpr (!detail::staged_parts<schema>) {
             return valid_after(writes_->state);
@@ -344,7 +346,8 @@ class StagedPart {
     /// value (TIME-1).
     [[nodiscard]] bool is_entry() const noexcept { return entry_; }
 
-    /// The endpoint as the evaluation began.
+    /// The endpoint as the evaluation began, also once it is `gone`: it says when
+    /// it was last published (TIME-9).
     [[nodiscard]] const std::remove_reference_t<E>& original() const noexcept { return original_; }
 
     /// The field or the position `I`.
@@ -355,7 +358,7 @@ class StagedPart {
         auto began = child<I>(original_);
         using Part = std::remove_pointer_t<decltype(writes_->template field<I>())>;
         return StagedPart<decltype(began), Part>{writes_ == nullptr ? nullptr : writes_->template field<I>(),
-                                                    std::move(began)};
+                                                    std::move(began), false, writes_ == nullptr && gone_};
     }
 
     /// The position `index` of a list.
@@ -365,7 +368,7 @@ class StagedPart {
         auto began = detail::position_of(original_, index);
         using Part = std::remove_pointer_t<decltype(writes_->position(index))>;
         return StagedPart<decltype(began), Part>{writes_ == nullptr ? nullptr : writes_->position(index),
-                                                    std::move(began)};
+                                                    std::move(began), false, writes_ == nullptr && gone_};
     }
     [[nodiscard]] std::size_t size() const
         requires detail::list_schema<schema>::value
@@ -378,11 +381,11 @@ class StagedPart {
     std::optional<Value> staged_whole() const
         requires(!detail::staged_parts<schema>)
     {
-        if (writes_ == nullptr || writes_->state.action == Action::None) {
-            return detail::read_whole(original_);
-        }
         if (cleared()) {
             return std::nullopt;
+        }
+        if (writes_ == nullptr || writes_->state.action == Action::None) {
+            return detail::read_whole(original_);
         }
         return detail::whole_after(writes_->writes, original_);
     }
@@ -391,17 +394,20 @@ class StagedPart {
     [[nodiscard]] bool staged_all_valid() const
         requires detail::is_dict<Value>::value
     {
+        if (cleared()) {
+            return false;
+        }
         if (writes_ == nullptr || writes_->state.action == Action::None) {
             return fn_all_valid(original_);
         }
-        return !cleared() && every_entry_valid(writes_->writes, original_);
+        return every_entry_valid(writes_->writes, original_);
     }
 
     /// Whether the evaluation has cleared it, and has not written it since.
     [[nodiscard]] bool cleared() const
         requires(!detail::staged_parts<schema>)
     {
-        return writes_ != nullptr && writes_->state.action == Action::Cleared;
+        return writes_ == nullptr ? gone_ : writes_->state.action == Action::Cleared;
     }
 
     /// What the evaluation has written of a set or a dictionary, or null.
@@ -499,6 +505,7 @@ class StagedPart {
     W* writes_;
     E original_;
     bool entry_;
+    bool gone_;
 };
 
 /// END-4: `invalidate` of what an evaluation holds.

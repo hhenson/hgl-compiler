@@ -149,6 +149,8 @@ hgraph: done
 - `last_modified(out)` in a handler's condition or body is read once, before
   any handler runs, including for window outputs (TIME-9). Guards that need
   the pending window arrival remain unsupported (END-9).
+- Where an evaluation holds its writes, `last_modified(out[key])` and that of a part stay at the time before
+  the evaluation, also once it removes, clears or restores them (TIME-9, #5198). Test: `demo.cancelled_parts`.
 
 hgl-rust: partial
 

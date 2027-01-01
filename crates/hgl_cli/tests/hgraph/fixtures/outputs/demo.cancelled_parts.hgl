@@ -1,6 +1,6 @@
 module demo.cancelled_parts
 
-# eval-run: compiler, 25 tests: one net change of a result with parts and of an entry that has them
+# eval-run: compiler, 26 tests: one net change of a result with parts and of an entry that has them
 # TIME-7, END-3 to END-5, END-11. A reader with no validity guard exposes every wake.
 struct Pair {
     a: i64
@@ -267,6 +267,41 @@ test a_nested_entry_is_asked {
         {"x": {"k": Pair(a: 1, b: 2)}},
         delta<dict<str, dict<str, Pair>>>(
             updated: {"x": delta<dict<str, Pair>>(updated: {"k": delta<Pair>(a: 5, b: 6)})}),
+    ]
+}
+
+# A removal or a clear takes an entry's value at once, and its publication time stays
+# what it was before the evaluation, also once the entry is given again. Where a step
+# is not so, the result says it: a key "wrong", or nothing for command 4.
+fn timed(cmd: i64) -> dict<str, dict<str, Pair>> {
+    inject out
+    state cleared: bool = false
+    when {
+        if cmd == 1 { out = {"x": {"k": Pair(a: 1, b: 2)}} }
+        if cmd == 2 {
+            let entry = last_modified(out["x"])
+            let inner = last_modified(out["x"]["k"])
+            out = delta<dict<str, dict<str, Pair>>>(removed: {"x",})
+            let taken = entry != null && !valid(out["x"]) && !valid(out["x"]["k"])
+            let removed = last_modified(out["x"]) == entry && last_modified(out["x"]["k"]) == inner
+            out["x"]["k"] = Pair(a: 3, b: 4)
+            let restored = last_modified(out["x"]) == entry && last_modified(out["x"]["k"]) == inner
+            if !taken || !removed || !restored || !valid(out["x"]) { out["x"]["wrong"] = Pair(a: 0, b: 0) }
+        }
+        if cmd == 3 {
+            let entry = last_modified(out["x"])
+            invalidate(out)
+            cleared = entry != null && !valid(out["x"]) && last_modified(out["x"]) == entry
+        }
+        if cmd == 4 && cleared { out = {"x": {"k": Pair(a: 1, b: 2)}} }
+    }
+}
+test an_entrys_time_stays_as_it_goes_and_returns {
+    assert eval timed(cmd: [1, 2, 3, 4]) == [
+        {"x": {"k": Pair(a: 1, b: 2)}},
+        {"x": {"k": Pair(a: 3, b: 4)}},
+        _,
+        {"x": {"k": Pair(a: 1, b: 2)}},
     ]
 }
 
