@@ -3,6 +3,8 @@
 #include <hglrt/key_sets.h>
 #include <hglrt/keyed.h>
 
+#include "map_entries.h"
+
 #include <hgraph/types/subgraph_wiring.h>
 #include <hgraph/types/time_series/ts_delta.h>
 
@@ -273,10 +275,18 @@ void keyed_detail::split_entries(const hgraph::TSOutputView& target, const hgrap
                                  const hgraph::TSSInputView& keys) {
     // SET-1, MAP-10: another map's result has a key for each live child,
     // which can come and go with no tick, and while none has a value.
+    const auto entries = source.as_dict();
+    const auto result = target.as_dict();
     const bool rebound = source.delta_is_sampled_rebind();
-    if (!source.valid() && !source.as_dict().empty()) {
+    if (!source.valid() && !entries.empty()) {
         forward_silent(target, source, keys);
-    } else if (source.valid() && (rebound || (!target.valid() && target.as_dict().empty()))) {
+    } else if (source.valid() && (rebound || (!result.valid() && result.empty()))) {
+        // MAP-7, CTRL-13: the old endpoint can lose a key before the switch.
+        // Compare against the held slots. sample_map_entry already does
+        // this for dictionary rows and for an invalid destination.
+        if (result.valid() && source.schema()->element_ts()->kind != hgraph::TSTypeKind::TSD) {
+            drop_absent(target, entries);
+        }
         sample_map_entry(target, source);
     } else if (!source.valid()) {
         // SET-1: neither a value nor a key. hgraph clears only a value.
@@ -287,8 +297,18 @@ void keyed_detail::split_entries(const hgraph::TSOutputView& target, const hgrap
             .membership = true,
         });
     } else {
+        // MAP-7: the key set can rebind while the dictionary sends a delta.
+        if (keys.base().delta_is_sampled_rebind()) {
+            drop_absent(target, entries);
+        }
         // END-2, END-5: ordinary writes tick only the changed entries.
         forward_map_entry(target, source);
+        // A newly selected map can publish its own sparse delta. Once
+        // arrivals are in place, even a one-for-one exchange exposes
+        // a missed departure as an extra slot (MAP-7).
+        if (result.size() > entries.size()) {
+            drop_absent(target, entries);
+        }
     }
 }
 

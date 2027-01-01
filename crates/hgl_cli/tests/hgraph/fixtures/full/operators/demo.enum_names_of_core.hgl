@@ -1,0 +1,32 @@
+module demo.enum_names_of_core
+
+# TYPE-7, UNIT-12: this folder's core exports no enum, so a program may take
+# the names of core's. The runtime library declares both with other members.
+enum Stream { inward, outward }
+enum ZeroPolicy { keep, drop }
+
+const fn outward_of(stream: Stream) -> i64 {
+    switch stream {
+        case .outward: return 1
+        default: return 0
+    }
+}
+const fn policy(stream: Stream) -> ZeroPolicy {
+    switch stream {
+        case .outward: return .drop
+        default: return .keep
+    }
+}
+const fn drops(policy: ZeroPolicy) -> i64 {
+    switch policy {
+        case .drop: return 1
+        default: return 0
+    }
+}
+
+test enums_named_as_ones_of_core {
+    assert outward_of(.outward) == 1
+    assert outward_of(.inward) == 0
+    assert drops(policy(.outward)) == 1
+    assert drops(policy(.inward)) == 0
+}

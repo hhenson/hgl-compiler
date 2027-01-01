@@ -2427,7 +2427,9 @@ struct MapKeyedSplit<hgraph::TSD<K, V>> {
         split_entries(out.base(), source.base(), keys);
         // The keys of the dictionary itself go to the children by
         // `first_split_keys`, so only what an entry holds is taken here.
-        HeldKeys<Schema>::follow_entries(out.base(), source.base(), source.base().delta_is_sampled_rebind());
+        // Either input alone can tell that the dictionary is another one (MAP-7).
+        const bool another = source.base().delta_is_sampled_rebind() || keys.base().delta_is_sampled_rebind();
+        HeldKeys<Schema>::follow_entries(out.base(), source.base(), another);
     }
 };
 
