@@ -97,4 +97,16 @@ test a_read_that_fails {
     assert raises("value.unset_read") { eval too_early([1.0]) }
 }
 
-# eval-run: compiler, 4 tests: rolling windows between nodes, by one record for both targets
+# ERR-14, TYPE-14: the success of a checked read of an arrival can be the `T?` of it. With no
+# arrival the read fails, here shown as -1.
+fn arrived(tick: i64, window: rolling_window<i64, 2, 1>) -> i64? {
+    when modified(tick) && valid(window) {
+        let got: result<i64?, error> = delta_value(window)
+        if is_ok(got) { return got.value }
+        if got.error.code == "value.unset_read" { return -1 }
+    }
+}
+fn arrivals(tick: i64, price: i64) -> i64? => arrived(tick, pair(price))
+test a_wider_arrival { assert eval arrivals([1, 2], [5, _]) == [5, -1] }
+
+# eval-run: compiler, 5 tests: rolling windows between nodes, by one record for both targets
