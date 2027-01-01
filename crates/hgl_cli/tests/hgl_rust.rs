@@ -414,7 +414,7 @@ fn no_help_names_the_target() {
 }
 
 /// UNIT-11, DBG-2, DBG-3: a dependency on unsupported core code blocks the whole emit.
-/// Core's `debug_print` cannot call the program's own `convert` yet.
+/// Core's `debug_print` cannot write a width beside `?` yet (FMT-4).
 #[test]
 fn a_core_dependency_cannot_silently_drop_an_export() {
     let demo = Demo::new("core_blocked");
@@ -423,9 +423,7 @@ fn a_core_dependency_cannot_silently_drop_an_export() {
         "watch.hgl",
         r#"module demo.watch
 export fn keep(x: i64) -> i64 => x
-export struct Lot { size: i64 }
-impl const fn convert(value: Lot) -> str => "lot"
-export fn watch(book: dict<str, Lot>) { debug_print("seen {}", book) }
+export const fn watch(text: str) { debug_print("seen {:>10?}", text) }
 "#,
     );
     let out = demo.directory.join("out");
@@ -433,6 +431,9 @@ export fn watch(book: dict<str, Lot>) { debug_print("seen {}", book) }
     let said = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{said}");
     assert!(said.contains("error[build/target.unsupported]"), "{said}");
+    assert!(said.contains("the specifier `>10?`"), "{said}");
+    // The refusal is in core, and is reported at the program's call.
+    assert!(said.contains("watch.hgl:3:"), "{said}");
     assert!(said.contains("debug_print"), "{said}");
     assert!(!out.exists());
 }
