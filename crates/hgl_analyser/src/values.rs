@@ -305,6 +305,8 @@ mod symbols;
 mod tables;
 #[cfg(test)]
 pub(crate) use tables::INDEX_BUILDS;
+// One tentative reading, taken back where it ends: `Trial`, `Typer::trial` (layer 7).
+mod trial;
 mod type_queries;
 pub(crate) use type_queries::{
     query_type_of, resolve_declared_type_queries, settle_declared_comparisons,

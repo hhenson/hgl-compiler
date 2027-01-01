@@ -748,22 +748,26 @@ impl<'a> Typer<'a> {
         lifted: bool,
         preserves: impl FnOnce(&Expr) -> bool,
     ) -> bool {
-        let mark = self.mark();
+        let tried = self.trial(|typer| {
+            let (value, clean) = typer.trial_with_fit(node, ty, typer.candidate_fit(lifted))?;
+            // TYPE-12: any connection crosses to a `signal`.
+            let value = if lifted && typer.lifted_tail(&value, ty) {
+                value
+            } else if is_signal(ty) {
+                typer.fit_input(value, ty, "its place")
+            } else {
+                typer.fit(value, ty, "its place")
+            };
+            Some((value, clean))
+        });
         // Past the function's bound nothing more is tried, and the
         // caller leaves its call unjudged.
-        let Some((value, clean)) = self.trial_with_fit(node, ty, self.candidate_fit(lifted)) else {
-            self.take_back(mark, false);
+        let Some((value, clean)) = tried.value else {
             return true;
         };
-        // TYPE-12: any connection crosses to a `signal`.
-        let value = if lifted && self.lifted_tail(&value, ty) {
-            value
-        } else if is_signal(ty) {
-            self.fit_input(value, ty, "its place")
-        } else {
-            self.fit(value, ty, "its place")
-        };
-        let fits = self.take_back(mark, false) && clean;
+        // A reading used again reports nothing here, so `clean` says
+        // whether it did when it was first read.
+        let fits = clean && tried.reports.is_empty();
         fits && (widening || !literals::widens_an_entry(self.env.program, node, first, &value))
             && preserves(&value)
     }

@@ -1014,7 +1014,8 @@ after the analyser read; the syntax tree stays for the formatter.
 
 It is the module `values` (`crates/hgl_analyser/src/values.rs`, the
 driver): its `Typer` reads one body. `values/typer` holds the reader's
-state and its undo (`Typer::mark`, `Typer::take_back`), and each part of
+state and its undo (`Typer::mark`, `Typer::take_back`), `values/trial`
+runs one tentative reading and takes it back (`Typer::trial`), and each part of
 what it reads is a module of `values/`: `statements`, `expressions`, `symbols`, `calls`,
 `arguments`, `inference`, `operators`, `candidates`, `selected_calls`, `requirements`,
 `call_checks`, `constants`, `lifting`, `control`, `members`, `deltas`,
