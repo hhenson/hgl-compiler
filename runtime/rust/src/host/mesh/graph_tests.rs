@@ -786,10 +786,29 @@ fn moving_reader_accepts_opaque_fixed_outputs() {
     let _host = moving_reader::<InPlace<Row<Leaf<Opaque>, 2>>>(|_, _| 0);
 }
 
+/// CTRL-13. `member` gives `old` and then `left`, a stamp and a value, in the turn in
+/// which the reader moves to a member that holds 5. It is not kept after that.
+fn moves_from(
+    old: i64,
+    member: impl FnOnce(&mut Wiring, Wire<i64>) -> Wire<i64>,
+    left: (i64, Option<i64>),
+) {
+    let mut host = moving_reader(|v: &i64, old| v - old.copied().unwrap_or(0));
+    host.wire(member, error);
+    host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
+    host.cycle(1).unwrap();
+    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&(5 - old)))));
+    let (stamp, value) = host.read::<i64>(id(), &1).unwrap();
+    assert_eq!((stamp, value.copied()), left);
+    assert_eq!(host.cycle(3).unwrap().retained, 0);
+    host.end().unwrap();
+}
+
 #[test]
 fn moving_from_a_resolver_uses_the_old_entry() {
-    let mut host = moving_reader(|v: &i64, old| v - old.copied().unwrap_or(0));
-    host.wire(
+    moves_from(
+        3,
         |w, key| {
             let d = crate::common::keys::play(
                 w,
@@ -801,15 +820,71 @@ fn moving_from_a_resolver_uses_the_old_entry() {
             );
             w.select(d, key)
         },
-        error,
+        (2, Some(30)),
     );
-    host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
-    host.cycle(1).unwrap();
-    assert_eq!(host.cycle(2).unwrap().retained, 1);
-    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
-    assert_eq!(host.read::<i64>(id(), &1), Some((2, Some(&30))));
-    assert_eq!(host.cycle(3).unwrap().retained, 0);
-    host.end().unwrap();
+}
+
+// CTRL-13, TYPE-5. The result is one part of a node's output, which the node edits
+// by part, writes whole or takes away.
+#[test]
+fn moving_from_a_part_of_an_output_uses_its_old_value() {
+    use crate::common::composites::{Losing, Nested, PartialQuote, Split};
+
+    let play = |w: &mut Wiring, [a, b, c]: [i64; 3]| w.replay(vec![(0, a), (1, b), (2, c)]);
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [3, 30, 31]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).first
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, 30, 32]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).rest.first
+        },
+        (2, Some(31)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [4, 31, 32]);
+            let quote = w.node::<Split>((), (x,));
+            w.parts(quote).first
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, 29, 30]);
+            let deep = w.node::<Nested>((), (x,));
+            w.parts(deep).first[1]
+        },
+        (2, Some(30)),
+    );
+    moves_from(
+        3,
+        |w, _| {
+            let x = play(w, [2, -1, -1]);
+            let quote = w.node::<PartialQuote>((), (x,));
+            w.parts(quote).rest.first
+        },
+        (-2, None),
+    );
+    moves_from(
+        2,
+        |w, _| {
+            let x = play(w, [2, 3, 4]);
+            let quote = w.node::<Losing>((), (x,));
+            w.parts(quote).first
+        },
+        (-2, None),
+    );
 }
 
 // ERR-8. The error is written by the host but has a different

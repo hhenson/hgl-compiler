@@ -112,6 +112,16 @@ pub unsafe trait Stored: 'static + Send + Sync {
     {
     }
 
+    /// CTRL-13, TYPE-5. Moves the part at the offset `part` out of a displaced value of
+    /// the output `whole`. `None` where no part with a value lies there.
+    #[doc(hidden)]
+    fn into_part(self, _whole: Link<Self>, _part: u32) -> Option<Box<dyn Any + Send + Sync>>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     /// END-11. Retire any children on whole-output invalidation.
     #[doc(hidden)]
     fn invalidate_children(_out: &mut Out<'_, Self>)
