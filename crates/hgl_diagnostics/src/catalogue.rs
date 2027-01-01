@@ -322,7 +322,7 @@ pub const WARNING_CODES: &[&str] = &[
     "requires.incomplete",
     "requires.unused",
     "statement.no_effect",
-    "switch.return_value", // CTRL-6, pending #3882
+    "switch.return_value", // CTRL-6
 ];
 
 /// True when the catalogue lists `code` as a warning.

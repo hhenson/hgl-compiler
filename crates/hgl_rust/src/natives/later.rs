@@ -29,6 +29,8 @@ const CHANGES: &str = "Written in value code for a local (`nodes::changes`)";
 #[cfg(test)]
 const KEYS: &str = "Written in value code (`nodes::changes`)";
 #[cfg(test)]
+const KEY_SET: &str = "A node of the engine, wired where it is called (`graphs`)";
+#[cfg(test)]
 const HELD: &str = "Written in value code (`nodes::keyed`) and lifted (`graphs::lifted`)";
 #[cfg(test)]
 const ENDPOINTS: &str = "Endpoint and delta emission (3c)";
@@ -146,7 +148,7 @@ pub(super) const DEFERRED: &[super::Deferred] = &[
     const ticked: str = "*",
 }(const fmt_str: str, engine_time: Clock, args: ...endpoint<As>, kwargs: ...{endpoint<Ks>}) -> str"#, LIVE_FORMAT),
     ("native impl const fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEYS),
-    ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", COLLECTIONS),
+    ("native impl fn keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEY_SET),
     ("native const fn _dict_keys<K, V>(dictionary: dict<K, V>) -> set<K>", KEYS),
     ("export native const fn append<V>(var values: list<V>, item: V)", CHANGES),
     ("export native const fn extend<V>(var values: list<V>, items: list<V>)", CHANGES),

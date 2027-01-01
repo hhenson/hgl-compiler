@@ -417,7 +417,7 @@ pub(crate) fn mutation(id: OperationId) -> Option<Mutation> {
     })
 }
 
-/// SET-1. Whether `id` gives the keys of a dictionary in value code.
+/// SET-1. Whether `id` gives the keys of a dictionary, in value code or of a connection.
 pub(crate) fn is_keys(id: OperationId) -> bool {
     let row = id.get();
     matches!(row.name, "keys" | "_dict_keys") && row.parameters == ["dict<K, V>"]
