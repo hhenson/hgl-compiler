@@ -11,7 +11,7 @@ use test_inputs::{built, parsed};
 
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Category, Code, Diagnostics, Location, Severity};
 use hgl_lexer::lex;
 use hgl_parser::{Entry, HasSpan, Limits, parse};
 use hgl_source::{SourceMap, Span};
@@ -983,10 +983,19 @@ fn readings_do_not_multiply_with_nesting() {
     let mapped = "fn same(x: i64) -> i64 { when { return x } }\n\
          fn nested(d: dict<str, i64>, x: i64) -> dict<str, i64> => NESTED\n";
     let map = "map(same, HELD)";
+    // GEN-5: each level is tried as both lists, but its result is an `i64` in
+    // each, so its reading is kept (#1039).
+    let closed = "operator wrap<T>(values: T) -> i64\n\
+         impl const fn wrap(values: list<i64>) -> i64 => 0\n\
+         impl const fn wrap(values: list<f64>) -> i64 => 0\n\
+         const fn nested() -> i64 => NESTED\n";
     for (text, level, innermost, rejected) in [
         (dependent.as_str(), "pick(taken, 1, HELD)", "x", None),
         (nesting::LATE_VALUE, "{1: HELD}", "late", None),
+        // EXPR-33: a key that is a connection makes each level a call.
+        (nesting::LATE_VALUE, "{k: HELD}", "late", None),
         (mapped, map, "d", None),
+        (closed, "wrap([HELD])", "1", None),
         // A name that is not defined, and a value that `map` cannot split (MAP-3).
         (mapped, map, "missing", Some(codes::NAME_UNKNOWN)),
         (mapped, map, "x", Some(codes::OPERATOR_NO_CANDIDATE)),
@@ -1009,6 +1018,47 @@ fn readings_do_not_multiply_with_nesting() {
             second > first && third - second <= 4 * (second - first),
             "{level} around {innermost}: {first}, {second} and {third} readings \
              at 12, 16 and 20 levels"
+        );
+    }
+}
+
+/// EXPR-5: where each level has to be read again, the readings of a statement
+/// are counted and stop at its allowance. A value read before a generic
+/// struct's arguments are found is read again once they are (GEN-2), and an
+/// argument whose place decides its type is read for each candidate (GEN-5).
+#[test]
+fn readings_of_one_statement_are_bounded() {
+    use crate::values::READS;
+
+    // The allowance is some 10,000 readings again, each of at most the hundred
+    // or so expressions of the statement. Without it, 24 levels that double
+    // the work need more than 16 million readings: that ends, and fails here.
+    const DEPTH: usize = 24;
+    const BOUND: usize = 2_000_000;
+    let counted = |text: &str| analyse_with_core(text, || READS.set(0), || READS.get());
+    let (_, core) = counted("");
+    // The entries of two types give the sequence no type at any level.
+    let boxed = "struct Box<T> { value: T }\n\
+         const fn deep() {\n    let nested = NESTED\n}\n";
+    let picked = "operator pick<T>(values: list<T>) -> T\n\
+         impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
+         impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+         const fn deep() {\n    let nested = NESTED\n}\n";
+    for (text, level, innermost) in [
+        (boxed, "Box(value: [HELD])", "1, \"x\""),
+        (picked, "pick([HELD])", "1"),
+    ] {
+        let text = nesting::nested(text, (level, innermost), DEPTH);
+        let (diagnostics, reads) = counted(&text);
+        // The statement is judged, not cut off by the parser.
+        assert!(
+            (diagnostics.as_slice().iter()).all(|report| report.category != Category::Parse),
+            "{diagnostics:?}"
+        );
+        let reads = reads - core;
+        assert!(
+            (DEPTH..BOUND).contains(&reads),
+            "{level}: {reads} readings at {DEPTH} levels"
         );
     }
 }

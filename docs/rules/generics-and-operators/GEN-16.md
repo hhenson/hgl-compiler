@@ -3,7 +3,7 @@
 parser: done
 
 - One form for constraint calls, with optional options in braces and an optional result arrow (GEN-16h). A `{` after a name opens options only where a `(` directly follows its `}`
-- A `var` or `const` before an argument of a constraint call (GEN-16g). `const` is a name where a call of it follows, `const(x)` or `const{by: 1}(x)` (LEX-9).
+- A `var` or `const` before an argument of a constraint call (GEN-16g).
 
 analyser: partial
 

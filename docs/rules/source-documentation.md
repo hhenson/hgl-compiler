@@ -62,7 +62,6 @@ docs: done
 - Signature binding sites and their scoped uses stay plain. Initializers, loop domains and references after loops and pack comprehensions can link to outer declarations (UNIT-10, UNIT-12, #3483).
 - A formal that shadows an import alias in a comment leaves the alias available in its own type and the result type. A parameter hides an outer name in `requires` and `expect`, and not in a parameter's type or the result type. No parameter is in scope in a default, which rejects if it names one (UNIT-7), except the function parameter whose declared law a predicate reads, `associative(f)` (GEN-18); that name stays plain (#4484). Both pages of an external candidate use the same resolved signature sites (#3483).
 - Missing argument tables precede authored sections while introductory prose and explicit table sections keep their order
-- A modifier links to nothing, as the `const` of `requires bump(const T)` (GEN-16g), also where the module declares its word as a name (LEX-10)
 - A declaration's `expect` lines stay in its HTML signature, where `expect` links to nothing, and the JSON model lists them as `expects` (`schemaVersion: 3`, FN-20)
 
 ## SDOC-5

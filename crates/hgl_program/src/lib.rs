@@ -1,14 +1,15 @@
-//! What a program says, before it is typed: the ground, the body tree, the model
-//! and the names.
+//! What a program says: the ground, the body tree, the model and the names.
 //!
 //! ```text
 //! (parser) --> syntax trees --[hgl_program: body tree, names]--> [hgl_analyser: types, checks]
 //! ```
 //!
 //! These are layers 1 to 4 of the analyser (`docs/architecture/analyser-layers.md`),
-//! a crate of their own so that Cargo refuses a call up from them (#3748). Nothing
-//! here reads a type or decides what an expression means; `hgl_analyser` does, and
-//! runs the passes. The stages after the analyser depend on it, not on this crate.
+//! a crate of their own so that Cargo refuses a call up from them (#3748). No pass
+//! here types an expression: `hgl_analyser` does, and runs the passes. The model that
+//! it fills is here all the same: a [`Program`] holds what is declared and what typing
+//! finds, and [`program`] names the owner of each field. The stages after the analyser
+//! depend on it, not on this crate.
 //!
 //! * ground: the diagnostic [`codes`], their constructors and the limits, in this file;
 //! * body tree: [`body`], what was written and where;

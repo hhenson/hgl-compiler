@@ -10,6 +10,7 @@ mod composites;
 mod core_examples;
 mod format;
 mod hooks;
+mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
