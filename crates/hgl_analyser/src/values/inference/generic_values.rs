@@ -5,10 +5,38 @@
 use super::*;
 use crate::constant::{Refused, Typed};
 use crate::hir::UnaryOperator;
-use crate::services::unplaced_type;
+use crate::services::placed_value_patterns;
 use crate::values::dependent_packs::given_generic;
 use crate::values::shared_packs::packed_value_pattern;
 use crate::values::unification::{binding_pattern, result_match};
+
+/// The type of `generic`, a parameter that nothing in its signature gives
+/// one: a hole where a call's argument says it (GEN-13b), and unknown where
+/// its declaration was reported (ERR-9).
+fn unplaced_type(program: &Program, generic: &GenericParameter) -> Type {
+    if program.argument_typed.contains(&generic.at) {
+        Type::Hole
+    } else {
+        Type::Unknown
+    }
+}
+
+/// GEN-13a: the types that the signature gives value parameter `slot`, or
+/// its [`unplaced_type`]. None for a parameter that is no value.
+fn written_value_patterns(program: &Program, signature: &Signature, slot: usize) -> Vec<Type> {
+    let generic = &signature.generics[slot];
+    let mut types = placed_value_patterns(program, signature, slot);
+    if types.is_empty() && matches!(generic.kind, GenericKind::Value(_)) {
+        types.push(unplaced_type(program, generic));
+    }
+    types
+}
+
+/// Whether a part of `ty` is unknown: reported, and not still to be inferred
+/// (ERR-9).
+fn has_unknown(ty: &Type) -> bool {
+    ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+}
 
 impl<'a> Typer<'a> {
     /// The named arguments of a call that give a generic value
@@ -53,7 +81,9 @@ impl<'a> Typer<'a> {
             // Read as a value of the parameter's type where that names
             // no other parameter: one that does is held to it once that
             // is known (`generic_values`), and its type reported there.
-            let pattern = callable_value_pattern(self.env.program, signature, index);
+            let pattern = written_value_patterns(self.env.program, signature, index)
+                .into_iter()
+                .next();
             let expected = pattern.as_ref().filter(|ty| !names_parameter(ty));
             self.remember_type_queries_in(&value);
             let dictionary = pattern
@@ -121,7 +151,9 @@ impl<'a> Typer<'a> {
         // GEN-13: a parameter written without a type, which nothing in the
         // signature places, says none.
         let program = self.env.program;
-        let ty = callable_value_pattern(program, signature, slot)
+        let ty = written_value_patterns(program, signature, slot)
+            .into_iter()
+            .next()
             .unwrap_or_else(|| unplaced_type(program, &signature.generics[slot]));
         if names_parameter(&ty) || inferred_value_place(signature, slot, &ty) {
             return true;
@@ -251,7 +283,8 @@ impl<'a> Typer<'a> {
         let mut ordered: Vec<&(usize, SourceUse)> = named.iter().collect();
         ordered.sort_by_key(|(index, _)| *index);
         for (index, node) in ordered {
-            let patterns: Vec<_> = callable_value_patterns(self.env.program, signature, *index)
+            let declared = written_value_patterns(self.env.program, signature, *index);
+            let patterns: Vec<_> = declared
                 .iter()
                 .map(|ty| packed_value_pattern(ty, generics, packs))
                 .collect();
@@ -264,10 +297,8 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let slot_type = |pattern: &Type, found: &[_]| generic_value_place(pattern, &own, found);
-            let pattern = patterns
-                .iter()
-                .find(|ty| whole(&slot_type(ty, found)))
-                .unwrap_or(first);
+            let chosen = patterns.iter().position(|ty| whole(&slot_type(ty, found)));
+            let pattern = chosen.map_or(first, |chosen| &patterns[chosen]);
             let expected = slot_type(pattern, found);
             if self
                 .env
@@ -318,11 +349,26 @@ impl<'a> Typer<'a> {
                 continue;
             }
             let reported = self.results.diagnostics.len();
+            // ERR-9: a place with a reported part, declared or given by the
+            // call, is not one still to be inferred.
+            let place_reported = |ty: &Type| {
+                has_unknown(ty)
+                    || generics.iter().zip(&*found).any(|(generic, given)| {
+                        matches!(given, Some(Argument::Type(given)) if has_unknown(given))
+                            && mentions(ty, &[generic.at])
+                    })
+            };
             let context = if whole(&expected) {
                 &expected
+            } else if place_reported(&declared[chosen.unwrap_or(0)]) {
+                &Type::Unknown
             } else {
                 &Type::Hole
             };
+            #[cfg(test)]
+            WRITTEN_VALUE_PLACES.with_borrow_mut(|places| {
+                places.push((generics[*index].name.clone(), context.clone()));
+            });
             let value = self.read_generic_argument(node, context);
             for ty in &patterns {
                 infer(ty, &value.ty, generics, found);
@@ -716,9 +762,10 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// GEN-13, GEN-13b, ERR-9: a call reads a written value at a hole where its
-/// parameter has no type and nothing was reported of it. It reads one at an
-/// unknown type where the declared type, or the parameter's kind, was reported.
+/// GEN-8, GEN-13, GEN-13b, ERR-9: a call reads a value, written by position
+/// or by name, at a hole where its parameter has no type and nothing was
+/// reported of it. It reads one at an unknown type where the declared type, a
+/// part of it, or the parameter's kind was reported.
 #[test]
 fn a_written_value_is_read_at_a_hole_unless_its_parameter_was_reported() {
     let (reports, places) = crate::tests::analyse_with_core(
@@ -727,11 +774,17 @@ const fn stated<Stated>() -> i64 requires Stated == 1 => 1
 const fn typed<const Typed: i64>() -> i64 => 1
 const fn missing<const Missed: Missing>() -> i64 => 1
 const fn clash<Clash>(x: Clash) -> list<i64, Clash> => [1]
+const fn given<Given>() -> i64 requires Given == 1 => 1
+const fn kept<const Kept: i64>() -> i64 => 1
+const fn partly<const Partly: list<Missing>>() -> i64 => 1
 const fn a() -> i64 => open<1>()
 const fn b() -> i64 => stated<1>()
 const fn c() -> i64 => typed<1>()
 const fn d() -> i64 => missing<1>()
 const fn e() -> list<i64, 1> => clash<1>(1)
+const fn f() -> i64 => given(Given: 1)
+const fn g() -> i64 => kept(Kept: 1)
+const fn h() -> i64 => partly(Partly: [1])
 ",
         || WRITTEN_VALUE_PLACES.with_borrow_mut(Vec::clear),
         || WRITTEN_VALUE_PLACES.take(),
@@ -745,6 +798,9 @@ const fn e() -> list<i64, 1> => clash<1>(1)
         ("Typed", Type::Scalar(Scalar::I64)),
         ("Missed", Type::Unknown),
         ("Clash", Type::Unknown),
+        ("Given", Type::Hole),
+        ("Kept", Type::Scalar(Scalar::I64)),
+        ("Partly", Type::Unknown),
     ] {
         let read: Vec<_> = (places.iter())
             .filter(|(parameter, _)| parameter == name)

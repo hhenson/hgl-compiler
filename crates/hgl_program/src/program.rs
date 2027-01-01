@@ -583,6 +583,14 @@ impl Program {
         }
     }
 
+    /// GEN-3: keeps the `requires` clauses that were read, by module and then by
+    /// declaration ([`Module::requires`]).
+    pub fn keep_requires(&mut self, read: Vec<Vec<Option<crate::requires::Requires>>>) {
+        for (module, clauses) in self.modules.iter_mut().zip(read) {
+            module.requires = clauses;
+        }
+    }
+
     /// Whether a declaration uses a fixed key with a payload of a generic type
     /// (TIME-12), and leaves a call of its body or of its `expect` lines
     /// (FN-20) to each instance, which may be that use.
@@ -1036,6 +1044,10 @@ pub struct Module {
     /// The function and exclusions named by each pack declared with `for` (FN-8),
     /// indexed by the pack parameter's declaration.
     pub dependent_packs: HashMap<Location, DependentPack>,
+    /// What the `requires` clause of each declaration asks (GEN-3): one
+    /// entry for each of `declarations`, in the same order, `None` for a
+    /// declaration that writes none.
+    pub requires: Vec<Option<crate::requires::Requires>>,
     /// Every type written in the module, with what it means, in file
     /// order and then source order. A type inside another is part of
     /// that one and not listed again.
@@ -1265,6 +1277,7 @@ const _: fn(&Program, &Module) = |program, module| {
         decided: _,
         details: _,
         dependent_packs: _,
+        requires: _,
         annotation_keys: _,
         annotation_slots: _,
         application_keys: _,
