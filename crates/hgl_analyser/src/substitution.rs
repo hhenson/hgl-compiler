@@ -1587,6 +1587,15 @@ impl EqualConstants {
         let mut room = WEIGHT;
         placed_type(ty, &self.rules, &mut room).ok().flatten()
     }
+
+    /// `ty` once no rule applies to it any more: what a rule places can be
+    /// one side of another. Each placing makes it simpler, so this ends.
+    pub(crate) fn settled(&self, mut ty: Type) -> Type {
+        while let Some(placed) = self.placed_in(&ty) {
+            ty = placed;
+        }
+        ty
+    }
 }
 
 /// Orders constants by which stands for an equal one: a known one, then a
@@ -3085,6 +3094,13 @@ pub(crate) enum Agreement<'a> {
     /// GEN-6d fixes some parameters. The declaration pass supplies the
     /// check for result forms that can change under substitution.
     CandidateResult(&'a [Location], fn(&Type, &Type) -> bool),
+    /// GEN-3: some instance can make them one, with these parameters fixed.
+    /// [`crate::relation`] supplies the check for the forms that can change,
+    /// which gives `None` for two that keep theirs.
+    InAnInstance(
+        &'a [Location],
+        fn(&Type, &Type, &[Location]) -> Option<bool>,
+    ),
     /// Ignore values the reader could not determine.
     AsRead,
 }
@@ -3110,7 +3126,7 @@ pub(crate) fn constants_agree_as(
             .unwrap_or_else(|| match agreement {
                 Agreement::Possible => true,
                 Agreement::FixedParameters => !known_apart(&left.value, &right.value, |_| true),
-                Agreement::CandidateResult(fixed, _) => {
+                Agreement::CandidateResult(fixed, _) | Agreement::InAnInstance(fixed, _) => {
                     !known_apart(&left.value, &right.value, |at| fixed.contains(at))
                 }
                 Agreement::AsRead => unread(left) || unread(right),
@@ -3140,6 +3156,11 @@ pub(crate) fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> b
                 .zip(right)
                 .all(|(left, right)| agree(left, right))
     };
+    if let Agreement::InAnInstance(fixed, open_forms) = agreement
+        && let Some(agreed) = open_forms(left, right, fixed)
+    {
+        return agreed;
+    }
     match (left, right) {
         (Type::Unknown, _) | (_, Type::Unknown) => true,
         (Type::PackMember { sequence: Some(_), .. }, _)

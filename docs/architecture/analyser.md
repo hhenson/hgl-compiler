@@ -264,6 +264,9 @@ follow the requirement-law checks, and candidate contract checks follow
 the option, pack and configuration checks.
 
 `pack_types` projects written types through the packs of a specialization.
+`bindings` holds what the parameters of a declaration stand for at one use, and
+puts it in a type, a constant or a signature; `relation` says whether two types
+are one, with the answers yes, no and open. Callers move to both one by one (#5617).
 `type_parts` shares the constant-key and type-size walks used by
 declaration and typing checks.
 
