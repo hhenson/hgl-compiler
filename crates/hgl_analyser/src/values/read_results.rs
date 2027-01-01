@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Code, Diagnostic, Diagnostics, Location};
 
 use super::{Selecting, candidates::InstanceResultRead};
 use crate::TestCandidateScope;
@@ -15,16 +15,6 @@ use crate::instance_set::Decision;
 use crate::program::{DirectAnonymous, WarningRead};
 use crate::selections::{Basis, Call, Case, Identity, Origin, Read, Selected};
 use crate::types::Type;
-
-/// True when `diagnostics` already carries an error inside `at` (ERR-9).
-pub(super) fn has_error_in(diagnostics: &Diagnostics, at: Location) -> bool {
-    diagnostics.as_slice().iter().any(|report| {
-        report.severity == Severity::Error
-            && report.primary.file == at.file
-            && at.span.start <= report.primary.span.start
-            && report.primary.span.end <= at.span.end
-    })
-}
 
 #[cfg(test)]
 thread_local! {

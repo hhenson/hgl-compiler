@@ -327,7 +327,7 @@ fn kept_engine_crates_are_fresh_to_cargo() {
 }
 
 /// Cargo takes the packed crates only with the settings they were built with, and
-/// the pack is there whenever `hgl-rust-cargo` runs.
+/// each build with the packed test program has them.
 #[test]
 fn the_engine_pack_is_made_as_the_rust_driver_step_needs_it() {
     let recipe: toml::Table = include_str!("../../../../recipe.toml").parse().unwrap();
@@ -338,13 +338,11 @@ fn the_engine_pack_is_made_as_the_rust_driver_step_needs_it() {
         step.unwrap_or_else(|| panic!("the step {name}"))
     };
     let (made, used) = (step("kept-engine"), step("hgl-rust-cargo"));
-    for field in ["on", "paths", "env", "cargo_group"] {
+    for field in ["env", "cargo_group", "platforms"] {
         assert_eq!(made.get(field), used.get(field), "{field}");
     }
-    assert_eq!(made.get("platforms"), used.get("platforms"));
+    assert!(made.get("paths").is_none(), "kept-engine has `paths`");
+    assert_eq!(made.get("on"), step("test-programs").get("on"));
     let needs = used["needs"].as_array().unwrap();
     assert!(needs.contains(&toml::Value::from("step:kept-engine")));
-    // libtest passes with a name that no test has.
-    let test = "tests::shared_runtime::kept_engine_crates_are_fresh_to_cargo";
-    assert!(made["run"].as_str().unwrap().contains(test));
 }

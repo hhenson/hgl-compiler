@@ -1,12 +1,13 @@
 //! Stage 2 of the compiler: parsing.
 //!
 //! ```text
-//! (lexer) --> tokens --[parse]--> syntax tree --> (analyser, formatter)
+//! (lexer) --> tokens --[parse_file]--> syntax tree --> (analyser, formatter)
 //! ```
 //!
-//! [`parse`] turns the lexer's tokens into a syntax tree under the grammar
-//! of the specification's language chapters. The tree is *lossless*: every
-//! token is in it, whitespace and comments included, so its text is the
+//! [`parse_file`] runs the lexer on a source file and hands its tokens to the
+//! parser, a function of its own that turns them into a syntax tree under the
+//! grammar of the specification's language chapters. The tree is *lossless*:
+//! every token is in it, whitespace and comments included, so its text is the
 //! source text. The formatter works from the tree alone, and the analyser
 //! reads spans from it.
 //!
@@ -78,7 +79,7 @@ use std::collections::HashSet;
 
 use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_lexer::Token;
-use hgl_source::{FileId, SourceMap};
+use hgl_source::{FileId, SourceFile, SourceMap};
 
 pub use grammar::allows_last_comma;
 pub use grammar::expressions::binary_tier;
@@ -178,33 +179,51 @@ pub enum Entry {
     Statements,
 }
 
-/// Parses the tokens of one file.
+/// Reads one file: lexes it, checks the values of its literals and parses it.
 ///
-/// `tokens` are the tokens [`hgl_lexer::lex`] gave for `file`, all of
-/// them. Every problem found is reported to `diagnostics`; a tree comes
-/// back whatever the tokens are.
+/// This is the one way from source text to a tree, so every reader of a file
+/// refuses the same text. Every problem found is reported to `diagnostics`;
+/// a tree comes back whatever the text is.
 ///
 /// `limits` bounds the nesting read and the depth of the tree;
 /// [`Limits::default`] is the usual choice. With the default limits any
 /// thread's stack is enough. With raised ones the caller provides a stack
 /// of [`Limits::stack_size`] bytes.
-pub fn parse(
+pub fn parse_file(
     sources: &SourceMap,
     file: FileId,
-    tokens: &[Token],
     entry: Entry,
     limits: Limits,
     diagnostics: &mut Diagnostics,
 ) -> Parse {
-    let aliases = HashSet::new();
-    parse_among(sources, file, tokens, entry, limits, aliases, diagnostics)
+    parse_among(sources, file, entry, limits, HashSet::new(), diagnostics)
 }
 
-/// As [`parse`], for source that stands inside a file whose import aliases
-/// are `aliases`: in brackets they tell `alias::name` from a slice
+/// As [`parse_file`], for source that stands inside a file whose import
+/// aliases are `aliases`: in brackets they tell `alias::name` from a slice
 /// (EXPR-35).
+///
+/// It joins two stages and does the work of neither: the lexer gives the
+/// tokens, and [`parse_tokens`] the tree.
 fn parse_among(
     sources: &SourceMap,
+    file: FileId,
+    entry: Entry,
+    limits: Limits,
+    aliases: HashSet<String>,
+    diagnostics: &mut Diagnostics,
+) -> Parse {
+    let tokens = hgl_lexer::lex(sources, file, diagnostics);
+    let source = sources.file(file);
+    parse_tokens(source, file, &tokens, entry, limits, aliases, diagnostics)
+}
+
+/// The parser itself: turns the lexer's `tokens` into a tree.
+///
+/// A token holds a span and not its text, so `source` comes along to give the
+/// text of each.
+fn parse_tokens(
+    source: &SourceFile,
     file: FileId,
     tokens: &[Token],
     entry: Entry,
@@ -212,7 +231,7 @@ fn parse_among(
     aliases: HashSet<String>,
     diagnostics: &mut Diagnostics,
 ) -> Parse {
-    let input = input::Input::new(sources.file(file), tokens);
+    let input = input::Input::new(source, tokens);
     let mut parser = parser::Parser::new(&input, file, limits.nesting, aliases);
     match entry {
         Entry::SourceFile => parser.source_file(),
@@ -223,7 +242,7 @@ fn parse_among(
     let green = event::build(&input, &events, file, limits.tree_depth, &mut reports);
     // LEX-16: retain the prefix tree, but its artificial EOF cannot
     // establish a syntax error. The lexer reports the encoding failure.
-    if sources.file(file).encoding_error().is_some() {
+    if source.encoding_error().is_some() {
         reports.clear();
     }
     let has_errors = reports
