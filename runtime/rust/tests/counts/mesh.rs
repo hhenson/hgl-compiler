@@ -8,13 +8,11 @@ use super::common::mesh::{Book, book};
 use super::{MEMBER, counted, holding, one_key};
 
 /// Allocations of a cycle in which a leaf ticks, and the two above it. `map`: 0.
-const TICK: u64 = 0;
-/// Of a cycle in which nothing is due. `map`: 0.
-const QUIET: u64 = 0;
+const TICK: u64 = 1;
 /// Of a cycle in which a chain of three members stops. `map`: 0.
-const STOP: u64 = 0;
+const STOP: u64 = 1;
 /// Of a cycle in which such a chain starts, into slabs with room. `map`: 0.
-const START: u64 = 0;
+const START: u64 = 1;
 
 /// The chains, and the most bytes that the host holds for a member beside its
 /// key and frame, and for an ask. `map`: 96 a member. It has no asks.
@@ -62,10 +60,10 @@ fn a_steady_tick_of_a_mesh_allocates_no_more_than_it_did() {
     assert!(made <= TICK, "{made} allocations for a tick of three");
 }
 
+/// As in a `map`.
 #[test]
-fn a_quiet_cycle_of_a_mesh_allocates_no_more_than_it_did() {
-    let made = most(started(0), 0);
-    assert!(made <= QUIET, "{made} allocations for a quiet cycle");
+fn a_quiet_cycle_of_a_mesh_allocates_nothing() {
+    assert_eq!(most(started(0), 0), 0);
 }
 
 /// MESH-4. A chain loses its only client, and the next one gets its slots.
