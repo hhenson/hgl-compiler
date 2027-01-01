@@ -75,7 +75,7 @@ impl Statement {
             && let Some(Step::Wire(wire)) = self.steps.get(*name as usize)
         {
             match &wire.what {
-                Wired::View { of: Ok(of), .. } => from = of,
+                Wired::View { of: Ok(of), .. } | Wired::Unsized { of: Ok(of), .. } => from = of,
                 what => return test(what),
             }
         }

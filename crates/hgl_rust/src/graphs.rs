@@ -34,7 +34,7 @@ use hgl_lower::reasons::Reason;
 use hgl_lower::selection::{Form, Output, Step};
 use hgl_lower::simple::Simple;
 use hgl_lower::statement::{Ordinary, Statement};
-use hgl_lower::wire::{Call, Lifted, Operand, Read, Unwritten, Wire, Wired};
+use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
 use crate::collections::nested;
 use crate::composites::{Shape, port_type};
@@ -287,6 +287,8 @@ pub(crate) struct Writer<'a> {
     inputs: Vec<String>,
     /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
     unknown_start: bool,
+    /// What the trace at hand needs that the test works out (TST-5, TST-7).
+    computed: test_body::Computed,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
@@ -322,6 +324,7 @@ impl<'a> Writer<'a> {
             captured: BTreeSet::new(),
             inputs: Vec::new(),
             unknown_start: false,
+            computed: test_body::Computed::default(),
             nodes: String::new(),
             node_count: 0,
             member_count: 0,
@@ -855,8 +858,8 @@ impl<'a> Writer<'a> {
         graph: Option<&Signature>,
         placed: bool,
     ) -> String {
-        let reads = |reads: &[Read]| !reads.is_empty() && !captures::gives_nullable(reads);
-        if call.inputs.iter().any(|input| reads(&input.reads)) || !call.publishes.is_empty() {
+        let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
+        if reads || !call.publishes.is_empty() {
             self.decline(at, "a call that reads what its connections hold");
         }
         let mut before = String::new();
@@ -869,14 +872,6 @@ impl<'a> Writer<'a> {
                 && let Some(name) = self.borrowed_name(from)
             {
                 arguments[slot] = name;
-                continue;
-            }
-            // ERR-15. That a `result` is taken as a `T?` cannot fail, so a node of its own can
-            // read it, and the node that is called has a connection of the `T?`.
-            if captures::gives_nullable(&input.reads) {
-                let value = self.read_failure(&input.from, &input.reads, at);
-                let _ = write!(before, "let default_arg_{slot} = {value}; ");
-                arguments[slot] = format!("default_arg_{slot}");
                 continue;
             }
             arguments[slot] = match &input.from {

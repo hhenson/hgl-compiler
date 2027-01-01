@@ -65,7 +65,9 @@ fn both(a: i64, b: str) -> bool => several(a, b)
 test ticks { assert eval count(tick: [true, _, true]) == [true, _, true] }
 ",
     );
-    assert_eq!(said, [""; 0]);
+    // GEN-2, FN-8. Only an instance of a pack has an input for each entry, and the
+    // declaration itself is reported as any function with a pack is.
+    assert_eq!(said, ["6: the node `several`"]);
     holds(
         &text,
         &[
@@ -156,10 +158,7 @@ fn watched(x: i64) -> bool {
 ",
     );
     assert_eq!(said, [""; 0]);
-    holds(
-        &text,
-        &[".or_null()", "crate::watch(wiring, default_arg_0)"],
-    );
+    holds(&text, &[".or_null()", "crate::watch(wiring, temp0)"]);
 }
 
 /// TYPE-12, TYPE-14, ERR-12, ERR-15, IDX-8: core's own cases of these forms, each with no
