@@ -847,3 +847,85 @@ test t { eval kept([@1970-01-01T00:00Z: {1 // 0,}]) }
     );
     assert_eq!(said, ["3: a cell of a trace that is no literal"]);
 }
+
+/// TYPE-10, TYPE-16c, TYPE-16e, TIME-7, END-8, END-11: a node reads a list that grows, its
+/// positions and its change, and publishes each of them.
+#[test]
+fn a_node_has_a_list_that_grows() {
+    let (text, said) = module(
+        "module m
+fn same(xs: list<i64>) -> list<i64> { when { return xs } }
+fn total(xs: list<f64>) -> f64 {
+    when {
+        var sum = 0.0
+        for x in xs { sum += x }
+        return sum
+    }
+}
+fn long(xs: list<i64>) -> i64 { when { return len(xs) } }
+fn at(xs: list<i64>, i: i64) -> i64 { when valid(xs[i]) { return xs[i] } }
+fn resized(xs: list<i64>) -> i64? {
+    when modified(xs) { return delta_value(xs).size_modified }
+}
+fn put(i: i64, x: i64) -> list<i64> {
+    inject out
+    when {
+        if x < 0 { invalidate(out[i]) } else { out[i] = x }
+    }
+}
+fn cut(n: i64) -> list<i64> {
+    when {
+        if n < 0 { return delta<list<i64>>(size_modified: n) }
+        return [n]
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "xs: Wire<::hgl_engine::Dict<i64, i64>>",
+            "if let Some(temp2) = xs.position_delta() {",
+            "temp0.apply_positions(temp2, ",
+            "xs.value().and_then(|temp3| temp3.listed(Some(f64::NAN)))",
+            "xs.value().and_then(|temp3| temp3.listed_length(false))",
+            "xs.at_position(temp4).valid()",
+            "xs.at_position(temp4).value().cloned()",
+            ").size_modified",
+            "temp0.invalidate_position(temp4)",
+            "temp0.put_position(temp2, temp3, ",
+            "size_modified: temp5 }",
+            "temp0.replace_positions(temp2, ",
+        ],
+    );
+}
+
+/// FN-6, FN-12, CTRL-13, FN-3: a list that grows in a lifted call, from a branch, and
+/// written out as a connection.
+#[test]
+fn a_graph_has_a_list_that_grows() {
+    let (text, said) = module(
+        "module m
+const fn first(xs: list<i64>) -> i64 => xs[0]
+const fn one(x: i64) -> list<i64> => [x]
+fn head(xs: list<i64>) -> i64 => first(xs)
+fn lifted(x: i64) -> list<i64> => one(x)
+fn long(xs: list<i64>) -> i64 => len(xs)
+fn rows(on: bool, xs: list<i64>) -> list<i64> => if on { xs }
+fn fixed() -> i64 => head([1, 2])
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "let Some(p0) = p0.value()",
+            "let p0 = p0.listed(None).ok_or_else(|| Fault::new(\"value.unset_read\", Self::DESC.at))?;",
+            "out.replace_positions(",
+            "p0.listed_length(false).ok_or_else(",
+            "wiring.if_then(",
+            "wiring.replay_list::<i64>(vec![(0, ::hgl_engine::collections::ListEdit::Whole(vec![1, 2]))])",
+        ],
+    );
+}

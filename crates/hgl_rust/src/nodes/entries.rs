@@ -326,6 +326,7 @@ impl Writer<'_> {
                     );
                     (1, "temp4", key_ty.to_owned(), from)
                 }
+                Changes::Size => unreachable!("a list alone has a size"),
             };
             let _ = write!(text, "let {name}: ::std::vec::Vec<{ty}> = {from}; ");
             parts[nth] = name;

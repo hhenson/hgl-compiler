@@ -22,7 +22,7 @@ use hgl_lower::wire::{Join, KeyedMap, MapSource, Membership};
 
 use super::structs::struct_of;
 use super::{CMP, scalar_type};
-use crate::collections::{Keyed, listed, nested};
+use crate::collections::{Keyed, entry, listed, nested};
 use crate::composites::{PATH, Shape, port_type};
 
 /// What is said of a `map` whose join is no literal (MAP-5). It is evaluated once as the graph
@@ -47,7 +47,7 @@ impl Passed {
         if let Some(scalar) = kept(ty) {
             return Some(Self::Whole(scalar.to_owned()));
         }
-        if let Some(keyed) = Keyed::of(ty) {
+        if let Some(keyed) = entry(ty) {
             return Some(Self::Whole(keyed.endpoint()));
         }
         let shape = Shape::of(program, ty).filter(Shape::is_kept)?;

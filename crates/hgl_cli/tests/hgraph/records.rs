@@ -462,6 +462,16 @@ fn map_lists_on_the_sdk() {
     }
 }
 
+/// TYPE-10, TYPE-16e, TYPE-16f, CTRL-13. Same record as the generated Rust runner's
+/// `lists_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn lists_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("lists", "", 0);
+    }
+}
+
 /// ERR-2 to ERR-5, ERR-7, ERR-8, MAP-12. Same record as the generated Rust runner's
 /// `captures_have_one_record_on_both_targets`.
 #[test]

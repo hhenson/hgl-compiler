@@ -36,7 +36,7 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed, nested};
+use crate::collections::{Entries, Keyed, listed, nested};
 use crate::composites::{self, PATH, Shape, nullable_scalar, together};
 use crate::names::ProgramNames;
 use crate::natives;
@@ -588,6 +588,7 @@ impl Writer<'_> {
         }
         match Shape::of(self.lowered.program, ty) {
             Some(shape) => silent_wires(&shape),
+            None if listed(ty).is_some() => format!("wiring.silent::<{}>()", self.port(ty, at)),
             None if let Some(keyed) = Keyed::of(ty) => {
                 format!("wiring.replay_edits::<{}>(vec![])", keyed.endpoint())
             }

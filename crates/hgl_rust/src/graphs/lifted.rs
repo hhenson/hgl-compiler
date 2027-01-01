@@ -1,5 +1,6 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
+use crate::collections::Keyed;
 use crate::composites::failure_type;
 use crate::nodes::{self, Cycle};
 use crate::windows::Window;
@@ -329,6 +330,10 @@ impl Writer<'_> {
                     return None;
                 }
                 ports.guards.push(format!("let Some(p{slot}) = {read}"));
+                if !in_place && let Some(keyed @ Keyed::List(_)) = Keyed::of(&admit.input) {
+                    let whole = collections::unset_fails(&keyed.whole(&format!("p{slot}")));
+                    let _ = writeln!(ports.bindings, "let p{slot} = {whole};");
+                }
                 ordered.push((slot, input, from, "()".to_owned(), Some(endpoint)));
                 continue;
             }

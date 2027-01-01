@@ -640,6 +640,17 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A list of scalars that grows is the engine's dictionary of its positions, with its size and a
+  stamp for each (`table::endpoint::positions`). It is an input and a result of a node and of a
+  source, an argument and a result of a lifted call, and the result of a branch or a `capture`
+  (`lists.hgl`, #5215).
+- A gap in one read whole is NaN for an `f64` and fails the read for any other (TIME-1). A write
+  past the end extends the list (IDX-7).
+- Left: one of anything but scalars, one as an entry of a dictionary, a position of one in a
+  graph, and one among several results.
+
+hgl-rust: partial
+
 - A fixed list of scalars, tuples or fixed lists is a connection for each element,
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
@@ -1025,9 +1036,9 @@ hgl-rust: partial
   (#5212).
   A trace gives and expects a change of a list of scalars that grows, with its
   `size_modified` (`table::endpoint::positions`, #5192).
-  Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
-  of `size_modified`, a change that names what a struct lost, a change of a dictionary of
-  anything else, and one of a list that grows in a node.
+  A node reads and publishes one, `size_modified` too (#5215).
+  Left: `updated` of a dictionary whose entries have a part that has parts itself, a change
+  that names what a struct lost, and a change of a dictionary of anything else.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting
   window deltas and propagating them to parents remain open.

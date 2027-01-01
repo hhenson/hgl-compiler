@@ -61,7 +61,7 @@ enum Publishes {
     Listed,
     /// A struct, a tuple or a fixed list: what becomes of each part.
     Parts(Shape),
-    /// A set or a dictionary of scalars, whole or as a change.
+    /// A set, a dictionary or a growing list of scalars, whole or as a change.
     Keyed(Keyed),
     /// A dictionary whose entries have parts, in the same way.
     Entries(Entries),
@@ -95,7 +95,10 @@ impl Publishes {
             Self::Arrival => "temp0.arrive(temp2);".to_owned(),
             Self::Listed => "if let Some(temp2) = temp2 { temp0.arrive(temp2); }".to_owned(),
             Self::Parts(_) => "temp0.publish(temp2, temp3)?;".to_owned(),
-            Self::Keyed(keyed) => either(&keyed.made("Edit"), "replace", "apply"),
+            Self::Keyed(keyed) => {
+                let [whole, change] = keyed.publishes();
+                either(&keyed.made("Edit"), whole, change)
+            }
             Self::Entries(_) => either(
                 &format!("{COLLECTIONS}::EntriesEdit"),
                 "replace_wholes",
@@ -676,11 +679,10 @@ impl Writer<'_> {
         match publishes {
             Publishes::Parts(shape) => self.entry_change(shape, value, DEPTH),
             Publishes::Keyed(keyed) => {
-                let held = |ty| Box::new(Repr::Scalar(ty));
-                let (form, repr) = match *keyed {
-                    _ if delta => ("Delta", Repr::Delta(*keyed)),
-                    Keyed::Set(member) => ("Whole", Repr::Elements(held(member))),
-                    Keyed::Dict(key, of) => ("Whole", Repr::Entries(held(key), held(of))),
+                let (form, repr) = if delta {
+                    ("Delta", Repr::Delta(*keyed))
+                } else {
+                    ("Whole", Repr::whole(*keyed))
                 };
                 let from = self.fitted(value, Some(&repr), DEPTH);
                 format!("{}::{form}({from})", keyed.made("Edit"))

@@ -294,12 +294,14 @@ impl Writer<'_> {
     }
 }
 
-/// The engine's name of the property `property` of `of`, a change of a set or a dictionary.
+/// The engine's name of the property `property` of `of`, a change of a set, a dictionary or
+/// a list.
 fn named(of: &Value, property: Changes) -> &'static str {
     let set = matches!(&of.ty, Type::Delta(whole) if matches!(**whole, Type::Set(_)));
     match property {
         Changes::Removed => "removed",
         Changes::Given if set => "added",
         Changes::Given => "updated",
+        Changes::Size => "size_modified",
     }
 }

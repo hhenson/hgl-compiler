@@ -57,14 +57,33 @@ pub struct Captures {
 
 impl Captures {
     /// Read a call's packed arguments. A trace supplies the type it replays.
+    /// Each entry has the generic arguments that the request for the call's
+    /// instance has, an open default completed among them (GEN-2d).
     pub fn of(
         program: &Program,
         callee: &Callee,
         signature: &Signature,
         arguments: &[Argument],
     ) -> Self {
+        // Resolving a default can evaluate it: only a pack needs one here.
+        if arguments.iter().all(|argument| argument.pack.is_none()) {
+            return Self::default();
+        }
+        let generics = crate::monomorphise::instance_generics(program, callee);
+        Self::with_generics(program, callee, &generics, signature, arguments)
+    }
+
+    /// [`Captures::of`], where the caller has resolved the generic arguments
+    /// of the instance already: `generics`.
+    pub(crate) fn with_generics(
+        program: &Program,
+        callee: &Callee,
+        generics: &[crate::Argument],
+        signature: &Signature,
+        arguments: &[Argument],
+    ) -> Self {
         Self {
-            entries: program.call_pack_inputs(callee, signature, arguments),
+            entries: program.call_pack_inputs(callee, generics, signature, arguments),
         }
     }
 

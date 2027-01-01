@@ -93,7 +93,7 @@ fn stamped() -> datetime {
     inject clock
     { yield 1us: clock.evaluation_time }
 }
-fn listed(const n: i64) -> list<i64> { yield 1us: [n] }
+fn listed(const n: i64) -> list<list<i64>> { yield 1us: [[n]] }
 fn replayed(const items: list<i64>) -> i64 { for item in items { yield 1us: item } }
 fn kept() -> i64 {
     state seen: any = 1
@@ -105,7 +105,7 @@ fn kept() -> i64 {
         said,
         [
             "3: the capability `clock`",
-            "6: the type `list<i64>` of the result",
+            "6: the type `list<list<i64>>` of the result",
             "7: the type `list<i64>` of the setting",
             "9: the `state` cell `seen`",
         ]

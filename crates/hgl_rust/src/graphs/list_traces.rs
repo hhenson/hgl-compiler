@@ -1,4 +1,4 @@
-//! The traces of a list that grows in a test, and what is recorded of one (TST-5, TYPE-16).
+//! The traces of a list that grows in a test (TST-5, TYPE-16).
 //! Part of the hgl-rust transpiler, beside `test_body`, which writes the other traces.
 //!
 //! ```text
@@ -14,11 +14,6 @@ use hgl_lower::simple::{self, Positions};
 use super::Writer;
 use super::test_body::timed;
 use crate::collections::PATH;
-
-/// The Rust type of what a test records of such a list, whose elements are `element`s.
-pub(super) fn record(element: &str) -> String {
-    format!("{PATH}::ListRecord<{element}>")
-}
 
 impl Writer<'_> {
     /// CEVAL-1. The source that publishes a trace of such a list.

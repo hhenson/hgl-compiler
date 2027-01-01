@@ -14,7 +14,7 @@ use crate::types::Value;
 use crate::views::{In, Out};
 
 /// `delta<list<V>>`, for a V that publishes whole (TYPE-16e).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ListDelta<V> {
     /// The positions that were published, each with its value.
     pub updated: Vec<(i64, V)>,
@@ -27,6 +27,15 @@ pub struct ListDelta<V> {
 
 registered! {
     [V: 'static + Send + Sync] ListDelta<V> { Self { updated, removed, size_modified } }
+}
+
+/// OPS-2. Neither the positions that came nor those that left have an order.
+impl<V: PartialEq> PartialEq for ListDelta<V> {
+    fn eq(&self, other: &Self) -> bool {
+        same_entries(&self.updated, &other.updated)
+            && same_members(&self.removed, &other.removed)
+            && self.size_modified == other.size_modified
+    }
 }
 
 impl<V> Default for ListDelta<V> {
@@ -55,7 +64,7 @@ registered! {
 impl<V: Stored + Clone> Publishes<Dict<i64, V>> for ListEdit<V> {
     fn publish(&self, out: &mut Out<'_, Dict<i64, V>>, at: Place) -> Result<(), Fault> {
         match self {
-            Self::Whole(elements) => out.replace((0..).zip(elements.iter().cloned()).collect(), at),
+            Self::Whole(elements) => out.replace_positions(elements.clone(), at),
             Self::Delta(delta) => out.apply_positions(delta.clone(), at),
         }
     }
@@ -85,24 +94,11 @@ impl<V> Default for ListRecord<V> {
 impl<V: Stored + Clone> ListRecord<V> {
     /// The record of what `input` published in this cycle, if it did.
     pub(crate) fn observe(input: In<'_, Dict<i64, V>>, held: bool) -> Option<Self> {
-        let delta = input.delta()?;
-        let (mut updated, mut removed) = (delta.updated, delta.removed);
-        updated.sort_unstable_by_key(|(position, _)| *position);
-        removed.sort_unstable();
-        let (before, size) = input.sizes();
-        // TYPE-16e, item 6. The positions that a shrink drops, also one with no value.
-        let lost = removed.partition_point(|position| *position < size);
-        if size < before {
-            removed.truncate(lost);
-            removed.extend(size..before);
-        }
+        let change = input.position_delta()?;
+        let list = input.value().filter(|_| held);
         Some(Self {
-            change: ListDelta {
-                updated,
-                removed,
-                size_modified: (before != size).then_some(size),
-            },
-            held: held.then(|| input.elements()).flatten(),
+            change,
+            held: list.and_then(|list| list.listed(None)),
         })
     }
 }
@@ -113,11 +109,7 @@ impl<V: Value + PartialEq> ListRecord<V> {
     pub fn meets(&self, cell: &ListEdit<V>) -> bool {
         match cell {
             ListEdit::Whole(elements) => self.held.as_ref() == Some(elements),
-            ListEdit::Delta(delta) => {
-                same_entries(&self.change.updated, &delta.updated)
-                    && same_members(&self.change.removed, &delta.removed)
-                    && self.change.size_modified == delta.size_modified
-            }
+            ListEdit::Delta(delta) => self.change == *delta,
         }
     }
 

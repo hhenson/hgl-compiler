@@ -9,6 +9,7 @@
 //! target that reads no typed expression. A part of a local can have both of the first
 //! two. Writes of parts have a statement plan (`collection`).
 
+use super::collection::grows;
 use super::{Changes, Value, Values};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
 use crate::nodes::is_out;
@@ -83,7 +84,8 @@ impl Values<'_> {
     /// The part of an input that `whole` reads or asks. `None` for any other
     /// expression, and where an index or a key is evaluated before what it
     /// indexes (IDX-2). An entry of the dictionary that `out` is is such a part
-    /// too, and it alone is asked when it was last published (END-6).
+    /// too. It alone is asked when it was last published, or a position of a list that
+    /// grows (END-6).
     pub(super) fn part(&self, whole: &Expr) -> Option<Part> {
         let (child, asks) = match &whole.kind {
             ExprKind::Field { .. } | ExprKind::Index { .. } => (whole, None),
@@ -115,9 +117,13 @@ impl Values<'_> {
         }
         let steps = path.steps.into_iter().map(|step| self.step(step));
         let path: Vec<_> = steps.collect::<Option<_>>()?;
-        if asks == Some(EndpointOperation::LastModified)
-            && !matches!(path.as_slice(), [Step::Key(_)])
-        {
+        // An entry, or a position of a list that grows, has a stamp of its own.
+        let stamped = match path.as_slice() {
+            [Step::Key(_)] => true,
+            [Step::Position(_)] => grows(&self.locals[root].ty),
+            _ => false,
+        };
+        if asks == Some(EndpointOperation::LastModified) && !stamped {
             return None;
         }
         Some(Part { root, path, asks })
@@ -173,7 +179,7 @@ impl Values<'_> {
 
     /// TYPE-16c: the property `nth` of the change of an `of`, in the order that the type
     /// has them. A struct has one for each field, and after them what lost its value,
-    /// which a field named `removed` hides (TYPE-16i). `None` for `size_modified`.
+    /// which a field named `removed` hides (TYPE-16i). A list has its size last.
     fn property(&self, of: &Type, nth: usize) -> Option<Step> {
         let nth = match of {
             Type::Set(_) | Type::Dict { .. } | Type::Tuple(_) | Type::List { .. } => nth,
@@ -187,6 +193,7 @@ impl Values<'_> {
         match nth {
             0 => Some(Step::Property(Changes::Given)),
             1 => Some(Step::Property(Changes::Removed)),
+            2 if matches!(of, Type::List { .. }) => Some(Step::Property(Changes::Size)),
             _ => None,
         }
     }

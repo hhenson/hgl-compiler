@@ -55,7 +55,11 @@ impl Writer<'_> {
                     shape.places()
                 )
             }
-            (Shape::Leaf(_), _) => self.missing(at, "a property of the change of a scalar"),
+            // TYPE-16e. A fixed list never changes its size.
+            (Shape::List(..), Changes::Size) => format!("{{ let _ = &{held}; None::<i64> }}"),
+            (Shape::Leaf(_), _) | (_, Changes::Size) => {
+                self.missing(at, "a property of the change of a scalar")
+            }
         }
     }
 

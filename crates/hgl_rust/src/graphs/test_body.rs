@@ -15,7 +15,7 @@ use hgl_lower::wire::Operand;
 
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
-use crate::collections::{Entries, Keyed, listed};
+use crate::collections::{Changed, Entries, Keyed, listed};
 use crate::composites::{PATH, Shape, nullable_scalar};
 use crate::names;
 use crate::nodes::Code;
@@ -295,10 +295,10 @@ impl Writer<'_> {
             let expected = match expected {
                 Some((cells, negated, left)) => {
                     let cells = match recorded {
+                        Some(ty) if listed(ty).is_some() => self.list_cells(cells, start),
                         Some(ty) if let Some(keyed) = Keyed::of(ty) => {
                             self.keyed_cells(cells, (ty, keyed), start)
                         }
-                        Some(ty) if listed(ty).is_some() => self.list_cells(cells, start),
                         Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
                             self.expected_entries(cells, ty, start)
                         }
@@ -460,6 +460,9 @@ impl Writer<'_> {
         {
             return self.atomic_replay(replayed, whole, start);
         }
+        if let Some(element) = listed(&replayed.ty) {
+            return self.list_replay(replayed, element, start);
+        }
         if let Some(keyed) = Keyed::of(&replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
                 self.decline(replayed.at, "a trace that is not written out");
@@ -467,9 +470,6 @@ impl Writer<'_> {
             };
             let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start);
             return format!("wiring.replay_edits::<{}>(vec![{cells}])", keyed.endpoint());
-        }
-        if let Some(element) = listed(&replayed.ty) {
-            return self.list_replay(replayed, element, start);
         }
         if let Some(entries) = Entries::of(program, &replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
@@ -619,16 +619,32 @@ impl Writer<'_> {
             }
             let given = format!("vec![{}]", given.join(", "));
             let removed = writer.removed_keys(entries.removed);
-            let delta = keyed.delta(&given, &removed);
+            let delta = keyed.delta(Changed {
+                given: &given,
+                removed: &removed,
+                size: "None",
+            });
             format!("{}({delta})", keyed.made("Edit::Delta"))
         });
         timed(&written)
     }
 
     /// FN-3, EXPR-9. The source that publishes once, at the start, the set or the
-    /// dictionary `value` of the type `ty`. `None` where that is not written out.
+    /// dictionary `value` of the type `ty`, or the list that grows. `None` where that is not
+    /// written out.
     pub(super) fn keyed_constant(&mut self, value: &Expr, ty: &Type) -> Option<String> {
         let keyed = Keyed::of(ty)?;
+        if let Keyed::List(element) = keyed {
+            let simple::Positions::Whole(elements) = simple::positions(value)? else {
+                return None;
+            };
+            let elements = elements.into_iter();
+            let elements = elements.map(|element| self.written_literal(element));
+            let edit = whole_edit(keyed, &elements.collect::<Option<Vec<_>>>()?);
+            return Some(format!(
+                "wiring.replay_list::<{element}>(vec![(0, {edit})])"
+            ));
+        }
         let entries = simple::entries(ty, value)?;
         let mut given = Vec::with_capacity(entries.changed.len());
         for (key, value) in entries.changed {
@@ -710,9 +726,6 @@ impl Writer<'_> {
         }
         if let Some(keyed) = Keyed::of(ty) {
             return keyed.value("Record");
-        }
-        if let Some(element) = listed(ty) {
-            return super::list_traces::record(element);
         }
         if let Some(entries) = Entries::of(self.lowered.program, ty) {
             return self.entries_record(&entries, ty);

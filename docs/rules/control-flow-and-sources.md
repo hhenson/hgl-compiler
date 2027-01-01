@@ -117,7 +117,7 @@ hgl-rust: partial
 - Of an `if` or a `switch` over a connection one child runs, in the host's turn. Another
   selector value, or its loss, stops it, and the next starts fresh. The host depends on each
   connection that a branch takes, read or not.
-- Left: a branch that takes a growing list, a window or a reference.
+- Left: a branch that takes a window or a reference.
 
 ## CTRL-3
 
@@ -550,12 +550,13 @@ hgl-rust: partial
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
   (`results.hgl`, #5200).
-- A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
+- A branch gives a struct, a tuple, a fixed list, or a set, a dictionary or a growing list of
+  scalars (`lists.hgl`, #5215). At a
   change of branch each part and key of the new result ticks, and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
-- Left: a result that is a nullable composite, a growing list, a window or a reference.
+- Left: a result that is a nullable composite, a window or a reference.
 
 ## CTRL-14
 
@@ -594,7 +595,7 @@ hgl-rust: partial
   read keeps no producer (FN-3).
 - A bare graph return leaves struct fields silent, including nested fields
   (TIME-9, TST-7, #4830).
-- Left: a set or a dictionary among several results.
+- Left: a set, a dictionary or a growing list among several results.
 
 ## CTRL-15
 

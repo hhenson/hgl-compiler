@@ -50,7 +50,7 @@ impl Writer<'_> {
     }
 
     /// TIME-9, END-7, END-9. A window is all valid from its minimum on, an input with
-    /// parts or a dictionary where each of them is valid, and any other where it is
+    /// parts, a dictionary or a growing list where each of them is valid, and any other where it is
     /// valid itself.
     pub(super) fn all_valid(&mut self, locals: &[LocalId], at: Location) -> String {
         if locals.iter().any(|&local| match self.bindings[local].role {
@@ -69,7 +69,7 @@ impl Writer<'_> {
                 } else if self.composite(local).is_some() {
                     format!("{}::all_valid(&{view})", composites::PATH)
                 } else if self.is_window(local)
-                    || matches!(self.keyed(local), Some(Keyed::Dict(..)))
+                    || matches!(self.keyed(local), Some(Keyed::Dict(..) | Keyed::List(_)))
                     || self.entries_of(local).is_some()
                 {
                     format!("{view}.all_valid()")
@@ -136,6 +136,8 @@ impl Writer<'_> {
         let count = if let Some(local) = self.window(value) {
             let at = place(self.lowered, self.module, value.at);
             format!("{}.checked_window({at})?.len()", self.view(local))
+        } else if let Some(size) = self.listed_size(value) {
+            size
         } else if let Some(held) = self.keyed_view(value) {
             format!("{held}.size()")
         } else if matches!(

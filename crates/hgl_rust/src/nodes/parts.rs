@@ -160,6 +160,11 @@ impl Writer<'_> {
                 return self.entry(of, (&**key, key_ty), at, depth);
             }
         }
+        if let [Step::Position(index)] = of.path.as_slice()
+            && matches!(self.keyed(of.root), Some(Keyed::List(_)))
+        {
+            return self.position(of, index, at, depth);
+        }
         let Some(Found { held, place, shape }) = self.found(of, at, depth) else {
             return String::new();
         };
