@@ -896,7 +896,8 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     let at = Location::new(file, span(default));
                     // ERR-9: a struct named bare may have it reported already.
                     let reported = (diagnostics.as_slice().iter()).any(|earlier| {
-                        earlier.primary == at && earlier.code == codes::GENERIC_ARGUMENT_CONSTANT
+                        earlier.primary == at
+                            && earlier.code.as_str() == codes::GENERIC_ARGUMENT_CONSTANT
                     });
                     if !reported {
                         diagnostics.emit(why.report(at, &format!("`{}`", generic.name)));
