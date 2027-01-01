@@ -95,8 +95,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
             if parents.is_some() {
                 key_structs.record(program, operator, candidate.at);
             }
-            if let Some(problem) = missing_modifier(public, signature)
-                .or_else(|| unmarked_output(public, signature))
+            if let Some(problem) = modifier_problem(public, signature)
                 .or_else(|| core_read(program, (index, candidate, signature), operator, declared))
             {
                 diagnostics.emit(problem);
@@ -601,23 +600,28 @@ fn language_members(ty: &Type) -> bool {
 }
 
 /// GEN-6c: a candidate keeps each modifier its operator states, a `const`
-/// and a `var` (FN-15), and may state one that its operator does not.
-fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
+/// and a `var` (FN-15), and may state one that its operator does not. With an
+/// endpoint it may not state `var` so: a `var` `endpoint<L>` stands only for a
+/// parameter that the operator marks (condition 5), and for another it would
+/// bind a generic parameter of the operator to the endpoint.
+fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
         .parameters
         .iter()
         .zip(public.candidate_parameters(candidate))
         .find_map(|(parameter, slot)| {
             let given = &candidate.parameters[slot?];
-            let mode = if parameter.constant && !given.constant {
-                "`const` modifier"
+            let problem = if parameter.constant && !given.constant {
+                "must keep the operator's `const` modifier"
             } else if parameter.var && !given.var {
-                "`var` modifier"
+                "must keep the operator's `var` modifier"
+            } else if !parameter.var && given.var && matches!(given.ty, Type::Endpoint(_)) {
+                "takes an output, and the operator does not mark it `var`"
             } else if matches!(
                 (&parameter.ty, &given.ty),
                 (Type::Function(expected), Type::Function(given)) if expected.value && !given.value
             ) {
-                "`const fn` parameter mode"
+                "must keep the operator's `const fn` parameter mode"
             } else {
                 return None;
             };
@@ -627,37 +631,11 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
                     Category::Operator,
                     codes::IMPL_PARAMETER,
                     given.at,
-                    format!("parameter `{}` must keep the operator's {mode}", given.name),
+                    format!("parameter `{}` {problem}", given.name),
                     "GEN-6",
                 )
                 .with_related(parameter.at, "the operator's parameter"),
             )
-        })
-}
-
-/// GEN-6c.5: a `var` `endpoint<L>` stands only for a parameter that the
-/// operator marks `var`. For another it would bind a generic parameter of
-/// the operator to the endpoint, which none is bound to.
-fn unmarked_output(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
-    public
-        .parameters
-        .iter()
-        .zip(public.candidate_parameters(candidate))
-        .find_map(|(parameter, slot)| {
-            let given = &candidate.parameters[slot?];
-            (!parameter.var && given.var && matches!(given.ty, Type::Endpoint(_))).then(|| {
-                error(
-                    Category::Operator,
-                    codes::IMPL_PARAMETER,
-                    given.at,
-                    format!(
-                        "parameter `{}` takes an output, and the operator does not mark it `var`",
-                        given.name
-                    ),
-                    "GEN-6",
-                )
-                .with_related(parameter.at, "the operator's parameter")
-            })
         })
 }
 
