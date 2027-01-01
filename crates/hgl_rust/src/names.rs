@@ -219,6 +219,9 @@ pub(crate) struct ProgramNames {
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
     instances: HashMap<usize, String>,
+    /// TIME-10. What the graphs give `ref` inputs that is refused. It is of the whole
+    /// program too, and is asked where a graph is written.
+    pub(crate) designations: Designations,
 }
 
 impl ProgramNames {
@@ -265,6 +268,7 @@ impl ProgramNames {
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
             functions,
             instances,
+            designations: Designations::of(lowered),
         }
     }
 

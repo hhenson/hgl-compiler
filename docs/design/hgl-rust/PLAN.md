@@ -148,7 +148,10 @@ and gives one whole, a graph reads the parts of that, and an `atomic` struct is 
 `Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var`, loop
 and expression statement beside its typed statement (#5247). A node now writes and invalidates one part, reads back its
 result and passes on an input.
-Each part has its own readers (#4547). Left are general composite deltas, field defaults, write facts,
+Each part has its own readers (#4547). A struct can be generic, and a part an enum, a nullable, a struct in a
+tuple or a list, or a list in a struct. An `atomic` of any struct with an ordinary form is one value (#5302).
+Refused are a struct with a list that grows, a set, a dictionary or a window as a part of a connection, a nullable
+struct as one, and one that holds itself (TYPE-6). Left are general composite deltas, field defaults, write facts,
 the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
@@ -224,7 +227,8 @@ Of 4e.1, generated nodes have `ref` parameters and `ref` results of scalars, enu
 input whole, of a position of a fixed list, a field, a tuple position and an entry of a dictionary by key, in a graph, a
 branch, a member of a `map` and a step of a `reduce`, and beside a timer. Reported with their place: a reference to a
 composite, to a collection or to a `str?`, a child of a `ref` parameter, a position of a list that grows, a
-designated input beside one that is switched, and a `capture` that gives a connection to a `ref` parameter.
+designated input beside one that is switched, a `capture` that gives a connection to a `ref` parameter
+or takes the result of a node that gives one, and a `ref` input that is given what left a branch, a member or a step.
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts

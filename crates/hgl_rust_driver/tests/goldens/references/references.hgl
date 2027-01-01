@@ -54,9 +54,6 @@ fn in_a_branch(on: bool, first: bool, a: i64, b: i64) -> i64 {
 /** CTRL-13: a branch gives what its reference leads to. */
 fn from_a_branch(on: bool, first: bool, a: i64, b: i64) -> i64 =>
     follow(if on { pick(first, a, b) } else { b })
-/** TIME-10: what a branch gives is one connection, and a reference to it stays. */
-fn to_a_branch(on: bool, first: bool, a: i64, b: i64) -> i64 =>
-    wakes(if on { pick(first, a, b) } else { b })
 
 /** MAP-2, MAP-10: a member gives a reference, and takes one of the graph around it. */
 fn each_picks(ks: dict<str, bool>, a: i64, b: i64) -> dict<str, i64> =>
@@ -119,7 +116,6 @@ test a_branch_takes_a_reference {
 
 test a_branch_gives_a_reference {
     eval from_a_branch(on: [true, _, false, true, _], first: [true, false, _, _, true], a: [1, _, _, 2, _], b: [10, _, 11, _, _])
-    eval to_a_branch(on: [true, _, false, true, _], first: [true, false, _, _, true], a: [1, _, _, 2, _], b: [10, _, 11, _, _])
 }
 
 test a_member_gives_and_takes_a_reference {

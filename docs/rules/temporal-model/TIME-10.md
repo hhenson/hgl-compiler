@@ -110,8 +110,12 @@ hgl-rust: partial
   struct, a tuple or a fixed list is followed alone (#4608).
 - A member of a `map` that follows one part of its entry does not hear of it again where
   another walk at the same time edits only a sibling (TIME-3, CTRL-13, #5261).
+  So too where the member that gives the entry puts it together from parts (#5267).
   Tested in `graph::rewalk`.
 - A generated `ref` parameter is asked for its reference alone, and wakes its node by that alone. A branch, a
   member of a `map` and a step of a `reduce` keep the reference that a connection of the graph around follows
   (#5301). See `graph::refs::brought_in`.
-- Left: references to composites and to collections, and one that an argument of a `capture` carries.
+- Left: references to composites and to collections, and one that an argument of a `capture` carries. The
+  engine copies what leaves a branch, a member of a `map`, a step of a `reduce` or a `capture`, so the
+  designation is lost there. A `ref` input that is given such a connection is refused, through graph calls
+  too (`hgl_rust::designations`, CTRL-13, MAP-10).

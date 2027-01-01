@@ -39,6 +39,9 @@ use crate::program::place;
 /// number of that input from 1. It is 0 where the result names something else, or nothing.
 pub(super) const FOLLOWS: &str = "_follows";
 
+/// TYPE-14. A reference to a `T` given where one to a `T?` is asked for.
+const OTHER_TYPE: &str = "a designation of an endpoint of another type";
+
 /// A connection that a node is given once more, to name it.
 pub(super) struct Followed {
     local: LocalId,
@@ -114,8 +117,14 @@ impl Writer<'_> {
             let wire = &self.locals[local];
             // The wire of each endpoint and its type, or what is not written.
             let found = match &designation.path {
-                // TIME-10. The parameter has the reference itself.
-                Path::Sample => continue,
+                // TIME-10. The parameter has the reference itself. `reference_input` says
+                // where its own type is not written.
+                Path::Sample => {
+                    if target(&binding.ty).is_some_and(|ty| ty != result) {
+                        self.decline(at, OTHER_TYPE);
+                    }
+                    continue;
+                }
                 _ if node
                     .inputs
                     .iter()
@@ -151,9 +160,8 @@ impl Writer<'_> {
                     continue;
                 }
             };
-            // TYPE-14. A reference to a `T` is none to a `T?`.
             let Some(ty) = ty.filter(|ty| *ty == result) else {
-                self.decline(at, "a designation of an endpoint of another type");
+                self.decline(at, OTHER_TYPE);
                 continue;
             };
             let keyed = matches!(designation.path, Path::Key(()));
@@ -255,10 +263,11 @@ impl Writer<'_> {
                     .filter(|followed| followed.local == local && same(&followed.path))
                     .map(|followed| followed.name.clone())
                     .collect();
-                // EXPR-7. An index outside the list fails the read.
+                // EXPR-7, ERR-17.3. An index outside the list fails where it is written.
+                let site = index.at;
                 let index = self.value(index, depth);
                 let found = format!("{PATH}::place_of({}, {index})", all.len());
-                let found = self.take(found, "value.index_out_of_range", at);
+                let found = self.take(found, "value.index_out_of_range", site);
                 let _ = writeln!(before, "{tab}    let temp3: usize = {found};");
                 let arms: String = all
                     .iter()

@@ -37,6 +37,7 @@
 
 mod collections;
 mod composites;
+mod designations;
 mod graphs;
 mod names;
 mod natives;

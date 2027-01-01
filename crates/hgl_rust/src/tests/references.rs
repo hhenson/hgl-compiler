@@ -147,6 +147,7 @@ fn switched(on: bool, x: i64) -> ref i64 {
         return x
     }
 }
+fn widened(ref x: i64) -> ref i64? { when { return x } }
 ",
     );
     assert_eq!(
@@ -158,6 +159,66 @@ fn switched(on: bool, x: i64) -> ref i64 {
             "5: the type `list<i64>` of the input `xs`",
             "6: a node with more than twelve inputs, those that it designates counted again",
             "10: a designated input beside one that is switched",
+            "13: a designation of an endpoint of another type",
         ]
     );
+}
+
+/// EXPR-7, ERR-17.3. An index outside the list fails at the line of the index.
+#[test]
+fn an_index_fails_where_it_is_written() {
+    let (text, said) = module(
+        "module m
+fn nth(i: i64, xs: list<i64, 2>) -> ref i64 {
+    when modified(i) {
+        return xs[
+            i
+        ]
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(&text, &["\"value.index_out_of_range\", crate::at(5)"]);
+}
+
+/// TIME-10, CTRL-13, ERR-8. The engine copies the value of what leads to another endpoint in
+/// turn and leaves a branch, a member or a captured part. So no `ref` input takes that, through
+/// whatever graphs it comes, and no `capture` gives it. An ordinary reader takes it.
+#[test]
+fn a_reference_that_left_a_graph_is_refused() {
+    let (_, said) = module(
+        "module m
+fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }
+fn offer(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn same(x: i64) -> i64 => x
+fn quote(on: bool, a: i64, b: i64) -> i64 => if on { a } else { b }
+fn early(on: bool, a: i64, b: i64) -> i64 {
+    if on { return a }
+    return b
+}
+fn passes(x: i64) -> bool => noticed(x)
+fn members(d: dict<str, bool>, a: i64) -> dict<str, i64> => map(fn(on: bool) => offer(on, a), d)
+fn direct(on: bool, a: i64, b: i64) -> bool => noticed(if on { a } else { b })
+fn called(on: bool, a: i64, b: i64) -> bool => noticed(same(quote(on, a, b)))
+fn through(on: bool, a: i64, b: i64) -> bool => passes(quote(on, a, b))
+fn returned(on: bool, a: i64, b: i64) -> bool => noticed(early(on, a, b))
+fn followed(on: bool, a: i64, b: i64) -> i64 => offer(on, quote(on, a, b))
+fn entry(d: dict<str, bool>, a: i64) -> bool => noticed(members(d, a)[\"x\"])
+fn captured(on: bool, a: i64) -> i64 {
+    let seen = capture(offer, on, a)
+    return seen.value
+}
+fn kept(on: bool, a: i64) -> bool => noticed(offer(on, same(a)))
+fn inside(on: bool, a: i64) -> bool => if on { noticed(offer(on, a)) } else { on }
+fn ordinary(on: bool, a: i64, b: i64) -> i64 => same(quote(on, offer(on, a), b))
+",
+    );
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    let mut expected: Vec<_> = (12..17).map(|line| format!("{line}: {selected}")).collect();
+    expected.extend([
+        "17: a `ref` input that is given what a `map` makes of a reference".to_owned(),
+        "19: a `capture` of a call that gives a reference".to_owned(),
+    ]);
+    assert_eq!(said, expected);
 }
