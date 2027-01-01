@@ -158,12 +158,13 @@ const fn boxed(x: i64) -> Box<i64> => Box<i64>(value: x)
     );
 }
 
-/// TYPE-5, CTRL-10: a default can be a block. One that makes other structs is written out
-/// with their defaults, up to a count.
+/// TYPE-5, CTRL-10, FN-14: a default can be a block. One that makes other structs is written out
+/// with their defaults, up to a count, also where a function written in place makes them.
 #[test]
 fn a_default_is_written_out_up_to_a_count() {
-    let mut source = String::from(
-        "module m
+    for (before, after) in [("", ""), ("(fn(v: i64) => ", ")(1)")] {
+        let mut source = String::from(
+            "module m
 struct A0 {
     x: i64 = {
         let half = 2
@@ -171,20 +172,22 @@ struct A0 {
     }
 }
 ",
-    );
-    for step in 1..=14 {
-        let of = step - 1;
-        source += &format!("struct A{step} {{ x: i64 = A{of}().x + A{of}().x }}\n");
+        );
+        for step in 1..=14 {
+            let of = step - 1;
+            source +=
+                &format!("struct A{step} {{ x: i64 = {before}A{of}().x + A{of}().x{after} }}\n");
+        }
+        let (text, said) = module(&format!("{source}const fn short() -> i64 => A2().x\n"));
+        assert_eq!(said, [""; 0]);
+        assert_eq!(text.matches("let half: i64 = 2_i64;").count(), 4, "{text}");
+        let (_, said) = module(&format!("{source}const fn long() -> i64 => A14().x\n"));
+        let reason = crate::reasons::NESTED_DEFAULTS.text;
+        assert!(
+            matches!(said.as_slice(), [one] if one.ends_with(reason)),
+            "{said:?}"
+        );
     }
-    let (text, said) = module(&format!("{source}const fn short() -> i64 => A2().x\n"));
-    assert_eq!(said, [""; 0]);
-    assert_eq!(text.matches("let half: i64 = 2_i64;").count(), 4, "{text}");
-    let (_, said) = module(&format!("{source}const fn long() -> i64 => A14().x\n"));
-    let reason = crate::reasons::NESTED_DEFAULTS.text;
-    assert!(
-        matches!(said.as_slice(), [one] if one.ends_with(reason)),
-        "{said:?}"
-    );
 }
 
 /// ERR-5: as for a default of a parameter, it is not settled who gets the failure of a

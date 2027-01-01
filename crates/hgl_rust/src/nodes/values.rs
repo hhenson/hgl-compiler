@@ -4,6 +4,7 @@
 //! including reads inside short-circuiting conditions and branch blocks.
 
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
@@ -454,6 +455,7 @@ impl<'a> Writer<'a> {
         if let Source::Default(scope) = source {
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &scope.locals);
             nested.testing = self.testing;
+            nested.defaults = Rc::clone(&self.defaults);
             nested.gives_result = self.gives_result;
             // ERR-5. hgraph has no catch in the caller for such a failure, so the two
             // targets would disagree.
@@ -557,8 +559,14 @@ impl<'a> Writer<'a> {
         else {
             return String::new();
         };
-        let closure =
-            super::functions::anonymous(self.lowered, self.names, self.module, &function, depth);
+        let closure = super::functions::anonymous(
+            self.lowered,
+            self.names,
+            self.module,
+            &function,
+            &self.defaults,
+            depth,
+        );
         let closure = self.piece.expression(closure);
         format!("{{ {before}({closure})({args})? }}")
     }

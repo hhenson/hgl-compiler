@@ -203,8 +203,9 @@ impl Scoped {
 
 /// The most defaults of fields that are lowered inside one. Each construction is written out
 /// with its defaults, so a chain of structs that each make two of the one before doubles at
-/// each step. No value has more parts than this in the Rust target either.
-const MOST_DEFAULTS: usize = 1024;
+/// each step. No value has more parts than this in the Rust target either. That target counts
+/// too: a function written in place is lowered where it is written, apart from what is around it.
+pub const MOST_DEFAULTS: usize = 1024;
 
 /// Why the default of a field is not written out (TYPE-5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

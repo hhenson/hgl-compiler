@@ -757,7 +757,11 @@ impl Writer<'_> {
                 };
                 return self.missing_for(at, reason, None);
             }
+            if !self.defaults.enter() {
+                return self.missing_for(at, &reasons::NESTED_DEFAULTS, None);
+            }
             let from = self.sourced((&field.value, &field.source), repr, depth);
+            self.defaults.leave();
             let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
         }
         let parts = (0..forms.len()).map(|place| format!("temp{}", place + 3));
