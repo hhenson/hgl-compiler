@@ -60,6 +60,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- An operator whose type pack only its result names, `opening_rows`. Its
+  candidate's result gives the cells of an audit row their types
+  ([GEN-6][generics], [GEN-31][generics]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
@@ -92,6 +95,10 @@ changed. And it compares quotes by price, and trades of one kind by size.
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
+- A graph over a live `Offer`, an abstract struct with a nullable struct
+  field. It tests which kind of offer it is given, and a node reads the
+  quote, which can be withdrawn ([TIME-9a][temporal],
+  [EXPR-34][expressions], [TYPE-14][types]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
   ([TST-5][tests], [TST-6][tests]).
 
@@ -172,6 +179,23 @@ impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
 const fn new_amount_batch(sample: Money) -> list<Money> {
     let batch = empty_amounts(sample)
     return batch
+}
+```
+
+An audit batch opens with a row for the first amount. Only the operator's
+result names the types of the cells after the label, `...Cells`, so the
+candidate's result gives them, and the operator's equality checks them
+([GEN-3][generics], [GEN-6][generics], proposed [GEN-31][generics]).
+
+```hgl
+operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
+    [("opening", amount.currency, amount.minor)]
+
+const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(amount)
+    return rows
 }
 ```
 
@@ -867,6 +891,43 @@ test offers_match_across_venues {
     let first = FirmOffer(quote: Quote(venue: "north", price: price))
     let second = FirmOffer(quote: Quote(venue: "south", price: price))
     assert matching_offers(first, second)
+}
+```
+
+A live offer is a connection, and its quote ticks on its own. A graph that
+takes any `Offer` keeps the struct it is given, so `tradable` tells a firm
+offer from an indicative one as the graph is built ([TIME-9a][temporal],
+[EXPR-34][expressions]). `offer_venue` reads the quote that both kinds
+have. The empty delta of a `Quote?` withdraws the quote
+([TYPE-16][types]), and the screen then shows a dash.
+
+```hgl
+struct IndicativeOffer : Offer {}
+
+/** Whether an order can be sent against an offer: only a firm one takes it. */
+fn tradable(offer: Offer) -> bool => offer is FirmOffer
+
+/** The venue to show for a quote, or a dash once the quote is withdrawn. */
+fn shown_venue(quote: Quote?) -> str {
+    when modified(quote) {
+        if quote == null { return "-" }
+        if valid(quote.venue) { return quote.venue }
+    }
+}
+
+/** The venue to show for an offer of either kind. */
+fn offer_venue(offer: Offer) -> str => shown_venue(offer.quote)
+
+fn firm_tradable(offer: FirmOffer) -> bool => tradable(offer)
+fn indicative_tradable(offer: IndicativeOffer) -> bool => tradable(offer)
+fn firm_venue(offer: FirmOffer) -> str => offer_venue(offer)
+
+test a_live_offer_keeps_its_kind_and_its_quote {
+    let quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+    let firm = FirmOffer(quote: quote)
+    assert eval firm_tradable(offer: [firm]) == [true]
+    assert eval indicative_tradable(offer: [IndicativeOffer(quote: quote)]) == [false]
+    assert eval firm_venue(offer: [firm, delta<FirmOffer>(quote: delta<Quote?>())]) == ["north", "-"]
 }
 ```
 

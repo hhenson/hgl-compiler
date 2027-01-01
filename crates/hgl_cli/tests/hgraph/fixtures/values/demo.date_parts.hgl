@@ -14,6 +14,8 @@ abstract struct Event {
 }
 struct Fill: Event { size: i64 }
 
+const fn kept_count<T>(n: i64) -> i64 => n
+const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
 const fn date_of(year: i64, month: i64, day: i64) -> i64 => (year * 100 + month) * 100 + day
 const fn clock_of(hour: i64, minute: i64, second: i64, microsecond: i64) -> i64 =>
     ((hour * 100 + minute) * 100 + second) * 1000000 + microsecond
@@ -107,6 +109,9 @@ test a_nullable_is_read_as_its_value {
 test a_constant_property_is_a_constant {
     assert LEAP_DAY == 29
     assert three<LEAP.day>() == 29 && three<INSTANT.hour>() == 23 && three<LONDON.day>() == 3
+    # GEN-8c: a generic function computes the argument, as in the cheat sheet.
+    assert three<kept_count<i64>(LEAP.day)>() == 29
+    assert sized_by<kept_count<i64>(4)>(3) == 12
 }
 
 test a_connection_ticks_with_an_equal_part {

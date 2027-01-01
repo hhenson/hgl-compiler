@@ -32,6 +32,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `fn hook_radius<T>(shape: atomic<T>?) -> f64 requires T is Shape`<br>`let held: Shape? = shape`<br>`if held is Round { return held.radius }` | In a hook the test of the binding typed as `Shape?` proves the held struct. The outer `?` allows omission. The hook returns the radius for a round shape and 0.0 for a square. | [EXPR-34][expr], [TYPE-14][types], [FN-12][fn] |
 | `shape as Round` | The value as a `Round?`, null for another shape. In a graph a plain `Shape` gives a connection of `Round?`, and an `atomic<Shape>` one of `atomic<Round?>` | [EXPR-34][expr] |
 | `fn radius(shape: Shape) -> f64`, `radius(circle)` | A graph keeps the `Round` it is given for a `Shape`: `shape as Round` gives its connection back, known as the graph is built. A node has the fields of `Shape` alone | [TIME-9a][time], [EXPR-34][expr] |
+| `struct Tile : Shape { corner: Corner? }`<br>`fn is_tile(shape: Shape) -> bool => shape is Tile`<br>`is_tile(tile)` | `[true]` for a `Tile`, `[false]` for a `Round`. A struct with a nullable struct field is taken for its parent as any other is, whether the field is null or not | [TIME-9a][time], [EXPR-34][expr], [TYPE-14][types] |
 | `let rounds: dict<str, Shape> = {"left": left, "right": right}`<br>`map(radius, rounds)` | `{"left": 2.0, "right": 1.0}` for two of `Round`: each call has the struct that every entry has | [TIME-9a][time], [CTRL-7][ctrl] |
 | `fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value` | `[2.0]` for a `Round` of radius `2.0`. The captured graph sees the extra field and restarts on the next argument tick after failure by default | [TIME-9a][time] |
 | `let chosen = if side { xs } else { ys }`<br>`radius(chosen[0])` | `[2.0, 1.0]` for two lists of rounds as `side` changes from true to false | [TIME-9a][time] |
@@ -41,13 +42,13 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `radius(reduce(take_shape, row, seed))` | `[1.0]` for rounds of radii 2 and 1. The ordered fold starts with the seed and skips gaps | [RED-5][map] |
 | `fn fixed_sample(const sample: ShapeSample) -> f64 => sample_radius(sample)` | `[2.0]` for a constant whose `shape` holds a round of radius 2 | [FN-3][fn], [TIME-9a][time] |
 | `measure(ShapeSample(label: "a", shape: circle))` | `[2.0]` for radius 2. The lifted call waits for the whole round | [FN-11][fn] |
-| `has_shape(circle as Shape)` | `[true]` once the round has an area. A `Shape?` has the fields of `Shape`, each valid on its own | [EXPR-34][expr] |
+| `has_shape(circle)`, `has_shape(circle as Shape)` | `[true]` once the round has an area. A `Shape?` has the fields of `Shape`, each valid on its own, and takes a round with or without the cast | [TYPE-3][types], [EXPR-34][expr] |
 | `fn first_rounds(shapes: ...Shape{2}) -> i64 {`<br>`let round = shapes[0] as Round`<br>`return count_if(round != null)` | 1 for a round first and 0 for a square. The null test of a cast of a pack's entry is known as the graph is built, so a `const` parameter takes it | [EXPR-34][expr], [FN-19][fn] |
 | `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
 | `scaled<3>(2.5)`, `scaled(2.5, by: 3)` | With `operator scaled<const by: T, T>(x: T) -> T`, `7.5`: `2.5` makes `T` an `f64`, and `3` is one. A candidate with `by: f64` and `x: i64` reports `impl.parameter` at `by` | [GEN-8][gen], [GEN-2][gen] |
-| `sized_by<twice_of(RUNGS)>(3)`, `stepped(3, step: twice_of(RUNGS))`, `fixed_success(ok(1))`, `keep_fixed(advance(a))` | A `const fn` call with constant inputs or an `if` of constants can supply a generic value argument or a `const` parameter. With `requires advance(T) -> T` and `const a: T`, `next_fixed(3)` returns 4. A result constructor with constant inputs also supplies a `const` parameter | [GEN-8][gen], [GEN-16b][gen], [FN-1][fn] |
+| `sized_by<twice_of(RUNGS)>(3)`, `sized_by<kept_count<i64>(4)>(3)`, `stepped(3, step: twice_of(RUNGS))`, `fixed_success(ok(1))`, `keep_fixed(advance(a))` | A `const fn` call with constant inputs or an `if` of constants can supply a generic value argument or a `const` parameter. There, a call of a generic `const fn` gives each generic argument, and the function has no generic pack. With `requires advance(T) -> T` and `const a: T`, `next_fixed(3)` returns 4. A result constructor with constant inputs also supplies a `const` parameter | [GEN-8][gen], [GEN-16b][gen], [FN-1][fn] |
 | `flag<(!(LEFT == RIGHT))>()` | A Boolean generic argument negates the comparison of two `any?` values. If both calls return `null`, the comparison is true and the flag is false | [EXPR-6][expr], [GEN-8][gen], [TYPE-14][types] |
 | `flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()` | `&&` and `\|\|` join such comparisons in a Boolean generic argument, and short-circuit as elsewhere | [EXPR-6][expr], [GEN-8][gen] |
 | `has_limit<3>()`, `has_limit<null>()` | A generic parameter declared `const limit: i64?` takes a payload or `null`. A comparison with `null` distinguishes them | [GEN-8][gen], [TYPE-14][types] |
@@ -102,6 +103,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `next: atomic<Step?> = null` | A link to another step defaults to `null` | [TYPE-6][types], [TYPE-9][types] |
 | `parts: atomic<list<Desks<T>>> = []` | One update carries all child desks. A leaf defaults to an empty list | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
+| `impl const fn getitem_(container: BidStack, key: i64) -> i64 => container.bids[key]`<br>`stack[0]`, `getitem_(stack, 0)` | Brackets of your own type call its candidate, here for the first bid. In a graph the call is lifted. A key that no candidate takes gives `operator.no_candidate`. Such an element is read and not assigned | [GEN-19][gen], [GEN-20][gen] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
 | `const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]`<br>`const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code`<br>`const fn routing_code<T>(x: T) -> str requires !(T != Exchange && T != Depot) => x.code` | `first_lot` returns the first element. Both code readers return the supplied `code`, such as `"X"` for `Exchange(code: "X")`. Both requirements admit only `Exchange` and `Depot`. No default | [GEN-7b][gen], [GEN-19][gen] |
@@ -118,6 +120,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `entry: atomic<tuple<i64, str>?>`, `entry[1:]`, `slice(entry, 1)` | In a graph, both slices are `type.mismatch`, as the atomic may hold null. Read the tuple in a node, after a null test. The fields of a plain `tuple<i64, str>?` connection can be sliced | [GEN-21][gen], [EXPR-35][expr] |
 | `word[:2]`, `data[1:3]`, `sizes[-2:]`, `sizes[first::by]` | What Python's slice takes, of a `str`, a `bytes`, a list or a window, in a `const fn` or a node; `null` is an end left out. No end is outside. A constant step of 0 rejects; one known as the program runs raises `numeric.out_of_range` | [EXPR-35][expr], [GEN-19][gen] |
 | `sizes[:count]`, `levels[:depth]` | In a graph, of a connected `list<T>`, or by a connected `count`: a call each time one ticks. Of a connected `levels: list<T, N>` by a `const depth`, it is the connections taken, a `list<T>`, and ticks when one of those does. The call waits for an end and a step that are connections; an end of `i64?` with no value is one left out, and a step of `i64?` rejects. Not of a connection of a `list<T>?` or a `result` | [GEN-21][gen] |
+| `first_price(pair)`, `optional_first(maybe_pair)` | In a graph, a connection of a `list<T, N>` given to a `list<T>` or a `list<T>?` of a node or a graph, or of a `list<T, N>?` given to a `list<T>?`. The parameter receives a list of the same positions, each with a value once its own has one; a null stays null. A `const fn` waits until every entry is there. `hgl-rust` refuses it at a node or a graph | [TYPE-10][types], [TYPE-14][types] |
 | `slice{closed: .both}(sizes, 1, 3)` | The entry at the end too, where the walk comes to it; `.end`, `.neither`. In a graph it waits for a begin of `i64`, and for an end of `i64` beside one; not for an end alone, an `i64?` or a step | [IDX-10][idx] |
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
@@ -125,8 +128,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `Side(n)`, `Side(name)` | The member with that number or name. An ordinary nullable or result argument reads its payload. | [TYPE-7][types] |
 | `levels[at]`, `levels[-1]` | In a graph, of a connection `levels: list<T>`: the connection at that position, which moves with a connected `at` and with the length. Below zero counts from the end. Outside the list it has no value; of a `list<T, N>` that raises `value.index_out_of_range` | [EXPR-7][expr], [GEN-21][gen] |
 | `quote.bid = price`, `bump(quote.bid)` | With an ordinary `var quote: Quote?`, writes the bid of the quote it holds. A null raises `value.null` after evaluating the right side or the call's arguments | [GEN-20g][gen], [FN-15][fn] |
-| `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. The index is ordinary | [EXPR-15][expr] |
+| `next[1] = ask`, `next[at] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. The index of `+=` is ordinary; that of `=` may be a connection `at`, and moves the write: the position it leaves returns to what the original holds | [EXPR-15][expr], [GEN-21g][gen] |
 | `next[symbol] = price`, `next[0] = price` | In a graph, replace a dictionary entry or a position of a growing list. When the key moves, the old entry returns to what the original holds | [GEN-21g][gen] |
+| `next.bid = price` | In a graph, of a `var next: Quote?`: the quote with that bid, where a null fails nothing. Under a null `bid` alone is valid, and while `price` is not valid the null stays. The same for an element, an entry or a position of a `list<T>?`, a `dict<K, V>?` or a tuple's | [GEN-21c][gen], [GEN-21g][gen] |
 | `next[level].lots = lots` | In a graph, of a `var next: dict<Level, Queue>` and a key `level: atomic<Level>` or `level: Level`: that entry with the field replaced | [GEN-21e][gen] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
 | `first: Ts[FIRST]`, `change: delta<Ts[SECOND]>` in `Changes<...Ts>`<br>`has_change<rolling_window<f64, 3>>(null)` | With indices 0 and 1, `Changes<i64, rolling_window<f64, 3>>` holds an integer and a single arrival. The window occurs only under `delta`. Passing `null` gives `false` | [GEN-1a][gen], [GEN-17][gen], [TYPE-16][types] |
@@ -180,12 +184,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const poem: str = """` | A text of several lines, less the indentation of the closing `"""` | `"""` | [LEX-25][lex] |
 | `Marked<i64>(value: 5, ticked: true)` | In value code, what `{*}` writes as `*5` | none | [FMT-9][fmt] |
 
-## Also not yet
-
-| Write | What is missing | Rule |
-| --- | --- | --- |
-| `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
-
 [coll]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
@@ -206,6 +204,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
-[i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
 [i1831]: https://github.com/hhenson/hgl-compiler/issues/1831
