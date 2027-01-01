@@ -133,7 +133,7 @@ impl<'a> Writer<'a> {
                         self.decline(statement.at, "a part that is a window, passed on");
                         continue;
                     };
-                    let (view, publish) = (self.view(local), self.publishes());
+                    let (view, publish) = (self.view(local), self.whole_write());
                     let _ = writeln!(
                         text,
                         "{tab}if let Some(temp2) = {view}.arrival().cloned() {{ temp0.{publish}; }}"
@@ -184,7 +184,7 @@ impl<'a> Writer<'a> {
                     };
                     let written = self.fitted(value, expected.as_ref(), depth);
                     let value = self.written(value, written);
-                    let publish = self.publishes();
+                    let publish = self.whole_write();
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
                     let _ = writeln!(text, "{tab}let temp2 = {value};");
@@ -430,7 +430,7 @@ impl<'a> Writer<'a> {
 
     /// TYPE-11, END-5. The call that gives the output the whole value `temp2`. In a
     /// window of a tick count it arrives.
-    fn publishes(&self) -> &'static str {
+    fn whole_write(&self) -> &'static str {
         if self.inline_time {
             "update_window(Some(temp2), &mut self.temp6)"
         } else if self.arrives {
