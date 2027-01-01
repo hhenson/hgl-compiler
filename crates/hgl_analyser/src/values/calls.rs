@@ -864,8 +864,10 @@ impl<'a> Typer<'a> {
         let judgement = self.judge_unresolved(call, &read, &packs, (waits, &unstated));
         // ERR-9: a rejected input cannot make an instance from the
         // expected result alone.
+        // GEN-8: a parameter that no argument names is open all the same.
         if judgement.invalid_positions
             || read.read.unknown
+                && !leaves_an_unnamed_parameter(call.signature, &read.read)
                 && read.read.arguments.iter().any(|argument| {
                     self.flow.reads_rejected_local(&argument.value)
                         || self.results.diagnostics.as_slice().iter().any(|report| {
@@ -1991,6 +1993,29 @@ impl<'a> Typer<'a> {
             .fold(report, |report, note| report.with_note(note));
         self.results.diagnostics.emit(report);
     }
+}
+
+/// GEN-8, ERR-9 (#5188): true where the call has a type parameter still open
+/// that none of its inputs names, and each argument has a type, though a call
+/// inside one was rejected. What the arguments come to cannot say what that
+/// parameter is, so the call reports it once the others have settled.
+fn leaves_an_unnamed_parameter(signature: &Signature, read: &Inferred) -> bool {
+    let typed = |argument: &hir::Argument| {
+        whole(&argument.value.ty) || !matches!(argument.value.kind, ExprKind::Call { .. })
+    };
+    read.arguments.iter().all(typed)
+        && signature
+            .generics
+            .iter()
+            .zip(&read.found)
+            .any(|(generic, found)| {
+                found.is_none()
+                    && matches!(generic.kind, GenericKind::Plain | GenericKind::Type)
+                    && !signature
+                        .parameters
+                        .iter()
+                        .any(|parameter| mentions(&parameter.ty, &[generic.at]))
+            })
 }
 
 /// GEN-13: take each written value once, when its place is known.

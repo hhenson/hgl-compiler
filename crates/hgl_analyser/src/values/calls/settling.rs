@@ -7,7 +7,7 @@ use crate::values::Fact;
 use crate::values::inference::{
     counted, infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
-use crate::values::lifting::{fill_type, settle_type, waiting_entry};
+use crate::values::lifting::{branch_is_open, fill_type, settle_type, waiting_entry};
 use crate::values::operands::{generic_default, has_ordered_block};
 use crate::values::shared_packs::{
     bind_packs, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
@@ -785,10 +785,15 @@ impl<'a> Typer<'a> {
     ) -> bool {
         let mut settled = true;
         for source in contextual {
+            let argument = &mut arguments[source.position];
             if source.offers.is_some() {
+                // CTRL-10: until each branch of an `if` has settled, its type
+                // is that of the other branch alone.
+                if branch_is_open(&argument.value) && waiting_for_part(self, &argument.value) {
+                    settled = false;
+                }
                 continue;
             }
-            let argument = &mut arguments[source.position];
             if waiting_for_part(self, &argument.value) {
                 settled = false;
                 continue;

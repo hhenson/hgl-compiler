@@ -2402,6 +2402,7 @@ fn missing(d: ...Outer) -> Recent {
     }
 }"#;
     for index in ["0", "-1"] {
+        // ERR-14: the `let` holds the endpoint, and its use is judged (#5218).
         common::marked(&[("m.hgl", &source.replace("[0]", &format!("[{index}]")))]);
     }
 }

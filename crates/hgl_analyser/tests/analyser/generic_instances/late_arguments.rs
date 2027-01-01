@@ -1953,6 +1953,7 @@ fn a_nested_call_does_not_hide_what_the_outer_one_leaves_open() {
             .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
             .collect();
         found.sort_unstable();
+        // No argument of `pair` names `W`, whatever became of the inner call (#5218).
         let code = "type/generic.unresolved";
         assert_eq!(
             found,
