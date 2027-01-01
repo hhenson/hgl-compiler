@@ -380,8 +380,10 @@ kept, but the table is written anew, its case names sorted and its
 formatting normalised.
 A named reason no listed case reaches has no key there; for example
 `WIRE_WIDEN` is in `hgl_lower::reasons::WIRE` and its text is not
-a key. The catalogues of every named refusal are `hgl_lower::reasons` and
-`hgl_hgraph::emit::reasons`.
+a key. Each refusal is named: the catalogues are `hgl_lower::reasons` and
+`hgl_hgraph::emit::reasons`. `Emitter::refuse` and `Emitter::missing_reason`
+take an entry of them and no text, and the report carries the entry's name as
+`unsupported_reason`.
 
 **Adding a family**, as `nullables` adds `T?`:
 
