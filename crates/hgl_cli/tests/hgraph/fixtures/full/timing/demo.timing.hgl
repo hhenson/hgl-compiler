@@ -276,10 +276,25 @@ test absolute_targets_before_at_and_after_the_start {
     }
 }
 
+# EXPR-2, FN-15: the earlier argument keeps the count before the call.
+const fn bump_count(var n: i64) -> i64 {
+    n += 1
+    return n
+}
+
 test a_source_keeps_its_cache_and_state {
     assert eval counter(limit: 3) == [_, 1, 2, 3]
     assert eval counting_from(first: 10) == [_, 10, 11, 12]
     assert eval repeated(value: 5, times: 2) == [_, 5, 5]
+    var n = 1
+    assert eval repeated(value: n, times: bump_count(n)) == [_, 1, 1]
+    assert n == 2
+}
+
+# EXPR-13, RUN-6: length is written first and changes the start.
+const fn delay_start(var t: datetime) -> duration {
+    t = t + 1s
+    return 3us
 }
 
 # Each entry of a run's configuration is value code of its field's type,
@@ -292,5 +307,9 @@ test a_run_configuration_is_given_in_braces {
         [10, _, 20]
     assert eval{start: opening, length: if shortened(opening) { 3us } else { 1s }} time_before_each_delay() ==
         [_, _, opening]
+    var t = opening
+    assert eval{length: delay_start(t), start: t} time_before_each_delay() ==
+        [_, _, @2026-01-05T09:30:01Z]
+    assert t == opening + 1s
 }
 # eval-run: compiler, 15 tests: baseline 2026-12-06

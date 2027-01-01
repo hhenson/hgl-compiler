@@ -436,6 +436,11 @@ impl<'a> Values<'a> {
 /// entries that the parameter takes. A generic native declaration can name
 /// its type parameter in `parameter`; the argument has its concrete element.
 pub fn entries_list(parameter: &Type, argument: &Type) -> Option<Type> {
+    // GEN-5d: keep the null when both sides are nullable. Only the
+    // payload of a present list supplies entries (TYPE-10).
+    if let (Type::Nullable(target), Type::Nullable(source)) = (parameter, argument) {
+        return entries_list(target, source).map(|list| Type::Nullable(Box::new(list)));
+    }
     match (unwidened(parameter), argument) {
         (
             Type::List { size: None, .. },
@@ -764,7 +769,7 @@ impl Values<'_> {
                 Pass::Copy
             } else if parameter.constant && constant_argument(program, expr) {
                 Pass::Constant
-            } else if self.reads.refers(expr) {
+            } else if self.reads.refers(program, locals, expr) {
                 Pass::Refer
             } else {
                 Pass::Value
@@ -849,14 +854,19 @@ impl Values<'_> {
                     // EXPR-5, TYPE-14, UNIT-8: null takes the selected
                     // nullable parameter's type. Its generic source type
                     // need not be concrete here.
-                    let held = if matches!(default.kind, ExprKind::Literal(Literal::Null))
+                    let mut held = if matches!(default.kind, ExprKind::Literal(Literal::Null))
                         && matches!(parameter.ty, Type::Nullable(_))
                     {
                         parameter.ty.clone()
                     } else {
                         default.ty.clone()
                     };
-                    let pass = if parameter.constant && constant_argument(program, &default) {
+                    // UNIT-8, TYPE-10: a nullable fixed default supplies
+                    // entries under the same conditions as a written argument.
+                    let pass = if let Some(list) = entries_list(&parameter.ty, &held) {
+                        held = list;
+                        Pass::Entries
+                    } else if parameter.constant && constant_argument(program, &default) {
                         Pass::Constant
                     } else {
                         Pass::Value

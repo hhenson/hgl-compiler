@@ -23,6 +23,7 @@ paths = ["docs/releases"]
 steps = [
     "test-full", "sdk-full", "sdk-integration-full", "sdk-sanitize-full",
     "macos-sdk-full", "macos-sdk-integration-full", "macos-sdk-sanitize-full", "macos-core-cases-sanitize",
+    "sdk-release-runtime", "macos-sdk-release-runtime",
 ]
 
 # --- The checks of hand-kept counts and lists ---
@@ -398,6 +399,22 @@ time = "210m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
+# Exercise the ordinary runtime install with a poisoned header path in isolation.
+[[step]]
+name = "sdk-release-runtime"
+on = ["nightly", "release"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk release-runtime"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20 # #2975
+time = "30m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
 [[step]]
 name = "sdk-integration"
 on = ["workflow-dispatch"]
@@ -614,6 +631,22 @@ memory_per_job_mib = 1280
 job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
+
+# Exercise the ordinary runtime install with a poisoned header path in isolation.
+[[step]]
+name = "macos-sdk-release-runtime"
+on = ["nightly", "release"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk release-runtime"
+platforms = ["macos"]
+env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20
+time = "30m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
