@@ -189,8 +189,17 @@ fn a_null_that_is_dropped_writes_nothing() {
     }
     // The `invalidate` of a lost input is in the branch before the one that tests for null.
     assert!(!rest.contains("temp0.invalidate"), "{text}");
-    let (_, tested) = before.rsplit_once("temp0.invalidate").expect(text);
-    assert!(tested.contains("} else {\n"), "{text}");
+    // It is the one statement of that branch: a call before the `if` would run for a null too.
+    let lines: Vec<&str> = before.lines().map(str::trim).collect();
+    let calls: Vec<usize> = (0..lines.len())
+        .filter(|&line| lines[line].contains("temp0.invalidate"))
+        .collect();
+    let [call] = calls[..] else {
+        panic!("one `invalidate` in\n{text}");
+    };
+    let lost = lines[call - 1];
+    assert!(lost.starts_with("if ") && lost.ends_with('{'), "{text}");
+    assert_eq!(lines[call + 1], "} else {", "{text}");
 }
 
 /// COLL-6, EXPR-21: in value code `in` calls core's candidate for an entry of a list, a member

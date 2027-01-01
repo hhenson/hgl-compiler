@@ -194,11 +194,11 @@ exit "$RESULT""#,
         assert!(status.success());
     };
     let path = std::env::var("PATH").unwrap();
-    let run = |listed: &str, result: &str| {
+    let run_in = |build: &Path, listed: &str, result: &str| {
         shell()
             .arg(workspace().join("scripts/pack/run-rust-driver-tests"))
             .current_dir(&root)
-            .env("HGL_AI_BUILD_DIR", at("build"))
+            .env("HGL_AI_BUILD_DIR", build)
             .env("CARGO_BUILD_JOBS", "6")
             .env("PATH", format!("{}:{path}", at("tools").display()))
             .env("ROOT", &root)
@@ -207,15 +207,20 @@ exit "$RESULT""#,
             .output()
             .unwrap()
     };
+    let run = |listed: &str, result: &str| run_in(&at("build"), listed, result);
     let listed = "one: test\ntwo: test\n\n2 tests, 0 benchmarks";
     pack("tree");
-    let output = run(listed, "0");
-    assert!(output.status.success(), "{output:?}");
     let folder = at("crates/hgl_rust_driver").display().to_string();
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!("run-rust-driver-tests: 2 tests\n--ignored 1 6 pinned\n{folder}\n{folder}\n")
-    );
+    // #5713: a relative build directory is one of the workspace, not of the crate.
+    for build in [at("build"), "build".into()] {
+        let output = run_in(&build, listed, "0");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("run-rust-driver-tests: 2 tests\n--ignored 1 6 pinned\n{folder}\n{folder}\n")
+        );
+        assert!(!at("build/rust-driver-tests").exists());
+    }
     let fetched = std::fs::read_to_string(at("fetched")).unwrap();
     assert_eq!(fetched, "fetch --locked\n");
 

@@ -5,12 +5,17 @@
 set -eu
 jobs=${CARGO_BUILD_JOBS:-1}
 root=$PWD
-work="$HGL_AI_BUILD_DIR/rust-driver-tests"
+# A relative build directory is one of this folder, which the script leaves below.
+case $HGL_AI_BUILD_DIR in
+  /*) build=$HGL_AI_BUILD_DIR ;;
+  *) build=$root/$HGL_AI_BUILD_DIR ;;
+esac
+work="$build/rust-driver-tests"
 program=tree/target/debug/tests/hgl_rust_driver-lib-hgl_rust_driver
 # No program of an earlier build is run.
 rm -rf "$work"
 mkdir -p "$work"
-tar -xzf "$HGL_AI_BUILD_DIR/test-programs.tar.gz" -C "$work" "$program"
+tar -xzf "$build/test-programs.tar.gz" -C "$work" "$program"
 # The tests build offline. The first build in a new Cargo home has nothing to read then. On
 # macOS the builder has fetched already, and Cargo needs no network to see that.
 cargo fetch --locked
