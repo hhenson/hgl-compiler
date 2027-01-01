@@ -54,3 +54,5 @@ test kept_recordings {
         eval{start: monday + 1us} passed(x: first)
     }
 }
+
+# eval-run: compiler, 4 tests: computed trace cells and kept recordings, by one record for both targets

@@ -822,11 +822,43 @@ fn a_native_candidate_takes_the_output_of_its_operators_type() {
     );
 }
 
+/// GEN-6c.5: "no generic parameter is bound to an endpoint" (#5479). So a
+/// candidate takes no plain endpoint, whatever type its operator gives the
+/// parameter. A native function that is no candidate borrows one as before.
+#[test]
+fn a_candidate_takes_no_plain_endpoint() {
+    let checked = module(concat!(
+        "operator probe<T>(input: T) -> bool\n",
+        "native impl const fn probe(input: endpoint<i64>) -> bool\n",
+        "operator open<T>(input: T) -> bool\n",
+        "native impl const fn open<U>(input: endpoint<U>) -> bool\n",
+        "operator fixed(input: i64) -> bool\n",
+        "native impl const fn fixed(input: endpoint<i64>) -> bool\n",
+        "operator written<T>(var target: T) -> bool\n",
+        "native impl const fn written(var target: endpoint<i64>) -> bool\n",
+        "native const fn seen<T>(input: endpoint<T>) -> bool\n",
+        "fn used(x: i64) -> bool {\n",
+        "    when { return seen(x) }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:28 operator/impl.parameter GEN-6",
+            "m.hgl:5:30 operator/impl.parameter GEN-6",
+            "m.hgl:7:28 operator/impl.parameter GEN-6",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// EXPR-18: a compound assignment "may carry configuration after its token,
 /// `count //={zero: .fail} step`, bound as a symbol's is (EXPR-10)". Core's
-/// ASG-2: the options are given in braces after the token, and one that is not
-/// declared (`nought`) is `argument.unknown`. ASG-7: "For a place that holds the plain type, and for one that holds a
-/// nullable, `.error` has no candidate (`operator.no_candidate`)".
+/// ASG-2 puts the options "in braces after the token"; one that is not
+/// declared is `argument.unknown`. Core's ASG-7: "For a place that holds the
+/// plain type, and for one that holds a nullable, `.error` has no candidate
+/// (`operator.no_candidate`)".
 #[test]
 fn a_compound_assignment_is_configured_as_its_symbol() {
     let checked = module(concat!(

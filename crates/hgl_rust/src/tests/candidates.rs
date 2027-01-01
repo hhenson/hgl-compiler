@@ -165,9 +165,9 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
     );
 }
 
-/// FILT-2, FILT-3: a null that `not_null` of a scalar drops leaves the output as it is. The one
-/// write of the node is in the block for a present value, and its one `invalidate` is for an
-/// input that has lost its value, in the other branch than the test for null.
+/// FILT-2: `not_null` of a scalar writes its output only where the value is not null, so a
+/// null that it drops makes no tick, and it does not invalidate the output. The driver's
+/// `the_candidates_of_core_run` runs it.
 #[test]
 fn a_null_that_is_dropped_writes_nothing() {
     let (output, said) = written(&[(
@@ -175,21 +175,22 @@ fn a_null_that_is_dropped_writes_nothing() {
         "module m\nfn present(x: i64?) -> i64 => not_null(x)\n",
     )]);
     assert_eq!(said, [""; 0]);
-    let core = krate(&output, "core_");
-    let node = &core[core.find("pub fn not_null").expect("the candidate")..];
-    let node = &node[..node.find("\n}\n").expect("its end")];
-    let (before, guarded) = node
-        .split_once(".is_some() {\n")
-        .expect("the test for null");
-    // The block ends at the first brace with the indent of its `if`.
+    let text = krate(&output, "core_");
+    let (before, after) = text
+        .split_once("?).is_some() {\n")
+        .unwrap_or_else(|| panic!("no test for null in\n{text}"));
+    // The block of that `if` ends at the first brace that stands as far in as its line.
     let line = before.lines().last().unwrap();
-    let indent = &line[..line.len() - line.trim_start().len()];
-    let (present, _) = guarded.split_once(&format!("\n{indent}}}")).unwrap();
-    assert!(present.contains("temp0.write("), "{node}");
-    assert_eq!(node.matches("temp0.write(").count(), 1, "{node}");
-    assert_eq!(node.matches("temp0.invalidate").count(), 1, "{node}");
-    let (_, after_loss) = before.split_once("temp0.invalidate").expect(node);
-    assert!(after_loss.contains("} else {\n"), "{node}");
+    let tab = &line[..line.len() - line.trim_start().len()];
+    let (present, rest) = after.split_once(&format!("\n{tab}}}")).unwrap();
+    assert!(present.contains("temp0.write(temp2);"), "{text}");
+    for other in [before, rest] {
+        assert!(!other.contains("temp0.write("), "{text}");
+    }
+    // The `invalidate` of a lost input is in the branch before the one that tests for null.
+    assert!(!rest.contains("temp0.invalidate"), "{text}");
+    let (_, tested) = before.rsplit_once("temp0.invalidate").expect(text);
+    assert!(tested.contains("} else {\n"), "{text}");
 }
 
 /// COLL-6, EXPR-21: in value code `in` calls core's candidate for an entry of a list, a member

@@ -16,7 +16,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- A null that `not_null` of a scalar drops writes nothing to the output (#5303). Tests: `a_null_that_is_dropped_writes_nothing`. The other filters are not checked here.
+- A null that `not_null` of a scalar drops writes nothing to the output (#5303). Test: `a_null_that_is_dropped_writes_nothing`. The other filters are not checked here.
 
 ## FILT-3
 
