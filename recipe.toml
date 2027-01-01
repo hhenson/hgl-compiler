@@ -212,6 +212,7 @@ paths = [
     "runtime/rust/tests/baseline/windows.hgl",
     "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
     "examples/order-validation/desk_cap.hgl",
@@ -537,9 +538,10 @@ artifacts = ["$HGL_AI_BUILD_DIR/cpp-macos-sanitize.tar.gz"]
 parser = "clang"
 needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctest"]
 
-# A single change compiles the runtime with the C++ test files that it adds or edits, and
-# tests.toml runs their cases (#5317). Without a base, each builds every test, so the limits
-# are those of the plain steps. A change that edits no such file waits for main.
+# A single change compiles the runtime with the C++ test files that it adds or edits (#5317).
+# Without a base, each builds every test, so the limits are those of the plain steps. A change
+# that edits no such file waits for main. No step of tests.toml runs the archives yet: a Ready
+# builds with main's recipe, so these steps have to be on main before one that unpacks them.
 [[step]]
 name = "runtime-changed"
 compile = "build"
@@ -551,7 +553,9 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-changed"
-files=$(sh scripts/pack/changed-runtime-tests)
+# A branch from before #5317 has no such script, and builds every test.
+files=
+if [ -f scripts/pack/changed-runtime-tests ]; then files=$(sh scripts/pack/changed-runtime-tests); fi
 cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3" -DHGLRT_TEST_FILES="$files"
 cmake --build "$build"
@@ -580,7 +584,9 @@ set -e
 export HGL_HGRAPH_SDK="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"; [ -f "$HGL_HGRAPH_SDK/hgl-sdk.txt" ] || { echo "missing SDK manifest $HGL_HGRAPH_SDK/hgl-sdk.txt" >&2; exit 1; }
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 build="$HGL_AI_BUILD_DIR/cpp-macos-changed"
-files=$(sh scripts/pack/changed-runtime-tests)
+# A branch from before #5317 has no such script, and builds every test.
+files=
+if [ -f scripts/pack/changed-runtime-tests ]; then files=$(sh scripts/pack/changed-runtime-tests); fi
 cmake --fresh -S runtime/hgraph -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
   -DFETCHCONTENT_SOURCE_DIR_DOCTEST="$HGL_AI_SOURCE_DOCTEST/doctest-2.5.3" -DHGLRT_TEST_FILES="$files"
 cmake --build "$build"
