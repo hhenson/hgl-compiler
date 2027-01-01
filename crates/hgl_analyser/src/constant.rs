@@ -4962,6 +4962,19 @@ fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
     }
 }
 
+/// Whether `value` is an operation or the read of a part, and no composite that
+/// holds one.
+fn is_operation(value: &ConstantValue) -> bool {
+    matches!(
+        value,
+        ConstantValue::Unary(..)
+            | ConstantValue::Binary(..)
+            | ConstantValue::Choice(..)
+            | ConstantValue::Entry(..)
+            | ConstantValue::Field(..)
+    )
+}
+
 /// Whether the reader tells each comparison in `value` of a constructed or
 /// named constant ([`parts::compares_every_part`]). OPS-2: its operands are of
 /// one type, so the one whose type is known tells it. One that is an operation,
@@ -4999,7 +5012,10 @@ pub(crate) fn settled_comparison(
     (!holds_comparison(&read)).then_some(read)
 }
 
-/// OPS-12: settle a scoped read and retain errors for its required place.
+/// OPS-12: settle a scoped read and retain errors for its required place. A list
+/// or another composite that fails once its comparisons are worked out is kept as
+/// it was read: the check of its place tells a repeated key or member, which a
+/// failure alone does not say (EXPR-9, ERR-9).
 pub(crate) fn compared_read(
     mut read: Typed,
     program: &Program,
@@ -5011,6 +5027,9 @@ pub(crate) fn compared_read(
     }
     let value = parts::read_out(&read.value, program, constants, Some(select));
     if fails_when_given(&value, &|_| None) {
+        if !is_operation(&read.value) {
+            return read;
+        }
         read.failed = true;
         read.value = ConstantValue::Unevaluated;
     } else {
