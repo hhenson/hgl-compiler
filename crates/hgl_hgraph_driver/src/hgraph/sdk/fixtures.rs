@@ -17,7 +17,7 @@ pub(super) fn install_fixture(directory: &Path) {
     fs::write(runtime.join("lib/library"), "library").unwrap();
     fs::write(
         directory.join(super::preparation::RUNTIME_DIGEST),
-        super::library::tree_digest(&runtime).unwrap(),
+        hgl_driver::digest::tree_digest(&runtime).unwrap(),
     )
     .unwrap();
 }

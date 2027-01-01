@@ -5,10 +5,8 @@
 //! Also whether a function fits the template of a callback (FN-17).
 //! Part of the typing pass ([`super`]).
 
-use crate::constant::ConstantSubstitution;
 use crate::declared::{MemberTypes, parents_above};
 use crate::substitution::{Specialization, TypePart, for_each_part};
-use crate::type_facts::contains_part;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Parameter, Scalar, Signature, Type,
@@ -2880,40 +2878,68 @@ pub(super) fn rejected(mut ty: Type) -> Type {
         }
         for_each_part(ty, &mut |part| match part {
             TypePart::Type(part) | TypePart::Key(part) => close(part),
-            TypePart::Constant(constant) => {
-                if let Some(value) = closed(&constant.value) {
-                    constant.value = value;
-                }
-            }
+            TypePart::Constant(constant) => close_constant(&mut constant.value),
         });
     }
-    /// `value` with each hole in it closed, or `None` where it has none: in a
-    /// type passed as a constant, a box, a struct or what a query binds.
-    fn closed(value: &ConstantValue) -> Option<ConstantValue> {
-        let hole = |part: &Type| *part == Type::Hole;
-        if !contains_part(value, &hole, &|_| false) {
-            return None;
-        }
-        let descriptor = |part: &ConstantValue| match part {
-            ConstantValue::Type(ty) => ConstantValue::Type(Box::new(rejected((**ty).clone()))),
-            ConstantValue::InstanceTypeQuery { at, bindings } => {
-                let mut bindings = bindings.clone();
-                for (_, argument) in &mut bindings {
+    /// Closes each hole in a type that `value` holds, where `contains_part`
+    /// looks for one. Nothing is evaluated: `value` keeps its form.
+    fn close_constant(value: &mut ConstantValue) {
+        use ConstantValue as V;
+        match value {
+            V::Type(ty) => close(ty),
+            V::Boxed(ty, value, _) => {
+                close(ty);
+                close_constant(value);
+            }
+            V::Struct(ty, fields) => {
+                close(ty);
+                for (_, value) in fields {
+                    close_constant(value);
+                }
+            }
+            V::InstanceTypeQuery { bindings, .. } => {
+                for (_, argument) in bindings {
                     match argument {
                         Argument::Type(ty) => close(ty),
-                        Argument::Constant(constant) => {
-                            if let Some(value) = closed(&constant.value) {
-                                constant.value = value;
-                            }
-                        }
+                        Argument::Constant(constant) => close_constant(&mut constant.value),
                         Argument::NoResult => {}
                     }
                 }
-                ConstantValue::InstanceTypeQuery { at: *at, bindings }
             }
-            _ => part.clone(),
-        };
-        Some(value.placed(&|_| None, &descriptor, true))
+            V::BoxRead(_, operand)
+            | V::Compared(operand)
+            | V::Unary(_, operand)
+            | V::Field(operand, _, _)
+            | V::PackKeyMembership { key: operand, .. }
+            | V::Octets { read: operand, .. }
+            | V::Constructed { from: operand, .. } => close_constant(operand),
+            V::Binary(_, left, right) | V::Entry(left, right, _) | V::RangeLength(left, right) => {
+                close_constant(left);
+                close_constant(right);
+            }
+            V::Choice(parts) => parts.iter_mut().for_each(close_constant),
+            V::List(values) | V::Tuple(values) | V::Set(values, _) | V::Dict(values, _) => {
+                values.iter_mut().for_each(close_constant);
+            }
+            // These hold no type.
+            V::Int(_)
+            | V::Float(_)
+            | V::Bool(_)
+            | V::Str(_)
+            | V::Null
+            | V::Duration(_)
+            | V::Tenor(_)
+            | V::Temporal(_)
+            | V::Member(_)
+            | V::StringSet(_)
+            | V::Unbounded
+            | V::Parameter { .. }
+            | V::Named { .. }
+            | V::DeferredTypeQuery(_)
+            | V::DeferredDefaultQuery(_)
+            | V::Unevaluated
+            | V::Unknown => {}
+        }
     }
     close(&mut ty);
     ty
@@ -3213,6 +3239,8 @@ impl<'a> Typer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::octets::Octets;
+    use crate::types::ProjectionType;
     use hgl_source::{SourceMap, Span};
 
     /// A size that is `value`, whatever a size may be.
@@ -3244,12 +3272,53 @@ mod tests {
             let query = ConstantValue::InstanceTypeQuery { at, bindings };
             sized(ConstantValue::Tuple(vec![passed, query]))
         };
-        // A constant that is not worked out equals nothing: compare the text.
+        assert_closes(with);
+    }
+
+    /// `with` of a hole is, once it is rejected, `with` of an unknown, and
+    /// differs in nothing else. A constant that is not worked out equals
+    /// nothing, so the text is compared.
+    fn assert_closes(with: impl Fn(Type) -> Type) {
         let text = |ty: &Type| format!("{ty:?}");
-        assert!(text(&with(Type::Hole)).contains("Hole"));
-        assert_eq!(
-            text(&rejected(with(Type::Hole))),
-            text(&with(Type::Unknown))
-        );
+        let open = with(Type::Hole);
+        assert!(text(&open).contains("Hole"));
+        assert_eq!(text(&rejected(open)), text(&with(Type::Unknown)));
+    }
+
+    /// ERR-9: closing a hole evaluates nothing. A choice keeps both its arms,
+    /// an entry and a field stay unread, and octets keep what names them.
+    #[test]
+    fn a_rejected_type_keeps_the_form_of_its_constants() {
+        let passed = |part: Type| ConstantValue::Type(Box::new(part));
+        let pair = |part: Type| ConstantValue::Tuple(vec![passed(part), ConstantValue::Int(1)]);
+        assert_closes(|part| {
+            sized(ConstantValue::Choice(Box::new([
+                ConstantValue::Bool(true),
+                ConstantValue::Int(1),
+                passed(part),
+            ])))
+        });
+        assert_closes(|part| {
+            sized(ConstantValue::Entry(
+                Box::new(pair(part)),
+                Box::new(ConstantValue::Int(1)),
+                ProjectionType::default(),
+            ))
+        });
+        assert_closes(|part| {
+            let of = Type::Set(Box::new(part));
+            let fields = vec![("width".to_string(), ConstantValue::Int(1))];
+            sized(ConstantValue::Field(
+                Box::new(ConstantValue::Struct(Box::new(of), fields)),
+                "width".to_string(),
+                ProjectionType::default(),
+            ))
+        });
+        assert_closes(|part| {
+            sized(ConstantValue::Octets {
+                read: Box::new(pair(part)),
+                octets: Octets::of("a"),
+            })
+        });
     }
 }
