@@ -855,26 +855,31 @@ impl<'a> Defaults<'a> {
         {
             return;
         }
+        let callee = (owner, given.test_candidates);
+        let given = (generics, type_packs);
+        let mut applied = Vec::new();
+        let mut arm_fault = false;
+        // GEN-7j: a branch that a test of a type selects is judged where it is
+        // selected. ERR-9: what the reading says beside a fault in its types,
+        // as that a value does not fit one, follows from that fault.
+        if let Some(written) = written {
+            let mut faults = Diagnostics::new();
+            applied = check_selected_arms(program, callee, written, given, &mut faults);
+            if faults.has_errors() {
+                arm_fault = true;
+                reports = faults;
+            }
+        }
         if !reports.has_errors() && default.names_generic_parameter(&own) {
             with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);
             });
         }
-        let mut applied = Vec::new();
-        let mut arm_fault = false;
         if !reports.has_errors()
             && let Some(written) = written
         {
-            let callee = (owner, given.test_candidates);
-            let given = (generics, type_packs);
-            // GEN-7j: a branch that a test of a type selects is judged where it
-            // is selected.
             let default = (written, tables::unjudged_branches(program, written.owner));
             check_written_types(program, owner, default, given, &mut reports);
-            if !reports.has_errors() {
-                applied = check_selected_arms(program, callee, written, given, &mut reports);
-                arm_fault = reports.has_errors();
-            }
         }
         let containing = self.containing_default.clone();
         let path = || {

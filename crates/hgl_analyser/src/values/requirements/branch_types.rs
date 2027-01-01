@@ -58,7 +58,11 @@ impl Typer<'_> {
     ) -> bool {
         let program = self.env.program;
         let none = PackTypes::new(&[], &[]);
-        let packs = self.env.inputs.type_packs.unwrap_or(&none);
+        let inputs = &self.env.inputs;
+        // GEN-10c, UNIT-8: a default read again for a call has the call's packs
+        // beside its pack inputs alone. Without them `...Ts` counts as one type.
+        let read = || inputs.pack_inputs.as_ref().map(|given| given.types);
+        let packs = inputs.type_packs.or_else(read).unwrap_or(&none);
         // CTRL-16: key and delta operands have their own term keys.
         let composed = |key| within(key) && self.composes_in_branch(branch, key);
         let reports = faults(

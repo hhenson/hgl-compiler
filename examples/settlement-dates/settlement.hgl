@@ -25,6 +25,9 @@ export const fn coupon_dates(
 export fn settlement(traded: date, const calendar: MarketCalendar) -> date =>
     settles(traded, calendar)
 
+# IDX-8, FN-6: the month ticks with each trade, an equal one too.
+export fn trade_month(traded: date) -> i64 => traded.month
+
 fn sample_trades() -> date {
     yield 1s: @2026-12-23
     yield 1s: @2026-12-24
@@ -58,4 +61,9 @@ test settlement_follows_trade_dates {
         traded: [@2026-12-23, @2026-12-24],
         calendar: MarketCalendar(holidays: {@2026-12-25, @2026-12-28}),
     ) == [@2026-12-29, @2026-12-30]
+}
+
+# IDX-8: two trades of December are two ticks.
+test months_tick_with_each_trade {
+    assert eval trade_month([@2026-12-23, @2026-12-24, @2027-01-04]) == [12, 12, 1]
 }
