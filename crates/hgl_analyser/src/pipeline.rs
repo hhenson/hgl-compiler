@@ -537,7 +537,8 @@ fn check_ordinary_inputs(
 fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
     let selected = program.body_tree.clone();
     let store = &selected;
-    let ordinary_inputs = read::read(program, diagnostics);
+    let indexed = read::index(program, diagnostics);
+    let ordinary_inputs = read::complete(program, &indexed, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
     phases::check(program, store, diagnostics);
@@ -719,11 +720,7 @@ impl Apart<'_> {
             let mut local = Diagnostics::new();
             let (typed, its_keys) = (self.analyse)(single, self.asked, &mut local);
             keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
-            for report in local.as_slice() {
-                if !diagnostics.as_slice().contains(report) {
-                    diagnostics.emit(report.clone());
-                }
-            }
+            diagnostics.extend(local.as_slice().iter().cloned());
             program.application_views.push(typed);
         }
         if let Some(tests) = tests {
@@ -792,9 +789,7 @@ impl Apart<'_> {
             }
             for report in local.as_slice() {
                 if report.severity != Severity::Error {
-                    if !diagnostics.as_slice().contains(report) {
-                        diagnostics.emit(report.clone());
-                    }
+                    diagnostics.emit(report.clone());
                 } else if !values::told(report, diagnostics)
                     // An import of what is left out names nothing here.
                     && (tests.holds(report, &needed)

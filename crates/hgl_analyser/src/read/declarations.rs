@@ -69,7 +69,7 @@ pub(super) type Kinds = HashMap<Id, Vec<Kind>>;
 /// reading settles nothing more. Callable signatures participate so GEN-14
 /// can choose the contextual Type spelling before a body is read.
 /// What these readings report is thrown
-/// away: `read` reports it once, reading with every kind known.
+/// away: `complete` reports it once, reading with every kind known.
 pub(super) fn declaration_kinds(program: &Program, store: &BodyStore) -> Kinds {
     let mut kinds = Kinds::new();
     for (module, declared) in program.modules.iter().enumerate() {
@@ -274,7 +274,7 @@ impl DescriptorUse {
             // TYPE-8, TYPE-18: boxing accepts a descriptor, but the
             // boxed value has type `any` whatever it holds.
             Type::Scalar(Scalar::Any) => Some(matches!(self, Self::Destination)),
-            Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+            Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => None,
             _ => Some(*ty == Type::TypeValue),
         }
     }

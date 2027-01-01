@@ -1,4 +1,4 @@
-//! Verify that `hgl_lower::references` and the hgraph `switch_` emitter
+//! Verify that `hgl_hgraph_plan::references` and the hgraph `switch_` emitter
 //! preserve `REF<S>` on captured inputs that may flow to a `ref` parameter or
 //! whole-parameter designation follower across branch boundaries, while
 //! leaving plain inputs and ordinary readers unchanged, stopping backward
@@ -12,8 +12,7 @@ use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 /// Lexes, parses, analyses, lowers, and emits `files` (plus core), returning
@@ -29,12 +28,9 @@ fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered))
     let mut parsed = Vec::new();
     for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,
@@ -1188,7 +1184,7 @@ fn capture_routes() -> &'static str {
 /// CTRL-15, EXPR-7, FN-16, FN-19: demand reaches the expanded declaration
 /// wire and the actual slot supplying the returned pack item.
 fn check_expanded_demands(lowered: &hgl_lower::Lowered) {
-    use hgl_lower::references::{Demand, call_references, graph_routes};
+    use hgl_hgraph_plan::references::{Demand, call_references, graph_routes};
     use hgl_lower::selection::Step;
     use hgl_lower::services::BodyId;
     use hgl_lower::wire::Wired;
@@ -1448,7 +1444,7 @@ fn a_named_choice_returns_both_routes() {
 
 /// CTRL-5, FN-16: check the original body and the actual wire of its caller.
 fn check_forwarded(lowered: &hgl_lower::Lowered, name: &str, expected: &[usize]) {
-    use hgl_lower::references::{Demand, call_references, graph_routes};
+    use hgl_hgraph_plan::references::{Demand, call_references, graph_routes};
     use hgl_lower::services::BodyId;
     use hgl_lower::wire::Wired;
 

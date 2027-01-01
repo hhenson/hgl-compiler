@@ -758,16 +758,18 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     }
                 }
                 match crate::constant::fit(read.clone(), Some(ty), program) {
-                    Err(Fault::Mismatch(_)) => diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        format!(
-                            "this is {}, and {place} is `{ty}`",
-                            crate::constant::described(&read)
-                        ),
-                        "GEN-13",
-                    )),
+                    Err(Fault::Mismatch(_)) => {
+                        diagnostics.emit(error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            at,
+                            format!(
+                                "this is {}, and {place} is `{ty}`",
+                                crate::constant::described(&read)
+                            ),
+                            "GEN-13",
+                        ));
+                    }
                     Err(fault) => {
                         if let Some(report) = fault.report(at, place, ty) {
                             diagnostics.emit(report);

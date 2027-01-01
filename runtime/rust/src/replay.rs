@@ -7,7 +7,7 @@
 use std::marker::PhantomData;
 
 use crate::collections::{Collection, EntriesEdit, ListEdit};
-use crate::composite::{EntryParts, InPlace};
+use crate::composite::{EntryParts, InPlace, Moved};
 use crate::memory::{Out, Stored, Time, Wakes};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::stored::registered;
@@ -47,6 +47,19 @@ pub trait Publishes<T>: Stored {
 impl<T: Stored + Clone> Publishes<T> for T {
     fn publish(&self, out: &mut Out<'_, T>, _: Place) -> Result<(), Fault> {
         out.write(self.clone());
+        Ok(())
+    }
+}
+
+/// TYPE-16i. What a cell of the trace of a composite does to one leaf of it. A leaf with no
+/// value has none to lose.
+impl<T: Stored + Clone> Publishes<T> for Moved<T> {
+    fn publish(&self, out: &mut Out<'_, T>, _: Place) -> Result<(), Fault> {
+        match self {
+            Moved::Given(value) => out.write(value.clone()),
+            Moved::Lost => out.invalidate(),
+            Moved::Kept => {}
+        }
         Ok(())
     }
 }
@@ -143,6 +156,15 @@ impl Wiring {
     /// ```
     pub fn replay<T: Stored + Clone + Default>(&mut self, cells: Vec<(Time, T)>) -> Wire<T> {
         self.node::<Replay<T>>(Cells::new(cells), ())
+    }
+
+    /// The same for a leaf of a composite, whose cells can take its value away (TYPE-16i).
+    /// Panics if the times do not rise from 0 on.
+    pub fn replay_moves<T: Stored + Clone + Default>(
+        &mut self,
+        cells: Vec<(Time, Moved<T>)>,
+    ) -> Wire<T> {
+        self.node::<Replay<T, Moved<T>>>(Cells::new(cells), ())
     }
 
     /// TST-16. Each replayed cell is one arrival, including before the minimum.
