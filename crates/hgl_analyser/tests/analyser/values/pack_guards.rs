@@ -32,11 +32,18 @@ fn temporal_pack_guards_do_not_admit_unselected_payloads() {
              }",
             "if valid(items[0])",
         ),
+        // TIME-7: returned at once, the entry would be passed on.
         (
             "fn read(items: ...list<i64, 2>) -> list<i64, 2> {\n\
-             when valid(items[0]) { return items[0] }\n\
+             when valid(items[0]) { var held = items[0]\nreturn held }\n\
              }",
             "when all_valid(items[0])",
+        ),
+        (
+            "fn read(items: ...list<i64, 2>) -> list<i64, 2> {\n\
+             when valid(items[0]) { return items[1] }\n\
+             }",
+            "if valid(items[1])",
         ),
         (
             "fn choose<const Key: i64>(items: ...i64) -> i64 {\n\
@@ -51,6 +58,18 @@ fn temporal_pack_guards_do_not_admit_unselected_payloads() {
         assert_eq!(checked.findings[0].code, "phase/payload.unguarded");
         assert!(checked.report.contains(hint), "{}", checked.report);
     }
+}
+
+/// FN-19, TIME-4 and TIME-7: a fixed-list entry returned to a result of its
+/// type is passed on, and its own `valid` admits that.
+#[test]
+fn an_entry_passed_on_needs_its_own_guard_alone() {
+    let checked = module(
+        "fn read(items: ...list<i64, 2>) -> list<i64, 2> {\n\
+         when valid(items[0]) { return items[0] }\n\
+         }",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-7 and TIME-1: the actual key must admit the read in the instance.

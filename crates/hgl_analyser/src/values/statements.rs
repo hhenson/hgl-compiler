@@ -1727,19 +1727,26 @@ impl<'a> Typer<'a> {
                 // A collection read from an atomic child still takes only
                 // the whole payload. A window takes an arrival.
                 let declared = self.child_type(&target);
+                let endpoint = declared
+                    .as_ref()
+                    .filter(|_| !self.inside_atomic_output(&target));
                 if matches!(target.ty, Type::RollingWindow { .. })
                     || matches!(
                         target.ty,
                         Type::List { .. } | Type::Set(_) | Type::Dict { .. }
-                    ) && declared.as_ref() == Some(&target.ty)
+                    ) && endpoint == Some(&target.ty)
                 {
                     self.published(value, &target.ty, "the place").0
                 } else {
-                    let value = self.read_source_with_fit(
-                        value,
-                        Some(&target.ty),
-                        super::expressions::ExpressionFit::Publication,
-                    );
+                    let value = if let Some(ty) = endpoint {
+                        self.read_publication(value, ty, &target.ty)
+                    } else {
+                        self.read_source_with_fit(
+                            value,
+                            Some(&target.ty),
+                            super::expressions::ExpressionFit::Publication,
+                        )
+                    };
                     if self
                         .reject_window_publication(&value, declared.as_ref().unwrap_or(&target.ty))
                     {
@@ -1796,6 +1803,24 @@ impl<'a> Typer<'a> {
             value,
             at,
         }
+    }
+
+    /// TYPE-9, TIME-7: a place within an atomic payload cannot receive
+    /// a child delta, even when its ordinary field type matches the input.
+    fn inside_atomic_output(&self, place: &Expr) -> bool {
+        let mut parent = Self::place_base(place);
+        while let Some(base) = parent {
+            if super::fit::is_atomic_field(&base.ty)
+                || self
+                    .child_type(base)
+                    .as_ref()
+                    .is_some_and(super::fit::is_atomic_field)
+            {
+                return true;
+            }
+            parent = Self::place_base(base);
+        }
+        false
     }
 
     /// True where `place` is a part of what a window holds, at any depth:

@@ -348,30 +348,9 @@ impl<'a> Typer<'a> {
                 }
                 return None;
             }
-            // A comparison guard asking for this same order cannot use
-            // the order it is still establishing (GEN-47.2).
-            let guard = self.order_tests.active[repeat..]
-                .iter()
-                .find_map(|test| test.guard);
-            if self.order_tests.counted_repeat.as_ref() == Some(&operands) {
-                return Some(Vec::new());
-            }
-            if self.order_tests.counted_repeat.is_none()
-                && let Some(guard) = guard
-                && !self
-                    .order_tests
-                    .guard_repeats
-                    .iter()
-                    .any(|(seen, _, _)| seen == &operands)
-            {
-                self.order_tests.guard_repeats.push((
-                    operands,
-                    guard,
-                    mark.saturating_sub(self.order_tests.requirement_base),
-                ));
-            }
             return Some(
-                guard
+                self.order_tests
+                    .repeat_refusal(repeat)
                     .map(|candidate| OrderRefusal {
                         candidate,
                         condition: None,

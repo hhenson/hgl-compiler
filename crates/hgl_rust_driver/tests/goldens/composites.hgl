@@ -116,12 +116,18 @@ fn ask_seen(p: f64) -> f64 {
     let q = half_quote(p)
     return q.ask
 }
+# TIME-1, TIME-7. Pass on the first bid before the ask arrives.
 fn forward(q: Quote) -> Quote { when { return q } }
+fn relayed_bid(p: f64) -> f64 {
+    let q = forward(half_quote(p))
+    return q.bid
+}
 fn relayed(p: f64) -> f64 {
     let q = forward(half_quote(p))
     return q.ask
 }
 test part_missing {
+    assert eval relayed_bid([1.0, 5.0]) == [1.0, 5.0]
     assert eval ask_seen([1.0, 5.0]) == [_, 6.0]
     assert eval relayed([1.0, 5.0, 1.0, 7.0]) == [_, 6.0, _, 8.0]
 }

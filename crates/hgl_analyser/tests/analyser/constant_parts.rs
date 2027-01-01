@@ -1934,7 +1934,7 @@ const fn trigger() -> bool => build_it<{value}>()
 "#
         )
     };
-    // OPS-12, GEN-5: an unrelated overload cannot change core equality.
+    // GEN-43, OPS-12, GEN-5: an unrelated overload cannot change core equality.
     let unrelated = r#"struct Quote { price: i64 }
 struct DifferentQuote { price: i64 }
 impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equivalent"#;
