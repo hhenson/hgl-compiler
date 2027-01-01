@@ -102,7 +102,7 @@ that provide them, such as `lookup.rs`.
 
 For UNIT-11 the driver, the analyser's tests and those of the stages after
 it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
-`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
+`hgl_analyser` makes (#4675). It holds bundled source and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 

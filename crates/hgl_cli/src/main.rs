@@ -882,7 +882,6 @@ fn tokens(arguments: &TokensArgs) -> ExitCode {
 
     let mut diagnostics = Diagnostics::new();
     let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
 
     let source = sources.file(file);
     let mut output = BufWriter::new(hgl_driver::stdout::lock());
@@ -929,15 +928,13 @@ fn tree(arguments: &TreeArgs) -> ExitCode {
     };
 
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
     let entry = match arguments.fragment {
         None => Entry::SourceFile,
         Some(Fragment::Declarations) => Entry::Declarations,
         Some(Fragment::Statements) => Entry::Statements,
     };
     let limits = arguments.limits.limits();
-    let parse = hgl_parser::parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
+    let parse = hgl_parser::parse_file(&sources, file, entry, limits, &mut diagnostics);
     // The dump already ends with a line break.
     out!("{}", hgl_parser::dump(&parse.syntax()));
     report(&sources, diagnostics)

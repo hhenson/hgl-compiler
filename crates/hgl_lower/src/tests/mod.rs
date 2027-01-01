@@ -4,8 +4,7 @@ use hgl_analyser::core_base::{read_core, supply_core};
 use hgl_analyser::hir::{Body, Cell, Expr, Stmt};
 use hgl_analyser::{CORE_FILES, Detail, Module, ParsedFile, Program, Signature, Type, analyse};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 use crate::instances::CallableLimits;
@@ -83,12 +82,9 @@ fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, Program) {
     for &(name, text) in files {
         let text = text.replace("\r\n", "\n");
         let file = sources.add(name, text).expect("a distinct fixture path");
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,
