@@ -47,6 +47,9 @@ test mean_of_fixed_size_lists {
 fn fill_total<const N: i64>(fills: list<i64, N>) -> i64
     requires N != 0 => reduce(add_, fills)
 
+/** Total the distinct batch sizes currently offered. */
+fn offered_total(sizes: set<i64>) -> i64 => reduce(add_, sizes)
+
 # GEN-8c.3, EXPR-17 count both fees even with an unsized return type.
 const fn fees{base: i64}() -> list<i64> => [base, base + 1]
 fn net_fills(quantity: i64) -> list<i64, 2> => [for fee in fees{base: 1}(): quantity - fee]
@@ -54,6 +57,8 @@ fn net_fills(quantity: i64) -> list<i64, 2> => [for fee in fees{base: 1}(): quan
 # GEN-7b, RED-3: the nonempty size requirement admits the reduction without a seed.
 test totals_of_nonempty_batches {
     assert eval net_fills([10]) == [[9, 8]]
+    # RED-4, RED-7: each offered size contributes once, in any order.
+    assert eval offered_total(sizes: [{10, 25}, {25, 50}]) == [35, 75]
     assert eval fill_total<3>(fills: [[2, 3, 4]]) == [9]
 }
 
