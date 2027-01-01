@@ -2368,7 +2368,7 @@ pub(in crate::values) fn unjudged_candidate(
 /// `?`: a `list<T>` is never one, and a bare parameter only for a type that is
 /// itself nullable, which the body says nothing of. Core's OPS-9 asks
 /// `!nullable_operand(T) -> T` so, and a body that states `add_(T, T) -> T`
-/// adds with `{invalid: .identity}`.
+/// adds with `{invalid: .identity}` (TADD-1).
 fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> bool {
     let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown);
     if asked.is_some_and(|asked| !nullable(asked))
