@@ -1533,7 +1533,7 @@ class KeyedEvaluation {
         if constexpr (detail::is_dict<Value>::value && detail::can_resize<schema>) {
             // END-7: an entry can have the length of a list and no value.
             if (wrote_) {
-                return dictionary_holds(writes(), output_);
+                return dictionary_holds(writes(), detail::data_of(output_));
             }
         }
         return wrote_ || (!cleared_ && fn_valid(output_));
@@ -2047,7 +2047,7 @@ class KeyedEntry {
         if constexpr (detail::is_dict<Value>::value && detail::can_resize<S>) {
             // END-7: its own entries can have the length of a list and no value.
             if (writes_ != nullptr) {
-                return dictionary_holds(*writes_, held_);
+                return dictionary_holds(*writes_, detail::data_if_present(held_));
             }
         }
         return writes_ != nullptr || (!gone_ && fn_valid(held_));
@@ -2118,10 +2118,11 @@ auto staged_entry(const KeyedWrites<hgraph::TSD<K, V>>* writes, H held, const K&
 }
 
 /// TIME-9: whether each entry is valid, `writes` being over `held`, the dictionary
-/// as the evaluation began, or the optional one that is not asked.
+/// as the evaluation began, or the optional one that is not asked. One that is not
+/// valid can hold entries with the length of a list and no value (END-7).
 template <class K, class V, class E>
 bool every_entry_valid(const KeyedWrites<hgraph::TSD<K, V>>& writes, const E& held) {
-    if (fn_valid(held)) {
+    if (detail::can_resize<V> ? detail::present(held) : fn_valid(held)) {
         for (const auto& [raw, child] : detail::viewed(held).items()) {
             if (!writes.entries.contains(key_of<K>(raw)) && !detail::asked_valid(child)) {
                 return false;
@@ -2138,23 +2139,25 @@ bool every_entry_valid(const KeyedWrites<hgraph::TSD<K, V>>& writes, const E& he
 
 /// END-7: whether the dictionary `held` with `writes` over it is valid: an empty one
 /// is, and one with an entry that holds a value. Asked where an entry can have the
-/// length of a list and no value, and only once it is written.
-template <class K, class V, class E>
-bool dictionary_holds(const KeyedWrites<hgraph::TSD<K, V>>& writes, const E& held) {
+/// length of a list and no value, and only once it is written. `held` is the data, or
+/// none, as that is all there is of a dictionary within an entry (`DataPart`).
+template <class K, class V>
+bool dictionary_holds(const KeyedWrites<hgraph::TSD<K, V>>& writes, const hgraph::TSDataView& held) {
+    using Writes = KeyedWrites<hgraph::TSD<K, V>>;
     bool empty = true;
     for (const auto& [key, entry] : writes.entries) {
         if (entry.member.current) {
             empty = false;
-            if (fn_valid(staged_entry(&writes, keyed_child(held, key), key))) {
+            if (fn_valid(staged_entry(&writes, detail::DataPart<V>{Writes::initial(held, key)}, key))) {
                 return true;
             }
         }
     }
-    if (detail::present(held)) {
-        for (const auto& [raw, child] : detail::viewed(held).items()) {
+    if (held.valid()) {
+        for (const auto& [raw, child] : held.as_dict().items()) {
             if (!writes.entries.contains(key_of<K>(raw))) {
                 empty = false;
-                if (fn_valid(child)) {
+                if (detail::holds_entry_value(child)) {
                     return true;
                 }
             }

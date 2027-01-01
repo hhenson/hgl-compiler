@@ -285,6 +285,15 @@ hgraph::TSDataView data_of(const E& endpoint) {
     }
 }
 
+/// The same of one that may not be there, or none. It may have no value.
+template <class E>
+hgraph::TSDataView data_if_present(const E& endpoint) {
+    if (present(endpoint)) {
+        return data_of(endpoint);
+    }
+    return {};
+}
+
 /// The samples of a window, oldest first, and whether it holds its minimum.
 template <class S>
 struct WindowNow {
@@ -422,7 +431,7 @@ class StagedPart {
             if constexpr (detail::is_dict<Value>::value && detail::can_resize<schema>) {
                 // END-7: its entries can have a length and no value.
                 if (writes_->state.action == Action::Written) {
-                    return dictionary_holds(writes_->writes, original_);
+                    return dictionary_holds(writes_->writes, data());
                 }
             }
             return valid_after(writes_->state);
@@ -491,12 +500,13 @@ class StagedPart {
     auto written(std::size_t index) const
         requires(detail::growing_list<schema> && !std::is_const_v<W>)
     {
-        touch();
         auto began = detail::position_of(original_, index);
         using Part = detail::part_writes_t<typename detail::list_schema<schema>::element>;
-        if (index >= writes_->size) {
+        if (index >= size()) {
+            // END-11: a position that is not there is no write of the list.
             return StagedPart<decltype(began), Part>{nullptr, std::move(began), false, true, false};
         }
+        touch();
         return StagedPart<decltype(began), Part>{&writes_->at(index, detail::part_data(data(), index)),
                                                  std::move(began)};
     }
@@ -694,9 +704,7 @@ class StagedPart {
     [[nodiscard]] hgraph::TSDataView data() const {
         if constexpr (detail::can_resize<schema>) {
             // TYPE-16: a list with no value can have positions.
-            if (detail::present(original_)) {
-                return detail::data_of(original_);
-            }
+            return detail::data_if_present(original_);
         } else if (fn_valid(original_)) {
             return detail::data_of(original_);
         }
@@ -1093,12 +1101,35 @@ void give_losses(const keyed_detail::KeyedWrites<S>& writes, const O& out) {
 
 namespace keyed_detail {
 
+/// The end of an evaluation for the record `Writes` of a form with parts, which says
+/// what it `updates` and what it `losses`. A base that is given the class it is a base
+/// of, so that both records share it with no virtual call.
+template <class Writes>
+struct SettledParts {
+    [[nodiscard]] bool has_change() const { return self().updates() || self().losses(); }
+
+    /// The one write of hgraph's `out`. What is set comes first, so that what keeps a
+    /// valid part stays valid throughout (TYPE-16i).
+    template <class O>
+    void publish_to(const O& out) const {
+        if (self().updates()) {
+            detail::give_updates(self(), out);
+        }
+        if (self().losses()) {
+            detail::give_losses(self(), out);
+        }
+    }
+
+  private:
+    const Writes& self() const { return static_cast<const Writes&>(*this); }
+};
+
 /// What an evaluation holds of a struct, a tuple, a fixed list or a nullable with
 /// parts: the record of each part (TIME-7). Nothing is held of the whole but where it
 /// has no part.
 template <class S>
     requires(detail::staged_parts<S> && !detail::growing_list<S>)
-struct KeyedWrites<S> {
+struct KeyedWrites<S> : SettledParts<KeyedWrites<S>> {
     /// Adds the change `delta` to what is held, over `original`, the data as the
     /// evaluation began, or none.
     template <class D>
@@ -1148,20 +1179,6 @@ struct KeyedWrites<S> {
             return any([](const auto& part) { return part.losses(); });
         }
     }
-    [[nodiscard]] bool has_change() const { return updates() || losses(); }
-
-    /// The one write of hgraph's `out`. What is set comes first, so that what keeps a
-    /// valid part stays valid throughout (TYPE-16i).
-    template <class O>
-    void publish_to(const O& out) const {
-        if (updates()) {
-            detail::give_updates(*this, out);
-        }
-        if (losses()) {
-            detail::give_losses(*this, out);
-        }
-    }
-
     typename detail::part_records<S>::type parts{};
     /// Of a form with no part.
     detail::PartState whole{};
@@ -1192,7 +1209,7 @@ struct KeyedWrites<S> {
 /// is held follows the positions written, and not the list's length (TYPE-16e, TIME-7).
 template <class S>
     requires(detail::staged_parts<S> && detail::growing_list<S>)
-struct KeyedWrites<S> {
+struct KeyedWrites<S> : SettledParts<KeyedWrites<S>> {
     using Part = detail::part_writes_t<typename detail::list_schema<S>::element>;
 
     template <class D>
@@ -1268,19 +1285,6 @@ struct KeyedWrites<S> {
         }
         return kept < std::min(size, began) || any([](const auto& part) { return part.losses(); });
     }
-    [[nodiscard]] bool has_change() const { return updates() || losses(); }
-
-    /// The one write of hgraph's `out`, as of a form with other parts.
-    template <class O>
-    void publish_to(const O& out) const {
-        if (updates()) {
-            detail::give_updates(*this, out);
-        }
-        if (losses()) {
-            detail::give_losses(*this, out);
-        }
-    }
-
     std::map<std::size_t, Part> positions{};
     std::size_t began{};
     std::size_t kept{};

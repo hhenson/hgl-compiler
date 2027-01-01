@@ -1,6 +1,6 @@
 module demo.cancelled_lists
 
-# eval-run: compiler, 22 tests: one net change of a list that grows, its length among it
+# eval-run: compiler, 25 tests: one net change of a list that grows, its length among it
 # TIME-7, TYPE-16e, END-3 to END-6, ERR-8. The first three tests and the two of a
 # vacant list are for Core (hgl_core#601, hgl_core#639).
 fn change_tail(step: i64) -> list<i64> {
@@ -326,3 +326,68 @@ test a_handler_reads_a_position_in_an_entry {
         }),
     ]
 }
+
+# TIME-7: two deltas of an entry whose field is a dictionary of lists that grow.
+struct Desk {
+    levels: dict<str, list<i64>>
+    tag: i64
+}
+fn desks(x: i64) -> dict<str, Desk> {
+    inject out
+    when {
+        out = delta<dict<str, Desk>>(updated: {
+            "d": delta<Desk>(levels: delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: 99})})),
+        })
+        out = delta<dict<str, Desk>>(updated: {
+            "d": delta<Desk>(
+                levels: delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: x})}), tag: x,
+            ),
+        })
+    }
+}
+test a_dictionary_of_lists_in_an_entry_takes_two_deltas {
+    assert eval desks([1, 2]) == [
+        delta<dict<str, Desk>>(updated: {
+            "d": delta<Desk>(
+                levels: delta<dict<str, list<i64>>>(updated: {
+                    "k": delta<list<i64>>(updated: {0: 1}, size_modified: 1),
+                }),
+                tag: 1,
+            ),
+        }),
+        delta<dict<str, Desk>>(updated: {
+            "d": delta<Desk>(
+                levels: delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: 2})}), tag: 2,
+            ),
+        }),
+    ]
+}
+
+# END-11: a position that the list has not is no place to clear, so the list stays unset.
+fn clears_missing(x: i64) -> list<i64> {
+    inject out
+    when {
+        invalidate(out[5])
+        invalidate(out[6])
+        if valid(out) { out[0] = x }
+    }
+}
+test clearing_missing_positions_leaves_a_list_unset { assert eval clears_missing([1, 2]) == [_, _] }
+
+# END-7, TIME-9: the entry "a" has a length and no value, so not every entry is valid.
+fn beside_vacant(cmd: i64) -> dict<str, list<i64>> {
+    inject out
+    when {
+        if cmd == 1 {
+            out["a"][1] = 5
+            out["a"] = delta<list<i64>>(removed: {1,})
+        }
+        if cmd == 2 {
+            out["b"][0] = 1
+            if all_valid(out) { out["b"][1] = 2 }
+        }
+    }
+}
+fn count_held(xs: list<i64>) -> i64 => len(xs)
+fn beside_count(cmd: i64) -> i64 => count_held(beside_vacant(cmd)["b"])
+test a_vacant_entry_held_before_is_not_valid { assert eval beside_count([1, 2]) == [_, 1] }
