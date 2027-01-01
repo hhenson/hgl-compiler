@@ -18,8 +18,6 @@ lowering: partial
 
 hgraph: partial
 
-- An instance's constant declared `T` and given to a `T?` parameter is
-  reported (TYPE-14).
 - Left: An unresolved or unavailable instance is reported. Generic struct template and
   argument limits are under TYPE-3. A native argument outside the supported type and
   constant representations is reported.

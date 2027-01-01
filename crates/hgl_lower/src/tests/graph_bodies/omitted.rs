@@ -34,6 +34,7 @@ fn check_pick(operand: &Operand) {
     let Operand::Default {
         parameter: 1,
         value,
+        ..
     } = operand
     else {
         panic!("expected a default")
@@ -109,6 +110,7 @@ fn connected(x: tuple<f64, f64>) -> i64 => supplied(x)
     let Ok(Operand::Default {
         parameter: 1,
         value,
+        ..
     }) = &input.from
     else {
         panic!("expected a tuple default")
@@ -132,7 +134,7 @@ fn connected(x: tuple<f64, f64>) -> i64 => supplied(x)
     let admission = connected.admits[0].as_ref().unwrap();
     assert!(matches!(
         &admission.fallback,
-        Some(Operand::Default { parameter: 0, value }) if value.value.ty == expected
+        Some(Operand::Default { parameter: 0, value, .. }) if value.value.ty == expected
     ));
 }
 
