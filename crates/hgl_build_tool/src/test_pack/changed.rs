@@ -938,9 +938,12 @@ fn events(mut line: &[u8]) -> Vec<Value> {
 
 /// The results in libtest's file, also of a process that did not finish, and
 /// whether they are all there and agree with its exit code. A line is `ok NAME`
-/// or `failed NAME`. The message of a failure can stand before its name, with
-/// any lines in it. Where one of them ends with the name of another case, the
-/// failure is that case's: it is never lost, and the first case has no result.
+/// or `failed NAME`. Where a `should_panic` test fails, a message stands before
+/// its name. It has one line, or several of which the last begins with
+/// `expected substring:`. libtest escapes the program's own text in it, so that
+/// no line of that text is one of the file. Only the last line can give the
+/// name: another line of a message, or a message of a form that is not known
+/// here, gives no case a result.
 fn batch_results(
     written: &[u8],
     names: &[&str],
@@ -948,19 +951,23 @@ fn batch_results(
 ) -> (Vec<Option<u8>>, bool) {
     let mut results = vec![None; names.len()];
     let mut valid = true;
-    // Whether the lines are of a failure's message, up to one with a name.
+    // Whether the lines are of a failure's message that has not ended.
     let mut message = false;
     for line in written.split_inclusive(|&byte| byte == b'\n') {
         // The process was stopped while it wrote a line without an end.
         let Some(line) = line.strip_suffix(b"\n") else {
             break;
         };
+        if message && !line.trim_ascii_start().starts_with(b"expected substring: ") {
+            continue;
+        }
         let (code, named) = if message || line.starts_with(b"failed") {
             let named = names.iter().position(|name| {
                 line.strip_suffix(name.as_bytes())
                     .is_some_and(|before| before.ends_with(b" "))
             });
-            message = named.is_none();
+            // The first line of a longer message has no name.
+            message = !message && named.is_none();
             (101, named)
         } else {
             let passed = line.strip_prefix(b"ok ");
@@ -1218,6 +1225,8 @@ fn write_tests(mut out: impl Write, heading: &str, tests: &[String]) -> io::Resu
 #[cfg(test)]
 mod fixture;
 #[cfg(test)]
+mod fixture_panic;
+#[cfg(test)]
 mod fixture_second;
 
 #[cfg(test)]
@@ -1296,7 +1305,7 @@ mod tests {
             "failed early\n",
             "failed early\nok la",
             "failed: note: it did not panic as expected early\n",
-            "failed: it has other lines\nok other\n in it early\n",
+            "failed: of text\n message: \"a\" late\n expected substring: \"b late\" early\n",
         ] {
             assert_eq!(
                 batch_results(partial.as_bytes(), &["early", "late"], None),
@@ -1374,6 +1383,40 @@ mod tests {
             fs::write(inputs.join("nested-changed-case"), "exit")?;
             assert_eq!(run(case)?, (Some(1), false), "{input}");
             fs::remove_file(inner.join(input))?;
+        }
+        Ok(())
+    }
+
+    /// #5874: the message of a failure that names another case of the batch does
+    /// not give that case a result, also where the limit stops the batch.
+    #[test]
+    fn a_failure_that_names_another_case_is_its_own() -> HarnessResult<()> {
+        let directory = tempfile::tempdir()?;
+        let tree = directory.path();
+        let (pack, _) = pack_of_this_program(tree).map_err(|error| error.to_string())?;
+        let program = &pack.programs[0];
+        fs::write(tree.join(&program.crate_dir).join("other-panic-text"), "")?;
+        let names = [
+            "test_pack::changed::fixture_panic::expected_text",
+            "test_pack::changed::fixture_second::new_case",
+        ];
+        let mut record = tempfile::tempfile()?;
+        for stopped in [false, true] {
+            let child = start_cases(tree, program, &names, 1)?;
+            let mut ended = wait_cases(child, Instant::now() + LIMIT);
+            if stopped {
+                // The limit came after the whole entry of the first case.
+                let written = fs::read_to_string(ended.results.path())?;
+                let first = written
+                    .strip_suffix(&format!("ok {}\n", names[1]))
+                    .expect("the second case passed last");
+                fs::write(ended.results.path(), first)?;
+                ended.harness.state = Ok(Ok(None));
+            }
+            let result = record_cases(ended, &names, Group::Crate(0), &mut record)?;
+            let second = (!stopped).then_some(0);
+            assert_eq!(result.codes, [Some(101), second]);
+            assert_eq!(result.retry, stopped);
         }
         Ok(())
     }
