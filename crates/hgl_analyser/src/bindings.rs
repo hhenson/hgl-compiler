@@ -171,8 +171,9 @@ impl<'a> Bindings<'a> {
 
     /// [`Bindings::place`] of a constant. A window's bound stands for any
     /// place in a type that holds one. Its weight is no part of the type's, so
-    /// it is taken here (GEN-13d): before the constant is made, and again after,
-    /// when the member that each key of a pack gives is in it.
+    /// it is taken here (GEN-13d): before the constant is made, first as
+    /// written and then with the member that each key of a pack gives, and
+    /// again after, when each `type(e)` is answered.
     fn place_constant(&self, constant: Constant, packs: &PackTypes<'_>) -> Constant {
         let refused = |text| {
             note_size_failure();
@@ -190,6 +191,13 @@ impl<'a> Bindings<'a> {
             maximum: constant,
             minimum: None,
         };
+        if !packs.bindings().is_empty()
+            && let (Type::RollingWindow { maximum, .. }, members) =
+                packs.project_apart(&holding, self.arguments, self.equal)
+            && constant_weight(&maximum.value).saturating_add(members) > WEIGHT
+        {
+            return refused(text);
+        }
         let Type::RollingWindow { maximum, .. } = self.projected(&holding, packs) else {
             // No member that it names, or too much weight, which is counted.
             return Constant {
@@ -217,6 +225,7 @@ impl<'a> Bindings<'a> {
 mod tests {
     use super::*;
     use crate::hir::{BinaryOperator, TypePackArgument};
+    use crate::pack_types::MEMBER_COPIES;
     use crate::substitution::Equalities;
     use crate::tests::parts::{at, constant, input, int, parameter, value};
     use crate::tests::read_with_core;
@@ -332,9 +341,13 @@ mod tests {
         let packs = [TypePackArgument::positional(0, vec![heavy])];
         let packs = PackTypes::new(&generics, &packs);
         let bindings = Bindings::of(&[]).with_packs(&packs);
-        let times = |ty: Type, count| {
-            let held = ConstantValue::Type(Box::new(ty));
-            ConstantValue::List(vec![held; count])
+        let held = |ty: Type| ConstantValue::Type(Box::new(ty));
+        let times = |ty: Type, count| ConstantValue::List(vec![held(ty); count]);
+        // Beside a tuple of `count` integers, in a list of 4,005 and `count`:
+        // the list, two held types, and two tuples with what they hold.
+        let beside = |count| {
+            let wide = Type::Tuple(vec![int(); count]);
+            ConstantValue::List(vec![held(member(ConstantValue::Int(0))), held(wide)])
         };
         let first = || member(ConstantValue::Int(0));
         for (value, fits) in [
@@ -343,8 +356,26 @@ mod tests {
             (times(Type::Tuple(vec![parameter(3)]), 3), false),
             (times(first(), 2), true),
             (times(first(), 3), false),
+            (times(first(), 4_999), false),
+            (beside(WEIGHT - 4_005), true),
+            (beside(WEIGHT - 4_004), false),
+            (times(Type::Tuple(vec![first(), first()]), 2), false),
         ] {
+            MEMBER_COPIES.set(0);
             assert_eq!(bindings.apply_constant(&value).is_ok(), fits);
+            // TYPE-18: what is refused is refused before a member is copied.
+            assert!(fits || MEMBER_COPIES.get() == 0);
+        }
+        // GEN-7: so is one whose key an equality settles.
+        let mut read = Equalities::new();
+        read.add(value(2), ConstantValue::Int(0), 10);
+        let equal = read.follow();
+        let bindings = bindings.with_equal(&equal);
+        for (count, fits) in [(2, true), (4_999, false)] {
+            MEMBER_COPIES.set(0);
+            let listed = times(member(value(2)), count);
+            assert_eq!(bindings.apply_constant(&listed).is_ok(), fits);
+            assert!(fits || MEMBER_COPIES.get() == 0);
         }
     }
 

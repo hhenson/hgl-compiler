@@ -10,7 +10,7 @@ use crate::declared::{substitute_storage_members, weight};
 use crate::hir::{PackKey, TypePackArgument, resolve_index};
 use crate::program::Program;
 use crate::substitution::{
-    EqualConstants, Specialization, TypePart, expand_argument_pattern, for_each_part,
+    EqualConstants, Specialization, TypePart, WEIGHT, expand_argument_pattern, for_each_part,
     place_pack_keys, substituted_constant_weight,
 };
 use crate::types::{
@@ -36,6 +36,12 @@ fn next_position(keys: &[PackKey]) -> usize {
         PackKey::Name(_) => None,
     });
     positions.max().unwrap_or(0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many members of packs a projection has copied.
+    pub(crate) static MEMBER_COPIES: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Generic type packs read in the scope of one specialization.
@@ -242,8 +248,24 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         equal: Option<&EqualConstants>,
     ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_in(ty, map, &[], false, equal);
+        let (ty, faults) = self.project_in(ty, map, &[], false, equal, None);
         faults.into_iter().next().map_or(Ok(ty), Err)
+    }
+
+    /// GEN-10, GEN-13d, TYPE-18: `ty` as [`PackTypes::project_equal`] gives
+    /// it, but with an unknown type for each member looked up in a pack, and
+    /// how much more those members weigh than the unknown types. No member is
+    /// copied, so a caller can refuse the whole first. The count stops once it
+    /// is past the bound.
+    pub(crate) fn project_apart(
+        &self,
+        ty: &Type,
+        map: &[(Location, &GenericArgument)],
+        equal: Option<&EqualConstants>,
+    ) -> (Type, usize) {
+        let members = Cell::new(0);
+        let (ty, _) = self.project_in(ty, map, &[], false, equal, Some(&members));
+        (ty, members.get())
     }
 
     /// GEN-10, GEN-13d: how much `value` weighs with `map` and the packs in
@@ -325,7 +347,7 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, unresolved, false, None)
+        self.project_in(ty, map, unresolved, false, None, None)
     }
 
     /// GEN-10, GEN-17b, FN-17b: an open pack leaves its members
@@ -337,11 +359,12 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         open: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, open, true, None)
+        self.project_in(ty, map, open, true, None, None)
     }
 
     /// [`PackTypes::project_known`]. A pack expands in a struct
-    /// application's arguments as in a tuple's elements (GEN-10d).
+    /// application's arguments as in a tuple's elements (GEN-10d). `apart` is
+    /// the count of [`PackTypes::project_apart`].
     fn project_in(
         &self,
         ty: &Type,
@@ -349,6 +372,7 @@ impl<'p> PackTypes<'p> {
         unresolved: &[Location],
         template: bool,
         equal: Option<&EqualConstants>,
+        apart: Option<&Cell<usize>>,
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant, by_position: bool| {
@@ -381,6 +405,15 @@ impl<'p> PackTypes<'p> {
                         pack.member_at(&key.value, positional)
                     };
                     if let Some(ty) = found {
+                        if let Some(members) = apart {
+                            if members.get() <= WEIGHT {
+                                let more = weight(ty).saturating_sub(1);
+                                members.set(members.get().saturating_add(more));
+                            }
+                            return Some(Type::Unknown);
+                        }
+                        #[cfg(test)]
+                        MEMBER_COPIES.set(MEMBER_COPIES.get() + 1);
                         return Some(ty.clone());
                     }
                     if pack.forwarded_from.is_some() {

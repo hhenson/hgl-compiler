@@ -31,7 +31,9 @@ use crate::substitution::{
     Agreement, EqualConstants, TypePart, agree_as, for_each_part, known_apart,
 };
 use crate::type_facts::contains_part;
-use crate::types::{Argument, Constant, ConstantValue, FunctionParameter, FunctionType, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, EntryOrigin, FunctionParameter, FunctionType, Type,
+};
 
 /// The answer of [`same`] and [`same_constant`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,21 +348,15 @@ fn values_may_meet(left: &ConstantValue, right: &ConstantValue, facts: &Facts<'_
         }
         (ConstantValue::Set(ones, at), ConstantValue::Set(others, other_at))
         | (ConstantValue::Dict(ones, at), ConstantValue::Dict(others, other_at)) => {
-            if at.iter().chain(other_at).any(|origin| origin.local) {
-                // EXPR-9: members of these can still come to one, and a later
-                // entry replace an earlier one. None of them comes to nothing.
-                let told = left.same(right) == Some(false);
-                let packs = reflects(&packs_in_value(left)) || reflects(&packs_in_value(right));
-                return ones.is_empty() == others.is_empty() && (!told || packs);
-            }
-            // EXPR-9: in any other, two members that come to one leave it with
-            // no value, so each has one to be on the other side.
-            let found = |one: &ConstantValue, among: &[ConstantValue]| {
-                among.iter().any(|other| meet(one, other))
-            };
-            ones.len() == others.len()
-                && ones.iter().all(|one| found(one, others))
-                && others.iter().all(|other| found(other, ones))
+            // EXPR-9: members written in a body can still come to one. In any
+            // other collection that leaves no value, so it keeps its length.
+            let keeps_length = |at: &[EntryOrigin]| !at.iter().any(|origin| origin.local);
+            let entries = matches!(left, ConstantValue::Dict(..));
+            let partnered = |ones, at, others| partnered(ones, at, others, entries, &meet);
+            (!keeps_length(at) || ones.len() <= others.len())
+                && (!keeps_length(other_at) || others.len() <= ones.len())
+                && partnered(ones, at, others)
+                && partnered(others, other_at, ones)
         }
         // TYPE-14: what is not told of two boxes can be that both are absent.
         (ConstantValue::Boxed(ty, one, _), ConstantValue::Boxed(other_ty, other, _))
@@ -372,6 +368,42 @@ fn values_may_meet(left: &ConstantValue, right: &ConstantValue, facts: &Facts<'_
             .same(right)
             .unwrap_or_else(|| !known_apart(left, right, |at| facts.fixed.contains(at))),
     }
+}
+
+/// EXPR-9: whether each of `ones`, which are written at `origins`, has one of
+/// `others` that it can be. They are the members of a set, or with `entries`
+/// those of a dictionary. Two that come to one still leave that one, so each
+/// counts. Only the value of an entry can be lost, to a later entry of its key
+/// where one is written in a body, and then the key alone counts.
+fn partnered(
+    ones: &[ConstantValue],
+    origins: &[EntryOrigin],
+    others: &[ConstantValue],
+    entries: bool,
+    meet: &dyn Fn(&ConstantValue, &ConstantValue) -> bool,
+) -> bool {
+    // An entry is a tuple of its key and its value.
+    let keys_meet = |one: &ConstantValue, other: &ConstantValue| match (one, other) {
+        (ConstantValue::Tuple(one), ConstantValue::Tuple(other)) => {
+            (one.first().zip(other.first())).is_none_or(|(one, other)| meet(one, other))
+        }
+        _ => true,
+    };
+    let replaces = entries && origins.iter().any(|origin| origin.local);
+    let start = |index: usize| origins.get(index).map(|origin| origin.at.span.start);
+    ones.iter().enumerate().all(|(index, one)| {
+        let replaced = replaces
+            && ones.iter().enumerate().any(|(other_index, other)| {
+                other_index != index && start(other_index) >= start(index) && keys_meet(one, other)
+            });
+        others.iter().any(|other| {
+            if replaced {
+                keys_meet(one, other)
+            } else {
+                meet(one, other)
+            }
+        })
+    })
 }
 
 /// What the facts say of two types, before [`types_meet_with`] compares them.
@@ -604,7 +636,7 @@ mod tests {
     use crate::substitution::Equalities;
     use crate::tests::parts::{at, constant, input, int, parameter, value};
     use crate::types::{
-        EntryOrigin, NamedKind, Pack, Parameter, ReflectedPack, Scalar, StructWidths, TraceStyle,
+        NamedKind, Pack, Parameter, ReflectedPack, Scalar, StructWidths, TraceStyle,
     };
 
     fn sum(left: ConstantValue, right: i64) -> ConstantValue {
@@ -1235,6 +1267,17 @@ mod tests {
             };
             ConstantValue::Set(members.to_vec(), vec![origin; members.len()])
         };
+        let float = Type::Scalar(Scalar::F64);
+        let pair = |key, value| ConstantValue::Tuple(vec![int_of(key), int_of(value)]);
+        // A dictionary written in a body, its entries in source order.
+        let writes = |entries: &[(i64, i64)]| {
+            let origins = (0..entries.len()).map(|index| EntryOrigin {
+                at: at(u32::try_from(index).unwrap()),
+                local: true,
+            });
+            let entries = entries.iter().map(|&(key, value)| pair(key, value));
+            ConstantValue::Dict(entries.collect(), origins.collect())
+        };
         let entry = |key, value: &ConstantValue| {
             let entry = ConstantValue::Tuple(vec![int_of(key), value.clone()]);
             ConstantValue::Dict(vec![entry], Vec::new())
@@ -1257,9 +1300,37 @@ mod tests {
                 set(&[one.clone(), int_of(1)]),
                 Same::Open,
             ),
-            // Members written in a body can come to one.
+            // Members written in a body can come to one, and none is lost.
             (local(&both), local(&both[1..]), Same::Open),
+            (local(&both), set(&both[1..]), Same::Open),
+            (local(&both[..1]), set(&both), Same::No),
             (local(&both), local(&[]), Same::No),
+            (
+                local(&[pack.clone(), held(int())]),
+                local(&[one.clone(), held(float)]),
+                Same::No,
+            ),
+            (
+                local(&[pack.clone(), held(int())]),
+                local(&[one.clone(), held(int()), held(int())]),
+                Same::Open,
+            ),
+            (local(&[int_of(1)]), local(&[int_of(2)]), Same::No),
+            (
+                local(&[value(1), int_of(1)]),
+                local(&[int_of(1)]),
+                Same::Open,
+            ),
+            (local(&[pair(1, 1)]), local(&[pair(1, 2)]), Same::No),
+            (
+                local(&[pair(1, 1), pair(1, 2)]),
+                local(&[pair(1, 2)]),
+                Same::No,
+            ),
+            // The last entry of a key gives its value.
+            (writes(&[(1, 1), (1, 2)]), writes(&[(1, 2)]), Same::Open),
+            (writes(&[(1, 2), (1, 1)]), writes(&[(1, 2)]), Same::No),
+            (writes(&[(1, 1), (2, 1)]), writes(&[(1, 1)]), Same::No),
             (entry(1, &pack), entry(1, &one), Same::Open),
             (entry(1, &pack), entry(2, &one), Same::No),
             (
