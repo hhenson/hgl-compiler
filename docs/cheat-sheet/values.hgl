@@ -227,6 +227,23 @@ const fn spread<T>(levels: set<T>) -> i64 {
 }
 struct Limits<K, T> { sizes: dict<K, T> }
 
+const fn no_rungs<T>() -> list<T> => []
+
+# EXPR-9, GEN-8: an entry with a type gives it to the call beside it.
+const fn venue_ladders(lots: i64) -> list<list<i64>> {
+    let ladders = [no_rungs(), [lots]]
+    return ladders
+}
+const fn named_ladders(lots: i64) -> dict<str, list<i64>> {
+    let ladders = {"a": no_rungs(), "b": [lots]}
+    return ladders
+}
+
+test an_entry_gives_a_call_its_type {
+    assert venue_ladders(3) == [[], [3]]
+    assert named_ladders(3) == {"a": [], "b": [3]}
+}
+
 test brackets_say_the_types {
     assert spread({1, 2}) == 2
     let limits = Limits(sizes: {"a": 1})

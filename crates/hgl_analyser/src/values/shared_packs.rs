@@ -2554,6 +2554,23 @@ pub(super) fn entries_by_name<'n>(
         .collect()
 }
 
+/// FN-8b: each argument that the pack parameter at `slot` takes, with its entry
+/// in the pack of these `keys`, as [`entries_by_name`] finds it. `slots` has the
+/// pack parameter of each argument of the call, and `name` its name.
+pub(super) fn entries_at_slot<'n>(
+    keys: &[PackKey],
+    slot: usize,
+    slots: impl Iterator<Item = Option<usize>>,
+    name: impl Fn(usize) -> Option<&'n str>,
+) -> impl Iterator<Item = (usize, usize)> {
+    let taken: Vec<usize> = (slots.enumerate())
+        .filter(|(_, taken_by)| *taken_by == Some(slot))
+        .map(|(argument, _)| argument)
+        .collect();
+    let entries = entries_by_name(keys, taken.iter().map(|&argument| name(argument)));
+    taken.into_iter().zip(entries)
+}
+
 /// FN-8b: `values`, given in the order written, in the order of their `entries`.
 pub(super) fn in_entry_order<T>(entries: Vec<usize>, values: Vec<T>) -> Vec<T> {
     let mut ordered: Vec<_> = entries.into_iter().zip(values).collect();

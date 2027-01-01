@@ -20,6 +20,7 @@
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_source::{FileId, SourceMap, Span, line_break_length};
 
+use crate::literal::validate_literals;
 use crate::shape::{self, NumberForm, TextBlockError, is_zone_character};
 use crate::token::{Token, TokenKind};
 
@@ -61,13 +62,21 @@ const ESCAPES_NOTE: &str = r#"the escapes are \" \\ \n \r \t \u{...}"#;
 /// source order. Lexical errors are appended to `diagnostics`; the returned
 /// tokens are complete either way.
 ///
-/// The lexer checks the *shape* of literals only. Whether `@2026-02-30` is a
-/// real date or `30m1h` orders its units correctly is decided by
-/// [`crate::literal`], which also produces the literal's value.
+/// The values of literals are checked too, after the whole file is cut:
+/// `@2026-02-30` has the shape of a date, and [`crate::literal`] decides that
+/// it is none. That module also gives a later stage the literal's value.
 ///
 /// A file whose bytes are not UTF-8 (LEX-16) gets that one diagnostic and
 /// no other. Its tokens cover the text before the first offending byte.
 pub fn lex(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> Vec<Token> {
+    let tokens = cut(sources, file, diagnostics);
+    validate_literals(sources, file, &tokens, diagnostics);
+    tokens
+}
+
+/// Splits one source file into tokens, and checks the *shape* of its
+/// literals but not their values.
+fn cut(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) -> Vec<Token> {
     let source = sources.file(file);
     // `let ... else` binds the pattern or runs the `else` block, which must
     // leave the function. Here: the usual case, a well-formed file.
@@ -1023,12 +1032,13 @@ mod tests {
     use super::*;
     use TokenKind::*;
 
-    /// Lexes `text` and returns the tokens with the diagnostics.
+    /// Cuts `text` into tokens, and returns them with the diagnostics. The
+    /// tests here are of shape: `30m1h` is one token, whatever its value.
     fn lex_all(text: &str) -> (Vec<Token>, Diagnostics) {
         let mut sources = SourceMap::new();
         let file = sources.add("test.hgl", text).unwrap();
         let mut diagnostics = Diagnostics::new();
-        let tokens = lex(&sources, file, &mut diagnostics);
+        let tokens = cut(&sources, file, &mut diagnostics);
         (tokens, diagnostics)
     }
 

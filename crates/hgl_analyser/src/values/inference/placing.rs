@@ -19,7 +19,7 @@ use crate::values::dependent_packs::PackTypes;
 use crate::values::fit::{display_sized_type, not_null, placed, whole};
 use crate::values::held::{input_marks_omission, publications, settled_input_type, takes_ticks};
 use crate::values::operands::{SourceOperands, takes_its_type, written_null};
-use crate::values::shared_packs::{PartialGiven, entries_by_name, forwards_caller_pack, key_name};
+use crate::values::shared_packs::{PartialGiven, entries_at_slot, forwards_caller_pack, key_name};
 use crate::values::slots::{Assigned, Slot, Takes, takes_any_size};
 use crate::values::unification::{has_tuple_equation, tuple_pack_bindings};
 use crate::values::{SourceUse, Typer};
@@ -88,12 +88,8 @@ fn named_entries(
     for (slot, _) in (slots.iter().enumerate())
         .filter(|(_, declared)| declared.type_pack == Some(pack.parameter))
     {
-        let given: Vec<usize> = (0..assigned.len())
-            .filter(|&argument| assigned[argument].slot == Some(slot))
-            .filter(|&argument| !assigned[argument].omitted)
-            .collect();
-        let entries = entries_by_name(&pack.keys, given.iter().map(|&argument| name(argument)));
-        for (argument, entry) in given.into_iter().zip(entries) {
+        let taken = (assigned.iter()).map(|given| given.slot.filter(|_| !given.omitted));
+        for (argument, entry) in entries_at_slot(&pack.keys, slot, taken, name) {
             found[argument] = name(argument).map(|_| entry);
         }
     }
