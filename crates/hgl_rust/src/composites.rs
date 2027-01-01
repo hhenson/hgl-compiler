@@ -11,6 +11,7 @@
 //! tuple<f64, bool>    of Both<Leaf<f64>, ..>          Both<Wire<f64>, ..>, Both<f64, ..>
 //! list<f64, 3>        of Row<Leaf<f64>, 3>            [Wire<f64>; 3], Row<f64, 3>
 //! str?, a part        Leaf<Option<Str>>               Wire<Option<Str>>, Option<Str>
+//! a window, a part    Rolled<CountWindow<i64, 3, 1>>  Wire<CountWindow<..>>, Vec<i64>
 //! atomic<Quote>       Both<f64, Both<f64, ()>>        Wire<..> of the plain value
 //! ```
 //!
@@ -53,6 +54,9 @@ pub(crate) enum Shape {
     Members(Vec<Shape>),
     /// A list, by its element and its length. One that grows has no shape (TYPE-10).
     List(Box<Shape>, usize),
+    /// A window (TYPE-11), and the shape of what arrives in it, a scalar or a nullable one.
+    /// It is one connection.
+    Rolling(Box<Window>, Box<Shape>),
 }
 
 impl Shape {
@@ -62,7 +66,49 @@ impl Shape {
     pub(crate) fn of(program: &Program, ty: &Type) -> Option<Self> {
         let mut leaves = LEAVES;
         let shape = Self::composite(program, ty, &mut leaves, DEPTH)?;
-        (shape.depth() <= DEPTH).then_some(shape)
+        // A change of each part is all that is written of one with a window.
+        let written = shape.is_kept() || !shape.holds_window();
+        (shape.depth() <= DEPTH && written).then_some(shape)
+    }
+
+    /// The shape of `ty` where that is a value, written and read whole, and no window is in
+    /// it. A window takes arrivals, so what holds one has no whole to publish (TIME-7).
+    pub(crate) fn whole(program: &Program, ty: &Type) -> Option<Self> {
+        Self::of(program, ty).filter(|shape| !shape.holds_window())
+    }
+
+    /// The shape of an entry of a dictionary: a composite, or a window by itself.
+    pub(crate) fn entry(program: &Program, ty: &Type) -> Option<Self> {
+        Self::rolling(program, ty).or_else(|| Self::of(program, ty))
+    }
+
+    /// That of a window, where it can be a part.
+    pub(crate) fn rolling(program: &Program, ty: &Type) -> Option<Self> {
+        let Type::RollingWindow { value, .. } = ty else {
+            return None;
+        };
+        let window = Window::part(program, ty)?;
+        let arrives = Self::part(program, value, &mut 1, DEPTH)?;
+        Some(Self::Rolling(Box::new(window), Box::new(arrives)))
+    }
+
+    /// TYPE-11. Whether a window is in it, at any depth.
+    pub(crate) fn holds_window(&self) -> bool {
+        self.any_window(&|_| true)
+    }
+
+    /// END-9. Whether one of a duration is, which changes with time.
+    pub(crate) fn timed(&self) -> bool {
+        self.any_window(&Window::timed)
+    }
+
+    fn any_window(&self, test: &dyn Fn(&Window) -> bool) -> bool {
+        match self {
+            Self::Leaf(_) | Self::Nullable(_) => false,
+            Self::Rolling(window, _) => test(window),
+            Self::Members(members) => members.iter().any(|part| part.any_window(test)),
+            Self::List(element, _) => element.any_window(test),
+        }
     }
 
     /// Whether the engine can have all of `parts`, the results of one selection, as the
@@ -76,7 +122,7 @@ impl Shape {
     /// neither this nor a sum of them overflows.
     fn size(&self) -> usize {
         match self {
-            Self::Leaf(_) | Self::Nullable(_) => 1,
+            Self::Leaf(_) | Self::Nullable(_) | Self::Rolling(..) => 1,
             Self::Members(members) => members.iter().map(Self::size).sum(),
             Self::List(element, length) => element.size() * length,
         }
@@ -105,7 +151,11 @@ impl Shape {
                 };
                 let length = usize::try_from(length).ok().filter(|length| *length > 0)?;
                 let before = *leaves;
+                // Value code has such a list in another form, and that of a window is a list too.
                 let element = Self::part(program, element, leaves, depth)?;
+                if element.holds_window() {
+                    return None;
+                }
                 // One element is counted. The others are as large.
                 *leaves = (before - *leaves)
                     .checked_mul(length)
@@ -132,6 +182,7 @@ impl Shape {
                         let payload = single_type(inner).filter(|&name| name != CMP);
                         payload.map(Self::Nullable)
                     }
+                    Type::RollingWindow { .. } => Self::rolling(program, ty),
                     ty => single_type(ty).map(Self::Leaf),
                 }
             }
@@ -157,7 +208,7 @@ impl Shape {
     pub(crate) fn is_flat(&self) -> bool {
         let leaf = |part: &Self| matches!(part, Self::Leaf(_));
         match self {
-            Self::Leaf(_) | Self::Nullable(_) => false,
+            Self::Leaf(_) | Self::Nullable(_) | Self::Rolling(..) => false,
             Self::Members(members) => members.iter().all(leaf),
             Self::List(element, _) => leaf(element),
         }
@@ -168,6 +219,8 @@ impl Shape {
         match self {
             Self::Leaf(_) => 1,
             Self::Nullable(_) => 2,
+            // The part, the window and what that holds.
+            Self::Rolling(..) => 4,
             Self::Members(members) => {
                 let depths = members.iter().enumerate();
                 let depths = depths.map(|(before, member)| before + 1 + member.depth());
@@ -182,7 +235,7 @@ impl Shape {
     pub(crate) fn is_kept(&self) -> bool {
         match self {
             Self::Leaf(ty) => *ty != CMP,
-            Self::Nullable(_) => true,
+            Self::Nullable(_) | Self::Rolling(..) => true,
             Self::Members(members) => members.iter().all(Self::is_kept),
             Self::List(element, _) => element.is_kept(),
         }
@@ -196,15 +249,18 @@ impl Shape {
 
     /// The Rust type of its plain value.
     pub(crate) fn value(&self) -> String {
-        self.text(&|leaf| leaf.to_owned(), &|element, length| {
-            format!("{PATH}::Row<{element}, {length}>")
-        })
+        self.text(
+            &|leaf| leaf.to_owned(),
+            &|window| format!("::std::vec::Vec<{}>", window.element),
+            &|element, length| format!("{PATH}::Row<{element}, {length}>"),
+        )
     }
 
     /// The Rust type of its parts in place, each with a stamp.
     pub(crate) fn places(&self) -> String {
         self.text(
             &|leaf| format!("{PATH}::Leaf<{leaf}>"),
+            &|window| format!("{PATH}::Rolled<{}>", window.text()),
             &|element, length| format!("{PATH}::Row<{element}, {length}>"),
         )
     }
@@ -212,26 +268,30 @@ impl Shape {
     /// The Rust type of the connections of its parts. That of a struct is a
     /// `StructWire` instead.
     pub(crate) fn wires(&self) -> String {
-        self.text(&|leaf| format!("Wire<{leaf}>"), &|element, length| {
-            format!("[{element}; {length}]")
-        })
+        self.text(
+            &|leaf| format!("Wire<{leaf}>"),
+            &|window| format!("Wire<{}>", window.text()),
+            &|element, length| format!("[{element}; {length}]"),
+        )
     }
 
     fn text(
         &self,
         leaf: &dyn Fn(&str) -> String,
+        rolling: &dyn Fn(&Window) -> String,
         list: &dyn Fn(String, usize) -> String,
     ) -> String {
         match self {
             Self::Leaf(ty) => leaf(ty),
             Self::Nullable(ty) => leaf(&optional(ty)),
+            Self::Rolling(window, _) => rolling(window),
             Self::Members(members) => {
                 let members = members.iter().rev();
                 members.fold("()".to_owned(), |rest, member| {
-                    format!("{PATH}::Both<{}, {rest}>", member.text(leaf, list))
+                    format!("{PATH}::Both<{}, {rest}>", member.text(leaf, rolling, list))
                 })
             }
-            Self::List(element, length) => list(element.text(leaf, list), *length),
+            Self::List(element, length) => list(element.text(leaf, rolling, list), *length),
         }
     }
 
@@ -243,7 +303,7 @@ impl Shape {
             leaves.map(move |leaf| format!("{prefix}{leaf}"))
         };
         match self {
-            Self::Leaf(_) | Self::Nullable(_) => vec![String::new()],
+            Self::Leaf(_) | Self::Nullable(_) | Self::Rolling(..) => vec![String::new()],
             Self::Members(members) => {
                 let members = members.iter().enumerate();
                 members
@@ -281,6 +341,11 @@ pub(crate) fn leaf_type(ty: &Type) -> Option<String> {
     single.or_else(|| nullable_scalar(ty))
 }
 
+/// The same of a part that can be a window too, which is one wire.
+pub(crate) fn wire_type(program: &Program, ty: &Type) -> Option<String> {
+    leaf_type(ty).or_else(|| Window::part(program, ty).map(|window| window.text()))
+}
+
 /// TYPE-10. Whether an endpoint of `ty` has a list in a `Row` that value code has in a
 /// `Vec`, so that a value read whole is given another form, and one that is published too.
 ///
@@ -314,7 +379,7 @@ pub(crate) enum Held {
 /// TYPE-9. The Rust type of the value that an `atomic` of `whole` publishes, a struct, a
 /// tuple or a list, and how that lies. `None` where neither form has it.
 pub(crate) fn atomic_type(program: &Program, whole: &Type) -> Option<(String, Held)> {
-    if let Some(shape) = Shape::of(program, whole) {
+    if let Some(shape) = Shape::whole(program, whole) {
         return Some((shape.value(), Held::Engine));
     }
     let parts = match whole {

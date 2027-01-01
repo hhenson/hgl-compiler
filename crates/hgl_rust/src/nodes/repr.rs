@@ -121,6 +121,8 @@ impl Repr {
         match shape {
             Shape::Leaf(ty) => Self::Scalar(ty),
             Shape::Nullable(ty) => Self::Optional(Box::new(Self::Scalar(ty))),
+            // As value code has it. What is written to it is a value that arrives.
+            Shape::Rolling(_, arrives) => Self::Elements(Box::new(Self::part(arrives))),
             Shape::Members(_) | Shape::List(..) => Self::Composite,
         }
     }

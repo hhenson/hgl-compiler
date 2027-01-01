@@ -10,7 +10,7 @@
 use crate::composites::{Shape, converts, nullable_scalar};
 use hgl_analyser::{ConstantValue, Program, Type};
 
-use crate::graphs::{CMP, scalar_type};
+use crate::graphs::{CMP, scalar_type, single_type};
 
 /// What a window is bounded by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +22,7 @@ enum Kind {
 }
 
 /// A window of an ordinary value, whose bounds are known.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Window {
     /// The Rust type of what it holds.
     pub(crate) element: String,
@@ -58,6 +58,16 @@ impl Window {
             maximum,
             minimum,
         })
+    }
+
+    /// TYPE-9. The window that `ty` is, where that can be a part of a composite or the entry
+    /// of a dictionary: one of scalars, of enums or of the nullables of those.
+    pub(crate) fn part(program: &Program, ty: &Type) -> Option<Self> {
+        let Type::RollingWindow { value, .. } = ty else {
+            return None;
+        };
+        let held = single_scalar(value).is_some() || nullable_scalar(value).is_some();
+        held.then(|| Self::of(program, ty)).flatten()
     }
 
     /// TST-16. Replay arrivals at their trace times. `cells` is the list of them.
@@ -101,12 +111,17 @@ impl Window {
     }
 }
 
+/// The Rust type of a scalar or of an enum of a program (TYPE-7), which one value is.
+fn single_scalar(ty: &Type) -> Option<&'static str> {
+    single_type(ty).filter(|&name| name != CMP)
+}
+
 /// TYPE-11. A window holds snapshots, including the ordinary representation
 /// of a collection and the unstamped fields of a tuple or struct.
 fn element_type(program: &Program, ty: &Type) -> Option<String> {
     let scalar = |ty| scalar_type(ty).filter(|&name| name != CMP);
     Some(match ty {
-        Type::Nullable(inner) => scalar(inner).and_then(|_| nullable_scalar(ty))?,
+        Type::Nullable(_) => nullable_scalar(ty)?,
         Type::List { element, .. } => {
             format!("::std::vec::Vec<{}>", scalar(element)?)
         }
@@ -117,9 +132,9 @@ fn element_type(program: &Program, ty: &Type) -> Option<String> {
             crate::nodes::ordinary_type(program, ty)?
         }
         Type::Set(_) | Type::Dict { .. } => return None,
-        _ if let Some(ty) = scalar(ty) => ty.to_owned(),
+        _ if let Some(ty) = single_scalar(ty) => ty.to_owned(),
         // What is read of a window is a list of its elements as they lie there.
         _ if converts(program, ty) => return None,
-        _ => Shape::of(program, ty)?.value(),
+        _ => Shape::whole(program, ty)?.value(),
     })
 }

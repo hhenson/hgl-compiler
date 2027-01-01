@@ -588,6 +588,9 @@ hgl-rust: partial
   dictionary is one too, in the form of value code, and so is one of a list that grows. A
   graph reads a list in it, and an element of a list at a literal index. A test gives one and
   records it, in any order of a set or a dictionary in it (#5302).
+- A field of a struct, a position of a tuple and an entry of a dictionary can be a window of
+  scalars, of enums or of the nullables of those, by count or by duration. It is a connection of
+  its own, and lies in place in the result of a node (`composite::rolled`, #5316).
 - Left: an `atomic` of any other type; of one that holds itself (TYPE-6); in a graph, a part
   that is a set or a dictionary, and an index that is no literal.
 
@@ -771,8 +774,14 @@ hgl-rust: partial
 - A window also holds nullable scalars, lists, sets and dictionaries of scalars,
   tuples and structs with supported fields. A scalar window supplies a lifted
   list reader and an arrival trace (#4524).
-- Left: windows as struct fields, `CmpResult`, arbitrary nested payloads and
-  traces of non-scalar arrivals.
+- A window that is a field or an entry is read as the list that it holds, by index and by length,
+  from its minimum on. Those of a duration share one wake of the node that writes them (#5316).
+- A window holds the members of an enum too. A test replays, records and compares arrivals that
+  are scalars, members of an enum or the nullable of one, a null among them (TST-16, #5316).
+- Left: a window in a fixed list, in a trace or a record of what holds it, in the result of a
+  source, and in what a branch, a `capture` or a split `map` takes or gives. Also a window of a
+  collection or a composite as a part, `CmpResult`, arbitrary nested payloads and traces of
+  arrivals that are collections or composites.
 
 ## TYPE-12
 
@@ -1063,8 +1072,9 @@ hgl-rust: partial
   anything else, and one of a list that grows in a node.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. A node passes a
-  window input on by its arrival, a null too (TIME-7, #5252). Written deltas of a window and
-  propagating its deltas to parents remain open (#5316).
+  window input on by its arrival, a null too (TIME-7, #5252). An arrival in a window that
+  is a part is in the change of its parent, and a value that only leaves one is not (#5316).
+  Written deltas of a window of nullable values remain open.
 
 ## TYPE-17
 
