@@ -644,8 +644,11 @@ hgl-rust: partial
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
 - Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
-- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one and one
-  of structs, `len` of a fixed list, and a list held in a local as a node's result.
+- A list of scalars that grows is a connection of a graph, which has it as the dictionary of
+  its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
+  `map` splits and gives one.
+- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
+  node or of anything but scalars, and one of structs, `len` of a fixed list, and a list held in a local as a node's result.
 
 ## TYPE-11
 
@@ -1020,8 +1023,11 @@ hgl-rust: partial
   Of a dictionary of structs, tuples or fixed lists it reads `removed` (#5199), and where
   each part is a scalar `updated`, whose entries have the properties of their own change
   (#5212).
-  Left: `updated` of one with a part that has parts itself, `size_modified`, a change that names what a struct lost, and a change of
-  a dictionary of anything else.
+  A trace gives and expects a change of a list of scalars that grows, with its
+  `size_modified` (`table::endpoint::positions`, #5192).
+  Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
+  of `size_modified`, a change that names what a struct lost, a change of a dictionary of
+  anything else, and one of a list that grows in a node.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting
   window deltas and propagating them to parents remain open.
