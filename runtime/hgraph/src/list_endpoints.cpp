@@ -300,7 +300,9 @@ class EmptyTail final : public hgraph::LifecycleObserver {
         auto [pending, first] = graphs_[graph.data()].try_emplace(writer.data());
         writer_count_ += first;
         // A shrink and regrowth can leave the same slot pending again.
-        const auto* slot = child.data_view().data();
+        // The parts of one output can share `data()`, so the tracking record
+        // names the slot (END-3).
+        const auto* slot = &child.data_view().tracking();
         pending->second.insert_or_assign(slot, Entry{list.borrowed_ref(), index, std::move(child), removed});
     }
 
@@ -475,7 +477,7 @@ bool detail::pending_removal(const hgraph::TSOutputView& child) {
     if (!storage.bound() || storage.forwarding()) {
         return false;
     }
-    const auto* entry = pending->find(writer, storage.data_view().data());
+    const auto* entry = pending->find(writer, &storage.data_view().tracking());
     return entry && entry->removed;
 }
 
@@ -499,18 +501,18 @@ void detail::writing_position(const hgraph::TSOutputView& list, std::size_t inde
         return;
     }
     remember_position(storage, index);
-    if (action != PositionWrite::Supply || kind != hgraph::TSTypeKind::TSL) {
+    if (action != PositionWrite::Supply) {
         return;
     }
     const auto writer = list.owner_node();
     if (auto pending = EmptyTail::pending_for(writer)) {
-        if (auto* entry = pending->find(writer, storage.indexed_child_at(index).data_view().data())) {
+        if (auto* entry = pending->find(writer, &storage.indexed_child_at(index).data_view().tracking())) {
             entry->removed = false;
         }
     }
 }
 
-// TIME-7, END-5: clearing a published [] would wake its readers immediately.
+// TIME-7, END-5: clearing a published [], () or struct with no field would wake its readers immediately.
 // Settle the removal at the writer boundary unless another write supplies it.
 bool detail::removing_position(const hgraph::TSOutputView& list, std::size_t index) {
     const auto storage = hgraph::resolve_forwarding_source(list.borrowed_ref());
@@ -519,7 +521,7 @@ bool detail::removing_position(const hgraph::TSOutputView& list, std::size_t ind
     }
     remember_position(storage, index);
     auto child = storage.indexed_child_at(index);
-    if (child.schema()->kind != hgraph::TSTypeKind::TSL || !is_empty_collection(child)) {
+    if (child.schema()->kind == hgraph::TSTypeKind::TSD || !is_empty_collection(child)) {
         return false;
     }
     const auto writer = list.owner_node();

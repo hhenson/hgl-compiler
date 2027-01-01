@@ -414,6 +414,17 @@ fn set_member(ty: &Type, key: &Type) -> Option<Type> {
     [member, whole].into_iter().find(|given| takes(ty, given))
 }
 
+/// MAP-2: whether a map splits `given` for a callback's parameter of type `ty`, so that
+/// each child has an entry of its own. A type that is still generic is not judged.
+pub(crate) fn splits(ty: &Type, given: &Type) -> bool {
+    !takes(ty, given)
+        && match given {
+            Type::Dict { value: entry, .. } | Type::List { element: entry, .. } => takes(ty, entry),
+            Type::Set(member) => set_member(ty, member).is_some(),
+            _ => false,
+        }
+}
+
 /// MAP-2, MAP-7: the inputs of an anonymous fixed-position callback.
 pub(crate) struct FixedInputs<'a> {
     /// The anonymous function supplied to core's map.
