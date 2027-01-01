@@ -282,11 +282,7 @@ pub fn lower<'a>(
 fn in_view<T>(diagnostics: &mut Diagnostics, plan: impl FnOnce(&mut Diagnostics) -> T) -> T {
     let mut local = Diagnostics::new();
     let result = plan(&mut local);
-    for report in local.as_slice() {
-        if !diagnostics.as_slice().contains(report) {
-            diagnostics.emit(report.clone());
-        }
-    }
+    diagnostics.extend(local.as_slice().iter().cloned());
     result
 }
 

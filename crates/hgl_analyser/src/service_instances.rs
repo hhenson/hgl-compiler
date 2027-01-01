@@ -232,12 +232,16 @@ impl Program {
         check_gen7: bool,
         diagnostics: &mut Diagnostics,
     ) {
-        let before = diagnostics.len();
         if check_gen7 {
-            check_bind_instances(self, &[&bind.call], diagnostics);
-        }
-        if diagnostics.len() != before {
-            return;
+            // A sink of its own says whether this check reports anything: the
+            // caller's does not grow by a report that it has already (ERR-9).
+            let mut reports = Diagnostics::new();
+            check_bind_instances(self, &[&bind.call], &mut reports);
+            let accepted = reports.is_empty();
+            diagnostics.absorb(reports);
+            if !accepted {
+                return;
+            }
         }
         let ExprKind::Call {
             callee, arguments, ..
