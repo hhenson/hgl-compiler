@@ -707,18 +707,13 @@ impl Writer<'_> {
         {
             return self.structural(call, ty, depth);
         }
-        // OPS-12, OPS-14, COLL-11: core's set order gives equivalent
-        // exactly for the same members. Respect a program's compare_.
+        // OPS-12, OPS-14: a program's compare_ is still called.
         if self.names.core == Some(module)
             && name == "eq_"
-            && let [hgl_analyser::Argument::Type(ty @ Type::Set(_))] = call.generics.as_slice()
-            && let hgl_lower::code::Instance::Made(position) = call.instance
-            && let Some(instance) = self.lowered.instances.at(position)
-            && matches!(instance.key().answers.as_slice(),
-                [hgl_analyser::instance_set::AnswerKey::Candidate { declaration: (owner, _), .. }]
-                    if *owner == module)
+            && let [hgl_analyser::Argument::Type(ty)] = call.generics.as_slice()
+            && let Some(plan) = self.collection_plan(call, ty)
         {
-            return self.structural(call, ty, depth);
+            return self.compared(call, ty, Some(&plan), depth);
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_length(*id)) {
             return self.length(call, depth);
