@@ -22,7 +22,7 @@ fails() { echo "FAILED: $*" >&2; exit 1; }
 # Stand-in for `hgl emit --out DIR FILE`. The binary named new-hgl differs from
 # base-hgl for a name with "changed", or one ending in "flip" (a suffix, so a
 # name with a trailing newline does not match), and exits 3 for "fails", and 1
-# for "rejected" in both. Rules match the last path component only, never a
+# for "rejected" in both. With "unended" its last line has no end. Rules match the last path component only, never a
 # parent directory. The wrote line is the one the diff filter ignores.
 make_hgl() {
   cat > "$1" <<'STAND_IN'
@@ -34,6 +34,7 @@ mkdir -p "$out"
 case ${0##*/} in new-hgl) variant=new ;; *) variant=base ;; esac
 printf 'emitted %s\n' "$file" > "$out/main.cpp"
 printf 'wrote 1 file for program to %s\n' "$out"
+case $name in *unended*) printf 'no line end' ;; esac
 case $variant:$name in new:*changed*) printf 'changed\n' >> "$out/main.cpp" ;; esac
 case $variant:$name in new:*flip) printf 'flipped\n' >> "$out/main.cpp" ;; esac
 case $variant:$name in
@@ -143,37 +144,33 @@ run_compare "$root" "$scratch/not-executable" "$new_hgl" "$scratch/out-usage"
 expect_output "binary is not executable" "no binary message"
 ok "usage and a non-executable binary exit 2"
 
-# 8. HGL_EMIT_JOBS programs run at a time. With 2, each waits until a second one
-# has started, which one after another never happens. With 1, none may overlap.
-cat > "$scratch/meet-hgl" <<'STAND_IN'
+# 8. HGL_EMIT_JOBS programs run at a time: that many are alive at once, and never
+# more. Each stand-in has a file in $LIVE while it runs. It counts them, and stays
+# until $LIMIT were seen together once, for at most ten seconds.
+cat > "$scratch/live-hgl" <<'STAND_IN'
 #!/bin/sh
-: > "$MEET/$$"
+: > "$LIVE/$$"
 tries=0
-while [ "$(ls "$MEET" | wc -l)" -lt 2 ]; do
+while :; do
+  sleep 0.05
+  count=$(ls "$LIVE" | wc -l)
+  [ "$count" -le "$LIMIT" ] || : > "$SEEN/more"
+  [ "$count" -lt "$LIMIT" ] || : > "$SEEN/limit"
   tries=$((tries + 1))
-  [ "$tries" -le 100 ] || { echo "ran alone"; exit 0; }
-  sleep 0.1
+  if [ -e "$SEEN/limit" ] || [ "$tries" -ge 200 ]; then break; fi
 done
-echo "ran beside another"
+rm "$LIVE/$$"
 STAND_IN
-cat > "$scratch/alone-hgl" <<'STAND_IN'
-#!/bin/sh
-mkdir "$MEET/running" || { echo "overlapped"; exit 0; }
-sleep 0.05
-rmdir "$MEET/running"
-STAND_IN
-chmod +x "$scratch/meet-hgl" "$scratch/alone-hgl"
+chmod +x "$scratch/live-hgl"
 tree "jobs"
-export MEET=$scratch/meet
-mkdir "$MEET"
-HGL_EMIT_JOBS=2 run_compare "$root" "$scratch/meet-hgl" "$scratch/meet-hgl" "$scratch/out-meet"
-[ "$got_status" -eq 0 ] || fails "two programs at a time exit $got_status: $got_out"
-if grep -rq "ran alone" "$scratch/out-meet"; then fails "HGL_EMIT_JOBS=2 ran one program at a time"; fi
-rm -rf -- "$MEET"
-mkdir "$MEET"
-HGL_EMIT_JOBS=1 run_compare "$root" "$scratch/alone-hgl" "$scratch/alone-hgl" "$scratch/out-alone"
-[ "$got_status" -eq 0 ] || fails "one program at a time exits $got_status: $got_out"
-if grep -rq "overlapped" "$scratch/out-alone"; then fails "HGL_EMIT_JOBS=1 ran two programs at a time"; fi
+for jobs in 1 2 3; do
+  export LIMIT=$jobs LIVE=$scratch/live-$jobs SEEN=$scratch/seen-$jobs
+  mkdir "$LIVE" "$SEEN"
+  HGL_EMIT_JOBS=$jobs run_compare "$root" "$scratch/live-hgl" "$scratch/live-hgl" "$scratch/out-live-$jobs"
+  [ "$got_status" -eq 0 ] || fails "HGL_EMIT_JOBS=$jobs exits $got_status: $got_out"
+  [ -e "$SEEN/limit" ] || fails "HGL_EMIT_JOBS=$jobs never ran $jobs at a time"
+  [ ! -e "$SEEN/more" ] || fails "HGL_EMIT_JOBS=$jobs ran more than $jobs at a time"
+done
 for jobs in 0 many -1; do
   HGL_EMIT_JOBS=$jobs run_compare "$root" "$base_hgl" "$new_hgl" "$scratch/out-jobs"
   [ "$got_status" -eq 2 ] || fails "HGL_EMIT_JOBS=$jobs exits $got_status, not 2"
@@ -192,7 +189,7 @@ expect_output "programs compared: 209 " "not every program is counted"
 [ "$(grep -c '^diff ' <<< "$got_out")" -eq 1 ] || fails "not one difference: $got_out"
 expect_output "many changed" "the one that differs is not named"
 logs=0
-for log in "$scratch/out-many/base"/*.log; do
+for log in "$scratch/out-many/base/logs"/*.log; do
   [ "$(grep -c '^exit ' "$log")" -eq 1 ] || fails "not one exit line in $log"
   [ "$(grep -c '^wrote ' "$log")" -eq 1 ] || fails "not one program's output in $log"
   logs=$((logs + 1))
@@ -209,3 +206,21 @@ compare_pair same-name
 [ "$got_status" -eq 1 ] || fails "a shared output directory exits $got_status, not 1: $got_out"
 expect_output "not every program was emitted and logged" "the shared output directory is not reported"
 ok "two programs never share a log"
+
+# 11. An example named like another example's log keeps its own output.
+tree "log-name"
+mkdir "$root/examples/demo" "$root/examples/demo.log"
+compare_pair log-name
+[ "$got_status" -eq 0 ] || fails "an example named like a log exits $got_status: $got_out"
+expect_output "programs compared: 10 (core tests: 4, crate fixtures: 1, examples: 4, core: 1); files compared: 20;" \
+  "an example named like a log lost a file"
+ok "an example named like another's log keeps its output"
+
+# 12. The exit status has a line of its own after output with no line end.
+tree "unended"
+printf 'x\n' > "$root/crates/one/fixtures/unended.hgl"
+compare_pair unended
+[ "$got_status" -eq 0 ] || fails "output with no line end exits $got_status: $got_out"
+log=$scratch/out-unended/base/logs/crates_one_fixtures_unended.hgl.log
+[ "$(grep -c '^exit 0$' "$log")" -eq 1 ] || fails "no exit line of its own: $(cat "$log")"
+ok "the exit status has its own line after output with no line end"

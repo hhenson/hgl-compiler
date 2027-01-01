@@ -10,7 +10,8 @@
 #   scripts/compare-emit.sh BASE_HGL NEW_HGL OUT_DIR
 #
 # It emits HGL_EMIT_JOBS programs at a time, by default one for each processor
-# and at most 16. Each program has its own output directory and log.
+# and at most 16. Each program has its own output directory, in `files` of
+# OUT_DIR/base and OUT_DIR/new, and its own log, in `logs` beside it.
 #
 # Exits 0 where every file is the same and every group has at least one
 # program. Wrap it in a memory cap if wanted: more programs at a time need more.
@@ -91,17 +92,20 @@ dir_programs=("${example_dirs[@]}" "${core_dirs[@]}")
 # One program, in a shell of its own that `xargs` starts with the arguments
 # HGL DIR SRC PREFIX PROGRAM. Its text is passed with `-c`: bash versions
 # export functions under different names, and "$BASH" need not be PATH's bash.
+# Logs have a folder of their own: an example may be named like another's log.
 # `set -C` refuses a log that is already there, so two programs whose names
 # give the same output directory are an error and never mix their output.
 # shellcheck disable=SC2016 # expanded by the shell that runs it
 emit_one='
   # Pattern substitution, not $(...): command substitution would strip
   # trailing newlines, so two names could share one output directory.
-  d="$2/$4${5//\//_}"
+  name=$4${5//\//_}
+  log=$2/logs/$name.log
   set -C
-  : > "$d.log" || exit 1
-  "$1" emit --out "$d" "$3/$5" >> "$d.log" 2>&1
-  printf "exit %d\n" "$?" >> "$d.log"
+  : > "$log" || exit 1
+  "$1" emit --out "$2/files/$name" "$3/$5" >> "$log" 2>&1
+  # A line of its own, also after output that does not end its last line.
+  printf "\nexit %d\n" "$?" >> "$log"
 '
 
 # Emits the programs named after HGL DIR PREFIX, $jobs at a time. The program
@@ -117,7 +121,7 @@ emit_group() {
 emit_all() {
   local hgl=$1 dir=$2
   rm -rf "$dir"
-  mkdir -p "$dir"
+  mkdir -p "$dir/files" "$dir/logs"
   # A program that `hgl` refuses is in its log. A failure here is one that left
   # no log, on both sides perhaps, which the diff would not show.
   if ! emit_group "$hgl" "$dir" "" "${file_programs[@]}" \
