@@ -11,10 +11,11 @@ failure belongs. No optimiser, target or provider is needed.
 Consider `const N: i64 = total(4)` and a parameter of type `list<i64, N>`.
 Finishing the signature needs N. Computing N needs the typed body of
 `total`. Typing a body today assumes finished signatures.
-`pipeline::prepare_signatures` runs `read::read` and `declared::check`
-before `values::check` types initializers and installs bodies module by
-module. A retry inside the first comparison still lacks the selected
-call. A retry as bodies arrive leaves earlier comparisons and keys stale.
+`pipeline::prepare_signatures` runs `read::index`, `read::complete` and
+`declared::check` before `values::check` types initializers and installs
+bodies module by module. A retry inside the first comparison still lacks
+the selected call. A retry as bodies arrive leaves earlier comparisons and
+keys stale.
 
 Cut the circle by typing on demand across the whole program.
 
@@ -23,8 +24,9 @@ Cut the circle by typing on demand across the whole program.
   written form independently of its value (UNIT-13, GEN-2a, GEN-8c,
   FN-1). A call can initialise N or supply a call's generic value argument.
   Writing that call directly as a size or switch label remains illegal.
-* Split `read::read` into indexing and completion. Index all declarations,
-  operator candidates and parameter kinds before completing any. Give each
+* Index all declarations, operator candidates and parameter kinds before
+  completing any. `read::index` and `read::complete` are split so (#5551).
+  The import pass has bound the candidates by then. Still to do: give each
   pending expression an owner, use, expected type and environment.
   Before ordinary bodies, demand enum numbers (TYPE-7), list and window
   sizes (TYPE-10/11), applied type arguments, generic defaults and
