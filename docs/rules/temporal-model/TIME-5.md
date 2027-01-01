@@ -24,6 +24,7 @@ hgraph: partial
 hgl-rust: partial
 
 - A hand-wired map member reads the current cycle's split inputs at stop
-  (MAP-7, #3796). Emitting these hooks remains open.
+  (MAP-7, #3796). Generated nodes have `start` and `stop` (`nodes::capabilities`).
+  Left: `stop` beside an injected `out` that is no scalar.
 - A hand-wired node starts with activity only for its declared inputs
   (END-5, TIME-9). See `graph::activity`.

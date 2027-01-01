@@ -491,6 +491,20 @@ test two_venues_are_compared_once_their_quotes_are_whole {
 }
 ```
 
+A desk can keep a setting in the run's store, where each part of a program
+finds it. A graph that injects `global_state` puts a value there, and reads
+it, as the graph is built, before any node starts ([FN-9][functions],
+[TIME-12][temporal]). `opening_scale.hgl` does so on both hgraph and hgl-rust.
+
+```hgl
+/** Prices in the units of a desk. The scale is put in the run's store once, as the graph is built. */
+export fn desk_prices(price: f64, const lot: f64) -> f64 {
+    inject global_state
+    put(global_state, "scale", lot)
+    return rescaled(price, get<f64>(global_state, "scale"))
+}
+```
+
 A trade carries a size and an indication names a venue. Both carry a price.
 Each tick of `atomic<Mark>` supplies the whole trade or indication, so
 `marked_price` can read the price even as the source changes from one kind

@@ -20,6 +20,7 @@ use crate::graphs::MEMBER;
 use crate::natives::{self, Native};
 use crate::program::place;
 
+use super::capabilities::Capability;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 
@@ -444,6 +445,7 @@ impl Writer<'_> {
             intrinsic.or(expected)
         };
         let rust = match &value.kind {
+            _ if let Some(made) = self.of_run(value, depth) => made,
             K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
                 let written = self.literal(literal, repr, at);
@@ -837,10 +839,21 @@ impl Writer<'_> {
             return self.missing(call.site, "an incomplete value call");
         }
         let mut before = String::new();
+        let mut lent = Vec::new();
+        let mut lends_timer = false;
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
                 return self.missing(call.site, "an incomplete value call");
             };
+            // TIME-8. Naming a capability evaluates nothing, and the call borrows it.
+            if let Some(kind) = Capability::of(self.lowered.program, &parameter.ty) {
+                // A node has one timer, and Rust lends it once at a time.
+                if kind.is_timer() && std::mem::replace(&mut lends_timer, true) {
+                    return self.missing(argument.value.at, "a timer given twice in one call");
+                }
+                lent.push((index, self.lent(kind, &argument.value)));
+                continue;
+            }
             let Some(ty) = self.repr(&parameter.ty) else {
                 let what = format!("a function argument of the type `{}`", parameter.ty);
                 return self.missing(call.site, what);
@@ -851,7 +864,10 @@ impl Writer<'_> {
         let args = call
             .order
             .iter()
-            .map(|index| format!("temp{}", index + 3))
+            .map(|index| {
+                let lent = lent.iter().find(|(place, _)| place == index);
+                lent.map_or_else(|| format!("temp{}", index + 3), |(_, text)| text.clone())
+            })
             .collect::<Vec<_>>()
             .join(", ");
         if natives::boolean_equality(
