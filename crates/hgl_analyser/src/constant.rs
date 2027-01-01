@@ -5082,7 +5082,7 @@ fn awaits_folding(value: &ConstantValue) -> bool {
 
 /// OPS-2, UNIT-13: `value`, an argument of a declared type, with each `==` of
 /// two struct constants worked out, now that the fields of structs are read.
-/// `None` where nothing in it is. One that names a generic parameter waits for
+/// `None` where one is left in it. One that names a generic parameter waits for
 /// an instance (GEN-7).
 pub(crate) fn settled_comparison(
     value: &ConstantValue,
@@ -5101,7 +5101,7 @@ pub(crate) fn settled_comparison(
     }
     let select = program.comparisons.compare;
     let read = fold_instance_operation(value.clone(), program, constants, select);
-    (read != *value).then_some(read)
+    (!holds_comparison(&read)).then_some(read)
 }
 
 /// OPS-12: settle a scoped read and retain errors for its required place.
