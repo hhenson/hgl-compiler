@@ -218,6 +218,8 @@ impl GraphDestinations {
             });
         // EXPR-9: so does a dictionary key or value kept for its column's type.
         replay_source |= sources.entries.is_some();
+        // GEN-5: so do brackets whose key takes its type from a candidate.
+        replay_source |= sources.brackets.is_some();
         Self {
             sources,
             expressions,
@@ -751,7 +753,8 @@ impl GraphDestinations {
                     self.index_bases.contains(at),
                     self.unsettled_indices.contains(at),
                 );
-                self.fit_index(typer, base, index, pending);
+                let writing = typer.assigns_brackets(*at);
+                self.fit_index(typer, base, index, (pending, writing));
                 return;
             }
             _ => return,
@@ -867,12 +870,12 @@ impl GraphDestinations {
         typer: &mut Typer<'_>,
         base: &mut Expr,
         index: &mut Expr,
-        (base_kind_pending, category_pending): (bool, bool),
+        ((base_kind_pending, category_pending), writing): ((bool, bool), bool),
     ) {
         let base_settled = self.known(base);
         let received = indexed_payload(&base.ty);
         if base_kind_pending {
-            typer.check_index_base(received, base.at);
+            typer.check_index_base(received, base.at, writing);
         }
         if base_settled && received != &base.ty && index_collection(received) {
             *base = typer.index_receiver(base.clone());

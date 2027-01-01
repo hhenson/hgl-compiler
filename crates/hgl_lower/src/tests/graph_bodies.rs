@@ -1,5 +1,6 @@
 //! The body of each graph, whole (`body`, #1657).
 
+use hgl_analyser::Type;
 use hgl_analyser::hir::Callee;
 use hgl_diagnostics::Diagnostics;
 
@@ -10,7 +11,7 @@ use crate::instances::CallableLimits;
 use crate::reasons;
 use crate::selection::{Output, Step};
 use crate::services::BodyId;
-use crate::wire::Wired;
+use crate::wire::{Parts, Position, Wired};
 
 mod omitted;
 
@@ -137,17 +138,32 @@ fn nan(p: f64, q: bool) -> f64 => tagged<0.0 / 0.0>(p, q)
     }
 }
 
-/// EXPR-3, GEN-21c: no part of a connection of a `T?` is rebound.
+/// EXPR-15, GEN-21c.7: a place in a connection of a `T?` is one in its T, which
+/// is selected and written back as a level of the path.
 #[test]
-fn a_place_in_a_nullable_connection_is_refused() {
+fn a_place_in_a_nullable_connection_goes_through_its_payload() {
     let program = program(&[("m.hgl", SOURCE)]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let placed = graph(&lowered, "placed").expect("a graph");
     let placed = placed.as_ref().expect("no loop");
-    let [Step::Refused { error, .. }] = placed.graph.body[1].steps.as_slice() else {
-        panic!("a refusal, not {:?}", placed.graph.body[1])
-    };
-    assert_eq!(error.reason, &reasons::PLACE_ASSIGNMENT);
+    let replaced = placed.graph.body[1].steps.iter().find_map(|step| {
+        let Step::Wire(wire) = step else { return None };
+        let Wired::Made { parts, .. } = &wire.what else {
+            return None;
+        };
+        match &**parts {
+            Parts::Replaced {
+                place: Ok(place), ..
+            } => Some(place),
+            _ => None,
+        }
+    });
+    let place = replaced.expect("a write of the place");
+    assert!(matches!(
+        place.path.as_slice(),
+        [(Position::Payload, Type::Named { .. })]
+    ));
+    assert!(matches!(place.member, Position::Member(0)));
 }
 
 /// FN-17, GEN-2: an anonymous function's graph is its one call's. A generic

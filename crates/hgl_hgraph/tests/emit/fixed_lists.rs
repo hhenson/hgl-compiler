@@ -1,7 +1,7 @@
 //! TYPE-10, GEN-5d: a fixed-size list given to an unsized parameter
 //! (hgl-compiler#2376). The two lists have different C++ types.
 //! A connection of one reaches a lifted value function (hgl-compiler#1047),
-//! and is reported at a temporal input (hgl-compiler#1045).
+//! and a graph's or a node's input as a growing list (hgl-compiler#1045).
 
 use super::emit;
 
@@ -83,10 +83,10 @@ fn lifted(a: i64, const v: list<i64, 2>) -> i64 => a + maybe(v)
 }
 
 /// TYPE-10, FN-12: a lifted value function takes a fixed-size list's
-/// connection. A graph's or a node's unsized input is a growing list, which
-/// hgraph gives no fixed one to, so the call is reported and not written.
+/// connection as it is. A graph's or a node's unsized input is given the
+/// growing list of its positions.
 #[test]
-fn a_fixed_list_connection_at_a_temporal_input_is_reported() {
+fn a_fixed_list_connection_reaches_an_unsized_temporal_input() {
     let lifted = emit(&[(
         "m.hgl",
         "module m
@@ -99,6 +99,7 @@ fn to_pack(p: list<f64, 2>) -> i64 => count_all<list<f64>>(p)
 ",
     )]);
     assert!(lifted.reported.is_empty(), "{:?}", lifted.reported);
+    assert!(!lifted.module_cpp("m").contains("unsized_list"));
     let temporal = emit(&[(
         "m.hgl",
         "module m
@@ -112,17 +113,13 @@ fn to_written(p: list<f64, 2>) -> i64 => same<list<f64>>(p)
 fn to_pack(p: list<f64, 2>) -> i64 => all<list<f64>>(p)
 ",
     )]);
-    let refused = "the hgraph target does not write a connection of a fixed-size list given to \
-                   an unsized `list<T>` input yet";
-    assert_eq!(
-        temporal.reported,
-        [
-            format!("m.hgl:4:46 {refused}"),
-            format!("m.hgl:5:44 {refused}"),
-            format!("m.hgl:8:58 {refused}"),
-            format!("m.hgl:9:54 {refused}"),
-        ]
+    assert!(temporal.reported.is_empty(), "{:?}", temporal.reported);
+    let text = temporal.module_cpp("m");
+    let element = "::hgraph::TS<::hgraph::Float>";
+    let grown = format!(
+        "::hglrt::unsized_list<::hgraph::TSL<{element}>, ::hgraph::TSL<{element}, 2>>(wiring_, "
     );
+    assert_eq!(text.matches(&grown).count(), 4, "{text}");
 }
 
 /// EXPR-9, TYPE-10: a list of connections has a fixed length through

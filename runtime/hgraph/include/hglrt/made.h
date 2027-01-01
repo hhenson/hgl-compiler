@@ -2,7 +2,9 @@
 // dictionary written out in a graph with an entry that is a connection
 // (TYPE-5, EXPR-8, EXPR-9), a list that a loop makes (EXPR-17), and a fixed
 // list with one element replaced (EXPR-15). A write through a dictionary
-// or growing list follows its key or index as the inputs change (IDX-7).
+// or growing list follows its key or index as the inputs change (IDX-7), and so
+// does one at a live index of a fixed list. A write through a `V?` keeps the null
+// only while nothing under it has a value (GEN-21g).
 //
 // A struct, a tuple and a fixed list are structural ports: each child is the
 // connection given, and no node is made. hgraph has no structural port of a
@@ -320,6 +322,33 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
         made.set_parts(std::move(given), &detail::PartPresent<hgraph::TSL<C>, hgraph::TS<i64>>::wire);
     }
     return made;
+}
+
+/// The fixed-size list `held` given to a temporal parameter of an unsized list
+/// (TYPE-10, GEN-5d): the connection of the growing list `To` whose elements are
+/// those of `held`, of the form `From`. Either can be a nullable's: a null stays
+/// one, and a list that is no null is widened (TYPE-14).
+template <class To, class From>
+hgraph::Port<To> unsized_list(hgraph::Wiring& wiring, const std::type_identity_t<hgraph::Port<From>>& held) {
+    if constexpr (detail::null_or_schema<To>::value) {
+        using Grown = typename detail::null_or_schema<To>::held;
+        if constexpr (detail::null_or_schema<From>::value) {
+            using Fixed = typename detail::null_or_schema<From>::held;
+            return made<To>(wiring, field_port<0>(held), unsized_list<Grown, Fixed>(wiring, field_port<1>(held)));
+        } else {
+            return as_nullable<Grown>(wiring, unsized_list<Grown, From>(wiring, held));
+        }
+    } else {
+        using List = detail::list_schema<From>;
+        using C = typename List::element;
+        static_assert(!List::growing && std::is_same_v<To, hgraph::TSL<C>>);
+        std::vector<detail::child_source_t<C>> children;
+        children.reserve(List::size);
+        for (std::size_t at = 0; at < List::size; ++at) {
+            children.push_back(own_source(element_port(held, static_cast<i64>(at))));
+        }
+        return made_list<C>(wiring, std::move(children));
+    }
 }
 
 template <class S, class V>
@@ -932,6 +961,12 @@ struct IndexedWrite {
         auto& previous = saved.modify().held;
         std::optional<K> current = whole<Key>::read(key);
         if constexpr (list_schema<S>::value) {
+            if constexpr (!list_schema<S>::growing) {
+                // IDX-7: "any index outside a `list<V, N>`" fails the write.
+                if (current) {
+                    current = static_cast<i64>(list_position(*current, list_schema<S>::size, site.value().where));
+                }
+            }
             write_position(out.base(), original.base(), current, previous, part.base(), site.value());
         } else {
             if (current) {
@@ -1137,6 +1172,42 @@ void written_parts(hgraph::Port<S>& made, const hgraph::Port<S>& original, const
 }
 
 } // namespace detail
+
+namespace detail {
+/// GEN-21g.5: the null mark of a `V?` with a part of its V written. It is valid
+/// while the original holds a null and the new V, `held`, has no value: under a
+/// null no other child has one, so a valid value written takes the null away.
+template <class S>
+struct KeptNull {
+    static constexpr auto name = "hgl.kept_null";
+
+    static void eval(hgraph::In<"null", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> null,
+                     hgraph::In<"held", S, hgraph::InputValidity::Unchecked> held,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        if (null.valid() && !fn_valid(held)) {
+            // TYPE-16: a null published again is a tick.
+            if (!out.valid() || fn_modified(null)) {
+                out.set(true);
+            }
+        } else if (out.valid()) {
+            fn_invalidate(out);
+        }
+    }
+};
+} // namespace detail
+
+/// GEN-21c.7, IDX-7: `whole`, a connection of a `V?` with parts, with its V from
+/// `held`, which is the V of `whole` with a part written. Each child of `held` is
+/// its own connection, and no cycle reads the null.
+template <class S>
+hgraph::Port<S> replaced_held(const hgraph::Port<S>& whole,
+                              const hgraph::Port<typename detail::null_or_schema<S>::held>& held) {
+    using Held = typename detail::null_or_schema<S>::held;
+    auto& wiring = whole.checked_wiring();
+    const hgraph::Port<hgraph::TS<hgraph::Bool>> mark =
+        ::hglrt::shared_node<detail::KeptNull<Held>>(wiring, field_port<0>(whole), held);
+    return made<S>(wiring, mark, held);
+}
 
 /// EXPR-15, IDX-7: the new binding, leaving earlier aliases untouched.
 template <class S, class Key>

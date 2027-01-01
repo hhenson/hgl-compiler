@@ -24,7 +24,7 @@ use crate::packs::Slot;
 use crate::reasons;
 use crate::selection::{Site, bind_expression};
 use crate::services::ChannelInput;
-use crate::types::unwidened;
+use crate::types::{fixed_list_size, unwidened};
 use crate::work::{Work, note};
 
 /// EXPR-2, FN-15: sequence even one argument that can write a place.
@@ -292,13 +292,11 @@ impl Builder<'_, '_> {
             let signal = matches!(parameter.ty.omission_removed(), Type::Signal);
             let reading = reads.iter().find(|read| read.parameter == index);
             let given = held.given.iter().position(|&p| p == position);
+            // TYPE-10: taken as the fixed-size list that it is, and then grown.
+            let grows = !parameter.constant && grows_list(&parameter.ty, &value.ty);
             // Keep a refusal on the input so the target can visit siblings
             // in order and check a native provider before visiting any input.
-            let mut from = if !parameter.constant
-                && fixed_for_unsized(self.site.program, &parameter.ty, &value.ty)
-            {
-                Err(Unwritten::new(value.at, &reasons::WIRE_FIXED_LIST))
-            } else if let Some(index) = given {
+            let mut from = if let Some(index) = given {
                 let mut of = Operand::Input { index };
                 // ERR-7: reads without a consuming node belong inside the boundary.
                 if held.raw.contains(&position) && reading.is_none() {
@@ -315,7 +313,7 @@ impl Builder<'_, '_> {
                         );
                     }
                 }
-                if held.widened.contains(&position) {
+                if held.widened.contains(&position) && !grows {
                     of = self.push(
                         value.at,
                         Wired::View {
@@ -337,7 +335,8 @@ impl Builder<'_, '_> {
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
-                self.connection(value, if signal { &value.ty } else { &parameter.ty })
+                let own = signal || grows;
+                self.connection(value, if own { &value.ty } else { &parameter.ty })
             };
             // EXPR-2: take the current connection before a later argument
             // can rebind the local. The call then reads the temporary.
@@ -351,6 +350,9 @@ impl Builder<'_, '_> {
                     &site.locals[local].ty,
                     false,
                 ));
+            }
+            if grows && let Ok(of) = from {
+                from = Ok(self.grown(value.at, of, &value.ty, &parameter.ty));
             }
             // TYPE-12: this also applies to a replay supplied by the harness.
             if signal && let Ok(of) = from {
@@ -411,7 +413,7 @@ impl Builder<'_, '_> {
         let defaults = held_defaults(held.defaults);
         for (index, parameter) in parameters.iter().enumerate() {
             // What a channel call leaves out it does not have: a `reset`
-            // (SVC-47), or what is sent beside the child it stands in.
+            // (SVC-47).
             if interface == Some(InterfaceKind::Channel) {
                 break;
             }
@@ -533,6 +535,17 @@ impl Builder<'_, '_> {
             typed,
             site.passes,
         )))
+    }
+
+    /// TYPE-10, GEN-5d: `of`, a fixed-size list's connection of the type
+    /// `from`, as the unsized list that a parameter of `ty` takes.
+    fn grown(&mut self, at: Location, of: Operand, from: &Type, ty: &Type) -> Operand {
+        let what = Wired::Unsized {
+            of: Ok(of),
+            from: omission_removed(self.site.program, from).clone(),
+            ty: ty.clone(),
+        };
+        self.push(at, what, ty, false)
     }
 
     fn omitted(
@@ -690,6 +703,17 @@ fn fixed_for_unsized(program: &Program, parameter: &Type, given: &Type) -> bool 
             Type::List { size: None, .. },
             Type::List { size: Some(_), .. }
         )
+    )
+}
+
+/// TYPE-10, TYPE-14: whether a connection of the type `given` is a fixed-size
+/// list, null or not, and a temporal parameter takes it as a growing one. A
+/// `list<T, unbounded>` grows already.
+fn grows_list(parameter: &Type, given: &Type) -> bool {
+    matches!(
+        (unwidened(parameter), unwidened(given)),
+        (Type::List { size: None, .. }, Type::List { size, .. })
+            if fixed_list_size(size.as_ref()).is_some()
     )
 }
 
