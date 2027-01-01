@@ -465,6 +465,40 @@ test insertion {
     );
 }
 
+/// COLL-1, CORE-11: private length calls read the ordinary collection values.
+#[test]
+fn private_lengths_read_collection_sizes() {
+    let (output, said) = crate::tests::written(&[
+        (
+            "lengths.hgl",
+            r#"module core part length_check
+native const fn _list_len<T>(values: list<T>) -> i64
+native const fn _set_len<T>(values: set<T>) -> i64
+native const fn _dict_len<K, V>(values: dict<K, V>) -> i64
+
+export const fn sizes(xs: list<i64>, ys: set<i64>, zs: dict<str, i64>) -> i64 =>
+    _list_len(xs) + _set_len(ys) + _dict_len(zs)
+"#,
+        ),
+        (
+            "m.hgl",
+            r#"module m
+test lengths {
+    let members: set<i64> = {1,}
+    assert sizes([1, 2], members, {"a": 1}) == 4
+}
+"#,
+        ),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    let text = output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<String>();
+    holds(&text, &["(&xs).len()", "ys.len()", "zs.len()"]);
+}
+
 /// TST-7, ERR-19: checking an early edit still validates its members.
 #[test]
 fn early_input_cannot_hide_a_computed_set_member() {

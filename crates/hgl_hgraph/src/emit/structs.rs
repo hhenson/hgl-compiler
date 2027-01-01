@@ -51,7 +51,7 @@
 //! atomic position, a tuple as a list's element in a struct's bundle, or as that of
 //! a window that is not itself the field, a struct or a tuple with a part whose form is not a scalar's, an enum's, a
 //! nullable's, a list's, a window's, a set's, a dictionary's or another of
-//! this family's, and a read of a part of `out`.
+//! this family's.
 
 use std::cell::RefCell;
 
@@ -1292,7 +1292,7 @@ impl Family for Structs {
             // that child's admission", which the analyser has proved; it
             // is read as the child's own form reads it.
             ExprKind::Field { .. } | ExprKind::Index { .. } if hook => {
-                let Some((view, out)) = child_view(emitter, scope, value) else {
+                let Some((view, _)) = child_view(emitter, scope, value) else {
                     if !below_a_list(emitter, scope, value) {
                         return None;
                     }
@@ -1302,9 +1302,8 @@ impl Family for Structs {
                     let native = checked_reader(emitter, scope, value, true, false);
                     return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 };
-                if out {
-                    return Some(emitter.missing(value.at, "a read of a part of `out`"));
-                }
+                // TIME-7. A child of out sees the writes so far through
+                // the same view used to write it, even if a sibling is absent.
                 scope.read = true;
                 scope.acted = true;
                 // TIME-9: an optional child that is not valid is null. Any other

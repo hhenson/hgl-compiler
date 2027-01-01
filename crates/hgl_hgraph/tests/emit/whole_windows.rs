@@ -27,8 +27,8 @@ fn refused(place: &str, ty: &str) -> String {
     )
 }
 
-/// One rule for each form that holds a window: a struct, a tuple, a list and
-/// a dictionary, alone or as an entry.
+/// TIME-7, TYPE-11. A direct input passes its arrivals on. A whole
+/// read of the output would replace the samples.
 #[test]
 fn a_window_given_whole_inside_any_form_is_refused() {
     for ty in [
@@ -42,25 +42,31 @@ fn a_window_given_whole_inside_any_form_is_refused() {
         "dict<str, list<rolling_window<i64, 3, 1>>>",
         "dict<str, dict<str, Outer>>",
     ] {
-        for (give, place) in [("return b", "15:12"), ("out = b", "15:11")] {
-            let inject = if give.starts_with("out") {
-                "inject out"
-            } else {
-                "# "
-            };
+        for (give, place) in [("return", "16:12"), ("out =", "16:11")] {
             let guard = if ty.starts_with("dict") || ty == "list<rolling_window<i64, 3, 1>>" {
                 "valid(b)"
             } else {
                 "all_valid(b)"
             };
-            let program = format!(
-                "{HELD}fn on(b: {ty}) -> {ty} {{\n{inject}\n    when {guard} {{\n    {give}\n}} }}\n"
-            );
-            let place = place.replace("15:", "16:");
+            let publish = |source: &str| {
+                format!(
+                    "{HELD}fn on(b: {ty}) -> {ty} {{\ninject out\n    when {guard} {{\n    {give} {source}\n}} }}\n"
+                )
+            };
+            // TIME-7. The output itself is never an input passed on.
+            let whole = publish("out");
             assert_eq!(
-                emit(&[("m.hgl", &program)]).reported,
-                [refused(&place, ty)],
-                "{program}"
+                emit(&[("m.hgl", &whole)]).reported,
+                [refused(place, ty)],
+                "{whole}"
+            );
+            let program = publish("b");
+            let emitted = emit(&[("m.hgl", &program)]);
+            assert_eq!(emitted.reported, [""; 0], "{program}");
+            let unit = emitted.module_cpp("m");
+            assert!(
+                unit.contains("::hglrt::pass_on(out_, b_hgl, "),
+                "{program}\n{unit}"
             );
         }
     }
@@ -94,7 +100,7 @@ fn each_place_that_publishes_refuses_it() {
             "list<Rows>",
         ),
         (
-            "fn same<T>(a: T) -> T { when {\nreturn a\n} }\nfn on(b: dict<str, Held>) -> dict<str, Held> => same(b)",
+            "fn same<T>(a: T, b: T, c: bool) -> T { when {\nreturn if c { a } else { b }\n} }\nfn on(b: dict<str, Held>, c: bool) -> dict<str, Held> => same(b, b, c)",
             "14:8",
             "dict<str, Held>",
         ),

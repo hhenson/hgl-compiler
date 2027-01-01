@@ -226,6 +226,23 @@ test count_only_connected_feeds {
 }
 ```
 
+A second window can keep just the readings the handler accepts. When it
+forwards the feed, only the latest arrival enters that window. The skipped
+30 stays out of the average ([TIME-7][time]).
+
+```hgl
+# TIME-7, TYPE-11. Only the arrivals accepted here enter the second window.
+fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
+    when all_valid(r) && valid(take) { if take { return r } }
+}
+fn accepted_mean(reading: f64, take: bool) -> f64 =>
+    mean_of(accepted_feed(feed(reading), take).kept)
+
+test a_skipped_reading_stays_out_of_the_average {
+    assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
+}
+```
+
 A batch counts once, however many pairs it has. `mean_gap` averages the
 pairs of the batches held, and the fourth batch pushes out the first:
 
@@ -420,6 +437,7 @@ $ hgl run .
 ran examples.rolling_average.replay on hgraph: 7 publications
 ```
 
+[time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md

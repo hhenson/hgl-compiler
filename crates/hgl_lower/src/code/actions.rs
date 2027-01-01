@@ -113,6 +113,20 @@ impl Lower<'_> {
                 value,
                 ..
             } => self.values().part_write(place, value),
+            // FN-15, NATIVE-7. A native that changes a place needs the same
+            // argument plan here as in an ordinary function.
+            Stmt::Expr(value)
+                if let ExprKind::Call { callee, .. } = &value.kind
+                    && let Ok(super::Target::Operation(id)) =
+                        super::Target::of(self.calls.operations, callee)
+                    && id.get().var_parameters.is_some()
+                    && id.get().result.is_none() =>
+            {
+                Some(K::Do {
+                    value: self.values().value(value),
+                    effect: Effect::Void,
+                })
+            }
             Stmt::Expr(value) => self.values().invalidation(value),
             _ => None,
         };

@@ -663,7 +663,11 @@ test a_composed_site_supplies_the_member {
 # SVC-13: known choices discard every site before the read is selected.
 adaptor erased_sender{enabled: bool} serves link_state {
     if false { sink(1) }
-    switch false { case true: sink(2) }
+    # CTRL-6 requires a matching branch even in composition.
+    switch false {
+        case true: sink(2)
+        default: {}
+    }
     link_state = if enabled { seen(sink.status) } else { "off" }
 }
 test an_erased_site_and_an_unselected_read {
