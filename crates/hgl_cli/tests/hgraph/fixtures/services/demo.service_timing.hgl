@@ -530,8 +530,8 @@ test the_absent_arm_forwards_a_shared_input {
     assert eval observe(key: [_, 1]) == [_, 0, _, 1]
 }
 
-# SVC-40 item 6, SVC-23, CTRL-1. Both sends are made beside the
-# selection. Only the site chosen at construction supplies an input.
+# SVC-40 item 6, SVC-23, CTRL-1. Both arguments are made outside the
+# selection. Only the site chosen at construction takes its own.
 channel relay(send: i64) -> i64
 adaptor echo_count serves relay { relay = relay.send }
 adaptor relayed_count{on: bool} serves scaled, joined, changes {
@@ -554,6 +554,58 @@ test the_child_sends_only_the_fallback {
     bind echo_count
     bind observer
     assert eval observe(key: [_, 1]) == [_, 0, 1]
+}
+
+# SVC-40 item 6, SVC-23. A channel call alone joins the keys to the output.
+# In a child they cross a feedback, whether the argument is made in the `if`
+# or outside it. With the argument alone selected, the call is in no child.
+fn one_of(keys: set<i64>) -> i64 {
+    when { for key in delta_value(keys).added { return key } }
+}
+const fn tens_to(last: i64) -> dict<i64, i64> {
+    var entries: dict<i64, i64> = {:}
+    var key = 3
+    while key <= last {
+        entries[key] = key * 10
+        key += 1
+    }
+    return entries
+}
+adaptor sends_within serves scaled {
+    scaled = if enabled() { tens_to(relay(one_of(scaled.keys))) }
+}
+adaptor sends_given serves scaled {
+    let key = one_of(scaled.keys)
+    scaled = if enabled() { tens_to(relay(key)) }
+}
+adaptor sends_selected serves scaled {
+    let sent = if enabled() { one_of(scaled.keys) }
+    scaled = tens_to(relay(sent))
+}
+
+# 4 for the 30 that the key 3 gives.
+const fn key_after(value: i64) -> i64 => value - 26
+fn looked_up_twice(key: i64) -> i64 => scaled(key_after(scaled(key)))
+
+test a_child_sends_a_key_read_in_it {
+    bind sends_within
+    bind echo_count
+    assert eval looked_up(key: [3]) == [_, _, 30]
+    assert eval looked_up_twice(key: [3]) == [_, _, _, _, 40]
+}
+
+test a_child_sends_a_key_read_outside_it {
+    bind sends_given
+    bind echo_count
+    assert eval looked_up(key: [3]) == [_, _, 30]
+    assert eval looked_up_twice(key: [3]) == [_, _, _, _, 40]
+}
+
+test a_call_sends_a_key_that_a_child_selects {
+    bind sends_selected
+    bind echo_count
+    assert eval looked_up(key: [3]) == [_, 30]
+    assert eval looked_up_twice(key: [3]) == [_, _, 40]
 }
 
 # CTRL-5, SVC-23. The continuation replaces x before reading it.
@@ -637,4 +689,4 @@ test the_branch_leaves_out_the_concrete_source {
     assert eval observe(key: [_, 1]) == [_, 0, 1]
 }
 
-# eval-run: compiler, 39 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, SVC-40, #1999, #4456)
+# eval-run: compiler, 42 tests: What crosses a feedback in an emitted run, and the order of its adaptors (SVC-22 to SVC-24, SVC-39, SVC-40, #1999, #4456)

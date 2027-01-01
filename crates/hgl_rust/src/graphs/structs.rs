@@ -301,7 +301,7 @@ impl Writer<'_> {
             Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
             // invalid.
-            Wired::Child { parent, of, by, .. } if matches!(**by, Selector::Payload) => {
+            Wired::Child { parent, of, by, .. } if matches!(**by, Selector::Payload { .. }) => {
                 let Some(ty) = struct_of(parent) else {
                     return Err("a read of a connection");
                 };
@@ -687,6 +687,10 @@ impl Writer<'_> {
                 let mut parent = ty;
                 let mut levels = place.path.iter().map(|(_, ty)| ty);
                 for position in place.positions() {
+                    // GEN-21g.5: this target has no null that comes and goes.
+                    if matches!(position, Position::Payload) {
+                        return Err("a write of a part of a nullable connection");
+                    }
                     let Position::Member(index) = position else {
                         return Err("a write at an index or a key of a connection");
                     };

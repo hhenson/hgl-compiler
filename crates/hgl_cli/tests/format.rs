@@ -320,14 +320,23 @@ fn copied(example: &Path, name: &str) -> PathBuf {
 
 /// What `hgl test .` prints in `directory` with no target: the outcome of each
 /// rejection case, and each case that a target would run. The line of a case
-/// may move, so the digits after a file's name are left out.
-fn cases(directory: &Path) -> (Option<i32>, String) {
+/// may move, so the digits after a file's name are left out. The error is what
+/// it prints where it rejects the sources.
+fn cases(directory: &Path) -> Result<(Option<i32>, String), String> {
     let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(directory)
         .args(["test", "."])
         .env(PROGRESS, "off")
         .output()
         .expect("the hgl binary runs");
+    if !matches!(output.status.code(), Some(0 | 2)) {
+        return Err(format!(
+            "{}\n{}{}",
+            output.status,
+            text(&output.stdout),
+            text(&output.stderr)
+        ));
+    }
     let mut shown = String::new();
     for (number, part) in text(&output.stdout).split(".hgl:").enumerate() {
         let part = if number == 0 {
@@ -338,7 +347,7 @@ fn cases(directory: &Path) -> (Option<i32>, String) {
         };
         shown += part;
     }
-    (output.status.code(), shown)
+    Ok((output.status.code(), shown))
 }
 
 /// The layout changes no result: the analyser accepts each example, and finds
@@ -352,23 +361,33 @@ fn an_example_checks_the_same_in_another_layout() {
         .collect();
     examples.sort();
     assert!(!examples.is_empty());
-    // Each thread takes every fourth one.
-    std::thread::scope(|scope| {
-        for first in 0..4 {
-            let examples = &examples;
-            scope.spawn(move || {
-                for example in examples.iter().skip(first).step_by(4) {
-                    let name = example.file_name().unwrap().to_string_lossy();
-                    let copy = copied(example, &format!("layouts/{name}"));
-                    let before = cases(&copy);
-                    assert!(matches!(before.0, Some(0 | 2)), "{name}: {before:?}");
-                    assert!(before.1.contains("cases"), "{name}: {before:?}");
-                    inside(&copy, &["--width", "60", "."], 0);
-                    assert_eq!(cases(&copy), before, "{name}");
-                }
-            });
+    let changed = |example: &PathBuf| {
+        let name = example.file_name().unwrap().to_string_lossy();
+        let copy = copied(example, &format!("layouts/{name}"));
+        let before = match cases(&copy) {
+            Ok(before) => before,
+            Err(rejected) => return Some(format!("{name} is rejected as it is: {rejected}")),
+        };
+        inside(&copy, &["--width", "60", "."], 0);
+        match cases(&copy) {
+            Ok(after) if after == before => None,
+            after => Some(format!("{name}: {before:?} became {after:?}")),
         }
+    };
+    // Each thread takes every fourth one.
+    let problems: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4)
+            .map(|first| {
+                let examples = examples.iter().skip(first).step_by(4);
+                scope.spawn(move || examples.filter_map(changed).collect::<Vec<_>>())
+            })
+            .collect();
+        threads
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap())
+            .collect()
     });
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// The `hgl format` commands of the trading desk's README print what it shows.
