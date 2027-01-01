@@ -18,10 +18,11 @@ use crate::activity::Activity;
 use crate::beyond::{self, Endpoint, EntryPart};
 use crate::composite::{EntryParts, InPlace, Placed};
 use crate::memory::{In, LayoutId, Link, NEVER, Out, Stamped, Stored};
-use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
+use crate::piece::{ByWalk, Cx, Fault, NodeDesc, Piece, Place};
 use crate::stored::registered;
 use crate::table::EntryId;
 use crate::table::endpoint::{Dict, Key};
+use crate::views::News;
 
 /// The connections of one output's leaves, in order. It is `pub` only because
 /// [`Placed`] names it.
@@ -158,7 +159,7 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, 
         },
     };
     type Consts = Nth;
-    type In = (Dict<K, InPlace<P>>, K);
+    type In = (ByWalk<Dict<K, InPlace<P>>>, K);
     type Out = T;
 
     fn init(_: &Nth) -> Result<Self, Fault> {
@@ -171,22 +172,29 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, 
     fn run(
         &mut self,
         nth: &Nth,
-        (dict, key): (In<'_, Dict<K, InPlace<P>>>, In<'_, K>),
+        ((dict, news), key): ((In<'_, Dict<K, InPlace<P>>>, Option<News>), In<'_, K>),
         out: &mut Out<'_, T>,
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         let entry = key.value().and_then(|key| dict.designated(key));
         let now = entry.map(|(entry, _)| entry);
         let moved = std::mem::replace(&mut self.had, now) != now;
-        let mut nth = nth.0;
-        let leaf = entry.and_then(|(_, parts)| parts?.leaf(&mut nth));
+        let mut next = nth.0;
+        let leaf = entry.and_then(|(_, parts)| parts?.leaf(&mut next));
         let leaf: Option<&Stamped<T>> = leaf.map(|leaf| {
             leaf.downcast_ref()
                 .expect("a leaf has the type of its wire")
         });
+        // TIME-3. On a later walk the stamp can be that of an earlier one, whose tick the
+        // readers have had.
+        let published = news.is_none_or(|news| {
+            let dict = dict.place().filter(|_| news == News::Value);
+            now.zip(dict)
+                .is_some_and(|(entry, dict)| dict.inside().published_leaf(entry, nth.0))
+        });
         match leaf.filter(|leaf| leaf.stamp() > NEVER) {
             // CTRL-13. An endpoint that is new to the readers ticks with what it holds.
-            Some(leaf) if moved || leaf.stamp() == cx.now() || !out.valid() => {
+            Some(leaf) if moved || !out.valid() || (published && leaf.stamp() == cx.now()) => {
                 out.write(leaf.inside().clone());
             }
             Some(_) => {}

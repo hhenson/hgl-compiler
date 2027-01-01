@@ -87,12 +87,11 @@ impl<V: Stored + Clone> ListRecord<V> {
     pub(crate) fn observe(input: In<'_, Dict<i64, V>>, held: bool) -> Option<Self> {
         let delta = input.delta()?;
         let (updated, mut removed) = (delta.updated, delta.removed);
-        removed.sort_unstable();
         let (before, size) = input.sizes();
         // TYPE-16e, item 6. The positions that a shrink drops, also one with no value.
-        let lost = removed.partition_point(|position| *position < size);
+        // They need no order here: `to_text` gives them one (TST-4).
         if size < before {
-            removed.truncate(lost);
+            removed.retain(|position| *position < size);
             removed.extend(size..before);
         }
         Some(Self {
@@ -196,6 +195,28 @@ mod tests {
         assert_eq!(
             ListEdit::Delta(delta).to_text(),
             "delta<list<i64>>(updated: {0: 3, 9: 2, 10: 1}, removed: {2, 11, 12})"
+        );
+    }
+
+    /// TST-4: nor does the record of a list keep the order in which it lost its values.
+    #[test]
+    fn a_record_names_its_positions_in_order() {
+        let mut list = Stamped::never(Dict::default());
+        cycle(&mut list, 1, &ListEdit::Whole((0..13).collect()));
+        let lost = |removed, size_modified| {
+            ListEdit::Delta(ListDelta {
+                updated: vec![],
+                removed,
+                size_modified,
+            })
+        };
+        assert_eq!(
+            cycle(&mut list, 2, &lost(vec![12, 11, 2], None)),
+            "delta<list<i64>>(removed: {2, 11, 12})"
+        );
+        assert_eq!(
+            cycle(&mut list, 3, &lost(vec![9, 3, 0], Some(8))),
+            "delta<list<i64>>(removed: {0, 3, 8, 9, 10, 11, 12}, size_modified: 8)"
         );
     }
 

@@ -593,25 +593,39 @@ node! {
     const SINK: bool = true;
 }
 
-/// ERR-8.5, TIME-3. So does the value of a part that ends on the second walk.
+/// ERR-8.5, TIME-3. So does the value of a captured part, while its selection lives and
+/// after it has ended, on whichever walk it fails.
 #[test]
-fn an_ended_capture_is_told_once_for_each_edit() {
+fn a_captured_part_is_told_once_for_each_edit() {
+    for fails_at in [1, 2, 5, 8] {
+        for late in [false, true] {
+            check_captured(fails_at, late);
+        }
+    }
+}
+
+/// The part fails at the step `fails_at`, before its selection runs or, if `late`, after.
+fn check_captured(fails_at: usize, late: bool) {
     check_quotes(EDITS, |graph, quotes, ask| {
         // Their own times are after all of the steps: only the wakes at a step play them.
         let key = maybe(graph, vec![(100, Some(1))]);
         let fails = maybe(graph, vec![(100, Some(1))]);
         let c = graph.capture_with_restart(MAP, false, |part| {
             let (quotes, key) = (part.outer(quotes), part.outer(key));
-            let failing = part.outer(fails);
+            // TIME-2. The selection is a rank after the node that fails, or before it.
+            let mut failing = part.outer(fails);
+            let ranks = if late { 3 } else { 0 };
+            for _ in 0..ranks {
+                failing = part.node::<Positive>((), (failing,));
+            }
             part.node::<Fails>((), (failing,));
-            // TIME-2. The selection is a rank after the node that fails.
             let key = part.node::<Positive>((), (key,));
             let parts = part.select_parts(quotes, key);
             if ask { parts.rest.first } else { parts.first }
         });
         let price = graph.node::<Price>((), (c.value,));
         graph.result(price);
-        [(0, key.node()), (1, fails.node())]
+        [(0, key.node()), (fails_at, fails.node())]
     });
 }
 

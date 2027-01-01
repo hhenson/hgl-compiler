@@ -539,6 +539,11 @@ impl<'a, 'c> Reader<'a, 'c> {
 /// of this type.
 pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
 
+/// A `T` as the type of one input, seen beside what it did on this walk where the time of
+/// the cycle does not say that (TIME-3): `None` on the first walk, and where all of it is
+/// new to the reader. There is no value of this type.
+pub(crate) struct ByWalk<T>(PhantomData<fn(T) -> T>);
+
 /// The entry of a member as the type of one input, seen beside the leaves of it that a
 /// later walk edited (CTRL-13). There is no value of this type.
 pub(crate) struct ByLeaf<P>(PhantomData<fn(P) -> P>);
@@ -551,12 +556,12 @@ pub(crate) struct Published<P>(PhantomData<fn(P) -> P>);
 /// traits of this module.
 mod sealed {
     use super::{
-        ByLeaf, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Published,
-        Reader, Sources, Stored, Wire, WithKeys,
+        ByLeaf, ByWalk, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts,
+        Published, Reader, Sources, Stored, Wire, WithKeys,
     };
     use crate::composite::{EntryParts, Group, InPlace, Placed};
     use crate::table::endpoint::{Dict, Key};
-    use crate::views::Edited;
+    use crate::views::{Edited, News};
 
     pub trait Sealed {}
 
@@ -603,6 +608,30 @@ mod sealed {
     }
     single!(T, add, woke);
     single!(WithKeys<T>, add_with_keys, heard);
+
+    impl<T: Stored> Input for ByWalk<T> {
+        type View<'c> = (In<'c, T>, Option<News>);
+        type Wire = Wire<T>;
+        type Links = Link<T>;
+
+        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+            to.add(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> Link<T> {
+            from.next()
+        }
+
+        fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            let report = reader.report;
+            let news = report.map(|report| reader.lower.publication(*link, report));
+            (reader.view(*link), news)
+        }
+
+        fn woke(link: &Link<T>, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+            reader.woke(*link, view.0)
+        }
+    }
 
     impl<P: Placed> Input for ByLeaf<P> {
         type View<'c> = (In<'c, InPlace<P>>, Edited<'c>);
