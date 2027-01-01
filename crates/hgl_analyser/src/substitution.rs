@@ -1165,7 +1165,7 @@ impl Program {
             self.fold_entries(&mut ty);
         }
         if ty.any_part(&|_| false, &|constant| {
-            crate::constant::awaits_selection(&constant.value)
+            crate::constant::awaits_instance(&constant.value)
         }) {
             self.settle_comparisons(&mut ty);
         }
@@ -1196,8 +1196,8 @@ impl Program {
         });
     }
 
-    /// GEN-5, OPS-12: compare the scalars in each constant of `ty` whose
-    /// parameters an instance has supplied, by the candidate selected.
+    /// GEN-5, OPS-12: compare the scalars and collections in each constant of
+    /// `ty` whose parameters an instance has supplied, by the candidate selected.
     pub(crate) fn settle_comparisons(&self, ty: &mut Type) {
         rewrite_constants(ty, &|value| crate::constant::settled_in_type(value, self));
     }
