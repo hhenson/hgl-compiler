@@ -16,7 +16,7 @@
 //! ([`Step::through`]), and the report of a cycle through one says what to
 //! write instead.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use petgraph::algo::{astar, tarjan_scc};
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -297,23 +297,38 @@ impl Connections<'_, '_> {
 
     /// SVC-39: check possible cycles again at construction.
     pub(super) fn has_cycle(&self, steps: &[Step]) -> bool {
-        !self.cycles(steps).is_empty()
+        !cycles(&self.ends(steps), |_| true).is_empty()
     }
 
-    /// Only cycles that are already certain fail admission. One that no
-    /// child makes is told first: what it says to write instead of a child
-    /// would leave it.
+    /// Only cycles that are already certain fail admission: one report for
+    /// each group of vertices in a cycle. Where a group has a cycle that no
+    /// child makes, that is the one told, as writing something else for a
+    /// child would leave it.
     pub(super) fn rejected(&self, steps: &[Step]) -> Vec<Diagnostic> {
         let certain = steps.iter().copied();
         let certain = certain.filter(|step| step.certainty == Certainty::Certain);
         let certain: Vec<Step> = certain.collect();
-        let apart = certain.iter().copied();
-        let apart: Vec<Step> = apart.filter(|step| step.through.is_none()).collect();
-        let mut found = self.cycles(&apart);
-        if found.is_empty() && apart.len() < certain.len() {
-            found = self.cycles(&certain);
+        let ends = self.ends(&certain);
+        let plain = (0..certain.len()).filter(|&place| certain[place].through.is_none());
+        let plain: Vec<usize> = plain.collect();
+        let plain_ends: Vec<_> = plain.iter().map(|&place| ends[place]).collect();
+        let mut found = cycles(&plain_ends, |_| true);
+        for place in found.iter_mut().flatten() {
+            *place = plain[*place];
         }
-        found.iter().map(|cycle| self.report(cycle)).collect()
+        if plain.len() < certain.len() {
+            let groups = groups(&ends);
+            let group = |cycle: &[usize]| groups[ends[cycle[0]].0];
+            let told: HashSet<usize> = found.iter().map(|cycle| group(cycle)).collect();
+            let all = cycles(&ends, |_| true).into_iter();
+            found.extend(all.filter(|cycle| !told.contains(&group(cycle))));
+            found.sort();
+        }
+        let report = |cycle: &Vec<usize>| {
+            let steps: Vec<Step> = cycle.iter().map(|&place| certain[place]).collect();
+            self.report(&steps)
+        };
+        found.iter().map(report).collect()
     }
 
     /// The failure of the run on `cycle`. Where a temporal child makes one of
@@ -328,7 +343,7 @@ impl Connections<'_, '_> {
         if let Some((_, (name, instead))) = named {
             text += &format!(
                 ". All that {name} reads comes before all that it sends, as it is one node of \
-                 the graph. {instead}"
+                 the graph. {instead}, where no such node holds both and no other cycle is left"
             );
         }
         let report = failure(codes::local::CONNECTION_CYCLE, cycle[0].at, text, "SVC-39");
@@ -341,17 +356,11 @@ impl Connections<'_, '_> {
         self.related(report, cycle)
     }
 
-    fn cycles(&self, steps: &[Step]) -> Vec<Vec<Step>> {
-        let ends = steps.iter().map(|step| {
-            (
-                step.from.index(self.table.all.len()),
-                step.to.index(self.table.all.len()),
-            )
-        });
-        let ends: Vec<(usize, usize)> = ends.collect();
-        let found = cycles(&ends, |_| true).into_iter();
-        found
-            .map(|cycle| cycle.into_iter().map(|step| steps[step]).collect())
+    /// The numbers of the vertices that each of `steps` leads between.
+    fn ends(&self, steps: &[Step]) -> Vec<(usize, usize)> {
+        let count = self.table.all.len();
+        let ends = steps.iter();
+        ends.map(|step| (step.from.index(count), step.to.index(count)))
             .collect()
     }
 
@@ -385,6 +394,20 @@ impl Connections<'_, '_> {
         }
         report.with_related(self.plan.at, "the run")
     }
+}
+
+/// By the number of each vertex, the group it is in: two are in one where
+/// `edges` lead from each to the other.
+fn groups(edges: &[(usize, usize)]) -> Vec<usize> {
+    let edges = edges.iter().map(|&(from, to)| (from as u32, to as u32));
+    let graph = DiGraph::<(), ()>::from_edges(edges);
+    let mut group = vec![0; graph.node_count()];
+    for (number, members) in tarjan_scc(&graph).iter().enumerate() {
+        for member in members {
+            group[member.index()] = number;
+        }
+    }
+    group
 }
 
 /// Of each group of vertices that `edges` join in a cycle, a short cycle,

@@ -1799,7 +1799,8 @@ fn a_cycle_through_a_child_as_one_node_fails() {
             "{CYCLE} `ask(y)`: {FORM}: what `echo_sent` gives, the requests of `ask`, what is \
              sent on `wire`, and back to what `echo_sent` gives. All that an `if` reads comes \
              before all that it sends, as it is one node of the graph. Sending in one `if` and \
-             reading in another is accepted"
+             reading in another is accepted, where no such node holds both and no other cycle \
+             is left"
         )];
         assert_eq!(failures(&files), expected);
         assert_eq!(reports(&files), expected);
@@ -1844,6 +1845,57 @@ fn a_cycle_through_a_child_as_one_node_fails() {
             "{body}: {found:#?}"
         );
     }
+}
+
+/// SVC-39 item 6: two children inside one are in one node, so parting them
+/// there leaves the cycle.
+#[test]
+fn two_children_in_one_are_one_node() {
+    let body = "    if on(y) {
+        let sent = if on(y) { ask(y).request } else { 0 }
+        let seen = if on(y) { echo_sent() } else { 0 }
+        return sent + seen
+    }
+    return 0";
+    let found = failures(&[("m.hgl", &spied(body))]);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE)
+            && one.contains("where no such node holds both")),
+        "{found:#?}"
+    );
+}
+
+/// SVC-39: a cycle that a child makes is reported beside one apart from it
+/// that no child makes. Where the two share their services, the one that no
+/// child makes is told.
+#[test]
+fn cycles_with_and_without_a_child_are_each_told() {
+    let child = "    if on(y) { return ask(y).request + echo_sent() }
+    return 0";
+    let apart = spied(child).replace("    bind spy\n", "    bind spy\n    bind p\n    bind q\n")
+        + "channel line(send: i64) -> i64
+adaptor p serves s1 { s1 = known(line(count_of(s1.keys))) }
+adaptor q serves line { line = s1(line.send) }
+";
+    let found = failures(&[("m.hgl", &apart)]);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(found.iter().all(|one| one.starts_with(CYCLE)), "{found:#?}");
+    let of = |text: &str| found.iter().filter(|one| one.contains(text)).count();
+    assert_eq!(
+        (of("All that an `if` reads"), of("the keys of `s1`")),
+        (1, 1),
+        "{found:#?}"
+    );
+    let shared = spied(
+        "    let plain = ask(echo_sent()).request
+    if on(y) { return ask(y).request + echo_sent() }
+    return plain",
+    );
+    let found = failures(&[("m.hgl", &shared)]);
+    assert!(
+        matches!(&found[..], [one] if one.starts_with(CYCLE) && !one.contains("All that")),
+        "{found:#?}"
+    );
 }
 
 /// SVC-39 item 6, CTRL-5: what follows a branch that returns is one child,
