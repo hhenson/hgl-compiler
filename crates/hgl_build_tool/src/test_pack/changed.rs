@@ -1134,7 +1134,7 @@ mod tests {
             };
             Ok::<_, Box<dyn std::error::Error>>(cases)
         };
-        let changed = b"crates/hgl_build_tool/src/list_checks/step_inputs/sources.rs\0";
+        let changed = b"crates/hgl_build_tool/src/release/audit/paths.rs\0";
         let all = plan(changed, usize::MAX)?;
         assert!(all.iter().all(|case| case.group == Group::Crate));
         let near = |prefix: &str| {
@@ -1144,9 +1144,10 @@ mod tests {
             assert!(rest.iter().all(|case| !case.name.starts_with(prefix)));
             first.len()
         };
-        let parent = near("list_checks::step_inputs::");
-        let family = near("list_checks::");
-        assert!(parent < family && family < all.len());
+        let module = near("release::audit::paths::");
+        let parent = near("release::audit::");
+        let family = near("release::");
+        assert!(module < parent && parent < family && family < all.len());
         assert!(
             !all.iter()
                 .any(|case| case.name.ends_with("fixture::ignored"))
