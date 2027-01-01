@@ -1150,6 +1150,7 @@ impl<K: Key> Template<K> {
         // Skip only a table already gathered at this revision outside
         // a branch (a flip can change the binding, CTRL-2).
         let in_branch = !self.sources.is_empty();
+        let mut lookup_failed = false;
         for split in 0..self.splits.len() {
             let Some(keys) = turn.from(split) else {
                 continue;
@@ -1164,8 +1165,14 @@ impl<K: Key> Template<K> {
                     // CRUN-6. Native hashing or equality can panic. Still stop
                     // every member, without reading a possibly reassigned slot.
                     let current = caught(|| keys.member(key)).unwrap_or_else(|said| {
-                        if first.is_ok() {
-                            first = Err(Box::new(Failure::panicked(said, self.desc, Phase::Stop)));
+                        // ERR-17.6. It names no member, so one stands for the lookups
+                        // of all. A second one would hide the `stop` of a member.
+                        if !std::mem::replace(&mut lookup_failed, true) {
+                            let failure = Failure::panicked(said, self.desc, Phase::Stop);
+                            turn.given.stop_failed(&failure);
+                            if first.is_ok() {
+                                first = Err(Box::new(failure));
+                            }
                         }
                         None
                     });

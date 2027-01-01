@@ -9,7 +9,9 @@
 //! | `shape is Round`, `shape` plain (EXPR-34.8) | `::hglrt::graph_is<R>(shape, where)`, a `bool` as the graph is built |
 //! | `let round = shape as Round` (EXPR-34.9) | `const auto round = ::hglrt::graph_cast<R>(shape, where);`, the connection itself or none |
 //! | `round != null`, and `round` where that proves it | `round.present()`, `round.value()` |
-//! | `round` or `shape as Round` anywhere else, a connection of `Round?` | `::hglrt::cast_port<F>(wiring_, round, where)`, the connection itself beside a null mark that is never valid, a node that holds the whole value where `Round` is abstract, or the constant null |
+//! | `round` or `shape as Round` anywhere else, a connection of `Round?` | `::hglrt::cast_port<F>(wiring_, round, where)`, the connection itself beside a null mark that is never valid, or the constant null |
+//! | A connection declared as `Shape?` | `::hgraph::Port<::hglrt::null_or<S>>`, which holds the connection given as that of a `Shape` does |
+//! | `title(shape)` lifted, `==` and a lifted test of a `Shape?` | the node reads `atomic<Shape?>`, given `::hglrt::composite_port(wiring_, shape, where)`: the whole value of what was given, or the null |
 //! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held, where)` and `::hglrt::struct_cast<Round, Round?, F>(wiring_, held, where)`, which asks each value |
 //! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)`, and for a parameter with a fallback `held_back_port` too |
 //! | `len(book)` lifted | the declared collection and `structure_held_back_port` for incomplete concrete children (TIME-9a.3, FN-11) |
@@ -21,6 +23,7 @@ use hgl_diagnostics::Location;
 use hgl_lower::code::Value as Code;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::statement::Statement;
+use hgl_lower::types::has_members;
 use hgl_lower::wire::{Lifted, Operand, StructOp, Unwritten, Wire, Wired};
 
 use super::Emitter;
@@ -100,11 +103,26 @@ impl Emitter<'_> {
     /// for a part of an ordinary value that a child holds, `shape.name[0]` or
     /// `event.at.hour`.
     pub(super) fn shown_view(&mut self, scope: &mut Scope, value: &Expr) -> Option<String> {
-        if let Some(local) = value.local_read() {
-            return scope.shown.contains(&local).then(|| scope.local(local));
-        }
         let lib = runtime::NAMESPACE;
+        if let Some(local) = value.local_read() {
+            if !scope.shown.contains(&local) {
+                return None;
+            }
+            let view = scope.local(local);
+            // ERR-12: a test proved that a `V?` with children holds a V.
+            return Some(if value.is_narrowed() && has_members(&value.ty) {
+                format!("::{lib}::held_view({view})")
+            } else {
+                view
+            });
+        }
         match &value.kind {
+            // TIME-9: a held null fails the read of a child of V.
+            ExprKind::NullRead { value: read, .. } if has_members(&value.ty) => {
+                let view = self.shown_view(scope, read)?;
+                let at = self.source_location(value.at);
+                Some(format!("::{lib}::non_null_view({view}, {at})"))
+            }
             // A property of a scalar (TYPE-2, TYPE-24) or of a native type
             // (NATIVE-6) is no child: it is read of the value its base holds.
             ExprKind::Field { base, member }
@@ -204,10 +222,28 @@ impl Emitter<'_> {
     }
 
     /// True where a connection of `ty` has a plain abstract struct in it, so
-    /// that a graph keeps what it was given (TIME-9a.3).
+    /// that a graph keeps what it was given (TIME-9a.3: "`Shape` or `Shape?`").
     pub(super) fn keeps_given(&self, ty: &Type) -> bool {
-        !matches!(ty, Type::Nullable(inner) if self.plain_abstract(inner))
-            && ty.has_abstract_endpoint(self.program)
+        ty.has_abstract_endpoint(self.program)
+    }
+
+    /// The type a node reads the whole of a connection of `ty` as, where `ty` is
+    /// the nullable of a plain abstract struct: an `atomic` of it, given by
+    /// `composite_port` (TIME-9a.2).
+    pub(super) fn whole_nullable(&self, ty: &Type) -> Option<Type> {
+        let ty = ty.omission_removed();
+        matches!(ty, Type::Nullable(inner) if self.plain_abstract(inner))
+            .then(|| Type::Atomic(Box::new(ty.clone())))
+    }
+
+    /// The connection that a node which reads `atomic<Shape?>` is wired to, for
+    /// `port` of a `Shape?` (TIME-9a.2).
+    pub(super) fn whole_nullable_port(&mut self, port: &str, at: Location) -> String {
+        let at = self.source_location(at);
+        format!(
+            "::{}::composite_port({WIRING}, {port}, {at})",
+            runtime::NAMESPACE
+        )
     }
 
     /// True where `ty` is itself a plain abstract struct.
@@ -355,7 +391,11 @@ impl Emitter<'_> {
         wire: &Wire,
     ) -> String {
         let Wired::Struct {
-            of, ty, operation, ..
+            of,
+            input,
+            ty,
+            operation,
+            ..
         } = &wire.what
         else {
             unreachable!("asked of a struct's step")
@@ -368,7 +408,7 @@ impl Emitter<'_> {
                 format!("{cast}.value()")
             }
             StructOp::LiftedTest => {
-                let port = printer.supply(self, scope, of);
+                let port = self.lifted_operand(scope, printer, of, input, at);
                 let Some(asked) = self.written_type(ty, at) else {
                     return "0".to_string();
                 };
@@ -377,7 +417,7 @@ impl Emitter<'_> {
             }
             StructOp::LiftedCast => {
                 let nullable = Type::nullable(ty.clone());
-                let port = printer.supply(self, scope, of);
+                let port = self.lifted_operand(scope, printer, of, input, at);
                 let form = Type::atomic(nullable.clone());
                 let (Some(target), Some(given), Some(schema)) = (
                     self.written_type(ty, at),
@@ -399,6 +439,23 @@ impl Emitter<'_> {
                 unreachable!("a question gives a `bool` and no connection")
             }
         }
+    }
+
+    /// The connection of whole values that a lifted test or cast of `of`, of the
+    /// type `input`, reads (EXPR-34.8, TIME-9a.2).
+    fn lifted_operand(
+        &mut self,
+        scope: &mut Scope,
+        printer: &mut Printer,
+        of: &Result<Operand, Unwritten>,
+        input: &Type,
+        at: Location,
+    ) -> String {
+        let port = printer.supply(self, scope, of);
+        if self.whole_nullable(input).is_some() {
+            return self.whole_nullable_port(&port, at);
+        }
+        port
     }
 
     /// TIME-9a.2: a lifted call with the arguments that a graph takes whole of
@@ -424,7 +481,15 @@ impl Emitter<'_> {
                 given.push(Given::AsDeclared);
                 continue;
             };
-            if !self.plain_abstract(&admits.input)
+            if let Some(whole) = self.whole_nullable(&admits.input) {
+                // FN-11: as for `Given::Whole` below.
+                if admits.fallback.is_none() {
+                    lifted.body.locals[index].ty = whole.clone();
+                }
+                admits.input = whole;
+                admits.holds_back = false;
+                given.push(Given::Nullable);
+            } else if !self.plain_abstract(&admits.input)
                 && admits.structure_only
                 && admits.fallback.is_none()
             {
@@ -466,6 +531,8 @@ pub(super) enum Given {
     AsDeclared,
     /// The whole value of the struct it was given.
     Whole,
+    /// The same, or the null, of a nullable of a plain abstract struct.
+    Nullable,
     /// A struct, tuple or list with concrete values for its abstract parts.
     Composite,
     /// Its keys or its size alone.
@@ -478,7 +545,7 @@ impl Given {
         let native = match self {
             Self::AsDeclared | Self::Structure => return port,
             Self::Whole => "whole_port",
-            Self::Composite => "composite_port",
+            Self::Nullable | Self::Composite => "composite_port",
         };
         let at = emitter.source_location(at);
         format!("::{}::{native}({WIRING}, {port}, {at})", runtime::NAMESPACE)
@@ -514,6 +581,12 @@ impl HeldBack {
         let lib = runtime::NAMESPACE;
         let name = super::names::temporary("held_back", emitter.temporary());
         let at = emitter.source_location(at);
+        // TIME-9: a null is whole, and has no V that could be held back.
+        let port = if given == Given::Nullable {
+            format!("::{lib}::held_port({port})")
+        } else {
+            port.to_string()
+        };
         let (native, schema, held, read) = if matches!(given, Given::Structure | Given::Composite) {
             (
                 "structure_held_back_port",

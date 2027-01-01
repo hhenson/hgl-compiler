@@ -155,6 +155,8 @@ pub enum Wired {
     Struct {
         /// The input connection.
         of: Result<Operand, Unwritten>,
+        /// The type of the input connection, before the operation.
+        input: Type,
         /// The requested type.
         ty: Type,
         /// Whether this asks the connection or its payload.
@@ -504,6 +506,7 @@ pub(crate) fn question(site: &Site, value: &Expr) -> Option<Vec<Step>> {
         at: value.at,
         what: Wired::Struct {
             of,
+            input: asked.ty.clone(),
             ty: ty.clone(),
             operation,
         },
@@ -905,11 +908,12 @@ impl<'a, 'p> Builder<'a, 'p> {
                 } else {
                     StructOp::Cast
                 };
-                let input = self.port(value);
+                let of_value = self.port(value);
                 Ok(self.push(
                     expr.at,
                     Wired::Struct {
-                        of: input,
+                        of: of_value,
+                        input: value.ty.clone(),
                         ty: of.clone(),
                         operation,
                     },
@@ -923,6 +927,7 @@ impl<'a, 'p> Builder<'a, 'p> {
                     expr.at,
                     Wired::Struct {
                         of,
+                        input: value.ty.clone(),
                         ty: expr.ty.clone(),
                         operation: StructOp::Proved,
                     },
