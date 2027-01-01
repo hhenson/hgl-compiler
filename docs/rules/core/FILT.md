@@ -4,11 +4,19 @@ hgraph: done
 
 - Writes `ok_value`, `err_value` and `not_null`. Core writes them in HGL; the target has no code of its own for them. Core's `tests/core_conformance/value_filters.hgl` checks what they publish.
 
+hgl-rust: partial
+
+- `not_null` of a scalar `T?` is core's candidate for an `atomic`, written from its HGL as any node (#5303). Left: one of a value with parts, whose body reads `delta_value` (#5307).
+
 ## FILT-2
 
 hgraph: done
 
 - A drop leaves the node's output as it is, with no tick.
+
+hgl-rust: partial
+
+- A null that `not_null` of a scalar drops writes nothing to the output (#5303). The other filters are not checked here.
 
 ## FILT-3
 

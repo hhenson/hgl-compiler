@@ -413,7 +413,10 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
             Some("the hgl-rust target does not write the operation `convert` yet"),
         ),
         ("compound_add_in_a_graph_builds_an_ordinary_value", None),
-        ("constant_map_reads_a_missing_entry", None),
+        (
+            "constant_map_reads_a_missing_entry",
+            Some("the hgl-rust target does not write a `Typed` statement yet"),
+        ),
         ("debug_print_distinguishes_a_written_default", None),
         ("debug_print_is_silent_if_construction_fails", None),
         ("debug_print_plain_during_wiring", None),
@@ -423,14 +426,36 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
         ("debug_print_starts_after_construction", None),
         ("debug_print_wires_before_child_selection", None),
         ("debug_print_wires_once_and_prints_at_each_start", None),
-        ("fixed_list_constants_supply_connections", None),
-        ("fixed_list_constants_supply_graph_results", None),
-        ("generic_iterables_settle_after_selection", None),
-        ("instance_entries_settle_as_ordinary", None),
-        ("keyed_map_withdraws_a_pass_through_entry", None),
+        (
+            "fixed_list_constants_supply_connections",
+            Some("the hgl-rust target does not write a `Typed` expression yet"),
+        ),
+        (
+            "fixed_list_constants_supply_graph_results",
+            Some("the hgl-rust target does not write a `Typed` expression yet"),
+        ),
+        (
+            "generic_iterables_settle_after_selection",
+            Some(
+                "the hgl-rust target does not write a list comprehension over a collection in a graph yet",
+            ),
+        ),
+        (
+            "instance_entries_settle_as_ordinary",
+            Some("the hgl-rust target does not write a `Typed` expression yet"),
+        ),
+        (
+            "keyed_map_withdraws_a_pass_through_entry",
+            Some(
+                "the hgl-rust target does not write the native temporal operator implementation `keys` yet",
+            ),
+        ),
         ("mixed_guards", None),
         ("ordinary_growing_list_configuration", None),
-        ("ordinary_ranges_supply_configuration", None),
+        (
+            "ordinary_ranges_supply_configuration",
+            Some("the hgl-rust target does not write a `Typed` expression yet"),
+        ),
         ("reads_after_guards_run", None),
         ("reads_interleaved_run", None),
         ("reads_mixed_run", None),
@@ -440,7 +465,9 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
         ),
         (
             "source_finishes_after_field_traversal",
-            Some("the hgl-rust target does not write the type `Empty` of the setting yet"),
+            Some(
+                "the hgl-rust target does not write the type `conformance.runtime::Empty` in an instance of `yield_rank` yet",
+            ),
         ),
         ("value_loops_compose", None),
         ("yield_payload_failure_precedes_target_validation", None),

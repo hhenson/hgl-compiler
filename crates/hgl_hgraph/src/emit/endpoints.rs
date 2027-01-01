@@ -388,15 +388,11 @@ impl Family for Endpoints {
                         let native = checked_reader(emitter, scope, value, true, false);
                         Some(format!("::{lib}::{native}({view}, {at})"))
                     }
-                    // Left: a list result and a dictionary whose writes
-                    // cannot be held for the evaluation (#2026).
+                    // Left: an element of a list result.
                     _ => Some(emitter.missing(value.at, "a read of `out`")),
                 }
             }
             ExprKind::ChildEndpoint { operation, child } => {
-                if let Some(reported) = emitter.own_part_left(*operation, child) {
-                    return Some(reported);
-                }
                 let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 let native = operation.name();

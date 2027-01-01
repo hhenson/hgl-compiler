@@ -3,6 +3,18 @@
 use super::*;
 use crate::values::call_terms::{CallbackOption, CallbackOptionSource};
 
+/// FN-15, GEN-6c.5: whether a candidate takes a `var` `endpoint<T>`, the
+/// output itself. An argument that is a value, a place of one among them,
+/// is none, whatever its type is. A call of an operator reads each of its
+/// arguments as a value until a place in `out` is given as its endpoint
+/// (EXPR-18, #1051), so no such candidate takes one.
+pub(in crate::values) fn takes_output(signature: &Signature) -> bool {
+    signature
+        .parameters
+        .iter()
+        .any(|parameter| parameter.var && matches!(parameter.ty, Type::Endpoint(_)))
+}
+
 impl<'a> Typer<'a> {
     /// GEN-5b.1: a value candidate with any var parameter cannot lift.
     pub(super) fn cannot_lift(&self, &(module, declaration, signature): &Candidate<'a>) -> bool {
@@ -42,15 +54,19 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
-        let eligible: Vec<_>;
-        let candidates = if !options.requirement_probe
+        // A requirement and a callback give no connection (GEN-16b.3, FN-17).
+        let lifting = !options.requirement_probe
             && options.template_role.is_none()
-            && self.excludes_changing(candidates, given).is_some()
-        {
+            && self.excludes_changing(candidates, given).is_some();
+        let excluded = |candidate: &Candidate<'a>| {
+            takes_output(candidate.2) || lifting && self.cannot_lift(candidate)
+        };
+        let eligible: Vec<_>;
+        let candidates = if candidates.iter().any(excluded) {
             eligible = candidates
                 .iter()
                 .copied()
-                .filter(|candidate| !self.cannot_lift(candidate))
+                .filter(|candidate| !excluded(candidate))
                 .collect();
             eligible.as_slice()
         } else {

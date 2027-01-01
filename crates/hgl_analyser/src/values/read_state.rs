@@ -725,6 +725,7 @@ pub(super) struct PairScope {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct PairEvaluation {
     pub(super) graph: bool,
+    pub(super) compile_time: bool,
     pub(super) testing: bool,
     pub(super) value_code: bool,
     pub(super) evaluating: bool,

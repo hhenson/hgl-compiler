@@ -85,14 +85,64 @@ fn passes() -> bool {
     assert!(text.contains("Some({ 7_i64 })"), "{text}");
 }
 
+/// SOURCE-1, CAP-1, CAP-8: each hook asks the run where it uses a capability. The edit of a
+/// result with parts borrows the run, so its stages have a view beside that. Only a source
+/// that reads the wall clock is marked for it, and one that asks nothing has none of this.
+#[test]
+fn a_source_asks_its_run() {
+    let source = "module m
+struct Seen {
+    at: datetime
+    count: i64
+}
+fn stamped() -> datetime {
+    inject clock, logger
+    start { log_info(logger, \"starts\") }
+    { yield 1us: clock.evaluation_time }
+    stop { log_info(logger, \"stops\") }
+}
+fn seen() -> Seen {
+    inject clock
+    { yield 1us: Seen(at: clock.now, count: 1) }
+}
+fn plain() -> i64 { yield 1us: 1 }
+";
+    let (text, said) = module(source);
+    assert_eq!(said, [""; 0]);
+    let node = |name: &str| {
+        let (_, node) = text.split_once(&format!("fn {name}(")).expect(name);
+        node.split_once("\n}\n").unwrap().0
+    };
+    let stamped = node("stamped");
+    assert_eq!(
+        stamped.matches("let _run = &*temp4;").count(),
+        3,
+        "{stamped}"
+    );
+    assert!(
+        stamped.contains("_run.clock().evaluation_time()"),
+        "{stamped}"
+    );
+    assert!(!stamped.contains("CLOCKED"), "{stamped}");
+    let seen = node("seen");
+    let aside = seen.find("let _run = &temp4.aside();").expect(seen);
+    assert!(aside < seen.find(".edit_parts::<").unwrap(), "{seen}");
+    assert!(seen.contains("const CLOCKED: bool = true;"), "{seen}");
+    let plain = node("plain");
+    assert!(
+        !plain.contains("_run") && !plain.contains("CLOCKED"),
+        "{plain}"
+    );
+}
+
 /// Each form that a source does not have yet is named where it stands.
 #[test]
 fn the_other_sources_are_named() {
     let (_, said) = module(
         "module m
-fn stamped() -> datetime {
-    inject clock
-    { yield 1us: clock.evaluation_time }
+fn stored(const key: str) -> i64 {
+    inject global_state
+    { yield 1us: if has(global_state, key) { 1 } else { 0 } }
 }
 fn listed(const n: i64) -> list<i64> { yield 1us: [n] }
 fn replayed(const items: set<i64>) -> i64 { for item in items { yield 1us: item } }
@@ -100,15 +150,21 @@ fn kept() -> i64 {
     state seen: any = 1
     { yield 1us: 1 }
 }
+fn opened() -> datetime {
+    inject clock
+    cache at: datetime = clock.evaluation_time
+    { yield 1us: at }
+}
 ",
     );
     assert_eq!(
         said,
         [
-            "3: the capability `clock`",
+            "3: a store key that the node's settings give",
             "6: the type `list<i64>` of the result",
             "7: the type `set<i64>` of the setting",
             "9: the `state` cell `seen`",
+            "14: a capability in the first value of a cell",
         ]
     );
 }
