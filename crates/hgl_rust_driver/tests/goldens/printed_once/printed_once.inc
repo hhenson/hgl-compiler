@@ -19,7 +19,7 @@ fn noted(wiring: &mut Wiring, x: Wire<i64>) -> Wire<i64> {
             let _ = { let temp3: ::hgl_engine::types::Str = ::hgl_engine::types::Str::from("noted"); crate::core_::debug_print___pack___pack___arguments_const(temp3)? };
             Ok(())
         })();
-        if let Err(fault) = made { wiring.fail(fault); return wiring.replay::<i64>(vec![]); }
+        if let Err(fault) = made { wiring.fail(fault); return wiring.silent::<i64>(); }
     }
     x
 }
@@ -31,9 +31,9 @@ pub fn copied(wiring: &mut Wiring, ended: Wire<bool>, x: Wire<i64>) -> Wire<i64>
             let ended = wiring.outer(ended);
             let x = wiring.outer(x);
             let mut last = wiring.held(last);
-            last = { let Some(_graph) = wiring.enter_graph(crate::m::at(16)) else { return wiring.replay::<i64>(vec![]); }; crate::m::wired(wiring, x) };
+            last = { let Some(_graph) = wiring.enter_graph(crate::m::at(16)) else { return wiring.silent::<i64>(); }; crate::m::wired(wiring, x) };
             if wiring.failure().is_some() {
-                return wiring.replay::<i64>(vec![]);
+                return wiring.silent::<i64>();
             }
             wiring.if_else(const { &::hgl_engine::NodeDesc { name: "if", at: crate::m::at(17) } }, ended, |wiring| {
                 let x = wiring.outer(x);
@@ -43,19 +43,19 @@ pub fn copied(wiring: &mut Wiring, ended: Wire<bool>, x: Wire<i64>) -> Wire<i64>
                 let x = wiring.outer(x);
                 let mut last = wiring.held(last);
                 {
-                    if !wiring.continues(2) { return wiring.replay::<i64>(vec![]); }
+                    if !wiring.continues(2) { return wiring.silent::<i64>(); }
                     {
                         #[allow(unused_braces, unused_parens)]
                         let made = (|| -> ::std::result::Result<(), ::hgl_engine::Fault> {
                             let _ = { let temp3: ::hgl_engine::types::Str = ::hgl_engine::types::Str::from("tail"); crate::core_::debug_print___pack___pack___arguments_const_2(temp3)? };
                             Ok(())
                         })();
-                        if let Err(fault) = made { wiring.fail(fault); return wiring.replay::<i64>(vec![]); }
+                        if let Err(fault) = made { wiring.fail(fault); return wiring.silent::<i64>(); }
                     }
                     wiring.reads(last);
-                    let twice = { let Some(_graph) = wiring.enter_graph(crate::m::at(23)) else { return wiring.replay::<i64>(vec![]); }; crate::m::noted(wiring, last) };
+                    let twice = { let Some(_graph) = wiring.enter_graph(crate::m::at(23)) else { return wiring.silent::<i64>(); }; crate::m::noted(wiring, last) };
                     if wiring.failure().is_some() {
-                        return wiring.replay::<i64>(vec![]);
+                        return wiring.silent::<i64>();
                     }
                     twice
                 }
@@ -66,9 +66,9 @@ pub fn copied(wiring: &mut Wiring, ended: Wire<bool>, x: Wire<i64>) -> Wire<i64>
             let x = wiring.outer(x);
             let mut last = wiring.held(last);
             wiring.reads(last);
-            last = { let Some(_graph) = wiring.enter_graph(crate::m::at(19)) else { return wiring.replay::<i64>(vec![]); }; crate::m::wired(wiring, last) };
+            last = { let Some(_graph) = wiring.enter_graph(crate::m::at(19)) else { return wiring.silent::<i64>(); }; crate::m::wired(wiring, last) };
             if wiring.failure().is_some() {
-                return wiring.replay::<i64>(vec![]);
+                return wiring.silent::<i64>();
             }
             {
                 #[allow(unused_braces, unused_parens)]
@@ -76,22 +76,22 @@ pub fn copied(wiring: &mut Wiring, ended: Wire<bool>, x: Wire<i64>) -> Wire<i64>
                     let _ = { let temp3: ::hgl_engine::types::Str = ::hgl_engine::types::Str::from("other"); crate::core_::debug_print___pack___pack___arguments_const_1(temp3)? };
                     Ok(())
                 })();
-                if let Err(fault) = made { wiring.fail(fault); return wiring.replay::<i64>(vec![]); }
+                if let Err(fault) = made { wiring.fail(fault); return wiring.silent::<i64>(); }
             }
             {
-                if !wiring.continues(1) { return wiring.replay::<i64>(vec![]); }
+                if !wiring.continues(1) { return wiring.silent::<i64>(); }
                 {
                     #[allow(unused_braces, unused_parens)]
                     let made = (|| -> ::std::result::Result<(), ::hgl_engine::Fault> {
                         let _ = { let temp3: ::hgl_engine::types::Str = ::hgl_engine::types::Str::from("tail"); crate::core_::debug_print___pack___pack___arguments_const_2(temp3)? };
                         Ok(())
                     })();
-                    if let Err(fault) = made { wiring.fail(fault); return wiring.replay::<i64>(vec![]); }
+                    if let Err(fault) = made { wiring.fail(fault); return wiring.silent::<i64>(); }
                 }
                 wiring.reads(last);
-                let twice = { let Some(_graph) = wiring.enter_graph(crate::m::at(23)) else { return wiring.replay::<i64>(vec![]); }; crate::m::noted(wiring, last) };
+                let twice = { let Some(_graph) = wiring.enter_graph(crate::m::at(23)) else { return wiring.silent::<i64>(); }; crate::m::noted(wiring, last) };
                 if wiring.failure().is_some() {
-                    return wiring.replay::<i64>(vec![]);
+                    return wiring.silent::<i64>();
                 }
                 twice
             }
