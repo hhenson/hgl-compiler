@@ -467,6 +467,7 @@ dependencies = [
  "codespan-reporting",
  "hgl_source",
  "hgl_test_paths",
+ "strsim",
 ]
 
 [[package]]
@@ -733,6 +734,7 @@ dependencies = [
  "hgl_source",
  "hgl_test_paths",
  "hgl_value_rules",
+ "petgraph",
  "proc-macro2",
  "toml",
 ]
@@ -756,6 +758,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "walkdir",
 ]
 
 [[package]]

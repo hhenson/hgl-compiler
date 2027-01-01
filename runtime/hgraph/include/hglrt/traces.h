@@ -17,16 +17,19 @@
 // eval's entry gives it (testing.h, `hold`).
 #pragma once
 
+#include <hglrt/any.h>
 #include <hglrt/failure.h>
 #include <hglrt/scalar.h>
 #include <hglrt/temporal.h>
 #include <hglrt/tenors.h>
+#include <hglrt/tolerance.h>
 #include <hglrt/value_text.h>
 #include <hglrt/values.h>
 
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <source_location>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -181,6 +184,41 @@ struct value_of_cell<std::variant<D, Whole<T>>> {
 
 // ---- Comparison (TST-4) ----------------------------------------------------
 
+/// A comparison with neither option: "data compare exactly", by the language's
+/// equality (OPS-2).
+struct Exactly {
+    void check() const {}
+    template <class T>
+    bool same(const T& left, const T& right) {
+        return eq__T_T(left, right);
+    }
+    [[nodiscard]] std::string said() const { return {}; }
+};
+
+/// A comparison with `abs` or `rel`: each pair of numbers in the data is
+/// compared with them (NUM-4), and all else exactly.
+class Tolerantly {
+  public:
+    Tolerantly(f64 abs, f64 rel, std::source_location where) : within_(abs, rel, where) {}
+    void check() const { within_.check(); }
+    template <class T>
+    bool same(const T& left, const T& right) {
+        return hglrt::detail::close_to(left, right, within_);
+    }
+    [[nodiscard]] std::string said() const { return within_.said(); }
+
+  private:
+    hglrt::detail::Tolerance within_;
+};
+
+/// The options of `left =={abs: abs, rel: rel} right` of two traces, each zero
+/// where it is left out. The comparison checks them, after both operands are
+/// evaluated.
+inline Tolerantly tolerance(f64 abs, f64 rel,
+                            std::source_location where = std::source_location::current()) {
+    return {abs, rel, where};
+}
+
 namespace detail {
 /// Fails a timed trace whose keys do not strictly increase (TST-7). The
 /// catalogue's `trace.key_order` is a source rejection; a key known only as
@@ -324,37 +362,41 @@ std::string name_of(const Recording<T, D>&) {
 
 /// Whether two cells written out are the same: a whole value as a whole
 /// value, and a delta as a delta.
-template <class T, class D>
-bool same_written(const Cell<T, D>& left, const Cell<T, D>& right) {
+template <class T, class D, class Within>
+bool same_written(const Cell<T, D>& left, const Cell<T, D>& right, Within& within) {
     if constexpr (publishes_whole<T>) {
-        return eq__T_T(left, right);
+        return within.same(left, right);
     } else {
         if (left.index() != right.index()) {
             return false;
         }
         if (left.index() == 0) {
-            return eq__T_T(std::get<0>(left), std::get<0>(right));
+            return within.same(std::get<0>(left), std::get<0>(right));
         }
-        return eq__T_T(std::get<1>(left).value, std::get<1>(right).value);
+        return within.same(std::get<1>(left).value, std::get<1>(right).value);
     }
 }
 
 /// Whether a written cell asks for the selected recording's publication
-/// or for a whole value of the recording's held type (TST-5).
-template <class T, class U, class D>
-bool matches(const Cell<T, D>& cell, const Seen<U, D>& seen) {
+/// or for a whole value of the recording's held type (TST-5). `WrittenFirst`
+/// says which of the two is the left operand, which a message names first.
+template <bool WrittenFirst, class T, class U, class D, class Within>
+bool matches(const Cell<T, D>& cell, const Seen<U, D>& seen, Within& within) {
+    const auto same = [&]<class V>(const V& written, const V& recorded) {
+        return WrittenFirst ? within.same(written, recorded) : within.same(recorded, written);
+    };
     if constexpr (publishes_whole<T>) {
-        return eq__T_T(hglrt::detail::published_value<D>(cell), *seen.published);
+        return same.template operator()<D>(hglrt::detail::published_value<D>(cell), *seen.published);
     } else {
         if (cell.index() == 0) {
-            return eq__T_T(std::get<0>(cell), *seen.published);
+            return same.template operator()<D>(std::get<0>(cell), *seen.published);
         }
         if constexpr (std::is_same_v<T, U>) {
             if (!seen.holding) {
                 nothing_held();
             }
             return seen.held != nullptr && seen.held->has_value() &&
-                   eq__T_T(std::get<1>(cell).value, **seen.held);
+                   same.template operator()<T>(std::get<1>(cell).value, **seen.held);
         }
         return false;
     }
@@ -362,19 +404,19 @@ bool matches(const Cell<T, D>& cell, const Seen<U, D>& seen) {
 
 /// TST-4, TST-16: recordings compare published deltas even when their
 /// held types differ. Only a written expectation can ask for a whole value.
-template <class Left, class Right, class T, class U, class D>
-bool same_cell(const Seen<T, D>& left, const Seen<U, D>& right) {
+template <class Left, class Right, class T, class U, class D, class Within>
+bool same_cell(const Seen<T, D>& left, const Seen<U, D>& right, Within& within) {
     constexpr bool left_recorded = std::is_same_v<Left, Recording<T, D>>;
     constexpr bool right_recorded = std::is_same_v<Right, Recording<U, D>>;
     if constexpr (left_recorded && right_recorded) {
-        return eq__T_T(*left.published, *right.published);
+        return within.same(*left.published, *right.published);
     } else if constexpr (left_recorded) {
-        return matches<U>(*right.written, left);
+        return matches<false, U>(*right.written, left, within);
     } else if constexpr (right_recorded) {
-        return matches<T>(*left.written, right);
+        return matches<true, T>(*left.written, right, within);
     } else {
         static_assert(std::is_same_v<T, U>, "two written traces must match the held type");
-        return same_written<T, D>(*left.written, *right.written);
+        return same_written<T, D>(*left.written, *right.written, within);
     }
 }
 
@@ -631,14 +673,17 @@ std::string seen_text(const Seen<T, D>& seen) {
 /// as long after its run's start as the other's, and equal by the language's
 /// equality (OPS-2: a NaN is equal to nothing). "Trailing placeholders have
 /// no effect" (TST-6). A timed trace's instants are read against the run the
-/// other trace is of, where it is one.
-template <class Left, class Right>
-std::optional<std::string> difference(const Left& left, const Right& right) {
+/// other trace is of, where it is one. With a `tolerance`, the data's numbers
+/// are compared with it, and a mismatch of two gives both and the tolerance.
+template <class Left, class Right, class Within = Exactly>
+std::optional<std::string> difference(const Left& left, const Right& right, Within within = {}) {
     // The held C++ type alone loses the distinction between a window and a
     // list (TYPE-11): the two traces' deltas must be one type as well.
     static_assert(std::is_same_v<typename detail::trace_of<Left>::delta,
                                  typename detail::trace_of<Right>::delta>,
                   "hglrt::testing::difference: two traces of one delta type");
+    // NUM-4: a bad option fails for empty traces as well.
+    within.check();
     // TST-4, TST-16: compare two recordings by their recorded instants.
     // Only a written expectation needs the other operand's time origin.
     const auto left_start = detail::start_of(left);
@@ -671,8 +716,8 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
             }
             return differ(other.key, "nothing", detail::seen_text(other));
         }
-        if (!detail::same_cell<Left, Right>(mine, other)) {
-            return differ(mine.key, detail::seen_text(mine), detail::seen_text(other));
+        if (!detail::same_cell<Left, Right>(mine, other, within)) {
+            return differ(mine.key, detail::seen_text(mine), detail::seen_text(other)) + within.said();
         }
     }
     if (ours.size() > both) {
@@ -685,29 +730,32 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
 }
 
 /// TST-4: compare the concrete recording of the branch taken.
-template <class... Left, class... Right>
+template <class... Left, class... Right, class Within = Exactly>
 std::optional<std::string> difference(const TraceChoice<Left...>& left,
-                                      const TraceChoice<Right...>& right) {
-    return std::visit([](const auto& ours, const auto& theirs) { return difference(ours, theirs); },
-                      left.recording, right.recording);
+                                      const TraceChoice<Right...>& right, Within within = {}) {
+    return std::visit(
+        [&](const auto& ours, const auto& theirs) { return difference(ours, theirs, within); },
+        left.recording, right.recording);
 }
 
-template <class... Left, class Right>
-std::optional<std::string> difference(const TraceChoice<Left...>& left, const Right& right) {
-    return std::visit([&](const auto& selected) { return difference(selected, right); },
+template <class... Left, class Right, class Within = Exactly>
+std::optional<std::string> difference(const TraceChoice<Left...>& left, const Right& right,
+                                      Within within = {}) {
+    return std::visit([&](const auto& selected) { return difference(selected, right, within); },
                       left.recording);
 }
 
-template <class Left, class... Right>
-std::optional<std::string> difference(const Left& left, const TraceChoice<Right...>& right) {
-    return std::visit([&](const auto& selected) { return difference(left, selected); },
+template <class Left, class... Right, class Within = Exactly>
+std::optional<std::string> difference(const Left& left, const TraceChoice<Right...>& right,
+                                      Within within = {}) {
+    return std::visit([&](const auto& selected) { return difference(left, selected, within); },
                       right.recording);
 }
 
 /// Whether two traces are the same (TST-4), as `difference` has it.
-template <class Left, class Right>
-bool same(const Left& left, const Right& right) {
-    return !difference(left, right).has_value();
+template <class Left, class Right, class Within = Exactly>
+bool same(const Left& left, const Right& right, Within within = {}) {
+    return !difference(left, right, within).has_value();
 }
 
 // ---- What a trace written out publishes (CEVAL-2, TST-9, TST-16) ---------
