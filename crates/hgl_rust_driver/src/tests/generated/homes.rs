@@ -18,18 +18,18 @@ fn instances_call_the_functions_of_three_modules() {
             include_str!("../../../tests/goldens/homes/money.hgl"),
         ),
         (
-            "desk.hgl",
-            include_str!("../../../tests/goldens/homes/desk.hgl"),
+            "till.hgl",
+            include_str!("../../../tests/goldens/homes/till.hgl"),
         ),
     ];
     let made = record(directory.path(), &files);
     for test in [
         "money::ordered",
-        "desk::folded",
-        "desk::ordered",
-        "desk::given",
-        "desk::wires",
-        "desk::fails",
+        "till::folded",
+        "till::ordered",
+        "till::given",
+        "till::wires",
+        "till::fails",
     ] {
         assert!(made.contains(&format!("test {test}\n")), "{test}\n{made}");
     }

@@ -30,6 +30,7 @@ use crate::graphs::{Piece, Writer, refused, uncarried, unsupported};
 use crate::homes::{Stand, homes};
 use crate::names::{Names, ProgramNames, is_called};
 use crate::nodes;
+use crate::reasons;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
 use crate::{Crate, File, Output, PROGRAM, Test, directory};
 
@@ -297,9 +298,6 @@ fn decline_core_calls(written: &mut [Pieces]) {
     }
 }
 
-/// What is said of a call that would make two crates use each other.
-const BACK: &str = "a specialization that calls back into a crate that uses its own";
-
 /// The first form that `reach` needs and that is not written, of the pieces `written`.
 fn blocked_by(written: &[Pieces], found: &mut Found, reach: &Reach) -> Option<Diagnostic> {
     let reached = |(module, declaration, suffix): &Used| {
@@ -311,7 +309,7 @@ fn blocked_by(written: &[Pieces], found: &mut Found, reach: &Reach) -> Option<Di
 
 /// Gives each instance its home, and makes again the text of those that leave the crate of
 /// their module, of what calls one, and of what another crate now calls. An instance that no
-/// crate can hold is declined ([`BACK`]).
+/// crate can hold is declined ([`reasons::CALLS_BACK`]).
 ///
 /// The homes come from what the pieces call, so the pieces are made first. A call is the
 /// same wherever it is written, so they stay right. The other way, paths that hold in any
@@ -378,14 +376,14 @@ fn find_homes(lowered: &Lowered, names: &mut ProgramNames, written: &mut [Pieces
             }
         }
     }
-    let refused: BTreeMap<usize, usize> = found.refused.into_iter().collect();
+    let declined: BTreeMap<usize, usize> = found.refused.into_iter().collect();
     let pieces = written.iter_mut().flat_map(Pieces::each_mut);
     for (place, piece) in pieces.enumerate() {
-        if let Some(&called) = refused.get(&place) {
+        if let Some(&called) = declined.get(&place) {
             let mut calls = piece.calls.iter();
             let call = calls.find(|(of, _)| Some(of) == used[called].1.as_ref());
             let (_, at) = call.expect("a piece notes each call");
-            piece.reach.broken = Some(unsupported(*at, BACK));
+            piece.reach.broken = Some(refused(*at, &reasons::CALLS_BACK, None));
         } else if again.contains(&place)
             && let (module, Some((_, declaration, suffix))) = &used[place]
         {

@@ -1,4 +1,4 @@
-module desk
+module till
 
 use base::{smaller, applied, wired}
 use money::{Money, money, cheaper}

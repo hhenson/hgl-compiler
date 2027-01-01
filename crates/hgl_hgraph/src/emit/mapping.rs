@@ -32,7 +32,7 @@ impl Emitter<'_> {
         {
             return self.missing_reason(map.at, &reasons::PLAIN_ABSTRACT);
         }
-        let split_refs = hgl_lower::references::map_split_references(
+        let split_refs = hgl_hgraph_plan::references::map_split_references(
             self.program,
             self.instances,
             scope.body,
@@ -41,8 +41,12 @@ impl Emitter<'_> {
         // MAP-2, FN-14, FN-16, TIME-10: an argument given whole or a captured
         // connection that reaches a reference input crosses as `REF<S>`, with
         // a value port beside it where the callback also projects it.
-        let routes =
-            hgl_lower::references::map_references(self.program, self.instances, scope.body, map);
+        let routes = hgl_hgraph_plan::references::map_references(
+            self.program,
+            self.instances,
+            scope.body,
+            map,
+        );
         let name = names::temporary("keyed_map", self.temporary());
         let mut parents = Vec::new();
         let mut runtime_parameters = Vec::new();
@@ -55,8 +59,12 @@ impl Emitter<'_> {
         let mut key_name = String::new();
         // TIME-9a.1: the inputs that say in the child what they were given.
         let mut held_given = Vec::new();
-        let stop_readers =
-            hgl_lower::references::map_stop_readers(self.program, self.instances, scope.body, map);
+        let stop_readers = hgl_hgraph_plan::references::map_stop_readers(
+            self.program,
+            self.instances,
+            scope.body,
+            map,
+        );
         let mut stop_ports = Vec::new();
         let mut stop_bindings = String::new();
         let mut split = Vec::new();

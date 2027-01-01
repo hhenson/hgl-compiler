@@ -18,7 +18,7 @@ pub use call::{
     Argument, Call, Calls, DefaultRead, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass,
     Pending, Scoped, Source, Stop, Target, entries_list,
 };
-pub use collection::{Changes, Collection};
+pub use collection::{Changes, Collection, Move};
 pub use element::{Element, ElementHold};
 pub use format::{
     Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
@@ -137,7 +137,8 @@ impl Statement {
     }
 
     /// What it does: the plan of one that stays typed, where it has one.
-    fn action(&self) -> &StatementKind {
+    /// A target asks this, and not where lowering keeps the plan.
+    pub fn action(&self) -> &StatementKind {
         match (&self.kind, &self.plan) {
             (StatementKind::Typed(_), Some(plan)) => plan,
             (kind, _) => kind,

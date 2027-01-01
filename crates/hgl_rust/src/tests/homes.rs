@@ -7,7 +7,7 @@ use super::{crate_text, holds, module, uses, written};
 
 const BASE: &str = include_str!("../../../hgl_rust_driver/tests/goldens/homes/base.hgl");
 const MONEY: &str = include_str!("../../../hgl_rust_driver/tests/goldens/homes/money.hgl");
-const DESK: &str = include_str!("../../../hgl_rust_driver/tests/goldens/homes/desk.hgl");
+const TILL: &str = include_str!("../../../hgl_rust_driver/tests/goldens/homes/till.hgl");
 
 /// The two programs of #5308: core orders by the `compare_` of the program, and folds by a
 /// function of it. Each instance of core on the way stands in the program's crate.
@@ -54,29 +54,29 @@ test folded { assert reduce(fn(a: i64, b: i64) => a * 10 + b, [1, 2], 0) == 12 }
     assert!(!crate_text(&output, "m").contains("core_reduce"));
 }
 
-/// GEN-2, GEN-16, FN-17: `base` imports neither of the others, and `desk` imports both. What
-/// calls `money` alone stands there, and what calls a function of `desk` in `desk`. An
+/// GEN-2, GEN-16, FN-17: `base` imports neither of the others, and `till` imports both. What
+/// calls `money` alone stands there, and what calls a function of `till` in `till`. An
 /// instance that two modules need is written once.
 #[test]
 fn each_instance_stands_where_all_that_it_calls_can_be_used() {
-    let files = [("base.hgl", BASE), ("money.hgl", MONEY), ("desk.hgl", DESK)];
+    let files = [("base.hgl", BASE), ("money.hgl", MONEY), ("till.hgl", TILL)];
     let (output, said) = written(&files);
     assert_eq!(said, [""; 0]);
     assert!(output.tests.iter().all(|test| test.blocked.is_none()));
-    assert!(uses(&output.crates, "desk", "money") && uses(&output.crates, "desk", "base"));
+    assert!(uses(&output.crates, "till", "money") && uses(&output.crates, "till", "base"));
     // All that `money` calls of `base` stands in `money`.
-    for (name, used) in [("base", "money"), ("base", "desk"), ("money", "base")] {
+    for (name, used) in [("base", "money"), ("base", "till"), ("money", "base")] {
         assert!(!uses(&output.crates, name, used), "{name} uses {used}");
     }
-    assert!(!uses(&output.crates, "money", "desk"));
-    assert!(!uses(&output.crates, "core_", "money") && !uses(&output.crates, "core_", "desk"));
-    let (money, desk) = (crate_text(&output, "money"), crate_text(&output, "desk"));
+    assert!(!uses(&output.crates, "money", "till"));
+    assert!(!uses(&output.crates, "core_", "money") && !uses(&output.crates, "core_", "till"));
+    let (money, till) = (crate_text(&output, "money"), crate_text(&output, "till"));
     // `smaller` of two `Money` is of `money`, which two modules call.
     holds(money, &["pub fn base_smaller_", "crate::base_smaller_"]);
-    holds(desk, &["::money::base_smaller_"]);
-    assert!(!desk.contains("fn base_smaller_"), "{desk}");
-    // `applied` is given a function of `desk`.
-    holds(desk, &["fn base_applied_", "crate::base_applied_"]);
+    holds(till, &["::money::base_smaller_"]);
+    assert!(!till.contains("fn base_smaller_"), "{till}");
+    // `applied` is given a function of `till`.
+    holds(till, &["fn base_applied_", "crate::base_applied_"]);
     // A node of `base` that no module exports, which an instance in another crate wires.
     holds(crate_text(&output, "base"), &["pub fn kept("]);
 }

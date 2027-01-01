@@ -37,6 +37,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Moment, Next, Node, Output, Stage, Stages, Why};
 
 use super::cells::Cells;
+use super::moves::{Written, computed, moves_of};
 use super::repr::{BYTES, Repr};
 use super::{Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
@@ -53,6 +54,8 @@ const SOURCE: &str = "temp6";
 const STAGE: &str = "temp7";
 /// The run's `Cx` in each hook.
 const CONTEXT: &str = "temp4";
+/// The engine's type of a change whose positions are looked up before it is due.
+const LATE: &str = "::hgl_engine::Late";
 /// The number of the first field of a loop. Each loop has two.
 const LOOPS: usize = 8;
 /// How deep the statements of a stage stand.
@@ -66,8 +69,9 @@ enum Publishes {
     Arrival,
     /// The same where the value is a `Vec`. The frame keeps one in an `Option` alone.
     Listed,
-    /// A struct, a tuple or a fixed list: what becomes of each part.
-    Parts(Shape),
+    /// A struct, a tuple or a fixed list: what becomes of each part. `late` says that a
+    /// `yield` computes which part that is, so that what waits can fail (TYPE-16f).
+    Parts { shape: Shape, late: bool },
     /// A set or a dictionary of scalars, whole or as a change.
     Keyed(Keyed),
     /// A dictionary whose entries have parts, in the same way.
@@ -80,7 +84,14 @@ impl Publishes {
         match self {
             Self::Value | Self::Arrival => value.to_owned(),
             Self::Listed => format!("::std::option::Option<{value}>"),
-            Self::Parts(shape) => format!("{}::Change", shape.entry_parts()),
+            Self::Parts { shape, late } => {
+                let change = format!("{}::Change", shape.entry_parts());
+                if *late {
+                    format!("{LATE}<{change}>")
+                } else {
+                    change
+                }
+            }
             Self::Keyed(keyed) => keyed.value("Edit"),
             Self::Entries(of) => {
                 let places = of.shape.places();
@@ -101,7 +112,8 @@ impl Publishes {
             Self::Value => "temp0.write(temp2);".to_owned(),
             Self::Arrival => "temp0.arrive(temp2);".to_owned(),
             Self::Listed => "if let Some(temp2) = temp2 { temp0.arrive(temp2); }".to_owned(),
-            Self::Parts(_) => "temp0.publish(temp2, temp3)?;".to_owned(),
+            Self::Parts { late: false, .. } => "temp0.publish(temp2, temp3)?;".to_owned(),
+            Self::Parts { late: true, .. } => "temp0.publish(temp2.take()?, temp3)?;".to_owned(),
             Self::Keyed(keyed) => either(&keyed.made("Edit"), "replace", "apply"),
             Self::Entries(_) => either(
                 &format!("{COLLECTIONS}::EntriesEdit"),
@@ -173,7 +185,7 @@ pub(super) fn source(
     if output.reference {
         return Piece::left_out(node.at, "a `ref` result");
     }
-    let wired = writer.publishes(output, node.at);
+    let wired = writer.publishes(source, output, node.at);
     writer.refuse_interface();
     writer.refuse_capabilities(node, instance);
     if let Some(refusal) = source.refusal {
@@ -251,7 +263,7 @@ pub(super) fn source(
     let before = if first.is_empty() { "" } else { given.as_str() };
     // TIME-7. All that one evaluation writes of a result with parts is one edit.
     let edit = match &wired.publishes {
-        Publishes::Parts(shape) => format!(
+        Publishes::Parts { shape, .. } => format!(
             "            let mut temp0 = temp0.edit_parts::<{}>(temp4);\n",
             shape.leaves().len()
         ),
@@ -353,8 +365,8 @@ struct Wired {
 }
 
 impl Writer<'_> {
-    /// What the source publishes, for the result `output` at `at`.
-    fn publishes(&mut self, output: &Output, at: Location) -> Wired {
+    /// What `source` publishes, for the result `output` at `at`.
+    fn publishes(&mut self, source: &Stages, output: &Output, at: Location) -> Wired {
         let ty = &output.ty;
         if let Some(shape) = self.shape(ty) {
             if !shape.is_kept() || shape.holds_window() {
@@ -367,7 +379,10 @@ impl Writer<'_> {
             return Wired {
                 value: shape.value(),
                 out: format!("{}::InPlace<{}>", composites::PATH, shape.places()),
-                publishes: Publishes::Parts(shape),
+                publishes: Publishes::Parts {
+                    shape,
+                    late: source.stages.iter().any(looks_up),
+                },
                 result,
                 joined: Some(format!("let temp0 = wiring.parts(temp0);\n    {made}")),
             };
@@ -707,7 +722,18 @@ impl Writer<'_> {
     ) -> String {
         let delta = publication.is_delta();
         match publishes {
-            Publishes::Parts(shape) => self.entry_change(shape, value, DEPTH),
+            Publishes::Parts { shape, late: false } => self.entry_change(shape, value, true, DEPTH),
+            // SOURCE-2, SOURCE-3, TYPE-16f. The positions are evaluated now. One that the
+            // type does not have fails the write, if its time comes.
+            Publishes::Parts { shape, late: true } => {
+                let same = matches!(&value.ty, Type::Delta(of)
+                    if self.shape(of).as_ref() == Some(shape));
+                let change = match moves_of(value).filter(|_| same) {
+                    Some(moves) => self.moves(moves, shape, value, Written::Later, DEPTH),
+                    None => format!("Ok({})", self.entry_change(shape, value, true, DEPTH)),
+                };
+                format!("{LATE}::new({change})")
+            }
             Publishes::Keyed(keyed) => {
                 let held = |ty| Box::new(Repr::Scalar(ty));
                 let (form, repr) = match *keyed {
@@ -760,6 +786,14 @@ impl Writer<'_> {
     }
 }
 
+/// Whether `stage` ends in a `yield` of a change that computes a position or a field.
+fn looks_up(stage: &Stage) -> bool {
+    let Next::Yield { change, .. } = &stage.next else {
+        return false;
+    };
+    moves_of(change).is_some_and(|moves| moves.iter().any(|part| computed(part).is_some()))
+}
+
 /// The loops of the body, by their numbers.
 fn loops(source: &Stages) -> Vec<Loop<'_>> {
     let mut loops = BTreeMap::new();
@@ -797,7 +831,9 @@ fn loop_fields(nth: usize) -> [String; 2] {
 fn in_frame(repr: Option<&Repr>) -> bool {
     match repr {
         Some(Repr::Scalar(ty)) => *ty != BYTES,
-        Some(Repr::Optional(of)) => matches!(**of, Repr::Scalar(_)) && in_frame(Some(of)),
+        Some(Repr::Optional(of) | Repr::Published(of)) => {
+            matches!(**of, Repr::Scalar(_)) && in_frame(Some(of))
+        }
         Some(Repr::Composite) => true,
         _ => false,
     }

@@ -123,3 +123,20 @@ node! {
         }
     }
 }
+
+node! {
+    /// What a quote published, in two digits and two: a part that it gave as its value, one
+    /// that it lost as 7 and another as 0. -1 where it published nothing (END-3).
+    Changed, 10, {}, (q: Group<Quote>) -> i64,
+    |_own, out, _cx| {
+        use composite::Moved::{Given, Kept, Lost};
+        let digits = |part| match part {
+            Given(value) => value,
+            Lost => 7,
+            Kept => 0,
+        };
+        out.write(composite::delta::<Quote>(&q).map_or(-1, |change| {
+            digits(change.first) * 100 + digits(change.rest.first)
+        }));
+    }
+}

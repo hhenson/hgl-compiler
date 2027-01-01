@@ -4,6 +4,13 @@
 use super::{crate_text, holds, module, uses, written};
 use crate::Output;
 
+/// The text of the public function `name` of the crate text `krate`.
+fn function<'a>(krate: &'a str, name: &str) -> &'a str {
+    let from = krate.find(&format!("pub fn {name}(")).expect(name);
+    let text = &krate[from..];
+    &text[..text.find("\n}\n").expect("its end")]
+}
+
 /// The tests that are blocked, each by its name and the form that is not written.
 fn blocked(output: &Output) -> Vec<(&str, Option<&str>)> {
     let tests = output.tests.iter();
@@ -78,7 +85,8 @@ test plain { assert eval outer([1]) == [2] }
     }
 }
 
-/// The driver's `generated::candidates` builds and runs the same files.
+/// The driver's `generated::candidates` builds and runs the same files. Their modules have
+/// names that no other golden has, as the goldens are also checked as one tree (UNIT-1).
 const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/lower.hgl");
 const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/grades.hgl");
 const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/client.hgl");
@@ -96,10 +104,15 @@ fn a_candidate_of_a_module_that_is_not_imported() {
     assert_eq!(said, [""; 0]);
     assert_eq!(output.tests.len(), 4);
     assert_eq!(blocked(&output), [("", None); 0]);
-    assert!(uses(&output.crates, "lower", "grades") && !uses(&output.crates, "grades", "lower"));
-    holds(crate_text(&output, "lower"), &["::grades::score(wiring, x"]);
+    assert!(
+        uses(&output.crates, "scores", "ratings") && !uses(&output.crates, "ratings", "scores")
+    );
+    holds(
+        crate_text(&output, "scores"),
+        &["::ratings::score(wiring, x"],
+    );
 
-    // The crate of `grades` now uses that of `lower`.
+    // The crate of `ratings` now uses that of `scores`.
     let more = GRADES.replacen("{score}", "{score, scored}", 1)
         + "fn here(x: Grade) -> i64 => scored(x)
 test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }
@@ -108,10 +121,10 @@ test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }
     assert_eq!(output.tests.len(), 4);
     assert_eq!(blocked(&output), [("", None); 0]);
     holds(
-        crate_text(&output, "grades"),
+        crate_text(&output, "ratings"),
         &[
-            "fn lower_scored_",
-            "crate::lower_scored_",
+            "fn scores_scored_",
+            "crate::scores_scored_",
             "crate::score(wiring, x",
         ],
     );
@@ -179,7 +192,8 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
 }
 
 /// FILT-2: `not_null` of a scalar writes its output only where the value is not null, so a
-/// null that it drops makes no tick. The driver's `the_candidates_of_core_run` runs it.
+/// null that it drops makes no tick, and it does not invalidate the output. The driver's
+/// `the_candidates_of_core_run` runs it.
 #[test]
 fn a_null_that_is_dropped_writes_nothing() {
     let (output, said) = written(&[(
@@ -198,5 +212,47 @@ fn a_null_that_is_dropped_writes_nothing() {
     assert!(present.contains("temp0.write(temp2);"), "{text}");
     for other in [before, rest] {
         assert!(!other.contains("temp0.write("), "{text}");
+    }
+    // The `invalidate` of a lost input is in the branch before the one that tests for null.
+    assert!(!rest.contains("temp0.invalidate"), "{text}");
+    let (_, tested) = before.rsplit_once("temp0.invalidate").expect(text);
+    assert!(tested.contains("} else {\n"), "{text}");
+}
+
+/// COLL-6, EXPR-21: in value code `in` calls core's candidate for an entry of a list, a member
+/// of a set, a key of a dictionary and an entry of one.
+#[test]
+fn membership_calls_the_candidate_of_each_collection() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m
+const fn listed(x: i64, values: list<i64>) -> bool => x in values
+const fn member(x: str, values: set<str>) -> bool => x in values
+const fn keyed(x: str, values: dict<str, i64>) -> bool => x in values
+const fn paired(x: tuple<str, i64>, values: dict<str, i64>) -> bool => x in values
+",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let (core, m) = (crate_text(&output, "core_"), crate_text(&output, "m"));
+    let text = "::hgl_engine::types::Str";
+    let members = format!("::hgl_engine::collections::Members<{text}>");
+    let entries = format!("::hgl_engine::collections::Entries<{text}, i64>");
+    let pair =
+        format!("::hgl_engine::composite::Both<{text}, ::hgl_engine::composite::Both<i64, ()>>");
+    for (caller, entry, values) in [
+        ("listed", "i64", "::std::vec::Vec<i64>"),
+        ("member", text, members.as_str()),
+        ("keyed", text, entries.as_str()),
+        ("paired", pair.as_str(), entries.as_str()),
+    ] {
+        let body = function(m, caller);
+        let calls: Vec<&str> = body.split("::core_::").skip(1).collect();
+        let [call] = calls[..] else {
+            panic!("one call of core in {body}");
+        };
+        let (callee, _) = call.split_once('(').unwrap();
+        assert!(callee.starts_with("in_"), "{body}");
+        let signature = format!("pub fn {callee}(mut entry: {entry}, mut values: {values}) -> ");
+        assert!(core.contains(&signature), "{signature}\n{core}");
     }
 }
