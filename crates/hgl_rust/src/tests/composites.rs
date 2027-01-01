@@ -415,6 +415,31 @@ fn generic(xs: list<i64?, 2>, i: i64) -> bool => is_null(xs, i)
     assert!(text.contains(".value().cloned()"), "{text}");
 }
 
+/// TIME-1b, ERR-14, GEN-7: a row at an index known as the node runs is read whole by its own
+/// parts, and no guard of its parent is asked for.
+#[test]
+fn a_generic_node_reads_a_whole_row() {
+    let (text, said) = module(
+        "module m
+struct Row<T> {
+    bid: i64
+    note: T
+}
+fn whole<T>(rows: list<Row<T>, 2>, i: i64) -> T {
+    when {
+        var row = rows[i]
+        return row.note
+    }
+}
+fn noted(rows: list<Row<i64?>, 2>, i: i64) -> i64? => whole(rows, i)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert!(text.contains("::read(&"), "{text}");
+    assert!(text.contains("value.unset_read"), "{text}");
+    assert!(!text.contains("::optional("), "{text}");
+}
+
 /// TYPE-16g: an `i64?` given to a nullable field of a change is written. Its null is no update.
 #[test]
 fn a_nullable_field_takes_a_value_that_can_be_null() {
