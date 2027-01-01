@@ -19,11 +19,12 @@ use super::{PartWires, Wire, Wiring};
 use crate::branch::Single;
 use crate::composite::{EntryParts, Group, InPlace};
 use crate::memory::{In, Out, Stamped, Stored};
-use crate::piece::{Cx, Fault, NodeDesc, Piece, Place, WithKeys};
+use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, WithKeys};
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
 use crate::types::Value;
+use crate::views::Edited;
 
 /// A node of this file, for reports.
 const fn desc(name: &'static str) -> NodeDesc {
@@ -124,7 +125,8 @@ impl<K: Key> Piece for Members<K> {
 }
 
 /// One leaf of the member's own entry ([`Wiring::entry_parts`]). It publishes as that
-/// leaf does, so a tick of another part ends here (TIME-1).
+/// leaf does, so a tick of another part ends here (TIME-1), also on another walk at the
+/// same time (TIME-3).
 struct OwnLeaf<P, T>(PhantomData<Follows<P, T>>);
 
 /// Stands for the types of an entry and of one of its leaves.
@@ -137,7 +139,7 @@ registered! {
 impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
     const DESC: &'static NodeDesc = &desc("entry part");
     type Consts = Nth;
-    type In = (InPlace<P>,);
+    type In = (ByLeaf<P>,);
     type Out = T;
 
     fn init(_: &Nth) -> Result<Self, Fault> {
@@ -147,11 +149,13 @@ impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
     fn run(
         &mut self,
         nth: &Nth,
-        (entry,): (In<'_, InPlace<P>>,),
+        ((entry, edited),): ((In<'_, InPlace<P>>, Edited<'_>),),
         out: &mut Out<'_, T>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let leaf = entry.value().and_then(|parts| parts.0.leaf(nth.0));
+        let nth = nth.0;
+        let edited = edited.is_none_or(|leaves| leaves[nth as usize].is_some());
+        let leaf = entry.value().and_then(|parts| parts.0.leaf(nth));
         let leaf = leaf.map(|leaf| {
             let leaf: &Stamped<T> = leaf
                 .downcast_ref()
@@ -159,7 +163,9 @@ impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
             entry.part(leaf)
         });
         match leaf.and_then(|leaf| Some((leaf, leaf.value()?))) {
-            Some((leaf, value)) if leaf.modified() || !out.valid() => out.write(value.clone()),
+            Some((leaf, value)) if (edited && leaf.modified()) || !out.valid() => {
+                out.write(value.clone());
+            }
             Some(_) => {}
             None if out.valid() => out.invalidate(),
             None => {}

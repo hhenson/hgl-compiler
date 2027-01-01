@@ -533,15 +533,20 @@ impl<'a, 'c> Reader<'a, 'c> {
 /// of this type.
 pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
 
+/// The entry of a member as the type of one input, seen beside the leaves of it that a
+/// later walk edited (CTRL-13). There is no value of this type.
+pub(crate) struct ByLeaf<P>(PhantomData<fn(P) -> P>);
+
 /// What keeps other crates from implementing [`Inputs`]: they cannot name the
 /// traits of this module.
 mod sealed {
     use super::{
-        Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
-        Stored, Wire, WithKeys,
+        ByLeaf, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader,
+        Sources, Stored, Wire, WithKeys,
     };
-    use crate::composite::{Group, Placed};
+    use crate::composite::{Group, InPlace, Placed};
     use crate::table::endpoint::{Dict, Key};
+    use crate::views::Edited;
 
     pub trait Sealed {}
 
@@ -588,6 +593,31 @@ mod sealed {
     }
     single!(T, add, woke);
     single!(WithKeys<T>, add_with_keys, heard);
+
+    impl<P: Placed> Input for ByLeaf<P> {
+        type View<'c> = (In<'c, InPlace<P>>, Edited<'c>);
+        type Wire = Wire<InPlace<P>>;
+        type Links = Link<InPlace<P>>;
+
+        fn wire(wire: Self::Wire, to: &mut Edges<'_>) {
+            to.add(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> Self::Links {
+            from.next()
+        }
+
+        fn view<'c>(link: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            // CTRL-2. Without a report this is the first walk, or all of the entry is new
+            // to the reader.
+            let edited = reader.report.and_then(|_| reader.lower.edited(*link));
+            (reader.view(*link), edited)
+        }
+
+        fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+            reader.woke(*link, view.0)
+        }
+    }
 
     impl<T: Stored, const N: usize> Input for Parts<T, N> {
         type View<'c> = [In<'c, T>; N];

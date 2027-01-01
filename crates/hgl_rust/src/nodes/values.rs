@@ -24,7 +24,17 @@ use super::capabilities::Capability;
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
 
-impl Writer<'_> {
+/// Why [`Writer::selected`] gives no call.
+pub(super) enum Uncalled {
+    /// The function is not lowered. The caller declines.
+    Unlowered,
+    /// It does not take what the call gives it. The caller declines.
+    Unfit,
+    /// `may_call` has declined the call already.
+    Declined,
+}
+
+impl<'a> Writer<'a> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
     /// a dictionary of some have the engine's form instead where that is another: they hold
     /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
@@ -804,6 +814,38 @@ impl Writer<'_> {
             self.piece.unimported.push((module, at));
         }
         true
+    }
+
+    /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a
+    /// call of it at `at`: its path, and the function as lowered. `instance` is its position in the instances, and
+    /// `fits` says whether the function takes what the call gives it. The use is noted
+    /// only where there is a call.
+    pub(super) fn selected(
+        &mut self,
+        id: (usize, usize),
+        instance: Option<usize>,
+        at: Location,
+        fits: impl FnOnce(&Self, &Function) -> bool,
+    ) -> Result<(String, &'a Function), Uncalled> {
+        let lowered = self.lowered;
+        let instance = instance.and_then(|made| lowered.instances.at(made));
+        let suffix = instance.map(|made| made.suffix.as_str());
+        let Some(function) = lowered.functions.get(id, suffix) else {
+            return Err(Uncalled::Unlowered);
+        };
+        if !self.may_call(id.0, at) {
+            return Err(Uncalled::Declined);
+        }
+        if !fits(self, function) {
+            return Err(Uncalled::Unfit);
+        }
+        self.piece.uses(
+            (id.0, id.1, function.of.instance.clone()),
+            at,
+            self.names.core,
+        );
+        let path = self.names.path(self.module, id, instance);
+        Ok((path, function))
     }
 
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.

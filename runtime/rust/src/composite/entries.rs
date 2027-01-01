@@ -140,8 +140,8 @@ pub struct Taken<'a> {
     whole: bool,
     now: Time,
     /// On a later walk of one cycle the stamp does not say in which walk a leaf changed.
-    /// CTRL-13. Read one flag per leaf from the source dictionary.
-    edited: Option<&'a mut dyn Iterator<Item = bool>>,
+    /// Each that this walk edited has its stamp from before here.
+    edited: Option<std::slice::Iter<'a, Option<Stamp>>>,
 }
 
 impl<'a> Taken<'a> {
@@ -156,23 +156,20 @@ impl<'a> Taken<'a> {
 
     /// Those that were published or lost at `now`, and where the entry was `edited` by a
     /// later walk, in that walk.
-    pub(crate) fn changed(now: Time, edited: Option<&'a mut impl Iterator<Item = bool>>) -> Self {
+    pub(crate) fn changed(now: Time, edited: Option<&'a [Option<Stamp>]>) -> Self {
         Taken {
             whole: false,
             now,
-            edited: edited.map(|leaves| leaves as &mut dyn Iterator<Item = bool>),
+            edited: edited.map(<[_]>::iter),
         }
     }
 
     /// Whether it takes the next leaf, which has the stamp `time`.
     fn leaf(&mut self, time: Time) -> bool {
-        // CTRL-13, TIME-3. A gathered result may report every leaf even
-        // when a sibling alone changed. Consume one flag even for an old stamp.
-        let touched = self
-            .edited
-            .as_mut()
-            .is_none_or(|leaves| leaves.next() == Some(true));
-        self.whole || (touched && (time == self.now || time == -self.now))
+        let edited = self.edited.as_mut().map(|leaves| leaves.next());
+        // A node can report each leaf where it changed one. The others have older stamps.
+        let edited = edited.is_none_or(|before| before.is_some_and(Option::is_some));
+        self.whole || (edited && (time == self.now || time == -self.now))
     }
 }
 

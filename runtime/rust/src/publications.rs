@@ -18,8 +18,8 @@ pub(crate) struct Publications {
     splits: ByNumber<u32, [News; MOST_SPLITS]>,
 }
 
-fn output(slot: u32, offset: u32) -> u64 {
-    u64::from(slot) << 32 | u64::from(offset)
+fn output<T: Stored>(slot: u32, link: Link<T>) -> u64 {
+    u64::from(slot) << 32 | u64::from(link.offset())
 }
 
 impl Publications {
@@ -29,12 +29,13 @@ impl Publications {
     }
 
     pub(crate) fn record<T: Stored>(&mut self, slot: u32, link: Link<T>, news: News) {
-        self.part(slot, link.offset(), news);
+        self.outputs.insert(output(slot, link), news);
     }
 
     /// The same for a part of an output, at its offset (TYPE-5).
     pub(crate) fn part(&mut self, slot: u32, offset: u32, news: News) {
-        self.outputs.insert(output(slot, offset), news);
+        let part = u64::from(slot) << 32 | u64::from(offset);
+        self.outputs.insert(part, news);
     }
 
     pub(crate) fn split(&mut self, slot: u32, split: usize, news: News) {
@@ -63,16 +64,17 @@ pub(crate) struct Report<'a> {
 
 impl Report<'_> {
     pub(crate) fn output<T: Stored>(self, link: Link<T>) -> News {
-        self.part(link.offset())
-    }
-
-    /// TIME-3. Look up an individual leaf recorded by its frame offset.
-    pub(crate) fn part(self, offset: u32) -> News {
         self.all
             .outputs
-            .get(&output(self.slot, offset))
+            .get(&output(self.slot, link))
             .copied()
             .unwrap_or(News::None)
+    }
+
+    /// Whether the part of an output at this offset was published or lost.
+    pub(crate) fn part(self, offset: u32) -> bool {
+        let part = u64::from(self.slot) << 32 | u64::from(offset);
+        self.all.outputs.get(&part) == Some(&News::Value)
     }
 
     pub(crate) fn split(self, split: u8) -> News {

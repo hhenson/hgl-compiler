@@ -8,34 +8,10 @@
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
 use crate::composite::{EntryParts, InPlace, Taken};
-use crate::memory::{Link, Stored};
 use crate::piece::{Fault, Place};
-use crate::publications::Report;
 use crate::table::EntryId;
 use crate::table::reads::walked;
-use crate::views::{In, News, Out, Stamp};
-
-/// TIME-3, CTRL-13. Selection and branch copies read the same walk's edits.
-enum LeafEdits<'a, P: EntryParts> {
-    Owned(&'a [Option<Stamp>]),
-    Member(Report<'a>, Link<InPlace<P>>),
-}
-
-impl<P: EntryParts> LeafEdits<'_, P> {
-    fn touched(&self, nth: u32) -> bool {
-        match self {
-            // Even an equal write saves the edited leaf's initial stamp.
-            Self::Owned(parts) => parts[nth as usize].is_some(),
-            Self::Member(report, result) => {
-                let mut touched = false;
-                InPlace::<P>::parts(*result, Some(nth), &mut |offset, _| {
-                    touched = report.part(offset) == News::Value;
-                });
-                touched
-            }
-        }
-    }
-}
+use crate::views::{In, News, Out};
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
     /// TIME-3, TIME-10. Did the latest evaluation touch this leaf of a published entry?
@@ -43,7 +19,7 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         self.slots().look(entry.slot).news == News::Value
             && self
                 .edited(entry.slot)
-                .is_none_or(|edits| edits.touched(nth))
+                .is_none_or(|leaves| leaves[nth as usize].is_some())
     }
 
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
@@ -56,20 +32,6 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
             Some(whole.map(|whole| (self.key(at), whole)))
         });
         entries.collect()
-    }
-
-    /// On the first walk stamps suffice. A whole owned write takes every leaf.
-    fn edited(&self, at: u32) -> Option<LeafEdits<'_, P>> {
-        match &self.store {
-            Store::Own(dict) if dict.table.again => {
-                let parts = &dict.table.later.visits.get(&at)?.parts;
-                (!parts.is_empty()).then_some(LeafEdits::Owned(parts))
-            }
-            Store::Members(keys, _, result, Some(all)) if keys.again => {
-                Some(LeafEdits::Member(all.frame(at), *result))
-            }
-            _ => None,
-        }
     }
 
     /// Whether each of its entries has a value in every part. It copies no value.
@@ -99,14 +61,10 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         let now = self.now();
         let source = input.delta_source();
         self.retain_by(input, ticked, replace, |to, key, (at, entry)| {
-            let mut leaves;
             let mut taken = if replace {
                 Taken::whole(now)
             } else {
-                leaves = source
-                    .and_then(|source| source.edited(at))
-                    .map(|edits| (0..P::LEAVES).map(move |nth| edits.touched(nth)));
-                Taken::changed(now, leaves.as_mut())
+                Taken::changed(now, source.and_then(|source| source.edited(at)))
             };
             to.change_parts(key, entry.0.passed(&mut taken));
         })
@@ -488,7 +446,7 @@ mod tests {
             let book = copy.inside();
             let edited = book.edited(book.slots().member(&7).unwrap());
             let edited =
-                edited.map(|leaves| (0..2).map(|nth| leaves.touched(nth)).collect::<Vec<_>>());
+                edited.map(|leaves| leaves.iter().map(Option::is_some).collect::<Vec<_>>());
             (edited, In::new(&copy, now).wholes().unwrap())
         };
         cycle(&mut source, 1, |out| whole(out, 7, (1, 3)));

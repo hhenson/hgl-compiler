@@ -145,6 +145,8 @@ pub(crate) struct State<K> {
     /// The dictionaries and whole inputs already seen by this host.
     splits: [Seen; MOST_SPLITS],
     by_key: Vec<Seen>,
+    /// Scratch shared by the members on repeated walks only.
+    publications: Option<Box<Publications>>,
     members: Vec<Member>,
     /// Only for hosts inside a branch. Slot buffers outlive the members.
     member_hosts: Vec<MemberHosts<K>>,
@@ -176,7 +178,7 @@ registered! {
     [K: Key] State<K> {
         Self {
             turn, gathered, walking, changed, begun, there, splits, by_key,
-            members, member_hosts, unseen, slots, due,
+            publications, members, member_hosts, unseen, slots, due,
             look, ended, hints, wakes, wants, failed, unstopped,
         }
     }
@@ -194,6 +196,7 @@ impl<K: Key> State<K> {
             there: [false; MOST_SPLITS],
             splits: [Seen::default(); MOST_SPLITS],
             by_key: Vec::new(),
+            publications: None,
             members: Vec::new(),
             member_hosts: Vec::new(),
             unseen: Vec::new(),
@@ -397,6 +400,8 @@ pub(crate) struct Template<K> {
     pub(crate) sources: Box<[Source]>,
     /// What is new at a member's result.
     pub(crate) result: Tell,
+    /// The offsets of that result's leaves, if it has parts (TYPE-5).
+    pub(crate) leaves: Box<[u32]>,
     /// Where a member's key lies, if a node reads it.
     pub(crate) key: Option<Off<Node<K, ()>>>,
 }
@@ -415,8 +420,6 @@ struct Turn<'t, K> {
     /// The keys of the result, and the slots of the host.
     keys: &'t mut Table<K>,
     slab: &'t mut Slab,
-    /// TIME-3. The result keeps the members' reports for its readers.
-    publications: &'t mut Option<Box<Publications>>,
     own: &'t mut State<K>,
     /// What the run is given, for the members.
     given: &'t Given,
@@ -540,7 +543,10 @@ impl<K: Key> Template<K> {
     fn gather(&self, turn: &mut Turn<'_, K>, parent: Option<Report<'_>>) {
         self.begin(turn);
         if parent.is_some() {
-            turn.publications.get_or_insert_with(Box::default).clear();
+            turn.own
+                .publications
+                .get_or_insert_with(Box::default)
+                .clear();
         }
         if turn.own.turn == NEVER && !turn.own.member_hosts.is_empty() {
             self.match_members(turn);
@@ -635,7 +641,7 @@ impl<K: Key> Template<K> {
                 own.unseen[slot as usize * self.sources.len() + split] = None;
             }
             if turn.walk != 0
-                && let Some(all) = turn.publications.as_mut()
+                && let Some(all) = &mut own.publications
             {
                 all.split(slot, split, news);
             }
@@ -663,7 +669,7 @@ impl<K: Key> Template<K> {
         look_at(&mut own.look, member, slot);
         if member.live() {
             if turn.walk != 0
-                && let Some(all) = turn.publications.as_mut()
+                && let Some(all) = &mut own.publications
             {
                 all.split(slot, split, news);
             }
@@ -885,7 +891,7 @@ impl<K: Key> Template<K> {
             let node = frame.again().split(at).1;
             Out::new(&mut node.out, now).write(key.clone());
             if turn.walk != 0
-                && let Some(all) = turn.publications.as_mut()
+                && let Some(all) = &mut own.publications
             {
                 all.record(slot, at.link(), News::Value);
             }
@@ -1014,7 +1020,7 @@ impl<K: Key> Template<K> {
             .wanting(slot, &mut own.wants);
         cx.walk = turn.walk;
         if parent.is_some() {
-            cx.publications = turn.publications.as_deref_mut();
+            cx.publications = own.publications.as_deref_mut();
         }
         let failed_stops = turn.given.failed_stops();
         let walked = graph::walk(&self.plan, &mut frame, &mut cx);
@@ -1025,6 +1031,11 @@ impl<K: Key> Template<K> {
         let (news, valid) = (self.result)(&frame.read(), turn.now, cx.report());
         if news != News::None && turn.keys.held(slot) {
             turn.keys.note(slot, news, valid);
+            // CTRL-13. A stamp of this cycle does not say which walk gave it.
+            if let Some(report) = cx.report() {
+                let edited = self.leaves.iter().map(|leaf| report.part(*leaf));
+                turn.keys.note_parts(slot, edited);
+            }
             own.changed = true;
         }
         let key = turn.keys.key(slot);
@@ -1256,7 +1267,7 @@ impl<K: Key, V: Stored> Host<K, V> {
 
         let (own, saved) = (&mut node.own, &mut spare.own);
         let (out, empty) = (node.out.inside_mut(), spare.out.inside_mut());
-        let (keys, slab, publications) = out.members();
+        let (keys, slab) = out.members();
         for slot in 0..own.members.len() as u32 {
             if slab.holds(slot) {
                 if let Some(hosts) = own.member_hosts.get_mut(slot as usize)
@@ -1270,7 +1281,7 @@ impl<K: Key, V: Stored> Host<K, V> {
         }
         if own.turn != NEVER {
             keys.reset();
-            if let Some(all) = publications {
+            if let Some(all) = &mut own.publications {
                 all.clear();
             }
             // Enclosing members have released their upward handles before
@@ -1299,6 +1310,7 @@ impl<K: Key, V: Stored> Host<K, V> {
         swap(&mut own.due, &mut saved.due);
         swap(&mut own.hints, &mut saved.hints);
         swap(&mut own.wants, &mut saved.wants);
+        swap(&mut own.publications, &mut saved.publications);
     }
 
     /// What the steps of a turn work on.
@@ -1310,7 +1322,7 @@ impl<K: Key, V: Stored> Host<K, V> {
         cx: &Cx<'t>,
     ) -> Turn<'t, K> {
         let now = cx.now();
-        let (keys, slab, publications) = dict.members();
+        let (keys, slab) = dict.members();
         let (mut found, mut splits): (_, Splits<'t>) = ([None; MOST_SPLITS], [None; MOST_SPLITS]);
         for (split, find) in self.template.splits.iter().enumerate() {
             found[split] = find(&host, now);
@@ -1325,7 +1337,6 @@ impl<K: Key, V: Stored> Host<K, V> {
             splits,
             keys,
             slab,
-            publications,
             own,
             given: cx.given(),
         }
@@ -1357,7 +1368,7 @@ impl<K: Key, V: Stored> Host<K, V> {
             out.publish();
             news = News::Value;
         }
-        let (keys, ..) = out.inside().members();
+        let (keys, _) = out.inside().members();
         if settles {
             keys.publish();
         }
@@ -1398,7 +1409,7 @@ impl<K: Key, V: Stored> Called for Host<K, V> {
             Job::Mesh(frame, path) => {
                 let Node { out, own } = frame.split(self.at).1;
                 let slot = path[0].1;
-                let (_, slab, _) = out.inside_mut().members();
+                let (_, slab) = out.inside_mut().members();
                 crate::mesh::wake(&self.template.plan, slab.one(slot).0, &path[1..]);
                 own.due.add(slot);
             }
