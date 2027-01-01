@@ -16,6 +16,11 @@ pub(super) type ReplayStep = (Tested, Option<(usize, usize)>);
 /// Log position before the test and the path that led to it.
 pub(super) type ReplayPath = (usize, Vec<ReplayStep>);
 
+/// The end of the chain of a requirement that has no answer (GEN-15b): the
+/// step that asks it, with the candidate asking, and the requirement itself.
+/// One step alone is the requirement the whole test began at.
+pub(super) type UntoldPath = Vec<ReplayStep>;
+
 /// GEN-16f: children are shared across visits to the same remaining
 /// candidates. Each incoming edge retains its own candidate chain.
 #[derive(Clone, Debug, PartialEq)]
@@ -216,8 +221,8 @@ struct SolverProgress {
     /// Negated repeats, direct ties and replay flips in this reading
     /// (GEN-16e–f). The count keeps independent checks apart.
     cycles: u32,
-    /// How many of `cycles` a replay found (`flip_check`, GEN-10,
-    /// GEN-16), which no answer of a condition takes back.
+    /// How many of `cycles` a replay of an order test found (GEN-47),
+    /// which no answer of a condition takes back.
     flips: u32,
     /// The candidate for which the admission underway is not told, where
     /// that is for this compiler and not for what the call leaves open
@@ -568,8 +573,13 @@ pub(in crate::values) struct Solver {
     /// verdict to force: true for the counted way, false for the
     /// left-out way (GEN-10, GEN-16). The repeat can be met again on
     /// another way of the same test; the whole run reads one way, so
-    /// each meeting is forced alike.
+    /// each meeting is forced alike. `None` while speculating is the run
+    /// that reads every repeat as an ordinary test does, to find whether
+    /// the answer needs a requirement in `withheld`.
     flip_verdict: Option<(Tested, bool)>,
+    /// While speculating, the requirements found to have no answer, each
+    /// left untold where the run comes to it (GEN-15b).
+    withheld: Rc<Vec<UntoldPath>>,
     /// While speculating, each requirement's test's verdict, with the
     /// chain of requirements it stands under, for `flip_check`
     /// to pair the two ways (GEN-10, GEN-16). The chain tells a
@@ -1251,28 +1261,41 @@ pub(super) struct FlipRecord {
 }
 
 impl FlipRecord {
-    /// GEN-10 and GEN-16 pair verdicts by their exact requirement chain.
-    /// Only tests at or below the repeat's depth can flip the whole test.
-    pub(super) fn flips(&self, left_out: &[ReplayVerdict], counted: &[ReplayVerdict]) -> bool {
+    /// The requirements that hold with the repeat left out and do not
+    /// hold with it counted, so have no answer (GEN-10g, GEN-16f).
+    /// Verdicts are paired by their exact requirement chain, and only
+    /// tests at or below the repeat's depth are on the way to it. Where
+    /// the whole test itself flips, its path alone is given.
+    pub(super) fn flipped(
+        &self,
+        left_out: &[ReplayVerdict],
+        counted: &[ReplayVerdict],
+    ) -> Vec<UntoldPath> {
         // Compare each pair of shared subtrees once. The matching
         // parent has already established the prefix. Its candidate
         // (the edge leading to the child) still has to match.
         let mut pending = vec![(left_out, counted, 0)];
         let mut seen = std::collections::BTreeSet::new();
+        let mut flipped = Vec::new();
         while let Some((left, right, prefix)) = pending.pop() {
             if !seen.insert((left.as_ptr(), right.as_ptr(), prefix)) {
                 continue;
             }
             for a in left {
                 for b in right {
-                    if a.chain.get(prefix..) != b.chain.get(prefix..) {
+                    let path = a.chain.get(prefix..);
+                    if path != b.chain.get(prefix..) {
                         continue;
                     }
                     if a.chain.len() >= self.depth
                         && a.verdict == Some(true)
                         && b.verdict == Some(false)
+                        && let Some(path) = path
                     {
-                        return true;
+                        if a.chain.len() == 1 {
+                            return vec![path.to_vec()];
+                        }
+                        flipped.push(path.to_vec());
                     }
                     if !a.children.is_empty() && !b.children.is_empty() {
                         let next = a.chain.len().saturating_sub(1);
@@ -1281,7 +1304,7 @@ impl FlipRecord {
                 }
             }
         }
-        false
+        flipped
     }
 }
 
@@ -1407,11 +1430,37 @@ impl Solver {
         }
     }
 
-    /// GEN-16f: only a completed replay commits a flip. A direct tie
-    /// still depends on the enclosing condition (GEN-15b).
-    pub(super) fn count_cycle(&mut self, replayed: bool) {
+    /// Records a repeat with no answer. An enclosing condition that does
+    /// not need it takes it back (GEN-15b), unless it is `committed`, as
+    /// the replay of an order test is (GEN-47).
+    pub(super) fn count_cycle(&mut self, committed: bool) {
         self.progress.cycles += 1;
-        self.progress.flips += u32::from(replayed);
+        self.progress.flips += u32::from(committed);
+    }
+
+    /// GEN-15b: whether this run leaves the requirement `testing` untold,
+    /// which counts as a cycle, as a repeat under a `!` does.
+    pub(super) fn withholds(&mut self, testing: &Testing) -> bool {
+        let standing = &self.requirements_testing;
+        let withheld = self.withheld.iter().any(|path| {
+            let Some(((key, _), asking)) = path.split_last() else {
+                return false;
+            };
+            let Some(start) = standing.len().checked_sub(asking.len()) else {
+                return false;
+            };
+            *key == testing.key()
+                && standing[start..]
+                    .iter()
+                    .zip(asking)
+                    .all(|(test, (key, candidate))| {
+                        test.candidate == *candidate && test.key() == *key
+                    })
+        });
+        if withheld {
+            self.count_cycle(false);
+        }
+        withheld
     }
 
     /// The cycles found before a `requires` is read.
@@ -1422,9 +1471,9 @@ impl Solver {
         }
     }
 
-    /// Takes back negated repeats and direct ties found since `mark` by a
-    /// `requires` that has an answer without them (GEN-16e). False where
-    /// none was found, or where a replay rejected a requirement too.
+    /// Takes back the repeats with no answer found since `mark` by a
+    /// `requires` that has an answer without them (GEN-15b). False where
+    /// none was found, or where the replay of an order test rejected too.
     pub(super) fn take_back_cycles(&mut self, mark: CycleMark) -> bool {
         let found = self.progress.cycles > mark.cycles && self.progress.flips == mark.flips;
         if found {
@@ -1699,8 +1748,19 @@ impl Solver {
         Some(ReplayPlan { root, records })
     }
 
-    /// Begins one replay and supplies the verdict of its forced repeat.
-    pub(super) fn begin_replay(&mut self, repeat: Tested, forced: bool) -> ReplayScope {
+    /// The repeats met since the whole test's were taken: those of a run
+    /// that forces none, which can read past a requirement it withholds.
+    pub(super) fn met_repeats(&self) -> Rc<Vec<Rc<FlipRecord>>> {
+        Rc::clone(&self.progress.flip_records)
+    }
+
+    /// Begins one replay with the verdict of its forced repeat, if it
+    /// forces one, and the requirements it leaves untold.
+    pub(super) fn begin_replay(
+        &mut self,
+        forced: Option<(Tested, bool)>,
+        withheld: Rc<Vec<UntoldPath>>,
+    ) -> ReplayScope {
         let scope = ReplayScope {
             speculating: self.speculating,
             answering: self.answering,
@@ -1711,7 +1771,8 @@ impl Solver {
         };
         self.speculating = true;
         self.answering = false;
-        self.flip_verdict = Some((repeat, forced));
+        self.flip_verdict = forced;
+        self.withheld = withheld;
         #[cfg(debug_assertions)]
         {
             self.flip_verdict_stamp = next_stamp();
@@ -1724,6 +1785,7 @@ impl Solver {
     pub(super) fn end_replay(&mut self, scope: ReplayScope) -> Vec<ReplayVerdict> {
         let verdicts = self.flip_run.take().unwrap_or_default();
         self.flip_verdict = None;
+        self.withheld = Rc::default();
         self.speculating = scope.speculating;
         self.answering = scope.answering;
         #[cfg(debug_assertions)]
@@ -1827,7 +1889,9 @@ impl Solver {
             }));
             self.progress.left_out_changed();
         }
-        if !self.speculating
+        // GEN-15b: a run that forces no repeat can come to one that the
+        // whole test never read, and keeps it for `flip_check` too.
+        if (!self.speculating || self.flip_verdict.is_none())
             && !self.answering
             && !self.requirements_testing[earlier + 1..].is_empty()
             && !self
@@ -2248,8 +2312,16 @@ mod tests {
             parent
         };
         let left = [branch([1, 2], 3, true)];
-        assert!(record.flips(&left, &[branch([2, 1], 3, false)]));
-        assert!(!record.flips(&left, &[branch([2, 1], 4, false)]));
+        assert!(
+            !record
+                .flipped(&left, &[branch([2, 1], 3, false)])
+                .is_empty()
+        );
+        assert!(
+            record
+                .flipped(&left, &[branch([2, 1], 4, false)])
+                .is_empty()
+        );
     }
 
     // GEN-16: a speculative false verdict cannot flip the committed true verdict.
@@ -2270,11 +2342,15 @@ mod tests {
         };
         let probe = solver.mark();
         solver.record_verdict(Some((1, chain)), Some(false));
-        assert!(record.flips(&left_out, solver.flip_run.as_ref().unwrap()));
+        assert!(
+            !record
+                .flipped(&left_out, solver.flip_run.as_ref().unwrap())
+                .is_empty()
+        );
         solver.restore(&probe);
         let verdicts = solver.flip_run.unwrap();
         assert_eq!(verdicts, [committed]);
-        assert!(!record.flips(&left_out, &verdicts));
+        assert!(record.flipped(&left_out, &verdicts).is_empty());
     }
 
     // GEN-16: only an admission's own test may name its candidate in a cycle note.
@@ -2326,9 +2402,38 @@ mod tests {
             leaf(vec![(key(0), Some((0, 4))), (key(1), None)], Some(false)),
             leaf(vec![(key(0), None)], Some(false)),
         ];
-        assert!(!record.flips(&left_out, &unrelated));
-        assert!(!record.flips(&left_out, &[leaf(chain.clone(), None)]));
-        assert!(record.flips(&left_out, &[leaf(chain, Some(false))]));
+        assert!(record.flipped(&left_out, &unrelated).is_empty());
+        assert!(
+            record
+                .flipped(&left_out, &[leaf(chain.clone(), None)])
+                .is_empty()
+        );
+        assert!(
+            !record
+                .flipped(&left_out, &[leaf(chain, Some(false))])
+                .is_empty()
+        );
+    }
+
+    // GEN-15b: a requirement is left untold only for the candidate that
+    // asked it, and only while the run that withholds it lasts.
+    #[test]
+    fn a_replay_withholds_a_requirement_of_one_candidate() {
+        let mut solver = Solver::default();
+        let withheld = vec![vec![(key(0), Some((0, 3))), (key(1), None)]];
+        let replay = solver.begin_replay(None, Rc::new(withheld));
+        assert!(!solver.withholds(&testing(1)));
+        let frame = solver.push_test(testing(0));
+        solver.testing_candidate(Some(frame), (0, 4));
+        assert!(!solver.withholds(&testing(1)));
+        assert_eq!(solver.cycles(), 0);
+        solver.testing_candidate(Some(frame), (0, 3));
+        assert!(!solver.withholds(&testing(2)));
+        assert!(solver.withholds(&testing(1)));
+        assert_eq!(solver.cycles(), 1);
+        solver.end_replay(replay);
+        assert!(!solver.withholds(&testing(1)));
+        solver.pop_test();
     }
 
     // GEN-13 and GEN-16: a discarded read restores the counters and repeat records
@@ -2467,7 +2572,7 @@ mod tests {
         // 3. Rebase snapshot, then verify replay verdict, flip_run, root,
         // answering flag, progress counters, and empty `take_repeats`.
         let base2 = solver.snapshot();
-        let replay = solver.begin_replay(key(2), true);
+        let replay = solver.begin_replay(Some((key(2), true)), Rc::default());
         assert_ne!(solver.snapshot(), base2);
         solver.record_verdict(Some((0, vec![(key(2), None)])), Some(true));
         assert_ne!(solver.snapshot(), base2);
