@@ -77,11 +77,6 @@ pub enum Verdict {
     /// The `inject` makes the body a node's, so what holds it is no graph
     /// (FN-2). It is no rejection: [`Owner::Node`] judges it.
     MakesNode,
-    /// The specification does not say. `rule` is the one that leaves it open.
-    Unsettled {
-        /// The rule.
-        rule: &'static str,
-    },
     /// It may not: each rejection that is told, in the order the passes
     /// tell them. There is at least one.
     Refused(Vec<Refusal>),
@@ -220,9 +215,11 @@ impl Injectable {
             (Owner::Source, Out | Scheduler | Alarm) => {
                 refused(Refusal::phase(codes::SOURCE_STATEMENT, "SOURCE-1"))
             }
-            // SOURCE-1 lists what a source injects and what it does not, and
-            // has this in neither list.
-            (Owner::Source, BufferPool) => Verdict::Unsettled { rule: "SOURCE-1" },
+            // No source reads a pool, so it injects none. The code is the one
+            // SOURCE-1 gives for the others that a source does not inject.
+            (Owner::Source, BufferPool) => {
+                refused(Refusal::phase(codes::SOURCE_STATEMENT, "TIME-13"))
+            }
             (Owner::Node | Owner::Source, _) => Verdict::Allowed,
         };
         // A name that is no capability is refused as such wherever it is
@@ -275,12 +272,12 @@ mod tests {
     fn every_owner_judges_every_capability() {
         const OK: &str = "";
         const NODE: &str = "makes a node";
-        const OPEN: &str = "unsettled SOURCE-1";
         const POSITION: &str = "injectable/inject.position RUN-6";
         const UNKNOWN: &str = "injectable/inject.unknown_capability TIME-8";
         const ADAPTOR: &str = "phase/node.in_composition SVC-10";
         const COMPOSED: &str = "phase/node.in_composition FN-17";
         const SOURCE: &str = "phase/source.statement SOURCE-1";
+        const POOL: &str = "phase/source.statement TIME-13";
         const VALUE: &str = "phase/node.in_value_function FN-9";
         const NATIVE: &str = "phase/native.const_inject NATIVE-3";
         const TEST: &str = "phase/test.statement_phase TST-3";
@@ -297,7 +294,7 @@ mod tests {
             (Owner::Node, row(OK, OK, POSITION), OK),
             (
                 Owner::Source,
-                [SOURCE, OK, OK, SOURCE, SOURCE, OK, POSITION, OPEN].map(str::to_string),
+                [SOURCE, OK, OK, SOURCE, SOURCE, OK, POSITION, POOL].map(str::to_string),
                 OK,
             ),
             (Owner::Graph, row(NODE, OK, POSITION), OK),
@@ -330,7 +327,6 @@ mod tests {
         let said = |capability: Injectable, owner| match capability.verdict(owner) {
             Verdict::Allowed => String::new(),
             Verdict::MakesNode => NODE.to_string(),
-            Verdict::Unsettled { rule } => format!("unsettled {rule}"),
             Verdict::Refused(refusals) => {
                 let told = refusals.iter().map(|refusal| {
                     let category = refusal.category.as_str();
