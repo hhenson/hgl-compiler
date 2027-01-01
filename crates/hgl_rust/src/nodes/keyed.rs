@@ -16,7 +16,7 @@ use hgl_lower::code::{Call, Changes, Collection, Part, Pass, Place as To, Step, 
 use hgl_lower::nodes::Role;
 
 use super::repr::Repr;
-use super::{Writer, indent};
+use super::{CLEARED, Writer, indent};
 use crate::collections::{Keyed, PATH};
 use crate::program::place;
 
@@ -249,7 +249,18 @@ impl Writer<'_> {
                 let view = self.view(*input);
                 self.take(format!("{view}.delta()"), "value.unset_read", value.at)
             }
-            Collection::Invalidate(None) => "temp0.invalidate()".to_owned(),
+            Collection::Invalidate(None)
+                if self.publishes_keyed().is_some() || self.publishes_entries().is_some() =>
+            {
+                "temp0.invalidate()".to_owned()
+            }
+            // END-4. The engine bars no later write of a whole value: the node does.
+            Collection::Invalidate(None) if self.clears => {
+                format!("{{ {CLEARED}.set(true); temp0.invalidate() }}")
+            }
+            Collection::Invalidate(None) => {
+                self.missing(value.at, "an `invalidate` of this result here")
+            }
             Collection::Invalidate(Some(key)) => {
                 let keyed = match self.publishes_keyed() {
                     Some(Keyed::Dict(ty, _)) => Some(ty),

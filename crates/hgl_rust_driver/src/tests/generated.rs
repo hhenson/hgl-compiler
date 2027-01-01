@@ -162,7 +162,11 @@ fn ran(directory: &Path, files: &[(&str, &str)]) -> (ExitCode, String) {
 fn record(directory: &Path, files: &[(&str, &str)]) -> String {
     let (status, record) = ran(directory, files);
     // An `ExitCode` has no `==`.
-    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", ExitCode::SUCCESS),
+        "{record}"
+    );
     record
 }
 

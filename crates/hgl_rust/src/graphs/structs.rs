@@ -576,7 +576,8 @@ impl Writer<'_> {
                 let none = format!("::std::option::Option::<{scalar}>::None");
                 return Ok(format!("wiring.replay(vec![(0, {none})])"));
             }
-            let made = self.constant(value, payload, at)?;
+            let plain = value.payload();
+            let made = self.constant(plain.as_ref().unwrap_or(value), payload, at)?;
             return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
         }
         if struct_of(ty).is_some() {

@@ -9,8 +9,8 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, ResultOp,
-    Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Collection, Constant, Effect, Flow, Hold, Otherwise, Over, Pass,
+    ResultOp, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
@@ -20,7 +20,7 @@ use crate::natives::{self, Native};
 use crate::program::place;
 
 use super::repr::{MEMBER, Repr};
-use super::{Writer, indent};
+use super::{CLEARED, Writer, indent};
 
 impl Writer<'_> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
@@ -167,7 +167,16 @@ impl Writer<'_> {
                     };
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
-                    let _ = writeln!(text, "{tab}let temp2 = {value};\n{tab}temp0.{publish};");
+                    let _ = writeln!(text, "{tab}let temp2 = {value};");
+                    if self.clears {
+                        // END-4. It fails at the write, once the value is evaluated.
+                        let at = place(self.lowered, self.module, statement.at);
+                        let _ = writeln!(
+                            text,
+                            "{tab}if {CLEARED}.get() {{ return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", {at})); }}"
+                        );
+                    }
+                    let _ = writeln!(text, "{tab}temp0.{publish};");
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
@@ -1078,6 +1087,34 @@ fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Arg
     args.clone()
         .filter(|(_, a)| !a.last)
         .chain(args.filter(|(_, a)| a.last))
+}
+
+/// END-4. Whether a statement of `block`, or of a block in it, is an `invalidate(out)`.
+/// One inside a value is not looked for: where no other stands beside it, the writer
+/// then refuses it.
+pub(super) fn clears_whole(block: &Block) -> bool {
+    let mut statements = block.statements.iter();
+    statements.any(
+        |statement| match statement.plan.as_deref().unwrap_or(&statement.kind) {
+            StatementKind::Do { value, .. } => matches!(
+                value.collection.as_deref(),
+                Some(Collection::Invalidate(None))
+            ),
+            StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
+                clears_whole(body)
+            }
+            StatementKind::If(choice) => {
+                clears_whole(&choice.then) || choice.otherwise.as_ref().is_some_and(clears_whole)
+            }
+            StatementKind::Switch {
+                cases, otherwise, ..
+            } => {
+                cases.iter().any(|(_, arm)| clears_whole(arm))
+                    || matches!(otherwise, Otherwise::Default(arm) if clears_whole(arm))
+            }
+            _ => false,
+        },
+    )
 }
 
 /// EXPR-18. A loop or conditional may append to a variable of its enclosing

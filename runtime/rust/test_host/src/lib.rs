@@ -484,7 +484,7 @@ fn simulate_with(
         cycled(now - bounds.start, &run);
         done?;
     }
-    run.end().map_err(single)
+    run.finish()
 }
 
 /// The text of what the graph's result, a `T`, published in the cycle that just

@@ -122,6 +122,10 @@ pub struct Given {
     pub(crate) store: Store,
     /// The root currently walking lends its books to every nested graph.
     pub(crate) services: std::cell::RefCell<crate::services::Books>,
+    /// How many nodes failed in their `stop`.
+    failed_stops: Cell<u32>,
+    /// The second of these failures.
+    later_stop: Cell<Option<Box<Failure>>>,
 }
 
 /// The place for the records of a run.
@@ -140,7 +144,30 @@ impl Given {
             log: None,
             store: Store::default(),
             services: Default::default(),
+            failed_stops: Cell::new(0),
+            later_stop: Cell::new(None),
         }
+    }
+
+    /// How many nodes of the run failed in their `stop` so far.
+    pub(crate) fn failed_stops(&self) -> u32 {
+        self.failed_stops.get()
+    }
+
+    /// ERR-17.6. Notes that the `stop` of a node failed. The graphs around it let only
+    /// the first such failure out.
+    pub(crate) fn stop_failed(&self, failure: &Failure) {
+        let before = self.failed_stops.get();
+        self.failed_stops.set(before.saturating_add(1));
+        if before == 1 {
+            self.later_stop.set(Some(Box::new(failure.clone())));
+        }
+    }
+
+    /// Takes the failure of the second `stop` that failed. Its path begins at the graph
+    /// that the node is in.
+    pub(crate) fn later_stop(&self) -> Option<Box<Failure>> {
+        self.later_stop.take()
     }
 
     /// The same for a run in real time, whose cycles come by a

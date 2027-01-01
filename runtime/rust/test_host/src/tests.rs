@@ -78,6 +78,36 @@ impl Piece for Counts {
     }
 }
 
+hgl_engine::stored! { struct Sum {} }
+
+/// Reads two nodes, so that both are in the graph.
+impl Piece for Sum {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "sum",
+        at: at(5),
+    };
+    type Consts = ();
+    type In = (i64, i64);
+    type Out = i64;
+
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Sum {})
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (one, other): (hgl_engine::In<'_, i64>, hgl_engine::In<'_, i64>),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        if let (Some(one), Some(other)) = (one.value(), other.value()) {
+            out.write(one + other);
+        }
+        Ok(())
+    }
+}
+
 fn counts(wiring: &mut Wiring, last: i64) {
     let made = wiring.node::<Counts>(last, ());
     wiring.result(made);
@@ -203,8 +233,9 @@ fn a_command_line_with_no_results_file_is_refused() {
     assert!(refused.unwrap_err().contains("cannot be written"));
 }
 
-/// TST-10, TST-11, ERR-17.6: neither a failed stop nor a panic may pass
-/// raises, even when its code matches. Keep the first failure before cleanup.
+/// TST-10, TST-11, ERR-17.6: neither a stop that fails after another failure nor a panic
+/// may pass raises, even when its code matches. Keep the first failure before cleanup.
+/// CRUN-6: a stop that fails by itself is the failure of the run, and matches.
 #[test]
 fn cleanup_and_panics_cannot_match() {
     let tests = [
@@ -213,6 +244,19 @@ fn cleanup_and_panics_cannot_match() {
             body: |test| {
                 test.raises(1, "demo.stop", |test| {
                     test.eval::<i64>(1, |w| counts(w, -1))
+                })
+            },
+        },
+        Test {
+            name: "stops",
+            body: |test| {
+                test.raises(1, "demo.stop", |test| {
+                    test.eval::<i64>(1, |w| {
+                        let one = w.node::<Counts>(-1, ());
+                        let other = w.node::<Counts>(-3, ());
+                        let sum = w.node::<Sum>((), (one, other));
+                        w.result(sum);
+                    })
                 })
             },
         },
@@ -233,19 +277,25 @@ fn cleanup_and_panics_cannot_match() {
             },
         },
     ];
-    let text = results_of("cleanup", None, &["stop", "both", "panic"], &tests);
+    let text = results_of("cleanup", None, &["stop", "stops", "both", "panic"], &tests);
     assert!(
-        text.contains("failed 0 1 demo.hgl:4: demo.stop, in stop"),
+        text.contains("passed 0") && !text.contains("failed 0"),
         "{text}"
     );
     assert!(
         text.contains(
-            "failed 1 1 demo.hgl:3: demo.past_the_last, in run of `counts`\\ndemo.hgl:4: demo.stop"
+            "failed 1 1 demo.hgl:4: demo.stop, in stop of `counts`\\ndemo.hgl:4: demo.stop, in stop"
         ),
         "{text}"
     );
     assert!(
-        text.contains("failed 2 1 the block raised demo.hgl:2: engine.panic"),
+        text.contains(
+            "failed 2 1 demo.hgl:3: demo.past_the_last, in run of `counts`\\ndemo.hgl:4: demo.stop"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("failed 3 1 the block raised demo.hgl:2: engine.panic"),
         "{text}"
     );
 }
