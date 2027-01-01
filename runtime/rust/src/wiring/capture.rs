@@ -210,7 +210,7 @@ impl Called for Notify {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
             Job::Init(start) => start.make(self.0, ()),
-            Job::Run(..) => return Flow::Ran(readers),
+            Job::Run(..) | Job::Keep(..) => return Flow::Ran(readers),
             Job::Describe(desc) => *desc = Some(self.1),
             Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}
         }

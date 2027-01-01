@@ -7,7 +7,7 @@
 
 use std::any::Any;
 
-use crate::memory::{Link, Lower, Others, Stamped, Stored};
+use crate::memory::{Link, Lower, Stamped, Stored};
 use crate::publications::Report;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::slots::Slots;
@@ -71,12 +71,6 @@ pub(crate) struct Up<'c> {
     /// Whether it stops. Its host may not have seen yet what happened to the
     /// dictionaries in this cycle.
     pub(crate) stops: bool,
-    /// The mesh view at the root of an implementation (MESH-5).
-    pub(crate) mesh: Option<&'c dyn crate::mesh::Access>,
-    /// The enclosing node and the slot of this child, for nested wakes.
-    pub(crate) step: (u32, u32),
-    /// Other frames of the same implementation.
-    pub(crate) others: Option<Others<'c>>,
 }
 
 /// A dictionary that a host splits, as its members see it. A reader knows the
@@ -88,6 +82,10 @@ pub(crate) trait Divided: Send + Sync {
     fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)>;
     /// CTRL-13. The leaves of that entry which a later walk of this cycle edited.
     fn edited(&self, _: u32) -> Edited<'_> {
+        None
+    }
+    /// MESH-5. The mesh itself, which its members have as their first split.
+    fn mesh(&self) -> Option<&dyn crate::mesh::Access> {
         None
     }
 }

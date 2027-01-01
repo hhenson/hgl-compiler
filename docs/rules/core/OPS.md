@@ -76,6 +76,9 @@ hgraph: partial
   equality. Two required `any` are compared as `any`, and any other two as `any?`.
   Declines it for each test or application that sees a declared equality for `any`, or
   for `any?` where that is the type compared (TYPE-8, GEN-8, TST-1, UNIT-14, #4510, #4580).
+- Two required `any` beside an `eq_` or `ne_` of two `any?`: the analyser holds such an
+  argument, and the program compares the two by core's equality when it runs (TYPE-8,
+  GEN-5l, #5766).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -277,7 +280,6 @@ analyser: partial
 - A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates, also where a test makes the instance (TST-1). One of two collections that a test's own declaration writes is settled with the candidates of tests. Tests: `scalar_comparisons`.
 - Left: one of two scalars in the type of a test's own generic declaration is settled by the ordinary candidates (TST-1, #5825).
 - Left: a comparison that a module writes for a generic value parameter, `flag<(1 < 2)>()`, selects a test's candidate where a test calls the function that holds it. TST-26, proposed, keeps the ordinary value (#5706).
-- Left: a `requires` that compares two collections, `requires [N] == ["a"]`, compares their values and selects no declared candidate (GEN-3, #5769).
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial
