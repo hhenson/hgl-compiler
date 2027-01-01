@@ -197,18 +197,6 @@ impl Writer<'_> {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
-                    // SOURCE-4. One that outlives a stage of a source is a field already.
-                    if self.is_field(*local) {
-                        // CTRL-11. In a loop it has what the pass before left. A nullable
-                        // starts each pass as null, and no other is read before it is given.
-                        let from = match value {
-                            Some(value) => self.fitted(value, repr.as_ref(), depth),
-                            None if matches!(repr, Some(Repr::Optional(_))) => "None".to_owned(),
-                            None => continue,
-                        };
-                        let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
-                        continue;
-                    }
                     // EXPR-18. Keep mutable text in one allocation across appends.
                     if ty == crate::graphs::STR && appended.contains(local) {
                         self.buffers.insert(*local);
