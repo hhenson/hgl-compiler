@@ -34,6 +34,8 @@ kinds that are safe as keys.
   null does not stop ([GEN-21c][generics], [GEN-21g][generics]).
 - A member of an enum value from the program's own `getattr_`,
   `side.is_buy` ([GEN-19][generics]).
+- Brackets on a struct from the program's own `getitem_`, `prices[side]`
+  ([GEN-19][generics]).
 - A native signature whose `requires` is written in two equal ways
   ([NATIVE-2][natives], [GEN-3][generics]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
@@ -216,6 +218,32 @@ test reads_a_fill_side_member {
 }
 ```
 
+`FillPrices` has no brackets of the language's. The program's candidate of
+`getitem_` gives it some, with a side as the key. In value code they call it
+at once. Of a connection, as in `filled_at`, the call is lifted and ticks
+with the prices and with the side ([GEN-19][generics], [FN-6][functions]).
+
+```hgl
+# GEN-19: brackets select the program's candidate, by the type of the key.
+struct FillPrices {
+    bought: f64
+    sold: f64
+}
+
+impl const fn getitem_(container: FillPrices, key: FillSide) -> f64 =>
+    if key == FillSide.buy { container.bought } else { container.sold }
+
+/** The price of the side that filled, each time the prices or the side tick. */
+fn filled_at(prices: atomic<FillPrices>, side: FillSide) -> f64 => prices[side]
+
+test reads_a_fill_price_by_side {
+    let prices = FillPrices(bought: 100.5, sold: 99.5)
+    assert prices[.buy] == 100.5
+    assert getitem_(prices, .sell) == 99.5
+    assert eval filled_at(prices: [prices, _], side: [FillSide.buy, FillSide.sell]) == [100.5, 99.5]
+}
+```
+
 ### Checking a native signature
 
 This two-file fixture checks two native signatures. The first declaration in
@@ -276,6 +304,7 @@ no lock file.
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md

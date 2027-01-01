@@ -110,6 +110,7 @@ impl Kind {
                         Some("target/debug/hgl_build_tool"),
                         Some("check-lists" | "check-analyser-layers")
                     ) | (Some("target/debug/hgl"), Some("format"))
+                        | (Some("sh"), Some("scripts/pack/check-std-layout"))
                 )
             }
             _ => false,

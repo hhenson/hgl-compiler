@@ -12,6 +12,7 @@
 #                       and on Linux the lld of the Rust toolchain
 #   *runtime-*          libhglrt with its tests, for ctest
 #   kept-runtime        libhglrt as hgl keeps it, which `hgl-tests packed` unpacks itself
+#   std-source          std at the commit pinned here, which check-std-layout formats
 #   analyser-layers-base  the base's layers.toml, which check-analyser-layers compares with
 #
 # A step for all platforms names none, as in v2. v3 has no Windows host (hgl-ai#2596), and
@@ -35,7 +36,7 @@ inert = [
     "scripts/package-release.sh", "scripts/release-body.sh", "scripts/release-provenance.sh",
     "scripts/release-tap.sh", "scripts/tap-app-token.sh", "scripts/test-workspace.sh",
     "scripts/tests/**",
-    "scripts/pack/keep-doc-test", "scripts/pack/keep-runtime",
+    "scripts/pack/check-std-layout", "scripts/pack/keep-doc-test", "scripts/pack/keep-runtime",
     # #5141: standalone Rust engine tests. Name files so additions still run the native gates.
     "runtime/rust/tests/counts.rs",
     "runtime/rust/tests/counts/activity.rs",
@@ -100,6 +101,12 @@ sha256 = "56e05531ee8994124eeb498d0e6a5e1c3b9d4fccbecdf555fe266631368fb55f"
 name = "doctest"
 url = "https://codeload.github.com/doctest/doctest/tar.gz/refs/tags/v2.5.3"
 sha256 = "174ebc4e769928959614789c5b4e9c3d0a0f81a62bb608756b127bfebfb21331"
+
+# The std that `check-std-layout` of tests.toml formats (#4690). Its folder has the commit's name.
+[[source]]
+name = "std"
+url = "https://codeload.github.com/hhenson/hgl_std/tar.gz/9dd49be6a9cd70f1148ffad2683b7c8581093260"
+sha256 = "45bee92c292b6a0c7e918b43780e123f6b3a9b8a551ed5c68d19895b5d35bb6d"
 
 # Optional compiler launchers. The builder stages only its platform's archive.
 [[source]]
@@ -217,7 +224,8 @@ paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
-    "examples/order-validation/desk_cap.hgl",
+    "docs/cheat-sheet/not_yet_run.hgl", "examples/order-validation/desk_cap.hgl",
+    "examples/positions/README.md",
     "examples/pricing/opening_scale.hgl", "examples/pricing/pricing.hgl",
 ]
 # Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
@@ -323,6 +331,21 @@ memcap_gb = 12
 time = "60m"
 parser = "cargo"
 needs = ["tool:cargo", "tool:git", "tool:tar"]
+
+# The pinned std for `check-std-layout`, as a test host has no network.
+[[step]]
+name = "std-source"
+compile = "build"
+run = 'tar -czf "$HGL_AI_BUILD_DIR/std-source.tar.gz" -C "$HGL_AI_SOURCE_STD" hgl_std-9dd49be6a9cd70f1148ffad2683b7c8581093260'
+platforms = ["linux", "macos"]
+artifacts = ["$HGL_AI_BUILD_DIR/std-source.tar.gz"]
+cargo_group = "std-source"
+parallel_safe = true
+memory_per_job_mib = 256
+memcap_gb = 2
+time = "5m"
+parser = "lines"
+needs = ["tool:tar", "source:std"]
 
 # --- The SDK and the runtime library ---
 # The SDK for the tests, and what the steps below share. `with-sdk` is for the tester,

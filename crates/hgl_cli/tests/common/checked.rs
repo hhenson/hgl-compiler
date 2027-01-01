@@ -42,7 +42,7 @@ use hgl_driver::tree::SourcePath;
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
 use walkdir::WalkDir;
 
-use super::common::workspace;
+use super::common::{copy_directory, workspace};
 use super::markdown::{markdown, markdown_in, read_text};
 use super::rules::{rule_parts, rule_shaped, rules_defined};
 
@@ -776,19 +776,6 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
         }
     }
     problems
-}
-
-/// Copies every file under `from` to the same place under `to`.
-fn copy_directory(from: &Path, to: &Path) {
-    for entry in WalkDir::new(from) {
-        let entry = entry.expect("a directory entry");
-        let target = to.join(entry.path().strip_prefix(from).expect("under the root"));
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&target).expect("a directory of the copy");
-        } else {
-            fs::copy(entry.path(), &target).expect("a file of the copy");
-        }
-    }
 }
 
 /// Item 4, and the document's own links: each word of its prose that has

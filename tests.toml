@@ -106,12 +106,38 @@ parser = "cargo"
 needs = ["tool:tar"]
 
 # Hold the examples to the layout of `hgl format` (#4659). `test-changed` starts only for
-# a change under crates/; this one starts for a change of the examples alone.
+# a change under crates/; this one starts for a change of the examples alone, and for one of
+# the code that decides the layout.
 [[step]]
 name = "check-examples-layout"
 on = ["workflow-dispatch"]
-paths = ["examples/**"]
+paths = [
+    "examples/**",
+    "crates/hgl_format/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_source/src/**", "crates/hgl_manifest/src/**",
+    "crates/hgl_cli/src/format.rs", "crates/hgl_cli/src/project.rs",
+]
 run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run target/debug/hgl format --check examples"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 8
+time = "10m"
+parser = "lines"
+needs = ["tool:tar"]
+
+# Format std, at the commit that `std` of recipe.toml pins, without damage (#4690). Its own
+# repository decides when its sources take the layout, so this does not ask that they have it.
+[[step]]
+name = "check-std-layout"
+on = ["nightly", "workflow-dispatch"]
+paths = [
+    "recipe.toml", "tests.toml", "scripts/pack/check-std-layout",
+    "crates/hgl_format/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_source/src/**", "crates/hgl_manifest/src/**",
+    "crates/hgl_cli/src/format.rs", "crates/hgl_cli/src/project.rs",
+]
+run = "tar -xf artifacts/test-programs/test-programs.tar.gz && ./hgl-tests packed run sh scripts/pack/check-std-layout ../artifacts/std-source/std-source.tar.gz"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 3072
@@ -775,8 +801,31 @@ needs = ["tool:tar"]
 [[step]]
 name = "pr-check-examples-layout"
 on = ["pull-request"]
-paths = ["examples/**"]
+paths = [
+    "examples/**",
+    "crates/hgl_format/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_source/src/**", "crates/hgl_manifest/src/**",
+    "crates/hgl_cli/src/format.rs", "crates/hgl_cli/src/project.rs",
+]
 run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request run target/debug/hgl format --check examples"
+parallel_safe = true
+memory_per_job_mib = 448
+job_budget_mib = 3072
+memcap_gb = 8
+time = "10m"
+parser = "lines"
+needs = ["tool:tar"]
+
+[[step]]
+name = "pr-check-std-layout"
+on = ["pull-request"]
+paths = [
+    "recipe.toml", "tests.toml", "scripts/pack/check-std-layout",
+    "crates/hgl_format/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_source/src/**", "crates/hgl_manifest/src/**",
+    "crates/hgl_cli/src/format.rs", "crates/hgl_cli/src/project.rs",
+]
+run = "tar -xf artifacts/pr-test-programs/pr-test-programs.tar.gz && ./hgl-tests packed --pull-request run sh scripts/pack/check-std-layout ../artifacts/std-source/std-source.tar.gz"
 parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 3072

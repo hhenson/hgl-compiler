@@ -55,6 +55,8 @@ missing or of any length, and are totalled too.
   in a fixed-size batch ([FN-1][functions], [MAP-7](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `reading_changes` compares two growing batches up to the length of the
   shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
+- `changes_from_pair` gives a live fixed-size pair to the growing `list<i64>`
+  input of `reading_changes` ([TYPE-10][types], [GEN-5d][generics]).
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
   supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).

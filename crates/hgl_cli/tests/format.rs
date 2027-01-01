@@ -7,8 +7,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use common::{PROGRESS, hgl, scratch, text, workspace, write};
-use walkdir::WalkDir;
+use common::{PROGRESS, copy_directory, hgl, scratch, text, workspace, write};
 
 const UGLY: &str = "module m\nconst fn f( a:i64 )->i64 {\nreturn a+1\n}\n";
 const NEAT: &str = "module m\nconst fn f(a: i64) -> i64 {\n    return a + 1\n}\n";
@@ -306,22 +305,15 @@ fn the_examples_have_the_layout() {
 /// Copies an example to a scratch directory named `name`.
 fn copied(example: &Path, name: &str) -> PathBuf {
     let to = scratch(name);
-    for entry in WalkDir::new(example) {
-        let entry = entry.expect("a directory entry");
-        let path = to.join(entry.path().strip_prefix(example).unwrap());
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(path).unwrap();
-        } else {
-            fs::copy(entry.path(), path).unwrap();
-        }
-    }
+    copy_directory(example, &to);
     to
 }
 
 /// What `hgl test .` prints in `directory` with no target: the outcome of each
 /// rejection case, and each case that a target would run. The line of a case
 /// may move, so the digits after a file's name are left out. The error is what
-/// it prints where it rejects the sources.
+/// it prints where it gives no such report: it rejects the sources, or fails
+/// before it has checked them.
 fn cases(directory: &Path) -> Result<(Option<i32>, String), String> {
     let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
         .current_dir(directory)
@@ -329,16 +321,29 @@ fn cases(directory: &Path) -> Result<(Option<i32>, String), String> {
         .env(PROGRESS, "off")
         .output()
         .expect("the hgl binary runs");
-    if !matches!(output.status.code(), Some(0 | 2)) {
+    let report = text(&output.stdout);
+    let last = report.lines().last().unwrap_or_default();
+    // With no target, status 2 is right only for cases that need one (TST-15).
+    let reported = match output.status.code() {
+        Some(0) => {
+            last == "executable cases: none selected"
+                || last == "no case was selected: this run shows nothing"
+        }
+        Some(2) => {
+            last.starts_with("executable cases: ")
+                && last.ends_with(" not run: no target was given to run a test on")
+        }
+        _ => false,
+    };
+    if !reported {
         return Err(format!(
-            "{}\n{}{}",
+            "{}\n{report}{}",
             output.status,
-            text(&output.stdout),
             text(&output.stderr)
         ));
     }
     let mut shown = String::new();
-    for (number, part) in text(&output.stdout).split(".hgl:").enumerate() {
+    for (number, part) in report.split(".hgl:").enumerate() {
         let part = if number == 0 {
             part
         } else {
@@ -366,7 +371,7 @@ fn an_example_checks_the_same_in_another_layout() {
         let copy = copied(example, &format!("layouts/{name}"));
         let before = match cases(&copy) {
             Ok(before) => before,
-            Err(rejected) => return Some(format!("{name} is rejected as it is: {rejected}")),
+            Err(problem) => return Some(format!("{name} gives no report as it is: {problem}")),
         };
         inside(&copy, &["--width", "60", "."], 0);
         match cases(&copy) {
