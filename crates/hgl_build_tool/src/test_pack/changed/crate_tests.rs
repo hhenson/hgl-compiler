@@ -163,8 +163,8 @@ fn test_items(tokens: TokenStream, found: &mut Vec<RangeInclusive<usize>>) {
 }
 
 /// The changed modules of each library or binary of the pack, by its index.
-/// None are named where a program's modules cannot be followed: its tests then
-/// keep the order of the listing.
+/// None are named where no changed file is in a module that the walk could
+/// follow: the tests of the program then keep the order of the listing.
 pub(super) fn changed_modules(
     source: &Path,
     pack: &Pack,
@@ -192,31 +192,28 @@ pub(super) fn changed_modules(
         if edited.is_empty() {
             continue;
         }
-        match selection::modules(source, &krate.join(root)) {
-            Ok(modules) => {
-                let mut near = Vec::new();
-                for path in edited {
-                    if let Some(module) = modules.get(path) {
-                        owned.insert(path);
-                        if !module.test {
-                            near.push(module.path.clone());
-                        }
-                    }
-                }
-                if !near.is_empty() {
-                    changed.insert(index, near);
+        let modules = selection::known_modules(source, &krate.join(root));
+        let mut near = Vec::new();
+        for path in &edited {
+            if let Some(module) = modules.files.get(*path) {
+                owned.insert(*path);
+                if !module.test {
+                    near.push(module.path.clone());
                 }
             }
-            Err(error) => {
-                eprintln!("{}: its tests are in no order: {error}", program.id());
-                unresolved.push((index, edited));
-            }
+        }
+        if !near.is_empty() {
+            changed.insert(index, near);
+        }
+        if let Some(error) = modules.error {
+            eprintln!("{}: not all its modules are known: {error}", program.id());
+            unresolved.push((index, edited));
         }
     }
     // Another program of the crate can own each of the files.
     for (index, edited) in unresolved {
         if edited.iter().any(|path| !owned.contains(path)) {
-            changed.insert(index, Vec::new());
+            changed.entry(index).or_default();
         }
     }
     changed
@@ -338,7 +335,8 @@ mod tests {
         assert!(!replaces(text, 7, 1, "fn f<A, C>(\n"));
     }
 
-    /// A module that the walk cannot follow leaves the crate its tests.
+    /// A module that the walk cannot follow leaves the crate its tests, and
+    /// the other modules their places.
     #[test]
     fn a_program_with_unknown_modules_keeps_its_tests() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -347,9 +345,13 @@ mod tests {
         fs::create_dir_all(&src)?;
         fs::write(
             src.join("lib.rs"),
-            "#[cfg_attr(unix, path = \"a.rs\")]\nmod odd;\nmod values;",
+            "#[cfg_attr(unix, path = \"a.rs\")]\nmod odd;\nmod values;\n\
+             #[cfg(test)]\nmod helpers;\n#[cfg(test)]\nmod both;\n\
+             #[path = \"both.rs\"]\nmod again;",
         )?;
-        fs::write(src.join("values.rs"), "pub fn f() {}")?;
+        for name in ["a.rs", "values.rs", "helpers.rs", "both.rs"] {
+            fs::write(src.join(name), "pub fn f() {}")?;
+        }
         fs::write(src.join("main.rs"), "fn main() {}")?;
         let program = |kind: &str, root: &str| Program {
             crate_dir: "crates/sample".into(),
@@ -361,22 +363,30 @@ mod tests {
             kind: crate::test_pack::Kind::Full,
             programs: vec![program("bin", "src/main.rs"), program("lib", "src/lib.rs")],
         };
-        for (path, index) in [("values.rs", 1), ("main.rs", 0)] {
-            let file = ChangedFile {
-                edits_source: true,
-                ..ChangedFile::default()
-            };
-            let changed = changed_modules(
-                &source,
-                &pack,
-                &ChangedFiles::from([(src.join(path), file)]),
-            );
-            let near = if index == 0 {
-                vec![Vec::new()]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(changed, BTreeMap::from([(index, near)]), "{path}");
+        let values = || vec![vec!["values".to_owned()]];
+        for (paths, expected) in [
+            (&["values.rs"][..], Some((1, values()))),
+            (&["main.rs"][..], Some((0, vec![Vec::new()]))),
+            // The file of the module that the walk could not follow.
+            (&["a.rs"][..], Some((1, Vec::new()))),
+            (&["a.rs", "values.rs"][..], Some((1, values()))),
+            // A module of tests alone is no source of the crate.
+            (&["helpers.rs"][..], None),
+            // One that is also compiled outside the tests is.
+            (&["both.rs"][..], Some((1, vec![vec!["again".to_owned()]]))),
+        ] {
+            let files: ChangedFiles = paths
+                .iter()
+                .map(|path| {
+                    let file = ChangedFile {
+                        edits_source: true,
+                        ..ChangedFile::default()
+                    };
+                    (src.join(path), file)
+                })
+                .collect();
+            let changed = changed_modules(&source, &pack, &files);
+            assert_eq!(changed, BTreeMap::from_iter(expected), "{paths:?}");
         }
         Ok(())
     }

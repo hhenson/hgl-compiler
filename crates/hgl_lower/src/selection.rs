@@ -927,7 +927,7 @@ fn bound_going_on(statements: &[Stmt], value: Option<&Expr>, bound: &mut Vec<Loc
         Node::Statement(statement) => {
             bound.extend(match statement {
                 Stmt::Declare { local, .. } | Stmt::Assign { local, .. } => Some(*local),
-                Stmt::AssignPlace { place, .. } => place.place_root().local_read(),
+                Stmt::AssignPlace { place, .. } => place.assigned_root().local_read(),
                 _ => None,
             });
             true

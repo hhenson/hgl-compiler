@@ -290,11 +290,29 @@ pub(super) fn cfg_test(meta: &syn::Meta) -> bool {
             .is_ok_and(|it| needs_test(&it))
 }
 
-/// The source files of the program with this root.
-pub(super) fn modules(source: &Path, root: &Path) -> Result<BTreeMap<PathBuf, Module>> {
-    let mut modules = BTreeMap::new();
-    collect(source, root, true, Module::default(), &mut modules)?;
-    Ok(modules)
+/// The modules that a walk from a program's root found.
+#[derive(Default)]
+pub(super) struct Modules {
+    pub(super) files: BTreeMap<PathBuf, Module>,
+    /// The first module that could not be followed. Those beside it are in
+    /// `files` all the same.
+    pub(super) error: Option<Box<dyn std::error::Error>>,
+}
+
+/// The source files of the program with this root. An error where one of its
+/// modules cannot be followed.
+fn modules(source: &Path, root: &Path) -> Result<BTreeMap<PathBuf, Module>> {
+    let Modules { files, error } = known_modules(source, root);
+    error.map_or(Ok(files), Err)
+}
+
+/// The source files of the program with this root, as far as they are known.
+pub(super) fn known_modules(source: &Path, root: &Path) -> Modules {
+    let mut modules = Modules::default();
+    if let Err(error) = collect(source, root, true, Module::default(), &mut modules) {
+        modules.error.get_or_insert(error);
+    }
+    modules
 }
 
 // Roots, mod.rs and files loaded by #[path] own their containing directory.
@@ -304,14 +322,24 @@ fn collect(
     file: &Path,
     owns_dir: bool,
     module: Module,
-    modules: &mut BTreeMap<PathBuf, Module>,
+    modules: &mut Modules,
 ) -> Result<()> {
     let file = file
         .canonicalize()
         .map_err(|e| format!("{}: {e}", file.display()))?;
-    if !file.starts_with(source) || modules.insert(file.clone(), module.clone()).is_some() {
-        return Err(format!("ambiguous module {}", file.display()).into());
+    let ambiguous =
+        || -> Box<dyn std::error::Error> { format!("ambiguous module {}", file.display()).into() };
+    if !file.starts_with(source) {
+        return Err(ambiguous());
     }
+    if let Some(known) = modules.files.get(&file) {
+        // A file that is a test's in one place and source in another is source.
+        if module.test || !known.test {
+            return Err(ambiguous());
+        }
+        modules.error.get_or_insert_with(ambiguous);
+    }
+    modules.files.insert(file.clone(), module.clone());
     let text = fs::read_to_string(&file)?;
     // Skip leaf files without parsing their function bodies.
     static MODULE: std::sync::LazyLock<regex::Regex> =
@@ -326,7 +354,8 @@ fn collect(
         file.with_extension("")
     };
     let syntax = syn::parse_file(&text)?;
-    children(source, &syntax.items, &dir, parent, &module, modules)
+    children(source, &syntax.items, &dir, parent, &module, modules);
+    Ok(())
 }
 
 // A macro can declare a module shared with a different root. Even if
@@ -359,63 +388,77 @@ fn unresolved_modules(tokens: TokenStream) -> bool {
     false
 }
 
+/// Follow each module among `items`. One that fails leaves the others known.
 fn children(
     source: &Path,
     items: &[syn::Item],
     dir: &Path,
     path_dir: &Path,
     parent: &Module,
-    modules: &mut BTreeMap<PathBuf, Module>,
-) -> Result<()> {
+    modules: &mut Modules,
+) {
     for item in items {
-        if let syn::Item::Macro(item) = item
-            && (item
-                .mac
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "include")
-                || unresolved_modules(item.mac.tokens.clone()))
-        {
-            return Err("macro may load an external module".into());
+        if let Err(error) = child(source, item, dir, path_dir, parent, modules) {
+            modules.error.get_or_insert(error);
         }
-        let syn::Item::Mod(module) = item else {
-            continue;
-        };
-        let mut explicit = None;
-        for attr in &module.attrs {
-            if attr.path().is_ident("cfg_attr") {
-                return Err("conditional module attributes".into());
-            }
-            if attr.path().is_ident("path") {
-                let syn::Meta::NameValue(value) = &attr.meta else {
-                    return Err("unknown module path".into());
-                };
-                let syn::Expr::Lit(literal) = &value.value else {
-                    return Err("computed module path".into());
-                };
-                let syn::Lit::Str(path) = &literal.lit else {
-                    return Err("non-string module path".into());
-                };
-                explicit = Some(path_dir.join(path.value()));
-            }
+    }
+}
+
+fn child(
+    source: &Path,
+    item: &syn::Item,
+    dir: &Path,
+    path_dir: &Path,
+    parent: &Module,
+    modules: &mut Modules,
+) -> Result<()> {
+    if let syn::Item::Macro(item) = item
+        && (item
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "include")
+            || unresolved_modules(item.mac.tokens.clone()))
+    {
+        return Err("macro may load an external module".into());
+    }
+    let syn::Item::Mod(module) = item else {
+        return Ok(());
+    };
+    let mut explicit = None;
+    for attr in &module.attrs {
+        if attr.path().is_ident("cfg_attr") {
+            return Err("conditional module attributes".into());
         }
-        let name = module.ident.to_string();
-        let place = parent.child(&name, &module.attrs);
-        let default = dir.join(name.trim_start_matches("r#"));
-        if let Some((_, items)) = &module.content {
-            let child = explicit.unwrap_or(default);
-            children(source, items, &child, &child, &place, modules)?;
-        } else if let Some(path) = explicit {
-            collect(source, &path, true, place, modules)?;
-        } else {
-            let flat = default.with_extension("rs");
-            let nested = default.join("mod.rs");
-            match (flat.is_file(), nested.is_file()) {
-                (true, false) => collect(source, &flat, false, place, modules)?,
-                (false, true) => collect(source, &nested, true, place, modules)?,
-                _ => return Err(format!("cannot resolve {}", default.display()).into()),
-            }
+        if attr.path().is_ident("path") {
+            let syn::Meta::NameValue(value) = &attr.meta else {
+                return Err("unknown module path".into());
+            };
+            let syn::Expr::Lit(literal) = &value.value else {
+                return Err("computed module path".into());
+            };
+            let syn::Lit::Str(path) = &literal.lit else {
+                return Err("non-string module path".into());
+            };
+            explicit = Some(path_dir.join(path.value()));
+        }
+    }
+    let name = module.ident.to_string();
+    let place = parent.child(&name, &module.attrs);
+    let default = dir.join(name.trim_start_matches("r#"));
+    if let Some((_, items)) = &module.content {
+        let child = explicit.unwrap_or(default);
+        children(source, items, &child, &child, &place, modules);
+    } else if let Some(path) = explicit {
+        collect(source, &path, true, place, modules)?;
+    } else {
+        let flat = default.with_extension("rs");
+        let nested = default.join("mod.rs");
+        match (flat.is_file(), nested.is_file()) {
+            (true, false) => collect(source, &flat, false, place, modules)?,
+            (false, true) => collect(source, &nested, true, place, modules)?,
+            _ => return Err(format!("cannot resolve {}", default.display()).into()),
         }
     }
     Ok(())

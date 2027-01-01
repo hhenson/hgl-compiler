@@ -620,14 +620,24 @@ pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// Whether a process reports in JSON. Only that format gives each case of a
+/// batch its result, and the result of a third group's case that the limit
+/// stops. So a retry of one case of that group uses it too.
+fn reports_json(program: &Program, names: &[&str], group: Group) -> bool {
+    names.len() > 1
+        || matches!(group, Group::Crate(_))
+        || program.crate_dir == Path::new("crates/hgl_analyser")
+}
+
 /// Start a libtest process with exact filters and the worker's thread share.
 fn start_cases<'a>(
     tree: &Path,
     program: &'a Program,
     names: &[&str],
     threads: usize,
-    json: bool,
+    group: Group,
 ) -> HarnessResult<Harness<'a, Child>> {
+    let json = reports_json(program, names, group);
     let threads = threads.to_string();
     let single = (names.len() == 1).then_some(names[0]);
     Harness::start(tree, program, single, |command| {
@@ -645,6 +655,16 @@ fn start_cases<'a>(
     })
 }
 
+/// The libtest event of a line. The limit can stop a process while it writes
+/// the output of a failed case: what comes before that output still counts.
+fn event(line: &[u8]) -> Option<Value> {
+    serde_json::from_slice(line).ok().or_else(|| {
+        let line = std::str::from_utf8(line).ok()?;
+        let (head, _) = line.split_once(r#", "stdout": "#)?;
+        serde_json::from_str(&format!("{head}}}")).ok()
+    })
+}
+
 /// Read terminal events even when the process did not finish. Hold a
 /// separate completeness flag for deciding whether to retry the batch.
 fn batch_results(
@@ -657,7 +677,7 @@ fn batch_results(
     let mut valid = true;
     for line in log.split(b'\n') {
         let line = line?;
-        let Ok(event) = serde_json::from_slice::<Value>(&line) else {
+        let Some(event) = event(&line) else {
             continue;
         };
         let kind = event["type"].as_str();
@@ -700,10 +720,10 @@ fn wait_cases(
 fn record_cases(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
     names: &[&str],
-    json: bool,
     group: Group,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
+    let json = reports_json(ended.program, names, group);
     let report = Report::default();
     // No status means that the limit stopped the process.
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
@@ -763,8 +783,8 @@ fn record_stopped(
         writeln!(out, "{}", ended.header)?;
         for line in BufReader::new(&ended.log).split(b'\n') {
             let line = line?;
-            if serde_json::from_slice::<Value>(&line)
-                .is_ok_and(|event| event["type"] == "test" && event["event"] == "failed")
+            if event(&line)
+                .is_some_and(|event| event["type"] == "test" && event["event"] == "failed")
             {
                 out.write_all(&line)?;
                 writeln!(out)?;
@@ -826,9 +846,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            // Only the JSON format gives each case of a batch its result.
-            let json = names.len() > 1 || program.crate_dir == Path::new("crates/hgl_analyser");
-            let harness = start_cases(tree, program, &names, threads, json)?;
+            let harness = start_cases(tree, program, &names, threads, group)?;
             Ok(Some(move || {
                 let ended = wait_cases(harness, deadline);
                 // The runner needs an error of the wait before the record is written.
@@ -837,7 +855,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                     _ => Ok(()),
                 };
                 (waited, move |record: &mut fs::File| {
-                    record_cases(ended, &names, json, group, record)
+                    record_cases(ended, &names, group, record)
                 })
             }))
         },
@@ -878,16 +896,12 @@ mod tests {
             "test_pack::changed::fixture_second::new_case",
         ];
         let deadline = Instant::now() + LIMIT;
+        // A single case of this group reports in JSON too, in any crate.
+        let group = Group::Crate(0);
         let mut record = tempfile::tempfile()?;
         let run = |names: &[&str], record: &mut fs::File| {
-            let child = start_cases(tree, &program, names, 1, true)?;
-            record_cases(
-                wait_cases(child, deadline),
-                names,
-                true,
-                Group::Edited,
-                record,
-            )
+            let child = start_cases(tree, &program, names, 1, group)?;
+            record_cases(wait_cases(child, deadline), names, group, record)
         };
         let batch = run(&names, &mut record)?;
         let singles = names
@@ -902,11 +916,22 @@ mod tests {
         assert!(batch.retry);
         assert_eq!(batch.codes, [Some(0), None]);
         assert_eq!(run(&[missing], &mut record)?.codes, [Some(1)]);
-        let partial = br#"{ "type": "test", "event": "failed", "name": "early" }"#;
-        assert_eq!(
-            batch_results(&partial[..], &["early", "late"], None)?,
-            (vec![Some(101), None], false)
-        );
+        // The limit stops a single case after it failed and before its process ends.
+        let failing = [names[1]];
+        let child = start_cases(tree, &program, &failing, 1, group)?;
+        let mut ended = wait_cases(child, deadline);
+        ended.state = Ok(Ok(None));
+        let stopped = record_cases(ended, &failing, group, &mut record)?;
+        assert_eq!(stopped.codes, [Some(101)]);
+        for partial in [
+            r#"{ "type": "test", "event": "failed", "name": "early" }"#,
+            r#"{ "type": "test", "name": "early", "event": "failed", "stdout": "thread 'ear"#,
+        ] {
+            assert_eq!(
+                batch_results(partial.as_bytes(), &["early", "late"], None)?,
+                (vec![Some(101), None], false)
+            );
+        }
         Ok(())
     }
 
@@ -938,7 +963,7 @@ mod tests {
                     state: Ok(Ok(None)),
                 };
                 let mut record = tempfile::tempfile()?;
-                let result = record_cases(ended, names, true, Group::Crate(0), &mut record)?;
+                let result = record_cases(ended, names, Group::Crate(0), &mut record)?;
                 record.rewind()?;
                 let mut text = String::new();
                 record.read_to_string(&mut text)?;

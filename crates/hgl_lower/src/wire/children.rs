@@ -25,7 +25,10 @@ pub enum Selector {
     /// TYPE-9, TIME-9: the V of a `V?` whose V has parts or members.
     /// V's children are the nullable's own, so this selects them and is no
     /// evaluation: nothing is read, and a null leaves each of them invalid.
-    Payload,
+    Payload {
+        /// GEN-21e.3: save the nullable for compound writeback.
+        save_parent: bool,
+    },
     /// TYPE-9: a struct field or tuple position. An atomic parent publishes
     /// the whole value, so the selected type determines the field's output.
     Member {
@@ -128,6 +131,10 @@ pub struct Member {
 /// GEN-21e: where a level of an assignment's place is in its parent.
 #[derive(Debug, Clone)]
 pub enum Position {
+    /// GEN-21c.7: the V of a connection of a `V?`. Nothing is read. Written
+    /// back, the `V?` holds a null only while the original holds one and the
+    /// new V is not valid (GEN-21g.5).
+    Payload,
     /// A field or a tuple position, known in the source.
     Member(usize),
     /// An ordinary index into a fixed list (EXPR-3, EXPR-7).
@@ -299,6 +306,9 @@ fn atomic_entry(value: &Expr) -> Option<(&Expr, &Expr, Vec<usize>)> {
 /// EXPR-3, GEN-21e: the parent of a place that an assignment can rebind, and
 /// for an element of a fixed list its ordinary index.
 fn level(value: &Expr, compound: bool) -> Option<(&Expr, Level<'_>)> {
+    if let Some(nullable) = nullable_parent(value) {
+        return Some((nullable, Level::Payload));
+    }
     if let Some((base, index)) = member(value) {
         return Some((base, Level::Member(index)));
     }
@@ -315,8 +325,23 @@ fn level(value: &Expr, compound: bool) -> Option<(&Expr, Level<'_>)> {
     }
 }
 
+/// TIME-9, GEN-21c.7: the connection of a `V?` whose V, with parts of its own,
+/// is `value`. The null read that the analyser records is of a value: a child
+/// of the V is an endpoint of the connection, and nothing is read.
+fn nullable_parent(value: &Expr) -> Option<&Expr> {
+    match &value.kind {
+        ExprKind::NullRead {
+            value: nullable,
+            raise: Raise::Reader,
+            ..
+        } if nullable.is_connection() && has_members(&value.ty) => Some(nullable),
+        _ => None,
+    }
+}
+
 /// A [`Position`] before it is lowered.
 enum Level<'a> {
+    Payload,
     Member(usize),
     At(&'a Expr),
     Indexed(&'a Expr),
@@ -516,16 +541,10 @@ impl Builder<'_, '_> {
     /// connection. The null read the analyser records around the parent is of a
     /// value, and makes no step here.
     fn member_parent(&mut self, base: &Expr) -> Result<Operand, Unwritten> {
-        if let ExprKind::NullRead {
-            value,
-            raise: Raise::Reader,
-            ..
-        } = &base.kind
-            && value.is_connection()
-            && has_members(&base.ty)
-        {
-            let of = self.port(value);
-            return Ok(self.payload(base.at, of, &value.ty, &base.ty));
+        if let Some(nullable) = nullable_parent(base) {
+            let of = self.port(nullable);
+            let save_parent = self.save_parents.pop_if(|at| *at == base.at).is_some();
+            return Ok(self.selected_payload(base.at, of, &nullable.ty, &base.ty, save_parent));
         }
         self.port(base)
     }
@@ -539,12 +558,24 @@ impl Builder<'_, '_> {
         parent: &Type,
         ty: &Type,
     ) -> Operand {
+        self.selected_payload(at, of, parent, ty, false)
+    }
+
+    /// [`Self::payload`], where a compound assignment may write it back.
+    fn selected_payload(
+        &mut self,
+        at: Location,
+        of: Result<Operand, Unwritten>,
+        parent: &Type,
+        ty: &Type,
+        save_parent: bool,
+    ) -> Operand {
         self.push(
             at,
             Wired::Child {
                 parent: parent.clone(),
                 of,
-                by: Box::new(Selector::Payload),
+                by: Box::new(Selector::Payload { save_parent }),
             },
             ty,
             false,
@@ -737,6 +768,7 @@ impl Builder<'_, '_> {
             .iter()
             .map(|(parent, level, ty)| {
                 let position = match level {
+                    Level::Payload => Position::Payload,
                     Level::Member(index) => Position::Member(*index),
                     Level::Indexed(index) => {
                         let source =
