@@ -828,8 +828,9 @@ impl Values<'_> {
                 && (self.calls.copies.places(program, locals, expr).iter())
                     .any(|place| given.contains(place))
             {
-                // GEN-2. That of a generic native has the arguments of the call in place.
-                held = binding.fits(slot).unwrap_or_else(|| parameter.ty.clone());
+                // A generic native has no instance: its own signature says
+                // `V`, and what the call fits says the type of this call.
+                held = (binding.fits(slot)).unwrap_or_else(|| parameter.ty.clone());
                 Pass::Copy
             } else if parameter.constant && constant_argument(program, expr) {
                 Pass::Constant
