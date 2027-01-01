@@ -65,12 +65,13 @@ pub(super) fn misplaced<'a>(
 ) -> Vec<String> {
     programs
         .filter_map(|(name, listed, cpu)| {
-            let percent = 100.0 * cpu.as_secs_f64() / total.as_secs_f64();
+            // Whole durations: a rounded share can be over a limit that it is at.
             let advice = match listed {
-                false if percent > 2.0 => "not listed",
-                true if percent < 0.5 => "listed",
+                false if cpu * 50 > total => "not listed",
+                true if cpu * 200 < total => "listed",
                 _ => return None,
             };
+            let percent = 100.0 * cpu.as_secs_f64() / total.as_secs_f64();
             Some(format!(
                 "LONGEST_FIRST: {name} is {advice} and took {percent:.2} % of the processor time"
             ))
@@ -102,6 +103,17 @@ fn a_program_in_the_wrong_place_is_named() {
             "LONGEST_FIRST: old and short is listed and took 0.30 % of the processor time",
         ]
     );
+}
+
+/// As a floating point number, the share of 70 ms in 3.5 s is over 2 %.
+#[test]
+fn a_share_at_the_limit_is_not_rounded_over_it() {
+    let notes = |ms| {
+        let program = ("new", false, Duration::from_millis(ms));
+        misplaced([program].into_iter(), Duration::from_millis(3500))
+    };
+    assert!(notes(70).is_empty(), "{:?}", notes(70));
+    assert_eq!(notes(71).len(), 1);
 }
 
 /// A renamed program would lose its place without a word.
