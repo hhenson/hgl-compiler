@@ -184,8 +184,8 @@ lowering: partial
   a `map` callback, owns its own returns (FN-14).
 - A wiring-time exit in an operand returns before the call runs.
 - A block that stands as a statement of a hook has a plan beside its typed form, with a
-  return in it and a tail whose value is dropped (#5247). In a value function such a
-  block has none yet.
+  return in it and a tail whose value is dropped (#5247). So has one in a value function,
+  each pass of an unrolled loop among them (#5305).
 - Left: a temporal exit in a nested connection block (`BLOCK_RETURN`)
   and a return from the graph in a composed comprehension (`COMPREHENSION_RETURN`)
   are reported where lowering cannot carry the continuation.
@@ -242,8 +242,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A block that stands as a statement of a hook is written as a scope of its own (#5247).
-  Left: one in a value function.
+- A block that stands as a statement of a hook (#5247) or of a value function (#5305) is
+  written as a scope of its own. A `return` in it leaves the hook or the function.
 - What follows an early `return` is wired in each branch that goes on. A failure there comes
   after one in the work of a later branch (ERR-17). Later branches skip the
   failed continuation when they reach it, even inside another selection.
@@ -410,6 +410,8 @@ hgl-rust: partial
   scoped locals and early returns. Null-only arms and blocks take the expected
   optional type, and a tail after an unconditional return is discarded.
   The generated node tests exercise both arms and early exits.
+- A block that stands as a statement of a value function is a Rust block. It can assign
+  an outer `var` and return from the function, and its names end with it (#5305).
 - Left: branches whose expressions or statements have unsupported forms.
 
 ## CTRL-11
@@ -467,6 +469,8 @@ hgl-rust: partial
 - Value functions evaluate the condition before each pass of a `while` and the bounds once for a range loop. A loop over an ordinary collection of scalars takes a snapshot. Collection construction still has typed leaves.
 - A hook loops over a range, an ordinary collection of scalars and the elements of a
   fixed list it is given (#4543).
+- A loop over an ordinary struct, in a value function or a hook, binds the name of each
+  field, and its value at its own type, in the block of its pass (#5305).
 
 ## CTRL-13
 
@@ -743,6 +747,12 @@ hgraph: partial
 - C++ emits selected constant branches of each pass over an ordinary struct.
 - C++ emits the branch that a test of a type selects in a value function, a node or a graph (#2779).
 
+hgl-rust: partial
+
+- A loop over a pack or over the fields of a struct, in a value function or over an ordinary
+  struct in a hook, is a block for each pass, which binds the names of the loop (#5305).
+- Left: passes whose expressions or statements have unsupported forms.
+
 ## CTRL-17
 
 analyser: partial
@@ -762,6 +772,12 @@ hgraph: done
   form visits a dictionary place where it is, and holds a copy of a list or set
   (`emit/lists.rs`).
 - A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
+
+hgl-rust: partial
+
+- A loop over an ordinary struct evaluates it once, before the first pass, and each pass
+  reads that value (#5305). One over an ordinary collection of scalars takes a snapshot.
+- Left: the loops that the CTRL-12 and CTRL-15 entries leave.
 
 ## SOURCE-1
 
