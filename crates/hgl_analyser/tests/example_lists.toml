@@ -13,9 +13,12 @@
 #
 # The `requires` codes are warnings, which the text says beside each (GEN-16i).
 # `examples.whole_keys` is TYPE-1: "Each `set<Instrument>` here is warned of".
+# `examples.charges.retail` is UNIT-14, with the code of UNIT-16: "The application
+# rejects where it is compiled, before any run, at the `charge` of its `impl`."
 # `examples.return_labels` is CTRL-6: "The `return case` in `named` and the one in
 # `chosen` are warned of".
 stated_in_prose = [
+    "examples.charges.retail | 5 | operator/application.implementation",
     "examples.eval_placement | 12 | phase/run.position",
     "examples.eval_placement | 6 | phase/run.position",
     "examples.field_types | 29 | warning/requires.unused",
@@ -56,4 +59,5 @@ pending_modules = [
     "hgl_spec/spec/language/generics-and-operators.md | examples.selection_nullable_output | GEN-5c, ERR-15: a candidate that gives the value of a nullable or `result` output (hgl_spec#564)",
     "hgl_spec/spec/language/generics-and-operators.md | examples.selection_sequence_reading | EXPR-9, GEN-5g: brackets are always a list (#4062, #4064)",
     "hgl_spec/spec/language/tests-and-eval.md | examples.trace_tolerance | TST-4: the options `abs` and `rel` of a trace comparison (hgl_core#718)",
+    "hgl_spec/spec/language/units-and-names.md | examples.charges | UNIT-16: the rejection of a candidate in an application, which the compiler accepts (#5575)",
 ]
