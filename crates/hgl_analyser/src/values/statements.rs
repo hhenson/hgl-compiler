@@ -425,12 +425,24 @@ impl<'a> Typer<'a> {
             self.flow.record_return();
         }
         // A result known at all was checked as the body was read.
-        if !required(result) && required(&given.ty) && !self.modes.graph() {
+        if !required(result) && required(&given.ty) && self.returns_values() {
             for at in bare {
                 self.results.diagnostics.emit(bare_return(at, &given.ty));
             }
         }
         Some(given.ty)
+    }
+
+    /// FN-7: whether each `return` of the body being read gives a value, as
+    /// value code's does. A direct call that a graph does not compose, in its
+    /// condition or a compile-time constant, is a `const fn` there too.
+    fn returns_values(&self) -> bool {
+        !self.modes.graph()
+            || !self.modes.type_query()
+                && self
+                    .anonymous_flow
+                    .as_ref()
+                    .is_some_and(|scope| scope.direct_only)
     }
 
     /// The expression a body ends in: what the function returns, when
@@ -675,7 +687,7 @@ impl<'a> Typer<'a> {
                 // selected (CTRL-14, hgl-compiler#2378).
                 if let (None, Some(result)) = (&value, self.result_type())
                     && required(result)
-                    && !self.modes.graph()
+                    && self.returns_values()
                     && (self.env.anonymous.is_some() || self.modes.hook().is_none())
                 {
                     let report = bare_return(at, result);

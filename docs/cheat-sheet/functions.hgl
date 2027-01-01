@@ -165,6 +165,16 @@ fn next_tick(x: i64) -> i64 { when { return x + 1 } }
 # expect-error(operator, "operator.no_candidate")
 const fn cannot_adjust(x: i64) -> i64 => adjust_tick(next_tick, x)
 fn same_tick<T>(x: T) -> T => x
+
+# FN-7, FN-3: in a graph, a function called where it is written composes.
+fn next_of_seven() -> i64 => (fn(n: i64) -> i64 => next_tick(n))(7)
+fn fixed_lots(const n: i64) -> i64 => n
+# expect-error(phase, "connection.as_constant")
+fn refused_lots() -> i64 => fixed_lots((fn(n: i64) -> i64 => n + 1)(7))
+test a_graph_calls_a_function_in_place {
+    assert eval next_of_seven() == [8]
+}
+
 # expect-error(operator, "operator.no_candidate")
 const fn cannot_specialize(x: i64) -> i64 => adjust_tick(same_tick<i64>, x)
 
