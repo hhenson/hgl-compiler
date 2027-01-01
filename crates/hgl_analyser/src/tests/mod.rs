@@ -511,11 +511,70 @@ fn types_and_calls_read_only_the_published_term_bindings() {
         module.written.clear();
         module.call_arguments.clear();
     }
-    let _ = crate::read::read(&mut program, &mut diagnostics);
+    let indexed = crate::read::index(&mut program, &mut diagnostics);
+    let _ = crate::read::complete(&mut program, &indexed, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let reread = program.module("z").expect("the consumer");
     assert_eq!(reread.written, written);
     assert_eq!(reread.call_arguments, calls);
+}
+
+/// GEN-13, TYPE-7: the index numbers every enum and settles every kind
+/// before the types of any declaration are read. `Outer` stands in the
+/// module read first, and only `Inner` of the later one says what `N` is.
+#[test]
+fn every_declaration_is_indexed_before_one_is_complete() {
+    use crate::types::{Detail, GenericKind};
+
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "a.hgl",
+            concat!(
+                "module a\n",
+                "use b as lib\n",
+                "export struct Outer<N> { inner: lib::Inner<N> }\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "b.hgl",
+            concat!(
+                "module b\n",
+                "export struct Inner<N> { items: list<f64, N> }\n",
+                "export enum Side { buy, sell }\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    let mut program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    for module in &mut program.modules {
+        module.details.clear();
+        module.written.clear();
+    }
+
+    let indexed = crate::read::index(&mut program, &mut diagnostics);
+    for module in &program.modules {
+        assert!(module.written.is_empty(), "{:?}", module.written);
+    }
+    let details = |path: &str| &program.module(path).expect("a module").details[..];
+    assert!(matches!(details("a"), [Detail::Plain]));
+    let [Detail::Plain, Detail::Enum(side)] = details("b") else {
+        panic!("only the enum has its detail: {:?}", details("b"));
+    };
+    let numbers: Vec<_> = side.members.iter().map(|member| member.value).collect();
+    assert_eq!(numbers, [Some(0), Some(1)]);
+
+    let _ = crate::read::complete(&mut program, &indexed, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let outer = program.module("a").expect("the first module");
+    assert!(!outer.written.is_empty());
+    let [Detail::Struct(read)] = &outer.details[..] else {
+        panic!("a struct: {:?}", outer.details);
+    };
+    assert!(matches!(read.generics[0].kind, GenericKind::Value(_)));
 }
 
 /// Builds and analyses an operator whose callable parameter is
