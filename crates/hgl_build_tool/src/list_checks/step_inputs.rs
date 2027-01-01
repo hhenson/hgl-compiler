@@ -15,7 +15,7 @@ use walkdir::WalkDir;
 
 mod sources;
 
-/// The crate whose tests `hgl-rust-cargo` builds and runs.
+/// The crate whose tests `hgl-rust-cargo` runs.
 const DRIVER: &str = "crates/hgl_rust_driver";
 
 /// A tree of files. Each path in and out of it is from its root.
@@ -203,6 +203,9 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     for folder in &crates {
         inputs.extend(crate_inputs(&tree, folder, folder == DRIVER));
     }
+    let plan = tree.table("recipe.toml");
+    let driver = step(&plan, "hgl-rust-cargo");
+    inputs.extend(named_by_command(&tree, driver["run"].as_str().unwrap()));
     // One of each kind, so that a search that finds nothing fails.
     for known in [
         "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
@@ -218,6 +221,7 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
         "runtime/rust/test_host/src/lib.rs",
         "runtime/rust/tests/common/mod.rs",
         "rust-toolchain.toml",
+        "scripts/pack/run-rust-driver-tests",
         "spec/hgl_core/hgl/core/core.hgl",
     ] {
         assert!(inputs.contains(known), "{known} was not found as an input");
@@ -230,9 +234,17 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     ] {
         assert!(!inputs.contains(other), "{other} was found as an input");
     }
-    let plan = tree.table("recipe.toml");
-    let filter = Filter::new(&step(&plan, "hgl-rust-cargo")["paths"]);
-    filter.covers("hgl-rust-cargo", &inputs);
+    Filter::new(&driver["paths"]).covers("hgl-rust-cargo", &inputs);
+
+    // #5593: the step runs the program of `test-programs`, which each of its builds has.
+    let programs = step(&plan, "test-programs");
+    assert_eq!(driver.get("on"), programs.get("on"));
+    assert!(programs.get("paths").is_none(), "test-programs has `paths`");
+    let needs = driver["needs"].as_array().unwrap();
+    let needed = needs
+        .iter()
+        .any(|n| n.as_str() == Some("step:test-programs"));
+    assert!(needed, "{needs:?}");
 }
 
 /// #5510: before it lands, a change of the Rust target runs what main runs for it, and one
@@ -255,15 +267,22 @@ fn the_steps_of_a_rust_target_change_match_main() {
     for (name, value) in main["env"].as_table().unwrap() {
         assert_eq!(value, &own["env"][name], "{name}");
     }
-    // The same commands in the same order, with the filters after the last.
-    let mut lines = own["run"].as_str().unwrap().lines();
-    let commands: Vec<_> = main["run"].as_str().unwrap().lines().collect();
-    let (last, before) = commands.split_last().unwrap();
-    assert!(last.ends_with("cargo test \"$@\" -- --ignored"), "{last}");
-    for command in before {
-        assert!(lines.any(|line| line == *command), "{command}");
+    // Main runs the packed program and this step builds its own. Each runs every ignored test of
+    // the driver's library with the same jobs, and here the filters follow.
+    let packed = tree.text("scripts/pack/run-rust-driver-tests");
+    let run = own["run"].as_str().unwrap();
+    assert!(packed.contains("/hgl_rust_driver-lib-hgl_rust_driver\n"));
+    assert!(run.contains("\nset -- --locked --offline -p hgl_rust_driver --lib "));
+    let jobs = "CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs";
+    for line in ["jobs=${CARGO_BUILD_JOBS:-1}", "cargo fetch --locked"] {
+        for commands in [packed.as_str(), run] {
+            assert!(commands.lines().any(|own| own == line), "{line}");
+        }
     }
-    assert_eq!(lines.next_back(), Some(format!("{last} $cases").as_str()));
+    let last = format!("{jobs} \"$work/$program\" --ignored");
+    assert!(packed.lines().any(|line| line == last), "{last}");
+    let last = format!("{jobs} cargo test \"$@\" -- --ignored $cases");
+    assert_eq!(run.lines().next_back(), Some(last.as_str()));
 
     // The engine's own tests start no step of these: they reach no case.
     let engine_tests = inert_engine_tests(&plan);
@@ -359,7 +378,10 @@ fn a_change_runs_each_rust_case_that_it_can_reach() {
     let inputs = Filter::new(&step(&plan, "hgl-rust-cargo")["paths"]);
     let folders = ["crates", "docs", "examples", "runtime", "scripts"];
     let files = folders.iter().flat_map(|folder| tree.files(folder));
-    let inputs: Vec<_> = files.filter(|path| inputs.has(path)).collect();
+    // Main's script for the packed program is no input of the step for a single change.
+    let inputs: Vec<_> = files
+        .filter(|path| inputs.has(path) && path != "scripts/pack/run-rust-driver-tests")
+        .collect();
     assert!(inputs.iter().any(|path| path == list));
     // One run for the many that reach every case is no proof for each, so each of a folder that
     // the script names is asked for alone.
@@ -597,6 +619,10 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     // Shell commands can name a Rust test directory independently of the readers.
     let named = Regex::new(r"runtime/(?:rust|engine)/tests(?:/[\w.-]+)*").unwrap();
     for reader in tree.files("scripts") {
+        // It compares the changed paths with these and reads none of them (#5510).
+        if reader == "scripts/rust-cases-of-change" {
+            continue;
+        }
         let Ok(source) = fs::read_to_string(tree.0.join(&reader)) else {
             continue;
         };

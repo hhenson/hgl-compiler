@@ -59,6 +59,13 @@ TEST_CASE("a cord joins, cuts and compares blocks, and gives them back on the la
         CHECK(chain == flat);
         CHECK(chain.TryFlat().has_value() == (blocks < 2));
         {
+            // A chain sorts before a longer one that begins with it and shares its blocks.
+            absl::Cord longer = chain;
+            longer.Append("a");
+            CHECK(chain.Compare(longer) < 0);
+            CHECK(longer.Compare(chain) > 0);
+        }
+        {
             // The part shares blocks with the chain: it ends here, so the reader is the last to hold them.
             const std::size_t cut = flat.size() / 3;
             const absl::Cord part = chain.Subcord(cut, flat.size() - cut);

@@ -20,6 +20,7 @@ An interface input ends with its type followed by `)`. A trailing comma here is 
 | `serves fee, price, approve` | Several, served by that one graph, which assigns each | [SVC-10][svc] |
 | `let number = applied(fn(base: i64) => base + members(price.keys), 10)`, `fee = number` | In an adaptor that serves `price`, a function given to a call can read `price.keys`. The call gives a connection, which a `let` can hold and an output can take | [SVC-9][svc], [FN-6][fn] |
 | `channel maybe<T>(send: atomic<T>?)`, `adaptor numbers serves maybe<i64> { }` | `maybe<i64>` sends an `i64?`. For a struct, `?` marks an omittable argument. The compiler rejects that instance | [SVC-41][svc], [TYPE-9][types], [TYPE-14][types] |
+| `struct HeadPrefix<const k: i64, H, ...Us> { inner: Pick<k, H, ...Us> }`, `channel headed<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Event>>>?)` | With `struct Pick<const k: i64, ...Us> { value: Us[k] }`, the key can choose the `i64` before the forwarded pack, so `?` has an ordinary choice. With `atomic<Event>` in place of that `i64` no key has one, and the declaration is rejected with `channel.type` | [SVC-41][svc], [GEN-17][gen], [TYPE-12][types] |
 | `channel venue(symbols: atomic<set<str>>) -> f64`, `native`<br>`adaptor`<br>`socket{host: str} serves venue` | At file scope one line break may follow each of `native` and `adaptor`. A channel served in C++ has no body here. It is sent a scalar, or a collection, a tuple or a struct of them, each as a C++ value. A token with an offer tells the C++ when the program is done with it ([example](../../examples/venue-link/README.md)) | [SVC-30][svc] |
 | `channel exchange(key: tuple<requestor_id, request_id>) -> atomic<Reply>` with `struct Reply { last: request_id? }` | C++ takes the request key and offers the whole reply containing a request ID or null. By default the call takes one whole reply per cycle | [CSVC-6][csvc], [TYPE-9][types], [SVC-16][svc], [SVC-30][svc] |
 | `channel wire_changes(send: delta<set<i64>>) -> delta<set<i64>>` | C++ takes and offers a single `set_delta` with the additions and removals. By default the call takes one value per cycle | [CSVC-20][csvc], [TYPE-16a][types] |
@@ -39,4 +40,5 @@ An interface input ends with its type followed by `)`. A trailing comma here is 
 [csvc]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
 [svc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
+[gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
