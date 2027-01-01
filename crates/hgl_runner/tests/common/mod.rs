@@ -8,7 +8,7 @@
 // every unused one would be a warning in that file's build.
 #![allow(dead_code)]
 
-use hgl_analyser::ParsedFile;
+use hgl_analyser::{Kept, ParsedFile};
 use hgl_diagnostics::{Diagnostics, Severity};
 use hgl_parser::{Entry, Limits, parse_file};
 use hgl_runner::{
@@ -67,6 +67,7 @@ pub fn check(files: &[(&str, &str)]) -> Checked {
     check_program(
         &sources,
         &parsed,
+        &Kept::new(),
         &front_end,
         &Diagnostics::new(),
         Analysis::Tests,
@@ -81,7 +82,14 @@ pub fn run_on(
     executor: Option<&mut dyn Executor>,
 ) -> Ran {
     let (sources, parsed, front_end) = read(files);
-    let report = run(&sources, &parsed, &front_end, selection, executor);
+    let report = run(
+        &sources,
+        &parsed,
+        &Kept::new(),
+        &front_end,
+        selection,
+        executor,
+    );
 
     // `file:line:column` of a byte of a file.
     let place = |file: hgl_source::FileId, offset: u32| {
