@@ -101,7 +101,8 @@ hgl-rust: partial
 - Core's graph candidate, which a call with a temporal `i64`, `f64`, `bool` or `str` selects, is a written node with its clock and its check at the start.
 - A lifted call takes a set, a dictionary of scalars or of structs, an enum, and a struct, tuple or fixed list once every part is valid.
 - A call with a `trigger` counts the ticks of it that `require_valid` admits, and gives a text at each `sample`-th of them, with or without arguments (#5311).
-- Left: a call with neither a trigger nor arguments, a `?` connection, a list that grows, and a dictionary whose entries are or hold a fixed list.
+- A call with no arguments that gives `sample` or `require_valid` selects Core's start candidate: with a `sample` of 1 it gives its text once, as the graph starts (FMT-8).
+- Left: a call with no trigger, no arguments and neither of these options, a `?` connection, a list that grows, and a dictionary whose entries are or hold a fixed list.
 
 ## FMT-7
 
@@ -126,7 +127,7 @@ hgraph: partial
 hgl-rust: partial
 
 - `require_valid`, `not_valid`, `ticked`, `sample` and `trigger` of a call over scalars. A `sample` below 1 fails as the graph starts.
-- Left: a call with neither a trigger nor arguments, and `print_delta`.
+- Left: a call with no trigger, no arguments and neither `sample` nor `require_valid`, and `print_delta`.
 
 ## FMT-9
 
@@ -154,4 +155,4 @@ hgraph: partial
 hgl-rust: partial
 
 - `{wall_time}` reads the process clock, once for all its places. A clock outside the years of a datetime fails the text with `numeric.out_of_range` (TYPE-2). `{engine_time}` is the time of the cycle, in a lifted call and in Core's graph candidate. A marked place writes the tick prefix.
-- Left: `{engine_time}` in a call with no connection.
+- Left: `{engine_time}` in a call with no connection, but for a `format` that gives `sample` or `require_valid`.

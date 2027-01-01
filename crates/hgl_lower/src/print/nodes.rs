@@ -13,6 +13,7 @@ use crate::code::{
     ResultOp, Source, Statement, StatementKind, Step, Target, Value, ValueKind,
 };
 use crate::nodes::{Demand, Guard, Local, Next, Node, Role, Selects, Stages, Work};
+use crate::references::follow::Path;
 
 /// Print each node, optionally restricted to one module, after a count of the
 /// typed statements and values in them, and of those with a plan. Only non-default
@@ -119,6 +120,7 @@ fn statement_form(statement: &Statement) -> &'static str {
         StatementKind::Var { .. } => "var",
         StatementKind::Set { .. } => "set",
         StatementKind::SetPart { .. } => "set part",
+        StatementKind::Designate { .. } => "designate",
         StatementKind::Do { .. } => "do",
         StatementKind::Append { .. } => "append",
         StatementKind::While { .. } => "while",
@@ -503,6 +505,19 @@ impl Printer<'_> {
                 let _ = write!(out, "set part of #{local} ");
                 self.site(out, value, indent + 2, values);
                 self.count_steps(path);
+            }
+            StatementKind::Designate {
+                local,
+                path,
+                leaves,
+            } => {
+                let _ = writeln!(out, "designate #{local} leaves {leaves}");
+                match path {
+                    Path::Position { index: by, .. } | Path::Element(by) | Path::Key(by) => {
+                        self.count_unshown(by);
+                    }
+                    Path::Sample | Path::Whole | Path::Field(_) => {}
+                }
             }
             StatementKind::Do { effect, value } => {
                 let _ = write!(out, "do {effect:?} ");

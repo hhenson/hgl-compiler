@@ -463,11 +463,11 @@ test changes {
 }
 test whole {
     assert [_, {1: 1.0}] !={abs: 0.5} eval booked(book: [{1: 1.0}])
-    assert eval booked(book: [{1: 1.0}]) =={abs: 0.5} [0us: {1: 1.0}, 7us: {1: 2.0}]
+    assert eval booked(book: [0us: {1: 1.0}]) =={abs: 0.5} [0us: {1: 1.0}, 7us: {1: 2.0}]
 }
 test late {
     let t = 1us
-    assert eval booked(book: [{1: 1.0}]) =={abs: 0.5} [t: {1: 1.0}]
+    assert eval booked(book: [0us: {1: 1.0}]) =={abs: 0.5} [t: {1: 1.0}]
 }
 ",
     );

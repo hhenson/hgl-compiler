@@ -825,6 +825,15 @@ impl Reader<'_> {
             Err(Fault::NotConstant) => of_pass.unwrap_or(ConstantValue::Unevaluated),
             Err(_) => ConstantValue::Unknown,
         };
+        // TYPE-18, OPS-12: a part that waits for the declarations, as the key
+        // `N > A` of `WIDTHS[N > A]`, keeps the whole size waiting, as it does
+        // a window's ([`Self::held`]).
+        let value = if crate::constant::has_deferred_type_query(&value) {
+            self.program.keep_query_source(self.owner, used);
+            ConstantValue::DeferredTypeQuery(self.location(used))
+        } else {
+            value
+        };
         self.note_values_in(used);
         if let ConstantValue::Parameter { at, .. } = &value {
             self.note_list_size(*at);
