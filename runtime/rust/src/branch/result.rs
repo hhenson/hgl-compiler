@@ -19,7 +19,7 @@ use crate::memory::Spot;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::whole::Gave;
-use crate::wiring::{Connection, Sources};
+use crate::wiring::{Connection, Signal, Sources};
 use crate::{CapturedError, Dict, In, Outcome};
 
 /// What one walk changed in the host's output. It is `pub` only because
@@ -279,8 +279,9 @@ mod scalars {
     }
     crate::roles!(role);
 }
-// TYPE-9. The last two are the value of an `atomic` composite.
+// TYPE-12, TYPE-9. The last two are the value of an `atomic` composite.
 wholes!(
+    [] Signal,
     [] CapturedError,
     [T: Stored + Clone] Outcome<T>,
     [A: Stored + Default + Clone, B: Stored + Default + Clone] Both<A, B>,

@@ -29,6 +29,7 @@ mod nodes;
 mod ordinary;
 mod reductions;
 mod shapes;
+mod signals;
 mod sinks;
 mod sources;
 mod windows;
@@ -611,6 +612,46 @@ fn any_name_compiles_and_nothing_is_warned_of() {
     ] {
         assert!(workspace.join("crates").join(name).is_dir(), "{name}");
     }
+}
+
+/// Two structs of one name in two modules, and a node that can publish inside the last of
+/// six arguments, where it asks whether its result was invalidated. `tests/format.rs` of
+/// `hgl_rust` reads the code written for the same files.
+const SHARED_NAMES: [(&str, &str); 4] = [
+    (
+        "a.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/a.hgl"),
+    ),
+    (
+        "b.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/b.hgl"),
+    ),
+    (
+        "m.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/m.hgl"),
+    ),
+    (
+        "late.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/late.hgl"),
+    ),
+];
+
+/// FN-3, END-4. The target writes each test of them.
+#[test]
+fn shared_names_are_written() {
+    let directory = scratch();
+    for (path, text) in SHARED_NAMES {
+        fs::write(directory.path().join(path), text).unwrap();
+    }
+    assert_eq!(unwritten(directory.path()), Ok(Vec::new()));
+}
+
+/// The same, compiled and run: two lifted calls of `format` keep the type of their own
+/// module, and no argument of a call hides what says that the result was invalidated.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn shared_names_keep_their_own_meaning() {
+    record(scratch().path(), &SHARED_NAMES);
 }
 
 /// CRUN-2, CRUN-3, CEVAL-2: the last admissible cycle publishes. A
