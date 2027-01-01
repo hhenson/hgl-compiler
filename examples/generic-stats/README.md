@@ -60,6 +60,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- An operator whose type pack only its result names, `opening_rows`. Its
+  candidate's result gives the cells of an audit row their types
+  ([GEN-6][generics], [GEN-31][generics]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
@@ -176,6 +179,23 @@ impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
 const fn new_amount_batch(sample: Money) -> list<Money> {
     let batch = empty_amounts(sample)
     return batch
+}
+```
+
+An audit batch opens with a row for the first amount. Only the operator's
+result names the types of the cells after the label, `...Cells`, so the
+candidate's result gives them, and the operator's equality checks them
+([GEN-3][generics], [GEN-6][generics], proposed [GEN-31][generics]).
+
+```hgl
+operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
+    [("opening", amount.currency, amount.minor)]
+
+const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(amount)
+    return rows
 }
 ```
 

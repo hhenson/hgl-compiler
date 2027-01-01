@@ -773,22 +773,52 @@ impl Typer<'_> {
         identity::one_type(part, placed, same) == Some(true)
     }
 
-    /// [`Self::stated_by_projection`] of an `any`, whose elements are what the
-    /// call gives. One that is not known proves nothing, and hides no other.
+    /// [`Self::stated_by_projection`] of an `any` over one relation, whose
+    /// elements are what the call gives. One that is not known proves nothing,
+    /// and hides no other. A nested `any` is left to the ordinary passes: to
+    /// walk every combination here would have no limit.
     fn any_by_projection(&self, any: &SourceUse, given: &Given<'_>) -> Option<bool> {
         let (name, body) = (any.quantifier_name()?, any.iteration_body()?);
+        let body = body.condition_term();
+        if !matches!(
+            body.predicate(),
+            Some(Predicate::Equal | Predicate::Membership)
+        ) {
+            return None;
+        }
+        let domain = any.iteration_domain()?;
+        let pack = pack_view(domain.clone()).and_then(|(_, pack)| {
+            let Binding::Local { at, .. } = given.program.binding_of(pack.owner, pack.used)? else {
+                return None;
+            };
+            let slot = given.parameters.iter().position(|slot| slot.at == *at)?;
+            (given.type_packs.iter()).find(|pack| pack.parameter == slot)
+        });
+        // GEN-10a: a pack of the body's own that is passed on may be empty,
+        // and then gives no element that could hold.
+        let present = |ty: &Type| match ty {
+            Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => {
+                pack_lengths(given.program, *at).is_none() || self.given_pack(*at).fewest > 0
+            }
+            _ => true,
+        };
+        let guaranteed = |element: &Argument| match (element, pack) {
+            (Argument::Type(ty), Some(_)) => present(ty),
+            // A key may be that of an entry which only some instances have.
+            (_, Some(pack)) => pack.types.iter().all(present),
+            (_, None) => true,
+        };
         let found: Vec<_> = given.generics.iter().cloned().map(Some).collect();
         let (elements, _) = crate::values::quantifiers::view_elements_with_completeness(
             given.program,
-            any.iteration_domain()?,
+            domain,
             &name.text,
             given.parameters,
             given.type_packs,
             &found,
         )?;
         let at = Location::new(any.view().at().file, name.span);
-        let body = body.condition_term();
-        Some(elements.into_iter().any(|element| {
+        Some(elements.into_iter().filter(guaranteed).any(|element| {
             let mut given = given.clone();
             given.names.push((at, element));
             self.stated_by_projection(&body, &given)

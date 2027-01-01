@@ -602,8 +602,12 @@ impl Witnesses<'_, '_> {
                 close(state);
                 terms.iter().any(|term| refutes(term, state))
             };
+            let siblings = doubts::Siblings {
+                terms: &terms,
+                refuted: &refuted,
+            };
             if !self
-                .doubted(&anys, (&*found, &best[..]), &refuted)
+                .doubted(&anys, (&*found, &best[..]), siblings)
                 .is_empty()
             {
                 best.clone_from_slice(found);

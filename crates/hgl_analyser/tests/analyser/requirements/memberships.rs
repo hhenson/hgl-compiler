@@ -857,6 +857,73 @@ fn a_sibling_conjunct_rules_out_what_an_instance_would_offer() {
     unresolved(&source("", "i64"));
 }
 
+/// GEN-3c.3, GEN-10b: V in `list<U>` names no U, but another conjunct lists
+/// what U may be, and leaves only what the later list gives (#2484).
+#[test]
+fn a_sibling_that_lists_one_type_decides_beside_the_callers_own() {
+    let source = |sibling: &str| {
+        format!(
+            "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ T == list<U> }} && {sibling} => []\n\
+             const fn g<V>(x: V, y: list<str>) -> list<str> {{\n    let made = ap(x, y)\n    return made\n}}\n"
+        )
+    };
+    for sibling in [
+        "U in {str}",
+        "U in {str, i64} && !(U == i64)",
+        "U in {str, i64} && U in {f64, str}",
+    ] {
+        inferred(&source(sibling));
+    }
+    for sibling in ["U in {str, i64}", "!(U == i64)"] {
+        unresolved(&source(sibling));
+    }
+    let size = |sizes: &str| {
+        format!(
+            "const fn size<...As, const n: i64>(a: ...As) -> i64 requires any T in types(As) {{ T == list<i64, n> }} && n in {{{sizes}}} => n\n\
+             const fn g<V>(x: V, y: list<i64, 2>) -> i64 => size(x, y)\n"
+        )
+    };
+    inferred(&size("2"));
+    unresolved(&size("2, 3"));
+}
+
+/// GEN-10a, GEN-7c: a pack that the caller passes on may be empty, and then
+/// no element satisfies the `any`, whatever the caller equates (#2484).
+#[test]
+fn a_stated_equality_needs_an_element_of_a_forwarded_pack() {
+    let source = |bounds: &str, entries: &str| {
+        format!(
+            "const fn need<A, B, ...Ts>(a: A, b: B, x: tuple<...Ts>) -> i64 requires any T in types(Ts) {{ A == list<B> }} => 1\n\
+             const fn relay<V, W, ...Us{bounds}>(v: V, w: W, x: tuple<{entries}>) -> i64 requires V == list<W> => need(v, w, x)\n"
+        )
+    };
+    for bounds in ["", "{0:3}"] {
+        let checked = module(&source(bounds, "...Us"));
+        assert!(
+            (checked.findings.iter()).any(|f| f.code == "constraint/requires.unmet"),
+            "{bounds}\n{}",
+            checked.report
+        );
+    }
+    inferred(&source("{1:*}", "...Us"));
+    inferred(&source("", "i64, ...Us"));
+}
+
+/// GEN-10a: the proof by a stated equality does not walk every combination
+/// of nested `any`s, here ten to the eighth (#2484).
+#[test]
+fn nested_anys_are_not_walked_for_a_stated_equality() {
+    let open: String = (0..8)
+        .map(|at| format!("any T{at} in types(As) {{ "))
+        .collect();
+    let close = " }".repeat(8);
+    let args = ["v"; 10].join(", ");
+    inferred(&format!(
+        "const fn need<P, ...As>(p: P, a: ...As) -> i64 requires {open}P == i64{close} => 1\n\
+         const fn relay<V, W>(v: V, w: W) -> i64 requires V == list<W> => need(1, {args})\n"
+    ));
+}
+
 /// GEN-10b.1–2, GEN-7a: a list shape that the caller states for V fits, and
 /// so V comes first and gives W, never the later i64, which would not be the
 /// result of `g`. The whole `requires` holds by the same equality (#2484).

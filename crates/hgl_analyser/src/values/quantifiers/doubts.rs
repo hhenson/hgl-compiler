@@ -13,20 +13,26 @@ use crate::values::unification::same_argument;
 /// What each generic parameter is bound to, `None` while it is open.
 type State = [Option<Argument>];
 
-/// Whether another conjunct rules out a state, which it may complete first.
-type Refuted<'a> = dyn Fn(&mut State) -> bool + 'a;
+/// GEN-3c.3: what the other conjuncts of an `any` exclude.
+#[derive(Clone, Copy)]
+pub(super) struct Siblings<'a> {
+    /// The conjuncts that are solved together, the `any` itself among them.
+    pub(super) terms: &'a [SourceUse],
+    /// Whether one of them rules out a state, which it may complete first.
+    pub(super) refuted: &'a dyn Fn(&mut State) -> bool,
+}
 
 impl Witnesses<'_, '_> {
     /// The slots, open in `base`, for which an `any` took its offer in
     /// `best` after an element or alternative that an instance of the caller
-    /// may fit with another one. What `refuted` rules out is no such binding
+    /// may fit with another one. What `siblings` exclude is no such binding
     /// (GEN-3c.3). The pass over callbacks has no caller to ask, and its
     /// bindings are only evidence: it doubts nothing.
     pub(super) fn doubted(
         &self,
         anys: &[&SourceUse],
         states: (&State, &State),
-        refuted: &Refuted<'_>,
+        siblings: Siblings<'_>,
     ) -> Vec<usize> {
         let mut slots = Vec::new();
         let Some(typer) = self.typer else {
@@ -40,7 +46,7 @@ impl Witnesses<'_, '_> {
             });
             // An `any` that is not known to hold took nothing.
             if let Some(taken) = taken {
-                self.doubts_before(typer, any, taken, (states, refuted), &mut slots);
+                self.doubts_before(typer, any, taken, (states, siblings), &mut slots);
             }
         }
         slots
@@ -51,13 +57,17 @@ impl Witnesses<'_, '_> {
     /// never goes before a witness (GEN-2d.2).
     pub(in crate::values) fn withheld(&self, found: &State) -> Vec<usize> {
         let mut slots = Vec::new();
+        let none = Siblings {
+            terms: &[],
+            refuted: &|_| false,
+        };
         for any in positive_anys(self.program, self.declaration) {
             let offers = self.offers(&any, found);
             for offer in offers.iter().flat_map(|offers| &offers.matches) {
                 if let Some((slot, value)) = &offer.binding {
                     let mut best = found.to_vec();
                     best[*slot] = Some(value.clone());
-                    slots.extend(self.doubted(&[&any], (found, &best[..]), &|_| false));
+                    slots.extend(self.doubted(&[&any], (found, &best[..]), none));
                 }
             }
         }
@@ -71,7 +81,7 @@ impl Witnesses<'_, '_> {
         typer: &Typer<'_>,
         any: &SourceUse,
         taken: Rank,
-        (states, refuted): ((&State, &State), &Refuted<'_>),
+        (states, siblings): ((&State, &State), Siblings<'_>),
         slots: &mut Vec<usize>,
     ) {
         let Some(visited) = self.visited(any, states.0) else {
@@ -97,7 +107,7 @@ impl Witnesses<'_, '_> {
                 let (Some(one), Some(other)) = (read(&left), read(pattern)) else {
                     continue;
                 };
-                for slot in self.doubt(typer, [one, other], states, refuted) {
+                for slot in self.doubt(typer, [one, other], states, siblings) {
                     // GEN-10b.2: a set binds only what each alternative names.
                     let binds = !membership
                         || every_alternative_names(self.program, &right, self.generics[slot].at);
@@ -121,7 +131,7 @@ impl Witnesses<'_, '_> {
         typer: &Typer<'_>,
         types: [Type; 2],
         (base, best): (&State, &State),
-        refuted: &Refuted<'_>,
+        siblings: Siblings<'_>,
     ) -> Vec<usize> {
         let [one, other] = types;
         let named =
@@ -191,7 +201,7 @@ impl Witnesses<'_, '_> {
                 if !sides.iter().all(known_type) {
                     continue;
                 }
-                let differing = self.differing(typer, &sides, (base, best), &map, &open, refuted);
+                let differing = self.differing(typer, &sides, (base, best), &map, &open, siblings);
                 let agreed = differing.is_empty();
                 if agreed || left.is_none() {
                     left = Some(differing);
@@ -222,7 +232,7 @@ impl Witnesses<'_, '_> {
         (base, best): (&State, &State),
         map: &[(Location, &Argument)],
         open: &[usize],
-        refuted: &Refuted<'_>,
+        siblings: Siblings<'_>,
     ) -> Vec<usize> {
         let told = |ty: &Type, shape: &Type| outside_category(typer, ty, shape).then_some(false);
         if !types_meet_where(actual, pattern, &|at| self.program.is_type_pack(at), &told)
@@ -238,6 +248,10 @@ impl Witnesses<'_, '_> {
         // wherever it fits, so a later offer of the same is not in doubt.
         let differs = |slot: &usize| match (&trial[*slot], in_trial(&best[*slot])) {
             (Some(one), Some(other)) => same_argument(one, &other) != Some(true),
+            // V beside `list<U>` says nothing of U, but a sibling may.
+            (None, Some(other)) => {
+                !self.siblings_leave_only(typer, *slot, &other, &trial, siblings)
+            }
             _ => true,
         };
         let differing: Vec<usize> = open.iter().copied().filter(differs).collect();
@@ -245,11 +259,115 @@ impl Witnesses<'_, '_> {
         // here as in the search.
         if !differing.is_empty()
             && open.iter().any(|slot| trial[*slot].is_some())
-            && refuted(&mut trial)
+            && (siblings.refuted)(&mut trial)
         {
             return Vec::new();
         }
         differing
+    }
+
+    /// GEN-3c.3: whether a conjunct lists what `slot` may be, `U in {str}`,
+    /// and of those types or values the conjuncts exclude all but `value`.
+    fn siblings_leave_only(
+        &self,
+        typer: &Typer<'_>,
+        slot: usize,
+        value: &Argument,
+        trial: &State,
+        siblings: Siblings<'_>,
+    ) -> bool {
+        let excluded = |one: &Argument| {
+            let mut state = trial.to_vec();
+            state[slot] = Some(one.clone());
+            (siblings.refuted)(&mut state)
+        };
+        (siblings.terms.iter())
+            .filter_map(|term| self.listed(typer, term, slot, trial))
+            .any(|listed| {
+                (listed.iter()).all(|one| same_argument(one, value) == Some(true) || excluded(one))
+            })
+    }
+
+    /// The types or values that `term` lists for `slot`. `None` where it
+    /// lists none, or one of them is not known.
+    fn listed(
+        &self,
+        typer: &Typer<'_>,
+        term: &SourceUse,
+        slot: usize,
+        state: &State,
+    ) -> Option<Vec<Argument>> {
+        let term = term.condition_term();
+        let read = |node: &SourceUse| self.listed_argument(typer, node, slot, state);
+        match term.predicate()? {
+            Predicate::Equal => {
+                let (left, right) = term.predicate_pair()?;
+                let other = if self.is_slot(&left, slot) {
+                    right
+                } else if self.is_slot(&right, slot) {
+                    left
+                } else {
+                    return None;
+                };
+                Some(vec![read(&other)?])
+            }
+            Predicate::Membership => {
+                let (left, set) = term.predicate_pair()?;
+                if !self.is_slot(&left, slot) || !set.constraint_set() {
+                    return None;
+                }
+                set.parts().map(|part| read(&part)).collect()
+            }
+            Predicate::And => {
+                (term.parts()).find_map(|part| self.listed(typer, &part, slot, state))
+            }
+            Predicate::Or => {
+                let sides: Option<Vec<_>> = (term.parts())
+                    .map(|part| self.listed(typer, &part, slot, state))
+                    .collect();
+                Some(sides?.concat())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `node` is the bare name of the generic parameter at `slot`.
+    fn is_slot(&self, node: &SourceUse, slot: usize) -> bool {
+        let node = node.ungrouped();
+        matches!(
+            self.program.binding_of(node.owner, node.used),
+            Some(Binding::Local { at, .. }) if *at == self.generics[slot].at
+        ) || (self.program.written_of(node.owner, node.used))
+            .is_some_and(|written| bare_parameter(&written.ty, self.generics) == Some(slot))
+    }
+
+    /// The type or the value written at `node`, of the kind that `slot`
+    /// takes, where `state` leaves nothing of it open.
+    fn listed_argument(
+        &self,
+        typer: &Typer<'_>,
+        node: &SourceUse,
+        slot: usize,
+        state: &State,
+    ) -> Option<Argument> {
+        if let GenericKind::Value(ty) = &self.generics[slot].kind {
+            if names_parameter(ty) || node.generic_reads(self.program).next().is_some() {
+                return None;
+            }
+            let value = typer.source_constant(node, Some(ty)).ok()?;
+            return Some(Argument::Constant(Constant {
+                text: self.generics[slot].name.clone(),
+                value,
+            }));
+        }
+        let open: Vec<Location> = (self.generics.iter().zip(state))
+            .filter(|(_, value)| value.is_none())
+            .map(|(generic, _)| generic.at)
+            .collect();
+        let sequences = trial_packs(self.generics, self.packs, state);
+        let types = PackTypes::new(self.generics, &sequences);
+        let ty = type_reader(self.program, self.generics, &types, &[], state)(node)?;
+        (known_type(&ty) && !mentions(&ty, &open)).then_some(Argument::Type(ty))
     }
 
     /// `base` with what `pattern` takes from `actual`.
