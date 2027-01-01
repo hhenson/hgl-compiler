@@ -57,3 +57,7 @@ hgl-rust: partial
   below the minimum, an absent arrival or an absent departure (#3798).
   Generated nodes can retain that fault in a scalar result for either
   change (#4524). Checked whole-window results remain open.
+- A `delta_value` of an input of any other type fails with `value.unset_read` in a cycle in
+  which that published nothing. A `T?` place takes null for it, and a
+  `result<delta<T>, error>` the failure, which is not the `ok` of a published null (#5307).
+  Left: an input that holds a window in a field or an entry. Its `delta_value` is refused by name.

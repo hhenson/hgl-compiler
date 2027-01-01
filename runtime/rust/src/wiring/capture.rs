@@ -15,7 +15,8 @@ use crate::{CapturedError, NodeDesc};
 /// child's result: a [`Wire`], or that of each part of a composite.
 #[derive(Clone, Copy)]
 pub struct Captured<W> {
-    /// Publications of the child, including those before a failure.
+    /// Publications of the child, including those before a failure, and after one those
+    /// of an endpoint outside the child that its result observed.
     pub value: W,
     /// Each captured failure, held across restarts.
     pub error: Wire<CapturedError>,
@@ -211,7 +212,7 @@ impl Called for Notify {
             Job::Init(start) => start.make(self.0, ()),
             Job::Run(..) => return Flow::Ran(readers),
             Job::Describe(desc) => *desc = Some(self.1),
-            Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Mesh(..) => {}
+            Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}
         }
         Flow::Idle
     }

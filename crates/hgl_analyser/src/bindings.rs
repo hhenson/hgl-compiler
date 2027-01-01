@@ -21,10 +21,10 @@
 
 use hgl_diagnostics::Location;
 
-use crate::pack_types::PackTypes;
+use crate::pack_types::{PackTypes, project_signature};
 use crate::program::Program;
-use crate::substitution::{EqualConstants, bind_result, size_failures};
-use crate::types::{Argument, Constant, ConstantValue, Parameter, Signature, Type};
+use crate::substitution::{EqualConstants, bind_result, note_size_failure, size_failures};
+use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 
 /// An application past the weight that a type may have (GEN-10, GEN-13d).
 /// What it would give is not known, and is not to be compared.
@@ -120,18 +120,8 @@ impl<'a> Bindings<'a> {
     /// `signature` as this use has it. Its parameters have their arguments, so
     /// it has no generic ones, and no result where the use gives none (GEN-1).
     pub(crate) fn apply_signature(&self, signature: &Signature) -> Result<Signature, TooLarge> {
-        self.bounded(|packs| Signature {
-            generics: Vec::new(),
-            parameters: (signature.parameters.iter())
-                .map(|parameter| Parameter {
-                    ty: self.place(&parameter.ty, packs),
-                    ..parameter.clone()
-                })
-                .collect(),
-            result: bind_result(signature.result.as_ref(), self.arguments)
-                .map(|ty| self.place(ty, packs)),
-            reference: signature.reference,
-        })
+        let result = bind_result(signature.result.as_ref(), self.arguments);
+        self.bounded(|packs| project_signature(signature, result, |ty| self.place(ty, packs)))
     }
 
     /// What `work` gives, with the packs of this use, or `Err` where a type
@@ -158,7 +148,11 @@ impl<'a> Bindings<'a> {
             None => packs.project(ty, self.arguments).unwrap_or(Type::Unknown),
         };
         match self.equal {
-            Some(equal) => equal.settled(ty),
+            // Counted as the steps before it count theirs, for `bounded`.
+            Some(equal) => equal.settled(ty).unwrap_or_else(|_| {
+                note_size_failure();
+                Type::Unknown
+            }),
             None => ty,
         }
     }
@@ -184,47 +178,15 @@ impl<'a> Bindings<'a> {
 
 #[cfg(test)]
 mod tests {
-    use hgl_source::{SourceMap, Span};
-
     use super::*;
     use crate::hir::{BinaryOperator, TypePackArgument};
     use crate::substitution::Equalities;
-    use crate::types::{GenericKind, GenericParameter, Scalar};
-
-    /// Where the parameter numbered `index` is declared.
-    fn at(index: u32) -> Location {
-        let file = SourceMap::new().add("m.hgl", "TNMPs").unwrap();
-        Location::new(file, Span::new(index, index + 1))
-    }
-
-    fn parameter(index: u32) -> Type {
-        let name = format!("T{index}");
-        Type::Parameter {
-            name,
-            at: at(index),
-        }
-    }
-
-    fn value(index: u32) -> ConstantValue {
-        let name = format!("N{index}");
-        ConstantValue::Parameter {
-            name,
-            at: at(index),
-        }
-    }
-
-    fn constant(value: ConstantValue) -> Constant {
-        let text = "given".to_string();
-        Constant { text, value }
-    }
+    use crate::tests::parts::{at, constant, input, int, parameter, value};
+    use crate::types::{GenericKind, GenericParameter, NamedKind, Scalar};
 
     fn next(value: ConstantValue) -> ConstantValue {
         let one = Box::new(ConstantValue::Int(1));
         ConstantValue::Binary(BinaryOperator::Add, Box::new(value), one)
-    }
-
-    fn int() -> Type {
-        Type::Scalar(Scalar::I64)
     }
 
     fn sized(size: ConstantValue) -> Type {
@@ -348,18 +310,7 @@ mod tests {
     fn a_signature_takes_its_arguments() {
         let signature = Signature {
             generics: Vec::new(),
-            parameters: vec![Parameter {
-                name: "value".to_string(),
-                at: at(4),
-                configuration: false,
-                constant: false,
-                var: false,
-                reference: false,
-                ty: parameter(0),
-                pack: None,
-                pack_bounds: (0, None),
-                has_default: false,
-            }],
+            parameters: vec![input(parameter(0))],
             result: Some(parameter(2)),
             reference: false,
         };
@@ -383,6 +334,30 @@ mod tests {
         let arguments = [(at(4), &given)];
         let bindings = Bindings::of(&arguments).with_equal(&equal);
         assert_eq!(bindings.apply(&sized(value(4))), Ok(sized(value(2))));
+    }
+
+    /// GEN-7, GEN-10: an equal constant that makes a result too heavy is an
+    /// error too, and the type does not come back as it was written.
+    #[test]
+    fn an_equal_constant_past_the_bound_is_an_error() {
+        let known = ConstantValue::List(vec![ConstantValue::Int(1); 100]);
+        let mut read = Equalities::new();
+        read.add(value(2), known.clone(), 300);
+        let equal = read.follow();
+        let bindings = Bindings::of(&[]).with_equal(&equal);
+        let tag = |value: &ConstantValue| Type::Named {
+            widths: None,
+            name: "Tag".to_string(),
+            module: 0,
+            declaration: 0,
+            arguments: vec![Argument::Constant(constant(value.clone()))],
+            kind: NamedKind::Struct,
+        };
+        // Each `Tag` weighs 102: one for itself, and 101 for its list.
+        let holding = |count: usize, value: &ConstantValue| Type::Tuple(vec![tag(value); count]);
+        let placed = bindings.apply(&holding(98, &value(2)));
+        assert_eq!(placed, Ok(holding(98, &known)));
+        assert_eq!(bindings.apply(&holding(99, &value(2))), Err(TooLarge));
     }
 
     /// TYPE-18: a `type(e)` takes the arguments, and waits while one of them
