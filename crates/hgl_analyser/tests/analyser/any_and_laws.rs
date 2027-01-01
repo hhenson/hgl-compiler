@@ -4105,34 +4105,56 @@ fn an_any_binds_a_parameter_that_is_no_option_before_its_default() {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
-/// EXPR-5: where two types print the same, a note says what differs.
+/// EXPR-5: where two types print the same, a note says what differs: the
+/// modules of two structs of one name.
 #[test]
 fn a_mismatch_of_types_that_print_the_same_says_what_differs() {
     let library = "module lib\n\
-        export const N: i64 = 2\n\
         export struct Price { v: i64 }\n\
-        export const fn first(values: list<i64, N>) -> i64 => values[0]\n\
         export const fn worth(price: Price) -> i64 => price.v\n";
-    for (body, note) in [
-        (
-            "const N: i64 = 3\nconst fn f(values: list<i64, N>) -> i64 => lib::first(values)\n",
-            "`N` is `3` in the first type and `2` in the second",
-        ),
-        (
-            "struct Price { v: i64 }\nconst fn f(price: Price) -> i64 => lib::worth(price)\n",
-            "`Price` is of module `m` in the first type and of module `lib` in the second",
-        ),
-    ] {
-        let text = format!("module m\nuse lib as lib\n{body}");
-        let checked = check(&[("lib.hgl", library), ("m.hgl", &text)]);
-        let [finding] = &checked.findings[..] else {
-            panic!("one finding: {}", checked.report);
-        };
-        assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
-        assert!(
-            finding.notes.iter().any(|own| own == note),
-            "{}",
-            checked.report
-        );
-    }
+    let text = "module m\n\
+        use lib as lib\n\
+        struct Price { v: i64 }\n\
+        const fn f(price: Price) -> i64 => lib::worth(price)\n";
+    let checked = check(&[("lib.hgl", library), ("m.hgl", text)]);
+    let [finding] = &checked.findings[..] else {
+        panic!("one finding: {}", checked.report);
+    };
+    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    let note = "`Price` is of module `m` in the first type and of module `lib` in the second";
+    assert!(
+        finding.notes.iter().any(|own| own == note),
+        "{}",
+        checked.report
+    );
+}
+
+/// EXPR-5: the same for a size that has no known value. TST-1: the size in the
+/// module's type is 2, and the call is to be accepted, which is left (#5706).
+#[test]
+fn a_mismatch_over_a_size_of_no_known_value_says_so() {
+    let checked = common::module(concat!(
+        "struct Mark<T> { at: T }\n",
+        "impl const fn getitem_<T>(container: Mark<T>, key: i64) -> i64 => 2\n",
+        "const TOP: Mark<i64> = Mark(at: 7)\n",
+        "const fn first(values: list<f64, TOP[0]>) -> f64 => values[0]\n",
+        "test own_candidate {\n",
+        "    impl const fn getitem_(container: Mark<i64>, key: i64) -> i64 => 1\n",
+        "    assert first([1.0, 2.0]) == 1.0\n",
+        "}\n",
+    ));
+    let [finding] = &checked.findings[..] else {
+        panic!("one finding: {}", checked.report);
+    };
+    assert_eq!(
+        finding.message,
+        "this is `list<f64, TOP[0]>`, and the parameter `values` is `list<f64, TOP[0]>`"
+    );
+    let note =
+        "the value of `TOP[0]` is not known here, so the two types are not known to be the same";
+    assert!(
+        finding.notes.iter().any(|own| own == note),
+        "{}",
+        checked.report
+    );
 }

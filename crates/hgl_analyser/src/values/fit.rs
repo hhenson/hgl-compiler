@@ -2454,40 +2454,53 @@ pub(super) fn unsized_at_sized_pattern(pattern: &Type, actual: &Type) -> bool {
 }
 
 /// What differs between two types that print the same, for a note. A message
-/// writes a size as the source does and a struct by its name alone, so two
-/// constants or two declarations can read alike. `None` where the types
-/// already print apart, or nothing that tells them apart has a spelling.
+/// writes a declared type by its name alone, and a constant with no known
+/// value as the source does (TYPE-18), so two of either can read alike.
+/// `None` where the types already print apart, or neither is the cause.
 fn told_apart(program: &Program, actual: &Type, expected: &Type) -> Option<String> {
     if actual.to_string() != expected.to_string() {
         return None;
     }
-    // Each part that has a name: how it prints, and what that stands for.
+    // The declared types and the constants of a type, in the order it has them.
     let parts = |ty: &Type| {
-        // `any_part` takes `Fn` closures, so the list is filled through a cell.
-        let parts = std::cell::RefCell::new(Vec::new());
+        // `any_part` takes `Fn` closures, so the lists are filled through cells.
+        let named = std::cell::RefCell::new(Vec::new());
+        let constants = std::cell::RefCell::new(Vec::new());
         ty.any_part(
             &|part| {
                 if let Type::Named { name, module, .. } = part {
-                    let of = format!("of module `{}`", program.modules[*module].path);
-                    parts.borrow_mut().push((name.clone(), of));
+                    named.borrow_mut().push((name.clone(), *module));
                 }
                 false
             },
             &|constant| {
-                // An argument prints by its value (TYPE-18).
-                let value = Argument::Constant(constant.clone()).to_string();
-                let part = (constant.text.clone(), format!("`{value}`"));
-                parts.borrow_mut().push(part);
+                constants.borrow_mut().push(constant.clone());
                 false
             },
         );
-        parts.into_inner()
+        (named.into_inner(), constants.into_inner())
     };
-    (parts(actual).into_iter().zip(parts(expected)))
-        .find(|((shown, one), (as_shown, other))| shown == as_shown && one != other)
-        .map(|((shown, one), (_, other))| {
-            format!("`{shown}` is {one} in the first type and {other} in the second")
-        })
+    let ((named, constants), (other_named, other_constants)) = (parts(actual), parts(expected));
+    let declared = (named.iter().zip(&other_named))
+        .find(|((name, one), (other_name, other))| name == other_name && one != other)
+        .map(|((name, one), (_, other))| {
+            format!(
+                "`{name}` is of module `{}` in the first type and of module `{}` in the second",
+                program.modules[*one].path, program.modules[*other].path
+            )
+        });
+    declared.or_else(|| {
+        // Two constants of no known value are not equal, even written alike.
+        let unvalued = |constant: &Constant| constant.value.canonical_spelling().is_none();
+        (constants.iter().zip(&other_constants))
+            .find(|(one, other)| one != other && unvalued(one) && unvalued(other))
+            .map(|(one, _)| {
+                format!(
+                    "the value of `{one}` is not known here, so the two types are not known to \
+                     be the same"
+                )
+            })
+    })
 }
 
 /// For diagnostics, render a list size spelled `unbounded` from an

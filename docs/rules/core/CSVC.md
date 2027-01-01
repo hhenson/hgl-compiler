@@ -68,7 +68,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The hand-wired book coalesces joins and leaves of i64 keys. Request tracking and generation remain.
+- The hand-wired book coalesces joins and leaves of keys of any key type. Request tracking and generation remain.
 
 ## CSVC-7
 
