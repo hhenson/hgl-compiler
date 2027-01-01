@@ -22,7 +22,7 @@ use std::slice;
 
 use crate::branch::{BranchResult, BranchWires};
 use crate::collections::{Collection, EntriesRecord, Held, ListRecord};
-use crate::composite::{Described, EntryParts, InPlace};
+use crate::composite::{AtomicRecord, Described, EntryParts, InPlace};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
@@ -406,6 +406,9 @@ thread_local! {
 #[derive(Clone, Copy)]
 pub(crate) struct Heard<'a> {
     pub(crate) all: &'a [u32],
+    /// Whether `all` has a list for each part of the output in place of the readers
+    /// alone: see `part_readers`. The counts below are of readers, and no places in it.
+    pub(crate) grouped: bool,
     /// How many, the first ones, hear also of keys that come or go without a
     /// value.
     pub(crate) splitters: usize,
@@ -414,6 +417,8 @@ pub(crate) struct Heard<'a> {
     /// Where those begin that hear of what a reference names. They are the last
     /// ones, and the first of them may hear of the value too.
     pub(crate) names: usize,
+    /// How many hear of what a reference names and not of the value.
+    pub(crate) only_names: usize,
 }
 
 /// Finds the places of one node's inputs, one after the other.
@@ -984,6 +989,15 @@ impl Wiring {
         }
     }
 
+    /// The same for an `atomic` composite (TYPE-9), with the names `D` of its parts.
+    pub fn record_atomic<V: Stored + Clone + Default, D: Described>(&mut self) {
+        if let Some(input) = self.observed::<V>() {
+            let names = AtomicNames::<D>(PhantomData);
+            let recorded = self.node::<RecordResult<V, AtomicNames<D>>>(names, (input,));
+            self.result(recorded);
+        }
+    }
+
     /// Takes the result, for a node that records it.
     fn observed<T: Stored>(&mut self) -> Option<Wire<T>> {
         let result = self.result.take()?;
@@ -1083,6 +1097,22 @@ impl<K: Key, P: EntryParts, D: Described> Observes<Dict<K, InPlace<P>>> for Held
         now: crate::Time,
     ) -> Option<Self::Record> {
         EntriesRecord::observe(input, self.0.at(now))
+    }
+}
+
+/// The one value of an `atomic` composite, whose parts have the names `D`.
+struct AtomicNames<D>(PhantomData<fn(D) -> D>);
+
+registered! {
+    [D: 'static] AtomicNames<D> { Self(of) }
+}
+
+impl<V: Stored + Clone + Default, D: Described> Observes<V> for AtomicNames<D> {
+    type Record = AtomicRecord<V, D>;
+
+    fn observe(&self, input: crate::In<'_, V>, _: crate::Time) -> Option<Self::Record> {
+        let value = input.value().filter(|_| input.modified())?;
+        Some(AtomicRecord::new(value.clone()))
     }
 }
 

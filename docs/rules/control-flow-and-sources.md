@@ -323,6 +323,9 @@ lowering: partial
 
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values.
+- A branch takes each connection that it uses and that has a value where the branch is
+  written, also a `let` that an anonymous function around it captures (FN-14, #5276). Tested by
+  `each_graph_has_one_place` and `review.branch_lets`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -518,6 +521,19 @@ hgraph: partial
   `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
   An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
   cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
+- A move to a result that the new branch makes itself is such a sample too, where the reader left another source:
+  the result holds no value as the link moves, so hgraph records the move with no sample (`left_for_an_unset_source`
+  in `control.cpp`; #5345; CTRL-13.2, CTRL-13.4). A list that its source clears in the cycle in which the reader
+  leaves it keeps its positions until the cycle ends, and its size is that before the clear (`size_before` and
+  `moved_from` in `timing.cpp`; #5345). Tests: `review.moved_collections`.
+- Left (CTRL-13.2, CTRL-13.4, #5366): a collection with a window in it that the new branch makes gives the delta of that
+  result alone, as a sample would hide the window's arrival (TYPE-11). So a loss in an entry, and a size that did not
+  change, are told wrongly there.
+- Left (CTRL-13.2): what an entry of a dictionary lost, where the dictionary is in a growing list that its source
+  clears in the cycle in which the reader leaves it.
+- The result of an `if` or a `switch` that is a fixed list of structs, tuples or collections names in `removed` each
+  position that lost its value while the branch stays, and none that got a value and lost it in one cycle (`losses` in
+  `list_endpoints.h`, `changed` in `timing.cpp`; #5344; TYPE-16e.1, TIME-7). Test: `review.forwarded_positions`.
 - Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
   sample. A vacant position given its first empty set by a direct hgraph writer loses its update. The same
   loss is expected for a first empty dictionary, which these cases do not exercise. A position

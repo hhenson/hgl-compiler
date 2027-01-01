@@ -375,6 +375,11 @@ const fn minor_units<T>(amount: T) -> i64
     requires !(T != Money && T != Amount<"GBP">) => amount.minor
 ```
 
+The type's text writes the currency as a string literal, with the escapes
+that `{:?}` gives ([TYPE-18][types], [FMT-5][core-formatting]). A feed's
+code padded with U+0000 is a different argument, so it gives a distinct `Amount`
+type, and the text shows the padding: `Amount<"GBP\u{0}">`.
+
 ```hgl
 # GEN-8c, GEN-13. A computed currency gives the same type as its literal.
 const fn base_currency() -> str => "GBP"
@@ -388,6 +393,10 @@ test amounts_carry_their_currency {
     assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, FMT-5. A feed can pad its code; the type's text shows the padding.
+    let padded = Amount<"GBP\u{0}">(minor: 400)
+    assert convert<str>(type(padded)) == "Amount<\"GBP\\u{0}\">"
+    assert type(pounds) != type(padded)
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
     let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
         entries })
@@ -748,6 +757,28 @@ fn with_sizes(bid: f64, sizes: atomic<list<i64>?>) -> bool =>
 test a_feed_can_report_unknown_sizes {
     assert eval price_only([1.0]) == [false]
     assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
+}
+```
+
+A node can withdraw the sizes again. A `null` assigned to the field leaves it
+out, so it has no value while the feed is stale. Once the feed is live again,
+the node publishes the list it still holds, though no new one has arrived
+([TIME-7][temporal]):
+
+```hgl
+/** The latest bid, with the sizes withdrawn while their feed is stale. */
+fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
+    inject out
+    when {
+        out.bid = bid
+        if stale { out.sizes = null } else { out.sizes = sizes }
+    }
+}
+fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
+
+test a_stale_feed_withdraws_its_sizes {
+    assert eval sizes_shown(bid: [1.0, 2.0, 3.0], sizes: [[10], _, _], stale: [false, true, false]) ==
+        [true, false, true]
 }
 ```
 

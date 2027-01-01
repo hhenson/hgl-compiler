@@ -46,7 +46,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `fn fixed_radius(const shape: Shape) -> f64 => radius(shape)` | `[2.0]` for a `Round` of radius `2.0`: a constant keeps the struct it holds | [TIME-9a][time], [FN-3][fn] |
 | `if !(BID in arg_keys(Ps)) && name == BID { fallback = value }` | In a loop over a quote's fields, use its bid when the named pack omits that key | [CTRL-16][ctrl], [GEN-17][gen] |
 | `priced<3>(5)`, `priced(5, rate: 3)` | With `operator priced<const rate: f64>(lots: f64) -> f64`, both spellings give the candidate `3` as an `f64` | [GEN-8][gen], [EXPR-5][expr] |
-| `scaled<3>(2.5)`, `scaled(2.5, by: 3)` | With `operator scaled<const by: T, T>(x: T) -> T`, `7.5`: `2.5` makes `T` an `f64`, and `3` is one | [GEN-8][gen], [GEN-2][gen] |
+| `scaled<3>(2.5)`, `scaled(2.5, by: 3)` | With `operator scaled<const by: T, T>(x: T) -> T`, `7.5`: `2.5` makes `T` an `f64`, and `3` is one. A candidate with `by: f64` and `x: i64` reports `impl.parameter` at `by` | [GEN-8][gen], [GEN-2][gen] |
 | `sized_by<twice_of(RUNGS)>(3)`, `stepped(3, step: twice_of(RUNGS))`, `fixed_success(ok(1))`, `keep_fixed(advance(a))` | A `const fn` call with constant inputs or an `if` of constants can supply a generic value argument or a `const` parameter. With `requires advance(T) -> T` and `const a: T`, `next_fixed(3)` returns 4. A result constructor with constant inputs also supplies a `const` parameter | [GEN-8][gen], [GEN-16b][gen], [FN-1][fn] |
 | `flag<(!(LEFT == RIGHT))>()` | A Boolean generic argument negates the comparison of two `any?` values. If both calls return `null`, the comparison is true and the flag is false | [EXPR-6][expr], [GEN-8][gen], [TYPE-14][types] |
 | `flag<(!(LEFT == RIGHT) && (LEFT != OTHER))>()` | `&&` and `\|\|` join such comparisons in a Boolean generic argument, and short-circuit as elsewhere | [EXPR-6][expr], [GEN-8][gen] |
@@ -174,7 +174,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `abs(-3)` | 3 | `abs_` | [NUM-13][num] |
 | `sqrt(9.0)` | 3.0 | none | [NUM-14][num] |
 | `let boxed: any = 3` | An owned value with its exact type, including window bounds in a list of deltas. HGraph refuses boxes containing a struct with program-defined equality. | `object` | [TYPE-8][types] |
-| `let kind: Type = type(42)` | A type as a value. Its text lists key fields in declaration order and uses value text for dates, times, datetimes and tenors. | `type_`, of the value held | [TYPE-18][types] |
+| `let kind: Type = type(42)` | A type as a value. Its text lists key fields in declaration order and uses value text for dates, times, datetimes and tenors. A `str` argument is written as `{:?}` writes it: `type(Coded<"a\u{0}">(value: 1))` gives `Coded<"a\u{0}">`. | `type_`, of the value held | [TYPE-18][types] |
 | `let seen = shape`<br>`type(tag_of(key, seen))` | In a hook with `shape: atomic<T>?` and `T in {Round}`, the query uses the held `Round` through its alias. An `i64` key selects the candidate returning `i64`. | `type_` of the selected result | [TYPE-18][types], [FN-12][fn], [ERR-14][err] |
 | `0xFF`, `1_000_000`, `"\u{e9}"` | A number in hexadecimal, `0b11` in binary; one with its digits in groups; a character by its number | as in Python, but `"\u00e9"` | [LEX-22][lex], [LEX-23][lex], [LEX-24][lex] |
 | `const poem: str = """` | A text of several lines, less the indentation of the closing `"""` | `"""` | [LEX-25][lex] |

@@ -42,6 +42,29 @@ test local_value_arguments {
     assert type(two) != type(Two<"x", "y, z">(value: 2))
 }
 
+# TYPE-18, FMT-5 (#1667): a `str` argument has the escapes `{:?}` gives it.
+struct Named<const key: str> { value: i64 }
+test string_arguments_are_written_as_literals {
+    assert convert<str>(type(Named<"cost">(value: 1))) == "Named<" + format("{:?}", "cost") + ">"
+    assert convert<str>(type(Named<"a, b">(value: 1))) == "Named<" + format("{:?}", "a, b") + ">"
+    assert convert<str>(type(Named<"say \"hi\"">(value: 1))) == "Named<" + format("{:?}", "say \"hi\"") + ">"
+    assert convert<str>(type(Named<"a\t\n\r\"\\日">(value: 1))) == "Named<" + format("{:?}", "a\t\n\r\"\\日") + ">"
+    assert convert<str>(type(Named<"\u{1}">(value: 1))) == "Named<" + format("{:?}", "\u{1}") + ">"
+    assert convert<str>(type(Named<"\u{7}">(value: 1))) == "Named<" + format("{:?}", "\u{7}") + ">"
+    assert convert<str>(type(Named<"\u{7f}">(value: 1))) == "Named<" + format("{:?}", "\u{7f}") + ">"
+    assert convert<str>(type(Named<"\u{0}">(value: 1))) == "Named<" + format("{:?}", "\u{0}") + ">"
+    assert convert<str>(type(Named<"\u{85}">(value: 1))) == "Named<" + format("{:?}", "\u{85}") + ">"
+    assert convert<str>(type(Named<"\u{ad}">(value: 1))) == "Named<" + format("{:?}", "\u{ad}") + ">"
+    assert convert<str>(type(Named<"\u{200b}">(value: 1))) == "Named<" + format("{:?}", "\u{200b}") + ">"
+    assert convert<str>(type(Named<"\u{301}">(value: 1))) == "Named<" + format("{:?}", "\u{301}") + ">"
+    assert convert<str>(type(Named<"\u{feff}">(value: 1))) == "Named<" + format("{:?}", "\u{feff}") + ">"
+    assert convert<str>(type(Named<"\u{e000}">(value: 1))) == "Named<" + format("{:?}", "\u{e000}") + ">"
+    assert convert<str>(type(Named<"\u{378}">(value: 1))) == "Named<" + format("{:?}", "\u{378}") + ">"
+    assert convert<str>(type(Named<"\u{0}">(value: 1))) == "Named<\"\\u{0}\">"
+    let named = Named<"\u{0}\u{85}">(value: 1)
+    assert convert<str>(type(named)) == "Named<\"\\u{0}\u{85}\">"
+}
+
 # TYPE-18, TYPE-25.6, FMT-5, TEN-9. Cold operands need no collection comparisons.
 struct Row {
     z: i64
@@ -72,4 +95,4 @@ test reflected_keys_and_temporal_arguments {
     assert type(Term<1Y>(value: 1)) == type(Term<12M>(value: 1))
 }
 
-# eval-run: compiler, 4 tests: type identities and generic arguments (#1676)
+# eval-run: compiler, 5 tests: type identities and generic arguments (#1676)

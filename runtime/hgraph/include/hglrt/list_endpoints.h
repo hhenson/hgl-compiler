@@ -516,6 +516,16 @@ struct endpoint_read<hgraph::TSL<C, N>> {
                         change.removed.erase(static_cast<i64>(index));
                     }
                 }
+            } else if constexpr (!Shape::growing) {
+                // CTRL-13: the result of a selection forwards part by part and has no
+                // record of its own. What each part follows says whether it lost.
+                for (std::size_t index = 0; index < view.size(); ++index) {
+                    if (detail::lost(view, view[index], index)) {
+                        change.removed.insert(static_cast<i64>(index));
+                    } else {
+                        change.removed.erase(static_cast<i64>(index));
+                    }
+                }
             }
         }
         if constexpr (Shape::growing) {
