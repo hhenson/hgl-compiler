@@ -873,16 +873,17 @@ fn growing_state_and_editing_cache_use_indexed_values() {
     assert!(!text.contains("self.m.clone()"), "{text}");
 }
 
-/// TYPE-10, TIME-1, TIME-7. A dictionary of structs with fixed lists converts
-/// the entry values on the sequence side of the index.
+/// TYPE-10, TIME-1, TIME-7. Removing a key (COLL-4) forces a whole snapshot
+/// and publication. An unchanged input would forward its delta directly.
 #[test]
 fn a_dictionary_converts_rows_outside_the_index() {
     let (text, said) = module(
         "module m
 struct Book { levels: list<i64, 2> }
-fn copied(books: dict<i64, Book>) -> dict<i64, Book> {
+fn filtered(books: dict<i64, Book>) -> dict<i64, Book> {
     when {
-        let snapshot = books
+        var snapshot: dict<i64, Book> = books
+        remove(snapshot, 0)
         return snapshot
     }
 }
@@ -892,8 +893,9 @@ fn copied(books: dict<i64, Book>) -> dict<i64, Book> {
     holds(
         &text,
         &[
-            "let snapshot: ::hgl_engine::collections::Entries<i64, ",
+            "let mut snapshot: ::hgl_engine::collections::Entries<i64, ",
             "::hgl_engine::collections::dict(::hgl_engine::composite::ordinary::<::std::vec::Vec<(i64, ",
+            "let temp3 = &mut snapshot; temp3.remove_entry(&temp4)",
             "::hgl_engine::composite::engine::<::std::vec::Vec<(i64, ",
             "(snapshot.clone()).into_vec()",
             "temp0.replace_wholes(temp2, ",

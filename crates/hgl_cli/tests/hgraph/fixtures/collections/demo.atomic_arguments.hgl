@@ -63,6 +63,8 @@ fn read_delta(box: Box<atomic<Order>>) -> str {
     }
 }
 
+# TIME-7: an input passed on is published as the delta of its cycle. The
+# `count` of an earlier cycle is not published later.
 fn passed(box: Box<atomic<Order>>) -> Box<atomic<Order>> {
     when all_valid(box) { return box }
 }
@@ -81,7 +83,7 @@ test read {
     assert eval passed(box: [
         delta<Box<atomic<Order>>>(count: 5),
         delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2)),
-    ]) == [_, Box<Order>(value: Order(id: "a", lots: 2), count: 5)]
+    ]) == [_, delta<Box<atomic<Order>>>(value: Order(id: "a", lots: 2))]
 }
 
 # A graph wires the field as its one endpoint.
