@@ -659,7 +659,7 @@ lowering: done
 hgraph: partial
 
 - Writes the lifted call as any other's: its node evaluates the literal and publishes the change from the one before (`emit/composites/collections.rs`).
-- Left: the members and keys that EXPR-9 declines, and the nullable value types. The analyser types a window at a `list<V>?` and an `atomic<V>` at a `V?`, and no such dictionary is emitted.
+- Left: the members and keys that EXPR-9 declines, and a dictionary that the analyser types with a window at a `list<V>?` or an `atomic<V>` at a `V?`. One of another nullable value, `dict<str, f64?>`, is emitted, a null entry too.
 
 ## EXPR-34
 
