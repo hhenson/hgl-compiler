@@ -625,6 +625,43 @@ fn requested_chain_has_linear_rank_work() {
     host.end().unwrap();
 }
 
+// MESH-5. All entries of a map ask one member, and then another. Its tick finds the
+// slots of them all in one pass over the map's blocks, once for each selection.
+#[test]
+fn a_shared_member_finds_the_entries_of_a_map_in_linear_work() {
+    use crate::{common::keys::play, trial};
+    for n in if cfg!(miri) { [4, 80] } else { [10, 4000] } {
+        let all = |target| (1..=n).map(|k| (k, Some(target))).collect();
+        let (first, second) = (all(1), all(2));
+        let mut host = Graphs::new(number);
+        host.wire(
+            |w, key| {
+                let entries = play(w, vec![(0, first), (2, second)]);
+                let legs = w.map(MAP, Join::Inner, (entries,), |inner, (k,)| ask(inner, k));
+                w.node::<Size>((), (key, legs))
+            },
+            error,
+        );
+        for _ in 0..2 {
+            host.wire(|w, _| w.replay(vec![(0, 1_i64), (1, 2)]), error);
+        }
+        host.request(id(), 0);
+        host.cycle(1).unwrap();
+        let n = n as usize;
+        trial::counts();
+        assert!(host.cycle(2).unwrap().edge_visits >= n);
+        let probes = trial::counts().probes;
+        assert!((n..=n + n / 64 + 16).contains(&probes), "{probes} for {n}");
+        // The selections move in 3, and keep what was found as the new one ticks.
+        assert_eq!(host.cycle(3).unwrap().starts, 1);
+        assert!(host.cycle(4).unwrap().edge_visits >= n);
+        let counts = trial::counts();
+        assert!(counts.mesh > n);
+        assert_eq!(counts.probes, 0);
+        host.end().unwrap();
+    }
+}
+
 // MESH-5. One ticking leg, then remove it and tick the leg that
 // swapped into its position. The other edges stay in their lists.
 #[test]
@@ -921,6 +958,27 @@ fn moving_from_a_part_of_an_ended_capture_uses_the_old_part() {
         (2, Some(30)),
     );
     said();
+}
+
+// CTRL-13, TYPE-12. A signal has no value to compare, but that it was valid is kept.
+#[test]
+fn moving_from_a_signal_keeps_that_it_was_there() {
+    use crate::Signal;
+    let mut host = moving_reader(|_: &Signal, old| i64::from(old.is_some()));
+    for _ in 0..2 {
+        host.wire(
+            |w, _| {
+                let x = w.replay(vec![(0, 3_i64), (1, 30)]);
+                w.signal(&x)
+            },
+            |_| Signal,
+        );
+    }
+    host.cycle(1).unwrap();
+    assert_eq!(host.read::<i64>(id(), &0), Some((1, Some(&0))));
+    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&1))));
+    host.end().unwrap();
 }
 
 // ERR-8. The error is written by the host but has a different

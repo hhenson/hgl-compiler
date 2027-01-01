@@ -12,12 +12,10 @@ const SOURCE: &str =
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn scalar_sink_records_match_hgraph() {
     let directory = scratch();
-    let (status, made) = ran(directory.path(), &[("sinks.hgl", SOURCE)]);
+    let fixture = inventory::of("sinks/hgraph.txt");
+    let (status, made) = ran(directory.path(), &[("sinks.hgl", &fixture.source())]);
     assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::FAILURE));
-    let expected = hgl_test_paths::fixture!(
-        "crates/hgl_rust_driver/tests/goldens/sinks/hgraph.txt"
-    )
-    .replacen("target hgraph\n", "target hgl-rust\n", 1);
+    let expected = fixture.expected();
     let three = "test bench.sinks::three\neval 43\ncell 0 1\ncell 1 0\nended\npassed\n";
     let late = "test bench.sinks::late_fault\neval 50\ncell 0 0\ncell 1 -1\nbroke numeric.division_by_zero\nfailed 50\n";
     assert_eq!(made, expected + three + late);
