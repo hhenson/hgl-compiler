@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use super::input::KEPT;
 use super::{Diagnostics, fs, parse_files, render, walk};
 use hgl_hgraph::{CALLABLE_LIMITS, File, runtime, transpile_for};
 
@@ -15,6 +16,7 @@ fn written(files: &[(&str, &str)]) -> Vec<File> {
     let program = hgl_runner::surviving_program(
         &sources,
         &parsed,
+        &KEPT,
         &front_end,
         hgl_runner::Analysis::Tests,
         &mut diagnostics,
