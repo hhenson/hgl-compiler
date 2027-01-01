@@ -333,6 +333,7 @@ const fn grouped(f: const fn(i64, i64) -> i64, a: i64, b: i64, c: i64) -> i64 =>
 
 # GEN-2d, GEN-3c, GEN-7c. The equality binds j after taking k's default.
 struct Flagged<const flag: bool> { value: i64 }
+struct Coded<const code: str> { value: i64 }
 
 # GEN-8, GEN-18b, TYPE-18. The law determines the type argument.
 const fn law_flag<const law: bool = associative(f), const k: Type>(
@@ -626,6 +627,8 @@ test value_code {
     assert convert<str>(bounds_type) == "set<Bounds<i64, i64> with key {.low, .high}>"
     let kind: Type = type(42)
     assert kind == type(7) && format("{}", kind) == "i64"
+    # TYPE-18, FMT-5. A `str` argument is written as its literal.
+    assert format("{}", type(Coded<"a\u{0}">(value: 1))) == "Coded<\"a\\u{0}\">"
     # TYPE-8, OPS-2: a box keeps its exact type. HGraph refuses boxing
     # values containing a struct with program-defined equality.
     let boxed: any = 3
@@ -699,3 +702,12 @@ fn reading_range<T>(const input: T, const flag: bool) -> bool {
     return pair.low.value < pair.high.value
 }
 fn numeric_range() -> bool => reading_range(1, true)
+
+# GEN-2, EXPR-5. The first field also supplies the type of an operand.
+const fn kept<T>(value: T) -> T => value
+fn stepped_range<T>(const input: T) -> bool {
+    let chosen = if predicate(input) { 1.5 }
+    let pair = RangePair(low: chosen, high: kept(2) + 1)
+    return pair.low < pair.high
+}
+fn numeric_step() -> bool => stepped_range(1)

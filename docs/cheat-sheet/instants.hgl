@@ -163,7 +163,7 @@ fn passed_on(held: dict<str, rolling_window<f64, 2, 1>>) -> dict<str, rolling_wi
 }
 fn last_pair(price: f64) -> rolling_window<f64, 2, 1> { when { return price } }
 fn window_passed_on(held: rolling_window<f64, 2, 1>) -> rolling_window<f64, 2, 1> { when { return held } }
-fn sum_window_passed_on(price: f64) -> f64 => sum_a({"a": window_passed_on(last_pair(price))})
+fn sum_window_passed_on(price: f64) -> f64 => total(window_passed_on(last_pair(price)))
 fn sum_passed_on(price: f64) -> f64 => sum_a(passed_on(recent_by_key(price)))
 
 # GEN-5c, FN-12: the operator gives a window, and total takes its list.
@@ -365,6 +365,21 @@ test an_entry_of_the_result_is_asked {
     ]
 }
 
+# TIME-1, TIME-7: the ask is unset when the bid is read.
+fn copied_bid(name: str, bid: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        out[name].bid = bid
+        if valid(out[name].bid) { out["copy"].bid = out[name].bid }
+    }
+}
+
+test a_field_just_written {
+    assert eval copied_bid(name: ["a"], bid: [1.0]) == [
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: 1.0), "copy": delta<Sides>(bid: 1.0)}),
+    ]
+}
+
 /** Each name's two prices, never more than 2.0 apart: the entry just written is read whole. */
 fn narrowed(name: str, bid: f64, ask: f64) -> dict<str, Sides> {
     inject out
@@ -485,6 +500,17 @@ fn cleared_entry(price: f64) -> dict<i64, f64> {
         out[0] = price
     }
 }
+
+# TIME-7, CTRL-16. Each pass names an entry of its own.
+fn numbers_only<...Ps>(price: f64, sides: ...{Ps}) -> dict<str, f64> {
+    inject out
+    when valid(price) {
+        for side in arg_keys(Ps) {
+            if Ps[side] is str { invalidate(out[side]) } else { out[side] = price }
+        }
+    }
+}
+fn priced_sides(price: f64, note: str) -> dict<str, f64> => numbers_only(price, bid: note, ask: price)
 
 # END-4, END-11. A repeated clear wakes no reader.
 fn ask_available(price: f64) -> bool {

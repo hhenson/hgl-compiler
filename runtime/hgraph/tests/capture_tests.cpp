@@ -15,9 +15,11 @@
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <exception>
+#include <map>
 #include <optional>
 #include <source_location>
 #include <stdexcept>
@@ -590,6 +592,112 @@ TEST_CASE("the initial host stops the failed part at its own rank (TIME-2, ERR-1
     check_hook_escape<CapturedStop>({-1}, true);
     CHECK_FALSE(Competitor::ran);
     CHECK(errors.empty());
+}
+
+/// The nodes of one cycle in the order they ran. A part is 0, and any other node
+/// the number of steps that it is after the input.
+std::map<datetime, std::vector<i64>> ran;
+
+struct Step {
+    static constexpr auto name = "test::step";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::Scalar<"steps", i64> steps,
+                     hgraph::DateTime now, hgraph::Out<hgraph::TS<i64>> out) {
+        ran[now].push_back(steps.value());
+        out.set(value.value());
+    }
+};
+
+struct LastStep {
+    static constexpr auto name = "test::last_step";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>, hgraph::Scalar<"steps", i64> steps,
+                     hgraph::DateTime now) {
+        ran[now].push_back(steps.value());
+    }
+};
+
+struct RanPart {
+    static constexpr auto name = "test::ran_part";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>> value, hgraph::DateTime now,
+                     hgraph::Out<hgraph::TS<i64>> out) {
+        ran[now].push_back(0);
+        if (value.value() < 0) {
+            hglrt::fail(hglrt::codes::out_of_range, "negative input");
+        }
+        out.set(value.value());
+    }
+};
+
+struct DropValue {
+    static constexpr auto name = "test::drop_value";
+    static void eval(hgraph::In<"value", hgraph::TS<i64>>) {}
+};
+
+/// A part with several arguments, one of them by its designation.
+struct RankedPart {
+    using S = hgraph::TS<i64>;
+    static hgraph::Port<S> compose(hgraph::Wiring& wiring, hgraph::Port<S> value, hgraph::Port<S> other,
+                                   hgraph::Port<hgraph::REF<S>> designated) {
+        hgraph::wire<CountSink>(wiring, other, i64{0});
+        hgraph::wire<CountSink>(wiring, designated.as<S>(), i64{1});
+        return hgraph::wire<RanPart>(wiring, value);
+    }
+};
+
+/// Three steps after `value`, and a part that depends on the one numbered `After`.
+template <int After>
+struct RankedCapture {
+    using S = hgraph::TS<i64>;
+    static constexpr auto name = "test::ranked_capture";
+    static hgraph::Port<S> compose(hgraph::Wiring& wiring, hgraph::Port<S> value) {
+        const auto one = hgraph::wire<Step>(wiring, value, i64{1});
+        const auto two = hgraph::wire<Step>(wiring, one, i64{2});
+        hgraph::wire<LastStep>(wiring, two, i64{3});
+        const auto given = After == 0 ? value : one;
+        return hglrt::captured_value(hglrt::capture<RankedPart>(wiring, given, given, given));
+    }
+};
+
+/// Each cycle ran a part before the step two after its argument, and after its
+/// argument. The order of two nodes of one rank is undefined.
+void check_ranks(std::size_t cycles, i64 after) {
+    REQUIRE(ran.size() == cycles);
+    for (const auto& [now, nodes] : ran) {
+        CAPTURE(now);
+        REQUIRE(nodes.size() == 4);
+        const auto place = [&](i64 node) { return std::ranges::find(nodes, node) - nodes.begin(); };
+        CHECK(place(0) < place(after + 2));
+        if (after != 0) {
+            CHECK(place(after) < place(0));
+        }
+    }
+}
+
+template <int After>
+void check_part_ranks() {
+    // The third, the fourth and the last cycle start a part anew.
+    const Dense<i64> values{1, -1, -2, 3, -4, 5};
+    SUBCASE("in the graph of a run") {
+        ran.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<DropValue>(wiring, RankedCapture<After>::compose(wiring, replayed(wiring, values)));
+        });
+        check_ranks(values.size(), After);
+    }
+    SUBCASE("in a child graph, whose input has no producer there") {
+        ran.clear();
+        (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+            hgraph::wire<DropValue>(wiring, hgraph::nested_<RankedCapture<After>>(wiring, replayed(wiring, values)));
+        });
+        check_ranks(values.size(), After);
+    }
+}
+
+TEST_CASE("a part of an input runs one rank after it, a fresh one too (TIME-2, ERR-8)") {
+    check_part_ranks<0>();
+}
+
+TEST_CASE("a part runs at the rank after its argument, a fresh one too (TIME-2, ERR-8)") {
+    check_part_ranks<1>();
 }
 
 template <class Inner>

@@ -269,7 +269,7 @@ Nothing else is aligned, except comments.
 
 ### Blank lines
 
-One blank line between definitions; none between imports, and none between the statements of an application (SDOC-5). **Between two definitions that each take one line and have no documentation comment, the author's choice stays: none or one.** A group of short definitions is then read as a list:
+One blank line between definitions; none between imports, and none between the statements of an application (SDOC-5). A blank line after an `inject` that ends in a comma stays: it ends the list (LEX-6). **Between two definitions that each take one line and have no documentation comment, the author's choice stays: none or one.** A group of short definitions is then read as a list:
 
 ```hgl
 fn mean_half(value: f64) -> f64 => ewm_mean{alpha: 0.5}(value)

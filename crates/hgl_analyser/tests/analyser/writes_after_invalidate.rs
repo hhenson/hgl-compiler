@@ -1353,3 +1353,91 @@ fn a_dynamic_key_may_replace_a_known_update() {
     assert!(check(result, &format!("{gives}, {unset}")).is_empty());
     assert_eq!(check(result, &format!("{unset}, {gives}")), [6]);
 }
+
+/// TYPE-14, TIME-7: a null leaves a field of `V?` out where V is no ordinary
+/// value type, and so gives it no value. A value that may be null is left to
+/// the run. A null of a scalar field is a value.
+#[test]
+fn a_null_gives_a_left_out_field_no_value() {
+    let check = |field: &str, value: &str| {
+        rejected(&format!(
+            "\nfn node(v: list<i64>?) -> Trade {{ inject out\n when {{\n\
+             invalidate(out.{field})\nout.{field} = {value}\n}} }}\n\
+             struct Box<T> {{ value: T }}\n\
+             struct Trade {{\n tags: atomic<list<i64>>?\n note: str?\n \
+             box: Box<atomic<list<i64>>>?\n}}\n"
+        ))
+    };
+    assert!(check("tags", "null").is_empty());
+    assert!(check("tags", "v").is_empty());
+    assert_eq!(check("tags", "[1]"), [6]);
+    assert_eq!(check("note", "null"), [6]);
+    // TYPE-12: the field of the named type says that its `?` marks omission.
+    assert!(check("box", "null").is_empty());
+}
+
+/// TIME-7, CTRL-16: the name of a pack loop is another constant in each pass,
+/// so only the passes, or the writes of one pass, that name one key meet.
+#[test]
+fn a_pack_key_names_the_entry_of_its_own_pass() {
+    let check = |body: &str, call: &str| {
+        rejected(&format!(
+            "fn f<...Ps>(x: i64, args: ...{{Ps}}) -> dict<str, i64> {{\n\
+             inject out\nwhen valid(x) {{\n{body}\n}}\n}}\n\
+             fn g(x: i64, s: str) -> dict<str, i64> => {call}\n"
+        ))
+    };
+    for (body, call) in [
+        (
+            "for k in arg_keys(Ps) { if Ps[k] is str { invalidate(out[k]) } else { out[k] = x } }",
+            "f(x, a: s, b: x)",
+        ),
+        (
+            "for k in arg_keys(Ps) { if k == \"a\" { out[k] = x } else { invalidate(out[k]) } }",
+            "f(x, b: x, a: x)",
+        ),
+        (
+            "for k in arg_keys(Ps) {\nout[k] = x\ninvalidate(out[k])\n}",
+            "f(x, a: x, b: x)",
+        ),
+    ] {
+        assert!(check(body, call).is_empty(), "{body}");
+    }
+    // In one pass, and in two loops over the same keys, the entries meet.
+    for body in [
+        "for k in arg_keys(Ps) {\ninvalidate(out[k])\nout[k] = x\n}",
+        "for k in arg_keys(Ps) { invalidate(out[k]) }\nfor j in arg_keys(Ps) { out[j] = x }",
+        "for k in arg_keys(Ps) { invalidate(out[k]) }\nout[\"a\"] = x",
+    ] {
+        assert!(!check(body, "f(x, a: x)").is_empty(), "{body}");
+    }
+}
+
+/// TIME-7, TYPE-16, CTRL-16: a projected key is made from the key of its own
+/// pass, given as a field or worked out for one.
+#[test]
+fn a_projected_pack_key_names_the_entry_of_its_own_pass() {
+    let check = |body: &str, call: &str| {
+        rejected(&format!(
+            "struct Key {{ id: str }}\n\
+             fn f<...Ps>(x: i64, args: ...{{Ps}}) -> dict<Key with key {{.id}}, i64> {{\n\
+             inject out\nwhen valid(x) {{\n{body}\n}}\n}}\n\
+             fn g(x: i64) -> dict<Key with key {{.id}}, i64> => {call}\n"
+        ))
+    };
+    for id in ["k", "k + \"x\""] {
+        let same = format!(
+            "for k in arg_keys(Ps) {{\ninvalidate(out[Key(id: {id})])\nout[Key(id: {id})] = x\n}}"
+        );
+        assert!(!check(&same, "f(x, a: x)").is_empty(), "{same}");
+        // The write of one pass is not of the entry that another clears.
+        let apart = format!(
+            "for k in arg_keys(Ps) {{\nif k == \"a\" {{ invalidate(out[Key(id: {id})]) }} \
+             else {{ out[Key(id: {id})] = x }}\n}}"
+        );
+        assert!(check(&apart, "f(x, a: x, b: x)").is_empty(), "{apart}");
+    }
+    let fixed = "for k in arg_keys(Ps) { invalidate(out[Key(id: k)]) }\nout[Key(id: \"a\")] = x";
+    assert!(!check(fixed, "f(x, a: x)").is_empty());
+    assert!(check(fixed, "f(x, b: x)").is_empty());
+}

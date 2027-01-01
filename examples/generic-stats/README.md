@@ -79,6 +79,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   a `MarkedTrade<i64>` beside an opening `MarkedTrade<f64>`, though a block
   builds it and another works out its quantity ([GEN-2e][generics],
   [CTRL-10][control]).
+- An ask worked out with `+` from a whole price beside a live fractional bid,
+  `stepped_spread`. The bid settles in the graph instance and makes the ask
+  an `f64` ([GEN-2][generics], [EXPR-5][expressions]).
 - An operator, `reference_queue`, that uses a written type argument to
   send a missing text reference to the general queue ([GEN-1c][generics],
   [GEN-5][generics], [TYPE-14][types]).
@@ -372,6 +375,11 @@ const fn minor_units<T>(amount: T) -> i64
     requires !(T != Money && T != Amount<"GBP">) => amount.minor
 ```
 
+The type's text writes the currency as a string literal, with the escapes
+that `{:?}` gives ([TYPE-18][types], [FMT-5][core-formatting]). A feed's
+code padded with U+0000 is a different argument, so it gives a distinct `Amount`
+type, and the text shows the padding: `Amount<"GBP\u{0}">`.
+
 ```hgl
 # GEN-8c, GEN-13. A computed currency gives the same type as its literal.
 const fn base_currency() -> str => "GBP"
@@ -385,6 +393,10 @@ test amounts_carry_their_currency {
     assert minor_units(Money(currency: "GBP", minor: 150)) == 150
     assert convert<str>(type(pounds)) == "Amount<\"GBP\">"
     assert type(pounds) != type(Amount<"EUR">(minor: 400))
+    # TYPE-18, FMT-5. A feed can pad its code; the type's text shows the padding.
+    let padded = Amount<"GBP\u{0}">(minor: 400)
+    assert convert<str>(type(padded)) == "Amount<\"GBP\\u{0}\">"
+    assert type(pounds) != type(padded)
     # TYPE-18, TYPE-25.6. Inspect the key without constructing the set.
     let amounts = type({ var entries: set<Money with key {.minor, type, .currency}>
         entries })
@@ -748,6 +760,28 @@ test a_feed_can_report_unknown_sizes {
 }
 ```
 
+A node can withdraw the sizes again. A `null` assigned to the field leaves it
+out, so it has no value while the feed is stale. Once the feed is live again,
+the node publishes the list it still holds, though no new one has arrived
+([TIME-7][temporal]):
+
+```hgl
+/** The latest bid, with the sizes withdrawn while their feed is stale. */
+fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
+    inject out
+    when {
+        out.bid = bid
+        if stale { out.sizes = null } else { out.sizes = sizes }
+    }
+}
+fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
+
+test a_stale_feed_withdraws_its_sizes {
+    assert eval sizes_shown(bid: [1.0, 2.0, 3.0], sizes: [[10], _, _], stale: [false, true, false]) ==
+        [true, false, true]
+}
+```
+
 Without the outer `?`, the feed must supply the levels field. The first
 bid arrives before any levels. The second arrives with a valid report of
 unknown levels and the third with a list ([TYPE-5][types], [TYPE-9][types],
@@ -978,6 +1012,21 @@ test the_kind_of_a_trade_says_when_it_settles {
     assert settlement_label(forward) == "metals later"
     assert settlement_label(forward, false) == "metals now"
 }
+```
+
+A live bid can settle the number type of an ask that is worked out beside
+it. In `stepped_spread` the bid is an `f64`, so `whole_price(100)` gives an
+`f64` and the ask is `101.0` ([GEN-2][generics], [EXPR-5][expressions]):
+
+```hgl
+/** A price written as a whole number, in the number type its place has. */
+const fn whole_price<T>(price: T) -> T => price
+fn stepped_spread<T>(const input: T) -> f64 {
+    let bid = if quoting(input) { 99.5 }
+    let book = Market(bid: bid, ask: whole_price(100) + 1)
+    return book.ask - book.bid
+}
+fn next_spread() -> f64 => stepped_spread(1)
 ```
 
 ## Run it

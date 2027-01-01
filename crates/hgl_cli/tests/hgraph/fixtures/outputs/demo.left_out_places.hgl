@@ -1,0 +1,184 @@
+module demo.left_out_places
+
+# eval-run: compiler, 11 tests: how the target writes a null to a field of `out` whose `?` only marks omission (#5278)
+# TYPE-5, TYPE-14, TIME-7: the null leaves the field out, so the field loses its value.
+struct Trade {
+    id: i64
+    tags: atomic<list<i64>>?
+}
+
+fn tagged(step: i64, v: list<i64>?) -> Trade {
+    inject out
+    when {
+        if modified(step) { out.id = step }
+        out.tags = v
+    }
+}
+test a_nullable_value {
+    assert eval tagged(step: [1, _, _, _], v: [[1, 2], null, null, [3]]) == [Trade(id: 1, tags: [1, 2]), delta<Trade>(removed: {"tags",}), _, delta<Trade>(tags: [3])]
+}
+
+fn written(step: i64) -> Trade {
+    inject out
+    when {
+        out.id = step
+        if step == 2 { out.tags = null } else { out.tags = [step] }
+    }
+}
+# The last write of an evaluation counts, and a null is no `invalidate`.
+fn rewritten(step: i64) -> Trade {
+    inject out
+    when {
+        out.id = step
+        out.tags = null
+        if step == 2 { out.tags = [step] }
+    }
+}
+test a_written_null {
+    assert eval written([1, 2, 3]) == [Trade(id: 1, tags: [1]), delta<Trade>(id: 2, removed: {"tags",}), Trade(id: 3, tags: [3])]
+    assert eval rewritten([1, 2]) == [delta<Trade>(id: 1), Trade(id: 2, tags: [2])]
+}
+
+# END-7: a struct that loses its last value is not valid, and its reader wakes.
+struct Only { tags: atomic<list<i64>>? }
+fn only(step: i64) -> Only {
+    inject out
+    when { out.tags = if step == 2 { null } else { [step] } }
+}
+fn see(x: Only) -> str {
+    when valid([]) {
+        if modified(x) { return "tick" }
+        if valid(x) { return "held" }
+        return "invalid"
+    }
+}
+fn seen(step: i64) -> str => see(only(step))
+test the_last_value { assert eval seen([1, 2, 3]) == ["tick", "invalid", "tick"] }
+
+# END-11: after an `invalidate` a null gives no value, and a list gives one.
+fn after(step: i64, v: list<i64>?) -> Trade {
+    inject out
+    when {
+        out.id = step
+        invalidate(out.tags)
+        out.tags = v
+    }
+}
+test after_an_invalidate {
+    assert eval after(step: [1], v: [null]) == [delta<Trade>(id: 1)]
+    assert raises("value.write_after_invalidate") { eval after(step: [1], v: [[1]]) }
+}
+
+# EXPR-3, TYPE-16: a null extends no list.
+fn rows(step: i64, i: i64, v: list<i64>?) -> list<Trade> {
+    inject out
+    when {
+        out[0].id = step
+        out[i].tags = v
+    }
+}
+# `len` would read the list whole, which a position with no `id` fails (TIME-1).
+fn size(xs: list<Trade>) -> i64? { when modified(xs) { return delta_value(xs).size_modified } }
+fn rows_size(step: i64, i: i64, v: list<i64>?) -> i64? => size(rows(step, i, v))
+test a_position {
+    assert eval rows_size(step: [1], i: [3], v: [null]) == [1]
+    assert eval rows_size(step: [1], i: [3], v: [[5]]) == [4]
+}
+
+fn entries(step: i64, key: str, v: list<i64>?) -> dict<str, Trade> {
+    inject out
+    when {
+        out[key].id = step
+        out[key].tags = v
+    }
+}
+fn lacks(book: dict<str, Trade>) -> bool { when all_valid(book["a"]) { return book["a"].tags == null } }
+fn entry_lacks(step: i64, key: str, v: list<i64>?) -> bool => lacks(entries(step, key, v))
+test an_entry { assert eval entry_lacks(step: [1, 2], key: ["a"], v: [[1], null]) == [false, true] }
+
+# The same where a dictionary is between the list and the field.
+struct Shelf {
+    id: i64
+    book: dict<str, Trade>
+}
+fn shelves(step: i64, i: i64, v: list<i64>?) -> list<Shelf> {
+    inject out
+    when {
+        out[0].id = step
+        out[i].book["a"].tags = v
+    }
+}
+fn shelves_size(xs: list<Shelf>) -> i64? { when modified(xs) { return delta_value(xs).size_modified } }
+fn shelf_count(step: i64, i: i64, v: list<i64>?) -> i64? => shelves_size(shelves(step, i, v))
+test below_a_dictionary {
+    assert eval shelf_count(step: [1], i: [3], v: [null]) == [1]
+    assert eval shelf_count(step: [1], i: [3], v: [[5]]) == [4]
+}
+
+# END-4: a null for a key that is not there adds none, and the dictionary stays unset.
+fn only_tags(v: list<i64>?) -> dict<str, Trade> {
+    inject out
+    when {
+        out["a"].tags = v
+        out["b"].tags = v
+    }
+}
+fn is_set(book: dict<str, Trade>) -> bool { when valid([]) { return valid(book) } }
+fn tags_set(v: list<i64>?) -> bool => is_set(only_tags(v))
+test an_absent_key { assert eval tags_set(v: [null, [1]]) == [_, true] }
+
+# END-4: after `invalidate(out)` a null gives no value, and a list gives one.
+fn cleared(step: i64, v: list<i64>?) -> dict<str, Trade> {
+    inject out
+    when {
+        if step == 1 { out["a"].id = 1 } else {
+            invalidate(out)
+            out["a"].tags = v
+        }
+    }
+}
+fn cleared_set(step: i64, v: list<i64>?) -> bool => is_set(cleared(step, v))
+test after_the_whole_is_invalidated {
+    assert eval cleared_set(step: [1, 2], v: [null, _]) == [true, false]
+    assert raises("value.write_after_invalidate") { eval cleared(step: [1, 2], v: [[1], _]) }
+}
+
+# The null is that of the field's own `?`, whatever its atomic publishes.
+struct Leg { id: str }
+struct Order {
+    lots: i64
+    leg: atomic<Leg>?
+    sizes: atomic<list<i64>?>?
+}
+fn order(n: i64) -> Order {
+    inject out
+    when {
+        out.lots = n
+        out.leg = if n == 2 { null } else { Leg(id: "x") }
+        if n == 2 { out.sizes = null } else { out.sizes = [n] }
+    }
+}
+fn holds(x: Order) -> tuple<bool, bool> { when modified(x) { return (valid(x.leg), valid(x.sizes)) } }
+fn order_holds(n: i64) -> tuple<bool, bool> => holds(order(n))
+test other_atomics { assert eval order_holds([1, 2, 3]) == [(true, true), (false, false), (true, true)] }
+
+# END-4, TYPE-16: a list that lost every value keeps its size, and a null for it
+# is no change: position 0 comes back without a new size.
+struct Grid {
+    id: i64
+    legs: list<atomic<Leg>>?
+}
+fn grid(step: i64) -> Grid {
+    inject out
+    when {
+        if step == 1 { out = delta<Grid>(id: 1, legs: delta<list<atomic<Leg>>>(updated: {0: Leg(id: "a"), 1: Leg(id: "b")})) }
+        if step == 2 { out = delta<Grid>(legs: delta<list<atomic<Leg>>>(removed: {0, 1})) }
+        if step == 3 { out.legs = null }
+        if step == 4 { out = delta<Grid>(legs: delta<list<atomic<Leg>>>(updated: {0: Leg(id: "c")})) }
+    }
+}
+fn resized(x: Grid) -> i64? {
+    when modified(x.legs) && valid(x.legs) { return delta_value(x.legs).size_modified }
+}
+fn grid_resized(step: i64) -> i64? => resized(grid(step))
+test a_list_with_no_value { assert eval grid_resized([1, 2, 3, 4]) == [2, _, _, null] }

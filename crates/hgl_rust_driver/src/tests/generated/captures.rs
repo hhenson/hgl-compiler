@@ -19,6 +19,24 @@ fn captures_have_one_record_on_both_targets() {
     );
 }
 
+/// ERR-7, RED-3, RED-5, MAP-1: a `.value` in a list written out and given to `reduce` or
+/// `map`. The fixture holds the traces, and `fixtures::captures` of `hgl_cli` runs the same
+/// file on hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_list_written_out_takes_a_part_of_a_capture() {
+    let source = include_str!(
+        "../../../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl"
+    );
+    let directory = scratch();
+    let record = record(directory.path(), &[("entries.hgl", source)]);
+    for name in ["a_value_in_a_list", "control"] {
+        let case = format!("test review.capture_list_entries::{name}\n");
+        assert!(record.contains(&case), "{record}");
+    }
+    assert_eq!(record.matches("\npassed\n").count(), 2, "{record}");
+}
+
 /// ERR-5, ERR-7, ERR-17, MAP-7: the error of a captured graph has the line of the
 /// operation, also in a member of a `map` and in a value function, and the line where the
 /// program raised an `error` that it made. A false `expect` is at the call, and the code of

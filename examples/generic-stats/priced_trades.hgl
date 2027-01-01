@@ -181,6 +181,21 @@ test a_feed_can_report_unknown_sizes {
     assert eval with_sizes(bid: [1.0, 2.0, 3.0], sizes: [_, null, [10]]) == [false, true, true]
 }
 
+/** The latest bid, with the sizes withdrawn while their feed is stale. */
+fn live_depth(bid: f64, sizes: list<i64>, stale: bool) -> Depth<f64> {
+    inject out
+    when {
+        out.bid = bid
+        if stale { out.sizes = null } else { out.sizes = sizes }
+    }
+}
+fn sizes_shown(bid: f64, sizes: list<i64>, stale: bool) -> bool => reported(live_depth(bid, sizes, stale))
+
+test a_stale_feed_withdraws_its_sizes {
+    assert eval sizes_shown(bid: [1.0, 2.0, 3.0], sizes: [[10], _, _], stale: [false, true, false]) ==
+        [true, false, true]
+}
+
 # TYPE-5, TYPE-9, TYPE-14: levels must be supplied and can publish null.
 struct MarketDepth<T> {
     bid: T
@@ -228,6 +243,16 @@ fn quoted_spread<T>(const input: T, const tight: bool) -> f64 {
     return book.ask.price - book.bid.price
 }
 fn opening_spread() -> f64 => quoted_spread(1, false)
+
+# GEN-2, EXPR-5. The live bid also fixes the type of an operand of the ask.
+/** A price written as a whole number, in the number type its place has. */
+const fn whole_price<T>(price: T) -> T => price
+fn stepped_spread<T>(const input: T) -> f64 {
+    let bid = if quoting(input) { 99.5 }
+    let book = Market(bid: bid, ask: whole_price(100) + 1)
+    return book.ask - book.bid
+}
+fn next_spread() -> f64 => stepped_spread(1)
 
 # GEN-1c, GEN-7, CTRL-10. The late trade is of any kind, so the hedge can be too.
 struct TradeSet<T> {

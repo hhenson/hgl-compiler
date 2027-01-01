@@ -11,6 +11,7 @@ analyser: partial
 lowering: partial
 
 - A list connection read at an index takes one of three paths (`hgl_lower::wire::children`). A connection index is followed by position (`Follow::Position`). An ordinary index into a growing list is selected directly where it is a known nonnegative constant (`Selector::At`), and otherwise followed as an offset (`Follow::Offset`), whose sign the runtime reads (EXPR-7). An ordinary index into a fixed list is selected directly.
+- A dictionary selection carries the type its key connection is given as, K or `atomic<K>` (`Follow::Key`, `Position::Indexed`). An atomic of a struct that inherits K is first viewed as an `atomic<K>` (GEN-21a, condition 2, TYPE-3, #5364). Tests: `an_atomic_key_is_followed_in_its_own_form`.
 - A lifted call that brackets are (`Form::Slice`) has no fallback for a begin, an end or a step whose type has no `?`, so it waits for each. An invalid begin or end of `i64?` gives null, also where it is a saved result taken as one (GEN-21h, condition 4, ERR-15, #4826). Tests: `graph_bodies::omitted`, `shared_results`.
 - A structural slice of a nullable tuple forwards the selected children. A null leaves those children invalid (GEN-21h, condition 3, TIME-9, #3771). Tests: `demo.graph_slices`.
 - In either spelling, a lifted slice of an atomic nullable list reads the list in the slice node (GEN-21h, FN-12, #4350). A result is its own atomic (TYPE-13), so `atomic<result<T, E>>` has the same connection restriction as `result<T, E>`. Core's `slice` takes no tuple, so a slice of an atomic nullable tuple is `type.mismatch` in a graph and is read in a node (#4413). Tests: `slices`.
@@ -26,5 +27,7 @@ hgraph: partial
   even if the right operand rebinds the root (EXPR-18).
 - A read of a growing list at a live index is a node that resolves the index against the current
   length (`hglrt::select_element`, #2171).
+- The node of a dictionary entry takes the key in the form it is given, K or `atomic<K>`, in a read and
+  in the nested read of a write (GEN-21a.2, #5364). Tests: `demo.dictionary_selection`.
 - GEN-21g, IDX-7. A plain write through a dictionary or growing list follows the selection and restores what it leaves. Nested writes read intermediate children once (`demo.rebind_place`).
 - Live indices of fixed lists, compound writes through dynamic collections and atomic fields remain unsupported.

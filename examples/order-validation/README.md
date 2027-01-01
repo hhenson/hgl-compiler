@@ -45,11 +45,15 @@ alongside the accepted orders.
 - A node with an optional cap in braces ([FN-18][functions], [UNIT-8][units]).
   Omitting the cap leaves the input silent and skips its `expect` check.
   An explicit null fails the check ([FN-20][functions]).
+- A node whose setting is checked as it starts and whose input is checked at each
+  wake ([FN-20][functions]).
 - A Boolean policy over two checks: `&&` with an option that the module's own
   candidate of `and_` declares ([EXPR-10][expressions],
   [EXPR-20][expressions]).
 - Error isolation with `capture(...)` and `.value` / `.error` read side by
   side ([ERR-7][errors], [ERR-8][errors], [TIME-3][temporal]).
+- A `reduce` over a list written out from the `.value` of two captures
+  ([RED-5][mapping], [EXPR-9][expressions]).
 - Tests of value code ([TST-3][tests]), dense traces with `assert eval`
   ([TST-5][tests], [TST-6][tests]), and escaping failures with
   `assert raises` ([TST-10][tests]).
@@ -331,6 +335,29 @@ test an_expect_line_fails_the_call {
 }
 ```
 
+A node can have such lines too. One that reads no input is checked once, as the
+node starts. One that reads an input is checked each time the node wakes, before
+its handlers, where that input is valid. `desk_cap.hgl` has one of each, and
+runs on both hgraph and hgl-rust:
+
+```hgl
+/** The lots of each order, and at most `most` of them. */
+export fn capped_lots(count: i64, const most: i64) -> i64
+    expect most > 0 raises "desk.cap"
+    expect count >= 0 raises "desk.lots"
+{
+    when { return if count > most { most } else { count } }
+}
+```
+
+```hgl
+test a_desk_caps_each_order {
+    assert eval desk(count: [3, _, 1], most: 2) == [2, _, 1]
+    assert raises("desk.cap") { eval desk(count: [3], most: 0) }
+    assert raises("desk.lots") { eval desk(count: [3, -1], most: 2) }
+}
+```
+
 A generic function's lines are checked in each instance of it
 ([GEN-2][generics]). `at_least` is written once for a quantity and a price;
 the membership its `requires` states authorises `>=`, and each instance
@@ -510,6 +537,38 @@ export fn shown_refusals(show: bool, order: atomic<Order>) -> str {
 }
 ```
 
+The accepted side of a boundary is a connection like any other, so a list
+written out can hold one from each of two desks. `reduce` folds the list in
+order from 0 ([RED-5][mapping]). In the second cycle the first desk refuses an
+odd lot. Its last accepted size of 3 stays, and the other desk goes on:
+
+```hgl
+/** The larger of two order sizes. */
+const fn larger(a: i64, b: i64) -> i64 => if a > b { a } else { b }
+
+/** The larger of the last orders that two desks had accepted. Each desk has a
+    capture of its own, so a refusal at one leaves the other running. */
+export fn largest_accepted(first: atomic<Order>, second: atomic<Order>) -> i64 {
+    let first_gate = capture(accepted, first)
+    let second_gate = capture(accepted, second)
+    return reduce(larger, [first_gate.value, second_gate.value], 0)
+}
+```
+
+```hgl
+test a_refusal_at_one_desk_leaves_the_other {
+    assert eval largest_accepted(first: [
+        Order(id: "a1", instrument: "AAPL", quantity: 300, limit: 2.5),
+        Order(id: "a2", instrument: "AAPL", quantity: 250, limit: 2.5),
+        Order(id: "a3", instrument: "AAPL", quantity: 500, limit: 2.5),
+    ], second: [
+        Order(id: "b1", instrument: "MSFT", quantity: 100, limit: 1.0),
+        Order(id: "b2", instrument: "MSFT", quantity: 200, limit: 1.0),
+        _,
+    ]) == [3, 4, 5]
+}
+```
+
 The tests verify value code directly ([TST-3][tests]) and check each graph
 over dense traces with `assert eval`, where `_` marks a cycle with no
 publication ([TST-5][tests], [TST-6][tests]):
@@ -602,5 +661,6 @@ ran examples.order_validation.intake on hgraph: 4 publications
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md
+[mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [formatting]: https://github.com/hhenson/hgl_core/blob/main/spec/formatting.md
 [filters]: https://github.com/hhenson/hgl_core/blob/main/spec/value-filters.md

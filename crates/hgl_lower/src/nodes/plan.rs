@@ -11,7 +11,7 @@ use hgl_diagnostics::Location;
 
 use super::{Stages, Timer, guard_inputs, is_input, is_reference};
 use crate::capabilities::Uses;
-use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
+use crate::code::{self, Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
@@ -57,6 +57,9 @@ pub struct Node {
     pub uses: Uses,
     /// The node's preconditions in written order (FN-20).
     pub checks: Vec<Check>,
+    /// What [`Check::holds`] reads by index: the parameters, in the places that they have
+    /// in `locals`, then the bindings of the conditions. Each is an ordinary value (FN-20).
+    pub checked: Vec<Local>,
     /// The hook after initialisation, if written (TIME-5).
     pub start: Option<HookBody>,
     /// What an evaluation runs.
@@ -181,6 +184,9 @@ pub struct Check {
     pub line: Expectation,
     /// Empty for a start check, otherwise the inputs of an evaluation check.
     pub reads: Vec<LocalId>,
+    /// The condition as value code, whose locals are [`Node::checked`]. The hgraph target
+    /// writes the typed one of `line`.
+    pub holds: Value,
 }
 
 /// The work of a written node.
@@ -582,14 +588,19 @@ impl Node {
             }
         }
         // FN-20. Start checks do not take part in evaluation admission.
-        let checks: Vec<_> = expectations
-            .into_iter()
-            .flat_map(|lines| &lines.lines)
-            .map(|line| Check {
-                reads: guard_inputs(&inputs, &line.condition),
-                line: line.clone(),
+        let (checks, checked): (Vec<_>, _) = expectations
+            .filter(|lines| !lines.lines.is_empty())
+            .map(|lines| {
+                code::within_checks(lower, lines, |guard| {
+                    let checks = lines.lines.iter().map(|line| Check {
+                        reads: guard_inputs(&inputs, &line.condition),
+                        line: line.clone(),
+                        holds: guard.values().value(&line.condition),
+                    });
+                    (checks.collect(), code::locals(guard.body))
+                })
             })
-            .collect();
+            .unwrap_or_default();
         let switched = changed_inputs(&inputs, body, EndpointOperation::Activate);
         let paused = changed_inputs(&inputs, body, EndpointOperation::Passivate);
         // TIME-4. Only executable handlers contribute to either aggregate.
@@ -645,6 +656,7 @@ impl Node {
             timer,
             uses,
             checks,
+            checked,
             start,
             work: if source {
                 Work::Source(Stages::of(lower))

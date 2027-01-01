@@ -486,9 +486,11 @@ fn declared(
         {
             phase
         }
-        // TIME-9a: a struct is no Rust type here. Its connections name it.
+        // TIME-9a: a struct is no Rust type here. Its connections name it. One that only
+        // value code can hold is written there, and declined where a connection has it.
         (DeclarationKind::Struct, _) => {
-            return match uncarried(lowered.program, (module, declaration)) {
+            let held = nodes::holds_struct(lowered.program, (module, declaration));
+            return match uncarried(lowered.program, (module, declaration)).filter(|_| !held) {
                 None => Piece::default(),
                 Some(what) => Piece::left_out(written.at, what),
             };

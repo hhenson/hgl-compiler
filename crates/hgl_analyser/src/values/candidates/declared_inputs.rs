@@ -62,7 +62,7 @@ pub(in crate::values) fn compared_inputs<'a>(
     let mismatch = inputs.iter().find_map(|input| {
         // A type pack is a sequence, of which the candidate's own pack can be
         // any part (GEN-10).
-        if type_pack(input.parameter, &public.generics).is_some() {
+        if input.type_pack {
             return None;
         }
         let expected = parameters.operator_input(public, candidate, input, scope.fixed);
@@ -77,12 +77,12 @@ pub(in crate::values) fn compared_inputs<'a>(
         );
         let boxed = matches!(input.given.ty, Type::Scalar(Scalar::Any));
         if !boxed {
-            comparison.sees(&input.parameter.ty);
+            comparison.sees(input.parameter.ty);
         }
         let fits = !missing
             && comparison.takes(
                 &(scope.project)(&expected),
-                &(scope.project)(&input.given.ty),
+                &(scope.project)(input.given.ty),
             )
             && (boxed || comparison.admits());
         (!fits).then_some((*input, expected))

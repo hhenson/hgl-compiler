@@ -27,6 +27,8 @@ and not the whole book each time.
   and the keys that it `removed` ([TYPE-16][types], [END-3][core-endpoints]).
   Where an entry is a struct, the change of each says which of its fields moved.
 - A list inside a dictionary, grown in place with `append` ([FN-15][functions]).
+- A list grown from its own last entry, `append(held, held[-1] + quantity)`
+  ([FN-15][functions], [EXPR-2][expressions]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).
@@ -195,6 +197,18 @@ test a_change_says_what_moved_and_what_left {
         {"AAPL": 10.0, "MSFT": 20.0},
         delta<dict<str, f64>>(removed: {"MSFT",}),
     ]) == [0, 1]
+}
+```
+
+The positions of one instrument through the day are a list, each one the
+last plus a fill. The argument of `append` reads the list before the call
+changes it ([FN-15][functions], [EXPR-2][expressions]):
+
+```hgl
+export const fn running_position(quantities: list<i64>) -> list<i64> {
+    var held = [0]
+    for quantity in quantities { append(held, held[-1] + quantity) }
+    return held
 }
 ```
 
@@ -412,6 +426,40 @@ test each_side_of_the_market_keeps_its_own_total {
         delta<dict<Side, i64>>(updated: {Side.buy: 150}),
         delta<dict<Side, i64>>(updated: {Side.sell: 40}),
     ]
+}
+```
+
+A venue shows several sizes on each side, and sometimes that trading is
+halted. A struct holds them as lists and an optional field
+([TYPE-5][types]). Each position ticks alone, and `all_valid` does not
+wait for the field that is optional ([TIME-9][temporal]):
+
+```hgl
+struct Depth {
+    bids: list<i64, 2>
+    offers: list<i64, 2>
+    halted: str?
+}
+```
+
+```hgl
+fn imbalance(depth: Depth) -> i64 {
+    when all_valid(depth) && valid(depth.bids[0]) && valid(depth.offers[0]) {
+        if depth.halted != null { return 0 }
+        return depth.bids[0] - depth.offers[0]
+    }
+}
+```
+
+The first size on one side gives nothing yet, and a halt ticks without one:
+
+```hgl
+test a_halt_clears_the_imbalance {
+    assert eval imbalance(depth: [
+        delta<Depth>(bids: delta<list<i64, 2>>(updated: {0: 500})),
+        delta<Depth>(offers: delta<list<i64, 2>>(updated: {0: 300})),
+        delta<Depth>(halted: "volatility"),
+    ]) == [_, 200, 0]
 }
 ```
 

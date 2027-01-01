@@ -17,8 +17,8 @@ pub(super) use super::unification::{
     has_tuple_equation, infer_equations, infer_from_place, pack_bounds, revisit_tuple_inputs,
     settle_tuple_inputs, tuple_pack_bindings,
 };
-use crate::body::TokenSite;
-use crate::body::terms::Aggregate;
+use crate::body::terms::{Aggregate, CoreName, Head, Operand};
+use crate::body::{Term, TokenSite};
 use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
@@ -36,8 +36,8 @@ use super::fit::{
 use super::forms::Taken;
 use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{
-    branch_has_tail, constant_text, contextual_leaf, field_needs_argument_place, generic_default,
-    has_ordered_block, needs_argument_place, takes_its_type, ungrouped,
+    arguments_of, branch_has_tail, constant_text, contextual_leaf, field_needs_argument_place,
+    generic_default, has_ordered_block, needs_argument_place, takes_its_type, ungrouped,
 };
 use super::requirements::Omitted;
 use super::shared_packs::{
@@ -49,7 +49,7 @@ use super::{Fact, Typer, Written};
 use crate::constant::{Fault, NoDefault, Repeated};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{self, Expr, ExprKind, ValueCategory};
+use crate::hir::{self, BinaryOperator, Expr, ExprKind, UnaryOperator, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Role};
 use crate::services::{callable_value_pattern, callable_value_patterns, inferred_value_place};
 use crate::signals::is_signal;
@@ -3203,8 +3203,9 @@ fn supplies_pack(slots: &[Slot], assigned: &[Assigned], index: usize) -> bool {
 /// its type from a sibling. Stateful blocks keep their ordered reading.
 pub(super) fn contextual_result(program: &Program, node: &SourceUse) -> bool {
     let value = node.ungrouped();
-    let generic_call =
-        |part: &SourceUse| part.ungrouped().callee().is_some() && reads_by_place(program, part);
+    let generic_call = |part: &SourceUse| {
+        (part.ungrouped().callee()).is_some_and(|callee| result_by_place(program, &callee))
+    };
     generic_call(&value)
         || value.conditional()
             && !value.stateful_block()
@@ -3232,7 +3233,8 @@ fn placed_tails(node: &SourceUse) -> Vec<SourceUse> {
 
 /// GEN-2, EXPR-5, EXPR-9: whether the type `node` has turns on its place,
 /// though it has one alone: the entries of an aggregate take theirs from it,
-/// and a generic value function or struct its arguments through the result.
+/// a generic value function or struct its arguments through the result, and
+/// an operator's call the operands that do so themselves.
 fn reads_by_place(program: &Program, node: &SourceUse) -> bool {
     let node = node.ungrouped();
     if node.view().aggregate().is_some() {
@@ -3249,20 +3251,72 @@ fn reads_by_place(program: &Program, node: &SourceUse) -> bool {
             is_integer_written(&value.ungrouped()) || reads_by_place(program, &value)
         });
     }
-    node.callee().is_some_and(|callee| {
-        matches!(program.binding_of(callee.owner, callee.used),
-        Some(Binding::Declarations { module, declarations }) if declarations.iter().all(|index| {
-            match &program.modules[*module].details[*index] {
-                Detail::Callable(signature) => {
-                    !signature.generics.is_empty()
-                        && program.modules[*module].declarations[*index].kind.role()
-                            == Some(Role::Value)
-                }
-                Detail::Struct(structure) => !structure.generics.is_empty(),
-                _ => false,
+    if node.is_operation() {
+        // A long chain of symbols is as deep as it is long: no recursion.
+        let mut waiting = vec![node];
+        while let Some(part) = waiting.pop() {
+            if part.is_operation() {
+                waiting.extend(typed_operands(&part).iter().map(SourceUse::ungrouped));
+            } else if reads_by_place(program, &part) {
+                return true;
             }
-        }))
+        }
+        return false;
+    }
+    node.callee().is_some_and(|callee| {
+        result_by_place(program, &callee)
+            || calls_operator(program, &callee)
+                && (arguments_of(&node).iter()).any(|(_, given)| reads_by_place(program, given))
     })
+}
+
+/// EXPR-5: the operands of the symbol `node` that its place can give a type:
+/// none of a comparison or a connective, which is a `bool` in any place.
+fn typed_operands(node: &SourceUse) -> Vec<SourceUse> {
+    let operands: &[Operand] = match node.term() {
+        Term::Apply {
+            head: Head::Identity(CoreName::Binary(operator)),
+            ..
+        } if !operator.is_comparison()
+            && !matches!(operator, BinaryOperator::And | BinaryOperator::Or) =>
+        {
+            &[Operand::Left, Operand::Right]
+        }
+        Term::Apply {
+            head: Head::Identity(CoreName::Unary(UnaryOperator::Negate)),
+            ..
+        } => &[Operand::Sole],
+        _ => &[],
+    };
+    operands
+        .iter()
+        .filter_map(|&slot| node.operand(slot))
+        .collect()
+}
+
+/// GEN-4: whether `callee` names an operator.
+fn calls_operator(program: &Program, callee: &SourceUse) -> bool {
+    matches!(program.binding_of(callee.owner, callee.used),
+    Some(Binding::Declarations { module, declarations }) if declarations.iter().all(|index| {
+        program.modules[*module].declarations[*index].kind == DeclarationKind::Operator
+    }))
+}
+
+/// GEN-2: whether `callee` names a generic value function or struct, whose
+/// result gives its generic arguments.
+fn result_by_place(program: &Program, callee: &SourceUse) -> bool {
+    matches!(program.binding_of(callee.owner, callee.used),
+    Some(Binding::Declarations { module, declarations }) if declarations.iter().all(|index| {
+        match &program.modules[*module].details[*index] {
+            Detail::Callable(signature) => {
+                !signature.generics.is_empty()
+                    && program.modules[*module].declarations[*index].kind.role()
+                        == Some(Role::Value)
+            }
+            Detail::Struct(structure) => !structure.generics.is_empty(),
+            _ => false,
+        }
+    }))
 }
 
 /// EXPR-9: whether `node` writes brackets where `pattern`, its place, can say

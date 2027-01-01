@@ -129,7 +129,7 @@ use hgl_engine::collections::{
     DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, SetEdit,
     SetRecord,
 };
-use hgl_engine::composite::{Described, EntryParts, PartsRecord};
+use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsRecord, Told};
 use hgl_engine::types::{Member, Str};
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 
@@ -184,6 +184,31 @@ impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
 }
 
 impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
+    type Of = Self;
+
+    fn met_by(&self, seen: &Self) -> bool {
+        seen.meets(self)
+    }
+
+    fn cell_text(&self) -> String {
+        self.to_text()
+    }
+}
+
+// TYPE-9. One value, told with the names of its parts.
+impl<V: Stored + Told + Default, D: Described> Recorded for AtomicRecord<V, D> {
+    type Cell = Self;
+
+    fn text(&self) -> String {
+        self.to_text()
+    }
+
+    fn observe(wiring: &mut Wiring, _: Held) {
+        wiring.record_atomic::<V, D>();
+    }
+}
+
+impl<V: Stored + Told + Default, D: Described> Cell for AtomicRecord<V, D> {
     type Of = Self;
 
     fn met_by(&self, seen: &Self) -> bool {

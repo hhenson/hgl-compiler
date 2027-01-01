@@ -260,6 +260,6 @@ impl Writer<'_> {
         self.anonymous_count += 1;
         let text = self.piece.expression(piece);
         self.nodes.push_str(&text);
-        self.invoked(&name, call, at, Some(signature))
+        self.invoked(&name, call, at, Some(signature), false)
     }
 }

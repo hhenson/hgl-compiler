@@ -6,13 +6,14 @@ analyser: partial
 - A direct `return q` or `out.quote = q` passes a non-`ref` composite input or window on to a matching place, including a nullable one. A window passes on to a window of the same type and bounds, and reads no list (TYPE-11, #5233). Like `delta_value(q)`, it needs ordinary admission (TIME-1, TIME-4).
 - The shared rejection list excludes only `quote_without_admission` for hgl_core#726. Pinned Core expects a whole read for this direct return.
 
-- After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
+- After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e). The name of a loop over `arg_keys(Ps)` is the key of its own pass, also in a projected key (CTRL-16, TYPE-16, #5277).
   A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.
 - For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).
 - A nonempty fixed list with no valid position is itself unset, so removing it from its parent list preserves the sizes it holds (TIME-9, TYPE-16h).
 - The declared type determines whether a nullable input, child or homogeneous pack entry can pass on (GEN-7q.5, FN-19). An instance supplies list sizes and element types for comparison with the destination and settles which tuple positions overlap (TYPE-10, GEN-10, EXPR-7). An atomic result takes a whole list even when the element type is generic (TYPE-9).
 - A checked endpoint can pass on to a nullable result. A typed binding reads a whole value (ERR-14). A conditional delta entry supplies its part when every arm reaching the write supplies it (CTRL-10, TYPE-16).
 - A write that every path of its handler reaches through `invalidate(out)`, and that shows it gives a value, is `out.write_after_invalidate` (END-4): a complete value, a designation, a compound assignment, or a delta written out that gives one. A held delta and an input passed on are left to the run. After `invalidate(out.b)` the same holds of `b` alone, in a write of it, of a part of it or of what holds it. A whole list that grows, `out = [7]` after `invalidate(out[0])`, is left to the run, as its type does not always have the position
+- A null for a field of `out` whose `?` only marks omission gives it no value, so after `invalidate(out.tags)` it is no error. A value that may be null is left to the run (TYPE-14, #5278).
 - `inject out` needs a result, including in a native contract, and is of the result's type
 - `out` is read in a `when` and in `stop`, not in a `state`'s or a `cache`'s initialiser, and written only in a `when`, and a `return` with a value stands in neither `start` nor `stop` (`out.lifecycle`)
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
@@ -31,7 +32,7 @@ lowering: partial
 
 hgraph: partial
 
-- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set, the nullable of one or a window, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too: each field, position and key in it that holds a value is given at every depth, quiet or shared, and a lost one is removed (TIME-10, CTRL-13). A set gives what the reader gained and lost. Tests: `demo.passed_on`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
+- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set, the nullable of one or a window, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too: each field, position and key in it that holds a value is given at every depth, quiet or shared, and a lost one is removed (TIME-10, CTRL-13). A set gives what the reader gained and lost. Tests: `demo.passed_on`, `demo.passed_windows`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. An input that holds one passes on its delta (#5171, #5233).
@@ -54,8 +55,16 @@ hgraph: partial
   are made: each place is written once.
 - A scalar or nullable `out` read in a `when` sees the latest write in the evaluation or the retained value.
   This includes a null test after an assignment (TIME-1, TYPE-15, #4837). A read in `stop` sees the last published value.
-- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1). So is an entry of a dictionary `out`, `out["a"]` or `out["a"]["b"]`, where an evaluation can hold the entry's writes (#4702, #5198): a key that is missing, or removed in the evaluation, fails the same way. Left: a read of an element of a list, `out[0]`, of a part of an entry, and of an entry that is or holds a growing list or a window (#2026).
+- A set, dictionary or list `out` read whole in a `when` sees the latest write in the evaluation or the retained value. A read of one that is not valid fails with `value.unset_read` (TIME-1).
+- Where the evaluation can hold the writes, a read of `out["a"]` or `out["a"]["b"]`
+  sees the latest write or retained entry (#4702, #5198). A missing or removed key
+  fails with `value.unset_read`.
+- A field of such an entry sees the writes so far, including a delta, or its retained
+  value even with a sibling unset (#5360, `demo.out_entry_fields`).
+- Left: reads of a list result's element, `out[0]`, and of a dictionary entry
+  that is or holds a growing list or a window (#2026).
 - Publishes returns, whole `out` assignments and supported struct or tuple child writes.
+- A null assigned to a field `V?` of `out`, V an atomic (`atomic<list<i64>>?`), takes the field's value, as it leaves the field out of a whole struct. It adds no list position and no key, and gives an unset dictionary no value. A field with no value stays as it is: a list keeps its size (END-4, TYPE-16). It is no `invalidate`: a later write may give a value (TYPE-14, #5278). Tests: `demo.left_out_places`, `emit/out_places.rs`.
 - Writes `out[i] = v` and `out[key] = v`, alone or on a longer path (GEN-20,
   EXPR-3). An index or a key is evaluated before the value. A new key is added.
   A position at or past the end of a list that grows extends it, as a delta that
@@ -138,6 +147,9 @@ hgl-rust: partial
   A generated node publishes an arrival to its window result (#4507) and sees
   the updated list when it reads `out` in the same evaluation. An index that
   writes `out` still selects from the list read before that write (EXPR-2, #4524).
+- A window input passed on, by its name or by a `let` of it, gives its arrival to the result. A wake with no
+  arrival, as where a value only leaves it, writes nothing (TYPE-11, #5252).
+  Left: a window that is a field or an entry, as no connection of a struct or a dictionary holds one (#5316).
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.

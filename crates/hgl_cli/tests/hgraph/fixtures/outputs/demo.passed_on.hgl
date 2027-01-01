@@ -102,6 +102,7 @@ test a_position {
 
 # TIME-10, CTRL-13: a position of another list is sampled. Each field that holds a value
 # is given, one that both lists take from one connection too, and a lost one is removed.
+# TYPE-16: the update of a position in a list's delta is the delta of its element.
 fn shared_bid(second: bool, bid: i64, low: i64, high: i64) -> Level {
     let near: list<Level, 2> = [Level(bid: bid, ask: low), Level(bid: bid, ask: low)]
     let far: list<Level, 2> = [Level(bid: bid, ask: high), Level(bid: bid, ask: high)]
@@ -221,38 +222,9 @@ test a_window_in_a_field {
     assert eval kept_prices([1, 2]) == [[1], [1, 2]]
 }
 
-# ---- A window ---------------------------------------------------------------------------
+# ---- A window in a part -----------------------------------------------------------------
 
-# An eval of a window gives each arrival. Another wake adds none.
-fn of_window(poke: i64, w: rolling_window<i64, 3, 1>) -> rolling_window<i64, 3, 1> {
-    when {
-        let same = w
-        return same
-    }
-}
-fn arrivals(poke: i64, price: i64) -> rolling_window<i64, 3, 1> => of_window(poke, collect(price))
-fn held_prices(w: rolling_window<i64, 3, 1>) -> list<i64> { when all_valid(w) { return w } }
-fn samples(poke: i64, price: i64) -> list<i64> => held_prices(arrivals(poke, price))
-test a_window {
-    assert eval arrivals(poke: [1, 2, _], price: [4, _, 5]) == [4, _, 5]
-    assert eval samples(poke: [1, 2, _], price: [4, _, 5]) == [[4], _, [4, 5]]
-}
-
-# A value that leaves the window wakes the node, and nothing arrives.
-fn collect_recent(price: i64) -> rolling_window<i64, 2us, 0us> { when { return price } }
-fn of_recent(w: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> { when { return w } }
-fn recent_arrivals(price: i64) -> rolling_window<i64, 2us, 0us> => of_recent(collect_recent(price))
-test a_window_of_a_duration {
-    assert eval recent_arrivals([4, _, _, _, 5]) == [4, _, _, _, 5]
-}
-
-fn collect_maybe(price: i64?) -> rolling_window<i64?, 3, 1> { when { return price } }
-fn of_maybe(w: rolling_window<i64?, 3, 1>) -> rolling_window<i64?, 3, 1> { when { return w } }
-fn maybe_arrivals(price: i64?) -> rolling_window<i64?, 3, 1> => of_maybe(collect_maybe(price))
-test a_null_that_arrived {
-    assert eval maybe_arrivals([4, null, 5]) == [4, null, 5]
-}
-
+# A window by itself is in `demo.passed_windows`.
 fn from_field(r: Recent) -> rolling_window<i64, 3, 1> { when valid(r.prices) { return r.prices } }
 fn into_field(w: rolling_window<i64, 3, 1>) -> Recent {
     inject out
@@ -280,4 +252,4 @@ test a_delta_after_an_invalidation {
     }
 }
 
-# eval-run: compiler, 26 tests: TIME-7: each form of an input passed on, and its delta (#5233)
+# eval-run: compiler, 23 tests: TIME-7: each form of an input passed on, and its delta (#5233)
