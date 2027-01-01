@@ -709,6 +709,304 @@ fn caller_equalities_can_supply_a_nested_list_shape() {
     );
 }
 
+/// `ap`, whose `any` takes U from the first argument that `body` fits, and a
+/// generic `g` that calls it with `arguments` and keeps the result.
+fn first_fitting(body: &str, generics: &str, inputs: &str, call: &str, guard: &str) -> String {
+    format!(
+        "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ {body} }} => []\n\
+         const fn g<{generics}>({inputs}) -> list<str> {guard} {{\n    let made = {call}\n    return made\n}}\n"
+    )
+}
+
+/// GEN-10b.1–2, GEN-7a: V can be a list in an instance, and would then come
+/// first. What a later argument offers does not decide U (#2484).
+#[test]
+fn an_any_does_not_pass_over_the_callers_own_type() {
+    for (body, later) in [
+        ("T == list<U>", "list<str>"),
+        ("list<U> == T", "list<str>"),
+        ("T in {list<U, 2>, U}", "str"),
+        ("T in {list<U, 2>, set<U>}", "set<str>"),
+        ("T in {dict<U, i64>, list<U>}", "list<str>"),
+    ] {
+        let inputs = format!("x: V, y: {later}");
+        unresolved(&first_fitting(body, "V", &inputs, "ap(x, y)", ""));
+        // The first argument is known to fit, so V is never reached.
+        inferred(&first_fitting(body, "V", &inputs, "ap(y, x)", ""));
+    }
+    // A size that only an instance has is in doubt as a type is.
+    unresolved(&first_fitting(
+        "T == list<U, 2>",
+        "const n: i64",
+        "x: list<i64, n>, y: list<str, 2>",
+        "ap(x, y)",
+        "",
+    ));
+}
+
+/// GEN-10b.1–2: the same call outside a generic body takes U from the first
+/// list, and `g` takes what the call writes (GEN-10b.4, #2484).
+#[test]
+fn a_call_with_known_or_written_types_is_not_in_doubt() {
+    let source = first_fitting("T == list<U>", "V", "x: V, y: list<str>", "[\"a\"]", "");
+    inferred(&format!(
+        "{source}const fn direct(x: list<i64>, y: list<str>) -> list<i64> {{\n    let made = ap(x, y)\n    return made\n}}\n"
+    ));
+    // GEN-10: the pack takes every type argument after U.
+    inferred(
+        "const fn ap<U, ...As>(a: ...As) -> list<U> requires any T in types(As) { T == list<U> } => []\n\
+         const fn g<V>(x: V, y: list<str>) -> list<str> {\n    let made = ap<str, V, list<str>>(x, y)\n    return made\n}\n",
+    );
+}
+
+/// GEN-10b.1–2, GEN-7a: an element that fits in no instance is passed over:
+/// by its shape, as V is no type that holds a V, or by what the caller states.
+#[test]
+fn an_any_passes_over_what_no_instance_makes_fit() {
+    for (body, generics, inputs, guard) in [
+        (
+            "T == dict<str, U>",
+            "V",
+            "x: list<V, 2>, y: dict<str, str>",
+            "",
+        ),
+        (
+            "T == list<U>",
+            "V",
+            "x: V, y: list<str>",
+            "requires V in {i64, f64}",
+        ),
+        (
+            "T == list<U>",
+            "V",
+            "x: V, y: list<str>",
+            "requires V == i64",
+        ),
+        (
+            "T in {list<U>, set<U>}",
+            "V",
+            "x: V, y: set<str>",
+            "requires V in {i64, f64}",
+        ),
+        // Where the tuple fits it gives the same U as the later one.
+        (
+            "T == tuple<list<i64>, U>",
+            "V",
+            "x: tuple<V, str>, y: tuple<list<i64>, str>",
+            "",
+        ),
+        // So does each type that the caller lists, or it cannot fit.
+        (
+            "T == list<U>",
+            "V",
+            "x: V, y: list<str>",
+            "requires V in {i64, list<str>}",
+        ),
+        (
+            "T == list<U>",
+            "V",
+            "x: V, y: list<str>",
+            "requires V in struct",
+        ),
+        (
+            "T == tuple<list<i64>, U>",
+            "V",
+            "x: tuple<V, i64>, y: tuple<list<i64>, str>",
+            "requires V in struct || V in enum",
+        ),
+    ] {
+        inferred(&first_fitting(body, generics, inputs, "ap(x, y)", guard));
+    }
+    // One listed type that gives another U leaves it open, and so does a
+    // category that the pattern can be of.
+    unresolved(&first_fitting(
+        "T == list<U>",
+        "V",
+        "x: V, y: list<str>",
+        "ap(x, y)",
+        "requires V in {list<i64>, list<str>}",
+    ));
+    unresolved(&format!(
+        "struct Box<T> {{\n    item: T\n}}\n{}",
+        first_fitting(
+            "T == Box<U>",
+            "V",
+            "x: V, y: Box<str>",
+            "ap(x, y)",
+            "requires V in struct",
+        )
+    ));
+    inferred(
+        "const fn ap<W, U, ...As>(w: W, a: ...As) -> list<U> requires any T in types(As) { T == dict<U, W> } => []\n\
+         const fn g<V>(x: V, y: dict<str, V>) -> list<str> {\n    let made = ap(x, x, y)\n    return made\n}\n",
+    );
+}
+
+/// GEN-3c.3, GEN-10b: another conjunct excludes what the first tuple would
+/// give in any instance, so the later one decides U (#2484).
+#[test]
+fn a_sibling_conjunct_rules_out_what_an_instance_would_offer() {
+    let source = |condition: &str, first: &str| {
+        format!(
+            "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ T == tuple<list<i64>, U> }}{condition} => []\n\
+             const fn g<V>(x: tuple<V, {first}>, y: tuple<list<i64>, str>) -> list<str> {{\n    let made = ap(x, y)\n    return made\n}}\n"
+        )
+    };
+    inferred(&source(" && !(U == i64)", "i64"));
+    unresolved(&source(" && !(U == i64)", "f64"));
+    unresolved(&source("", "i64"));
+}
+
+/// GEN-3c.3, GEN-10b: V in `list<U>` names no U, but another conjunct lists
+/// what U may be, and leaves only what the later list gives (#2484).
+#[test]
+fn a_sibling_that_lists_one_type_decides_beside_the_callers_own() {
+    let source = |sibling: &str| {
+        format!(
+            "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ T == list<U> }} && {sibling} => []\n\
+             const fn g<V>(x: V, y: list<str>) -> list<str> {{\n    let made = ap(x, y)\n    return made\n}}\n"
+        )
+    };
+    for sibling in [
+        "U in {str}",
+        "U in {str, i64} && !(U == i64)",
+        "U in {str, i64} && U in {f64, str}",
+    ] {
+        inferred(&source(sibling));
+    }
+    for sibling in ["U in {str, i64}", "!(U == i64)"] {
+        unresolved(&source(sibling));
+    }
+    let size = |sizes: &str| {
+        format!(
+            "const fn size<...As, const n: i64>(a: ...As) -> i64 requires any T in types(As) {{ T == list<i64, n> }} && n in {{{sizes}}} => n\n\
+             const fn g<V>(x: V, y: list<i64, 2>) -> i64 => size(x, y)\n"
+        )
+    };
+    inferred(&size("2"));
+    unresolved(&size("2, 3"));
+    // GEN-13, UNIT-13: V can be Z<-0.0>, which `k in {0.0}` admits as well.
+    let signed = |written: &str| {
+        format!(
+            "struct Z<const k: f64> {{\n    v: i64\n}}\n\
+             const fn ap<...As, const k: f64>(a: ...As) -> f64 requires any T in types(As) {{ T == Z<k> }} && k in {{{written}}} => k\n\
+             const fn g<V>(x: V, y: Z<{written}>) -> f64 => ap(x, y)\n"
+        )
+    };
+    unresolved(&signed("0.0"));
+    unresolved(&signed("-0.0"));
+    inferred(&signed("1.0"));
+}
+
+/// GEN-10a, GEN-7c: a pack that the caller passes on may be empty, and then
+/// no element satisfies the `any`, whatever the caller equates. An entry
+/// that the call fixes beside it has its type and its key (GEN-17, #2484).
+#[test]
+fn a_stated_equality_needs_an_element_of_a_forwarded_pack() {
+    let source = |view: &str, bounds: &str, entries: &str| {
+        format!(
+            "const fn need<A, B, ...Ts>(a: A, b: B, x: tuple<...Ts>) -> i64 requires any e in {view}(Ts) {{ A == list<B> }} => 1\n\
+             const fn relay<V, W, ...Us{bounds}>(v: V, w: W, x: tuple<{entries}>) -> i64 requires V == list<W> => need(v, w, x)\n"
+        )
+    };
+    for view in ["types", "arg_keys"] {
+        for bounds in ["", "{0:3}"] {
+            let checked = module(&source(view, bounds, "...Us"));
+            assert!(
+                (checked.findings.iter()).any(|f| f.code == "constraint/requires.unmet"),
+                "{view} {bounds}\n{}",
+                checked.report
+            );
+        }
+        inferred(&source(view, "{1:*}", "...Us"));
+        inferred(&source(view, "", "i64, ...Us"));
+        inferred(&source(view, "", "...Us, i64"));
+    }
+}
+
+/// GEN-10a: the proof by a stated equality does not walk every combination
+/// of nested `any`s, here ten to the eighth (#2484).
+#[test]
+fn nested_anys_are_not_walked_for_a_stated_equality() {
+    let open: String = (0..8)
+        .map(|at| format!("any T{at} in types(As) {{ "))
+        .collect();
+    let close = " }".repeat(8);
+    let args = ["v"; 10].join(", ");
+    inferred(&format!(
+        "const fn need<P, ...As>(p: P, a: ...As) -> i64 requires {open}P == i64{close} => 1\n\
+         const fn relay<V, W>(v: V, w: W) -> i64 requires V == list<W> => need(1, {args})\n"
+    ));
+}
+
+/// GEN-10b.1–2, GEN-7a: a list shape that the caller states for V fits, and
+/// so V comes first and gives W, never the later i64, which would not be the
+/// result of `g`. The whole `requires` holds by the same equality (#2484).
+#[test]
+fn an_any_takes_the_shape_the_caller_states() {
+    for body in ["T == list<U>", "T in {list<U>, set<U>}"] {
+        for (generics, result, guard) in [
+            ("V, W", "W", "V == list<W>"),
+            ("V", "str", "V == list<str>"),
+            ("V", "str", "V in {list<str>}"),
+        ] {
+            inferred(&format!(
+                "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ {body} }} => []\n\
+                 const fn g<{generics}>(x: V, y: list<i64>) -> list<{result}> requires {guard} {{\n    let made = ap(x, y)\n    return made\n}}\n"
+            ));
+        }
+    }
+}
+
+/// GEN-2d.2, GEN-10b: a default does not stand in for the size that an
+/// instance of the caller would take from V (#2484).
+#[test]
+fn a_default_does_not_hide_a_witness_in_doubt() {
+    unresolved(
+        "const fn size<...As, const n: i64 = 2>(a: ...As) -> i64 requires any T in types(As) { T == list<i64, n> } => n\n\
+         const fn g<V>(x: V, y: list<i64, 2>) -> i64 => size(x, y)\n",
+    );
+}
+
+/// MAP-2, GEN-10b: core's `map` takes an argument of the caller's own type
+/// whole, before the collection it splits as after it (#2484).
+#[test]
+fn map_takes_an_argument_of_the_callers_type_in_either_place() {
+    for (split, result) in [
+        ("dict<str, i64>", "dict<str, i64>"),
+        ("list<i64>", "list<i64>"),
+        ("list<i64, 2>", "list<i64, 2>"),
+    ] {
+        for (parameters, arguments) in [("n: i64, v: V", "xs, v"), ("v: V, n: i64", "v, xs")] {
+            inferred(&format!(
+                "fn beside<V>({parameters}) -> i64 => n\n\
+                 fn g<V>(v: V, xs: {split}) -> {result} => map(beside<V>, {arguments})\n"
+            ));
+        }
+    }
+    // A set is split for its member type, and V may be a set too: the call is
+    // refused until the caller says it is none, wherever V stands.
+    let cases: [(&str, &[&str]); 2] = [
+        ("", &["operator/operator.no_candidate"]),
+        ("requires V in {i64, f64}", &[]),
+    ];
+    for (guard, expected) in cases {
+        let [after, before] = [("k: str, v: V", "ks, v"), ("v: V, k: str", "v, ks")].map(
+            |(parameters, arguments)| {
+                let checked = module(&format!(
+                    "fn beside<V>({parameters}) -> str => k\n\
+                     fn g<V>(v: V, ks: set<str>) -> dict<str, str> {guard} => map(beside<V>, {arguments})\n"
+                ));
+                (checked.findings.iter())
+                    .map(|finding| finding.code.as_str().to_owned())
+                    .collect::<Vec<_>>()
+            },
+        );
+        assert_eq!(after, expected, "{guard}");
+        assert_eq!(before, expected, "{guard}");
+    }
+}
+
 /// Proposed GEN-34.6–7: two equally good shapes per entry give one
 /// binding for the entire pack. Enumerating all paths exhausts the limit.
 #[test]

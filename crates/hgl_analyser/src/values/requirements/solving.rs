@@ -5,7 +5,7 @@ use super::*;
 use crate::type_values::TypeStorageLimit;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
-use crate::values::candidates::{Chosen, GivenOperands};
+use crate::values::candidates::{Chosen, GivenOperands, takes_output};
 use crate::values::fit::fixed_list_for_parameter;
 use crate::values::nullable_ties::holds_nullable;
 use crate::values::operands::DeclarationOperands;
@@ -1978,7 +1978,75 @@ impl<'a> Typer<'a> {
     /// values of the types `operands`, to give `result` where one is
     /// stated: see [`Typer::callable`], which says when it holds.
     /// `None` when it cannot be told.
+    ///
+    /// GEN-16g: "the requirement then holds only where the candidate
+    /// selected marks that parameter so". The modifiers take no part in
+    /// selecting it, so it is asked of them once it is selected.
     fn answered(
+        &mut self,
+        (operator, asking): (OperatorRef, &Asking),
+        (file, operands): (FileId, Vec<(SourceUse, Type)>),
+        result: Option<&Type>,
+        testing_requirement: bool,
+        negated: bool,
+    ) -> Option<Answered> {
+        let marked: Vec<Type> = if asking.marks.is_empty() {
+            Vec::new()
+        } else {
+            operands.iter().map(|(_, ty)| ty.clone()).collect()
+        };
+        let answered = self.answered_by_types(
+            (operator, asking),
+            (file, operands),
+            result,
+            testing_requirement,
+            negated,
+        )?;
+        let Answered::Selected {
+            module,
+            declaration,
+            ..
+        } = &answered
+        else {
+            return Some(answered);
+        };
+        if asking.marks.is_empty() {
+            return Some(answered);
+        }
+        let program = self.env.program;
+        let callable = |module: usize, declaration: usize| match program.modules[module]
+            .details
+            .get(declaration)
+        {
+            Some(Detail::Callable(signature)) => Some(signature),
+            _ => None,
+        };
+        let public = callable(operator.module, operator.declaration)?;
+        let holds = asking.marked_by(public, callable(*module, *declaration)?);
+        // GEN-7b: for a type that names a generic parameter of the body,
+        // an instance may select another candidate than the one that takes
+        // every type. Where that one is marked otherwise, each instance
+        // tells.
+        let own = self.stated_for();
+        if marked.iter().any(|ty| mentions(ty, &own))
+            && self
+                .requirement_candidates(operator, asking.temporal)
+                .iter()
+                .any(|&(_, _, signature)| {
+                    asking.marked_by(public, signature) != holds
+                        && !takes_output(signature)
+                        && may_take(signature, &marked, result)
+                })
+        {
+            self.solver.note_open_type();
+            return None;
+        }
+        Some(if holds { answered } else { Answered::Unmet })
+    }
+
+    /// The same for the types alone, whatever modifiers the requirement
+    /// states before them: only what the body states is held to those.
+    fn answered_by_types(
         &mut self,
         (operator, asking): (OperatorRef, &Asking),
         (file, operands): (FileId, Vec<(SourceUse, Type)>),
@@ -2045,6 +2113,7 @@ impl<'a> Typer<'a> {
                     // body's own asks for does not matter: each instance
                     // judges the callee's (GEN-7e).
                     && requirement.asking.options == asking.options
+                    && requirement.asking.covers(asking)
                     && (!asking.callback || requirement.matches_callback_result(result))
                     && requirement.operands.iter().eq(types.iter().copied())
                     && match self.asked_by(requirement) {
@@ -2073,6 +2142,8 @@ impl<'a> Typer<'a> {
         // A `var` mark drops none (condition 3): what a body gives it is
         // judged against the candidate its instance selects (GEN-16g).
         let mut candidates = self.requirement_candidates(operator, asking.temporal);
+        // FN-15: nor is a type supplied an output that one could take.
+        candidates.retain(|(_, _, signature)| !takes_output(signature));
         // GEN-7b.4, FN-17c: a value arrow cannot supply a void callback.
         if asking.callback && result.is_none() {
             candidates.retain(|(_, _, signature)| signature.result.is_none());

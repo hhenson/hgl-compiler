@@ -403,11 +403,9 @@ impl<'a> Typer<'a> {
                 && argument.value.ty != ty
             {
                 let place = format!("the parameter `{}`", parameter.name);
-                argument.value = if packs.is_empty() {
-                    self.fit_input(argument.value.clone(), &ty, &place)
-                } else {
-                    self.fit_parts(argument.value.clone(), &ty, &place)
-                };
+                // GEN-1c: a later argument can have widened this one's type.
+                self.check_widened_parts(&argument.value, &ty);
+                argument.value = self.fit_parts(argument.value.clone(), &ty, &place);
             }
         }
         self.check_settled_values(before, call.at, signature, (listed, arguments), &resolved);
