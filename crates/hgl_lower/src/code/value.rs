@@ -56,7 +56,7 @@ pub struct Value {
     pub result_op: Option<ResultOp>,
 }
 
-/// ERR-3, END-9. A result test, or what a window published or lost.
+/// ERR-2, ERR-3, END-9. A result made or tested, or what a window published or lost.
 #[derive(Debug, Clone)]
 pub enum ResultOp {
     /// Test success when true, failure otherwise.
@@ -65,6 +65,15 @@ pub enum ResultOp {
     Arrival(LocalId),
     /// END-9. The value leaving the input window.
     Departure(LocalId),
+    /// ERR-2. `ok(value)`.
+    Success(Box<Value>),
+    /// ERR-2, ERR-4. `err(error(..))` of a message and a code that are literals.
+    Failure {
+        /// Its code.
+        code: String,
+        /// Its message.
+        message: String,
+    },
 }
 
 impl Value {
@@ -403,6 +412,13 @@ impl Values<'_> {
             ExprKind::TagTest { success, value } => {
                 return Some(ResultOp::Test(*success, Box::new(self.apart(value))));
             }
+            ExprKind::Tagged { success, payload } => {
+                return if *success {
+                    Some(ResultOp::Success(Box::new(self.apart(payload))))
+                } else {
+                    literal_error(payload)
+                };
+            }
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,
         };
@@ -632,6 +648,25 @@ impl Values<'_> {
             _ => return None,
         };
         Some(self.finish(expr, kind))
+    }
+}
+
+/// ERR-4. A failure with the error `error(message: .., code: ..)`, where both are
+/// literals: then evaluating it does nothing else.
+fn literal_error(error: &Expr) -> Option<ResultOp> {
+    let ExprKind::Error {
+        message,
+        code: Some(code),
+    } = &error.kind
+    else {
+        return None;
+    };
+    match (message.kind.placed_literal()?, code.kind.placed_literal()?) {
+        (Literal::Str(message), Literal::Str(code)) => Some(ResultOp::Failure {
+            code: code.clone(),
+            message: message.clone(),
+        }),
+        _ => None,
     }
 }
 

@@ -9,18 +9,19 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, ResultOp,
-    Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Collection, Constant, Effect, Flow, Hold, Otherwise, Over, Pass,
+    ResultOp, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
 use crate::collections::PATH;
 use crate::composites::Shape;
+use crate::graphs::MEMBER;
 use crate::natives::{self, Native};
 use crate::program::place;
 
-use super::repr::{MEMBER, Repr};
-use super::{Writer, indent};
+use super::repr::Repr;
+use super::{CLEARED, Writer, indent};
 
 impl Writer<'_> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
@@ -167,7 +168,16 @@ impl Writer<'_> {
                     };
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
-                    let _ = writeln!(text, "{tab}let temp2 = {value};\n{tab}temp0.{publish};");
+                    let _ = writeln!(text, "{tab}let temp2 = {value};");
+                    if self.clears {
+                        // END-4. It fails at the write, once the value is evaluated.
+                        let at = place(self.lowered, self.module, statement.at);
+                        let _ = writeln!(
+                            text,
+                            "{tab}if {CLEARED}.get() {{ return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", {at})); }}"
+                        );
+                    }
+                    let _ = writeln!(text, "{tab}temp0.{publish};");
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
@@ -187,6 +197,18 @@ impl Writer<'_> {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
+                    // SOURCE-4. One that outlives a stage of a source is a field already.
+                    if self.is_field(*local) {
+                        // CTRL-11. In a loop it has what the pass before left. A nullable
+                        // starts each pass as null, and no other is read before it is given.
+                        let from = match value {
+                            Some(value) => self.fitted(value, repr.as_ref(), depth),
+                            None if matches!(repr, Some(Repr::Optional(_))) => "None".to_owned(),
+                            None => continue,
+                        };
+                        let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
+                        continue;
+                    }
                     // EXPR-18. Keep mutable text in one allocation across appends.
                     if ty == crate::graphs::STR && appended.contains(local) {
                         self.buffers.insert(*local);
@@ -364,9 +386,10 @@ impl Writer<'_> {
                     for (label, arm) in cases {
                         let label = self.value(label, depth);
                         let arm = self.statements(arm, depth + 2, appended);
+                        // `temp0` is the output of a node, which an arm can write.
                         let _ = writeln!(
                             text,
-                            "{tab}    temp0 if temp0 == {label} => {{\n{arm}{tab}    }}"
+                            "{tab}    temp1 if temp1 == {label} => {{\n{arm}{tab}    }}"
                         );
                     }
                     let other = match otherwise {
@@ -437,7 +460,10 @@ impl Writer<'_> {
             {
                 crate::graphs::comparison_member(*index)
             }
-            K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
+            K::Literal(Constant::Member(module, declaration, member)) => {
+                let of = (*module, *declaration);
+                crate::graphs::enum_member(self.lowered.program, of, *member)
+            }
             K::Literal(Constant::Named(module, declaration)) => {
                 match Constant::literal(self.lowered.program, *module, *declaration) {
                     None => self.constant((*module, *declaration), at, false),
@@ -546,9 +572,38 @@ impl Writer<'_> {
                     let read = format!("{}.{method}({at}).cloned()", self.view(*local));
                     if checked { read } else { format!("{read}?") }
                 }
+                // ERR-2, ERR-4. The payload of a result that is made here.
+                ResultOp::Success(_) | ResultOp::Failure { .. } => {
+                    let Some(&Repr::Checked(ty)) = intrinsic else {
+                        return self.missing(at, "a result of this type");
+                    };
+                    match op {
+                        ResultOp::Success(of) => {
+                            let held = self.fitted(of, Some(&Repr::Scalar(ty)), depth);
+                            format!("Ok::<{ty}, ::hgl_engine::Fault>({held})")
+                        }
+                        ResultOp::Failure { code, message } => {
+                            let at = place(self.lowered, self.module, at);
+                            format!(
+                                "Err::<{ty}, ::hgl_engine::Fault>(::hgl_engine::Fault::new({code:?}, {at}).with_message(&{message:?}))"
+                            )
+                        }
+                        _ => unreachable!("the two that are matched"),
+                    }
+                }
             },
             K::Take(Taken::Success, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 format!("({})?", self.value(of, depth))
+            }
+            // ERR-3, ERR-5. Another function than one that gives a result itself fails
+            // where the result is read.
+            K::Take(Taken::Result, of)
+                if matches!(self.repr(&of.ty), Some(Repr::Checked(_)))
+                    && !matches!(self.result, Some(Type::Result { .. })) =>
+            {
+                let read = self.value(of, depth);
+                let at = place(self.lowered, self.module, at);
+                format!("({read}).map_err(|fault| ::hgl_engine::Fault {{ at: {at}, ..fault }})?")
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 format!("({}).ok()", self.value(of, depth))
@@ -556,7 +611,7 @@ impl Writer<'_> {
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
             {
-                self.updated_part(at)
+                self.updated_part()
             }
             K::Element(of) => self.element(of, value, depth),
             K::Typed(_)
@@ -655,11 +710,10 @@ impl Writer<'_> {
             unreachable!("a resolved call has a signature");
         };
         if call.stop.is_none()
-            && !declared.exported
-            && !declared.test_only
-            && matches!(call.target, Ok(Target::Operation(id)) if id.get().name == "_set_insert")
+            && let Ok(Target::Operation(id)) = call.target
+            && let Some(mutation) = natives::mutation(id)
         {
-            return self.insert_set_member(call, depth);
+            return self.change_place(call, mutation, name, depth);
         }
         for argument in &call.arguments {
             let form = match argument.pass {
@@ -681,24 +735,28 @@ impl Writer<'_> {
         {
             return self.structural(call, ty, depth);
         }
-        // OPS-12, OPS-14, COLL-11: core's set order gives equivalent
-        // exactly for the same members. Respect a program's compare_.
+        // OPS-12, OPS-14: a program's compare_ is still called.
         if self.names.core == Some(module)
             && name == "eq_"
-            && let [hgl_analyser::Argument::Type(ty @ Type::Set(_))] = call.generics.as_slice()
-            && let hgl_lower::code::Instance::Made(position) = call.instance
-            && let Some(instance) = self.lowered.instances.at(position)
-            && matches!(instance.key().answers.as_slice(),
-                [hgl_analyser::instance_set::AnswerKey::Candidate { declaration: (owner, _), .. }]
-                    if *owner == module)
+            && let [hgl_analyser::Argument::Type(ty)] = call.generics.as_slice()
+            && let Some(plan) = self.collection_plan(call, ty)
         {
-            return self.structural(call, ty, depth);
+            return self.compared(call, ty, Some(&plan), depth);
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_length(*id)) {
             return self.length(call, depth);
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_membership(*id)) {
             return self.membership(call, depth);
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_keys(*id)) {
+            return self.key_set(call, value, depth);
+        }
+        if let Some(text) = self.text_of(call, value, depth) {
+            return text;
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_write(*id)) {
+            return self.write_text(call, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::native_boolean_equality(
@@ -725,7 +783,13 @@ impl Writer<'_> {
             },
             _ => &natives::BOOL_EQUAL,
         };
-        if !matches!(self.repr(&value.ty), Some(Repr::Scalar(_))) {
+        // ERR-15. A failure that is the value of the call stays in the result.
+        let held = match self.repr(&value.ty) {
+            Some(Repr::Scalar(_)) => true,
+            Some(Repr::Checked(_)) => native.gives_result(),
+            _ => false,
+        };
+        if !held {
             return self.missing(
                 at,
                 format_args!("the result type `{}` of `{name}`", value.ty),
@@ -936,8 +1000,16 @@ impl Writer<'_> {
             let at = place(self.lowered, self.module, at);
             result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))?");
         }
-        if native.result == "str" {
-            result = format!("::hgl_engine::types::Str::from({result})");
+        if native.gives_result() {
+            // OPS-7, NUM-10. The failure that is a value keeps the place of its operation.
+            self.piece.fails = true;
+            let at = place(self.lowered, self.module, at);
+            result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))");
+        }
+        match native.result {
+            "str" => result = format!("::hgl_engine::types::Str::from({result})"),
+            "result<str, error>" => result.push_str(".map(::hgl_engine::types::Str::from)"),
+            _ => {}
         }
         format!("{{ {before}{result} }}")
     }
@@ -1073,32 +1145,28 @@ fn widens(from: &Repr, to: &Repr) -> bool {
 }
 
 /// EXPR-18. Read the compound assignment receiver after the right operand.
-fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Argument)> {
+pub(super) fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Argument)> {
     let args = call.arguments.iter().enumerate();
     args.clone()
         .filter(|(_, a)| !a.last)
         .chain(args.filter(|(_, a)| a.last))
 }
 
-/// EXPR-18. A loop or conditional may append to a variable of its enclosing
-/// block. Visit each lowered statement once, including planned hook actions.
-fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+/// Visits each lowered statement of `block` once, and of the blocks in it: those of loops,
+/// branches and switches. Where a statement has a plan, it is the plan that is visited. A
+/// block inside a value is not.
+fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
     for statement in &block.statements {
-        match statement.plan.as_deref().unwrap_or(&statement.kind) {
-            StatementKind::Append {
-                local,
-                kind: Append::Text,
-                ..
-            } => {
-                targets.insert(*local);
-            }
+        let kind = statement.plan.as_deref().unwrap_or(&statement.kind);
+        visit(kind);
+        match kind {
             StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
-                append_targets(body, targets);
+                each_statement(body, visit);
             }
             StatementKind::If(choice) => {
-                append_targets(&choice.then, targets);
+                each_statement(&choice.then, visit);
                 if let Some(other) = &choice.otherwise {
-                    append_targets(other, targets);
+                    each_statement(other, visit);
                 }
             }
             StatementKind::Switch {
@@ -1107,15 +1175,45 @@ fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
                 otherwise,
                 ..
             } => {
-                append_targets(reserve, targets);
+                each_statement(reserve, visit);
                 for (_, arm) in cases {
-                    append_targets(arm, targets);
+                    each_statement(arm, visit);
                 }
                 if let Otherwise::Default(arm) = otherwise {
-                    append_targets(arm, targets);
+                    each_statement(arm, visit);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// END-4. Whether a statement of `block`, or of a block in it, is an `invalidate(out)`.
+/// One inside a value is not looked for: where no other stands beside it, the writer
+/// then refuses it.
+pub(super) fn clears_whole(block: &Block) -> bool {
+    let mut clears = false;
+    each_statement(block, &mut |kind| {
+        clears |= matches!(
+            kind,
+            StatementKind::Do { value, .. }
+                if matches!(value.collection.as_deref(), Some(Collection::Invalidate(None)))
+        );
+    });
+    clears
+}
+
+/// EXPR-18. A loop or conditional may append to a variable of its enclosing
+/// block. Planned hook actions count too.
+fn append_targets(block: &Block, targets: &mut HashSet<LocalId>) {
+    each_statement(block, &mut |kind| {
+        if let StatementKind::Append {
+            local,
+            kind: Append::Text,
+            ..
+        } = kind
+        {
+            targets.insert(*local);
+        }
+    });
 }

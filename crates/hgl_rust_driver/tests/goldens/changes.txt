@@ -1,0 +1,67 @@
+target hgraph
+test demo.collection_changes::properties_of_a_change
+eval 23
+cell 0 3
+cell 1 5
+ended
+eval 24
+cell 0 false
+cell 1 true
+ended
+eval 25
+cell 0 1
+cell 1 1
+ended
+eval 26
+cell 0 delta<set<str>>(added: {"a", "b"}), holding {"a", "b"}
+cell 1 delta<set<str>>(added: {"c",}, removed: {"a", "b"}), holding {"c",}
+ended
+eval 27
+cell 0 0
+cell 1 1
+ended
+passed
+test demo.collection_changes::lifted_over_a_collection
+eval 49
+cell 0 3
+cell 2 2
+ended
+eval 50
+cell 0 delta<dict<str, i64>>(updated: {"b": 5}), holding {"b": 5}
+cell 1 delta<dict<str, i64>>(updated: {"a": 1, "b": 5}), holding {"a": 1, "b": 5}
+ended
+eval 51
+cell 0 delta<set<str>>(added: {"a", "b"}), holding {"a", "b"}
+cell 1 delta<set<str>>(removed: {"b",}), holding {"a",}
+ended
+eval 52
+cell 0 2
+cell 1 1
+ended
+eval 53
+cell 0 1
+cell 1 1
+ended
+eval 54
+cell 0 true
+cell 1 false
+ended
+passed
+test demo.collection_changes::a_part_holds_the_call_back
+eval 70
+cell 1 3
+ended
+eval 74
+cell 1 1
+ended
+passed
+test demo.collection_changes::changed_in_place
+eval 107
+cell 0 delta<set<str>>(added: {"b",}), holding {"b",}
+cell 1 delta<set<str>>(added: {"a",}, removed: {"b",}), holding {"a",}
+ended
+passed
+test demo.collection_changes::a_part_of_a_local
+passed
+test demo.collection_changes::keys_with_parts
+passed

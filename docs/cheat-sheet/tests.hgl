@@ -14,6 +14,10 @@ fn pulse(beat: signal) -> i64 {
 fn present_at_start<T>(beat: T?) -> bool {
     when valid([]) { return valid(beat) }
 }
+# TIME-3: a tick of `price` wakes the handler.
+fn present_with_price<T>(price: i64, beat: T?) -> bool {
+    when valid([]) { return valid(beat) }
+}
 # FN-8, TST-5: the callback supplies the tick type of the forwarded trace.
 fn relay_ticks<...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64 => f(...args)
 
@@ -40,6 +44,17 @@ test worked_out {
     let double = if total > 5 { total * 2 } else { 0 }
     assert double == 14
     assert eval doubled(value: [total]) == [double]
+    var order = Order(item: "tea", size: 1)
+    order.size = 3
+    order.size += 1
+    assert order == Order(item: "tea", size: 4)
+    var bounds = (1, 2)
+    bounds[1] = total
+    assert bounds == (1, 7)
+}
+struct Order {
+    item: str
+    size: i64
 }
 
 const fn whole_lot(items: i64) -> bool {
@@ -178,7 +193,9 @@ test atomic_trace {
 test traces {
     assert eval positive(value: [1, 0, 2, _]) == [1, _, 2]
     assert eval pulse(beat: [true, _, true]) == [1, _, 1]
-    assert eval present_at_start<signal>(null) == [false]
+    # TIME-3: with no input connected, nothing wakes the handler.
+    assert eval present_at_start<signal>(null) == [_]
+    assert eval present_with_price<signal>(price: [_, 1], beat: null) == [_, false]
     assert eval relay_ticks(pulse, [true, _, true]) == [1, _, 1]
     let seen = eval doubled(value: [7, _, 9])
     # TST-3, TST-16: the trace uses `let`; its publication count is ordinary data.

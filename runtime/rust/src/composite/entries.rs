@@ -35,6 +35,28 @@ pub enum Moved<T> {
     Lost,
 }
 
+impl<T: Clone> Moved<T> {
+    /// What a struct's change has for the field: the value given, or null (TYPE-16c).
+    pub fn update(&self) -> Option<T> {
+        match self {
+            Moved::Given(value) => Some(value.clone()),
+            Moved::Kept | Moved::Lost => None,
+        }
+    }
+}
+
+/// The places of the leaves that `change` takes the value of, in their order (TYPE-16i).
+/// `P` is what the entry is made of.
+pub fn lost<P: EntryParts>(change: &P::Change) -> Vec<usize> {
+    let mut places = Vec::new();
+    P::visit(change, 0, &mut |place, given| {
+        if !given {
+            places.push(place);
+        }
+    });
+    places
+}
+
 impl<T> From<Option<T>> for Moved<T> {
     /// A property of a struct's change, which is null where the field has none
     /// (TYPE-16c).
@@ -112,6 +134,46 @@ impl Edits<'_> {
     }
 }
 
+/// CTRL-13. Which leaves of an entry a copy of it takes, asked of each in order.
+#[doc(hidden)]
+pub struct Taken<'a> {
+    whole: bool,
+    now: Time,
+    /// On a later walk of one cycle the stamp does not say in which walk a leaf changed.
+    /// Each that this walk edited has its stamp from before here.
+    edited: Option<std::slice::Iter<'a, Option<Stamp>>>,
+}
+
+impl<'a> Taken<'a> {
+    /// Each leaf.
+    pub(crate) fn whole(now: Time) -> Self {
+        Taken {
+            whole: true,
+            now,
+            edited: None,
+        }
+    }
+
+    /// Those that were published or lost at `now`, and where the entry was `edited` by a
+    /// later walk, in that walk.
+    pub(crate) fn changed(now: Time, edited: Option<&'a [Option<Stamp>]>) -> Self {
+        Taken {
+            whole: false,
+            now,
+            edited: edited.map(<[_]>::iter),
+        }
+    }
+
+    /// Whether it takes the next leaf, which has the stamp `time`.
+    fn leaf(&mut self, time: Time) -> bool {
+        let edited = self.edited.as_mut().map(|leaves| leaves.next());
+        match edited {
+            Some(before) => before.is_some_and(Option::is_some),
+            None => self.whole || time == self.now || time == -self.now,
+        }
+    }
+}
+
 /// What the parts of a dictionary's entry are to the engine, beside what those of
 /// any composite are. A comparison and a trace need more of the plain value.
 pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
@@ -138,6 +200,9 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
             Self::Change::default()
         }
     }
+    /// CTRL-13. What a copy of these parts is given of them: those that `taken` takes.
+    #[doc(hidden)]
+    fn passed(&self, taken: &mut Taken<'_>) -> Self::Change;
     /// TYPE-16i. Append one validity bit per leaf, in the order of the change.
     #[doc(hidden)]
     fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>);
@@ -226,6 +291,16 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
             Some(value) if view.modified() => Moved::Given(value.clone()),
             None if view.held_before() => Moved::Lost,
             _ => Moved::Kept,
+        }
+    }
+
+    fn passed(&self, taken: &mut Taken<'_>) -> Moved<T> {
+        if !taken.leaf(self.stamp()) {
+            Moved::Kept
+        } else if self.stamp() > NEVER {
+            Moved::Given(self.inside().clone())
+        } else {
+            Moved::Lost
         }
     }
 
@@ -357,6 +432,8 @@ impl EntryParts for () {
 
     fn moved((): &()) -> Self::Change {}
 
+    fn passed(&self, _: &mut Taken<'_>) -> Self::Change {}
+
     fn validity((): &(), _: &mut Vec<bool>) {}
 
     fn read((): &()) -> Option<()> {
@@ -421,6 +498,13 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         Both {
             first: A::moved(&views.first),
             rest: B::moved(&views.rest),
+        }
+    }
+
+    fn passed(&self, taken: &mut Taken<'_>) -> Self::Change {
+        Both {
+            first: self.first.passed(taken),
+            rest: self.rest.passed(taken),
         }
     }
 
@@ -577,6 +661,10 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
 
     fn moved(views: &Self::Views<'_>) -> Self::Change {
         Row(std::array::from_fn(|nth| P::moved(&views[nth])))
+    }
+
+    fn passed(&self, taken: &mut Taken<'_>) -> Self::Change {
+        Row(self.0.each_ref().map(|part| part.passed(taken)))
     }
 
     fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>) {

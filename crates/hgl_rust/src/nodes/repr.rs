@@ -3,6 +3,7 @@
 //! value code. A connection has another set of types (`composites`, `collections`).
 //!
 //! ```text
+//! enum Side                 Member
 //! i64?                      Option<i64>
 //! list<T>, list<T, 3>       Vec<T>
 //! set<T>                    Vec<T>, each member once
@@ -18,14 +19,12 @@ use hgl_analyser::{NamedKind, PartEqualities, Program, Scalar, Type};
 use hgl_lower::types::fields_of;
 use hgl_lower::wire::shape::abstract_type;
 
-use crate::collections::Keyed;
-use crate::composites::PATH;
-use crate::graphs::{STR, scalar_type};
+use crate::collections::{Entries, Keyed};
+use crate::composites::{PATH, Shape};
+use crate::graphs::{STR, scalar_type, single_type};
 
 /// The Rust type of a `bytes`.
 pub(super) const BYTES: &str = "::std::vec::Vec<u8>";
-/// That of a member of an enum of the program, by its place.
-pub(super) const MEMBER: &str = "usize";
 
 /// The most types that one is made of. A struct can hold another twice at each of many
 /// depths, and one that holds itself has no end (TYPE-6).
@@ -50,6 +49,10 @@ pub(super) enum Repr {
     Parts(Vec<Repr>),
     /// The change of a set or a dictionary (TYPE-16).
     Delta(Keyed),
+    /// That of a dictionary whose entries have parts, each a scalar.
+    Moves(Entries),
+    /// That of a struct, a tuple or a fixed list of scalars, as such an entry has it.
+    Moved(Shape),
     /// The engine's form of a composite, for the result of a node and what it is
     /// made of (`composites`). It is only expected: no local has it.
     Composite,
@@ -74,11 +77,15 @@ impl Repr {
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Elements(set_key(member, left)?),
-            Type::Dict { key: of, value } => {
-                Self::Entries(key(of)?, Box::new(Self::read(program, value, left)?))
-            }
-            Type::Delta(of) => Self::Delta(Keyed::of(of)?),
+            Type::Set(member) => Self::Elements(key(program, member, left)?),
+            Type::Dict { key: of, value } => Self::Entries(
+                key(program, of, left)?,
+                Box::new(Self::read(program, value, left)?),
+            ),
+            Type::Delta(of) => match Keyed::of(of) {
+                Some(keyed) => Self::Delta(keyed),
+                None => Self::moved(program, of, left)?,
+            },
             Type::Tuple(positions) => Self::Parts(
                 positions
                     .iter()
@@ -101,8 +108,23 @@ impl Repr {
         })
     }
 
+    /// The change of `of`, which has parts or is a dictionary of what has. Of a part that
+    /// has parts itself the engine's change does not say whether it is null, so one
+    /// with such a part has no form here.
+    fn moved(program: &Program, of: &Type, left: &mut usize) -> Option<Self> {
+        let entries = Entries::of(program, of);
+        let shape = match &entries {
+            Some(entries) => entries.shape.clone(),
+            None => Shape::of(program, of).filter(Shape::is_kept)?,
+        };
+        *left = left.checked_sub(shape.leaves().len())?;
+        let change = entries.map_or_else(|| Self::Moved(shape.clone()), Self::Moves);
+        shape.is_flat().then_some(change)
+    }
+
     fn depth(&self) -> usize {
         match self {
+            Self::Moves(Entries { shape, .. }) | Self::Moved(shape) => 1 + shape.depth(),
             Self::Scalar(_) | Self::Checked(_) | Self::Delta(_) | Self::Composite => 1,
             Self::Optional(of) | Self::Elements(of) => 1 + of.depth(),
             Self::Entries(key, value) => 1 + key.depth().max(value.depth()),
@@ -129,6 +151,8 @@ impl Repr {
                 format!("{PATH}::Both<{}, {rest}>", part.text())
             }),
             Self::Delta(of) => of.value("Delta"),
+            Self::Moves(of) => of.delta(),
+            Self::Moved(shape) => format!("{}::Change", shape.entry_parts()),
             Self::Composite => unreachable!("no type of its own has this form"),
         }
     }
@@ -143,34 +167,48 @@ impl Repr {
     }
 }
 
-/// The form of a member of a set or a key of a dictionary.
-fn key(ty: &Type) -> Option<Box<Repr>> {
-    scalar(ty).map(|ty| Box::new(Repr::Scalar(ty)))
+/// The form of a member of a set or a key of a dictionary. An `f64` is one by itself
+/// alone, and only where nothing hashes it.
+fn key(program: &Program, ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
+    Some(Box::new(match ty {
+        Type::Scalar(Scalar::F64) => Repr::Scalar("f64"),
+        ty => key_part(program, ty, left)?,
+    }))
 }
 
-/// COLL-11. An ordinary list key compares its entries and needs a Rust hash
-/// for set literals. The scalar set path retains its existing restrictions.
-fn set_key(ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
-    match ty {
-        Type::List { element, .. } => {
-            *left = left.checked_sub(1)?;
-            if **element == Type::Scalar(Scalar::F64) {
-                return None;
-            }
-            Some(Box::new(Repr::Elements(set_key(element, left)?)))
+/// COLL-11, TYPE-1. Two keys are one where they have one type and the same parts at every
+/// depth, whatever `==` the program declares. That is Rust's own `==` and hash of these
+/// forms. A type that names the parts of its key has none here (TYPE-25).
+fn key_part(program: &Program, ty: &Type, left: &mut usize) -> Option<Repr> {
+    *left = left.checked_sub(1)?;
+    Some(match ty {
+        Type::Scalar(Scalar::F64) => return None,
+        Type::Atomic(whole) => key_part(program, whole, left)?,
+        Type::Nullable(inner) => Repr::Optional(Box::new(key_part(program, inner, left)?)),
+        Type::List { element, .. } => Repr::Elements(Box::new(key_part(program, element, left)?)),
+        Type::Tuple(positions) => Repr::Parts(
+            positions
+                .iter()
+                .map(|ty| key_part(program, ty, left))
+                .collect::<Option<_>>()?,
+        ),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } if !abstract_type(program, ty) => {
+            let fields = fields_of(program, ty)?.into_iter();
+            let parts = fields
+                .map(|(_, field)| key_part(program, &program.equality_field_type(&field), left));
+            Repr::Parts(parts.collect::<Option<_>>()?)
         }
-        _ => key(ty),
-    }
+        ty => Repr::Scalar(scalar(ty)?),
+    })
 }
 
 /// The Rust type of a scalar, a `bytes` or a member of an enum.
 fn scalar(ty: &Type) -> Option<&'static str> {
     match ty {
-        Type::Named {
-            kind: NamedKind::Enum,
-            ..
-        } => Some(scalar_type(ty).unwrap_or(MEMBER)),
         Type::Scalar(Scalar::Bytes) => Some(BYTES),
-        _ => scalar_type(ty),
+        _ => single_type(ty),
     }
 }

@@ -367,6 +367,55 @@ pub(super) fn supplies_field_schema(node: Written<'_>, ty: &Type) -> bool {
     }
 }
 
+/// TYPE-5: whether `ty` gives every `{field: value}` in `node` its whole struct.
+/// What stands beside them can still be open.
+pub(super) fn settles_field_schemas(node: Written<'_>, ty: &Type) -> bool {
+    if !contains_field_literal(node) {
+        return true;
+    }
+    let node = node.ungrouped();
+    let ty = not_null(Some(ty)).unwrap_or(ty);
+    match (node.aggregate(), ty) {
+        (
+            Some(Aggregate::Braces),
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            },
+        ) => field_literal(node) && whole(ty),
+        (Some(Aggregate::Product), Type::Tuple(types)) => {
+            node.entries().count() == types.len()
+                && node
+                    .entries()
+                    .zip(types)
+                    .all(|(entry, ty)| settles_field_schemas(entry, ty))
+        }
+        (Some(Aggregate::Sequence | Aggregate::Braces), Type::Dict { key, value }) => {
+            node.entries().all(|pair| {
+                pair.entries()
+                    .zip([key.as_ref(), value.as_ref()])
+                    .all(|(part, ty)| settles_field_schemas(part, ty))
+            })
+        }
+        (Some(Aggregate::Sequence), Type::List { element, .. })
+        | (Some(Aggregate::Sequence | Aggregate::Braces), Type::Set(element))
+            if !node.keyed() =>
+        {
+            node.entries()
+                .all(|entry| settles_field_schemas(entry, element))
+        }
+        (None, _) => {
+            let (mut met, mut settled) = (false, true);
+            contextual_parts(node, ty, |part, expected| {
+                met = true;
+                settled &= settles_field_schemas(part, expected);
+            });
+            met && settled
+        }
+        _ => false,
+    }
+}
+
 /// ERR-2, CTRL-10, EXPR-17: pass the expected type to a tag's payload,
 /// a branch or block tail, or the element produced by a comprehension.
 pub(super) fn contextual_parts<'a>(

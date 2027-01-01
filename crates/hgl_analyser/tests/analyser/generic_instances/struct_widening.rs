@@ -2,7 +2,8 @@
 //! of a constructor decided, where one of them settles in the graph
 //! instance (GEN-1c, GEN-2e, GEN-7, #2384).
 
-use super::{NONE, body, called, instance_called_by, module};
+use super::{NONE, body, called, instance_called_by, module, walk_statements};
+use hgl_analyser::hir::ExprKind;
 
 /// GEN-1c, GEN-2e: a later field of an abstract parent widens what an
 /// earlier one decided, also where that one settles in the graph instance.
@@ -118,16 +119,11 @@ fn widened() -> i64 => wide(1)"#
     }
 }
 
-/// GEN-1c, GEN-7, TYPE-5: while a later field can still widen the struct
-/// that an earlier one decided, the others are read as that struct, and
-/// again as the one the instance decides. A keyed literal takes its fields
-/// from it, though a local has the name of one, and a constructor its
-/// generic arguments.
-#[test]
-fn a_field_takes_the_struct_that_a_late_field_can_widen() {
-    let found = |chosen: &str, made: &str| {
-        let checked = module(&format!(
-            r#"operator predicate<T>(input: T) -> bool
+/// A graph whose construction `made` has a field `chosen` that settles in
+/// the instance `widened` calls. `chosen` is what that field settles as.
+fn late_field_program(chosen: &str, made: &str) -> String {
+    format!(
+        r#"operator predicate<T>(input: T) -> bool
 impl const fn predicate<T>(input: T) -> bool => false
 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
 abstract struct Base {{ count: i64 }}
@@ -153,15 +149,26 @@ const fn as_wide() -> Wide => Leaf(count: 2)
 const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
 const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
 
-fn wide<T>(const input: T, const outcome: result<i64, error>, const flag: bool) -> i64 {{
+fn wide<T>(const input: T, const outcome: result<i64, error>, const flag: bool, const held: i64?) -> i64 {{
     let count = 7
     let chosen = if predicate(input) {{ {chosen} }}
     let made = {made}
     return 0
 }}
 
-fn widened(const outcome: result<i64, error>, const flag: bool) -> i64 => wide(1, outcome, flag)"#
-        ));
+fn widened(const outcome: result<i64, error>, const flag: bool, const held: i64?) -> i64 => wide(1, outcome, flag, held)"#
+    )
+}
+
+/// GEN-1c, GEN-7, TYPE-5: while a later field can still widen the struct
+/// that an earlier one decided, the others are read as that struct, and
+/// again as the one the instance decides. A keyed literal takes its fields
+/// from it, though a local has the name of one, and a constructor its
+/// generic arguments.
+#[test]
+fn a_field_takes_the_struct_that_a_late_field_can_widen() {
+    let found = |chosen: &str, made: &str| {
+        let checked = module(&late_field_program(chosen, made));
         let codes: Vec<String> = checked
             .findings
             .iter()
@@ -399,6 +406,7 @@ fn widened(const outcome: result<i64, error>, const flag: bool) -> i64 => wide(1
     for block in [
         "{\n let n = 3\n Box(count: n, value: null)\n }",
         "{ let n = 3\n if flag { no_box() } else { Box(count: n, value: null) } }",
+        "{ let n = 3\n Box(count: { let m = n\n m }, value: null) }",
     ] {
         let given = format!("(a: no_box(), b: {block}, c: chosen)");
         let inferred = found("as_base()", &format!("Three{given}"));
@@ -406,6 +414,73 @@ fn widened(const outcome: result<i64, error>, const flag: bool) -> i64 => wide(1
         assert!(written.starts_with("type/"), "{block}: {written}");
         assert_eq!(inferred, written, "{block}");
     }
+}
+
+/// GEN-2e, EXPR-5, CTRL-10: once a late field has widened the struct, a
+/// constructor at the tail of a block with statements takes the generic
+/// arguments that the same constructor written directly takes (#5202). What
+/// its branch proves still holds there (ERR-12).
+#[test]
+fn a_block_tail_takes_its_arguments_from_the_widened_field() {
+    // The type of each `Box` constructed in the instance, and of its `value`.
+    let boxes = |first: &str, chosen: &str, field: &str| {
+        let made = format!("Three(a: {first}, b: {field}, c: chosen)");
+        let checked = module(&late_field_program(chosen, &made));
+        assert_eq!(checked.summary(), NONE, "{field}: {}", checked.report);
+        let instance = instance_called_by(&checked, body(&checked, "widened"));
+        // The statements of a block are read once.
+        let inner = instance.locals.iter().filter(|local| local.name == "m");
+        assert!(inner.count() <= 1, "{field}");
+        let mut found = Vec::new();
+        walk_statements(&instance.statements, &mut |value| {
+            if let ExprKind::Construct { arguments, .. } = &value.kind
+                && value.ty.to_string().starts_with("Box<")
+            {
+                // A value placed as a `T?` can keep the type `T`.
+                let given = arguments[1].value.ty.to_string();
+                found.push(format!("{} {}", value.ty, given.trim_end_matches('?')));
+            }
+        });
+        found
+    };
+    for (first, direct, block, widened, kept) in [
+        (
+            "as_box()",
+            "Box(count: 1, value: 1)",
+            "{ let n = 3\n Box(count: n, value: 1) }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "as_box()",
+            "(Box(count: 1, value: 1))",
+            "{ let n = 3\n { let m = n\n Box(count: m, value: 1) } }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "as_box()",
+            "if flag { as_box() } else { Box(count: 1, value: 1) }",
+            "{ let n = 3\n if flag { as_box() } else { Box(count: n, value: 1) } }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "no_box()",
+            "if held != null { Box(count: 1, value: held) } else { Box(count: 1, value: 1) }",
+            "{ let n = 3\n if held != null { Box(count: n, value: held) } else { Box(count: n, value: 1) } }",
+            &["Box<i64> i64", "Box<i64> i64"][..],
+            &["Box<i64?> i64", "Box<i64?> i64"][..],
+        ),
+    ] {
+        for field in [direct, block] {
+            assert_eq!(boxes(first, "as_base()", field), widened, "{field}");
+            assert_eq!(boxes(first, first, field), kept, "{field}");
+        }
+    }
+    // CTRL-10: one that holds statements is not read again (#5229).
+    let field = "{ let n = 3\n Box(count: { let m = n\n m }, value: 1) }";
+    assert_eq!(boxes("as_box()", "as_base()", field), ["Box<f64> f64"]);
 }
 
 /// GEN-2b, GEN-2e: a constructor, or a call, given to a parameter an
@@ -522,7 +597,7 @@ fn pair_of(r: atomic<Round>, s: atomic<Shape>) -> i64 {{
 /// rejects as it does where the call or the constructor writes `<Base>`.
 #[test]
 fn a_keyed_literal_within_a_value_takes_the_widened_struct() {
-    let codes = |settled: &str, made: &str| {
+    let found = |body: &str| {
         let checked = module(&format!(
             r#"operator predicate<T>(input: T) -> bool
 impl const fn predicate<T>(input: T) -> bool => false
@@ -549,22 +624,30 @@ const fn take<U>(a: U, b: U, c: U) -> i64 => 0
 const fn take_tagged<U>(a: U, b: result<U, error>, c: U) -> i64 => 0
 const fn take_paired<U>(a: U, b: tuple<U, i64>, c: U) -> i64 => 0
 
-const fn early(flag: bool) -> i64 {{
+{body}"#
+        ));
+        let codes = checked.findings.iter().map(|finding| finding.code.clone());
+        codes.collect::<Vec<_>>().join(" ")
+    };
+    // The type is settled as the call is read, or in the instance of a graph.
+    let codes = |settled: &str, made: &str| {
+        let read = format!(
+            "const fn early(flag: bool) -> i64 {{
     let chosen = {settled}
     let made = {made}
     return 0
-}}
-
-fn wide<T>(const input: T, const flag: bool) -> i64 {{
+}}"
+        );
+        let late = format!(
+            "fn wide<T>(const input: T, const flag: bool) -> i64 {{
     let chosen = if predicate(input) {{ {settled} }}
     let made = {made}
     return 0
 }}
 
-fn widened(const flag: bool) -> i64 => wide(1, flag)"#
-        ));
-        let codes = checked.findings.iter().map(|finding| finding.code.clone());
-        codes.collect::<Vec<_>>().join(" ")
+fn widened(const flag: bool) -> i64 => wide(1, flag)"
+        );
+        [read, late].map(|body| found(&body))
     };
     let keyed = "{ let n = 3\n {count: n} }";
     let branches = format!("if flag {{ {keyed} }} else {{ {{count: 2}} }}");
@@ -587,13 +670,29 @@ fn widened(const flag: bool) -> i64 => wide(1, flag)"#
             |generic: &str| format!("{name}{generic}(a: Child(count: 1), b: {value}, c: chosen)");
         // The literal is a `Child` where nothing widens the parameter.
         let plain = codes("Child(count: 2)", &made(""));
-        if !plain.is_empty() {
-            wrong.push(format!("{} with a Child: {plain}", made("")));
+        if plain != ["", ""] {
+            wrong.push(format!("{} with a Child: {plain:?}", made("")));
         }
         let inferred = codes("as_base()", &made(""));
         let written = codes("as_base()", &made("<Base>"));
-        if inferred != written || !inferred.contains("type/struct.abstract") {
-            wrong.push(format!("{}: [{inferred}], written [{written}]", made("")));
+        let rejected = |codes: &String| codes.contains("type/struct.abstract");
+        if inferred != written || !inferred.iter().all(rejected) {
+            wrong.push(format!("{}: {inferred:?}, written {written:?}", made("")));
+        }
+    }
+    // A constructor that names its concrete struct is a value of the base.
+    for (name, value) in [
+        ("take", "Child(count: 3)"),
+        ("take_tagged", "ok(Child(count: 3))"),
+        ("take_paired", "(Child(count: 3), 0)"),
+        ("Tagged", "ok(Child(count: 3))"),
+        ("Paired", "(Child(count: 3), 0)"),
+        ("Listed", "[Child(count: 3)]"),
+    ] {
+        let made = format!("{name}(a: Child(count: 1), b: {value}, c: chosen)");
+        let named = codes("as_base()", &made);
+        if named != ["", ""] {
+            wrong.push(format!("{made}: {named:?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

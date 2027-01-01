@@ -70,6 +70,48 @@ const fn same(a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => a == b
     holds(&text, &[parts]);
 }
 
+/// OPS-12, OPS-14, COLL-11: two dictionaries and two tuples that have a `<=>` of core's are
+/// compared part by part, and the body of that `<=>` is not needed. The values of a key
+/// are compared before the next key is looked up. An `f64` key or member has no form, also
+/// in a field, since the engine has no hash of one.
+#[test]
+fn collections_that_core_orders_are_compared_by_their_parts() {
+    let (text, said) = module(
+        "module m
+const fn book(a: dict<str, i64>, b: dict<str, i64>) -> bool => a == b
+const fn groups(a: dict<str, set<str>>, b: dict<str, set<str>>) -> bool => a == b
+const fn pair(a: tuple<i64, str>, b: tuple<i64, str>) -> bool => a == b
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "::hgl_engine::collections::same_entries(&temp3, &temp4)",
+            "if temp3.len() != temp4.len() { return Ok(false); } \
+             for pair in ::hgl_engine::collections::by_key(&temp3, &temp4) { \
+             let Some((temp5, temp6)) = pair else { return Ok(false); };",
+            "::hgl_engine::collections::same_members(&(*temp5), &(*temp6))",
+            "(temp3 == temp4)",
+        ],
+    );
+    let (text, _) = module(
+        "module m
+const fn levels(a: dict<f64, i64>, b: dict<f64, i64>) -> bool => a == b
+",
+    );
+    assert!(!text.contains("same_entries"), "{text}");
+    let (text, said) = module(
+        "module m
+struct Group { members: set<f64> }
+const fn grouped(a: dict<str, Group>, b: dict<str, Group>) -> bool => a == b
+const fn alike(a: Group, b: Group) -> bool => a == b
+",
+    );
+    assert!(!said.is_empty());
+    assert!(!text.contains("same_members"), "{text}");
+}
+
 /// UNIT-13: a constant that is computed is a function that keeps its value.
 #[test]
 fn a_computed_constant_is_kept() {
@@ -196,9 +238,9 @@ fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
 const BACK: &str = "a specialization that calls back into a crate that uses its own";
 /// `client` imports `lower` and `grades`, and neither of those the other. The driver's
 /// `generated::ordinary` builds and runs the same files.
-const LOWER: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
-const GRADES: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/grades.hgl");
-const CLIENT: &str = include_str!("../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
+const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
+const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/grades.hgl");
+const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
 
 /// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
 /// crate. One that would call the `==` of a module whose crate uses that one is left out,

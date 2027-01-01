@@ -297,13 +297,67 @@ fn scalar_value_functions_on_the_sdk() {
 }
 
 /// FMT-2, FMT-4 to FMT-6, FN-6. Same record as the generated Rust runner's
-/// `record_fixtures_match_hgraph`.
+/// `record_fixtures_match_hgraph`. OUT-1, DBG-1, ERR-17: and the same streams and lines of
+/// a failure as its `streams_and_failures_are_those_of_hgraph`.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn formatted_text_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("format", "", 0);
+        lines_on_the_sdk();
     }
+}
+
+/// Builds `lines.hgl` of the Rust driver's goldens, holds each test that fails to its line,
+/// and then runs the first one alone for the bytes of its streams.
+fn lines_on_the_sdk() {
+    let golden = workspace().join("crates/hgl_rust_driver/tests/goldens/lines.hgl");
+    let source = fs::read_to_string(golden).unwrap();
+    let root = scratch("records_lines");
+    let file = write(&root, "lines.hgl", &source);
+    let kept = root.join("build");
+    let kept_at = argument(&kept);
+    let report = root.join("report.json");
+    let report_at = argument(&report);
+    let output = hgl_in(
+        &[
+            "test",
+            &file,
+            "--target",
+            "hgraph",
+            "--keep",
+            &kept_at,
+            "--results-json",
+            &report_at,
+        ],
+        &[],
+        &[],
+    );
+    let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    // ERR-17. Each test has its own failure, at the line that is marked for it.
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
+    let marked = source.lines().zip(1..);
+    let lines: Vec<_> = marked
+        .filter(|(line, _)| line.contains("# fails here"))
+        .map(|(_, number)| number)
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for (name, line) in ["unread", "unconverted"].into_iter().zip(lines) {
+        let case = cases.iter().find(|case| case["name"] == name).unwrap();
+        let reason = case["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("convert.invalid")
+                && reason.ends_with(&format!("raised at {file}:{line}")),
+            "{name}: {reason}"
+        );
+    }
+    let results = root.join("results");
+    let output = super::formatting::run_test_case(&kept, &results, "demo.lines", "streams");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(output.stdout, b"abcd\n\0ef\nvalue 7\nat *1\nat *2\nRL\n");
+    assert_eq!(output.stderr, b"ijkl\nseen\n");
 }
 
 /// TYPE-5, TYPE-9, TIME-9, EXPR-7. Same record as the generated Rust runner's
@@ -353,6 +407,18 @@ fn branches_on_the_sdk() {
 fn branch_parts_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("branch_parts", "", 0);
+    }
+}
+
+/// CTRL-4, CTRL-13, TIME-6, TYPE-7, TYPE-14. Same record as the generated Rust runner's
+/// `results_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn results_on_the_sdk() {
+    if sdk_named() {
+        // ERR-17. What fails is named where it stands.
+        let said = golden_on_the_sdk("results", "\ntest uncaught { eval beyond([2]) }\n", 1);
+        assert!(said.contains("results.hgl:263\n"), "{said}");
     }
 }
 
@@ -408,6 +474,26 @@ fn reductions_on_the_sdk() {
 fn keyed_parts_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("keyed", "", 0);
+    }
+}
+
+/// TYPE-16c, FN-6, FN-15, COLL-5, COLL-11, EXPR-3. Same record as the generated Rust
+/// runner's `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn collection_changes_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("changes", "", 0);
+    }
+}
+
+/// FN-15, LIST-1, COLL-4, TYPE-16c. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn places_and_changes_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("places", "", 0);
     }
 }
 

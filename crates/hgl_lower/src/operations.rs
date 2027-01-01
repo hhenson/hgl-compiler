@@ -95,6 +95,13 @@ impl Operation {
         self
     }
 
+    /// FN-15, NATIVE-7. Whether a call only changes the place in its first argument.
+    pub fn changes_place(&self) -> bool {
+        self.result.is_none()
+            && (self.var_parameters.is_some()
+                || matches!(self.name, "append" | "extend" | "remove"))
+    }
+
     /// Whether core declares it with these types, however it spells the
     /// generic parameters that the row lists (GEN-8).
     fn declares(&self, declared: &Declared) -> bool {
@@ -295,6 +302,7 @@ fn by_position(ty: &str, generics: &[impl AsRef<str>]) -> String {
         .collect()
 }
 
+// In the folder of unit tests, which a build that tests another crate does not read (#4992).
 #[cfg(test)]
-#[path = "operations_tests.rs"]
+#[path = "tests/operations.rs"]
 mod tests;

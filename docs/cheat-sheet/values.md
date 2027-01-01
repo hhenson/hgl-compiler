@@ -18,10 +18,11 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `shape: atomic<Shape>` | Each tick carries a whole descendant. An `atomic<Round>` connection fits here. | [TYPE-3][types], [TYPE-9][types] |
 | `ShapePair(a: circle, b: shape)` | With fields of type `atomic<T>`, a round and a shape infer `ShapePair<Shape>` in either order | [GEN-1c][gen], [GEN-2e][gen], [TYPE-3][types] |
 | `ShapeTrio(first: disc, second: if squared { Square(area: 4.0, side: 2.0) } else { disc }, third: later)` | Infers `ShapeTrio<Shape>` with no type argument written. In a generic graph, `later` settles as a `Shape` in the instance, and each branch of `second` must fit that. If `later` settles as a `Round`, the `Square` branch reports `type.mismatch` | [GEN-1c][gen], [GEN-7][gen], [CTRL-10][ctrl] |
+| `second: {`<br>`let side = 3.0`<br>`Tagged(area: side * side, tag: 1)`<br>`}` | A `Tagged<i64>`, as without the block, where `first` is a `Tagged<f64>` and `third` settles as a `Shape`. | [GEN-2e][gen], [EXPR-5][expr], [CTRL-10][ctrl] |
 | `count_shapes([circle, shape])` | A helper taking `list<Shape>` counts two shapes once both inputs are valid. The `atomic<Round>` and `atomic<Shape>` inputs can come in either order | [TYPE-3][types], [EXPR-9][expr], [FN-12][fn] |
 | `shapes: dict<str, atomic<Shape>>`, `sample: atomic<ShapeSample>` with `shape: Shape` | On hgraph, a dictionary entry carries a whole descendant, and a whole sample carries its shape together with its other fields. Read the declared fields with `shapes["main"].area` or `sample.shape.area`. | [TYPE-3][types], [TYPE-9][types] |
 | `const fn wider<T>(a: T, b: T) -> T requires T is Shape`, `a.area` | Any type that is a `Shape`: in the body `a.area` reads the field directly and a `T` goes where a `Shape` does; the result is still a `Round` | [GEN-3][gen], [GEN-7][gen] |
-| `n in [1, 2]`, `n in {1, 2}`, `key in limits`, `(key, n) in limits` | Calls `in_`. Tests a list item, set member, dictionary key or complete entry. A graph checks again when either input ticks. Negate with `!(day in closed)` | [EXPR-21][expr], [GEN-5][gen], [FN-6][fn] |
+| `n in [1, 2]`, `n in {1, 2}`, `key in limits`, `(key, n) in limits` | Calls `in_`. Tests a list item, set member, dictionary key or complete entry. A graph checks again when either input ticks. Negate with `!(day in closed)` | [EXPR-21][expr], [COLL-6][coll], [GEN-5][gen], [FN-6][fn] |
 | `spread({1, 2})`, `Limits(sizes: {"a": 1})` | Braces write a set or a dictionary. Given to a `set<T>` or a `dict<K, T>`, their entries say what `T` and `K` are. In nested collections, nonempty entries or branches supply the types for an empty `[]`, `{:}` or `{,}` beside them | [EXPR-9][expr], [GEN-2][gen] |
 | `let rows: list<tuple<i64, i64?>> = [(1, { null }), (1, 1)]` | The tuple's second position supplies the type of the block's `null`. An inferred list with no context for the null reports `null.context_type`. A written nonnullable position reports `type.mismatch` | [EXPR-9][expr], [TYPE-14][types] |
 | `const FIRST_LADDER: Ladder = ladder_of(2 + 3)`<br>`ladder_of(5) == FIRST_LADDER` | A constant that a call gives. Two structs are equal where each field is, collections in them too | [UNIT-13][unit], [OPS-2][ops] |
@@ -79,7 +80,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `all_valid(q.bid)` in `bids_there` | Each arm of `requires` leaves a bid with children. In the first, `V != Quote` leaves only `i64` for `V`, so `U != V` leaves `Order` for `U` | [TIME-9][time], [GEN-7][gen] |
 | `quote: Quote` | A connection per field: a reader of `quote.bid` wakes for it alone | [TYPE-9][types] |
 | `rows[0]` for `rows: list<i64>?`, `book["bid"]` for `book: dict<str, i64>?` | In a graph the selected position or entry has no value while its collection holds null. It ticks again when that child publishes | [TIME-9][time], [TYPE-9][types] |
+| `quotes: list<Quote?>`, `quotes: list<Quote?, 2>`, `quotes[0].ask` | Each position holds a quote or its own null. A field of one ticks alone, and has no value while that position is null. As each position is optional, `all_valid(quotes)` is true while the list is valid: some position holds a value or a null, or it is a published empty `list<Quote?>` | [TYPE-9][types], [TIME-9][time] |
 | `fn optional_bid(quote: Quote?) -> i64 => quote.bid` | Forward a field of a nullable connection. The field ticks alone, and is invalid while the quote holds null. Positions and slices of nullable tuples follow the same rule | [TIME-9][time], [GEN-21][gen] |
+| `optional_bid(quote)` for `quote: Quote` | A connection of a struct or a tuple is taken where its nullable is expected. Each field keeps its own ticks, and the quote is never null | [TYPE-14][types], [TYPE-9][types] |
 | `fn quotes_match(a: Quote?, b: Quote?) -> bool => a == b` | In a graph, compares two nullable structs whole each time either publishes. `true` for equal quotes and for two nulls, `false` for a null and a quote. It waits while a quote has only some of its fields. An input with no value counts as null. `!=` gives the opposite. | [OPS-2][ops], [FN-11][fn], [TIME-9][time] |
 | `quote: atomic<Quote>` | Every tick carries a whole quote. A window in a struct field makes the payload invalid when the window is outside a `delta` argument. | [TYPE-9][types], [TYPE-12][types] |
 | `count_one(r)`, `count_one(r.prices)`, `is_present<RecentPrices>(null)` | With `r: RecentPrices` and a window field `prices`, the generic value function rejects `r` with `type.not_ordinary`. It takes `r.prices` as a list. The type written with a `null` is rejected too. | [TYPE-11][types], [TYPE-12][types] |
@@ -124,7 +127,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `next[1] = ask`, `next[1] += ask` | In a graph, of a `var next: list<T, N>`: the list with that position replaced. The index is ordinary | [EXPR-15][expr] |
 | `next[symbol] = price`, `next[0] = price` | In a graph, replace a dictionary entry or a position of a growing list. When the key moves, the old entry returns to what the original holds | [GEN-21g][gen] |
 | `count(prices)`, `delta_value(prices).updated` | Of the whole value held; what this cycle changed | [TIME-1][time], [END-3][end] |
-| `first: Ts[FIRST]`, `change: delta<Ts[SECOND]>` in `Changes<...Ts>`<br>`has_change<rolling_window<f64, 3>>(null)` | With indices 0 and 1, `Changes<i64, rolling_window<f64, 3>>` holds an integer and a single arrival. The window occurs only under `delta`. Passing `null` gives `false` | [GEN-1a][gen], [GEN-17][gen], [TYPE-16][types] |
+| `first: Ts[FIRST]`, `change: delta<Ts[SECOND]>` in `Changes<...Ts>`<br>`has_change<rolling_window<f64, 3>>(null)` | With indices 0 and 1, `Changes<i64, rolling_window<f64, 3>>` holds an integer and a single arrival. The window occurs only under `delta`. Passing `null` gives `false`. The checker accepts it. Execution on hgraph is **not yet** supported ([5241][i5241]) | [GEN-1a][gen], [GEN-17][gen], [TYPE-16][types] |
 | `struct Slot<T> { value: delta<T> }` | `Slot<i64>` holds an integer. `Slot<set<str>>` holds the added and removed names | [TYPE-16a][types], [TYPE-3][types] |
 | `struct Kept<T> { value: T }`, `kept: Kept<delta<set<str>>>` | A delta as the type argument. As a connection, `kept.value` carries each change whole | [TYPE-16][types], [TYPE-3][types] |
 | `delta<Quote>(ask: 3)`<br>`const fn empty_change<T>() -> delta<T> => delta<T>()`<br>`empty_change<set<str>>()` | Write a change explicitly or construct it in a generic function. The type argument determines whether the delta has a constructor and which properties it takes. A window given as `T` in a generic `delta<T>` publishes its arriving value. | [TYPE-16][types], [GEN-1][gen] |
@@ -149,7 +152,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |
 | `convert<f64>(ticks)` | Lift an `i64` connection to `f64` on hgraph and `hgl-rust`. The infallible conversions between `i64`, `f64` and `bool` also lift | `float` | [OPS-6][ops], [FN-6][fn] |
-| `format("{}={}", name, price)` | Text from a pattern that the compiler reads. In a value function it runs on hgraph and `hgl-rust`, there for `i64`, `f64`, `bool`, `str`, `date`, `time`, `datetime`, `duration` and a `?` of one. A graph can call that function on `hgl-rust`, but so far not with a `?` connection. Written in a graph itself, `format` takes only `date`, `time`, `datetime` and `duration` connections there so far | `format_` | [FMT-2][fmt], [FMT-4][fmt] |
+| `format("{}={}", name, price)`, `format("{}", sizes)` | Text from a pattern that the compiler reads. In a value function and a hook, hgraph and `hgl-rust` take `i64`, `f64`, `bool`, `str`, `date`, `time`, `datetime`, `duration`, an enum, a type with a `convert` of its own, and a `?`, list, set, dictionary or tuple of these. In a graph, `hgl-rust` takes connections of these scalars, of an enum, of a set, of a dictionary of scalars or of structs, and of a struct, tuple or fixed list. There it refuses a `?` connection, a list that grows, a dictionary whose entries are or hold a fixed list, a `trigger`, or a call with no connection. `debug_print` there refuses a type with a `convert` of its own; `write(format(..))` does | `format_` | [FMT-2][fmt], [FMT-4][fmt], [FMT-5][fmt] |
 | `make_set_(1, 2)`, `make_dict_(("a", 1))` | The set or the dictionary of its arguments, `{1, 2}` and `{"a": 1}` | none | [COLL-7][coll] |
 | `len(sizes)` | How many a list, set, dictionary, `str` or `bytes` holds | `len_` | [COLL-1][coll] |
 | `has(book, "a")`, `remove(next, "a")` | Of a dictionary or a set: whether it is there; taken out of a `var` or a `state` | `contains_`; none | [COLL-2][coll], [COLL-4][coll] |
@@ -177,7 +180,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | Write | What is missing | Rule |
 | --- | --- | --- |
 | `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
-| `3 in sizes` | Whether it is there; hgraph's `contains_`. **Not yet** ([1339][i1339]) | [COLL-6][coll] |
 
 [coll]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
@@ -200,5 +202,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
-[i1339]: https://github.com/hhenson/hgl-compiler/issues/1339
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
+[i5241]: https://github.com/hhenson/hgl-compiler/issues/5241

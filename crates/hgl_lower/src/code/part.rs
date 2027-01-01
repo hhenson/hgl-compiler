@@ -9,7 +9,7 @@
 //! target that reads no typed expression. A part of a local can have both of the first
 //! two. Writes of parts have a statement plan (`collection`).
 
-use super::{Value, Values};
+use super::{Changes, Value, Values};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
 use crate::nodes::is_out;
 use crate::types::{fields_of, fixed_list_size};
@@ -19,7 +19,8 @@ use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
 /// A part of an input, of `out` or of a local, read, queried or invalidated.
 #[derive(Debug, Clone)]
 pub struct Part {
-    /// The input, `out`, or a local that holds an ordinary value, which is only read.
+    /// The input, `out`, or a local that holds an ordinary value. That is only read,
+    /// but for a place that a call changes (FN-15).
     pub root: LocalId,
     /// The way to the part, the outermost step first.
     pub path: Vec<Step>,
@@ -36,10 +37,14 @@ pub enum Step {
     Position(Box<Value>),
     /// The entry of a dictionary that has this key (END-8).
     Key(Box<Value>),
+    /// A property of the change of a set, a dictionary, a list or a tuple, or what a
+    /// struct's change says it lost (TYPE-16c). Only a [`Member`] has one. Each field that
+    /// a struct's change has is a [`Step::Member`].
+    Property(Changes),
 }
 
-/// A part of an ordinary value: a field of a struct, a position of a tuple or the
-/// value that a dictionary has for a key (EXPR-7). An element of a list is an
+/// A part of an ordinary value: a field of a struct, a position of a tuple, the
+/// value that a dictionary has for a key (EXPR-7) or a property of a change (TYPE-16c). An element of a list is an
 /// [`Element`](super::Element).
 #[derive(Debug, Clone)]
 pub struct Member {
@@ -135,6 +140,12 @@ impl Values<'_> {
         if endpoint {
             return None;
         }
+        if let (Type::Delta(of), Selector::Field(nth)) = (&base.ty, selector) {
+            return Some(Member {
+                step: self.property(of, nth)?,
+                of: self.apart(base),
+            });
+        }
         let selected = endpoints::Step {
             base,
             selector,
@@ -148,6 +159,26 @@ impl Values<'_> {
             of: self.apart(base),
             step,
         })
+    }
+
+    /// TYPE-16c: the property `nth` of the change of an `of`, in the order that the type
+    /// has them. A struct has one for each field, and after them what lost its value,
+    /// which a field named `removed` hides (TYPE-16i). `None` for `size_modified`.
+    fn property(&self, of: &Type, nth: usize) -> Option<Step> {
+        let nth = match of {
+            Type::Set(_) | Type::Dict { .. } | Type::Tuple(_) | Type::List { .. } => nth,
+            ty if is_struct(ty) => match nth.checked_sub(fields_of(self.program, ty)?.len()) {
+                None => return Some(Step::Member(nth)),
+                // It has no `updated` before its `removed`.
+                Some(after) => after + 1,
+            },
+            _ => return None,
+        };
+        match nth {
+            0 => Some(Step::Property(Changes::Given)),
+            1 => Some(Step::Property(Changes::Removed)),
+            _ => None,
+        }
     }
 
     /// The operands of `whole`, where it is an `==` or a `!=` that the analyser left to
@@ -213,6 +244,17 @@ impl Values<'_> {
         };
         let steps = path.steps.into_iter().map(|step| self.step(step));
         Some((root, steps.collect::<Option<_>>()?))
+    }
+
+    /// FN-15. The way to `place`, which a call is given to change, where that is inside a
+    /// local. `None` for the whole of one, and as [`place`](Self::place) says.
+    pub(super) fn place_inside(&self, place: &Expr) -> Option<Part> {
+        let (root, path) = self.place(place)?;
+        (!path.is_empty()).then_some(Part {
+            root,
+            path,
+            asks: None,
+        })
     }
 
     /// What `whole` is made of, where it is a struct, a tuple or a list with

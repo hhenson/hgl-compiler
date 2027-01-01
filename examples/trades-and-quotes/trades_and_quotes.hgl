@@ -57,6 +57,47 @@ test keys_check_the_concrete_quote {
     }
 }
 
+/** The two prices of one venue. */
+struct VenueQuote {
+    bid: f64
+    ask: f64
+}
+
+/** How many venues quote. A venue that stops quoting is null. */
+const fn quoting(venues: list<VenueQuote?, 2>) -> i64 {
+    var count = 0
+    for quote in venues {
+        if quote != null { count += 1 }
+    }
+    return count
+}
+
+fn venues_quoting(venues: list<VenueQuote?, 2>) -> i64 => quoting(venues)
+fn first_venue_ask(venues: list<VenueQuote?, 2>) -> f64 => venues[0].ask
+
+# TYPE-9, TIME-9: the first venue stops quoting, and quotes again.
+test a_venue_stops_quoting {
+    let near = VenueQuote(bid: 99.5, ask: 100.5)
+    let far = VenueQuote(bid: 99.0, ask: 101.0)
+    let quotes: list<VenueQuote?, 2> = [near, far]
+    let stopped: list<VenueQuote?, 2> = [null, far]
+    assert eval venues_quoting(venues: [quotes, stopped, quotes]) == [2, 1, 2]
+    assert eval first_venue_ask(venues: [quotes, stopped, quotes]) == [100.5, _, 100.5]
+}
+
+/** The bid of a quote that can be null. */
+fn offered_bid(quote: VenueQuote?) -> f64 => quote.bid
+
+/** The bid of a venue that always quotes. Its quote is taken as an optional one. */
+fn steady_bid(quote: VenueQuote) -> f64 => offered_bid(quote)
+
+# TYPE-14, TYPE-9: an ask that moves alone gives no bid.
+test a_steady_quote_is_taken_as_an_optional_one {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    let moved = delta<VenueQuote>(ask: 100.75)
+    assert eval steady_bid(quote: [quote, moved]) == [99.5, _]
+}
+
 # GEN-19: a constant member name selects the program's candidate.
 enum FillSide { buy, sell }
 

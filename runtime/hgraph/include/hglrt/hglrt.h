@@ -12,7 +12,8 @@
 // (parent_order.h), the temporal forms of a nullable scalar (nullables.h), of
 // a struct and a tuple (structs.h), of a set and a dictionary (keyed.h), of
 // a list (list_endpoints.h) and of a nullable of these three
-// (nullable_collections.h),
+// (nullable_collections.h), what an evaluation holds of a result with parts
+// (part_writes.h),
 // the reads checked when they run (checked.h), constants and sources
 // (sources.h) with the coroutine type of a source's body (generator.h), what
 // tells a node's wakes apart and what a source's body is lent (timing.h),
@@ -59,6 +60,7 @@
 #include <hglrt/ordered_reduce.h>
 #include <hglrt/output.h>
 #include <hglrt/parent_order.h>
+#include <hglrt/part_writes.h>
 #include <hglrt/references.h>
 #include <hglrt/rounds.h>
 #include <hglrt/run_pools.h>

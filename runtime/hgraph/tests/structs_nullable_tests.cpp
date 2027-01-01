@@ -3,6 +3,8 @@
 // the compiler writes them, in simulation.
 #include "structs_quote.h"
 
+#include <hglrt/made.h>
+
 #include <chrono>
 #include <cstddef>
 #include <exception>
@@ -251,9 +253,12 @@ using NullableEnvelopeTS =
 using TaggedBook = hgraph::TSD<i64, NullableTaggedTS>;
 using TaggedChange = hglrt::delta_t<std::optional<t::Tagged>>;
 static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<TaggedBook>::value);
-// TIME-7, TYPE-16: the same ordered writes are needed inside another dictionary.
+// TIME-7, TYPE-16: an evaluation holds the parts of each entry, at any depth, and
+// needs hgraph to apply each write in order only where a part is a growing list.
 using NestedTaggedBook = hgraph::TSD<i64, TaggedBook>;
-static_assert(hglrt::keyed_detail::needs_ordered_writes<NestedTaggedBook>::value);
+using GrowingBook = hgraph::TSD<i64, hglrt::null_or<hgraph::TSL<hgraph::TS<i64>>>>;
+static_assert(!hglrt::keyed_detail::needs_ordered_writes<NestedTaggedBook>::value);
+static_assert(hglrt::keyed_detail::needs_ordered_writes<GrowingBook>::value);
 static_assert(!hglrt::keyed_detail::is_staged_keyed_collection<NestedTaggedBook>::value);
 
 struct WriteTaggedBook {
@@ -669,6 +674,33 @@ TEST_CASE("a nullable struct keeps its children: a delta sets only what it names
     // second not at all. An `ask` alone never does, and an equal write does.
     CHECK(WatchBid::seen == std::vector<std::tuple<i64, std::optional<i64>, bool>>{
                                 {0, 1, true}, {2, std::nullopt, false}, {5, 2, true}, {6, 2, true}});
+}
+
+/// Gives a plain `Quote` its bid in the first cycle and its ask in the second.
+struct WriteQuoteInParts {
+    static constexpr auto name = "test::write_quote_in_parts";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<hgraph::NativeTSB<t::Quote>> out) {
+        using Q = t::d_::Quote;
+        hglrt::publish(out, hglrt::checked_whole(at) == 0 ? Q{.bid = 5} : Q{.ask = 7});
+    }
+};
+
+TEST_CASE("a struct taken as its nullable keeps each field's validity and delta (TYPE-14, TYPE-9, TIME-9)") {
+    using Q = t::d_::Quote;
+    WatchMaybeQuote::seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto quote = hgraph::wire<WriteQuoteInParts>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+        const auto wide = hglrt::as_nullable<hgraph::NativeTSB<t::Quote>>(wiring, quote);
+        // The fields are the producer's own outputs.
+        CHECK(hglrt::held_port(wide).node() == quote.node());
+        hgraph::wire<WatchMaybeQuote>(wiring, wide);
+    });
+    using Seen = WatchMaybeQuote::Seen;
+    CHECK(WatchMaybeQuote::seen == std::vector<Seen>{
+                                       {0, true, false, false, false, Q{.bid = 5}},
+                                       {1, true, true, true, true, Q{.ask = 7}},
+                                   });
 }
 
 TEST_CASE("a nullable struct's delta that sets nothing publishes nothing, and keeps a null (TIME-7)") {

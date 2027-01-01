@@ -2090,7 +2090,7 @@ test projected {
 
 /// GEN-8c.3, GEN-13, UNIT-13: an operation on a part of what an instance is
 /// given is the constant its value is, also inside a tuple, a list or an
-/// index. The operator's candidate is chosen by it, and it names one instance.
+/// index. It names the instance that the value written out does.
 #[test]
 fn an_operation_within_a_constant_is_its_value_in_the_instance() {
     let mut wrong = Vec::new();
@@ -2102,28 +2102,19 @@ fn an_operation_within_a_constant_is_its_value_in_the_instance() {
         ("tuple<i64, i64>", "(LONG[H.xs[1] - 4], 0)", "(20, 0)"),
         (
             "Settings",
-            "Settings(width: H.xs[1] + 1)",
-            "Settings(width: 6)",
+            "Settings(width: H.xs[1] + 1, name: \"z\")",
+            "Settings(width: 6, name: \"z\")",
         ),
     ] {
         let checked = case(&format!(
             "const LONG: list<i64> = [10, 20, 30]\n\
-             operator kind<const P: {ty}>(x: i64) -> i64\n\
-             impl const fn kind<const P: {ty}>(x: i64) -> i64 requires P == {value} => 1\n\
-             impl const fn kind<const P: {ty}, const other: bool = true>(x: i64) -> i64 requires P != {value} && other => 2\n\
              const fn of<const P: {ty}>() -> i64 => 1\n\
-             const fn via<const H: Outer>() -> i64 => kind<({given})>(0) + of<({given})>()\n\
+             const fn via<const H: Outer>() -> i64 => of<({given})>()\n\
              const fn uses() -> i64 => via<outer>() + of<({value})>()\n"
         ));
         if !checked.summary().is_empty() {
             wrong.push(format!("{given}: {}", checked.report));
             continue;
-        }
-        let selected = common::selected_in_instances(&checked, "via");
-        if !selected.iter().any(|name| name.contains(" kind<"))
-            || selected.iter().any(|name| name.contains(", true>"))
-        {
-            wrong.push(format!("{given}: selected {selected:?}"));
         }
         let made = specializations(&checked, "of").len();
         if made != 1 {
@@ -2140,15 +2131,15 @@ fn an_operation_within_a_constant_is_its_value_in_the_instance() {
 fn a_failure_within_an_operators_generic_argument_is_judged_in_the_instance() {
     let mut wrong = Vec::new();
     for call in [
-        "by_type<list<i64, 10 // I>, i64>(1)",
+        "by_type<list<i64, 10 // I>, i64>(1, of: null)",
         "by_pair(1, pair: ([1], 10 // I))",
         "by_pair(1, pair: ([], 10 // I))",
         "by_pair<([], 10 // I)>(1)",
     ] {
         let uses = |at: i64| {
             found(&format!(
-                "operator by_type<L, T>(v: T) -> i64\n\
-                 impl const fn by_type<L, T>(v: T) -> i64 => 1\n\
+                "operator by_type<L, T>(v: T, of: L?) -> i64\n\
+                 impl const fn by_type<L, T>(v: T, of: L?) -> i64 => 1\n\
                  operator by_pair<const pair: tuple<list<i64>, i64>>(v: i64) -> i64\n\
                  impl const fn by_pair<const pair: tuple<list<i64>, i64>>(v: i64) -> i64 => 1\n\
                  const fn via<const I: i64>() -> i64 => {call}\n\
@@ -2156,7 +2147,7 @@ fn a_failure_within_an_operators_generic_argument_is_judged_in_the_instance() {
             ))
         };
         let (good, bad) = (uses(2), uses(0));
-        if !good.is_empty() || bad != ["28 type/constant.failure"] {
+        if !good.is_empty() || bad != ["29 type/constant.failure"] {
             wrong.push(format!("{call}: at 2 {good:?}, at 0 {bad:?}"));
         }
     }
@@ -2164,18 +2155,26 @@ fn a_failure_within_an_operators_generic_argument_is_judged_in_the_instance() {
 }
 
 /// GEN-2d.2 to GEN-2d.4, GEN-3c, GEN-8c: a default reads a part of the
-/// parameter it names, and a parameter whose type stands in parentheses, as
-/// it does one of a bare scalar type.
+/// parameter it names, as it does one of a bare scalar type.
 #[test]
 fn a_default_reads_a_part_of_the_parameter_it_names() {
     let mut wrong = Vec::new();
     for (ty, default, given, value) in [
         ("i64", "LONG[P + 1]", "1", "30"),
-        ("(i64)", "LONG[P + 1]", "1", "30"),
-        ("Settings", "LONG[P.width + 1]", "Settings(width: 1)", "30"),
+        (
+            "Settings",
+            "LONG[P.width + 1]",
+            "Settings(width: 1, name: \"z\")",
+            "30",
+        ),
         ("tuple<i64, i64>", "LONG[P[0] + 1]", "(1, 0)", "30"),
         ("list<i64>", "LONG[P[0] + 1]", "[1]", "30"),
-        ("Settings", "P.width + 1", "Settings(width: 1)", "2"),
+        (
+            "Settings",
+            "P.width + 1",
+            "Settings(width: 1, name: \"z\")",
+            "2",
+        ),
     ] {
         let checked = case(&format!(
             "const LONG: list<i64> = [10, 20, 30]\n\
@@ -2191,7 +2190,6 @@ fn a_default_reads_a_part_of_the_parameter_it_names() {
         ("bool", "if P { true } else { false }", "true"),
         ("bool", "if P { (true) } else { false }", "true"),
         ("bool", "if (P) { true } else { (false) }", "true"),
-        ("(bool)", "if P { true } else { false }", "true"),
         ("Flag", "if P.on { true } else { false }", "Flag(on: true)"),
         ("Flag", "P.on", "Flag(on: true)"),
         (

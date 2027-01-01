@@ -84,6 +84,7 @@ lowering: partial
 - A value `let` of a hook (#3296) or a value function (#3782) records `Own` or `Refer` in `hgl_lower::code`.
 - A value function records `Var` with its type in the local table and `Set` for whole-local assignments (#4426).
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
+- A hook's assignment to a part of a `var`, a `state` or a `cache` has a `SetPart` beside the typed statement (#5200).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -108,8 +109,9 @@ hgl-rust: partial
 - A `var` of a node's hook and what assigns it (#4543).
 - An assignment, plain or compound, to an element of a list or an entry of a
   dictionary, in a local of a value function or a test (#4682).
-- Left: a field, a tuple position or a nested place of a local, a place of a
-  node's local, and other value types.
+- The same of a field, a tuple position and a nested place (#5199), and in a hook and in a
+  source, of a `var`, a `state` or a `cache` (#5200).
+- Left: a place that goes through a nullable, and other value types.
 
 ## EXPR-4
 
@@ -534,7 +536,7 @@ hgraph: partial
 
 analyser: partial
 
-- Named calls and symbols give a keyed literal the struct type on which viable candidates agree from the other operands (GEN-5d, TYPE-5, #2265). A dictionary or set with a known type can supply that evidence even when both operands use braces. A lifted comparison uses the held value of an atomic or window, including inside a dictionary (FN-12, #4184). A struct used as a dictionary key leaves the literal a dictionary. Tested in `comparison_struct_literals` and `var_parameters`.
+- Named calls and symbols give a keyed literal the struct type on which viable candidates agree from the other operands (GEN-5d, TYPE-5, #2265). A dictionary or set with a known type can supply that evidence even when both operands use braces. A lifted comparison uses the held value of an atomic or window, including inside a dictionary (FN-12, #4184). A struct used as a dictionary key leaves the literal a dictionary. The struct is settled also where a member beside the literal in the same operand is still open, or has only an integer literal to go by, which each candidate then types (GEN-2b, EXPR-5). Tested in `comparison_struct_literals`, `operator_literal_options` and `var_parameters`.
 - A candidate that cannot take the written brackets supplies no competing type and costs no trial read of the literal (EXPR-5, EXPR-9). A field initializer can assign a local read by the next argument (EXPR-2, EXPR-3). Tested in `comparison_struct_literals` and `reread_budget` (#4195).
 - `==` and `!=` with a nullable operand are the call of `eq_` and `ne_` where a program declares a candidate that takes the pair whole, or the pair is no values of one type: selected as the named call is, ties reported (`operator.ambiguous`), contextual operands read as its parameters (#1748, #1749). Tests: `nullable_comparisons`, SDK `part_equality`.
 - A written `null` stands as it is only in a presence check, a `==` or `!=` with no configuration beside a value that may be null. Elsewhere it is an argument typed by the candidate's parameter, as a `T?` beside it in a configured `==` is (TYPE-14, #2303). Tests: `nullable_comparisons`.
