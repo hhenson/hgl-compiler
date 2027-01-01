@@ -80,6 +80,7 @@ records::map_lists_on_the_sdk
 records::maps_on_the_sdk
 records::ordinary_values_on_the_sdk
 records::reductions_on_the_sdk
+records::references_on_the_sdk
 records::results_on_the_sdk
 records::rolling_windows_on_the_sdk
 records::scalar_value_functions_on_the_sdk

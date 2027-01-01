@@ -3,11 +3,12 @@
 //!
 //! It stands beside the compiler pipeline: it reads no source, and no stage
 //! uses it. [`chapters`] has the specification's text and [`reference`]
-//! finds the rules and the catalogue in it. `docs/architecture/cli.md`
+//! finds the rules in it, and [`table`] the codes of the catalogue. `docs/architecture/cli.md`
 //! describes both forms of the output.
 
 mod chapters;
 mod reference;
+mod table;
 // The one spelling of a rule's head, which the tests and the build tool use too.
 #[path = "../tests/common/rule_head.rs"]
 mod rule_head;
@@ -16,10 +17,12 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Args;
+use hgl_diagnostics::{Diagnostics, Severity, catalogue};
 use serde_json::{Value, json};
 
 use crate::project::failure;
-use reference::{Found, Kind, Reference, Row, Rule, plain};
+use reference::{Found, Reference, Row, Rule, plain};
+use table::Kind;
 
 /// Arguments of `hgl explain`.
 #[derive(Args)]
@@ -56,8 +59,23 @@ pub fn run(arguments: &ExplainArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The last line of a failed check, once for all its reports.
+/// Whether an error among the reports has a code of the catalogue, which
+/// `hgl explain` knows. It knows no code local to this compiler, and none that
+/// a program lists.
+pub fn knows_an_error(diagnostics: &Diagnostics) -> bool {
+    diagnostics.as_slice().iter().any(|diagnostic| {
+        let code = diagnostic.code.as_str();
+        diagnostic.severity == Severity::Error
+            && (catalogue::category_of(code).is_some()
+                || catalogue::is_execution(code)
+                || catalogue::is_warning(code))
+    })
+}
+
+/// The last line of a failed check, once for all its reports. The summary of
+/// the progress goes before it, so the check has nothing more to print.
 pub fn print_hint() {
+    hgl_driver::progress::finish();
     eprintln!("`hgl explain CODE` shows the rule");
 }
 
