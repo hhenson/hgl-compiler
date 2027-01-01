@@ -724,12 +724,8 @@ fn documentation_reports_must_include_every_example() -> Result<()> {
     let cases: Vec<_> =
         hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
             .into_iter()
-            .map(|(kind, place)| CaseResult {
-                site: hgl_runner::CaseSite {
-                    module: "demo".into(),
-                    name: format!("example-{}", place.line),
-                    place,
-                },
+            .map(|(kind, site)| CaseResult {
+                site,
                 kind,
                 outcome: Status::Passed,
                 reason: None,

@@ -453,8 +453,27 @@ fn with_no_path_a_cache_inside_the_project_is_not_visited() {
     assert_eq!(fs::read_to_string(&fetched).unwrap(), UGLY);
 }
 
+/// Runs `hgl format` with no path in the project at `directory`, which has its
+/// cache in `cache`. A file of the project's own is formatted, and the files
+/// `others` stay as they are.
+fn only_its_own_is_formatted(directory: &Path, others: &[&str]) {
+    let own = write(directory, "own.hgl", UGLY);
+    let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+        .current_dir(directory)
+        .env("HGL_LIBRARY_CACHE", directory.join("cache"))
+        .arg("format")
+        .output()
+        .expect("the hgl binary runs");
+    assert_eq!(output.status.code(), Some(0), "{own}: {output:?}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), NEAT, "{own}");
+    for other in others {
+        assert_eq!(fs::read_to_string(other).unwrap(), UGLY, "{other}");
+    }
+}
+
 /// LIB-11: a `path` may lead into the cache, from the project or from a library
-/// of it. A fetched tree's manifest is not read, so a wrong one stops nothing.
+/// of it. A fetched tree's manifest is not read, so a wrong one stops nothing,
+/// whether it was fetched so or damaged since.
 #[test]
 fn with_no_path_a_path_library_in_the_cache_is_not_read() {
     for (name, dependency, near) in [
@@ -469,17 +488,13 @@ fn with_no_path_a_path_library_in_the_cache_is_not_read() {
         write(&directory, "near/hgl.toml", &manifest);
         write(&directory, "cache/lib/commit/hgl.toml", "source = 1\n");
         let fetched = write(&directory, "cache/lib/commit/a.hgl", UGLY);
-        hgl_fetch::Cache::new(directory.join("cache")).index_fixture("lib", "commit");
-        let own = write(&directory, "own.hgl", UGLY);
-        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-            .current_dir(&directory)
-            .env("HGL_LIBRARY_CACHE", directory.join("cache"))
-            .arg("format")
-            .output()
-            .expect("the hgl binary runs");
-        assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
-        assert_eq!(fs::read_to_string(&own).unwrap(), NEAT, "{name}");
-        assert_eq!(fs::read_to_string(&fetched).unwrap(), UGLY, "{name}");
+        let cache = hgl_fetch::Cache::new(directory.join("cache"));
+        cache.index_fixture("lib", "commit");
+        only_its_own_is_formatted(&directory, &[&fetched]);
+
+        write(&directory, "cache/lib/commit/hgl.toml", "source = 2\n");
+        assert!(!cache.has("lib", "commit"), "{name}: it is damaged");
+        only_its_own_is_formatted(&directory, &[&fetched]);
     }
 }
 
@@ -500,17 +515,7 @@ fn with_no_path_an_ordinary_library_below_the_cache_is_read() {
         write(&directory, "sibling/hgl.toml", "source = ['.']\n");
         let local = write(&directory, &format!("{local}/a.hgl"), UGLY);
         let sibling = write(&directory, "sibling/b.hgl", UGLY);
-        let own = write(&directory, "own.hgl", UGLY);
-        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-            .current_dir(&directory)
-            .env("HGL_LIBRARY_CACHE", directory.join("cache"))
-            .arg("format")
-            .output()
-            .expect("the hgl binary runs");
-        assert_eq!(output.status.code(), Some(0), "{name}: {output:?}");
-        assert_eq!(fs::read_to_string(&own).unwrap(), NEAT, "{name}");
-        assert_eq!(fs::read_to_string(&local).unwrap(), UGLY, "{name}");
-        assert_eq!(fs::read_to_string(&sibling).unwrap(), UGLY, "{name}");
+        only_its_own_is_formatted(&directory, &[&local, &sibling]);
     }
 }
 

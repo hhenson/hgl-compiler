@@ -256,6 +256,14 @@ hgl-rust: partial
   failed continuation when they reach it, even inside another selection.
   Tested in `a_failed_continuation_is_not_wired_twice` and
   `a_nested_branch_stops_at_the_failed_continuation`.
+- Of the calls in what follows that show, those of `write`, the store and the wall clock, the
+  first copy makes each and every later copy takes what it gave, through the graphs that it
+  calls too (FN-3, DBG-2, `hgl_value_rules::once`). Tested in
+  `what_follows_a_selection_acts_once` and `what_follows_a_return_prints_once`.
+- Where a later branch has such calls or can fail, each branch is first wired up to what
+  follows, so the work comes in the order written (`Wiring::switch_in_order`, ERR-17, #5796).
+  Tested in `every_branch_comes_before_what_follows` and, on generated code,
+  `a_generated_graph_prints_once_and_in_order`.
 - Left: the forms the `lowering` entry reports.
 
 ## CTRL-6
@@ -273,11 +281,11 @@ analyser: partial
   its default even for an empty enum (#4814).
 - A generic graph reads an implied enum label when its selector settles and checks repeats against that enum's resolved labels (TYPE-7, GEN-7).
 - A configured symbol with a readable single return can supply a label directly, through a builtin operator, a module constant (UNIT-13) or a fixed struct field default (TYPE-5). Declaration checks see same-module implementations in either source order, including configured calls in their returns. Each resolved label counts once, even when a skipped operand names a generic parameter. A reread checks duplicates and coverage with the instance's arguments (EXPR-13, GEN-7 I8).
-- An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the repeated label (`switch.duplicate_label`)
+- An instance of a declaration whose label names a generic value parameter (CTRL-12), itself or in a constant expression of it (GEN-8), judges its labels by the values the call gives them (GEN-13), and rejects a repeat at the call outside every generic body, once for all the routes from it that reach the label (but for those that GEN-7p leaves, #5866), with each earlier label that it repeats in one of the instances (`switch.duplicate_label`, GEN-7p, ERR-9)
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
-- `return case` before a label on its line takes the value. A `return` that takes any name, with a label behind it on the same line, is warned of at the name (`switch.return_value`, `warnings.rs`). The form of the line alone decides (`name_before_label` in `hgl_parser`): not what the name is, nor whether the `return` needs a value, nor an error elsewhere. A name in parentheses, and a label after a line break, give no warning. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10).
+- `return case` before a label on its line takes the value. A `return` that takes any name, with a label behind it on the same line, is warned of at the name (`switch.return_value`, `warnings.rs`). The form of the line alone decides (`name_before_label` in `hgl_parser`): not what the name is, nor whether the `return` needs a value, nor an error, there or elsewhere, nor whether the program uses what holds it, such as a second run statement (UNIT-14). A rejection case does not build the warning again (TST-13). A name in parentheses, and a label after a line break, give no warning. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 

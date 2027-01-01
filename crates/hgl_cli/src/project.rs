@@ -161,15 +161,16 @@ pub(super) fn cache_directory() -> Option<PathBuf> {
 }
 
 /// The fetched tree (LIB-11) that `directory` is in, which has its links
-/// resolved. The cache holds it as `NAME/COMMIT`, with an inventory that it
-/// still matches. Any other directory below the cache is an ordinary one.
+/// resolved. The cache holds it as `NAME/COMMIT` and has an inventory for it,
+/// which a damaged one no longer matches. Any other directory below the cache
+/// is an ordinary one.
 fn fetched_tree(directory: &Path) -> Option<PathBuf> {
     let root = cache_directory()?;
     let mut below = directory.strip_prefix(&root).ok()?.iter();
     let (name, commit) = (below.next()?.to_str()?, below.next()?.to_str()?);
     Cache::check_name(name).ok()?;
     let cache = Cache::new(root);
-    cache.has(name, commit).then(|| cache.tree(name, commit))
+    cache.placed(name, commit).then(|| cache.tree(name, commit))
 }
 
 /// The directories of the project's `path` libraries, those for its tests and

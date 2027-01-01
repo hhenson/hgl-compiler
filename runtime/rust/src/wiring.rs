@@ -723,6 +723,8 @@ pub struct Wiring {
     skip_from: u32,
     /// How many selections the first failure follows (CTRL-5).
     pub(crate) late: u32,
+    /// CTRL-5, FN-3. The selections around this branch, the innermost last.
+    selections: Vec<branch::Chosen>,
 }
 
 /// FN-3. The most graph calls wired one inside another, as on hgraph
@@ -790,9 +792,15 @@ impl Wiring {
     /// wired.unwrap().join().unwrap();
     /// ```
     pub fn with(settings: Settings) -> Self {
+        Self::counting(settings, Rc::default())
+    }
+
+    /// A graph with no node, at these settings, whose calls `depth` counts: a counter
+    /// of its own, or that of the graph around it.
+    fn counting(settings: Settings, depth: Rc<GraphDepth>) -> Self {
         Wiring {
             settings,
-            depth: Rc::default(),
+            depth,
             layout: Layout::new(settings),
             graph: Graph::default(),
             kinds: Kinds::default(),
@@ -812,6 +820,7 @@ impl Wiring {
             follows: 0,
             skip_from: u32::MAX,
             late: 0,
+            selections: Vec::new(),
         }
     }
 
@@ -819,14 +828,12 @@ impl Wiring {
     /// from that mark to the first graph call counts against the half that calls may use
     /// (FN-3, RUN-4). The frames above the mark do not.
     pub fn on_stack(settings: Settings, start: StackStart) -> Self {
-        Wiring {
-            depth: Rc::new(GraphDepth {
-                active: Cell::new(0),
-                base: Cell::new(start.address),
-                given: true,
-            }),
-            ..Self::with(settings)
-        }
+        let depth = GraphDepth {
+            active: Cell::new(0),
+            base: Cell::new(start.address),
+            given: true,
+        };
+        Self::counting(settings, Rc::new(depth))
     }
 
     /// FN-3, RUN-4. Check before taking the next graph's stack frame.
