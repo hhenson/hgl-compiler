@@ -177,7 +177,7 @@ impl Writer<'_> {
     /// What `value`, written to a place of the shape `shape` in an entry, does to its
     /// parts: a value gives each of them, a change those that it names, and an input
     /// passed on what it received (TIME-7).
-    fn entry_change(&mut self, shape: &Shape, value: &Value, depth: usize) -> String {
+    pub(super) fn entry_change(&mut self, shape: &Shape, value: &Value, depth: usize) -> String {
         let parts = shape.entry_parts();
         if let Shape::Leaf(ty) = shape {
             let from = self.fitted(value, Some(&Repr::Scalar(ty)), depth);
