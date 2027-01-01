@@ -486,24 +486,19 @@ mod tests {
     /// check reported, with the limits in one value and with them apart.
     #[test]
     fn checked_warnings_are_lowerings_too() {
-        use hgl_analyser::ParsedFile;
-        use hgl_parser::{Entry, parse};
+        use crate::source::{Parsed, ProgramSources, parse_sources};
         let text = "module m\nfn charge(x: i64) -> i64 { when { return x + 1 } }\n\
                     fn invoice(x: i64) -> i64 {\n    charge(x)\n    return x\n}\n";
-        let mut sources = SourceMap::new();
-        let mut analysed = Diagnostics::new();
-        let mut files = Vec::new();
-        for (name, text) in [("m.hgl", text)]
-            .into_iter()
-            .chain(hgl_analyser::CORE_FILES)
-        {
-            let file = sources.add(name, text).unwrap();
-            let tokens = hgl_lexer::lex(&sources, file, &mut analysed);
-            let entry = Entry::SourceFile;
-            let limits = hgl_parser::Limits::DEFAULT;
-            let tree = parse(&sources, file, &tokens, entry, limits, &mut analysed);
-            files.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
-        }
+        let inputs = ProgramSources {
+            files: vec![("m.hgl".into(), text.into())],
+            trees: Default::default(),
+        };
+        let Parsed {
+            sources,
+            files,
+            diagnostics: mut analysed,
+            ..
+        } = parse_sources(&inputs, hgl_parser::Limits::DEFAULT, None, true).unwrap();
         let program = hgl_analyser::analyse(&files, &mut analysed);
         assert!(analysed.is_empty(), "{analysed:?}");
         let limits = Limits::default();
