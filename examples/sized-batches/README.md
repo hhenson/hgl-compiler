@@ -53,6 +53,8 @@ missing or of any length, and are totalled too.
   body then takes as one ([GEN-3][generics], [GEN-7][generics]).
 - `corrected_batch` applies the same `const` correction to every reading
   in a fixed-size batch ([FN-1][functions], [MAP-7](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
+- `raised_batch` maps an anonymous function that writes no input type. The
+  batch makes `reading` an `i64` ([FN-17][functions], [GEN-34][generics]).
 - `reading_changes` compares two growing batches up to the length of the
   shorter one ([MAP-6](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - `changes_from_pair` gives a live fixed-size pair to the growing `list<i64>`

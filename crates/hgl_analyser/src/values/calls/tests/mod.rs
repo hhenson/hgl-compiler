@@ -528,7 +528,10 @@ fn nested_operator_callbacks_read_each_body_once() {
 /// more than the same ones with their types written. At depths 1, 2, 4 and 8
 /// that was 4, 11, 31 and 95 readings against 15, 36, 84 and 204. Both grow
 /// with the square of the depth: twice the depth is at most four times the
-/// readings, where a body read twice at each level would be 16 times.
+/// readings, where a body read twice at each level would be 16 times. The
+/// written counts are of #1466 as it was made, and hold the written form to
+/// them. They are not those of the compiler before it, which did not accept
+/// the inferred form. #821's nesting curve is a separate measurement.
 #[test]
 fn inferred_map_callbacks_read_no_more_than_the_written_ones() {
     let reads = |depth: usize, annotation: &str| {
@@ -550,6 +553,13 @@ fn inferred_map_callbacks_read_no_more_than_the_written_ones() {
         counts
             .iter()
             .all(|(_, written, inferred)| inferred <= written),
+        "(depth, written, inferred): {counts:?}"
+    );
+    assert!(
+        counts
+            .iter()
+            .zip([15, 36, 84, 204])
+            .all(|((_, written, _), recorded)| *written <= recorded),
         "(depth, written, inferred): {counts:?}"
     );
     let [.., (_, _, half), (_, _, full)] = counts;

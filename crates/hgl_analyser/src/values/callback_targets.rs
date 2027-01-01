@@ -33,7 +33,10 @@ impl<'a> Typer<'a> {
             // another candidate's types never stands for it (GEN-34).
             // What is ambiguous stays unresolved, and the reading reports it.
             let completed = self.reflected_template(node, template, inputs);
-            return self.memoised_callback(node, completed.as_deref().unwrap_or(template));
+            let completed = completed
+                .as_ref()
+                .map_or(template, |(completed, _)| completed.as_ref());
+            return self.memoised_callback(node, completed);
         }
         if (node.is_name() || node.reference())
             && let Some(name) = node.name()

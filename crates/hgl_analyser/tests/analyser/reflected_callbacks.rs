@@ -845,6 +845,81 @@ fn g(a: list<i64, 2>) { map(fn(x) => record(x), a) }
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// GEN-34.3-7, MAP-4: the written key has the key type of the map, so only the
+/// dictionary with that key type is split and the other goes whole. Neither
+/// the order of the arguments nor a result type is needed to tell.
+#[test]
+fn a_written_key_type_decides_which_dictionary_a_map_splits() {
+    for (call, expected) in [
+        (
+            "map(fn(key: str, x, y) => 1, a, b)",
+            ["str", "i64", "dict<i64, i64>"],
+        ),
+        (
+            "map(fn(key: str, x, y) => 1, b, a)",
+            ["str", "dict<i64, i64>", "i64"],
+        ),
+        (
+            "map(fn(key: i64, x, y) => 1, a, b)",
+            ["i64", "dict<str, i64>", "i64"],
+        ),
+    ] {
+        let checked = module(&format!(
+            "fn g(a: dict<str, i64>, b: dict<i64, i64>) -> i64 {{ let out = {call}\nreturn 1 }}\n"
+        ));
+        assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
+        assert_eq!(inputs(&checked, "g"), expected, "{call}");
+    }
+}
+
+/// GEN-34.5: `dict<K, Ps[a]>` names two types, so it waits until something
+/// other than the callback's own body resolves K.
+#[test]
+fn an_alternative_with_two_open_types_waits_for_one_of_them() {
+    let each = "each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} }";
+    let receiver = |condition: &str| {
+        format!(
+            "const fn ap<K, ...Ps, ...As>(f: const fn(...{{Ps}}) -> K, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => 1\n"
+        )
+    };
+    let open = module(&format!(
+        "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) => v, x)\n",
+        receiver(each)
+    ));
+    let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/generic.unresolved"], "{}", open.report);
+
+    for condition in [format!("{each} && K == str"), format!("K == str && {each}")] {
+        let checked = module(&format!(
+            "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) => v, x)\n",
+            receiver(&condition)
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{condition}: {}",
+            checked.report
+        );
+        assert_eq!(inputs(&checked, "g"), ["str"], "{condition}");
+    }
+
+    // The input with its type written leaves K alone to resolve there.
+    let checked = module(&format!(
+        "{}const fn g(x: dict<str, i64>, y: dict<str, f64>) -> i64 => ap(fn(u: i64, v) => \"a\", x, y)\n",
+        receiver(each)
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["i64", "f64"]);
+
+    // Another conjunct reads K from the arguments alone.
+    let checked = module(&format!(
+        "{}const fn g(x: dict<str, f64>, y: set<str>) -> i64 => ap(fn(v, w: set<str>) => \"a\", x, y)\n",
+        receiver(&format!("{each} && any T in types(As) {{ T == set<K> }}"))
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["f64", "set<str>"]);
+}
+
 /// FN-17, GEN-34: what the arguments leave open, or no candidate takes, is
 /// reported once. A fault in the body is the body's, though several
 /// candidates read it (ERR-9).

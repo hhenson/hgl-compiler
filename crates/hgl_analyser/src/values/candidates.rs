@@ -1861,28 +1861,17 @@ impl<'a> Typer<'a> {
                 };
                 let value = if anonymous {
                     // GEN-34.7: a candidate whose alternatives are ambiguous
-                    // is no candidate of the call.
-                    let Some(completed) =
+                    // is no candidate of the call. GEN-3, GEN-34.3: nor is one
+                    // whose `requires` is false of the types resolved. Its body
+                    // is not read: a dictionary form would type `x` as the
+                    // whole list, and the calls inside would be read again for
+                    // that type.
+                    let Some((completed, false)) =
                         self.reflected_template(&source.ungrouped(), &template, &inputs)
                     else {
                         self.take_back(mark, false);
                         return None;
                     };
-                    // GEN-3, GEN-34.3: a `requires` that is false of the
-                    // types resolved excludes the candidate. Its body is not
-                    // read: a dictionary form would type `x` as the whole list,
-                    // and the calls inside would be read again for that type.
-                    if let Cow::Owned(completed) = &completed
-                        && self.refuses_inputs(
-                            (module, declaration),
-                            (completed, source.at()),
-                            &supplied,
-                            (&found, &defaulted),
-                        )
-                    {
-                        self.take_back(mark, false);
-                        return None;
-                    }
                     // EXPR-5: as for a callback with its types written, a
                     // reading that is kept spends nothing. It is looked for
                     // as `ranking_callback` reads it.
@@ -1970,50 +1959,6 @@ impl<'a> Typer<'a> {
             checking[position].value = value;
         }
         Some(Ok(checking))
-    }
-
-    /// GEN-3, GEN-34: whether the `requires` of the `candidate` is false
-    /// whatever its callback gives, where an anonymous function has the
-    /// inputs of `completed`. What is not known yet refuses nothing.
-    fn refuses_inputs(
-        &mut self,
-        candidate: (usize, usize),
-        (completed, at): (&FunctionType, Location),
-        supplied: &[(Option<&str>, &Expr)],
-        (found, defaulted): (&[Option<Argument>], &[usize]),
-    ) -> bool {
-        let function = FunctionType {
-            named_pack: None,
-            result: None,
-            ..completed.clone()
-        };
-        // FN-8: only a callable binds the packs that the `requires` reads.
-        // Its body has no part in them, and it declares no law (GEN-18).
-        let callee = Callee::Anonymous(Box::new(hir::AnonymousFunction {
-            at,
-            template: function.clone(),
-            body: hir::Body {
-                locals: Vec::new(),
-                statements: Vec::new(),
-            },
-            captures: Vec::new(),
-            pack_captures: Vec::new(),
-            specialization: hir::AnonymousSpecialization::default(),
-            given: false,
-        }));
-        let callback = Expr {
-            kind: ExprKind::StaticCallable(std::sync::Arc::new(callee)),
-            ty: Type::Function(Box::new(function)),
-            at,
-            category: ValueCategory::Value,
-            widened: false,
-        };
-        let requirement = super::call_terms::ResultRequirement {
-            declaration: candidate,
-            known: found.to_vec(),
-            defaulted: defaulted.to_vec(),
-        };
-        requirement.admits(self, &callback, supplied, &[]) == Some(false)
     }
 
     /// GEN-7 D2/D4, TYPE-18: when rereading a literal for one member,
