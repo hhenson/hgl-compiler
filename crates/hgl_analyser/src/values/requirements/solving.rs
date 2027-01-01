@@ -1259,7 +1259,8 @@ impl<'a> Typer<'a> {
         let mut records = records.to_vec();
         let mut withheld: Rc<Vec<UntoldPath>> = Rc::default();
         loop {
-            let known = (withheld.len(), records.len());
+            let known = withheld.len();
+            let mut met_more = false;
             let mut next = 0;
             while let Some(record) = records.get(next).cloned() {
                 next += 1;
@@ -1278,9 +1279,7 @@ impl<'a> Typer<'a> {
                 let needed = whole || {
                     let run = self.flip_run(&root, None, &withheld);
                     for met in run.repeats.iter() {
-                        if !records.iter().any(|record| record.key == met.key) {
-                            records.push(met.clone());
-                        }
+                        met_more |= met.record_in(&mut records);
                     }
                     run.cycled
                 };
@@ -1297,8 +1296,9 @@ impl<'a> Typer<'a> {
                 }
             }
             // A requirement left untold opens the sides after it, where
-            // a repeat checked before can flip another requirement.
-            if (withheld.len(), records.len()) == known {
+            // a repeat checked before can flip another requirement, or
+            // is met again less deep.
+            if withheld.len() == known && !met_more {
                 return;
             }
         }

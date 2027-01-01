@@ -314,9 +314,10 @@ pub(in crate::values) struct SolverContext {
     requirements_testing: Vec<Testing>,
     test_root: Option<Location>,
     /// While a whole test is underway: whether it has kept its root, and
-    /// the repeats it has met. A reading reads them only to keep the
-    /// root once and each repeat once (`remember_root`, `repeat`).
-    root: Option<(bool, Vec<Tested>)>,
+    /// the repeats it has met, each with its depth. A reading reads them
+    /// only to keep the root once and each repeat once at its least depth
+    /// (`remember_root`, `repeat`).
+    root: Option<(bool, Vec<(Tested, usize)>)>,
     /// The repeats left out so far, which a reading reads only to record
     /// each once (`repeat`).
     left_out: Vec<Tested>,
@@ -351,6 +352,9 @@ pub(in crate::values) struct Observed {
     counts: Vec<(OperatorRef, usize)>,
     /// True once it found a test, a requirement or an answer below it.
     found_below: bool,
+    /// True once it met a repeat that `flip_check` reads, whose depth
+    /// counts the tests below the reading ([`FlipRecord`]).
+    repeated: bool,
 }
 
 /// GEN-16d: sibling candidates can share answers independent of the
@@ -750,16 +754,20 @@ impl Solver {
             // It read nothing of the tests below it but by key: those
             // keys are not found here either, and no operator stands
             // more often.
+            // A repeat it met stands less deep under fewer tests, and is
+            // then to be recorded again.
             Some(observed) if !observed.found_below => {
-                observed.absent.iter().all(|absent| {
-                    !self
-                        .requirements_testing
+                (!observed.repeated || self.requirements_testing.len() >= observed.testing)
+                    && observed.absent.iter().all(|absent| {
+                        !self
+                            .requirements_testing
+                            .iter()
+                            .any(|testing| testing.same_inputs(absent))
+                    })
+                    && observed
+                        .absent_under_test
                         .iter()
-                        .any(|testing| testing.same_inputs(absent))
-                }) && observed
-                    .absent_under_test
-                    .iter()
-                    .all(|key| !self.under_test.contains(key))
+                        .all(|key| !self.under_test.contains(key))
                     && observed.counts.iter().all(|(operator, count)| {
                         self.under_test
                             .iter()
@@ -844,14 +852,14 @@ impl Solver {
     /// underway: see [`SolverContext`]. Where none is underway they are
     /// read by none: the next test clears them where it begins
     /// (`enter_root`).
-    fn live_root(&self) -> Option<(bool, Vec<Tested>)> {
+    fn live_root(&self) -> Option<(bool, Vec<(Tested, usize)>)> {
         self.test_root.map(|_| {
             (
                 self.progress.spec_root.is_some(),
                 self.progress
                     .flip_records
                     .iter()
-                    .map(|record| record.key.clone())
+                    .map(|record| (record.key.clone(), record.depth))
                     .collect(),
             )
         })
@@ -1243,6 +1251,7 @@ pub(super) struct SpecRoot {
 /// GEN-16): a test that comes back to a candidate whose `requires` it
 /// is already testing with the same types, with a requirement tested on
 /// the way.
+#[derive(Clone)]
 #[cfg_attr(debug_assertions, derive(Debug, PartialEq))]
 pub(super) struct FlipRecord {
     /// The repeated requirement.
@@ -1257,10 +1266,35 @@ pub(super) struct FlipRecord {
     /// requirements tested from the whole test's beginning to it, its
     /// own included. A requirement tested above it is not on the way
     /// to the repeat, and its flip is no rejection (GEN-10, GEN-16).
+    /// One whole test can meet the repeat at several depths, as in
+    /// `q(T) && b(T)` where `q` asks `b(T)` too. The least is kept: the
+    /// requirements on the way to any of them stand at or below it.
     depth: usize,
 }
 
 impl FlipRecord {
+    /// Whether `records` has this repeat, at this depth or a lesser one.
+    fn known_in(&self, records: &[Rc<Self>]) -> bool {
+        records
+            .iter()
+            .any(|known| known.key == self.key && known.depth <= self.depth)
+    }
+
+    /// Adds this repeat to `records`, or gives the one there the lesser
+    /// depth. The place it was first met at stays the one reported. False
+    /// where that changes nothing.
+    pub(super) fn record_in(&self, records: &mut Vec<Rc<Self>>) -> bool {
+        if self.known_in(records) {
+            return false;
+        }
+        match records.iter_mut().find(|known| known.key == self.key) {
+            // `make_mut` copies a record that a checkpoint still shares.
+            Some(known) => Rc::make_mut(known).depth = self.depth,
+            None => records.push(Rc::new(self.clone())),
+        }
+        true
+    }
+
     /// The requirements that hold with the repeat left out and do not
     /// hold with it counted, so have no answer (GEN-10g, GEN-16f).
     /// Verdicts are paired by their exact requirement chain, and only
@@ -1894,19 +1928,20 @@ impl Solver {
         if (!self.speculating || self.flip_verdict.is_none())
             && !self.answering
             && !self.requirements_testing[earlier + 1..].is_empty()
-            && !self
-                .progress
-                .flip_records
-                .iter()
-                .any(|record| record.key == key)
         {
-            Rc::make_mut(&mut self.progress.flip_records).push(Rc::new(FlipRecord {
+            for observed in &mut self.observers.stack {
+                observed.repeated = true;
+            }
+            let met = FlipRecord {
                 key,
                 site: testing.site,
                 through_fields,
                 depth: earlier + 1,
-            }));
-            self.progress.root_changed();
+            };
+            if !met.known_in(&self.progress.flip_records) {
+                met.record_in(Rc::make_mut(&mut self.progress.flip_records));
+                self.progress.root_changed();
+            }
         }
         Some((step, None))
     }

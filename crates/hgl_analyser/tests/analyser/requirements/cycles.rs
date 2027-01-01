@@ -798,6 +798,37 @@ fn two_requirements_with_no_answer_do_not_settle_each_other() {
     }
 }
 
+/// GEN-15b, GEN-16f, GEN-10g: one whole test can meet a repeat at several
+/// depths. `q` is settled without `b(i64, i64)`, and the `b(i64, i64)`
+/// beside it is not, whichever is read first and however deep `q` stands.
+#[test]
+fn a_repeat_met_at_two_depths_rejects_in_either_order() {
+    let [direct, through_fields] = UNTOLD_VIEWS.map(untold_b);
+    // With `a2` alone it is `b(i64, i64)` itself that flips, and not the
+    // `a(R, R)` it asks.
+    let alone = through_fields.replace("impl const fn a<B>(x: R, y: B) -> str => \"a1\"\n", "");
+    assert_ne!(alone, through_fields);
+    let untold = "b(i64, i64) -> str";
+    for declarations in [direct, through_fields, alone] {
+        for settled in ["q(T) -> str", "o(T) -> str"] {
+            for (left, right) in [(settled, untold), (untold, settled)] {
+                for (joins, expected) in [("&&", Some("constraint/requires.cycle")), ("||", None)] {
+                    let text = format!(
+                        "{declarations}operator o<T>(x: T) -> str\n\
+                         operator p<T>(x: T) -> str\n\
+                         operator q<T>(x: T) -> str\n\
+                         impl const fn q<T>(x: T) -> str requires {untold} || T == i64 => \"q\"\n\
+                         impl const fn o<T>(x: T) -> str requires q(T) -> str => \"o\"\n\
+                         impl const fn p<T>(x: T) -> str requires {left} {joins} {right} => \"p\"\n\
+                         const fn called() -> str => p(1)\n"
+                    );
+                    rejects_with(&text, expected);
+                }
+            }
+        }
+    }
+}
+
 /// GEN-10: the other direction stays accepted: a repeat through the
 /// view that counts flips nothing on the way. `show(n)` comes back to
 /// itself through `show`'s `each` over the fields, which holds, and the
