@@ -366,6 +366,7 @@ test the_quote_keeps_the_bid_when_the_ask_moves {
         [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
 }
 
+# OPS-2, FN-11, TIME-9: a quote with one side waits, and two nulls are equal.
 /** Whether two venues show the same market. A venue that withdraws its quote shows null. */
 export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == backup
 
