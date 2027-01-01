@@ -1379,15 +1379,12 @@ fn evaluate_witness<'a, 'b, 't>(
     &tried.last().expect("witness outcome just pushed").1
 }
 
-/// Ask the same request, admission and ranking used by a named operator call.
-fn record_tied_call<'t>(
-    typer: &mut Typer<'t>,
-    operator: OperatorRef,
-    public: &Signature,
-    candidates: &[Candidate<'t>],
+/// GEN-6h, FN-15: install the witness locals and return their call operands.
+fn witness_inputs(
+    typer: &mut Typer<'_>,
+    candidates: &[Candidate<'_>],
     witness: &Witness<'_>,
-    ties: &mut Ties,
-) -> CachedOutcome {
+) -> Vec<Given> {
     let declaration = typer.env.declaration;
     let graph = typer.modes.graph();
     let inputs = witness
@@ -1444,7 +1441,20 @@ fn record_tied_call<'t>(
         })
         .unzip();
     typer.use_instance_locals(locals);
-    let mut given = given;
+    given
+}
+
+/// Ask the same request, admission and ranking used by a named operator call.
+fn record_tied_call<'t>(
+    typer: &mut Typer<'t>,
+    operator: OperatorRef,
+    public: &Signature,
+    candidates: &[Candidate<'t>],
+    witness: &Witness<'_>,
+    ties: &mut Ties,
+) -> CachedOutcome {
+    let declaration = typer.env.declaration;
+    let mut given = witness_inputs(typer, candidates, witness);
     let outcome = judge_witness(typer, operator, public, candidates, witness, &given, ties);
     // GEN-6e: only a generic value option can be read by a guard.
     // Keep the omitted call's outcome for the configuration search.

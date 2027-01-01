@@ -1602,31 +1602,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::Name | WrittenForm::NamedType => {
             name(at, scope).map(|read| present_payload(read, expected, scope))
         }
-        // TYPE-7: "Where a position expects the enum's type, `.member`
-        // names one too."
-        WrittenForm::ImpliedMember => {
-            // The member's name is the node's last token, as written.
-            let Some(member) = walk::tokens(at.body, at.used).last() else {
-                return Err(Fault::Reported);
-            };
-            match expected.and_then(enum_place) {
-                Some(of) => Ok(Typed::of(
-                    member_named(scope.program, of, &member.text)?,
-                    Some(enum_type(scope.program, of)),
-                )),
-                None if expected.is_some_and(|expected| !unknown(expected)) => Err(Fault::NoEnum),
-                None => Ok(Typed {
-                    open: Open::Member,
-                    ..Typed::of(
-                        ConstantValue::Member(MemberOf {
-                            of: None,
-                            name: member.text.to_string(),
-                        }),
-                        None,
-                    )
-                }),
-            }
-        }
+        WrittenForm::ImpliedMember => implied_member(at, expected, scope),
         WrittenForm::Member => qualified_member(at, scope),
         // FN-1: "an entry at a constant index of, a constant".
         WrittenForm::Index => parts::part(at, scope),
@@ -1661,6 +1637,31 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
         _ => Err(Fault::NotConstant),
+    }
+}
+
+/// TYPE-7: read `.member` using the expected enum, if known.
+fn implied_member(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    // The member's name is the node's last token, as written.
+    let Some(member) = walk::tokens(at.body, at.used).last() else {
+        return Err(Fault::Reported);
+    };
+    match expected.and_then(enum_place) {
+        Some(of) => Ok(Typed::of(
+            member_named(scope.program, of, &member.text)?,
+            Some(enum_type(scope.program, of)),
+        )),
+        None if expected.is_some_and(|expected| !unknown(expected)) => Err(Fault::NoEnum),
+        None => Ok(Typed {
+            open: Open::Member,
+            ..Typed::of(
+                ConstantValue::Member(MemberOf {
+                    of: None,
+                    name: member.text.to_string(),
+                }),
+                None,
+            )
+        }),
     }
 }
 
@@ -3738,16 +3739,9 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         let right = value(right_node, right_hint.as_ref(), scope)?;
         return configuration::configured_binary(at, scope, operator, left, right);
     }
-    // EXPR-6: "Boolean connectives short-circuit left to right": the
-    // right operand of `false &&` and of `true ||` is not evaluated, so
-    // a failure of its evaluation is none, and the connective is the
-    // left operand. Its type is still held to a `bool`, and one of no
-    // type is still of none.
-    let skipped = matches!(
-        (operator, &left.value),
-        (BinaryOperator::And, ConstantValue::Bool(false))
-            | (BinaryOperator::Or, ConstantValue::Bool(true))
-    );
+    // EXPR-6: only the left operand decides whether to skip the right.
+    let skip = skipping(operator);
+    let skipped = matches!(left.value, ConstantValue::Bool(value) if skip == Some(value));
     // EXPR-6, GEN-13: an invalid skipped comparison must not prevent a
     // default from supplying a value to an equality before operator checks.
     if skipped
@@ -3759,7 +3753,7 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
     {
         return Ok(left);
     }
-    let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
+    let may_skip = skipped || skip.is_some() && awaits_left(&left.value);
     let mut right = match value(right_node, right_hint.as_ref(), scope) {
         // EXPR-6, GEN-2d: the call's type can be known without running it.
         // Keep the guard for substitution in a dependent default.
@@ -5671,6 +5665,18 @@ pub(crate) fn distinct(
     kind.told_apart(parts, written.to_vec(), None)
 }
 
+/// EXPR-9: preserve a repeated key or member as a failure until evaluated.
+fn placed_braces(
+    kind: Keyed,
+    parts: Vec<ConstantValue>,
+    written: &[EntryOrigin],
+    held: bool,
+) -> ConstantValue {
+    if held && kind.repeated(&parts, written).is_some() {
+        return computed::failing();
+    }
+    distinct(kind, parts, written)
+}
 /// A constant with arguments in the place of parameters.
 #[ext(ConstantSubstitution)]
 impl ConstantValue {
@@ -5734,14 +5740,7 @@ impl ConstantValue {
     ) -> ConstantValue {
         let part = |value: &ConstantValue| value.placed(given, descriptor, held);
         let unevaluated = |value: &ConstantValue| matches!(value, ConstantValue::Unevaluated);
-        // EXPR-9: braces that repeat a member or a key fail, and where `held`
-        // only once they are evaluated.
-        let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[EntryOrigin]| {
-            if held && kind.repeated(&parts, written).is_some() {
-                return computed::failing();
-            }
-            distinct(kind, parts, written)
-        };
+
         match self {
             ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
             ConstantValue::Boxed(ty, value, lifted) => {
@@ -5870,11 +5869,14 @@ impl ConstantValue {
             // `[N, 1]`: each element given its value.
             ConstantValue::List(values) => ConstantValue::List(values.iter().map(part).collect()),
             ConstantValue::Tuple(values) => ConstantValue::Tuple(values.iter().map(part).collect()),
-            ConstantValue::Set(values, written) => {
-                braces(Keyed::Member, values.iter().map(part).collect(), written)
-            }
+            ConstantValue::Set(values, written) => placed_braces(
+                Keyed::Member,
+                values.iter().map(part).collect(),
+                written,
+                held,
+            ),
             ConstantValue::Dict(values, written) => {
-                braces(Keyed::Key, values.iter().map(part).collect(), written)
+                placed_braces(Keyed::Key, values.iter().map(part).collect(), written, held)
             }
             _ => self.clone(),
         }
