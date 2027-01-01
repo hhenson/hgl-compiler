@@ -77,9 +77,10 @@ hgraph: partial
   return count one. A read of `out` counts nothing, by a native that borrows it too (TIME-9): no `endpoint<T>`
   parameter is `var` (FN-15).
 - A node with fewer than two publishes at the write.
-- An entry that is a struct, a tuple or a fixed list, or a nullable of one, holds the writes of each part. Removed
+- An entry that is a struct, a tuple or a fixed list holds the writes of each part. Removed
   and set again with fewer fields, its key is in `updated` alone, and the entry's delta has the lost fields in
-  `removed` (TYPE-16i, #5198).
+  `removed` (TYPE-16i, #5198). The target writes no dictionary of nullable structs, tuples or lists yet (TYPE-9).
+  A write that fails for what its delta names leaves the writes before it as they were (ERR-8, TYPE-16f).
 - Left for #2026, and written directly: a dictionary with growing lists or windows in its entries, and a `ref`
   result (A4).
 - A key removed and set again in one evaluation starts a new entry, held or written directly: a

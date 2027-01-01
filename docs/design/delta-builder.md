@@ -2,7 +2,7 @@
 
 How a node that can write its result more than once in one evaluation gives hgraph one net change (TIME-7, END-5). The design and its parts A1 to A4 are [#2026](https://github.com/hhenson/hgl-compiler/issues/2026). This page says what the code of A1 to A3 is. The rules are in the [ledger](../rules/temporal-model/TIME-7.md).
 
-A node that writes once in an evaluation, or writes fields and tuple positions that no two writes share, has no builder and publishes at the write. In any other node the handlers run with a builder in the place of `out_`. They write to it and read from it. When they have ended, or one has failed (ERR-8), it writes hgraph's output once.
+A node that writes once in an evaluation, or writes fields and tuple positions that no two writes share, has no builder and publishes at the write. In any other node the handlers run with a builder in the place of `out_`. They write to it and read from it. When they have ended, or one has failed (ERR-8), it writes hgraph's output once. A write that fails for what its delta names, a position outside a fixed list, is refused before any of it is recorded (`detail::delta_check`), so the writes before it stand.
 
 | The result | The builder | What it holds |
 | --- | --- | --- |
@@ -28,8 +28,14 @@ Two facts are needed for each immediate child: whether it held a value before th
 ## One program
 
 ```hgl
-struct Quote { bid: i64, ask: i64 }
-struct Row { tag: i64, quote: Quote }
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Row {
+    tag: i64
+    quote: Quote
+}
 
 fn row(cmd: i64) -> Row {
     inject out
@@ -54,4 +60,4 @@ For `cmd` 1 then 2, the second evaluation ends with this in the builder:
 | `quote.ask` | yes | cleared | with `quote` |
 | `quote` | yes | no valid part | invalidated once |
 
-The net change is `delta<Row>(tag: 7, removed: ["quote"])`. For `cmd` 2 alone on a fresh output it is `delta<Row>(tag: 7)`: `quote` held nothing, so nothing is lost.
+The net change is `delta<Row>(tag: 7, removed: {"quote",})`. For `cmd` 2 alone on a fresh output it is `delta<Row>(tag: 7)`: `quote` held nothing, so nothing is lost.

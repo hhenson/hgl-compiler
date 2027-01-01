@@ -817,6 +817,41 @@ void give_empty(const O& out) {
 /// TYPE-16e, ERR-18: position checks precede this failure.
 [[noreturn]] void refused_delta(std::string message, std::source_location where);
 
+/// TYPE-16e.3, TYPE-16f.3,7, END-3: fails where `delta` names a position outside a
+/// fixed list of `size`, or moves its size. Updates must fit both the declared size
+/// and the size after any reduction.
+template <class D>
+void check_fixed_delta(const D& delta, std::size_t size, std::source_location where) {
+    const auto after = list_size_after(size, delta);
+    const auto bound = std::min(size, after);
+    for (const auto& [index, element] : delta.updated) {
+        static_cast<void>(element);
+        check_absolute_index(index, bound, where);
+    }
+    for (const i64 index : delta.removed) {
+        check_absolute_index(index, size, where);
+    }
+    if (after != size) {
+        refused_delta(std::format("a list of {} keeps its size, which the delta moves", size), where);
+    }
+}
+
+/// A fixed list's own positions, and then what each update names in its element.
+/// No evaluation holds the writes of a list that grows.
+template <class C, auto N>
+struct delta_check<hgraph::TSL<C, N>> {
+    template <class D>
+    static void of(const D& delta, std::source_location where) {
+        if constexpr (!list_schema<hgraph::TSL<C, N>>::growing) {
+            check_fixed_delta(delta, list_schema<hgraph::TSL<C, N>>::size, where);
+            for (const auto& [index, element] : delta.updated) {
+                static_cast<void>(index);
+                delta_check<C>::of(element, where);
+            }
+        }
+    }
+};
+
 } // namespace detail
 
 template <class C, auto N>
@@ -902,21 +937,7 @@ struct publisher<hgraph::TSL<C, N>> {
             }
         } else {
             size = Shape::size;
-            // TYPE-16e.3, TYPE-16f.3,7, END-3: updates must fit both the
-            // declared size and the size after any reduction.
-            const auto after = detail::list_size_after(size, delta);
-            const auto bound = std::min(size, after);
-            for (const auto& [index, element] : delta.updated) {
-                static_cast<void>(element);
-                detail::check_absolute_index(index, bound, where);
-            }
-            for (const i64 index : delta.removed) {
-                detail::check_absolute_index(index, size, where);
-            }
-            if (after != size) {
-                detail::refused_delta(
-                    std::format("a list of {} keeps its size, which the delta moves", size), where);
-            }
+            detail::check_fixed_delta(delta, size, where);
             if constexpr (Shape::size == 0) {
                 publish_empty(out);
             }

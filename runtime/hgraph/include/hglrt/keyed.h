@@ -671,12 +671,8 @@ struct Membership {
 };
 
 // Defined below, with the direct writes of a dictionary.
-template <class O>
-void touch_dictionary(const O& out);
-template <class O>
-auto added_entry(const O& out, const typename O::key_type& key);
-template <class O>
-void remember_validity(const O& out);
+template <class O, class R, class U>
+void publish_entries(const O& out, bool updates, const R& removed, const U& updated);
 
 /// Whether `entry`, the data of an entry of the form `V` or none, holds a value
 /// (END-7): a struct, a tuple or a list does where a part of it does.
@@ -940,23 +936,23 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
         if constexpr (!detail::parts_within<V>) {
             hglrt::publish(out, delta());
         } else {
-            remember_validity(out);
+            const auto each = [this](bool current, const auto& act) {
+                for (const auto& [key, entry] : entries) {
+                    if (entry.active && entry.member.current == current) {
+                        act(key, entry);
+                    }
+                }
+            };
             bool updates = false;
-            for (const auto& [key, entry] : entries) {
-                if (entry.active && !entry.member.current) {
-                    detail::withdraw_leaving_key(out.base(), hgraph::Value{key}.view());
-                    static_cast<void>(out.erase(key));
-                }
-                updates = updates || (entry.active && entry.member.current);
-            }
-            if (!updates && !out.valid()) {
-                touch_dictionary(out);
-            }
-            for (const auto& [key, entry] : entries) {
-                if (entry.active && entry.member.current) {
-                    entry.child.publish_to(added_entry(out, key));
-                }
-            }
+            each(true, [&updates](const K&, const Entry&) { updates = true; });
+            publish_entries(
+                out, updates,
+                [&each](const auto& take) { each(false, [&take](const K& key, const Entry&) { take(key); }); },
+                [&each](const auto& give) {
+                    each(true, [&give](const K& key, const Entry& entry) {
+                        give(key, [&entry](const auto& place) { entry.child.publish_to(place); });
+                    });
+                });
         }
     }
 
@@ -1059,23 +1055,44 @@ void remember_validity(const O& out) {
     }
 }
 
+/// Publish a change to a dictionary whose entries publish by their parts
+/// (TIME-7, TYPE-16). `removed` gives what it is called with each key that leaves,
+/// and `updated` each key that is written and what writes its entry. `updates`:
+/// there is one of these.
+template <class O, class R, class U>
+void publish_entries(const O& out, bool updates, const R& removed, const U& updated) {
+    remember_validity(out);
+    removed([&out](const auto& key) {
+        // HGL ignores a removal that names a key the dictionary does not hold.
+        detail::withdraw_leaving_key(out.base(), hgraph::Value{key}.view());
+        static_cast<void>(out.erase(key));
+    });
+    if (!updates && !out.valid()) {
+        touch_dictionary(out);
+    }
+    updated([&out](const auto& key, const auto& write) { write(added_entry(out, key)); });
+}
+
 /// Publish `delta` to a dictionary whose entries publish by their parts
 /// (`published_by_parts`): each removal, then each entry's own delta through
 /// its form's publisher (TIME-7, TYPE-16).
 template <class O>
 void publish_entries(const O& out, const endpoint_delta_t<O>& delta, std::source_location where) {
-    remember_validity(out);
-    for (const auto& key : delta.removed) {
-        // HGL ignores a removal that names a key the dictionary does not hold.
-        detail::withdraw_leaving_key(out.base(), hgraph::Value{key}.view());
-        static_cast<void>(out.erase(key));
-    }
-    if (delta.updated.empty() && !out.valid()) {
-        touch_dictionary(out);
-    }
-    for (const auto& [key, change] : delta.updated) {
-        publisher<typename O::value_schema>::change(added_entry(out, key), change, where);
-    }
+    publish_entries(
+        out, !delta.updated.empty(),
+        [&delta](const auto& take) {
+            for (const auto& key : delta.removed) {
+                take(key);
+            }
+        },
+        [&delta, where](const auto& give) {
+            for (const auto& [key, entry] : delta.updated) {
+                const auto& change = entry;
+                give(key, [&change, where](const auto& place) {
+                    publisher<typename O::value_schema>::change(place, change, where);
+                });
+            }
+        });
 }
 
 /// Publish `value` whole to such a dictionary: each entry it gives, the same
@@ -1328,18 +1345,7 @@ class KeyedEvaluation {
         if (!valid()) {
             return std::nullopt;
         }
-        if constexpr (detail::parts_within<schema>) {
-            return wrote_ ? read_over(staged_, output_) : whole<schema>::read(output_);
-        } else {
-            std::optional<Value> held{std::in_place};
-            if (fn_valid(output_)) {
-                held = whole<schema>::read(output_);
-            }
-            if (held && wrote_) {
-                staged_.apply(*held);
-            }
-            return held;
-        }
+        return wrote_ ? detail::whole_after(staged_, output_) : whole<schema>::read(output_);
     }
 
     /// The output as the evaluation began, which the writes so far are over;
@@ -1393,6 +1399,8 @@ class KeyedEvaluation {
     /// Record a delta against the sparse state of touched keys, in source order.
     void write(const Delta& delta, std::source_location where = std::source_location::current()) {
         invalidation_.admit(output_, delta, where);
+        // ERR-8: a write that fails leaves those before it as they were.
+        detail::delta_check<schema>::of(delta, where);
         materialize_whole();
         wrote_ = true;
         staged_.record(original(), delta, where);
@@ -1441,8 +1449,8 @@ class KeyedEvaluation {
 };
 
 /// TIME-7: nullable composite entries that hold a growing list or a window need
-/// each write in order (#2026, A4). The entry publisher reads the value left by the preceding write, and hgraph reports
-/// the resulting change once for the cycle.
+/// each write in order (#2026, A4). The entry publisher reads the value left by the
+/// preceding write, and hgraph reports the resulting change once for the cycle.
 template <class O>
     requires keyed_detail::needs_ordered_writes<schema_of<O>>::value
 class KeyedEvaluation<O> {
@@ -1573,6 +1581,22 @@ struct KeyedPublisher {
 /// FN-3: a constant set publishes whole through its membership port.
 template <class K>
 struct publisher<hgraph::TSS<K>> : keyed_detail::KeyedPublisher<hgraph::TSS<K>> {};
+
+namespace detail {
+/// A dictionary's delta fails for what the delta of an entry names.
+template <class K, class V>
+struct delta_check<hgraph::TSD<K, V>> {
+    template <class D>
+    static void of(const D& delta, std::source_location where) {
+        if constexpr (parts_within<V>) {
+            for (const auto& [key, entry] : delta.updated) {
+                static_cast<void>(key);
+                delta_check<V>::of(entry, where);
+            }
+        }
+    }
+};
+} // namespace detail
 
 /// FN-3: a constant dictionary publishes whole through its keyed port.
 template <class K, class V>
@@ -1831,20 +1855,14 @@ class KeyedEntry {
         if (writes_ == nullptr) {
             return whole<S>::read(held_);
         }
-        if constexpr (detail::parts_within<S>) {
-            return read_over(*writes_, held_);
-        } else if constexpr (is_staged_keyed_collection<S>::value) {
-            std::optional<Value> now{std::in_place};
-            if (fn_valid(held_)) {
-                now = whole<S>::read(held_);
-            }
-            if (now) {
-                writes_->apply(*now);
-            }
-            return now;
-        } else {
-            return std::optional<Value>{std::in_place, writes_->value()};
-        }
+        return detail::whole_after(*writes_, held_);
+    }
+
+    /// TIME-9: whether every entry of this one, a dictionary, is valid.
+    [[nodiscard]] bool staged_all_valid() const
+        requires detail::is_dict<Value>::value
+    {
+        return writes_ == nullptr ? fn_all_valid(held_) : every_entry_valid(*writes_, held_);
     }
 
     /// What the evaluation has written of the entry, or none.
@@ -1957,6 +1975,12 @@ auto keyed_child(const StagedPart<E, W>& book, const K& key) {
     const typename keyed_form<schema_of<E>>::type::key_type& wanted = key;
     Held held = book.cleared() ? Held{} : keyed_child(book.original(), key);
     return keyed_detail::staged_entry(book.keyed_writes(), std::move(held), wanted);
+}
+
+/// TIME-9, END-6: the node's own writes do not move it within the evaluation.
+template <class S, class H>
+std::optional<datetime> fn_last_modified(const keyed_detail::KeyedEntry<S, H>& entry) {
+    return fn_last_modified(entry.held());
 }
 
 /// The same of an entry below another, `out[outer][key]`.

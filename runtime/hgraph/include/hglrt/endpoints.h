@@ -343,6 +343,22 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
 
 namespace detail {
 
+/// Whether `E` is a place of an evaluation that holds its writes, a part of
+/// what it holds and no view of hgraph's (TIME-7, part_writes.h).
+template <class E>
+concept staged_place = requires { typename std::remove_cvref_t<E>::staged_place; };
+
+/// Fails where the publication of `delta`, a delta of the form `S`, would fail for
+/// what it names: a part that the form has not, at any depth (TYPE-16f, TYPE-16i).
+/// An evaluation that holds its writes asks before it records any of it, so that a
+/// write that fails leaves those before it as they were (ERR-8). A form whose
+/// delta names parts specializes this beside its `publisher`.
+template <class S>
+struct delta_check {
+    template <class D>
+    static void of(const D&, std::source_location) {}
+};
+
 /// How a value is published to the output `O` of the schema `S`: as `publisher`
 /// says of the schema, or as the output says itself, which holds the write until
 /// its evaluation ends (`KeyedEvaluation`, `WholeEvaluation` or a part of a
@@ -369,10 +385,16 @@ void publish(O&& out, const V& value, std::source_location where = std::source_l
     using T = schema_value_t<S>;
     using Given = std::remove_cvref_t<V>;
     using Delta = typename endpoint_read<S>::delta_type;
+    [[maybe_unused]] const auto change = [&](const auto& delta) {
+        if constexpr (detail::staged_place<O>) {
+            detail::delta_check<S>::of(delta, where);
+        }
+        Form::change(out, delta, where);
+    };
     if constexpr (std::is_same_v<Given, T>) {
         Form::whole(out, value, where);
     } else if constexpr (std::is_same_v<Given, Delta>) {
-        Form::change(out, value, where);
+        change(value);
     } else if constexpr (requires { Form::arrival(out, value); }) {
         // TIME-7, TYPE-11: a window takes a V, which is neither its samples
         // nor, for a nullable V, its delta.
@@ -383,7 +405,7 @@ void publish(O&& out, const V& value, std::source_location where = std::source_l
         // a change. A payload or null publishes the optional whole.
         if constexpr (std::is_same_v<Given, typename Delta::delta_type> &&
                       !std::is_same_v<Given, typename Delta::payload_type>) {
-            Form::change(out, Delta(value), where);
+            change(Delta(value));
         } else {
             Form::whole(out, T(value), where);
         }
@@ -534,11 +556,6 @@ decltype(auto) viewed(const E& endpoint) {
         return (endpoint);
     }
 }
-
-/// Whether `E` is a place of an evaluation that holds its writes, a part of
-/// what it holds and no view of hgraph's (TIME-7, part_writes.h).
-template <class E>
-concept staged_place = requires { typename std::remove_cvref_t<E>::staged_place; };
 
 /// The endpoint `endpoint` read whole (TIME-1, TIME-7): what the writes of its
 /// evaluation have made of it where it holds them, and what hgraph holds

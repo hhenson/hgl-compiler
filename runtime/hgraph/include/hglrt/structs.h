@@ -349,6 +349,40 @@ auto& part_of(D& change) {
     }
 }
 
+/// A struct's or a tuple's own parts, and then what the delta of each names.
+template <class S>
+    requires bundle<S>
+struct delta_check<S> {
+    template <class D>
+    static void of(const D& delta, std::source_location where) {
+        if constexpr (field_count<S> != 0) {
+            check_removed(delta, where);
+            [&]<std::size_t... I>(std::index_sequence<I...>) {
+                (
+                    [&] {
+                        if (const auto& part = part_of<I>(delta); part.has_value()) {
+                            delta_check<typename field_of<I, S>::schema>::of(*part, where);
+                        }
+                    }(),
+                    ...);
+            }(std::make_index_sequence<field_count<S>>{});
+        } else if constexpr (!std::is_same_v<D, schema_value_t<S>>) {
+            check_removed(delta, where);
+        }
+    }
+};
+
+/// A nullable's V: a null names no part.
+template <class S>
+struct delta_check<null_or<S>> {
+    template <class D>
+    static void of(const D& delta, std::source_location where) {
+        if (delta.value.has_value()) {
+            delta_check<S>::of(*delta.value, where);
+        }
+    }
+};
+
 /// Whether `change` removes its `I`-th part (TYPE-16i).
 template <std::size_t I, class D>
 bool removes_part(const D& change) {

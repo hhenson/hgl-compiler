@@ -707,15 +707,21 @@ fn a_broken_node_fails_at_the_changed_fact() {
         node.inputs[1].required = Demand::Valid
     });
     breaks("wrong admission", |node| {
-        let Work::Handlers(handlers) = &mut node.work;
+        let Work::Handlers(handlers) = &mut node.work else {
+            panic!("a node with handlers")
+        };
         handlers[0].guards.clear();
     });
     breaks("selector names a non-input", |node| {
-        let Work::Handlers(handlers) = &mut node.work;
+        let Work::Handlers(handlers) = &mut node.work else {
+            panic!("a node with handlers")
+        };
         handlers[0].selects = Selects::Named(vec![node.settings[0]]);
     });
     breaks("invalid validity requirement", |node| {
-        let Work::Handlers(handlers) = &mut node.work;
+        let Work::Handlers(handlers) = &mut node.work else {
+            panic!("a node with handlers")
+        };
         handlers[0]
             .guards
             .push(crate::nodes::Guard::Valid(node.settings[0]));
@@ -727,7 +733,9 @@ fn a_broken_node_fails_at_the_changed_fact() {
         node.timer = Some((crate::nodes::Timer::Alarm, 0));
     });
     breaks("handler cannot run", |node| {
-        let Work::Handlers(handlers) = &mut node.work;
+        let Work::Handlers(handlers) = &mut node.work else {
+            panic!("a node with handlers")
+        };
         handlers[0].scheduled = true;
     });
     assert_eq!(
@@ -755,14 +763,18 @@ fn choose(x: i64, const enabled: bool, const take: bool) -> i64 {
         "choose",
     );
     let mut copy = node.clone();
-    let Work::Handlers(handlers) = &mut copy.work;
+    let Work::Handlers(handlers) = &mut copy.work else {
+        panic!("a node with handlers")
+    };
     let Some(Guard::Holds(guard)) = handlers[0].guards.last_mut() else {
         panic!("missing when condition")
     };
     guard.ty = Type::Scalar(Scalar::Any);
     assert_eq!(check::nodes(&[copy]), Err((0, "non-boolean guard")));
 
-    let Work::Handlers(handlers) = &mut node.work;
+    let Work::Handlers(handlers) = &mut node.work else {
+        panic!("a node with handlers")
+    };
     let StatementKind::If(choice) = &mut handlers[0].body.code.statements[0].kind else {
         panic!("missing hook if")
     };
@@ -781,7 +793,9 @@ fn a_broken_handler_fails_at_the_changed_action() {
     let node = checked_node(include_str!("fixtures/nodes/code/m.hgl"), "describe");
     let breaks = |reason, change: fn(&mut Handler)| {
         let mut copy = node.clone();
-        let Work::Handlers(handlers) = &mut copy.work;
+        let Work::Handlers(handlers) = &mut copy.work else {
+            panic!("a node with handlers")
+        };
         change(&mut handlers[0]);
         assert_eq!(check::nodes(&[copy]), Err((0, reason)));
     };
@@ -836,7 +850,9 @@ fn a_broken_handler_fails_at_the_changed_action() {
 
 fn hook_value(node: &mut crate::nodes::Node, index: usize) -> &mut crate::code::Value {
     use crate::code::{Change, StatementKind};
-    let crate::nodes::Work::Handlers(handlers) = &mut node.work;
+    let crate::nodes::Work::Handlers(handlers) = &mut node.work else {
+        panic!("a node with handlers")
+    };
     match &mut handlers[0].body.code.statements[index].kind {
         StatementKind::Let { value, .. }
         | StatementKind::Publish {
@@ -1512,7 +1528,9 @@ fn a_hook_that_gives_a_value_fails() {
         "module m\nfn seen(x: i64) {\n    when { return }\n}\n",
         "seen",
     );
-    let crate::nodes::Work::Handlers(handlers) = &mut node.work;
+    let crate::nodes::Work::Handlers(handlers) = &mut node.work else {
+        panic!("a node with handlers")
+    };
     let statements = &mut handlers[0].body.code.statements;
     statements[0].kind = crate::code::StatementKind::Give(None);
     assert_eq!(check::nodes(&[node]), Err((0, "a hook gives a value")));

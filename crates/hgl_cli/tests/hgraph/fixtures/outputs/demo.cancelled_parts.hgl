@@ -1,6 +1,6 @@
 module demo.cancelled_parts
 
-# eval-run: compiler, 22 tests: one net change of a result with parts and of an entry that has them
+# eval-run: compiler, 25 tests: one net change of a result with parts and of an entry that has them
 # TIME-7, END-3 to END-5, END-11. A reader with no validity guard exposes every wake.
 struct Pair {
     a: i64
@@ -23,10 +23,10 @@ fn fixed(cmd: i64) -> list<i64, 2> {
     inject out
     when {
         if cmd == 1 {
-            out = delta<list<i64, 2>>(updated: [0: 9])
+            out = delta<list<i64, 2>>(updated: {0: 9})
             invalidate(out)
         }
-        if cmd == 2 { out = delta<list<i64, 2>>(updated: [1: 5]) }
+        if cmd == 2 { out = delta<list<i64, 2>>(updated: {1: 5}) }
         if cmd == 3 { invalidate(out) }
     }
 }
@@ -36,10 +36,10 @@ fn position(cmd: i64) -> list<i64, 2> {
     inject out
     when {
         if cmd == 1 {
-            out = delta<list<i64, 2>>(updated: [0: 9])
-            out = delta<list<i64, 2>>(removed: [0])
+            out = delta<list<i64, 2>>(updated: {0: 9})
+            out = delta<list<i64, 2>>(removed: {0,})
         }
-        if cmd == 2 { out = delta<list<i64, 2>>(updated: [1: 5]) }
+        if cmd == 2 { out = delta<list<i64, 2>>(updated: {1: 5}) }
         if cmd == 3 { invalidate(out) }
     }
 }
@@ -229,6 +229,46 @@ test entry_given_again {
 test entry_fields { assert eval book(cmd: [1, 3]) == [{"k": Pair(a: 1, b: 2)}, {"k": Pair(a: 8, b: 7)}] }
 test entry_read_back { assert eval book(cmd: [1, 5]) == [{"k": Pair(a: 1, b: 2)}, {"k": Pair(a: 3, b: 7)}] }
 test entry_wakes { assert eval r_book(cmd: [6, 1, 4, 6, 6]) == [_, "tick", _, "invalid", _] }
+
+# ERR-8, TYPE-16f: a write that fails for what its delta names leaves the writes
+# before it as they were. `at` is 2, past the end, which only the run knows.
+fn rows(cmd: i64, at: i64) -> dict<str, list<i64, 2>> {
+    inject out
+    when {
+        let bad = delta<dict<str, list<i64, 2>>>(updated: {"k": delta<list<i64, 2>>(updated: {0: 9, at: 9})})
+        if cmd == 1 { out = {"k": [1, 2], "other": [3, 4]} }
+        if cmd == 2 { out = bad }
+        if cmd == 3 {
+            out = delta<dict<str, list<i64, 2>>>(removed: {"k",})
+            out = bad
+        }
+    }
+}
+fn kept_rows(cmd: i64, at: i64) -> dict<str, list<i64, 2>> => capture(rows, cmd, at).value
+test a_failed_first_write_gives_no_value { assert eval kept_rows([2, 1], [2]) == [_, {"k": [1, 2], "other": [3, 4]}] }
+test a_failed_restoration_keeps_the_removal {
+    assert eval kept_rows([1, 3], [2]) ==
+        [{"k": [1, 2], "other": [3, 4]}, delta<dict<str, list<i64, 2>>>(removed: {"k",})]
+}
+
+# TIME-9, END-6: what is asked of an entry that is itself a dictionary.
+fn nested(cmd: i64) -> dict<str, dict<str, Pair>> {
+    inject out
+    when {
+        if cmd == 1 { out = {"x": {"k": Pair(a: 1, b: 2)}} }
+        if cmd == 2 {
+            out["x"]["k"].a = 5
+            if last_modified(out["x"]) != null && all_valid(out["x"]) { out["x"]["k"].b = 6 }
+        }
+    }
+}
+test a_nested_entry_is_asked {
+    assert eval nested(cmd: [1, 2]) == [
+        {"x": {"k": Pair(a: 1, b: 2)}},
+        delta<dict<str, dict<str, Pair>>>(
+            updated: {"x": delta<dict<str, Pair>>(updated: {"k": delta<Pair>(a: 5, b: 6)})}),
+    ]
+}
 
 # END-3, TYPE-16i: the loss is in the data of the child's own output. A reader that
 # looks at the first and the last cycle alone finds it there, through a parent made

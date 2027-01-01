@@ -82,15 +82,17 @@ inline constexpr std::size_t part_total = [] {
 
 /// What the evaluation has done to an endpoint that is written as one, and whether
 /// that was valid before it did. The first action records the second: it is the
-/// validity that the net change is taken against (TYPE-16i).
+/// validity that the net change is taken against (TYPE-16i), and no later one moves it.
 struct PartState {
     enum class Action { None, Written, Cleared };
 
     Action action{Action::None};
+    bool touched{};
     bool held{};
 
     void touch(bool valid) {
-        if (action == Action::None) {
+        if (!touched) {
+            touched = true;
             held = valid;
         }
     }
@@ -105,8 +107,7 @@ struct PartState {
         action = Action::Written;
     }
 
-    /// Whether it has a value that hgraph was not given, or has lost the one that
-    /// hgraph holds.
+    /// Whether it has lost the value that hgraph holds.
     [[nodiscard]] bool lost() const { return action == Action::Cleared && held; }
 };
 
@@ -267,6 +268,30 @@ hgraph::TSDataView data_of(const E& endpoint) {
     }
 }
 
+/// TIME-1, TIME-7: the whole value that `writes` make of `began`, the endpoint as
+/// the evaluation began, which has no parts: a dictionary of entries with parts read
+/// entry by entry, a set's or another dictionary's changes over what it held, or the
+/// last value written. Nothing where it cannot be read whole. Asked only where there
+/// is a write.
+template <class S, class E>
+std::optional<schema_value_t<S>> whole_after(const keyed_detail::KeyedWrites<S>& writes, const E& began) {
+    using Value = schema_value_t<S>;
+    if constexpr (parts_within<S>) {
+        return read_over(writes, began);
+    } else if constexpr (requires(Value& now) { writes.apply(now); }) {
+        std::optional<Value> now{std::in_place};
+        if (fn_valid(began)) {
+            now = read_whole(began);
+        }
+        if (now.has_value()) {
+            writes.apply(*now);
+        }
+        return now;
+    } else {
+        return std::optional<Value>{std::in_place, writes.value()};
+    }
+}
+
 /// The position `index` of the fixed list `values`, a view, a `Child` or a `DataPart`.
 template <class E>
 auto position_of(const E& values, std::size_t index) {
@@ -359,21 +384,7 @@ class StagedPart {
         if (cleared()) {
             return std::nullopt;
         }
-        const auto& written = writes_->writes;
-        if constexpr (detail::parts_within<schema>) {
-            return read_over(written, original_);
-        } else if constexpr (requires(Value& now) { written.apply(now); }) {
-            std::optional<Value> now{std::in_place};
-            if (fn_valid(original_)) {
-                now = detail::read_whole(original_);
-            }
-            if (now.has_value()) {
-                written.apply(*now);
-            }
-            return now;
-        } else {
-            return std::optional<Value>{std::in_place, written.value()};
-        }
+        return detail::whole_after(writes_->writes, original_);
     }
 
     /// TIME-9: whether every entry of a dictionary is valid.
