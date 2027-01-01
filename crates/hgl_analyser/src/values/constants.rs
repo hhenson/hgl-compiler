@@ -1000,7 +1000,10 @@ impl<'a> Typer<'a> {
             Err(Fault::NotConstant) => Some(Refused::NoConstant(
                 "the compiler does not know its value here",
             )),
-            Ok(value) if !crate::constant::worked_out(value) => {
+            Ok(value)
+                if !crate::constant::worked_out(value)
+                    || crate::constant::unsettled_comparison(value) =>
+            {
                 let expected = expected.filter(|expected| whole(expected));
                 let failed = self
                     .typed_value(node, expected)

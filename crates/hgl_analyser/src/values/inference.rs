@@ -1376,13 +1376,27 @@ impl<'a> Typer<'a> {
                                         .diagnostics
                                         .emit(crate::constant::Refused::Fails.report(*at, &place));
                                 }
+                                // GEN-8c: every `compare_` that can be evaluated
+                                // here is typed by now (`comparison_helpers`).
+                                let unsettled = crate::constant::unsettled_comparison(&read.value);
+                                if unsettled {
+                                    faulty = true;
+                                    let why = crate::constant::Refused::NoConstant(
+                                        "this compiler does not work out its value",
+                                    );
+                                    let place = format!("`{}`", generic.name);
+                                    self.results.diagnostics.emit(why.report(*at, &place));
+                                }
                                 let value = match (sources[position], &generic.kind) {
-                                    (Some(node), GenericKind::Value(expected)) => self
-                                        .normalize_struct_argument(
+                                    (Some(node), GenericKind::Value(expected)) if !unsettled => {
+                                        self.normalize_struct_argument(
                                             node,
                                             read.value,
                                             Some(expected),
-                                        ),
+                                        )
+                                    }
+                                    // What has been reported says nothing more (ERR-9).
+                                    _ if unsettled => ConstantValue::Unknown,
                                     _ => read.value,
                                 };
                                 Argument::Constant(Constant {

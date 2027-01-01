@@ -249,10 +249,109 @@ impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
 const M1: M = M(at: @2026-01-01T00:00Z)
 const M2: M = M(at: @2026-01-01T00:00Z)
 const fn told<const same: bool>() -> bool => same
-const fn bad() -> bool => told<(M1 == M2)>()
+const fn first<const all: list<bool>>() -> bool => all[0]
 "#
     );
-    assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    for call in [
+        "told<(M1 == M2)>()",
+        "told(same: M1 == M2)",
+        "first<[(M1 == M2)]>()",
+        "first(all: [true, M1 == M2])",
+    ] {
+        let text = format!("{text}const fn bad() -> bool => {call}\n");
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+}
+
+/// GEN-8c: a comparison inside a list has its value there.
+#[test]
+fn a_comparison_inside_an_argument_has_a_value() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        r#"
+struct M {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult => lhs.amount <=> rhs.amount
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+native const fn second<const all: list<bool>>() -> Flag<all[1]>
+const fn after_the_name() -> Flag<true> => second<[false, (M1 == M2)]>()
+const fn by_name() -> Flag<false> => second(all: [true, M1 != M2])
+"#
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-8c, OPS-12, FN-20: a `compare_` that only the typed evaluator can run,
+/// here for its `expect` line and its loop, is typed before the calls that
+/// need its value. One that fails is the argument's failure (ERR-9).
+#[test]
+fn a_comparison_that_needs_a_typed_body_has_a_value() {
+    let shared = format!(
+        "{SHARED}{}",
+        r#"
+struct M {
+    amount: i64
+    note: str
+}
+const fn counted(amount: i64) -> i64 {
+    var total = 0
+    for step in [1, 2] { total += step * amount }
+    return total
+}
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult
+    expect lhs.amount >= 0 raises "numeric.out_of_range"
+{
+    return counted(lhs.amount) <=> counted(rhs.amount)
+}
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+const M3: M = M(amount: 2, note: "a")
+const BELOW: M = M(amount: -1, note: "a")
+"#
+    );
+    let checked = module(&format!(
+        "{shared}{}",
+        "const fn equal() -> Flag<true> => flag<(M1 == M2)>()\n\
+         const fn named() -> Flag<true> => flag(B: M1 == M2)\n\
+         const fn below() -> Flag<true> => flag<(M1 < M3)>()\n\
+         const fn apart() -> Flag<false> => flag<(M1 == M3)>()\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for call in ["flag<(BELOW == M1)>()", "flag(B: BELOW == M1)"] {
+        let text = format!("{shared}const fn bad() -> i64 => {call}.value\n");
+        assert_eq!(codes(&text), ["type/constant.failure"], "{text}");
+    }
+}
+
+/// OPS-2, ERR-9: as when the program runs, the first part that differs
+/// decides, and a comparison after it that would fail is not made.
+#[test]
+fn a_comparison_stops_at_the_first_part_that_differs() {
+    compare(
+        r#"
+struct M { amount: i64 }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if 6 // rhs.amount > 0 && lhs.amount == rhs.amount { .equivalent } else { .less }
+struct Two {
+    a: M
+    b: M
+}
+const ONE: M = M(amount: 1)
+const TWO: M = M(amount: 2)
+const ZERO: M = M(amount: 0)
+const LA: list<M> = [ONE, ONE]
+const LB: list<M> = [TWO, ZERO]
+const TA: tuple<M, M> = (ONE, ONE)
+const TB: tuple<M, M> = (TWO, ZERO)
+const SA: Two = Two(a: ONE, b: ONE)
+const SB: Two = Two(a: TWO, b: ZERO)
+"#,
+        &["LA != LB", "TA != TB", "SA != SB"],
+        &["LA == LB", "TA == TB", "SA == SB"],
+    );
 }
 
 /// UNIT-13, GEN-13: a struct constant in a written type is the value that the
@@ -273,6 +372,8 @@ const fn by_default<const s: S = C>() -> W<s> => W<s>(q: s.a)
 const fn tk<const s: S>(x: W<s>) -> i64 => x.q + s.a
 const fn made() -> W<C> => mk<C>()
 const fn defaulted() -> W<C> => by_default()
+const fn named() -> W<C> => mk(s: C)
+const fn named_fields() -> W<C> => mk(s: S(a: 1, b: 2.0))
 const fn taken(x: W<C>) -> i64 => tk<C>(x) + tk(x)
 const fn written(x: W<C>) -> W<S(a: 1, b: 2.0)> => x
 const fn bound() -> i64 {

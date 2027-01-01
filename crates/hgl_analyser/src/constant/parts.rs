@@ -919,7 +919,9 @@ fn opened(
 }
 
 /// OPS-2: whether two dictionaries have the same keys, each with equal values
-/// as `compare` has the equality of their type.
+/// as `compare` has the equality of their type. A dictionary has no order
+/// (CTRL-12), so where one entry differs and the comparison of another fails,
+/// which of the two a run meets first is not known, and there is no answer.
 fn equal_entries(
     left: &ConstantValue,
     right: &ConstantValue,
@@ -929,6 +931,7 @@ fn equal_entries(
         return Some(ConstantValue::Bool(false));
     }
     let mut equal = true;
+    let mut failed = None;
     for (key, value) in left.entries() {
         let mut other = None;
         for (found, value) in right.entries() {
@@ -936,16 +939,26 @@ fn equal_entries(
                 other = Some(value);
             }
         }
-        let Some(other) = other else {
-            equal = false;
-            continue;
-        };
-        match compare([value, other])? {
-            ConstantValue::Bool(value) => equal &= value,
-            failure => return Some(failure),
+        match other.map(|other| compare([value, other])) {
+            None => equal = false,
+            Some(answer) => match answer? {
+                ConstantValue::Bool(value) => equal &= value,
+                failure => failed = Some(failure),
+            },
         }
     }
-    Some(ConstantValue::Bool(equal))
+    match failed {
+        Some(_) if !equal => None,
+        Some(failure) => Some(failure),
+        None => Some(ConstantValue::Bool(equal)),
+    }
+}
+
+/// OPS-2: what the parts of two values come to, in their order. As when the
+/// program runs, the first that differs decides, and none after it is
+/// compared. `None` where all are equal.
+fn decided(part: ConstantValue) -> Option<ConstantValue> {
+    (!matches!(part, ConstantValue::Bool(true))).then_some(part)
 }
 
 /// GEN-7l, NUM-5: project through nested structs before reading the leaves.
@@ -1005,19 +1018,17 @@ fn equal_fields(
         if left.len() != right.len() {
             return Some(ConstantValue::Bool(false));
         }
-        let mut equal = true;
         for (index, (left, right)) in left.iter().zip(&right).enumerate() {
             let ty = match ty {
                 Type::Tuple(types) => types.get(index)?,
                 Type::List { element, .. } => element,
                 _ => return None,
             };
-            match compare_part(ty, [left, right])? {
-                ConstantValue::Bool(value) => equal &= value,
-                failure => return Some(failure),
+            if let Some(answer) = decided(compare_part(ty, [left, right])?) {
+                return Some(answer);
             }
         }
-        return Some(ConstantValue::Bool(equal));
+        return Some(ConstantValue::Bool(true));
     }
     let Type::Named {
         module,
@@ -1066,18 +1077,15 @@ fn equal_fields(
     let Detail::Struct(structure) = &program.modules[*module].details[*declaration] else {
         return None;
     };
-    let mut equal = true;
     for member in &structure.members {
         let fields = pair
             .map(|value| ConstantValue::field_of(value, &member.name, ProjectionType::default()));
         let ty = member_type(program, of, arguments, &member.name)?;
-        let result = compare_part(&ty, [&fields[0], &fields[1]])?;
-        match result {
-            ConstantValue::Bool(value) => equal &= value,
-            failure => return Some(failure),
+        if let Some(answer) = decided(compare_part(&ty, [&fields[0], &fields[1]])?) {
+            return Some(answer);
         }
     }
-    Some(ConstantValue::Bool(equal))
+    Some(ConstantValue::Bool(true))
 }
 
 /// What the read `value` of a part of a constant held by its name comes to.

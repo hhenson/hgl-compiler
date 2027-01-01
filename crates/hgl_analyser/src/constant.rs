@@ -5090,6 +5090,16 @@ fn has_comparison_operand(value: &ConstantValue) -> bool {
     })
 }
 
+/// Whether `value` holds an operation, itself or in a part: `[(A == B)]`.
+fn holds_operation(value: &ConstantValue) -> bool {
+    computed::copied_parts(value).any(|part| {
+        matches!(
+            part,
+            ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
+        )
+    })
+}
+
 /// OPS-12: settle a scoped read and retain errors for its required place.
 pub(crate) fn compared_read(
     mut read: Typed,
@@ -5097,13 +5107,13 @@ pub(crate) fn compared_read(
     constants: &Constants,
     select: CompareConstants,
 ) -> Typed {
-    if !matches!(
-        read.value,
-        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-    ) || !has_comparison_operand(&read.value)
-    {
+    if !holds_operation(&read.value) || !has_comparison_operand(&read.value) {
         return read;
     }
+    // EXPR-5: the place of a list may still give each of these its type.
+    read.parts = (read.parts.into_iter())
+        .map(|part| compared_read(part, program, constants, select))
+        .collect();
     let value = parts::read_out(&read.value, program, constants, Some(select));
     if fails_when_given(&value, &|_| None) {
         read.failed = true;
@@ -5118,29 +5128,14 @@ pub(crate) fn compared_read(
     read
 }
 
-/// GEN-8c: whether `value`, a generic argument, is a comparison that names no
-/// generic parameter and has no value in the scope of `constants`.
-pub(crate) fn unsettled_comparison(
-    value: &ConstantValue,
-    program: &Program,
-    constants: &Constants,
-    select: CompareConstants,
-) -> bool {
-    let held = |value: &ConstantValue| {
-        matches!(
-            value,
-            ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-        )
-    };
-    if !held(value)
-        || !has_comparison_operand(value)
-        || crate::type_facts::symbolic(value)
-        || has_deferred_type_query(value)
-    {
-        return false;
-    }
-    let read = compared_read(Typed::of(value.clone(), None), program, constants, select);
-    !read.failed && (held(&read.value) || !worked_out(&read.value))
+/// GEN-8c: whether `value`, a generic argument read with the comparisons its
+/// scope selects ([`compared_read`]), still holds one that names no generic
+/// parameter, itself or in a part. It then has no value to give a call.
+pub(crate) fn unsettled_comparison(value: &ConstantValue) -> bool {
+    holds_operation(value)
+        && has_comparison_operand(value)
+        && !crate::type_facts::symbolic(value)
+        && !has_deferred_type_query(value)
 }
 
 /// [`compared_read`] with the comparison that the typing pass gave the
@@ -5161,11 +5156,7 @@ pub(crate) fn fold_instance_operation(
     constants: &Constants,
     select: Option<CompareConstants>,
 ) -> ConstantValue {
-    if !matches!(
-        value,
-        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-    ) || !has_comparison_operand(&value)
-    {
+    if !holds_operation(&value) || !has_comparison_operand(&value) {
         return value;
     }
     let read = parts::read_out(&value, program, constants, select);

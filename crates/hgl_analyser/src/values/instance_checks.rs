@@ -1,16 +1,12 @@
 //! Checks instances after the analyser types the program's bodies.
 //! Layer 14 in `docs/architecture/analyser-layers.md`.
 
-use hgl_diagnostics::{Diagnostics, Severity};
+use hgl_diagnostics::Diagnostics;
 
 use crate::Program;
-use crate::body::Term;
-use crate::body::terms::Head;
 use crate::const_inputs;
-use crate::constant::{Constants, Refused, unsettled_comparison};
-use crate::program::Binding;
 use crate::store_keys::KeyUses;
-use crate::types::{Argument, Detail, InstantiationRequest};
+use crate::types::InstantiationRequest;
 
 use super::{application_views, forwarding_walk, instance_walk, omitted_defaults, sizes};
 
@@ -61,73 +57,10 @@ pub(crate) fn check(program: &mut Program, diagnostics: &mut Diagnostics) -> (Ke
         read,
         diagnostics,
     );
-    check_held_comparisons(program, diagnostics);
     instance_walk::check_constant_calls(program, &source, diagnostics);
     let separate = application_views::check(program, diagnostics);
     // TYPE-10, TYPE-11: the sizes each struct application written in a
     // type gives the struct's lists and windows.
     sizes::applied_sizes(program, diagnostics);
     (store_keys, separate)
-}
-
-/// GEN-8c: reports each generic argument of a call that is a comparison of
-/// constants with no value. The reader of the calls holds one until the body
-/// of the `compare_` it selects is typed (OPS-12), which each now is.
-fn check_held_comparisons(program: &Program, diagnostics: &mut Diagnostics) {
-    for module in &program.modules {
-        for (key, call) in module.applications() {
-            for (index, (at, argument)) in call.arguments.iter().enumerate() {
-                let Argument::Constant(constant) = argument else {
-                    continue;
-                };
-                let test = module
-                    .declarations
-                    .iter()
-                    .any(|declared| declared.test_only && declared.typing_owner() == key.owner());
-                let constants = Constants::default();
-                constants.see(crate::TestCandidateScope::of(program, module, test));
-                if !unsettled_comparison(
-                    &constant.value,
-                    program,
-                    &constants,
-                    super::part_equalities::compare_constants,
-                ) || (diagnostics.as_slice().iter())
-                    .any(|report| report.severity == Severity::Error && report.primary == *at)
-                {
-                    continue;
-                }
-                let place = called_parameter(program, key, index)
-                    .map_or_else(|| "this argument".to_string(), |name| format!("`{name}`"));
-                let why = Refused::NoConstant("the compiler does not know its value here");
-                diagnostics.emit(why.report(*at, &place));
-            }
-        }
-    }
-}
-
-/// The name of the generic parameter that takes the argument written at
-/// `index` of the call `key`. `None` where no one declaration is called.
-fn called_parameter(program: &Program, key: crate::body::TermKey, index: usize) -> Option<&str> {
-    let Term::Apply {
-        head: Head::Callable(callee),
-        ..
-    } = program.body_tree.owner(key.owner()).term(key.term())
-    else {
-        return None;
-    };
-    let Binding::Declarations {
-        module,
-        declarations,
-    } = program.binding_of(key.owner(), *callee)?
-    else {
-        return None;
-    };
-    let [declaration] = declarations.as_slice() else {
-        return None;
-    };
-    let Detail::Callable(signature) = program.modules[*module].details.get(*declaration)? else {
-        return None;
-    };
-    let slot = *signature.written_generics().get(index)?;
-    Some(&signature.generics[slot].name)
 }
