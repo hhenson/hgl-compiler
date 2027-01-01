@@ -3,6 +3,7 @@
 //! temporal inputs, and what the node publishes (FN-2, SOURCE-1, TIME-1,
 //! TIME-3, TIME-5, TIME-7). Part of the typing pass ([`super`]).
 
+use crate::near_names::among_names;
 use std::collections::HashMap;
 
 use super::read_state::Step;
@@ -609,7 +610,19 @@ impl<'a> Typer<'a> {
             .unwrap_or_default();
         let mut entries: Vec<ConfigEntry> = Vec::new();
         let mut named: Vec<String> = Vec::new();
-        for (name, value) in entries_in {
+        let entries_in: Vec<_> = entries_in.into_iter().collect();
+        // The fields that no entry names, for one that names none.
+        let near = std::cell::OnceCell::new();
+        let unnamed = || {
+            let named = |field: &str| entries_in.iter().any(|(name, _)| *name.text == *field);
+            let names = fields.iter().map(|(name, _)| name);
+            among_names(
+                "`RunConfig`",
+                "a field",
+                names.filter(|name| !named(name.as_str())),
+            )
+        };
+        for (name, value) in &entries_in {
             let at = Location::new(self.env.file, name.span);
             let field = name.text.to_string();
             let Some((_, ty)) = fields.iter().find(|(known, _)| *known == field) else {
@@ -628,12 +641,13 @@ impl<'a> Typer<'a> {
                         .with_note(format!(
                             "its fields are `{}`, core's `RunConfig`'s",
                             known.join("`, `")
-                        )),
+                        ))
+                        .seeking(&field, near.get_or_init(unnamed).clone()),
                     );
                 }
                 // The value is read all the same, with nothing expected
                 // of it.
-                self.expression(&value, Some(&Type::Unknown));
+                self.expression(value, Some(&Type::Unknown));
                 continue;
             };
             if named.contains(&field) {
@@ -644,11 +658,11 @@ impl<'a> Typer<'a> {
                     format!("the field `{field}` of the run's configuration is given twice"),
                     "EXPR-10",
                 ));
-                self.expression(&value, Some(&Type::Unknown));
+                self.expression(value, Some(&Type::Unknown));
                 continue;
             }
             named.push(field.clone());
-            let read = self.expression(&value, Some(ty));
+            let read = self.expression(value, Some(ty));
             let value = self.fit(
                 read,
                 ty,

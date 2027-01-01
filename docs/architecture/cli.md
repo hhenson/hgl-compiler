@@ -294,6 +294,26 @@ Ninja's
 dry run fails, the totals are unknown: the build is one `compiling`
 phase with no `total`, and `reused` is `null`.
 
+## Limits of lowering
+
+How much lowering may write out for a program is the command's to say
+(FN-17, CTRL-5). The defaults are `hgl_lower::Limits::default()`. An instance
+here is the copy of a function made for the functions it is given.
+
+| Option | Default | Bounds |
+| --- | --- | --- |
+| `--instance-size-limit` | 200000 | The nodes one instance copies |
+| `--instance-total-limit` | 2000000 | The nodes all instances copy |
+| `--instance-depth-limit` | 512 | The nesting of an instance's body |
+| `--instance-growth-limit` | 64 | Requests of one chain for the same function, given ever deeper functions |
+| `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
+
+`check`, `test`, `emit`, `build`, `run`, `dump-lowered` and `dump-typed-bodies`
+take them, and lower under them with a target and with none: a target's driver
+is given them in `LimitArgs::lowering`, or as an argument of
+`TargetDriver::emit`. No target has limits of its own. Raising the depth or the
+passes gives the command more stack.
+
 ## Build jobs
 
 `hgl build`, `hgl run` and `hgl test`, the commands that can compile
@@ -580,9 +600,10 @@ libraries are read, and of those that they name, except for a library whose
 `rev` or `path` the project gives itself (LIB-9). A directory that is not there
 is passed over, and an `hgl.toml` that is no file is none. A manifest that is
 there and cannot be read stops the command before any file is changed, also for
-a library outside `source`: it may name one inside. One in the library cache is
-not read, as a fetched library names no directory (LIB-7). Giving a path reads
-no library's manifest for this.
+a library outside `source`: it may name one inside. One in a fetched tree that
+the cache holds unchanged (LIB-11) is not read, as a fetched library names no
+directory (LIB-7), unless the project is in that tree too. Any other library
+below the cache is read. Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts

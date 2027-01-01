@@ -25,7 +25,7 @@ hgl_lower::refusal_catalogue! {
     CELL_IS_ACTIVE = "`is_active` in the first value of a cell", Some("TIME-5"), None;
     CELL_SCHEDULED = "`scheduled()` in the first value of a cell", Some("TIME-5"), None;
     CELL_SWITCH = "a switched input in the first value of a cell", Some("TIME-5"), None;
-    COMPARED_RECORDINGS = "a comparison of two recordings that are not of one scalar", Some("TST-16"), None;
+    COMPARED_RECORDINGS = "a comparison of two recordings with results of different types", Some("TST-16"), None;
     COMPARED_TRACES = "a comparison of two traces that are written out", Some("TST-4"), None;
     COMPARED_UNKEPT = "a comparison of a trace that no single `eval` gave", Some("TST-16"), None;
     COMPREHENSION_COLLECTION = "a list comprehension over a collection in a graph", Some("EXPR-17"), None;
@@ -117,7 +117,6 @@ hgl_lower::refusal_catalogue! {
     TRACE_CHANGE = "a change in a trace that is not written out", Some("TST-5"), None;
     TRACE_DELTA = "a delta in a trace", Some("TST-5"), None;
     TRACE_KEPT = "a kept trace as an input of the type `{}`", Some("TST-16"), None;
-    TRACE_REAL_TIME = "a trace that is worked out beside a `run` in real time", Some("RUN-3"), None;
     TRACE_TIME = "a nonliteral time of a trace", Some("TST-7"), None;
     TRACE_TIME_PAST = "a time of a trace past the year 9999", Some("TYPE-2"), None;
     TRACE_TYPE = "a trace of the type `{}`", Some("TST-5"), None;
