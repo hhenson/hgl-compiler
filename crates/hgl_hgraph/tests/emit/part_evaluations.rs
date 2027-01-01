@@ -309,42 +309,61 @@ fn lending_node(ty: &str, body: &str, named: bool) -> String {
         .to_string()
 }
 
+/// C++ without its indent, its empty lines and its `#line`s.
+fn unplaced(text: &str) -> String {
+    let lines = text.lines().map(str::trim);
+    let lines = lines.filter(|line| !line.is_empty() && !line.starts_with("#line "));
+    lines.map(|line| format!("{line}\n")).collect()
+}
+
 /// FN-15, EXPR-2, ERR-17.3: a provider writes through the endpoint that it is
 /// given, so a call whose arguments are kept in order holds it by a reference
 /// that is not `const`, before the arguments after it. One that only reads has
-/// a `const` one (TIME-9).
+/// a `const` one (TIME-9). `lent_outputs_tests.cpp` of the runtime compiles the nodes
+/// that write, and runs them.
 #[test]
 fn a_lent_output_kept_in_order_can_be_written() {
     const WHOLE: &str = "out = 1\n        set_both(out, x // y, y // x)";
     const PART: &str = "out[0] = 1\n        set_both(out[0], x // y, y // x)";
     const READ: &str = "out = 1\n        if seen(out, x // y, y // x) { out = 2 }";
+    let compiled = unplaced(hgl_test_paths::fixture!(
+        "runtime/hgraph/tests/lent_outputs.inc"
+    ));
     let (writes, reads) = ("auto&& argument_", "const auto& argument_");
-    let mut nodes = Vec::new();
-    for (ty, body, view, held, call) in [
-        ("i64", WHOLE, "out_;", writes, "fn_set_both"),
+    for (ty, body, view, case) in [
+        ("i64", WHOLE, "out_", Some("whole")),
         (
-            "list<i64, 2>",
+            "tuple<i64, i64>",
             PART,
-            "::hglrt::child(out_, 0",
-            writes,
-            "fn_set_both",
+            "::hglrt::child<0>(out_)",
+            Some("part"),
         ),
-        ("i64", READ, "out_;", reads, "fn_seen"),
+        ("i64", READ, "out_", None),
     ] {
+        let (held, call) = match case {
+            Some(_) => (writes, "::hglrt::fn_set_both(argument_"),
+            None => (reads, "::hglrt::fn_seen(argument_"),
+        };
         // With source positions, and without them.
-        for named in [true, false] {
-            nodes.push((lending_node(ty, body, named), view, held, call));
+        for (named, suffix) in [(true, "_with_positions"), (false, "")] {
+            let node = lending_node(ty, body, named);
+            // Short lines, as a test's log cuts a long one.
+            let shown = unplaced(&node).replace("; ", ";\n");
+            assert!(node.contains(held), "no `{held}` in\n{shown}");
+            assert_eq!(node.contains(reads), case.is_none(), "{shown}");
+            let given = format!(" = {view};");
+            let integer = "const ::hgraph::Int argument_";
+            // `x // y`, and then `y // x`.
+            let (x, y) = ("(x_hgl)", "(y_hgl)");
+            super::in_order(&node, &[held, &given, integer, x, y, integer, y, x, call]);
+            if let Some(case) = case {
+                let written = format!("namespace {case}{suffix}\n{{\n{}}}\n", unplaced(&node));
+                assert!(
+                    compiled.contains(&written),
+                    "lent_outputs.inc has another `{case}{suffix}` than\n{shown}"
+                );
+            }
         }
-    }
-    let all: String = nodes.iter().map(|(node, ..)| node.as_str()).collect();
-    for (node, view, held, call) in &nodes {
-        assert!(node.contains(held), "no `{held}` in a node of\n{all}");
-        let (given, called) = (format!(" = {view}"), format!("::hglrt::{call}(argument_"));
-        let integer = "const ::hgraph::Int argument_";
-        // `x // y`, and then `y // x`.
-        let (x, y) = ("(x_hgl", "(y_hgl");
-        super::in_order(node, &[held, &given, integer, x, y, integer, y, x, &called]);
-        assert_eq!(node.contains(reads), *held == reads, "{node}");
     }
 }
 

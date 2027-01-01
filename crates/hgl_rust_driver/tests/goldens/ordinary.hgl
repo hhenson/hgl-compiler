@@ -129,4 +129,25 @@ test handlers_use_them {
     assert eval capped([7, 70]) == [7, 10]
 }
 
-# eval-run: compiler, 6 tests: ordinary structs, collections, nullable values and computed constants, by one record for both targets
+# GEN-3, GEN-8c, OPS-12, UNIT-8: what is compared while the program is compiled has the
+# answer of the `compare_` that it selects: in a generic argument with the default of an
+# option that is left out, and in a `requires` (#5750).
+struct Ranked {
+    label: str
+    rank: i64
+}
+impl const fn compare_(lhs: Ranked, rhs: Ranked, bias: i64? = 1) -> CmpResult =>
+    if bias == null { .less } else { lhs.rank <=> rhs.rank }
+const ONE: Ranked = Ranked(label: "one", rank: 1)
+const FIRST: Ranked = Ranked(label: "first", rank: 1)
+const fn flag<const b: bool>() -> bool => b
+const fn alike<const a: Ranked, const b: Ranked>() -> bool requires a == b => true
+
+test constants_are_compared_when_compiled {
+    assert ONE == FIRST
+    assert flag<(ONE == FIRST)>()
+    assert !flag<(ONE != FIRST)>()
+    assert alike<ONE, FIRST>()
+}
+
+# eval-run: compiler, 7 tests: ordinary structs, collections, nullable values and computed constants, by one record for both targets
