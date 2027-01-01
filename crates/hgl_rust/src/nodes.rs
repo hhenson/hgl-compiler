@@ -179,12 +179,12 @@ pub(crate) fn write(
     // FN-16. They read the connections of the inputs, so they are no endpoints of their own.
     writer.followed = writer.follow(node);
     for followed in std::mem::take(&mut writer.followed) {
-        if inputs.len() == 12 {
+        if inputs.len() == MOST_INPUTS {
             let what =
                 "a node with more than twelve inputs, those that it designates counted again";
             writer.decline(followed.at, what);
         }
-        if followed.keyed && inputs.len() < 12 {
+        if followed.keyed && inputs.len() < MOST_INPUTS {
             passive |= 1 << inputs.len();
         }
         inputs.push(followed.ty.clone());

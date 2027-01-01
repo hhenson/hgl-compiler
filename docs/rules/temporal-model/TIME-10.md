@@ -111,6 +111,8 @@ hgl-rust: partial
 - A member of a `map` that follows one part of its entry does not hear of it again where
   another walk at the same time edits only a sibling (TIME-3, CTRL-13, #5261).
   So too where the member that gives the entry puts it together from parts (#5267).
+  Nor does a reader of a part selected by key, where that walk edits a sibling or another
+  entry, or gives the same key again (#5628).
   Tested in `graph::rewalk`.
 - A generated `ref` parameter is asked for its reference alone, and wakes its node by that alone. A branch, a
   member of a `map` and a step of a `reduce` keep the reference that a connection of the graph around follows

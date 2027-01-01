@@ -246,6 +246,7 @@ test sink_retention {
     assert raises("numeric.division_by_zero") {
         eval checked(price: [2, 0])
     }
+    assert eval kept_inputs(ids: [{1, 2}], quote: [Level(bid: 1.0, ask: 2.0)], price: [2, 3]) == [2, 3]
 }
 
 /** The longest list so far: a `cache` is worked out again on a restart. */
@@ -500,6 +501,13 @@ fn retain<T>(input: T) { when modified([]) { } }
 
 fn checked(price: i64) -> i64 {
     retain(checked_price(price))
+    return price
+}
+
+# GEN-2, FN-3. The sink has an instance for a set and for a struct too.
+fn kept_inputs(ids: set<i64>, quote: Level, price: i64) -> i64 {
+    retain(ids)
+    retain(quote)
     return price
 }
 

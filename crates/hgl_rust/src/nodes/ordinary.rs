@@ -103,7 +103,7 @@ impl Writer<'_> {
     /// The Rust place of a value whose part is read: a local by its name, and a part of
     /// one by the way to it, so that nothing else is copied.
     pub(super) fn held_value(&mut self, value: &Value, depth: usize) -> String {
-        if let Some(of) = &value.member
+        if let Some(of) = value.member()
             && let Step::Member(place) = of.step
             && matches!(self.repr(&of.of.ty), Some(Repr::Parts(parts)) if place < parts.len())
         {

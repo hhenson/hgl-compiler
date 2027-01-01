@@ -139,7 +139,8 @@ impl Statement {
     }
 
     /// What it does: the plan of one that stays typed, where it has one.
-    fn action(&self) -> &StatementKind {
+    /// A target asks this, and not where lowering keeps the plan.
+    pub fn action(&self) -> &StatementKind {
         match (&self.kind, &self.plan) {
             (StatementKind::Typed(_), Some(plan)) => plan,
             (kind, _) => kind,

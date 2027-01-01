@@ -34,6 +34,7 @@ use crate::composites::{PATH, member, nullable_scalar};
 use crate::graphs::{CMP, single_type, text_payload};
 use crate::names;
 use crate::program::place;
+use crate::roles::MOST_INPUTS;
 
 /// The field of a piece that says which of its followed inputs the result names, by the
 /// number of that input from 1. It is 0 where the result names something else, or nothing.
@@ -143,7 +144,10 @@ impl Writer<'_> {
                     (Some(extent), Type::List { element, .. }) => {
                         let wires = (0..*extent).map(|nth| format!("{wire}[{nth}]"));
                         // One more than a node can have is enough to refuse it.
-                        Ok((wires.take(13).collect(), Some((**element).clone())))
+                        Ok((
+                            wires.take(MOST_INPUTS + 1).collect(),
+                            Some((**element).clone()),
+                        ))
                     }
                     _ => Err("a designation of a position of this list"),
                 },
