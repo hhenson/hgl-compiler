@@ -1809,7 +1809,7 @@ const fn call() -> i64 => pick([1])
 }
 
 /// LEX-9: run is reserved and cannot name the test function.
-/// TIME-1: guard the child read itself.
+/// TIME-1: all_valid admits the dictionary but leaves key presence to runtime.
 /// GEN-5f, GEN-5k, ERR-12, ERR-14, ERR-15: count each implicit
 /// read at its own round, including a nullable success.
 #[test]
@@ -1819,7 +1819,7 @@ fn a_nullable_result_place_and_a_nullable_success_avoid_reads() {
 impl const fn look(x: result<i64, error>?) -> str => "whole"
 impl const fn look(x: i64) -> str => "read"
 fn probe(d: dict<str, i64>) -> str {
-    when valid(d["a"]) { return look(d["a"]) }
+    when all_valid(d) { return look(d["a"]) }
 }
 operator take<X>(x: X) -> str
 impl const fn take<T>(x: T?) -> str => "whole"
