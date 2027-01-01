@@ -19,6 +19,7 @@
 //! of the program's.
 
 use super::*;
+use crate::type_facts::mentions_any;
 
 /// The private operator of core that asks it.
 const SELECTS_CORE_COMPARE: &str = "selects_core_compare";
@@ -55,10 +56,14 @@ impl<'a> Typer<'a> {
             return Some(true);
         }
         // GEN-7: another candidate can answer for an instance of an open
-        // type, so a body knows this only where its `requires` states it.
+        // type, or of an open size in one, `list<Lot, N>`, so a body knows
+        // this only where its `requires` states it. GEN-7b takes core's
+        // general candidate as callable there, which does not say that each
+        // instance selects it.
         let open = |argument: &Argument| match argument {
-            Argument::Type(ty) => !whole(ty) || names_parameter(ty),
-            _ => false,
+            Argument::Type(ty) => !whole(ty) || names_parameter(ty) || mentions_any(ty),
+            Argument::Constant(constant) => constant.value.names_where(&|_| true),
+            Argument::NoResult => false,
         };
         if taken.generics.iter().any(open) {
             return None;

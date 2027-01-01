@@ -315,7 +315,7 @@ hgl-rust: partial
 analyser: partial
 
 - `==` and `!=` of two constants typed as one abstract struct compare the concrete structs they hold, at any depth (GEN-8c, `constant_comparisons`, SDK `demo.constant_comparisons`, #5275).
-- Core can ask whether the `compare_` that a type selects is its own (#5378). It declares the private `operator selects_core_compare<T>(value: T) -> bool`, whose one candidate `requires compare_(T, T) -> CmpResult`, and writes `selects_core_compare(T)` or its `!` in a `requires`. The answer is of the type itself, not of its parts, and a body knows it of an open `T` only where its own `requires` states it. Unit: `values/candidates/core_comparison`. Tests: `analyser_calls` `core_comparison`, with the operator added to the pinned core.
+- Core can ask whether the `compare_` that a type selects is its own (#5378). It declares the private `operator selects_core_compare<T>(value: T) -> bool`, whose one candidate `requires compare_(T, T) -> CmpResult`, and writes `selects_core_compare(T)` or its `!` in a `requires`. The answer is of the type itself, not of its parts, and a body knows it of an open `T`, or of a type with an open size such as `list<Lot, N>`, only where its own `requires` states it. Unit: `values/candidates/core_comparison`. Tests: `analyser_calls` `core_comparison`, with the operator added to the pinned core.
 - Left: core declares and uses it for `==` with a tolerance (hgl_core#718), and that `==` of two values typed as one abstract struct (#5378).
 - Left: their `<=>` and order as a generic argument, which report `generic.argument_constant` where the compiler does not work them out.
 
