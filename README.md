@@ -236,8 +236,8 @@ and uses CMake and Ninja. See
 before anything is read, with `error: invalid value 'unknown' for
 '--target <TARGET>'` and the values it takes, and status 2.
 
-This source tree writes for hgraph 0.9.41 (`HGRAPH_TAG`), locked to public
-commit `c1fd3d24781cabf96e0528163e1f466497c14ebf` (`HGRAPH_COMMIT`), whose
+This source tree writes for hgraph 0.9.46 (`HGRAPH_TAG`), locked to public
+commit `4e7c87cc45c9d6ee015563eee3044386629a0e4c` (`HGRAPH_COMMIT`), whose
 files' tree is `HGRAPH_SOURCE_TREE`. `scripts/provision-hgraph-sdk.sh` builds
 its C++ SDK without Arrow from that commit, and records the tag and commit in
 the SDK's `hgl-sdk.txt`; `hgl`, the runtime library's build and a release

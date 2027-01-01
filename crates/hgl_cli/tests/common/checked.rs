@@ -1053,7 +1053,13 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
         .output()
         .expect("the hgl binary runs");
     let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
-    let problems = unexpected_results(&output);
+    let mut problems = unexpected_results(&output);
+    // A test that the target declines makes the status 2.
+    let declined = output.lines().any(|line| line.starts_with("not run "));
+    let expected = if declined { 2 } else { 0 };
+    if ran.status.code() != Some(expected) {
+        problems.push(format!("{}, not exit status {expected}", ran.status));
+    }
     if problems.is_empty() {
         return problems;
     }

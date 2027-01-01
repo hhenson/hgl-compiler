@@ -22,6 +22,12 @@ fn a_dictionary_or_list_out_is_read() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     for name in [
         "a_dictionary_out",
         "keys_accumulate_apart",
