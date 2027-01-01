@@ -653,6 +653,32 @@ fn shared_names_keep_their_own_meaning() {
     record(scratch().path(), &SHARED_NAMES);
 }
 
+/// ERR-14, TYPE-11, TYPE-16g: of a window of nullable values, no departure is a failed read
+/// (0), a null that left is no change (1), and a number that left is one (2).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_null_that_left_a_window_is_no_change() {
+    let source = "module m\n\
+        fn pair(x: i64?) -> rolling_window<i64?, 2, 1> { when { return x } }\n\
+        fn left(w: rolling_window<i64?, 2, 1>) -> i64 {\n\
+            when modified(w) {\n\
+                let gone: result<delta<i64?>?, error> = removed_value(w)\n\
+                if is_ok(gone) {\n\
+                    if gone.value == null { return 1 }\n\
+                    return 2\n\
+                }\n\
+                return 0\n\
+            }\n\
+        }\n\
+        fn departures(x: i64?) -> i64 => left(pair(x))\n\
+        test each { assert eval departures([null, 7, 8, 9]) == [0, 0, 1, 2] }\n";
+    let made = record(scratch().path(), &[("m.hgl", source)]);
+    assert!(
+        made.ends_with("cell 0 0\ncell 1 0\ncell 2 1\ncell 3 2\nended\npassed\n"),
+        "{made}"
+    );
+}
+
 /// CRUN-2, CRUN-3, CEVAL-2: the last admissible cycle publishes. A
 /// replay that starts at the exclusive bound publishes nothing.
 #[test]

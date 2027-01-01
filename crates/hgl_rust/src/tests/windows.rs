@@ -138,6 +138,42 @@ fn change(w: rolling_window<i64?, 2>) -> bool {
     assert_eq!(text.matches(widened).count(), 1, "{text}");
 }
 
+/// ERR-14, TYPE-11, TYPE-16g. What left a window is a value: its null is no change, where the
+/// null that arrived is one that was published.
+#[test]
+fn a_checked_departure_is_widened_from_its_value() {
+    let (text, said) = module(
+        "module m
+fn wider(w: rolling_window<i64, 2>) -> bool {
+    when modified(w) {
+        let gone: result<i64?, error> = removed_value(w)
+        return is_ok(gone)
+    }
+}
+fn arrival(w: rolling_window<i64?, 2>) -> bool {
+    when modified(w) {
+        let got: result<delta<i64?>?, error> = delta_value(w)
+        return is_ok(got)
+    }
+}
+fn departure(w: rolling_window<i64?, 2>) -> bool {
+    when modified(w) {
+        let gone: result<delta<i64?>?, error> = removed_value(w)
+        return is_ok(gone)
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for read in [
+        "w.removed_value(crate::at(4)).cloned().map(|temp3| Some(temp3)))",
+        "w.delta_value(crate::at(10)).cloned().map(|temp3| Some(temp3)))",
+        "w.removed_value(crate::at(16)).cloned().map(|temp3| (temp3).map(|temp3| Some(temp3))))",
+    ] {
+        assert_eq!(text.matches(read).count(), 1, "{read}\n{text}");
+    }
+}
+
 /// FN-12. A fixed list inside a tuple uses a row in the window and a
 /// vector in ordinary code. Counting in place needs no conversion.
 #[test]

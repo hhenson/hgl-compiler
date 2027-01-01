@@ -114,7 +114,17 @@ impl Writer<'_> {
                 let at = place(self.lowered, self.module, value.at);
                 let read = format!("{}.{method}({at}).cloned()", self.view(*local));
                 if checked {
-                    let read = self.widened(read, *local, value);
+                    // TYPE-11, TYPE-16g. What arrived is the change of the window, which a null
+                    // is too. What left is a value, whose null is no change.
+                    let held = match self.bindings[*local].ty.omission_removed() {
+                        Type::RollingWindow { value, .. }
+                            if matches!(op, ResultOp::Departure(_)) =>
+                        {
+                            (**value).clone()
+                        }
+                        window => Type::delta(window.clone()),
+                    };
+                    let read = self.widened(read, &held, value);
                     format!("{OUTCOME}::from({read})")
                 } else {
                     format!("{read}?")
