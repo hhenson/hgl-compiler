@@ -189,10 +189,17 @@ pub(crate) fn end(
     let mut first = Ok(());
     for &seq in plan.stops[..started].iter().rev() {
         cx.node = seq;
+        let failed = given.failed_stops();
         let stop = || answer(plan.records.call(seq, Job::Stop(frame.again(), &mut cx)));
         let stopped = caught(stop)
             .unwrap_or_else(|said| Err(panicked(plan, said, seq, Phase::Stop)))
             .map_err(|failure| *failure);
+        // A failure from a graph inside the node is counted there.
+        if let Err(failure) = &stopped
+            && given.failed_stops() == failed
+        {
+            given.stop_failed(failure);
+        }
         first = first.and(stopped);
     }
     first
