@@ -133,6 +133,22 @@ time = "5m"
 parser = "lines"
 needs = ["tool:cargo", "tool:git"]
 
+# The checks that only read source files (#5594). They use no crate of the compiler, so a wrong
+# table or a file that is too long is reported in seconds. The group is their own, so they wait
+# for no other compile.
+[[step]]
+name = "source-checks"
+compile = "check"
+run = "cargo test --locked -p hgl_source_checks"
+cargo_group = "source-checks"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 2048
+memcap_gb = 4
+time = "10m"
+parser = "cargo"
+needs = ["tool:cargo"]
+
 [[step]]
 name = "fmt"
 compile = "check"

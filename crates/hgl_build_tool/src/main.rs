@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode, Output};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use hgl_source_checks::file_length;
 
 mod accepted;
 mod analyser_layers;
@@ -15,7 +16,6 @@ mod core_target;
 #[cfg(all(test, unix))]
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
-mod file_length;
 mod launch;
 mod list_checks;
 mod packed;

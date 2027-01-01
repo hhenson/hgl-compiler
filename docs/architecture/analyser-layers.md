@@ -25,7 +25,7 @@ block. The other layers follow, one cut at a time (#3727).
 - `[exceptions]`: each dependency of a unit on a unit in a higher layer, with
   its uses: `[exceptions."from"]`, then `"to" = uses`.
 
-`cargo test -p hgl_analyser --test layers` fails where a file no `mod` reaches
+`cargo test -p hgl_source_checks analyser_layers` fails where a file no `mod` reaches
 has no unit, a unit has no layer, a dependency against the order has no row, or
 a row or a count is not exactly what the source gives. A fall must be written
 down, as in a row of `WRITTEN_FORMS` in `boundary/mod.rs`. Test code is not read.
@@ -145,7 +145,7 @@ and the reviewer checks it.
 1. Move the thing, or its caller, so the user is not below it: a type to the
    layer of its lowest user, a helper down, a caller whose users are all above
    it up. A call a recursion needs is a door.
-2. Run `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`
+2. Run `cargo test -p hgl_source_checks print_table -- --ignored --nocapture`
    and write the `[counts]` and `[exceptions]` it prints. Add a unit to
    `[layers]`; a file that makes a new unit needs its layer.
 3. The totals of rows, uses and each held count fall, or the change is refused.

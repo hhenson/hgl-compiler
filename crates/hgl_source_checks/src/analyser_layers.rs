@@ -1,12 +1,12 @@
 //! The analyser dependency guard (hgl-compiler#1957, stage 0 of #1951).
 //!
 //! It holds the analyser's module dependencies to a checked table, so the tangle
-//! the review of #1951 measured can only shrink. The table is `layers.toml`, beside
-//! this crate's `Cargo.toml`: each unit (a file, or a family root with its private
+//! the review of #1951 measured can only shrink. The table is
+//! `crates/hgl_analyser/layers.toml`: each unit (a file, or a family root with its private
 //! children) and its layer, and each dependency of a unit on a unit in a higher
 //! layer, with its number of uses. The test fails where a file has no unit, a unit
 //! has no layer, a dependency against the order has no row, or a row or a count is
-//! not exactly what was found. It changes no source under `src`.
+//! not exactly what was found. It changes no source.
 //!
 //! The command `check-analyser-layers` of `hgl_build_tool` holds the totals to fall
 //! against the base's table. The page `docs/architecture/analyser-layers.md` says
@@ -18,18 +18,12 @@
 //! them and tests them on small sources written in the test itself.
 //!
 //! To write a table after a change, run
-//! `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture`.
+//! `cargo test -p hgl_source_checks print_table -- --ignored --nocapture`.
 
-// The steps live in `tests/layers/`: a file directly in `tests/` would be a test of its own.
-#[path = "layers/measure.rs"]
 mod measure;
-#[path = "layers/model.rs"]
 mod model;
-#[path = "layers/resolve.rs"]
 mod resolve;
-#[path = "layers/table.rs"]
 mod table;
-#[path = "layers/walk.rs"]
 mod walk;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,7 +147,7 @@ fn receiver_methods(files: &BTreeMap<String, String>) -> BTreeSet<String> {
 
 /// The crates the analyser depends on, and the methods those of this workspace define.
 fn foreign() -> Foreign {
-    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
+    let manifest = crate::workspace("crates/hgl_analyser");
     let text = std::fs::read_to_string(manifest.join("Cargo.toml")).expect("Cargo.toml");
     let cargo: toml::Table = text.parse().expect("Cargo.toml is TOML");
     let mut foreign = Foreign {
@@ -194,9 +188,9 @@ fn both_crates(manifest: &Path) -> BTreeMap<String, String> {
 
 /// The real analyser against the real table.
 fn real() -> (Report, String) {
-    let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
+    let manifest = crate::workspace("crates/hgl_analyser");
     let table = std::fs::read_to_string(manifest.join("layers.toml")).expect("layers.toml");
-    (guard(&both_crates(manifest), &table, &foreign()), table)
+    (guard(&both_crates(&manifest), &table, &foreign()), table)
 }
 
 #[test]
@@ -206,7 +200,7 @@ fn the_analyser_matches_its_layer_table() {
         report.problems.is_empty(),
         "crates/hgl_analyser/layers.toml ({} differences)\n{}\n\
          Lower a dependency, or write the fall down; a rise needs the owner. \
-         `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture` \
+         `cargo test -p hgl_source_checks print_table -- --ignored --nocapture` \
          prints the sections to write.",
         report.problems.len(),
         report.problems.join("\n")

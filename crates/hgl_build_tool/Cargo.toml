@@ -21,6 +21,7 @@ hgl_parser.workspace = true
 hgl_source.workspace = true
 hgl_release_notes = { path = "../hgl_release_notes" }
 hgl_runner.workspace = true
+hgl_source_checks = { path = "../hgl_source_checks" }
 hgl_stamp_and_path.workspace = true
 hgl_test_paths.workspace = true
 clap.workspace = true

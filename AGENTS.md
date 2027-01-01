@@ -63,6 +63,8 @@
   unit tests and `cargo test --locked -p hgl_analyser --test PROGRAM` for
   each relevant integration program (for example `analyser_calls` for calls).
   See `crates/hgl_analyser/Cargo.toml` and `crates/hgl_analyser/tests/`.
+- Run `cargo test -p hgl_source_checks` first: it only reads source and ends in
+  seconds. Put a new check that only reads source there.
 - Also run `cargo run -p hgl_build_tool -- check-source-lists` and the cases
   named in the issue before each Ready. The source checks need no Git store.
   Report unavailable checks and unrelated failures in Ready.

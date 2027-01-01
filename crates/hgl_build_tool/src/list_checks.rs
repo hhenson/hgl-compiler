@@ -1,7 +1,8 @@
 //! `check-lists`: every check of a hand-kept count or list, in one run
 //! (hgl-compiler#2694).
 //!
-//! Name each test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
+//! A check that only reads source files is a test of `hgl_source_checks`, which no
+//! list names (#5594). Name each other test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
 //! these early, including ignored tests. The tester runs the same tests from
 //! packed programs in a step that each long step needs (#3954). Automatic
 //! checks compare the analyser's layer table and release notes with the merge
@@ -55,30 +56,8 @@ struct Check {
 const STATIC: &[Check] = &[
     Check {
         krate: "hgl_engine",
-        program: Program::Lib,
-        tests: &[
-            "memory::tests::the_module_is_at_most_1070_lines",
-            "memory::tests::registrations_are_at_most_150_lines",
-            "memory::tests::unsafe_stays_in_memory_and_stored",
-        ],
-    },
-    Check {
-        krate: "hgl_engine",
         program: Program::Test("types"),
         tests: &["shared_value_pairs"],
-    },
-    Check {
-        krate: "hgl_net",
-        program: Program::Test("layers"),
-        tests: &[
-            "each_layer_names_only_those_below_it",
-            "the_table_has_every_layer",
-        ],
-    },
-    Check {
-        krate: "hgl_analyser",
-        program: Program::Test("layers"),
-        tests: &["the_analyser_matches_its_layer_table"],
     },
     Check {
         krate: "hgl_analyser",
@@ -118,7 +97,6 @@ const STATIC: &[Check] = &[
         tests: &[
             "analyser_layers::tests::the_checked_in_table_reads",
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
-            "file_length::workspace_crates_fit_within_limit",
             "list_checks::long_steps_need_the_list_checks",
             "list_checks::pull_request_steps_use_their_own_pack",
             "list_checks::no_sdk_case_is_in_both_lists",
@@ -187,11 +165,6 @@ const STATIC: &[Check] = &[
         tests: &["documents::every_checked_document_has_an_ignored_test"],
     },
     Check {
-        krate: "hgl_cli",
-        program: Program::Test("target_boundary"),
-        tests: &["cli_sources_do_not_name_target_dependencies"],
-    },
-    Check {
         krate: "hgl_diagnostics",
         program: Program::Test("catalogue"),
         tests: &[
@@ -208,11 +181,6 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_format",
-        program: Program::Test("dependencies"),
-        tests: &["the_formatter_uses_only_the_crates_below_it"],
-    },
-    Check {
-        krate: "hgl_format",
         program: Program::Test("corpus"),
         tests: &["std_keeps_its_program_at_each_width"],
     },
@@ -225,11 +193,6 @@ const STATIC: &[Check] = &[
         krate: "hgl_hgraph",
         program: Program::Test("fixture_list"),
         tests: &["eval_run_fixtures_are_marked"],
-    },
-    Check {
-        krate: "hgl_hgraph",
-        program: Program::Test("graph_boundary"),
-        tests: &["graph_form_reads_match_the_table"],
     },
     Check {
         krate: "hgl_hgraph",
@@ -286,11 +249,6 @@ const STATIC: &[Check] = &[
             "natives::tests::every_rust_body_has_one_operation",
             "natives::tenors::each_native_has_edges_and_seeded_cases",
         ],
-    },
-    Check {
-        krate: "hgl_rust",
-        program: Program::Test("boundary"),
-        tests: &["no_source_reads_an_expression_or_a_callee"],
     },
     Check {
         krate: "hgl_rust",
@@ -513,7 +471,6 @@ fn run_cargo(mut command: Command, checks: &[Check], options: &[OsString]) -> Re
 fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
-        "hgl_net" => root.join("runtime/rust/net"),
         _ => root.join("crates").join(krate),
     }
 }
@@ -561,7 +518,7 @@ fn static_tests_are_those_of_the_one_program() {
     assert!(analyser.contains(&"corpus::the_conformance_rejections_are_rejected_as_annotated"));
     let parser = static_tests("hgl_parser-test-corpus");
     assert_eq!(parser, ["the_specification_corpus_parses_cleanly"]);
-    assert!(static_tests("rust-lib-hgl_engine").len() > 1);
+    assert_eq!(static_tests("rust-test-types"), ["shared_value_pairs"]);
     assert!(static_tests("hgl_parser-doc-hgl_parser").is_empty());
 }
 

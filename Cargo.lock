@@ -411,6 +411,7 @@ dependencies = [
  "hgl_release_notes",
  "hgl_runner",
  "hgl_source",
+ "hgl_source_checks",
  "hgl_stamp_and_path",
  "hgl_test_host",
  "hgl_test_paths",
@@ -535,7 +536,6 @@ dependencies = [
  "hgl_parser",
  "hgl_source",
  "hgl_test_paths",
- "toml",
  "walkdir",
 ]
 
@@ -631,9 +631,6 @@ name = "hgl_net"
 version = "2026.12.18"
 dependencies = [
  "hgl_alloc_count",
- "hgl_test_paths",
- "proc-macro2",
- "syn",
 ]
 
 [[package]]
@@ -721,7 +718,6 @@ dependencies = [
  "hgl_source",
  "hgl_test_paths",
  "hgl_value_rules",
- "proc-macro2",
  "toml",
 ]
 
@@ -749,6 +745,18 @@ dependencies = [
 [[package]]
 name = "hgl_source"
 version = "2026.12.18"
+
+[[package]]
+name = "hgl_source_checks"
+version = "2026.12.18"
+dependencies = [
+ "hgl_test_paths",
+ "petgraph",
+ "proc-macro2",
+ "syn",
+ "toml",
+ "walkdir",
+]
 
 [[package]]
 name = "hgl_stamp_and_path"

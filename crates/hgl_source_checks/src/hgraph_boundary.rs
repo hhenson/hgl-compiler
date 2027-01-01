@@ -81,14 +81,20 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     ("composites/construction.rs", 70, 27),
 ];
 
+/// What [`reads`] counts.
 #[derive(Clone, Copy)]
-enum Access {
+pub(crate) enum Access {
+    /// Paths that start at one of these names.
     Path(&'static [&'static str]),
+    /// Calls of `.typed()`.
     TypedValue,
+    /// The two assertions of `Stmt`.
     Assertion,
 }
 
-fn reads(stream: TokenStream, access: Access) -> usize {
+/// How often `stream` has `access`, in macro bodies too. Comments and literals
+/// are no such tokens.
+pub(crate) fn reads(stream: TokenStream, access: Access) -> usize {
     let tokens: Vec<_> = stream.into_iter().collect();
     let nested: usize = tokens
         .iter()
@@ -122,7 +128,7 @@ fn reads(stream: TokenStream, access: Access) -> usize {
 
 #[test]
 fn graph_form_reads_match_the_table() {
-    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src/emit");
+    let root = crate::workspace("crates/hgl_hgraph/src/emit");
     for (forms, access) in [
         (TYPED_VALUES, Access::TypedValue),
         (ASSERTIONS, Access::Assertion),
