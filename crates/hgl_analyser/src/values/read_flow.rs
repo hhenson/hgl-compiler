@@ -148,6 +148,27 @@ pub(super) struct Flow {
     /// Whether it rules out every combination, so that what it lists
     /// authorizes nothing (GEN-3b.5).
     nothing_left: bool,
+    /// The one side of an `||` of the `requires` that a use is judged by
+    /// (GEN-7b, GEN-7c). A reading kept under another is none of this one.
+    side: Option<SourceUse>,
+    /// What is assumed of an entry of a type pack in that trial (GEN-10h).
+    entry_sides: Vec<EntrySide>,
+}
+
+/// GEN-7b, condition 2: one side of an `||` within an `each`, assumed of one
+/// entry of the pack and of no other.
+#[derive(Clone, PartialEq)]
+#[cfg_attr(debug_assertions, derive(Debug))]
+pub(super) struct EntrySide {
+    /// The entry, as a use names its type.
+    pub(super) entry: Type,
+    /// The name that the `each` binds, and where.
+    pub(super) name: String,
+    pub(super) bound: Location,
+    /// Whether the name is a type, and not a key.
+    pub(super) of_types: bool,
+    /// The body of the `each` with that side alone.
+    pub(super) body: SourceUse,
 }
 
 /// One combination of what a `requires` leaves for the parameters it bounds,
@@ -882,6 +903,23 @@ impl Flow {
     pub(super) fn state_trials(&mut self, stated: Option<Vec<Vec<Trial>>>) {
         self.nothing_left = stated.is_none();
         self.stated_trials = stated.unwrap_or_default().into();
+    }
+
+    /// Judges by one side of the `requires`, and by what it says of an entry
+    /// (GEN-7b, GEN-7c), until the reading is taken back.
+    pub(super) fn assume_side(&mut self, side: Option<SourceUse>, entries: Vec<EntrySide>) {
+        self.side = side;
+        self.entry_sides = entries;
+    }
+
+    /// The side of the `requires` that is being tried.
+    pub(super) fn side(&self) -> Option<&SourceUse> {
+        self.side.as_ref()
+    }
+
+    /// What is assumed of an entry of a type pack.
+    pub(super) fn entry_sides(&self) -> &[EntrySide] {
+        &self.entry_sides
     }
 
     /// Sets the exact relationships used to check conversions (GEN-7d).

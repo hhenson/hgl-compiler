@@ -11,8 +11,8 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 use hgl_lower::types::{
-    ancestors, argument_marks_omission, holds_atomic, holds_itself, holds_window, is_nullable_any,
-    property_type, structs_in, visit_structs, walk_types,
+    ancestors, argument_marks_omission, holds_atomic, holds_itself, holds_window, is_nullable,
+    is_nullable_any, property_type, structs_in, visit_structs, walk_types,
 };
 
 use crate::emit::Emitter;
@@ -335,6 +335,7 @@ fn template_arguments(
     {
         return None;
     }
+    let bindings = read.single_arguments(arguments);
     // Each of a pack's arguments is a C++ template argument, written as
     // the pack's own parameter would be, and one that is a pack the
     // template passes on is all its types.
@@ -354,13 +355,16 @@ fn template_arguments(
                 })
             }
             GenericArgument::NoResult => None,
-            GenericArgument::Constant(constant) => {
-                constant_argument(program, &constant.value, &generic.kind, queries)
-            }
+            GenericArgument::Constant(constant) => match &generic.kind {
+                GenericKind::Value(ty @ Type::Parameter { .. }) => {
+                    let ty = program.checked_layout_type(ty, &bindings);
+                    dependent_argument(program, &constant.value, ty, queries)
+                }
+                kind => constant_argument(program, &constant.value, kind, queries),
+            },
         })
         .collect();
     let mut written = written?;
-    let bindings = read.single_arguments(arguments);
     for reflected in layout_queries(program, struct_of) {
         let applied = program.checked_layout_query(&reflected, &bindings);
         written.push(type_tag(program, &applied, queries)?);
@@ -839,8 +843,8 @@ fn keeps_windows<'a>(
 /// A constant generic argument of a struct (GEN-8) as a C++ template
 /// argument: an integer, a `bool`, an enum's member, an `f64` (C++ tells
 /// `-0.0` from `0.0` as a template argument, as TYPE-3 does an argument
-/// by its value, UNIT-13), a compiled `Type` identity (TYPE-18), or a
-/// generic value parameter of the struct being declared or an `i64` worked
+/// by its value, UNIT-13), a compiled `Type` identity (TYPE-18), the tag of
+/// a `str`, a `duration` or a struct (`value_tag`), or a generic value parameter of the struct being declared or an `i64` worked
 /// out from one. `kind` is of the parameter that takes it. `None` for any
 /// other.
 fn constant_argument(
@@ -872,15 +876,24 @@ fn constant_argument(
         | ConstantValue::InstanceTypeQuery { .. }
         | ConstantValue::Boxed(..)
         | ConstantValue::BoxRead(..) => type_tag(program, value, queries),
-        ConstantValue::Str(_) | ConstantValue::Duration(_) => value_tag(program, value),
+        // UNIT-13, GEN-13: a struct constant named in a type is its fields
+        // here, so the name and the fields written out give one tag.
+        ConstantValue::Str(_) | ConstantValue::Duration(_) | ConstantValue::Struct(..) => {
+            value_tag(program, value)
+        }
         // EXPR-7, GEN-5k: a field or entry declared as any already
         // supplies a box. Its index may depend on the enclosing layout.
         value if value.is_box_projection() => type_tag(program, value, queries),
         // UNIT-13: a call returning any already supplies a box.
-        ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box()) => {
+        // One of a struct whose fields are not all known is its name, by
+        // which the analyser tells it from another.
+        ConstantValue::Named { .. } if matches!(kind, GenericKind::Value(ty) if ty.is_any_box() || is_struct(ty)) => {
             value_tag(program, value)
         }
-        ConstantValue::Null if matches!(kind, GenericKind::Value(ty) if is_nullable_any(ty)) => {
+        ConstantValue::Null
+            if matches!(kind, GenericKind::Value(ty)
+                if is_nullable(ty) && (is_nullable_any(ty) || is_struct(ty))) =>
+        {
             value_tag(program, value)
         }
         ConstantValue::Parameter { name, .. } if queries.is_some() => {
@@ -896,6 +909,80 @@ fn constant_argument(
         }
         _ => None,
     }
+}
+
+/// [`constant_argument`] for a parameter whose type is another parameter of
+/// its struct, the `rate` of `Rated<T, const rate: T>` (GEN-2, GEN-13a). `ty`
+/// is what the application gives that parameter.
+///
+/// The template takes such a value as `auto`, so C++ converts nothing and the
+/// argument has to have the C++ type of `ty` itself: `Rated<f64, 1>` is
+/// `Rated<f64, 1.0>` (EXPR-5). `None` where a template being declared leaves
+/// `ty` open and the value does not already have that type: its `1` may be an
+/// `i64` or an `f64`.
+fn dependent_argument(
+    program: &Program,
+    value: &ConstantValue,
+    ty: Type,
+    queries: Option<&[ConstantValue]>,
+) -> Option<String> {
+    let payload: &Type = match &ty {
+        Type::Nullable(payload) => payload,
+        ty => ty,
+    };
+    let real = *payload == Type::Scalar(hgl_analyser::Scalar::F64);
+    let open = template_argument(payload).is_some();
+    match value {
+        ConstantValue::Parameter { name, at } if queries.is_some() => {
+            let parameter = names::template_parameter(name);
+            match parameter_kind(program, *at)? {
+                GenericKind::Value(declared) if *declared == ty => Some(parameter),
+                // One with no written type may hold the integer it was given.
+                GenericKind::Value(declared) if declared.is_untold() && real && *payload == ty => {
+                    Some(format!("static_cast<::hgraph::Float>({parameter})"))
+                }
+                GenericKind::Value(declared) if declared.is_untold() && (real || open) => None,
+                _ => Some(parameter),
+            }
+        }
+        ConstantValue::Null if is_nullable(&ty) => value_tag(program, value),
+        _ if open => None,
+        ConstantValue::Int(number) if real => Some(format!("({:?})", *number as f64)),
+        ConstantValue::Int(number) => Some(format!(
+            "static_cast<::hgraph::Int>({})",
+            integer_literal(*number)
+        )),
+        value => constant_argument(program, value, &GenericKind::Value(ty), queries),
+    }
+}
+
+/// True where `ty` is a struct or the nullable of one.
+fn is_struct(ty: &Type) -> bool {
+    let ty: &Type = match ty {
+        Type::Nullable(payload) => payload,
+        ty => ty,
+    };
+    matches!(
+        ty,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        }
+    )
+}
+
+/// What the struct that declares a generic parameter at `at` says it takes.
+/// `None` for a parameter of anything but a struct.
+fn parameter_kind(program: &Program, at: Location) -> Option<&GenericKind> {
+    let details = program.modules.iter().flat_map(|module| &module.details);
+    details
+        .filter_map(|detail| match detail {
+            Detail::Struct(read) => Some(&read.generics),
+            _ => None,
+        })
+        .flatten()
+        .find(|generic| generic.at == at)
+        .map(|generic| &generic.kind)
 }
 
 /// An `i64` a struct's template works out from its own generic value
@@ -950,14 +1037,10 @@ fn is_integer(program: &Program, value: &ConstantValue) -> bool {
     use hgl_analyser::hir::{BinaryOperator, UnaryOperator};
     match value {
         ConstantValue::Int(_) => true,
-        ConstantValue::Parameter { at, .. } => program.modules.iter().any(|module| {
-            module.details.iter().any(|detail| {
-                matches!(detail, Detail::Struct(read)
-                    if read.generics.iter().any(|generic| generic.at == *at
-                        && generic.kind
-                            == GenericKind::Value(Type::Scalar(hgl_analyser::Scalar::I64))))
-            })
-        }),
+        ConstantValue::Parameter { at, .. } => {
+            parameter_kind(program, *at)
+                == Some(&GenericKind::Value(Type::Scalar(hgl_analyser::Scalar::I64)))
+        }
         ConstantValue::Unary(UnaryOperator::Negate, operand) => is_integer(program, operand),
         ConstantValue::Binary(
             BinaryOperator::Add
@@ -1019,11 +1102,11 @@ fn type_tag(
     Some(query_parameter(index))
 }
 
-/// TYPE-3, TYPE-8, TYPE-18, FMT-5: an `any`, `str` or `duration` argument has no C++
+/// TYPE-3, TYPE-8, TYPE-18, FMT-5: an `any`, `str`, `duration` or struct argument has no C++
 /// template parameter type of its own, so it is carried as the same
 /// structural tag a `Type` is: its identity, `canonical_value`, which
 /// tells one value from another, and the text FMT-5 writes in a type's
-/// text, `Two<"x, y", "z">` and `Timed<5m>`.
+/// text, `Two<"x, y", "z">`, `Timed<5m>` and `Kept<Pair(a: 1, b: 2.0)>`.
 ///
 /// For an ordinary value only: a temporal value of such a struct is still
 /// declined. The text of a `str` has FMT-5's escapes. Its identity need not:
@@ -1284,9 +1367,12 @@ fn template_head(
             // A value written with no type is a size, or has its kind once
             // resolved (GEN-13): the template takes it as it comes. A `Type`
             // parameter receives a structural `hglrt::type_tag<N>` (TYPE-18),
-            // as a `str` or a `duration` one does (`value_tag`).
+            // as a `str`, a `duration` or a struct one does (`value_tag`).
+            // One of another parameter's type has the type of its argument
+            // (GEN-13a, `dependent_argument`).
             GenericKind::Value(
                 Type::Unknown
+                | Type::Parameter { .. }
                 | Type::TypeValue
                 | Type::Scalar(
                     hgl_analyser::Scalar::Any
@@ -1294,7 +1380,9 @@ fn template_head(
                     | hgl_analyser::Scalar::Duration,
                 ),
             ) => format!("auto {name}"),
-            GenericKind::Value(ty) if is_nullable_any(ty) => format!("auto {name}"),
+            GenericKind::Value(ty) if is_nullable_any(ty) || is_struct(ty) => {
+                format!("auto {name}")
+            }
             GenericKind::Value(
                 ty @ Type::Scalar(
                     hgl_analyser::Scalar::I64
@@ -1375,9 +1463,12 @@ impl Emitter<'_> {
             return;
         };
         // A generic value parameter's type, an enum of another module's
-        // among them, is named where the struct is declared.
+        // among them, is named where the struct is declared. A struct's is
+        // not: its value is a tag (`value_tag`).
         for generic in &read.generics {
-            if let GenericKind::Value(ty) = &generic.kind {
+            if let GenericKind::Value(ty) = &generic.kind
+                && !is_struct(ty)
+            {
                 self.note_types(ty);
             }
         }

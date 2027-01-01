@@ -77,7 +77,9 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-16a: list and dictionary members need their element delta checked
     // when an atomic argument changes how the member is read whole.
     // GEN-10c: a field that forwards the whole pack is recognized by its declared type.
-    ("composites/layouts.rs", 113, 76),
+    // GEN-2, UNIT-13: a struct constant, and a value typed by another parameter, are
+    // written by the type that the template's parameter declares.
+    ("composites/layouts.rs", 113, 83),
     // TYPE-16 starts at 9105421ef (#3585).
     ("composites/construction.rs", 70, 26),
 ];

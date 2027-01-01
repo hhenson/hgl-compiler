@@ -546,7 +546,7 @@ fn a_parameters_uses_agree_and_something_says_what_it_is() {
 /// to a parameter that nothing settles either, is determined by
 /// nothing: structs that only name one another settle no kind.
 #[test]
-fn a_parameter_that_is_only_handed_on_is_unresolved() {
+fn a_parameter_that_is_only_handed_on_is_untold() {
     let checked = module(concat!(
         "struct Node<T> { next: atomic<Node<T>?> = null }\n",
         "struct Ping<T> { pong: atomic<Pong<T>?> = null }\n",
