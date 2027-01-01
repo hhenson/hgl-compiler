@@ -8,7 +8,7 @@
 //! expects, and an error for invalid metadata. The errors annotations
 //! met are kept apart, as expected, and reject nothing.
 
-use hgl_analyser::{ParsedFile, Program};
+use hgl_analyser::{Kept, ParsedFile, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics};
 use hgl_runner::{Analysis, Outcome, check_program};
 use hgl_source::SourceMap;
@@ -50,11 +50,12 @@ pub struct CheckedProgram {
 pub fn check(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     examples: &Diagnostics,
     analysis: Analysis,
 ) -> CheckedProgram {
-    let checked = check_program(sources, files, front_end, examples, analysis);
+    let checked = check_program(sources, files, kept, front_end, examples, analysis);
     let mut diagnostics = checked.surviving;
     for problem in checked.problems {
         // Every problem the runner finds before selecting is in a file;

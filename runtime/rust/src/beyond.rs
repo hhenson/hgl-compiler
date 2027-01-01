@@ -21,6 +21,7 @@ use std::any::Any;
 use crate::composite::{EntryParts, InPlace};
 use crate::flow::Job;
 use crate::memory::{FrameMut, Link, Lower, Stamped, Stored};
+use crate::mesh::Access;
 use crate::piece::Cx;
 use crate::plan::Plan;
 use crate::publications::Report;
@@ -67,6 +68,11 @@ impl<'a, 'c> Seen<'a, 'c> {
 
     pub(crate) fn now(&self) -> Time {
         self.now
+    }
+
+    /// The mesh that the host lies in, if it is at the root of a member (MESH-5).
+    pub(crate) fn mesh(&self) -> Option<&dyn Access> {
+        self.lower.up?.mesh
     }
 
     /// The entry, if it is still there, and whether this walk published it (TIME-3).

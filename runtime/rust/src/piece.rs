@@ -539,14 +539,14 @@ impl<'a, 'c> Reader<'a, 'c> {
 /// of this type.
 pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
 
-/// A `T` as the type of one input, seen beside what it did on this walk where the time of
-/// the cycle does not say that (TIME-3): `None` on the first walk, and where all of it is
-/// new to the reader. There is no value of this type.
-pub(crate) struct ByWalk<T>(PhantomData<fn(T) -> T>);
-
 /// The entry of a member as the type of one input, seen beside the leaves of it that a
 /// later walk edited (CTRL-13). There is no value of this type.
 pub(crate) struct ByLeaf<P>(PhantomData<fn(P) -> P>);
+
+/// A `T` as the type of one input, seen beside what a later walk at the same time told of
+/// it (TIME-3): `None` in place of the news where the stamps say as much. There is no value
+/// of this type.
+pub(crate) struct ByWalk<T>(PhantomData<fn(T) -> T>);
 
 /// The parts of a composite as the type of one input, seen as what this walk did to each:
 /// for a node that gives them on (TIME-3). There is no value of this type.
@@ -556,12 +556,12 @@ pub(crate) struct Published<P>(PhantomData<fn(P) -> P>);
 /// traits of this module.
 mod sealed {
     use super::{
-        ByLeaf, ByWalk, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts,
+        ByLeaf, ByWalk, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, News, Parts,
         Published, Reader, Sources, Stored, Wire, WithKeys,
     };
     use crate::composite::{EntryParts, Group, InPlace, Placed};
     use crate::table::endpoint::{Dict, Key};
-    use crate::views::{Edited, News};
+    use crate::views::Edited;
 
     pub trait Sealed {}
 
@@ -609,45 +609,48 @@ mod sealed {
     single!(T, add, woke);
     single!(WithKeys<T>, add_with_keys, heard);
 
-    /// Writes how an [`Input`] is wired that is seen as the `$of` of one connection beside
-    /// something else of it, and what that is.
+    /// Writes how an [`Input`] is wired that sees one connection of `$whole` beside what
+    /// the walk did to it, and when that wakes the node.
     macro_rules! beside_wired {
-        ($of:ty, |$link:ident, $reader:ident| $beside:expr) => {
-            type Wire = Wire<$of>;
-            type Links = Link<$of>;
+        ($whole:ty) => {
+            type Wire = Wire<$whole>;
+            type Links = Link<$whole>;
 
-            fn wire(wire: Self::Wire, to: &mut Edges<'_>) {
+            fn wire(wire: Wire<$whole>, to: &mut Edges<'_>) {
                 to.add(wire);
             }
 
-            fn link(from: &mut Sources<'_>) -> Self::Links {
+            fn link(from: &mut Sources<'_>) -> Link<$whole> {
                 from.next()
             }
 
-            fn view<'c>($link: &Self::Links, $reader: Reader<'_, 'c>) -> Self::View<'c> {
-                ($reader.view(*$link), $beside)
-            }
-
-            fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+            fn woke(link: &Link<$whole>, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
                 reader.woke(*link, view.0)
             }
         };
     }
 
-    // CTRL-2. Without a report this is the first walk, or all of the input is new to the
-    // reader.
-    impl<T: Stored> Input for ByWalk<T> {
-        type View<'c> = (In<'c, T>, Option<News>);
-        beside_wired!(T, |link, reader| reader
-            .report
-            .map(|report| reader.lower.publication(*link, report)));
-    }
-
     impl<P: Placed> Input for ByLeaf<P> {
         type View<'c> = (In<'c, InPlace<P>>, Edited<'c>);
-        beside_wired!(InPlace<P>, |link, reader| reader
-            .report
-            .and_then(|_| reader.lower.edited(*link)));
+        beside_wired!(InPlace<P>);
+
+        fn view<'c>(link: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            // CTRL-2. Without a report this is the first walk, or all of the entry is new
+            // to the reader.
+            let edited = reader.report.and_then(|_| reader.lower.edited(*link));
+            (reader.view(*link), edited)
+        }
+    }
+
+    impl<T: Stored> Input for ByWalk<T> {
+        type View<'c> = (In<'c, T>, Option<News>);
+        beside_wired!(T);
+
+        fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            let report = reader.report;
+            let told = report.map(|report| reader.lower.publication(*link, report));
+            (reader.view(*link), told)
+        }
     }
 
     impl<T: Stored, const N: usize> Input for Parts<T, N> {
