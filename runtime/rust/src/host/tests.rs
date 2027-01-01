@@ -2,14 +2,16 @@
 //! the middle, a member that starts in the middle of a turn, and how much work a
 //! turn is. What a program sees is in `tests/graph/maps.rs`.
 
+use std::ops::Deref;
+
 use crate::common::keyed::{checked, every_key, moving, one_key};
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{
-    Finds, Hooked, Later, MAP, Pair, SMALL, Sampled, Shown, Silent, Size, dict, drive, hooked,
-    over, random, random_nested, said, value,
+    Finds, Hooked, Later, MAP, Pair, SMALL, Sampled, Shown, Silent, Size, dict, hooked, over,
+    random, random_nested, said, value,
 };
-use crate::trial::{self, Counts};
-use crate::{Dict, In, Join, Wiring};
+use crate::trial::{self, Counts, drive_working};
+use crate::{Dict, In, Join, Wiring, Work};
 
 mod activity;
 mod given;
@@ -123,16 +125,42 @@ fn no_two_members_have_the_same_number() {
     }
 }
 
+/// What the walks of one cycle did: the work that the run counted, and what only a trial
+/// counts.
+#[derive(Clone, Copy, Debug)]
+struct Cycle {
+    members: usize,
+    nodes: usize,
+    filtered: usize,
+    trial: Counts,
+}
+
+/// Rust looks for a field that a `Cycle` has not, such as `told`, in what this gives.
+impl Deref for Cycle {
+    type Target = Counts;
+
+    fn deref(&self) -> &Counts {
+        &self.trial
+    }
+}
+
 /// Runs a graph to its end, and gives for each cycle the change of its result, if
 /// it had one, with what the walks did. `before` is called before each cycle, with its time.
-fn counted<T: Shown>(wiring: Wiring, mut before: impl FnMut(i64)) -> Vec<(String, Counts)> {
+fn counted<T: Shown>(wiring: Wiring, mut before: impl FnMut(i64)) -> Vec<(String, Cycle)> {
     let mut cycles = Vec::new();
+    let mut sofar = Work::default();
     let begins = |time| {
         before(time);
         trial::counts();
     };
-    let ended = drive(wiring, begins, |_, result: In<'_, T>| {
-        let counts = trial::counts();
+    let ended = drive_working(wiring, begins, |work, _, result: In<'_, T>| {
+        let counts = Cycle {
+            members: (work.members_visited - sofar.members_visited) as usize,
+            nodes: (work.evaluated - sofar.evaluated) as usize,
+            filtered: (work.filtered - sofar.filtered) as usize,
+            trial: trial::counts(),
+        };
+        sofar = work;
         let ticked = result.modified() || result.lost();
         let text = if ticked {
             T::change(result)
