@@ -1173,3 +1173,279 @@ fn a_local_hides_a_test_declaration_only_where_it_is_seen() {
     );
     assert_eq!(module("const fn plain() -> i64 => 1\n").summary(), NONE);
 }
+
+// ---- `switch.return_value` ----
+
+/// The constants that the labels of the tests below can name.
+const LABEL_NAMES: &str = "const case: i64 = 7\nconst default: i64 = 3\n";
+
+/// Checks `text` beside [`LABEL_NAMES`].
+#[track_caller]
+fn labels(text: &str) -> common::Checked {
+    lines(&format!("{LABEL_NAMES}{text}"))
+}
+
+/// A node `chosen` whose hook is the one line `switch`.
+fn hook(switch: &str) -> String {
+    format!("fn chosen(x: i64) -> i64 {{\n    when {{\n        {switch}\n    }}\n}}\n")
+}
+
+/// CTRL-6: "the `return` that takes the value is warned of", at the name.
+/// The warning "says that it returns `case`, and suggests that name in
+/// parentheses, with the label as it stands".
+#[test]
+fn a_return_that_reads_in_two_ways_is_warned_of() {
+    for (switch, label, column) in [
+        (
+            "switch x { case 1: return case case -1: return 5 default: return 0 }",
+            "case -1:",
+            35,
+        ),
+        (
+            "switch x { case 1: return case default: return 0 }",
+            "default:",
+            35,
+        ),
+        // LEX-21: a comment separates as a space does.
+        (
+            "switch x { case 1: return/* é */case /* - */ default: return 0 }",
+            "default:",
+            41,
+        ),
+    ] {
+        let marked = format!("{switch} #! warning/switch.return_value CTRL-6");
+        let checked = labels(&hook(&marked));
+        let found = &checked.findings[0];
+        assert_eq!(found.at, format!("m.hgl:6:{column}"));
+        assert_eq!(found.primary, "case", "{switch}");
+        assert!(found.message.contains("returns `case`"), "{found:?}");
+        let suggested = format!("`return (case) {label}`");
+        assert!(found.notes[0].contains(&suggested), "{found:?}");
+
+        // ERR-10: the function can acknowledge it, and another cannot.
+        let acknowledged = "@suppress_warning(\"switch.return_value\")\n";
+        labels(&format!("{acknowledged}{}", hook(switch)));
+        labels(&format!(
+            "{acknowledged}const fn other() -> i64 => 1\n{}",
+            hook(&marked)
+        ));
+    }
+}
+
+/// CTRL-6: each `return` is judged with the others as they stand.
+#[test]
+fn each_return_of_a_program_is_judged_alone() {
+    labels(
+        r#"fn first(x: i64) -> i64 {
+    when {
+        switch x { case 1: return case default: return 0 } #! warning/switch.return_value CTRL-6
+    }
+}
+const fn value(x: i64) -> i64 {
+    switch x { case 1: return case default: return 0 }
+}
+fn second(x: i64) -> i64 {
+    when {
+        switch x { case 1: return case case -1: return 5 default: return 0 } #! warning/switch.return_value CTRL-6
+    }
+}
+"#,
+    );
+}
+
+/// CTRL-6: no warning where the source leaves one reading: a value function
+/// returns a value (FN-7), parentheses, a label on a line of its own, and a
+/// label alone.
+#[test]
+fn a_return_with_one_reading_is_not_warned_of() {
+    labels(
+        "const fn named(x: i64) -> i64 {\n    \
+         switch x { case 1: return case default: return 0 }\n}\n",
+    );
+    for switch in [
+        "switch x { case 1: return (case) default: return 0 }",
+        "switch x { case 1: return (case) case -1: return 5 default: return 0 }",
+        "switch x { case 1: return case\n default: return 0 }",
+        "switch x { case 1: return case\n case -1: return 5 default: return 0 }",
+        "switch x { case 1: return case /* a\n b */ default: return 0 }",
+        "switch x { case 1: return case 2: return 5 default: return 0 }",
+        "switch x { case 1: return default: return 0 }",
+        // Without the value, `case` and `default` would stand as values
+        // dropped before the label, and begin none.
+        "switch x { case 1: return case case 2: return 5 default: return 0 }",
+        "switch x { case 1: return default case 2: return 5 default: return 0 }",
+    ] {
+        labels(&hook(switch));
+    }
+}
+
+/// CTRL-6: "Where the program would be accepted so too": the whole program.
+/// The names of the other reading exist, and its labels are no duplicates.
+#[test]
+fn the_other_reading_is_judged_as_a_whole() {
+    // With no constant `default`, `case default:` is no label.
+    let to_default = "switch x { case 1: return case default: return 0 }";
+    lines(&format!("const case: i64 = 7\n{}", hook(to_default)));
+    // `case - 1` is 6, which has a label already.
+    labels(&hook(
+        "switch x { case 6: return 2 case 1: return case case -1: return 5 default: return 0 }",
+    ));
+    // `default` is 3, which has one too.
+    labels(&hook(
+        "switch x { case 3: return 2 case 1: return case default: return 0 }",
+    ));
+    // A parameter is no constant (CTRL-12).
+    lines(
+        "fn given(x: i64, case: i64) -> i64 {\n    when {\n        \
+         switch x { case 1: return case case -1: return 5 default: return 0 }\n    }\n}\n",
+    );
+}
+
+/// CTRL-6, GEN-7: the other reading of a generic node is judged in the instances
+/// that other bodies make of it. `case - 1` is 6, which only one of them repeats.
+#[test]
+fn the_other_reading_is_judged_in_each_instance() {
+    let node = |expected: &str| {
+        format!(
+            "fn labelled<const K: i64>(x: i64) -> i64 {{\n    when {{\n        \
+             switch x {{ case K: return 5 case 1: return case case -1: return 4 default: return 0 }}\
+             {expected}\n    }}\n}}\n"
+        )
+    };
+    labels(&format!(
+        "{}fn wired(x: i64) -> i64 => labelled<5>(x)\n",
+        node(" #! warning/switch.return_value CTRL-6")
+    ));
+    labels(&format!(
+        "{}fn wired(x: i64) -> i64 => labelled<6>(x)\n",
+        node("")
+    ));
+}
+
+/// CTRL-6, TST-1: a `return` in a node of a test, beside one that it leaves as
+/// it is.
+#[test]
+fn a_return_in_a_node_of_a_test_is_warned_of() {
+    labels(&format!(
+        "test named {{\n{}    assert eval chosen([1]) == [7]\n}}\n{}",
+        hook(
+            "switch x { case 1: return case default: return 0 } #! warning/switch.return_value CTRL-6"
+        ),
+        hook("switch x { case 3: return 5 case 1: return case default: return 0 }")
+            .replace("chosen", "other")
+    ));
+}
+
+/// ERR-9: a program with an error is accepted in neither reading, and only
+/// its error is reported.
+#[test]
+fn a_rejected_program_has_no_warning_of_a_return() {
+    labels(&format!(
+        "{}const fn wrong() -> i64 => true #! type/type.mismatch EXPR-5\n",
+        hook("switch x { case 1: return case default: return 0 }")
+    ));
+}
+
+/// TST-13: a declaration that is left out is no part of the program, and
+/// has no warning. One beside it is judged without it.
+#[test]
+fn a_return_that_is_left_out_is_not_warned_of() {
+    let kept = hook("switch x { case 1: return case default: return 0 }");
+    let omitted = kept.replace("chosen", "omitted");
+    let text = format!("module m\n{LABEL_NAMES}{kept}{omitted}");
+    let checked = common::check_with(&[("m.hgl", &text)], |name, text| {
+        if name != "m.hgl" {
+            return Vec::new();
+        }
+        let start = text.find("fn omitted").unwrap();
+        let end = text.trim_end().len();
+        vec![hgl_source::Span::new(start as u32, end as u32)]
+    });
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:35 warning/switch.return_value CTRL-6"],
+        "{}",
+        checked.report
+    );
+}
+
+/// CTRL-6, SDOC-9: the code of a runnable example is a named test, and a
+/// `return` in a node it declares is warned of as in any other.
+#[test]
+fn a_return_in_a_documentation_example_is_warned_of() {
+    let example = |switch: &str| {
+        format!(
+            "module m\n{LABEL_NAMES}/**\nExamples:\n    > ~~~hgl\n    \
+             > fn sampled(x: i64) -> i64 {{\n    >     when {{\n    \
+             >         {switch}\n    >     }}\n    > }}\n    \
+             > assert eval sampled([1]) == [7]\n    > ~~~\n*/\n\
+             export const fn helper() -> i64 => 1\n{}",
+            hook("switch x { case 1: return case case -1: return 5 default: return 0 }")
+        )
+    };
+    let warned = |text: &str| {
+        // Core as every program has it: its files have IDs of their own.
+        let core = hgl_driver::source::CoreBase::shared().expect("core parses");
+        let mut files = core.attach(&mut hgl_source::SourceMap::new());
+        files.push(common::clean_file("m.hgl", text).expect("the file parses"));
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        hgl_analyser::analyse(&files, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| {
+                assert_eq!(report.code.as_str(), "switch.return_value");
+                let span = report.primary.span;
+                assert_eq!(&text[span.start as usize..span.end as usize], "case");
+                text[..span.start as usize].lines().count()
+            })
+            .collect::<Vec<_>>()
+    };
+    let two = example("switch x { case 1: return case default: return 0 }");
+    assert_eq!(warned(&two), [9, 18]);
+    let one = example("switch x { case 1: return (case) default: return 0 }");
+    assert_eq!(warned(&one), [18]);
+}
+
+/// CTRL-6: two `return`s of one function are judged apart. Each alone leaves
+/// distinct labels here, and the labels of both are 6 and 3.
+#[test]
+fn the_returns_of_one_function_are_judged_apart() {
+    let checked = labels(&hook(
+        "switch x { case 1: return case case -1: return case default: return 0 } \
+         #! warning/switch.return_value CTRL-6; warning/switch.return_value CTRL-6",
+    ));
+    let places: Vec<_> = checked.findings.iter().map(|found| &found.at).collect();
+    assert_eq!(places, ["m.hgl:6:35", "m.hgl:6:56"]);
+    // Ending the second would repeat the label of 3.
+    let checked = labels(&hook(
+        "switch x { case 3: return 5 case 1: return case case -1: return case default: return 0 } \
+         #! warning/switch.return_value CTRL-6",
+    ));
+    assert_eq!(checked.findings[0].at, "m.hgl:6:52");
+}
+
+/// CTRL-6: the cheat sheet's source warns where it says so, and only for want
+/// of the annotation there.
+#[test]
+fn the_cheat_sheet_shows_when_a_return_is_warned_of() {
+    let sheet = include_str!("../../../../docs/cheat-sheet/return_labels.hgl");
+    let found = |text: &str| check_sheet(text).summary();
+    assert_eq!(found(sheet), NONE);
+    let bare = sheet.replace("@suppress_warning(\"switch.return_value\")\n", "\n");
+    let line = 1 + bare
+        .lines()
+        .position(|line| line.contains("case 1: return case") && !line.contains("case 3"))
+        .expect("the row's spelling");
+    assert_eq!(
+        found(&bare),
+        [format!(
+            "sheet.hgl:{line}:35 warning/switch.return_value CTRL-6"
+        )]
+    );
+}
+
+/// Checks the source of a cheat-sheet row.
+fn check_sheet(text: &str) -> common::Checked {
+    common::check(&[("sheet.hgl", text)])
+}

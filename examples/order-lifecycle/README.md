@@ -284,6 +284,31 @@ test a_closing_note_waits_for_the_order_to_close {
 }
 ```
 
+`case` and `default` can name values too ([LEX-10][source-text]). Support opens
+a case for each order, and `case_to_review` publishes its number when the order
+is cancelled. The next label is on the same line, so the name stands in
+parentheses, `return (case) default:`. Without them `return case default:`
+returns the number as well. But `case default:` reads as a label too, and the
+compiler warns (`switch.return_value`) wherever the program would also be
+accepted that way ([CTRL-6][control]).
+
+```hgl
+export fn case_to_review(const case: i64, event: atomic<Event>) -> i64 {
+    when {
+        switch event.action { case .cancel: return (case) default: return }
+    }
+}
+```
+
+```hgl
+test a_cancelled_order_has_a_case_to_review {
+    assert eval case_to_review(case: 7, event: [
+        Event(action: .fill, quantity: 40),
+        Event(action: .cancel),
+    ]) == [_, 7]
+}
+```
+
 A source publishes values it makes itself. A body with a `yield` is one
 ([SOURCE-1][sources]). `yield time: value` publishes `value` at `time`.
 A duration is measured from the current evaluation
@@ -361,6 +386,8 @@ passed   executable  examples.order_lifecycle::a_filled_order_takes_no_more_even
 ...
 passed   executable  examples.order_lifecycle::an_order_fills_in_parts
 ...
+passed   executable  examples.order_lifecycle::a_cancelled_order_has_a_case_to_review
+...
 ```
 
 Run the application. It prints each publication of the entry's result
@@ -389,6 +416,7 @@ $ hgl run . --arg quantity=50
 ran examples.order_lifecycle.replay on hgraph: 2 publications
 ```
 
+[source-text]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-text.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
