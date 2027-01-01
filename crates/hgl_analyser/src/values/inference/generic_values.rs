@@ -40,7 +40,9 @@ fn has_unknown(ty: &Type) -> bool {
 
 /// ERR-9: whether a part of the place `declared` was reported: a part that is
 /// declared, or one that the call gives it by a generic argument or an entry
-/// of a pack. A pack still undecided has reported nothing.
+/// of a pack. A pack still undecided has reported nothing, and the unknown
+/// type that `found` holds for a pack is a marker alone
+/// ([`tuple_pack_bindings`](crate::values::unification::tuple_pack_bindings)).
 fn place_reported(
     declared: &Type,
     generics: &[GenericParameter],
@@ -49,7 +51,8 @@ fn place_reported(
 ) -> bool {
     has_unknown(&with_decided_packs(declared, generics, packs).0)
         || generics.iter().zip(found).any(|(generic, given)| {
-            matches!(given, Some(Argument::Type(given)) if has_unknown(given))
+            !matches!(generic.kind, GenericKind::Pack { .. })
+                && matches!(given, Some(Argument::Type(given)) if has_unknown(given))
                 && mentions(declared, &[generic.at])
         })
 }
@@ -772,8 +775,7 @@ thread_local! {
 /// GEN-8, GEN-13, GEN-13b, ERR-9: a call reads a value, written by position
 /// or by name, at a hole where its parameter has no type and nothing was
 /// reported of it. It reads one at an unknown type where the declared type, a
-/// part of it, the parameter's kind, or an entry of a pack it spreads was
-/// reported.
+/// part of it, or the parameter's kind was reported.
 #[test]
 fn a_written_value_is_read_at_a_hole_unless_its_parameter_was_reported() {
     let (reports, places) = crate::tests::analyse_with_core(
@@ -785,7 +787,6 @@ const fn clash<Clash>(x: Clash) -> list<i64, Clash> => [1]
 const fn given<Given>() -> i64 requires Given == 1 => 1
 const fn kept<const Kept: i64>() -> i64 => 1
 const fn partly<const Partly: list<Missing>>() -> i64 => 1
-const fn spread<const Spread: tuple<...Ts>, ...Ts>(xs: ...Ts) -> i64 => 1
 const fn a() -> i64 => open<1>()
 const fn b() -> i64 => stated<1>()
 const fn c() -> i64 => typed<1>()
@@ -794,7 +795,6 @@ const fn e() -> list<i64, 1> => clash<1>(1)
 const fn f() -> i64 => given(Given: 1)
 const fn g() -> i64 => kept(Kept: 1)
 const fn h() -> i64 => partly(Partly: [1])
-const fn i(x: Missing) -> i64 => spread(1, x, Spread: (1, 2))
 ",
         || WRITTEN_VALUE_PLACES.with_borrow_mut(Vec::clear),
         || WRITTEN_VALUE_PLACES.take(),
@@ -811,7 +811,6 @@ const fn i(x: Missing) -> i64 => spread(1, x, Spread: (1, 2))
         ("Given", Type::Hole),
         ("Kept", Type::Scalar(Scalar::I64)),
         ("Partly", Type::Unknown),
-        ("Spread", Type::Unknown),
     ] {
         let read: Vec<_> = (places.iter())
             .filter(|(parameter, _)| parameter == name)
@@ -823,8 +822,8 @@ const fn i(x: Missing) -> i64 => spread(1, x, Spread: (1, 2))
 }
 
 /// GEN-10, ERR-9: an unknown entry of a pack that the place spreads was
-/// reported. A pack still undecided, and one the place does not name, say
-/// nothing of it.
+/// reported. A pack still undecided, one the place does not name, and the
+/// marker kept for a pack captured from a tuple say nothing of it.
 #[test]
 fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
     use hgl_source::{SourceMap, Span};
@@ -855,6 +854,7 @@ fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
         infer_from_arguments: true,
         ..reported.clone()
     };
+    let marker = Some(Argument::Type(Type::Unknown));
     for (place, packs, expected) in [
         (&first, vec![reported.clone()], true),
         (&both, vec![reported], true),
@@ -864,7 +864,9 @@ fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
         (&first, vec![pending], false),
         (&first, Vec::new(), false),
     ] {
-        let read = place_reported(place, &generics, &packs, &[None, None]);
-        assert_eq!(read, expected, "{place:?} of {packs:?}");
+        for found in [[None, None], [marker.clone(), marker.clone()]] {
+            let read = place_reported(place, &generics, &packs, &found);
+            assert_eq!(read, expected, "{place:?} of {packs:?}, {found:?}");
+        }
     }
 }

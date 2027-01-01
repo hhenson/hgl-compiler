@@ -32,6 +32,7 @@ mod reduce_graphs;
 mod refs;
 mod rewalk;
 mod selections;
+mod signals;
 mod sources;
 mod timed;
 mod timers;
