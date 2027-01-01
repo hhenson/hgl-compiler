@@ -16,7 +16,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Expr, Pat, Token};
@@ -875,18 +876,19 @@ impl<'c, 'a> Walker<'c, 'a> {
     /// The names a macro's arguments use, when the arguments are not expressions.
     /// `callee` says that `ts` stands in parentheses before a call's arguments, so a
     /// path that is all of it is called: `(path)()`.
-    fn scan_tokens(&mut self, ts: TokenStream, callee: bool) {
+    /// `in_block` says that `ts` is all that a pair of braces holds.
+    fn scan_tokens(&mut self, ts: TokenStream, callee: bool, in_block: bool) {
         let toks: Vec<TokenTree> = ts.into_iter().collect();
         let punct = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
-        let parenthesis = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Group(g)) if g.delimiter() == proc_macro2::Delimiter::Parenthesis);
+        let parenthesis = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
         let mut i = 0;
         while i < toks.len() {
             match &toks[i] {
                 TokenTree::Group(g) => {
                     let called = parenthesis(toks.get(i))
-                        && starts_expression(&toks[..i])
+                        && starts_expression(&toks[..i], in_block)
                         && (parenthesis(toks.get(i + 1)) || callee && toks.len() == 1);
-                    self.scan_tokens(g.stream(), called);
+                    self.scan_tokens(g.stream(), called, g.delimiter() == Delimiter::Brace);
                     i += 1;
                 }
                 TokenTree::Ident(id) => {
@@ -931,7 +933,8 @@ impl<'c, 'a> Walker<'c, 'a> {
 
 /// Whether parentheses after the tokens `before` start an expression, `a > (path)()`.
 /// After a callee, `f(..)`, `f::<T>(..)` or `m!(..)`, they hold its arguments.
-fn starts_expression(before: &[TokenTree]) -> bool {
+/// `in_block` says that the tokens are all those of a pair of braces.
+fn starts_expression(before: &[TokenTree], in_block: bool) -> bool {
     let keyword = |t: &TokenTree| {
         matches!(t, TokenTree::Ident(id) if matches!(
             id.to_string().as_str(),
@@ -949,10 +952,48 @@ fn starts_expression(before: &[TokenTree]) -> bool {
             '?' => false,
             _ => true,
         },
-        // A block before can end a statement or give the callee, `{ f }(path)()`. Not
-        // told apart here, so no call is counted: a door with a call missed fails, and
-        // one with a name taken for a call would pass.
+        // A block before ends a statement or gives the callee, `{ f }(path)()`.
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+            ends_statement(before, in_block)
+        }
         other => keyword(other),
+    }
+}
+
+/// Whether the block that ends `tokens` ends a statement, `while a {}`, and is no value,
+/// `let x = { f }`. The statements start at the last `=>`, or else with the tokens.
+/// A macro can take `{ f }` there as a value or as a statement. Without a sign of
+/// statements the answer is no: a door with a call missed fails, and one with a name
+/// taken for a call would pass.
+fn ends_statement(tokens: &[TokenTree], in_block: bool) -> bool {
+    let punct = |t: &TokenTree, c: char| matches!(t, TokenTree::Punct(p) if p.as_char() == c);
+    let arrow = tokens
+        .windows(2)
+        .rposition(|pair| punct(&pair[0], '=') && punct(&pair[1], '>'));
+    let start = arrow.map_or(0, |at| at + 2);
+    let written: TokenStream = tokens[start..].iter().cloned().collect();
+    let Ok(statements) = syn::Block::parse_within.parse2(written) else {
+        return false;
+    };
+    let Some((last, earlier)) = statements.split_last() else {
+        return false;
+    };
+    // `a;` can also be a part of the macro's own form, as in `[a; n]`.
+    let in_statements = in_block && start == 0
+        || earlier
+            .iter()
+            .any(|statement| !matches!(statement, syn::Stmt::Expr(_, Some(_))));
+    match last {
+        syn::Stmt::Item(_) => true,
+        // These have no value that could be called.
+        syn::Stmt::Expr(Expr::While(_) | Expr::ForLoop(_), None) => true,
+        syn::Stmt::Expr(Expr::If(choice), None) if choice.else_branch.is_none() => true,
+        syn::Stmt::Expr(
+            Expr::If(_) | Expr::Match(_) | Expr::Block(_) | Expr::Unsafe(_) | Expr::Loop(_),
+            None,
+        )
+        | syn::Stmt::Macro(_) => in_statements,
+        _ => false,
     }
 }
 
@@ -1163,7 +1204,7 @@ impl<'ast> Visit<'ast> for Walker<'_, '_> {
             }
             return;
         }
-        self.scan_tokens(m.tokens.clone(), false);
+        self.scan_tokens(m.tokens.clone(), false, false);
     }
 }
 

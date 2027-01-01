@@ -103,6 +103,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `next: atomic<Step?> = null` | A link to another step defaults to `null` | [TYPE-6][types], [TYPE-9][types] |
 | `parts: atomic<list<Desks<T>>> = []` | One update carries all child desks. A leaf defaults to an empty list | [TYPE-5][types], [TYPE-6][types], [TYPE-9][types] |
 | `side.is_buy`, `getattr_(side, "is_buy")` | On an enum value, both spellings can select a program's member candidate | [GEN-19][gen] |
+| `impl const fn getitem_(container: BidStack, key: i64) -> i64 => container.bids[key]`<br>`stack[0]`, `getitem_(stack, 0)` | Brackets of your own type call its candidate, here for the first bid. In a graph the call is lifted. A key that no candidate takes gives `operator.no_candidate`. Such an element is read and not assigned | [GEN-19][gen], [GEN-20][gen] |
 | `getitem_<list<i64>, i64, i64>(sizes, 0)`, `getattr_<Quote, i64>(quote, "bid")` | The reads `sizes[0]` and `quote.bid` check the types you write. The first type guides inference for literals, constructors and nested calls. The last type names the result of the read | [GEN-8][gen], [GEN-19][gen] |
 | `const fn second<C>(xs: C) -> i64 => getitem_(xs, 1)` | A generic candidate can admit this call. When `C` is a list, the instance reads `xs[1]` even if that candidate would return zero. The same holds in a graph | [GEN-7][gen], [GEN-19][gen] |
 | `const fn first_lot<T>(xs: T) -> i64 requires T in {list<i64>, tuple<i64, str>} => xs[0]`<br>`const fn code_of<T>(x: T) -> str requires T in {Exchange, Depot} => x.code`<br>`const fn routing_code<T>(x: T) -> str requires !(T != Exchange && T != Depot) => x.code` | `first_lot` returns the first element. Both code readers return the supplied `code`, such as `"X"` for `Exchange(code: "X")`. Both requirements admit only `Exchange` and `Depot`. No default | [GEN-7b][gen], [GEN-19][gen] |
@@ -119,6 +120,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `entry: atomic<tuple<i64, str>?>`, `entry[1:]`, `slice(entry, 1)` | In a graph, both slices are `type.mismatch`, as the atomic may hold null. Read the tuple in a node, after a null test. The fields of a plain `tuple<i64, str>?` connection can be sliced | [GEN-21][gen], [EXPR-35][expr] |
 | `word[:2]`, `data[1:3]`, `sizes[-2:]`, `sizes[first::by]` | What Python's slice takes, of a `str`, a `bytes`, a list or a window, in a `const fn` or a node; `null` is an end left out. No end is outside. A constant step of 0 rejects; one known as the program runs raises `numeric.out_of_range` | [EXPR-35][expr], [GEN-19][gen] |
 | `sizes[:count]`, `levels[:depth]` | In a graph, of a connected `list<T>`, or by a connected `count`: a call each time one ticks. Of a connected `levels: list<T, N>` by a `const depth`, it is the connections taken, a `list<T>`, and ticks when one of those does. The call waits for an end and a step that are connections; an end of `i64?` with no value is one left out, and a step of `i64?` rejects. Not of a connection of a `list<T>?` or a `result` | [GEN-21][gen] |
+| `first_price(pair)`, `optional_first(maybe_pair)` | In a graph, a connection of a `list<T, N>` given to a `list<T>` or a `list<T>?` of a node or a graph, or of a `list<T, N>?` given to a `list<T>?`. The parameter receives a list of the same positions, each with a value once its own has one; a null stays null. A `const fn` waits until every entry is there. `hgl-rust` refuses it at a node or a graph | [TYPE-10][types], [TYPE-14][types] |
 | `slice{closed: .both}(sizes, 1, 3)` | The entry at the end too, where the walk comes to it; `.end`, `.neither`. In a graph it waits for a begin of `i64`, and for an end of `i64` beside one; not for an end alone, an `i64?` or a step | [IDX-10][idx] |
 | `desk: Desk`, `map(twice, desk.sizes)` | A field may be a `dict` or a `set`, here `sizes: dict<str, i64>`: a connection of its own, which `map` takes | [TYPE-9][types] |
 | `Quote(bid: bid, ask: 3)`, `(bid, ask)`, `[bid, ask]`, `{"bid": bid}` | In a graph, of a connection `bid`: one connection, each part the one it is given or a constant | [TYPE-5][types], [EXPR-9][expr] |
@@ -182,12 +184,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const poem: str = """` | A text of several lines, less the indentation of the closing `"""` | `"""` | [LEX-25][lex] |
 | `Marked<i64>(value: 5, ticked: true)` | In value code, what `{*}` writes as `*5` | none | [FMT-9][fmt] |
 
-## Also not yet
-
-| Write | What is missing | Rule |
-| --- | --- | --- |
-| `first_price(pair)` | A connection of a `list<T, N>` given to a `list<T>` of a node or a graph: its run is **not yet** ([1045][i1045]). A `const fn` takes it, once every entry is there | [TYPE-10][types] |
-
 [coll]: https://github.com/hhenson/hgl_core/blob/main/spec/collection-operations.md
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
@@ -208,6 +204,5 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
-[i1045]: https://github.com/hhenson/hgl-compiler/issues/1045
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
 [i1831]: https://github.com/hhenson/hgl-compiler/issues/1831

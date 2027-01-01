@@ -498,6 +498,10 @@ fn a_door_covers_a_call_however_it_is_written() {
         "m!(a => f::<T>(x) > (crate::high::top)())",
         "m!(a => !(crate::high::top)())",
         "m!(a => return (crate::high::top)())",
+        "m!(a => while ready {} (crate::high::top)();)",
+        "m!(a => if ready {} (crate::high::top)();)",
+        "m!(a => let x = 1; if x { b } else { c } (crate::high::top)();)",
+        "m!(a => { match x {} (crate::high::top)(); })",
     ] {
         let files = cycle_sources(&format!("pub fn up() {{\n    {call};\n}}\n"));
         assert_eq!(problems(&files, &table), Vec::<String>::new(), "{call}");
@@ -509,6 +513,8 @@ fn a_door_covers_a_call_however_it_is_written() {
         "m!(a => f::<fn() -> Vec<T>>(crate::high::top)())",
         "m!(a => n!(crate::high::top)())",
         "m!(a => let x = { f() }(crate::high::top)();)",
+        "m!(a => { f() }(crate::high::top)())",
+        "m!(a => while { f() }(crate::high::top)() {})",
     ] {
         let files = cycle_sources(&format!("pub fn up() {{\n    {name};\n}}\n"));
         let found = problems(&files, &table);

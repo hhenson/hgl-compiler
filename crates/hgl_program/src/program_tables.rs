@@ -766,7 +766,8 @@ pub enum Read {
     Defaults,
     /// FN-1: a projected value read with substituted const inputs.
     Projection,
-    /// GEN-7, GEN-19: a dot awaiting the type of its base.
+    /// GEN-7, GEN-19: a dot awaiting the type of its base, or brackets that
+    /// a program's candidate may read.
     Member,
     /// CTRL-16: the selected branch can replace a written argument.
     Branch,
@@ -818,6 +819,18 @@ pub(crate) type ReadKey = (OwnerId, Read, Location);
 /// What is known at each entry kept for its graph instance (GEN-7).
 pub type KeptEntries = HashMap<(OwnerId, Location), Vec<hir::ArgumentFact>>;
 
+/// GEN-5, GEN-7: where brackets of a graph stand, for the instance that
+/// settles what they read and selects their candidate.
+#[derive(Clone, Debug)]
+pub struct KeptBrackets {
+    /// The type that the place expects, where it says one.
+    pub expected: Option<Type>,
+    /// Whether the place is one of a lifted call (FN-12).
+    pub lifted: bool,
+    /// Whether they are the place that an assignment writes (GEN-20a).
+    pub writing: bool,
+}
+
 /// The sources retained by one body reading. HIR clones keep their typed
 /// location and role. Only the typer keeps the corresponding use. A trial
 /// can fill this table without rollback because the site depends solely
@@ -833,6 +846,9 @@ pub struct ReadSources {
     /// (ERR-3, ERR-12, TIME-4). Two readings of one keep what both know.
     /// GEN-2e: also the block tails of a field that a later one can widen.
     pub entries: Option<Arc<KeptEntries>>,
+    /// The brackets that a program's candidate may read (GEN-19), each with
+    /// its place. The last reading of one says what its place expects.
+    pub brackets: Option<Arc<HashMap<(OwnerId, Location), KeptBrackets>>>,
 }
 
 impl ReadSources {

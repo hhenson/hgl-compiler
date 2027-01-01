@@ -164,15 +164,6 @@ pub const WIRE_INSTANCE: Reason = Reason {
     untracked: Some("a bound of the compiler: a call past its limits on specialization (FN-17)"),
 };
 
-/// TYPE-10: a fixed-size list's connection given to an unsized temporal input.
-pub const WIRE_FIXED_LIST: Reason = Reason {
-    name: "WIRE_FIXED_LIST",
-    text: "a connection of a fixed-size list given to an unsized `list<T>` input",
-    rule: Some("TYPE-10"),
-    issue: Some(1045),
-    untracked: None,
-};
-
 /// GEN-2: a lifted call of an instance that is not written.
 pub const LIFT_INSTANCE: Reason = Reason {
     name: "LIFT_INSTANCE",
@@ -406,7 +397,6 @@ pub const WIRE: &[&Reason] = &[
     &COLLECTION_CALL,
     &UNREAD_CALL,
     &WIRE_INSTANCE,
-    &WIRE_FIXED_LIST,
     &CONNECTION_HERE,
     &RULED_OUT,
 ];
