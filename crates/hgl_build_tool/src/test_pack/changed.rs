@@ -32,7 +32,7 @@ pub(super) use crate_tests::case_limit;
 /// The limit of the step, within the ten minutes of `tests.toml`. It chooses no
 /// tests: the plan does that by count, and a planned test that the limit stops
 /// fails the step (#5598).
-const LIMIT: Duration = Duration::from_secs(480);
+const LIMIT: Duration = Duration::from_secs(180);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
@@ -44,7 +44,8 @@ enum Plan {
     Compared {
         cases: Vec<PlannedCase>,
         deferred_harnesses: Vec<String>,
-        unexamined_harnesses: usize,
+        /// The programs that the discovery budget left no time to look at.
+        unexamined_harnesses: Vec<String>,
         /// How many tests of changed crates the count left out.
         #[serde(default)]
         beyond_count: usize,
@@ -561,7 +562,7 @@ fn pack_cases_for_diff(
     let discovery_end = start + DISCOVERY_BUDGET;
     let mut plan = Vec::<PlannedCase>::new();
     let mut deferred_harnesses = Vec::new();
-    let mut unexamined_harnesses = 0;
+    let mut unexamined_harnesses = Vec::new();
     let near = if crate_limit == 0 {
         BTreeMap::new()
     } else {
@@ -591,7 +592,7 @@ fn pack_cases_for_diff(
             continue;
         }
         if Instant::now() >= discovery_end {
-            unexamined_harnesses += 1;
+            unexamined_harnesses.push(program.id());
             continue;
         }
         // A source path in a compiled descriptor must contain the file name.
@@ -610,7 +611,7 @@ fn pack_cases_for_diff(
     }
     for (index, program) in crate_only {
         if Instant::now() >= discovery_end {
-            unexamined_harnesses += 1;
+            unexamined_harnesses.push(program.id());
         } else {
             list(index, program)?;
         }
@@ -759,7 +760,11 @@ fn record_cases(
         return record_stopped(ended, names, out);
     }
     if !json || matches!(ended.state, Ok(Err(_))) || children::stopped() {
-        return Ok(vec![ended.record(&report, out)?].into());
+        let ran = ended.state.is_ok();
+        return Ok(runner::BatchResult {
+            ran,
+            ..vec![ended.record(&report, out)?].into()
+        });
     }
     ended.log.rewind()?;
     let status = ended
@@ -776,8 +781,10 @@ fn record_cases(
     };
     let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
     if names.len() == 1 {
+        let mut ran = ended.state.is_ok();
         let code = ended.record(&report, &mut *out)?;
         if code == Some(0) && !complete {
+            ran = false;
             writeln!(out, "error: {} did not report a test result", names[0])?;
             codes[0] = Some(1);
         } else if let Some(code) = code {
@@ -787,6 +794,7 @@ fn record_cases(
             codes,
             retry: !complete,
             crash: None,
+            ran,
         });
     }
     if complete {
@@ -805,6 +813,7 @@ fn record_cases(
         codes,
         retry: !complete,
         crash: crash.filter(|_| !complete),
+        ran: true,
     })
 }
 
@@ -841,6 +850,7 @@ fn record_stopped(
         codes,
         retry: true,
         crash: None,
+        ran: true,
     })
 }
 
@@ -862,15 +872,13 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                     "error: {harness}: its tests were not listed before the discovery deadline"
                 );
             }
-            if unexamined_harnesses != 0 {
-                println!(
-                    "error: discovery budget exhausted with {unexamined_harnesses} test programs unexamined"
-                );
+            for harness in &unexamined_harnesses {
+                println!("error: {harness}: not examined, as the discovery budget was exhausted");
             }
             if beyond_count != 0 {
                 println!("Left out by count: {beyond_count} tests of the changed crates");
             }
-            let unlisted = !deferred_harnesses.is_empty() || unexamined_harnesses != 0;
+            let unlisted = !deferred_harnesses.is_empty() || !unexamined_harnesses.is_empty();
             if cases.is_empty() {
                 if !unlisted {
                     println!("No changed Rust tests");
@@ -976,7 +984,21 @@ mod tests {
         let batch = run(&[names[0], missing], &mut record)?;
         assert!(batch.retry);
         assert_eq!(batch.codes, [Some(0), None]);
-        assert_eq!(run(&[missing], &mut record)?.codes, [Some(1)]);
+        let unknown = run(&[missing], &mut record)?;
+        assert_eq!((unknown.codes, unknown.ran), (vec![Some(1)], false));
+        // A program that cannot start has run no case, with and without JSON.
+        let absent = Program {
+            crate_dir: PathBuf::new(),
+            kind: "bin".into(),
+            label: "absent".into(),
+            path: tree.join("absent"),
+        };
+        for group in [Group::Crate(0), Group::Edited] {
+            let child = start_cases(tree, &absent, &names[..1], 1, group)?;
+            let ended = wait_cases(child, deadline);
+            let result = record_cases(ended, &names[..1], group, &mut record)?;
+            assert_eq!((result.codes, result.ran), (vec![Some(1)], false));
+        }
         // The limit stops a single case after it failed and before its process ends.
         let failing = [names[1]];
         let child = start_cases(tree, &program, &failing, 1, group)?;
@@ -1243,14 +1265,15 @@ mod tests {
         let tree = root.path().join("tree");
         fs::create_dir_all(tree.join("target/debug"))?;
         let pack = pack_without_harnesses();
-        for (deferred, unexamined_harnesses, code) in [
-            (None, 0, 0),
-            (Some("sample".to_owned()), 0, 1),
-            (None, 1, 1),
+        let sample = || vec!["sample".to_owned()];
+        for (deferred_harnesses, unexamined_harnesses, code) in [
+            (Vec::new(), Vec::new(), 0),
+            (sample(), Vec::new(), 1),
+            (Vec::new(), sample(), 1),
         ] {
             Plan::Compared {
                 cases: Vec::new(),
-                deferred_harnesses: deferred.into_iter().collect(),
+                deferred_harnesses,
                 unexamined_harnesses,
                 beyond_count: 0,
             }
@@ -1276,7 +1299,7 @@ mod tests {
             Plan::Compared {
                 cases: Vec::new(),
                 deferred_harnesses: Vec::new(),
-                unexamined_harnesses: 0,
+                unexamined_harnesses: Vec::new(),
                 beyond_count: 0,
             }
         );

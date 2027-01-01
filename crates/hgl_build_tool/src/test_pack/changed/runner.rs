@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
@@ -159,8 +160,9 @@ impl<W: Write> Printer<'_, W> {
 
     /// Count the cases with a result, and those of the third group that the
     /// limit left over. Give whether the step fails, and the deferred edits. A
-    /// planned case without a result fails it (#5598).
-    fn finish(mut self) -> io::Result<(bool, Vec<String>)> {
+    /// planned case without a result fails it (#5598). The `not_run` cases
+    /// failed without running, so they do not count as run.
+    fn finish(mut self, not_run: usize) -> io::Result<(bool, Vec<String>)> {
         for (krate, count) in self.not_run {
             let krate = krate.file_name().unwrap_or_default().display();
             writeln!(
@@ -173,8 +175,14 @@ impl<W: Write> Printer<'_, W> {
         writeln!(
             self.out,
             "Ran {} of {planned} planned Rust tests",
-            planned - missing
+            planned - missing - not_run
         )?;
+        if not_run != 0 {
+            writeln!(
+                self.out,
+                "error: planned tests whose program did not start or did not report them: {not_run}"
+            )?;
+        }
         if missing != 0 {
             writeln!(
                 self.out,
@@ -225,6 +233,9 @@ pub(super) struct BatchResult {
     /// the deadline stopped it. The step then fails unless each case passes
     /// alone (#5484).
     pub(super) crash: Option<String>,
+    /// False where a single case failed without running: its program did not
+    /// start, or ended well without a result for it.
+    pub(super) ran: bool,
 }
 
 impl From<Vec<Option<u8>>> for BatchResult {
@@ -233,6 +244,7 @@ impl From<Vec<Option<u8>>> for BatchResult {
             codes,
             retry: false,
             crash: None,
+            ran: true,
         }
     }
 }
@@ -289,6 +301,8 @@ where
         threads: jobs,
         error: None,
     });
+    // Cases that failed without running.
+    let not_run = AtomicUsize::new(0);
     let fail = |error| schedule.lock().unwrap().fail(error);
     let (sender, receiver) = channel();
     let wait = |running: R| {
@@ -315,7 +329,11 @@ where
                             mut codes,
                             retry,
                             crash,
+                            ran,
                         } = record(out)?;
+                        if !ran {
+                            not_run.fetch_add(1, Ordering::Relaxed);
+                        }
                         if codes.len() != indices.len() {
                             return Err("changed-test batch has the wrong number of results".into());
                         }
@@ -340,6 +358,10 @@ where
                                         };
                                         if *retried == Some(0) && !single.retry {
                                             unproven.retain(|&name| name != plan[index].name);
+                                        }
+                                        // A case with a result of the batch has run.
+                                        if code.is_none() && !single.ran {
+                                            not_run.fetch_add(1, Ordering::Relaxed);
                                         }
                                         // A deferred retry keeps the first result. An observed
                                         // failure remains a failure even if its retry passes.
@@ -436,7 +458,7 @@ where
         }
         return Err(error);
     }
-    Ok(printer.finish()?)
+    Ok(printer.finish(not_run.into_inner())?)
 }
 
 /// Adapt the single-case scheduler fixtures to the batch interface.
@@ -477,7 +499,6 @@ where
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::Receiver;
     use std::thread::sleep;
     use std::time::{Duration, Instant};
@@ -633,6 +654,56 @@ mod tests {
         Ok(())
     }
 
+    /// #5598: a program that did not start has run none of its cases. One with
+    /// a result of its batch has run, also where its retry does not start.
+    #[test]
+    fn a_case_whose_program_did_not_start_is_not_counted_as_run() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        let plan = [
+            planned(0, "alone", true),
+            of_crate("near::a", 0),
+            of_crate("near::b", 0),
+        ];
+        let mut log = Vec::new();
+        let (failed, _) = run_batches(
+            &plan,
+            &pack,
+            1,
+            scratch.path(),
+            &mut log,
+            |_, names, _, _| {
+                let batch = names.len() > 1;
+                Ok(Some(move || {
+                    (Ok(()), move |_: &mut File| {
+                        Ok(if batch {
+                            BatchResult {
+                                codes: vec![Some(0), None],
+                                retry: true,
+                                crash: None,
+                                ran: true,
+                            }
+                        } else {
+                            BatchResult {
+                                codes: vec![Some(1)],
+                                retry: true,
+                                crash: None,
+                                ran: false,
+                            }
+                        })
+                    })
+                }))
+            },
+        )?;
+        assert!(failed);
+        assert_eq!(
+            String::from_utf8(log)?,
+            "Ran 1 of 3 planned Rust tests\n\
+             error: planned tests whose program did not start or did not report them: 2\n"
+        );
+        Ok(())
+    }
+
     /// A batch of the third group that did not finish is retried one by one.
     #[test]
     fn an_incomplete_crate_batch_is_retried_case_by_case() -> Result<()> {
@@ -661,6 +732,7 @@ mod tests {
                                 codes: vec![None, None],
                                 retry: true,
                                 crash: None,
+                                ran: true,
                             }
                         } else {
                             vec![Some(0)].into()
@@ -713,6 +785,7 @@ mod tests {
                                 codes: vec![Some(101), None],
                                 retry: true,
                                 crash: None,
+                                ran: true,
                             }
                         } else {
                             vec![Some(0)].into()
@@ -787,6 +860,7 @@ mod tests {
                                 codes: codes.to_vec(),
                                 retry: true,
                                 crash: crash.map(String::from),
+                                ran: true,
                             }
                         } else {
                             match retries[usize::from(names[0] == "b")] {
@@ -794,6 +868,7 @@ mod tests {
                                     codes: vec![code],
                                     retry: !finished,
                                     crash: None,
+                                    ran: true,
                                 },
                                 None => return Ok(None),
                             }
@@ -843,6 +918,7 @@ mod tests {
                             codes: vec![Some(134)],
                             retry: true,
                             crash: None,
+                            ran: true,
                         })
                     })
                 }))
