@@ -1084,6 +1084,19 @@ impl<'a> Typer<'a> {
         crate::constant::computed((default.owner, default.used), expected, &scope)
     }
 
+    /// EXPR-9: whether `sole`, the expression alone in a block
+    /// ([`crate::brackets::one_member`]), is a constant of the type `member`.
+    /// A block's last expression is written as a statement: the constant
+    /// reader goes by the expression's own place.
+    pub(super) fn constant_member(&self, sole: Written<'_>, member: &Type) -> bool {
+        let sole = sole.to(Use {
+            at: sole.body().term_site(sole.used.term),
+            ..sole.used
+        });
+        self.checked_value(sole, Some(member))
+            .is_ok_and(|value| crate::constant::worked_out(&value))
+    }
+
     /// Why the constant read as `read` at `node` is no compile-time constant this
     /// pass has the value of, for a report: GEN-8, "The value a call
     /// gives a generic value parameter is a compile-time constant ... Any
@@ -1095,10 +1108,18 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Option<Refused> {
+        // EXPR-9: only where a comma would make the block a constant set of
+        // `expected`. Evaluated for a refusal alone: it can follow calls.
+        let block = || {
+            expected
+                .and_then(|expected| crate::brackets::one_member(node, expected))
+                .filter(|(sole, member)| self.constant_member(*sole, member))
+                .map(|_| Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET))
+        };
         match read {
-            Err(Fault::NotConstant) => Some(Refused::NoConstant(
+            Err(Fault::NotConstant) => Some(block().unwrap_or(Refused::NoConstant(
                 "the compiler does not know its value here",
-            )),
+            ))),
             Ok(value)
                 if !crate::constant::worked_out(value)
                     || crate::constant::unsettled_comparison(
@@ -1112,6 +1133,9 @@ impl<'a> Typer<'a> {
                     .typed_value(node, expected)
                     .or_else(|_| self.computed_value(node, expected))
                     .is_ok_and(|read| read.evaluation_failed());
+                if !failed && let Some(block) = block() {
+                    return Some(block);
+                }
                 let used = (node.owner, node.used);
                 Some(Refused::unvalued(
                     self.env.program,
@@ -2141,6 +2165,11 @@ impl Program {
             if read.ty != *target && crate::constant::sized_name(self, value, &read.ty, target) {
                 read.ty = target.clone();
             }
+            // TYPE-3: a child that is held by its name.
+            if crate::constant::inherits(&read.ty, target, self) {
+                let at = read.at;
+                read = Expr::unsettled(ExprKind::Widen(Box::new(read)), target.clone(), at);
+            }
             read
         });
         if let Type::Nullable(payload) = ty {
@@ -2233,6 +2262,11 @@ impl Program {
                     declaration: *declaration,
                     member,
                 })
+            }
+            // TYPE-3, GEN-13: a child is a value of its parent's type, and
+            // keeps its own fields.
+            ConstantValue::Struct(actual, _) if crate::constant::inherits(actual, ty, self) => {
+                Some(ExprKind::Widen(Box::new(element(value, ty)?)))
             }
             // GEN-13, TYPE-5: a concrete instance reads a construction
             // with each field at its applied type.

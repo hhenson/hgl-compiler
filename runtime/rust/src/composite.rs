@@ -24,7 +24,7 @@
 use std::any::Any;
 use std::marker::PhantomData;
 
-use crate::memory::{Link, Side, Spot, Stamped, Stored};
+use crate::memory::{Link, Spot, Stamped, Stored};
 use crate::piece::Reader;
 use crate::stored::registered;
 use crate::views::{In, NEVER, Out, Stamp, Time, Write};
@@ -33,10 +33,12 @@ use crate::wiring::{Edges, PartWires, Sources, Wire};
 mod entries;
 mod forms;
 mod rolled;
+mod route;
 mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 pub use forms::{Form, engine, ordinary};
 pub use rolled::Rolled;
+pub(crate) use route::Side;
 pub use told::{AtomicRecord, Told};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
@@ -188,8 +190,11 @@ impl<P: SnapshotParts> Out<'_, InPlace<P>> {
     /// CTRL-13. Only an edit of a retained result needs the copy. Where that is one
     /// leaf, the others are not copied.
     pub(crate) fn editing_parts(&mut self) -> &mut P {
-        self.save_part(|old, whole, part| old.0.snapshot_part(whole.inside().parts(), part));
-        &mut self.inside_saving(|old| InPlace(old.0.snapshot_parts())).0
+        let whole = self.inside_saving_parts(
+            |old| InPlace(old.0.snapshot_parts()),
+            |old, whole, part| old.0.snapshot_part(whole.inside().parts(), part),
+        );
+        &mut whole.0
     }
 }
 

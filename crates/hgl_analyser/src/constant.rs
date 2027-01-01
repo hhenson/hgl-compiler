@@ -948,7 +948,7 @@ pub(crate) fn typed(
 }
 
 /// EXPR-9: find literals by their aggregate term, including inside call arguments.
-fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
+pub(crate) fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
     walk::reached(body, [root]).into_iter().any(|part| {
         matches!(
             body.term(part.term),
@@ -4450,7 +4450,7 @@ pub(crate) fn value_offer_eligible(
 /// compile-time constant, or one not worked out.
 pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
     let operator = BinaryOperator::Equal;
-    let value = match equated_as_written(left, right, scope)? {
+    let value = match equated_as_written((left, None), (right, None), scope)? {
         // OPS-12: by the candidate that the operation selects where it is
         // written as one.
         Ok((left, right)) if waits_for_selection(operator, (&left, &right), scope) => {
@@ -4458,7 +4458,10 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
             let held = combined(operator, &left, &right);
             selected_in(Typed::scalar(held, Scalar::Bool), scope).value
         }
-        Ok((left, right)) => combined(operator, &left.value, &right.value),
+        Ok((of_left, of_right)) => {
+            let tests = tests_of(scope.program, left.0);
+            equal_parts(of_left, of_right, tests, scope)
+        }
         Err(settled) => settled.value,
     };
     match value {
@@ -4467,16 +4470,55 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     }
 }
 
+/// GEN-3, OPS-12: [`equal`] of two operands that no scalar's candidate
+/// decides. A struct, or a collection that a declared candidate may take a
+/// part of, is compared by what its scope selects, as `left == right` is.
+/// `tests` is the module whose test wrote the two ([`tests_of`]).
+fn equal_parts(
+    mut left: Typed,
+    mut right: Typed,
+    tests: Option<usize>,
+    scope: &Scope,
+) -> ConstantValue {
+    let required = compares_required_boxes(&left, &right);
+    let ty = (left.ty.clone())
+        .filter(|ty| !unknown(ty))
+        .or_else(|| given_type(scope.program, &left.value));
+    if let Some([of_left, of_right]) = operand_types(true, &left, &right, scope) {
+        left.value = with_type(of_left, left.value, tests);
+        right.value = with_type(of_right, right.value, tests);
+    }
+    let held = combined(BinaryOperator::Equal, &left.value, &right.value);
+    if !matches!(held, ConstantValue::Binary(..)) || scope.constants.defer_type_queries {
+        return held;
+    }
+    let held = match required {
+        true => held.with_required_boxes(),
+        false => held,
+    };
+    let compared = || compared_in(Typed::scalar(held, Scalar::Bool), scope).value;
+    match ty {
+        // A candidate's own `requires` may compare two of the type again.
+        Some(ty) if !matches!(ty, Type::Scalar(_)) => (scope.program.comparisons)
+            .compare_once(&ty, compared)
+            .unwrap_or(ConstantValue::Unevaluated),
+        _ => compared(),
+    }
+}
+
+/// An operand of `==`, and the type that its place expects where it has one.
+pub(crate) type Expecting<'a> = ((OwnerId, Use), Option<&'a Type>);
+
 /// [`equated`] of two operands of `==` read where they are written. `None`
 /// where one is no compile-time constant.
 fn equated_as_written(
-    left: (OwnerId, Use),
-    right: (OwnerId, Use),
+    left: Expecting,
+    right: Expecting,
     scope: &Scope,
 ) -> Option<Result<(Typed, Typed), Box<Typed>>> {
-    let read = |used| {
+    let read = |(used, expected): Expecting| {
         let node = at(scope.program, used).ok()?;
-        Some((node, value(node, None, scope).ok()?))
+        Some((node, value(node, expected, scope).ok()?))
     };
     Some(equated(
         BinaryOperator::Equal,
@@ -4491,8 +4533,8 @@ fn equated_as_written(
 /// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
 /// member with no enum yet (TYPE-7).
 pub(crate) fn compared_operands(
-    left: (OwnerId, Use),
-    right: (OwnerId, Use),
+    left: Expecting,
+    right: Expecting,
     scope: &Scope,
 ) -> Option<(ConstantValue, ConstantValue)> {
     let (left, right) = equated_as_written(left, right, scope)?.ok()?;
@@ -5227,7 +5269,7 @@ fn constructed<'m>(
 
 /// Evaluate one already selected concrete compare_ before body publication.
 pub(crate) use computed::selected_comparison;
-pub(crate) use parts::struct_argument;
+pub(crate) use parts::{inherits, struct_argument};
 
 // ---- Giving parameters values ----
 

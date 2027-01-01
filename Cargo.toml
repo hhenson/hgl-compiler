@@ -62,8 +62,6 @@ shlex = "2"
 sha2 = "0.11"
 toml = "1"
 codespan-reporting = "0.13"
-# How alike two names are, for the note of an unknown one.
-strsim = "0.11"
 # `termination`: a request to end is taken as an interrupt is.
 ctrlc = { version = "3.5", features = ["termination"] }
 # Writes a trait from the `impl` that a later stage has for a type of an earlier one.
@@ -72,6 +70,8 @@ easy-ext = "1"
 petgraph = { version = "0.8", default-features = false, features = ["std"] }
 # More stack where the analyser runs low, as it tests requirements in turn.
 stacker = "0.1"
+# How near an unknown rule or code is to a known one.
+strsim = "0.11"
 rowan = "0.17"
 tempfile = "3.27"
 # The processor time of one child, where others run beside it.

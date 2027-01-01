@@ -275,7 +275,8 @@ impl<'a> Typer<'a> {
     pub(super) fn build_time_cast(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::StructCast { value, .. } => plain_struct(&value.ty),
-            ExprKind::Local(local) => self.flow.holds_cast(*local),
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => self.flow.holds_cast(*local),
+            ExprKind::ProvedStruct(value) => self.build_time_cast(value),
             _ => false,
         }
     }
@@ -608,10 +609,11 @@ impl<'a> Typer<'a> {
             || (self.modes.hook().is_some() || self.node_condition())
                 && self.is_temporal_input(input)
                 && !matches!(self.omission_removed(declared), Type::Atomic(_));
-        // EXPR-34.8: only the plain struct test composes a branch.
+        // EXPR-34.8: only the plain struct test composes a branch. A cast
+        // proved present is a plain struct too (EXPR-34.9).
         let connection = self.modes.graph()
             && binding.category != ValueCategory::Value
-            && !plain_struct(&binding.ty);
+            && !plain_struct(&value.ty);
         // "That is so where S is V or inherits from V; of an S that is a type
         // parameter the `requires` states that".
         immutable && !endpoint && !connection && self.is_or_stated(of, held)
@@ -2295,6 +2297,9 @@ impl<'a> Typer<'a> {
         // type. Otherwise read it now so the missing type is reported
         // at the empty collection, including in `[[]]`.
         let needs_context = |item: &ListEntry| item.null || branch_needs_context(&item.tail);
+        // CTRL-10, TYPE-14: a conditional with an arm that is `null` or `.member`
+        // waits for the type of the others. Its other arm gives one all the same.
+        let waits = |item: &ListEntry| item.null || branch_takes_its_type(&item.tail);
         let typed = items.iter().filter(|item| !needs_context(item)).count();
         let has_typed_sibling = typed > 0;
         // GEN-2, GEN-8, EXPR-9: so for a call that leaves its result open. It
@@ -2307,16 +2312,25 @@ impl<'a> Typer<'a> {
         let mut deferred = vec![false; items.len()];
         let mut read: Vec<Option<Expr>> = Vec::with_capacity(items.len());
         for (position, item) in items.iter().enumerate() {
-            if item.null
-                || branch_takes_its_type(&item.tail)
-                || has_typed_sibling && needs_context(item)
-            {
+            if waits(item) || has_typed_sibling && needs_context(item) {
                 read.push(None);
                 continue;
             }
             let entry = self.first_reading(item, of_entry, (may_defer[position], ordered));
             deferred[position] = entry.is_none();
             read.push(entry);
+        }
+        if read.iter().all(Option::is_none) {
+            // No other entry gives a type, so the arms of such a conditional do.
+            // An `any` is no place for their `null` (TYPE-8).
+            let place = of_entry.filter(|ty| **ty == Type::Unknown);
+            for (position, item) in items.iter().enumerate() {
+                if waits(item) && !needs_context(item) {
+                    let entry = self.first_reading(item, place, (may_defer[position], ordered));
+                    deferred[position] = entry.is_none();
+                    read[position] = entry;
+                }
+            }
         }
         if read.iter().all(Option::is_none) {
             // No entry has a type to give: each such call reports its own.

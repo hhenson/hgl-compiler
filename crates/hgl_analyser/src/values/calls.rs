@@ -16,6 +16,7 @@ mod settling;
 mod unstated;
 
 pub(super) use construction::unresolved_construction;
+pub(super) use settling::DependentValues;
 
 use super::held::null_is_omission;
 use super::shared_packs::{contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern};
@@ -799,7 +800,13 @@ impl<'a> Typer<'a> {
         } = call;
         // ERR-9: the mismatch of a braced value is the one report.
         if rejected_generics && !computed {
-            self.generic_values(name, signature, &read.values, &[], &mut read.read.found);
+            self.generic_values(
+                &name.text,
+                signature,
+                &read.values,
+                &[],
+                &mut read.read.found,
+            );
         }
         if computed && !read.faulty && self.results.diagnostics.len() == read.reported {
             let left = self

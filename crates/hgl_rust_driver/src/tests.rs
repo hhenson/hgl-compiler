@@ -317,19 +317,7 @@ fn said(outcome: &CaseOutcome) -> &str {
 #[test]
 fn the_commands_limits_reach_lowering() {
     let directory = scratch();
-    let source = "module m
-fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
-fn copied(ended: bool, x: i64) -> i64 {
-    var last = x
-    if ended {
-        last = doubled(x)
-        if ended { return x }
-    } else { last = doubled(last) }
-    let twice = doubled(last)
-    return twice
-}
-test picks { assert eval copied([true], [1]) == [1] }
-";
+    let source = include_str!("../../hgl_cli/tests/fixtures/demo.copied_continuation.hgl");
     let mut checked = Checked::from_source(directory.path(), source);
     let text = hgl_lower::reasons::CONTINUATION_LIMIT.text;
     let blocked = &checked.output.tests[0].blocked;
