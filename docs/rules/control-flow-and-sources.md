@@ -505,8 +505,9 @@ hgraph: partial
   `review.first_written_fields`, `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
 - After a selected set or dictionary loses its value, a branch that makes its own
   collection gives no removals. A dictionary containing windows keeps the branch's
-  own arrivals. Its reader checks the recorded gap when reading removals (CTRL-13.5,
-  CTRL-13.6, `SelectedResult` in `control.cpp`, `each_lost_key` in `keyed.h`, #5357).
+  own arrivals. In the restart cycle its reader takes updates from the branch
+  terminal's input before the switch samples the windows (CTRL-13.5, CTRL-13.6,
+  `SelectedResult` in `control.cpp`, `restarted_dictionary` in `map_entries.cpp`, #5357).
   Tests: `review.moved_collections`, `demo.mapped_windows`.
 - A reader that moves to another set gets in `added` the members it did not hold and in `removed` those it holds no
   more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
@@ -523,6 +524,9 @@ hgraph: partial
   `review.moved_members`, `demo.branch_samples`, `references_tests.cpp`, which has hgraph's part alone.
   An entry that follows a source of its own, as a map's result, is measured by the slots that got a first value in the
   cycle (`entry_held_before`), and one that moves in that cycle by what its link followed (`sampled_again`).
+- The result of an `if` or a `switch` that is a fixed list of structs, tuples or collections names in `removed` each
+  position that lost its value while the branch stays, and none that got a value and lost it in one cycle (`losses` in
+  `list_endpoints.h`, `changed` in `timing.cpp`; #5344; TYPE-16e.1, TIME-7). Test: `review.forwarded_positions`.
 - Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
   sample. A vacant position given its first empty set by a direct hgraph writer loses its update. The same
   loss is expected for a first empty dictionary, which these cases do not exercise. A position

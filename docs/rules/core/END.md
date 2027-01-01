@@ -314,7 +314,7 @@ analyser: partial
 hgraph: partial
 
 - A field or a position loses its value, and is in `removed` of the delta (END-3). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::before_cycle`, CTRL-2, #2049). CTRL-13 has the removals of one that moves from another source (#3021).
-- A later write in the evaluation that gives the place a value fails with `value.write_after_invalidate`; any other is published.
+- A later write in the evaluation that gives the place a value fails with `value.write_after_invalidate`; any other is published. One to a part of `out` is checked before it is made, at a position that only the run gives too, so a write that fails publishes no other part. Tests: `review.write_after_invalidate` (#3160).
 - A list position may be known only when the program runs. One past a growing list's end is not valid: nothing happens.
 - For a `Pair?` result `invalidate(out.b)` withdraws `b` alone, and `a` keeps its value. Tests: `review.lost_children` (#3908).
 - Left: a dictionary's entry.

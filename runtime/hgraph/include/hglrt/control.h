@@ -642,7 +642,7 @@ bool has_own_part(const hgraph::WiringPortRef& result);
 template <class S>
 hgraph::Port<S> selected_child_result(hgraph::Wiring& wiring, hgraph::Port<S> source) {
     if constexpr (keyed_detail::is_dictionary_form<S>::value) {
-        return keyed_detail::dictionary_result(wiring, source);
+        return keyed_detail::dictionary_result<true>(wiring, source);
     } else if constexpr (key_ticks::KeyTicks<S>::any) {
         return keyed_detail::parts_result(wiring, source);
     } else {

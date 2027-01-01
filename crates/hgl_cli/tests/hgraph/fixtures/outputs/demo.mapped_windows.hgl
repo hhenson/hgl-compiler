@@ -132,6 +132,10 @@ fn restarted_at_new_key(c: bool, x: i64) -> str =>
 
 test window_arrival_after_a_gap {
     assert eval restarted(c: [true, false, true], x: [1, _, 3]) == ["2 1 0", _, "2 3 0"]
+    assert eval restarted(c: [true, false, true, _], x: [1, _, 3, 4]) == ["2 1 0", _, "2 3 0", "2 4 0"]
+}
+
+test window_arrival_at_a_new_key_after_a_gap {
     assert eval restarted_at_new_key(c: [true, false, true], x: [1, _, 3]) == ["1 1 0", _, "3 3 0"]
 }
 
@@ -567,4 +571,4 @@ test switched_outputs_keep_separate_histories {
     assert eval second([{1: false}, {1: true}, {1: false}], [6, 7, 8], [6, 7, 8]) ==
         [[6], [6, 7], [8]]
 }
-# eval-run: compiler, 38 tests: Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177
+# eval-run: compiler, 39 tests: Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177

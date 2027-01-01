@@ -1,6 +1,8 @@
 // What a reader outside a temporal `if` or `switch` gets as a branch is
 // selected (control.h; CTRL-13, CTRL-14, CTRL-15).
 
+#include "list_growth.h"
+
 #include <hglrt/control.h>
 
 #include <hgraph/runtime/nested_bindings.h>
@@ -18,6 +20,25 @@
 #include <typeinfo>
 #include <utility>
 #include <vector>
+
+namespace hglrt::keyed_detail {
+
+void note_dictionary_terminal(const hgraph::NodeView& node, hgraph::DateTime now) {
+    const auto graph = node.graph();
+    if (graph.parent_kind() != hgraph::GraphParentKind::Nested) {
+        return;
+    }
+    const auto result = graph.as_nested().parent_node().output(now);
+    if (result.schema() != node.output(now).schema()) {
+        return;
+    }
+    const auto owner = hgraph::resolve_forwarding_source(result.borrowed_ref());
+    if (owner.bound() && !owner.forwarding()) {
+        detail::ListGrowth::record_terminal(owner.data_view(), now, node.pointer());
+    }
+}
+
+} // namespace hglrt::keyed_detail
 
 namespace hglrt::detail {
 namespace {
@@ -105,14 +126,15 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
         if (!output.forwarding_bound() || !output.forwarding_target().view(output.evaluation_time()).valid()) {
             return;
         }
-        if (!is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
+        const auto owner = hgraph::resolve_forwarding_source(output.borrowed_ref());
+        if (!is_made_in(owner.owner_node(), selection)) {
             note_held(output);
         } else if (after_gap) {
             // CTRL-13.5: a rebind would turn a new window arrival into a
             // sample. Keep the publication and tell each_lost_key that the
             // dictionary had no value before this cycle (CTRL-13.6).
             if (output.schema()->contains_window()) {
-                remember_vacant(output);
+                ListGrowth::record_restart(owner.data_view(), output.evaluation_time());
                 return;
             }
             // CTRL-13.6: the switch writes into its previous output. Take a

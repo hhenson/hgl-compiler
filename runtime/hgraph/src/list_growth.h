@@ -3,6 +3,7 @@
 // changing the list or giving a part its first value.
 #pragma once
 
+#include <hgraph/runtime/graph.h>
 #include <hgraph/types/time_series/ts_data/base_view.h>
 
 #include <cstddef>
@@ -62,6 +63,17 @@ class ListGrowth {
     static void record_vacant(const hgraph::TSDataView& part, hgraph::DateTime now);
     [[nodiscard]] static bool was_vacant(const hgraph::TSDataView& part, hgraph::DateTime now);
 
+    /// CTRL-13.5: the terminal of a branch that starts in this cycle. Its
+    /// first input still has the publication before switch reconciliation.
+    static void record_terminal(const hgraph::TSDataView& result, hgraph::DateTime now, hgraph::NodePtr terminal);
+    /// CTRL-13.6: only a branch selected after a gap uses that original publication.
+    static void record_restart(const hgraph::TSDataView& result, hgraph::DateTime now);
+    struct Restart {
+        bool after_gap = false;
+        std::optional<hgraph::NodePtr> terminal;
+    };
+    static Restart restart(const hgraph::TSDataView& result, hgraph::DateTime now);
+
   private:
     void begin_cycle(hgraph::DateTime now);
     /// By the address of the tracking record, as `vacant_` is. hgraph gives the
@@ -74,6 +86,7 @@ class ListGrowth {
     /// By `data()`: a growing list and a dictionary have storage of their own.
     std::unordered_map<const void*, bool> lists_;
     std::unordered_set<const void*> vacant_;
+    std::unordered_map<const void*, Restart> restarts_;
 };
 
 } // namespace hglrt::detail
