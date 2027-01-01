@@ -13,17 +13,18 @@ use super::pending_requires::{Pending, WrittenInput, explicit_slots};
 use crate::body::TokenSite;
 use crate::hir::TypePackArgument;
 use crate::program::OperatorRef;
-use crate::substitution::{placed, substitute_within};
+use crate::substitution::{incomplete, placed, substitute_within};
 use crate::types::{Argument, CallArguments, Detail, GenericKind, Signature, Type};
 use crate::values::candidates::written_bindings;
 use crate::values::dependent_packs::{WrittenEntries, dependent_slot, given_generic};
-use crate::values::fit::is_integer_literal;
+use crate::values::fit::placed as known_type;
 use crate::values::inference::mentions;
 use crate::values::law_calls::unstated_note;
 use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
+use crate::values::operators::non_literal_type;
+use crate::values::requests::from_place;
 use crate::values::requirements::LawAnswer;
 use crate::values::selection::Candidate;
-use crate::values::unification::mentions_any;
 use crate::values::{SourceUse, Typer};
 use crate::{codes, error};
 use hgl_diagnostics::{Category, Location};
@@ -55,9 +56,16 @@ enum Guard {
     Default(String),
 }
 
-/// A declaration, and what decides whether it takes the call. `None` where
-/// nothing that is known before the entries does.
-type Guarded<'a> = (Candidate<'a>, Option<Guard>);
+/// What the call says of a declaration before the entries are known.
+struct Reading {
+    inputs: Vec<Option<WrittenInput>>,
+    pending: Pending,
+}
+
+/// The guards that the call meets where it takes one candidate: the operator's
+/// own and that candidate's, each with its declaration. One that nothing known
+/// before the entries decides is left out.
+type Guards<'a> = Vec<(Candidate<'a>, Guard)>;
 
 /// One argument for each of some generic parameters of the body.
 type Choice = Vec<(Location, Argument)>;
@@ -99,21 +107,28 @@ impl<'a> Typer<'a> {
         }
         let written = explicit_slots(public, given);
         let call = PendingCall { list, expected };
-        let mut guards: Vec<Guarded<'a>> = Vec::new();
+        let mut guards: Vec<Guards<'a>> = Vec::new();
         for candidate in candidates {
-            let entries = self.candidate_entries(public, candidate.2, &entries, list);
-            let written = self.candidate_arguments(public, candidate, &written);
-            let guard = self.pending_guard(candidate, written, &entries, &call);
-            guards.push((candidate, guard));
+            let own = self.candidate_entries(public, candidate.2, &entries, list);
+            let arguments = self.candidate_arguments(public, candidate, &written);
+            let reading = self.pending_reading(candidate, (arguments, &[]), &own, &call);
+            let mut asked = Vec::new();
+            // GEN-5j: the operator's guard reads the types that the candidate
+            // takes the arguments as.
+            if public_asks {
+                let (arguments, open) =
+                    self.public_arguments(public, &written, (candidate.2, &reading), &call);
+                let taken = self.pending_reading(itself, (arguments, &open), &entries, &call);
+                let guard = self.pending_guard(itself, &taken, &call);
+                asked.extend(guard.map(|guard| (itself, guard)));
+            }
+            let guard = self.pending_guard(candidate, &reading, &call);
+            asked.extend(guard.map(|guard| (candidate, guard)));
+            guards.push(asked);
         }
-        let own: Guarded<'a> = if public_asks {
-            (itself, self.pending_guard(itself, written, &entries, &call))
-        } else {
-            (itself, None)
-        };
         // GEN-7b: each choice that the body admits needs a candidate.
-        let refused = (self.admitted_choices(&own, &guards).iter())
-            .find_map(|choice| self.refusing(&own, &guards, choice));
+        let refused = (self.admitted_choices(&guards).iter())
+            .find_map(|choice| self.refusing(&guards, choice));
         let Some(refused) = refused else {
             return;
         };
@@ -175,10 +190,7 @@ impl<'a> Typer<'a> {
         }
         let program = self.env.program;
         let declared = &program.modules[module].declarations[declaration];
-        let mut said = vec![None; public.generics.len()];
-        for (slot, argument) in written {
-            said[*slot] = Some(argument.clone());
-        }
+        let said = by_slot(public, written);
         let mut found = written_bindings(program, signature, declared, &said);
         // GEN-6: a constant that no type holds is for the parameter of its name.
         for (slot, argument) in written {
@@ -239,30 +251,134 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-2, GEN-5j: what the call says of the generic parameters of `public`
+    /// where it takes a candidate of the signature `taken`, read as `reading`:
+    /// what it writes, its place, then the types that the candidate takes its
+    /// ordinary arguments as. Also the parameters that an argument says more of
+    /// once the candidate's own are known.
+    fn public_arguments(
+        &self,
+        public: &Signature,
+        written: &[(usize, Argument)],
+        (taken, reading): (&Signature, &Reading),
+        call: &PendingCall<'_>,
+    ) -> (Vec<(usize, Argument)>, Vec<Location>) {
+        let own: Vec<_> = taken.generics.iter().map(|generic| generic.at).collect();
+        let map: Vec<_> = (own.iter().copied())
+            .zip(&reading.pending.generics)
+            .collect();
+        let mut open = Vec::new();
+        let mut types = Vec::new();
+        for (parameter, slot) in (public.parameters.iter()).zip(public.candidate_parameters(taken))
+        {
+            let ty = slot
+                .map(|slot| (slot, &taken.parameters[slot]))
+                .filter(|(slot, one)| {
+                    // A function says its own types (FN-17).
+                    one.pack.is_none()
+                        && parameter.pack.is_none()
+                        && !matches!(one.ty, Type::Function(_))
+                        && !matches!(reading.inputs[*slot], Some(WrittenInput::Own(_)))
+                })
+                .map(|(_, one)| known_type(substitute_within(&one.ty, &map), &own));
+            if matches!(&ty, Some(ty) if incomplete(ty)) {
+                open.extend(read_by(public, &parameter.ty));
+            }
+            types.push(ty);
+        }
+        let supplied: Vec<_> = types.iter().map(Option::as_ref).collect();
+        let mut found = by_slot(public, written);
+        from_place(public, call.expected, &supplied, &mut found);
+        self.infer_operator_inputs(public, &mut found, &supplied);
+        (ordinary_bindings(public, found), open)
+    }
+
+    /// GEN-2b, EXPR-5: reads the call as one of a declaration, the operator or a
+    /// candidate of it. `written` has what is known of its generic parameters
+    /// beforehand, and `entries` what the call writes for its others. An integer
+    /// literal is an `f64` where one is expected, so it decides a parameter only
+    /// where nothing else can: no other argument, no entry of the pack, not the
+    /// place of the call, and none of `open`.
+    fn pending_reading(
+        &mut self,
+        (module, declaration, signature): Candidate<'a>,
+        (written, open): (Vec<(usize, Argument)>, &[Location]),
+        entries: &WrittenEntries,
+        call: &PendingCall<'_>,
+    ) -> Reading {
+        let mut inputs: Vec<_> = (entries.inputs.iter())
+            .map(|value| self.written_input(value.as_ref()?))
+            .collect();
+        let mut open = open.to_vec();
+        if call.expected.is_some() {
+            open.extend(
+                signature
+                    .result
+                    .iter()
+                    .flat_map(|ty| read_by(signature, ty)),
+            );
+        }
+        // The type of each input as it is read, and with its literals left open.
+        let mut read = Vec::new();
+        let mut fixed = Vec::new();
+        for (parameter, input) in signature.parameters.iter().zip(&mut inputs) {
+            let (ty, known) = match input {
+                Some(WrittenInput::Own(local)) => {
+                    let ty = self.flow.locals()[*local].ty.clone();
+                    (Some(ty.clone()), Some(ty))
+                }
+                Some(WrittenInput::Value(value)) => {
+                    let known = non_literal_type(value);
+                    (
+                        Some(std::mem::replace(&mut value.ty, known.clone())),
+                        Some(known),
+                    )
+                }
+                None => (None, None),
+            };
+            let waits = match &ty {
+                Some(ty) => incomplete(ty),
+                None => !parameter.configuration,
+            };
+            if waits || parameter.pack.is_some() {
+                open.extend(read_by(signature, &parameter.ty));
+            }
+            read.push(ty);
+            fixed.push(known);
+        }
+        let supplied: Vec<_> = fixed.iter().map(Option::as_ref).collect();
+        let mut found = by_slot(signature, &written);
+        from_place(signature, call.expected, &supplied, &mut found);
+        self.infer_operator_inputs(signature, &mut found, &supplied);
+        let supplied: Vec<_> = read.iter().map(Option::as_ref).collect();
+        let mut literal = found.clone();
+        self.infer_operator_inputs(signature, &mut literal, &supplied);
+        for ((generic, found), literal) in signature.generics.iter().zip(&mut found).zip(literal) {
+            if found.is_none() && !open.contains(&generic.at) {
+                *found = literal;
+            }
+        }
+        let pending = self.pending_arguments(
+            ((module, declaration), signature),
+            call.list,
+            (entries, &inputs),
+            (ordinary_bindings(signature, found), call.expected),
+        );
+        Reading { inputs, pending }
+    }
+
     /// What decides whether a declaration, the operator or a candidate of it,
-    /// takes the call. `written` has what the call writes for its generic
-    /// parameters, and `entries` for its others.
+    /// takes the call, read as `reading`.
     fn pending_guard(
         &mut self,
         (module, declaration, signature): Candidate<'a>,
-        written: Vec<(usize, Argument)>,
-        entries: &WrittenEntries,
+        Reading { inputs, pending }: &Reading,
         call: &PendingCall<'_>,
     ) -> Option<Guard> {
         let program = self.env.program;
         let unit = &program.modules[module];
         let declared = &unit.declarations[declaration];
         let callee = (module, declaration);
-        let mut inputs: Vec<_> = (entries.inputs.iter())
-            .map(|value| self.written_input(value.as_ref()?))
-            .collect();
-        leave_literals_open(signature, call.expected, &mut inputs);
-        let pending = self.pending_arguments(
-            (callee, signature),
-            call.list,
-            (entries, &inputs),
-            (written, call.expected),
-        );
         // GEN-18b, condition 5: no entry gives such a law a value. One that the
         // call gives by name is not left to its default.
         let braces_only = dependent_slot(unit, signature).is_some();
@@ -295,12 +411,8 @@ impl<'a> Typer<'a> {
             }
         }
         // GEN-3c: an equality of the body says what its own parameter is.
-        let Pending {
-            generics,
-            type_packs,
-            ..
-        } = pending;
-        let (generics, packs) = with_choice((&generics, &type_packs), &self.bindings());
+        let known = (&pending.generics[..], &pending.type_packs[..]);
+        let (generics, packs) = with_choice(known, &self.bindings());
         Some(Guard::Condition {
             condition,
             laws,
@@ -310,61 +422,80 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// GEN-7b, GEN-7c: the combinations to judge the call for, of what the body
-    /// lists for each of its own parameters that the operator's guard or one of
-    /// `guards` turns on. One empty choice where it lists nothing, or too much.
-    fn admitted_choices(&self, own: &Guarded<'a>, guards: &[Guarded<'a>]) -> Vec<Choice> {
-        let turns_on = |at: Location| {
-            guards.iter().chain([own]).any(|(_, guard)| {
-                let Some(Guard::Condition {
-                    generics, packs, ..
-                }) = guard
-                else {
-                    return false;
-                };
-                let mut types = packs.iter().flat_map(|pack| &pack.types);
-                (generics.iter()).any(|argument| mentions_any(argument, &[at]))
-                    || types.any(|ty| mentions(ty, &[at]))
+    /// GEN-3b.5, GEN-7b: the combinations to judge the call for, of what the body
+    /// lists for each of its own parameters that one of `guards` turns on, and for
+    /// those that its `requires` connects to them. One empty choice where that
+    /// supplies no evidence: it lists nothing, contradicts itself, or has more
+    /// combinations than can be tried.
+    fn admitted_choices(&self, guards: &[Guards<'a>]) -> Vec<Choice> {
+        let mut arguments = Vec::new();
+        let mut types = Vec::new();
+        for (_, guard) in guards.iter().flatten() {
+            if let Guard::Condition {
+                generics, packs, ..
+            } = guard
+            {
+                arguments.extend(generics);
+                types.extend(packs.iter().flat_map(|pack| &pack.types));
+            }
+        }
+        types.extend(arguments.iter().filter_map(|argument| match argument {
+            Argument::Type(ty) => Some(ty),
+            Argument::Constant(_) | Argument::NoResult => None,
+        }));
+        let own = self.env.generic_locations();
+        let values: Vec<_> = (own.iter().copied())
+            .filter(|at| {
+                (arguments.iter()).any(|argument| {
+                    matches!(argument, Argument::Constant(value)
+                        if value.value.names_one_of(&[*at]))
+                })
             })
-        };
+            .collect();
+        let relevant: Vec<_> = (own.iter().copied())
+            .filter(|at| values.contains(at) || types.iter().any(|ty| mentions(ty, &[*at])))
+            .collect();
+        let dependencies = self.stated_member_dependencies(&types, &values);
         let domains = self.finite_domains();
-        let mut memberships = domains.memberships();
-        memberships.retain(|(at, _)| turns_on(*at));
-        if memberships.is_empty() {
+        let choices = self.call_trials(&domains, &relevant, &dependencies, &[]);
+        if choices.past_limit
+            || choices.trials.is_empty()
+            || choices.trials.len() > crate::INSTANCES
+        {
             return vec![Choice::new()];
         }
-        let choices = self.admitted_trials(&domains, &memberships);
-        if choices.len() > crate::INSTANCES {
-            return vec![Choice::new()];
-        }
-        choices
+        choices.trials
     }
 
-    /// The declarations that refuse the call for `choice`: the operator `own`,
-    /// or each of its candidates. `None` where one may take it.
+    /// The declarations that refuse the call for `choice`, one for each candidate:
+    /// it, or the operator as that candidate takes the call. `None` where a
+    /// candidate may take it.
     fn refusing<'g>(
         &mut self,
-        own: &'g Guarded<'a>,
-        guards: &'g [Guarded<'a>],
+        guards: &'g [Guards<'a>],
         choice: &Choice,
     ) -> Option<Vec<(Candidate<'a>, &'g Guard)>> {
-        if let Some(own) = self.refused_by(own, choice) {
-            return Some(vec![own]);
+        let mut refused: Vec<(Candidate<'a>, &'g Guard)> = Vec::new();
+        for asked in guards {
+            let (candidate, guard) = (asked.iter())
+                .find(|(candidate, guard)| self.guard_refuses(*candidate, guard, choice))?;
+            let at = (candidate.0, candidate.1);
+            if !refused.iter().any(|(one, _)| (one.0, one.1) == at) {
+                refused.push((*candidate, guard));
+            }
         }
-        (guards.iter())
-            .map(|guarded| self.refused_by(guarded, choice))
-            .collect()
+        Some(refused)
     }
 
-    /// The declaration of `guarded` with its guard, where that refuses the call
-    /// for `choice`, whatever the entries are. GEN-3: a type of the body that the
-    /// condition turns on, and that `choice` does not give, leaves it untold.
-    fn refused_by<'g>(
+    /// Whether `guard`, of a declaration, refuses the call for `choice`, whatever
+    /// the entries are. GEN-3: a type of the body that the condition turns on, and
+    /// that `choice` does not give, leaves it untold.
+    fn guard_refuses(
         &mut self,
-        (candidate, guard): &'g Guarded<'a>,
+        (module, declaration, _): Candidate<'a>,
+        guard: &Guard,
         choice: &Choice,
-    ) -> Option<(Candidate<'a>, &'g Guard)> {
-        let guard = guard.as_ref()?;
+    ) -> bool {
         let Guard::Condition {
             condition,
             laws,
@@ -373,9 +504,9 @@ impl<'a> Typer<'a> {
             ..
         } = guard
         else {
-            return Some((*candidate, guard));
+            return true;
         };
-        let callee = (candidate.0, candidate.1);
+        let callee = (module, declaration);
         let (generics, packs) = with_choice((generics, packs), choice);
         let verdict = self.consistent_laws(
             callee,
@@ -387,7 +518,7 @@ impl<'a> Typer<'a> {
             },
             |verdict| *verdict,
         );
-        (verdict == Some(Some(false))).then_some((*candidate, guard))
+        verdict == Some(Some(false))
     }
 }
 
@@ -408,34 +539,31 @@ fn with_choice(
     (generics, packs)
 }
 
-/// EXPR-5: an integer literal is an `f64` where one is expected. So one says
-/// nothing of a parameter that another argument, or the type that the call's
-/// place expects, may still give.
-fn leave_literals_open(
-    signature: &Signature,
-    expected: Option<&Type>,
-    inputs: &mut [Option<WrittenInput>],
-) {
-    for (slot, input) in inputs.iter_mut().enumerate() {
-        let Some(WrittenInput::Value(value)) = input else {
-            continue;
-        };
-        let mut literal = false;
-        value.walk(&mut |part| literal |= is_integer_literal(part));
-        if !literal || matches!(value.ty, Type::Function(_)) {
-            continue;
-        }
-        let own = &signature.parameters[slot].ty;
-        let read: Vec<_> = (signature.generics.iter())
-            .map(|generic| generic.at)
-            .filter(|at| mentions(own, &[*at]))
-            .collect();
-        let mut others = (signature.parameters.iter().enumerate())
-            .filter(|(other, _)| *other != slot)
-            .map(|(_, parameter)| &parameter.ty)
-            .chain(signature.result.iter().filter(|_| expected.is_some()));
-        if others.any(|ty| mentions(ty, &read)) {
-            value.ty = Type::Unknown;
-        }
+/// The generic parameters of `signature` that `ty` names.
+fn read_by(signature: &Signature, ty: &Type) -> Vec<Location> {
+    (signature.generics.iter())
+        .map(|generic| generic.at)
+        .filter(|at| mentions(ty, &[*at]))
+        .collect()
+}
+
+/// `written`, by the position of the generic parameter each is for.
+fn by_slot(signature: &Signature, written: &[(usize, Argument)]) -> Vec<Option<Argument>> {
+    let mut found = vec![None; signature.generics.len()];
+    for (slot, argument) in written {
+        found[*slot] = Some(argument.clone());
     }
+    found
+}
+
+/// What is `found` of each generic parameter that is no pack, with its position.
+/// What a pack holds is for the entries to say.
+fn ordinary_bindings(
+    signature: &Signature,
+    found: Vec<Option<Argument>>,
+) -> Vec<(usize, Argument)> {
+    (signature.generics.iter().zip(found).enumerate())
+        .filter(|(_, (generic, _))| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .filter_map(|(slot, (_, found))| Some((slot, found?)))
+        .collect()
 }

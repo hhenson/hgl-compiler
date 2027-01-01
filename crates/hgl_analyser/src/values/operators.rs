@@ -7,7 +7,8 @@ mod operand_reading;
 mod selection;
 mod written_arguments;
 
-use operand_reading::{non_literal_type, types_literals};
+pub(super) use operand_reading::non_literal_type;
+use operand_reading::types_literals;
 use written_arguments::{lambda_kinds, public_function};
 
 use super::braces::{
