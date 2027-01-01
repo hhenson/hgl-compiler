@@ -138,7 +138,7 @@ pub enum Position {
         key: Box<Result<Operand, Unwritten>>,
         /// GEN-21a.2: the type of the connection that supplies the key of a
         /// dictionary of K, K or `atomic<K>`. That of the index for a list.
-        key_ty: Type,
+        key_ty: Box<Type>,
         /// Location of the selector, also used for the intermediate read.
         at: Location,
         /// Which entries can receive the right hand side.
@@ -759,7 +759,7 @@ impl Builder<'_, '_> {
                         }
                         Position::Indexed {
                             key: Box::new(key),
-                            key_ty,
+                            key_ty: Box::new(key_ty),
                             at: index.at,
                             source,
                         }

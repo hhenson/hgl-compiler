@@ -402,7 +402,7 @@ impl Printer<'_> {
                                 args: format!("{port}, {ordinary}, ::{ns}::IndexSource::{source}"),
                                 site: emitter.location_argument(*key_at),
                                 collection: Box::new(parent.clone()),
-                                key_ty: Box::new(key_ty.clone()),
+                                key_ty: key_ty.clone(),
                                 at: *key_at,
                             }
                         }
