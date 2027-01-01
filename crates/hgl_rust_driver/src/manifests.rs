@@ -7,19 +7,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use hgl_driver::target::Optimisation;
 use hgl_rust::runtime::{CRATES, OLDEST_RUST};
 use hgl_rust::{File, Output, directory};
+
+use crate::profile::{CARRIED_LEVEL, Profile};
 
 /// Marks a manifest owned by the generator.
 pub(crate) const HEADER: &str = "# Written by the hgl compiler. Do not edit.\n";
 
 /// Every manifest of the workspace of `output`.
-pub(crate) fn of(
-    output: &Output,
-    sources: &BTreeMap<&str, &str>,
-    optimisation: Optimisation,
-) -> Vec<File> {
+pub(crate) fn of(output: &Output, sources: &BTreeMap<&str, &str>, profile: Profile) -> Vec<File> {
     let generated = output.crates.iter().map(|made| {
         let uses = made.uses.iter().map(String::as_str);
         manifest(&made.name, None, uses, sources)
@@ -42,12 +39,12 @@ pub(crate) fn of(
     });
     generated
         .chain(carried)
-        .chain([root(output, optimisation)])
+        .chain([root(output, profile)])
         .collect()
 }
 
 /// The workspace's own manifest.
-fn root(output: &Output, optimisation: Optimisation) -> File {
+fn root(output: &Output, profile: Profile) -> File {
     let generated = output.crates.iter().map(|made| made.name.as_str());
     let packages = generated.chain(CRATES.iter().map(|made| made.name));
     let mut text = format!("{HEADER}\n[workspace]\nresolver = \"3\"\nmembers = [\n");
@@ -55,33 +52,20 @@ fn root(output: &Output, optimisation: Optimisation) -> File {
         // Writing to a `String` cannot fail.
         let _ = writeln!(text, "    {},", quoted(&directory(package)));
     }
+    text.push_str("]\n");
+    profile.write(&mut text);
     // The carried crates are built once and called in every cycle. Generated
-    // code is compiled again at each change.
-    text.push_str(
-        "]\n\n[profile.dev]\nopt-level = 0\npanic = \"unwind\"\ndebug = \"line-tables-only\"\n",
-    );
-    // Package profiles let Cargo retain the carried crates across level
-    // changes and distinguish generated artifacts by their compiler settings.
-    let level = match optimisation {
-        Optimisation::None => 0,
-        Optimisation::Normal => 2,
-        Optimisation::Full => 3,
-    };
-    if level != 0 {
-        for made in &output.crates {
+    // code is compiled again at each change. A level of their own lets Cargo
+    // keep them from one `dev` level to the other. A release build has one
+    // level for all.
+    if profile.opt_level < CARRIED_LEVEL {
+        for made in CRATES {
             let _ = write!(
                 text,
-                "\n[profile.dev.package.{}]\nopt-level = {level}\n",
-                made.name
+                "\n[profile.{}.package.{}]\nopt-level = {CARRIED_LEVEL}\n",
+                profile.name, made.name
             );
         }
-    }
-    for made in CRATES {
-        let _ = write!(
-            text,
-            "\n[profile.dev.package.{}]\nopt-level = 3\n",
-            made.name
-        );
     }
     File {
         path: "Cargo.toml".to_string(),

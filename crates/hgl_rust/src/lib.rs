@@ -31,7 +31,7 @@
 //!   `nodes::sources` the sources.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - `reasons`: the named refusals. `graphs.rs` refuses with them alone, but for what
-//!   its submodules give it as text.
+//!   its submodules give it as text, and so does `nodes::values`.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
 //!
