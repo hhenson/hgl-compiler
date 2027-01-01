@@ -6,6 +6,7 @@ mod branches;
 mod captures;
 mod collections;
 mod composites;
+mod core_examples;
 mod format;
 mod hooks;
 mod maps;
@@ -22,6 +23,7 @@ use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
+use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
@@ -39,6 +41,12 @@ pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> 
 /// Lexes, validates, parses and analyses `files` with bundled core. Returns
 /// the rendered diagnostics when the front end reports an error.
 pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
+    analysed_with(files, true)
+}
+
+/// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
+/// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
+fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, SourceMap), String> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -49,9 +57,13 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
         let limits = Limits::default();
         let entry = Entry::SourceFile;
         let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
-        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+        let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
+        read.examples = parse_examples(&sources, file, &read.root, limits, &mut diagnostics);
+        parsed.push(read);
     }
-    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
+    if supplied {
+        parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
+    }
     let program = analyse(&parsed, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
@@ -1607,18 +1619,24 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
     });
 }
 
-/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
-/// its run diagnostic. The module's own test is registered once.
-#[test]
-fn tests_of_applications_with_distinct_constants() {
+/// Two applications `p` and `q` in which a constant of the module `z` differs, so that
+/// each has a view of its own (UNIT-13, UNIT-14). The texts of `z`, `p` and `q`.
+fn two_applications() -> [String; 3] {
     let lib = "module z\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
     let app = |name: &str, by: i64| {
         format!(
             "application {name}\nuse z::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
         )
     };
-    let (p, q) = (app("p", 1), app("q", 7));
-    let (output, reports) = written(&[("z.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    [lib.to_owned(), app("p", 1), app("q", 7)]
+}
+
+/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
+/// its run diagnostic. The module's own test is registered once.
+#[test]
+fn tests_of_applications_with_distinct_constants() {
+    let [z, p, q] = two_applications();
+    let (output, reports) = written(&[("z.hgl", &z), ("p.hgl", &p), ("q.hgl", &q)]);
     let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
     assert_eq!(tests, ["p::own", "q::own", "z::shared"]);
     assert_eq!(

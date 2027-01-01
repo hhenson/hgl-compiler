@@ -182,6 +182,35 @@ struct whole<hgraph::TSL<C, N>> {
     using Shape = detail::list_schema<hgraph::TSL<C, N>>;
     using V = schema_value_t<C>;
 
+    /// TIME-1: as `read` takes each position, a hole of a growing list among them.
+    template <class E>
+    static bool can_read(const E& endpoint) {
+        if constexpr (Shape::growing) {
+            if (!fn_valid(endpoint)) {
+                return false;
+            }
+        } else if (!endpoint_read<hgraph::TSL<C, N>>::all_valid(endpoint)) {
+            return false;
+        }
+        const auto& view = detail::viewed(endpoint);
+        const std::size_t size = Shape::growing ? view.size() : Shape::size;
+        for (std::size_t index = 0; index < size; ++index) {
+            const auto element = view[index];
+            if constexpr (Shape::growing) {
+                if (!fn_valid(element)) {
+                    if (!detail::hole<V>().has_value()) {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+            if (!detail::readable(element)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     template <class E>
     static std::optional<schema_value_t<hgraph::TSL<C, N>>> read(const E& endpoint) {
         if constexpr (Shape::growing) {
@@ -197,6 +226,7 @@ struct whole<hgraph::TSL<C, N>> {
                 if (!read.has_value()) {
                     return std::nullopt;
                 }
+                detail::count_copy();
                 out.push_back(std::move(*read));
             }
             return out;
@@ -211,6 +241,7 @@ struct whole<hgraph::TSL<C, N>> {
                 if (!read.has_value()) {
                     return std::nullopt;
                 }
+                detail::count_copy();
                 out[index] = std::move(*read);
             }
             return out;

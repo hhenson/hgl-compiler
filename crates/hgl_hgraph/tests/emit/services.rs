@@ -139,6 +139,50 @@ fn a_run_composes_its_adaptors() {
     );
 }
 
+/// A generic feed and its adaptor, whose options a `bind` leaves open.
+const OPEN: &str = "const fn seven() -> i64 => 7
+const fn eight() -> i64 => 8
+const fn nine<T>() -> i64 => 9
+feed latest<T>() -> T
+fn silent<T>() -> T { when { } }
+adaptor open<T>{level: i64, seed: T? = null, more: i64 = eight(), own: i64 = nine<T>()} serves latest<T> { latest = silent<T>() }
+fn plain(x: i64) -> i64 => x
+";
+
+/// SVC-11 item 4: the options of a generic binding that nothing uses are
+/// evaluated once before the run, in order, which then composes nothing.
+/// One whose type or default names a generic parameter has a value only in an
+/// instantiation, and nothing makes one (SVC-11 item 10).
+#[test]
+fn an_unused_generic_binding_has_its_options_evaluated() {
+    let text = written(&format!(
+        "{OPEN}test t {{\n    bind open{{level: seven()}}\n    assert eval plain([1]) == [1]\n}}\n"
+    ));
+    let held = "[[maybe_unused]] const ::hgraph::Int option_";
+    in_order(&text, &[held, "seven_hgl(", held, "eight_hgl("]);
+    assert_eq!(text.matches(held).count(), 2, "{text}");
+    assert!(!text.contains("::hglrt::services::Composing"), "{text}");
+}
+
+/// SVC-11 item 4, SVC-3b item 5: two graphs of one generic binding share its
+/// options, each evaluated once. One whose default names the generic parameter
+/// is held for each.
+#[test]
+fn the_graphs_of_a_generic_binding_share_its_options() {
+    let text = written(&format!(
+        "{OPEN}fn both() -> f64 => convert<f64>(latest<i64>()) + latest<f64>()
+test t {{\n    bind open{{level: seven()}}\n    assert eval both() == []\n}}\n"
+    ));
+    let options = |callee: &str| {
+        let lines = text.lines().filter(|line| line.contains(" option_"));
+        lines.filter(|line| line.contains(callee)).count()
+    };
+    assert_eq!(text.matches("::hglrt::services::open_feed<").count(), 2);
+    assert_eq!(options("seven_hgl("), 1, "{text}");
+    assert_eq!(options("eight_hgl("), 1, "{text}");
+    assert_eq!(options("nine"), 2, "{text}");
+}
+
 /// SVC-23, SVC-24: what crosses a feedback is what the plan says, for a key
 /// and for the three rows of a `request`.
 #[test]
@@ -620,11 +664,11 @@ test t {{
     );
 }
 
-/// SVC-25, SVC-40, CSVC-39: what is made outside the child of a call is sent
-/// beside it, before it, and the child names the channel it holds. An
-/// instance that nothing calls is opened as such.
+/// SVC-40 item 6, CSVC-39: a call in a child sends there, wherever the
+/// argument is made, and the child names the channel it holds. An instance
+/// that nothing calls is opened as such.
 #[test]
-fn a_channel_call_in_a_child_sends_beside_it() {
+fn a_channel_call_in_a_child_sends_there() {
     let text = written(&format!(
         "{CHANNELS}adaptor calls serves market::heard {{
     let open = opened()
@@ -650,7 +694,7 @@ fn plain() -> i64 => market::ticks()
     in_order(
         &text,
         &[&format!(
-            "::hglrt::channels::Call<::hglrt::channels::Form::plain, {types}, false, false>{{}}(wiring_, "
+            "::hglrt::channels::Call<::hglrt::channels::Form::plain, {types}, true, false>{{}}(wiring_, "
         )],
     );
     in_order(
@@ -660,9 +704,6 @@ fn plain() -> i64 => market::ticks()
             "{wire_called_hgl});",
         ],
     );
-    let send = format!("::hglrt::channels::Beside<{types}>{{}}(wiring_, ");
-    assert_eq!(text.matches(&send).count(), 1);
-    in_order(&text, &[&send, "wire_called_hgl);", "wire_wake_hgl"]);
     in_order(
         &text,
         &["\"market::wire\", true);", "\"market::wire\", false);"],
@@ -758,8 +799,8 @@ test t {{
     in_order(
         &text,
         &[
-            &format!("Form::plain, {types}, false, false>{{0}}(wiring_, "),
-            &format!("Form::conflate, {types}, false, false>{{1}}(wiring_, "),
+            &format!("Form::plain, {types}, true, false>{{0}}(wiring_, "),
+            &format!("Form::conflate, {types}, true, false>{{1}}(wiring_, "),
         ],
     );
     in_order(
@@ -770,8 +811,6 @@ test t {{
             "::hglrt::channels::Form::conflate}};",
             " = sites_",
             ".member(wiring_, {wire_status_hgl_l4_, wire_status_hgl_l7_});",
-            &format!("::hglrt::channels::Beside<{types}>{{0}}(wiring_, "),
-            &format!("::hglrt::channels::Beside<{types}>{{1}}(wiring_, "),
         ],
     );
     in_order(
@@ -962,6 +1001,34 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
             ".wake, [] {",
         ],
     );
+}
+
+/// SVC-11 item 4, SVC-20, SVC-44: an open binding of a native adaptor that
+/// nothing uses has its bounds evaluated, one that can fail among them, and
+/// opens nothing. One that is used is not written yet (#3145).
+#[test]
+fn an_unused_generic_native_binding_has_its_bounds_evaluated() {
+    let wires = "module wires
+export channel batches<T>() -> dict<str, T>
+export native adaptor typed<T> serves batches<T>
+export const fn nothing() -> i64 => 0
+";
+    let live = "application live
+use wires as wires
+fn strategy() -> i64 => 1
+bind{max_status_pending: 6, max_pending: 10 // wires::nothing()} wires::typed
+run strategy()
+";
+    let files = [("wires.hgl", wires), ("m.hgl", live)];
+    let (told, output) = with_providers(&files, &hgl_hgraph::provider::no_provider);
+    assert_eq!(told, [""; 0]);
+    assert!(output.applications[0].blocked.is_none());
+    let files: Vec<&str> = output.files.iter().map(|file| file.text.as_str()).collect();
+    let text = files.join("\n");
+    let held = "[[maybe_unused]] const ::hgraph::Int option_";
+    in_order(&text, &[held, " = 6;", "nothing_hgl("]);
+    assert_eq!(text.matches(held).count(), 2, "{text}");
+    assert!(!text.contains("adaptors_;"), "{text}");
 }
 
 /// SVC-3, CSVC-30: the runtime can distinguish these two failure contexts.
