@@ -626,6 +626,18 @@ fn the_native_reader_follows_external_modules_and_reads() {
             false,
         ),
         (
+            r#"Command::new("sh").args(["-c", "grep -r 'match extra here' README.md"]);"#,
+            false,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -rn marker extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -r -n marker extra"]);"#,
+            true,
+        ),
+        (
             r#"Command::new("sh").args(["-c", "grep -R -e marker extra"]);"#,
             true,
         ),

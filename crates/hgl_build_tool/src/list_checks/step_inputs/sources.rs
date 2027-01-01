@@ -489,8 +489,11 @@ impl File<'_, '_> {
                         self.open(&place);
                     }
                 }
-            } else if program == Some("grep") {
-                self.grep_directories(arguments);
+            } else if program == Some("grep")
+                && let Some(words) = shlex::split(text)
+            {
+                self.grep_inputs(words.iter().skip(1).map(String::as_str));
+                return;
             }
             let words = text.split(|c: char| !c.is_alphanumeric() && !"/_.-".contains(c));
             for word in words {
@@ -516,30 +519,57 @@ impl File<'_, '_> {
         }
     }
 
-    /// Grep's recursive modes traverse the directory operands after the pattern.
-    fn grep_directories<'a>(&mut self, arguments: impl Iterator<Item = &'a str>) {
+    /// Grep takes an implicit pattern unless -e or -f supplied one.
+    fn grep_inputs<'a>(&mut self, arguments: impl Iterator<Item = &'a str>) {
         let mut arguments = arguments.peekable();
         let mut recursive = false;
         let mut explicit_pattern = false;
         while let Some(option) = arguments.next_if(|arg| arg.starts_with('-') && *arg != "-") {
             match option {
-                "-r" | "-R" | "--recursive" | "--dereference-recursive" => recursive = true,
-                "-e" | "-f" | "--regexp" | "--file" => {
+                "--recursive" | "--dereference-recursive" => recursive = true,
+                "--regexp" | "--file" => {
                     explicit_pattern = true;
                     arguments.next();
                 }
                 "--" => break,
-                _ => return,
+                long if long.starts_with("--") => {
+                    match long.split_once('=').map_or(long, |(name, _)| name) {
+                        "--regexp" | "--file" => explicit_pattern = true,
+                        "--after-context" | "--before-context" | "--context" | "--max-count"
+                        | "--exclude" | "--exclude-dir" | "--exclude-from" | "--include"
+                        | "--binary-files" | "--directories" | "--devices" | "--label" => {
+                            if !long.contains('=') {
+                                arguments.next();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                short => {
+                    let mut flags = short[1..].chars().peekable();
+                    while let Some(flag) = flags.next() {
+                        match flag {
+                            'r' | 'R' => recursive = true,
+                            'e' | 'f' | 'A' | 'B' | 'C' | 'D' | 'd' | 'm' => {
+                                explicit_pattern |= matches!(flag, 'e' | 'f');
+                                if flags.peek().is_none() {
+                                    arguments.next();
+                                }
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
-        }
-        if !recursive {
-            return;
         }
         if !explicit_pattern {
             arguments.next();
         }
-        for path in arguments {
-            if let Some(place) = resolve("", path.trim_matches(['\'', '"'])) {
+        for path in arguments.take_while(|arg| !matches!(*arg, ";" | "&&" | "||" | "|")) {
+            if let Some(place) = resolve("", path)
+                && (recursive || !self.walk.tree.is_folder(&place))
+            {
                 self.open(&place);
             }
         }
