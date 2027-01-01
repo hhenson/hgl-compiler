@@ -43,14 +43,6 @@ void restore_prior(const hgraph::TSOutputView& target, const hgraph::TSWInputVie
     }
 }
 
-/// END-9: whether a value left `source` in the cycle, by displacement or by age,
-/// for a reader that follows it. A sample has no departure (CTRL-2, TYPE-11),
-/// and what a clear discarded is not brought back (END-4).
-bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now) {
-    const auto data = source.data_view();
-    return !detail::window_sampled(source) && !data.cleared(now) && data.has_removed_value(now);
-}
-
 /// A returning child can still hold earlier samples. Import that history
 /// quietly into the fresh slot before publishing the one arrival. Replaying
 /// the source delta alone would assume the dictionary still had its history.
@@ -75,6 +67,11 @@ bool is_dictionary(const hgraph::TSValueTypeMetaData* schema) {
 }
 
 } // namespace
+
+bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now) {
+    const auto data = source.data_view();
+    return !detail::window_sampled(source) && !data.cleared(now) && data.has_removed_value(now);
+}
 
 bool holds_dictionary(const hgraph::TSValueTypeMetaData& schema) {
     switch (schema.kind) {

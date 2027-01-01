@@ -33,14 +33,34 @@ bool is_dictionary(const hgraph::TSInputView& view) {
     return view.schema()->kind == TSTypeKind::TSD;
 }
 
-/// The first `count` values of `window`, and when each arrived for the far side.
-hgraph::Value values_of(const hgraph::TSWDataView& window, std::size_t count, std::vector<hgraph::DateTime>& times) {
+/// The values of `window`, and when each arrived for the far side.
+hgraph::Value values_of(const hgraph::TSWDataView& window, std::vector<hgraph::DateTime>& times) {
     hgraph::ListBuilder values{window.layout().element_binding};
-    for (std::size_t i = 0; i < count; ++i) {
+    for (std::size_t i = 0; i < window.size(); ++i) {
         values.push_back(window.at(i));
         times.push_back(window.time_at(i) + hgraph::MIN_TD);
     }
     return values.build();
+}
+
+/// Gives `arrival` what `window` held before the value that arrives, each time as
+/// it is for the far side. END-9: what left in the cycle comes first, or the far
+/// arrival takes nothing out. All times move by the one step that the delivery
+/// is later, so the same value is due to leave there, and no other.
+void add_history(Crossing& arrival, const hgraph::TSWInputView& window, hgraph::DateTime now) {
+    const auto data = window.data_view();
+    hgraph::ListBuilder values{data.layout().element_binding};
+    if (keyed_detail::has_departure(window, now)) {
+        values.push_back(data.removed_value(now));
+        arrival.times.push_back(*data.removed_value_times(now).begin() + hgraph::MIN_TD);
+    }
+    for (std::size_t i = 0; i + 1 < data.size(); ++i) {
+        values.push_back(data.at(i));
+        arrival.times.push_back(data.time_at(i) + hgraph::MIN_TD);
+    }
+    if (!arrival.times.empty()) {
+        arrival.history = values.build();
+    }
 }
 
 /// SET-1: a part with no value, and the keys that its dictionaries hold, at any
@@ -72,14 +92,14 @@ std::optional<Crossing> capture_window(const hgraph::TSInputView& near, Far far,
         Crossing arrival{.kind = Kind::arrival, .value = hgraph::Value{window.delta_value()}};
         arrival.restart = data.cleared(near.evaluation_time());
         // A child that returns can bring what its window held with it (MAP-10).
-        if (!holds(far) && data.size() > 1) {
-            arrival.history = values_of(data, data.size() - 1, arrival.times);
+        if (!holds(far)) {
+            add_history(arrival, window, near.evaluation_time());
         }
         return arrival;
     }
     if (sampled || hglrt::detail::window_sampled(window) || !holds(far)) {
         Crossing sample{.kind = Kind::sample};
-        sample.value = values_of(data, data.size(), sample.times);
+        sample.value = values_of(data, sample.times);
         return sample;
     }
     return std::nullopt;

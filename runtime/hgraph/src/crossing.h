@@ -44,8 +44,8 @@ struct Crossing {
     Kind kind;
     /// The value, the value that arrives, or the list of what a window holds.
     std::optional<hgraph::Value> value{};
-    /// What a window holds before the value that arrives, where the far one
-    /// has none of it.
+    /// What a window held before the value that arrives, where the far one has
+    /// none of it: first the value that left in that cycle, if one did (END-9).
     std::optional<hgraph::Value> history{};
     /// When each value of a sample, or of `history`, arrived for the far reader:
     /// one smallest step after it arrived for the near one.
