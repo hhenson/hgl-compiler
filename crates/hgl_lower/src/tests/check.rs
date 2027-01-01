@@ -1642,7 +1642,7 @@ fn an_unrefined_box_of_an_atomic_has_no_nullable_take() {
     let mut node = checked_node(
         r#"module m
 struct Box<T> { value: T }
-fn unwrap<V>(x: V?) -> V { when valid(x) { return x } }
+fn unwrap<V>(x: V?) -> V { when { return x } }
 fn seen(x: Box<atomic<list<i64>>>) -> Box<atomic<list<i64>>> => unwrap<Box<atomic<list<i64>>>>(x)
 "#,
         "unwrap",

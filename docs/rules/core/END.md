@@ -155,7 +155,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated reads remain open.
+- The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated code reads the time of an entry by its key, of an input and of `out`. Left: that of a field, a fixed position or a part of an entry.
 - Window readers see the latest arrival, exit or member sample time.
   Generated reads of a window output remain open.
 

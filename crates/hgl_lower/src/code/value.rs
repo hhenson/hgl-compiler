@@ -205,9 +205,9 @@ impl Value {
     /// ERR-12, CTRL-10. Test declared bindings before refinement. An
     /// untyped compound operand can give null or exit the enclosing body.
     /// TYPE-14. An omission marker leaves the held value's own nullability
-    /// to decide the test. TYPE-12. Where a field of a struct makes it that
-    /// marker, the declared type alone does not say so. The analyser gives a
-    /// read before refinement the type of what it holds, so that decides.
+    /// to decide the test. TYPE-12. A field of a struct can make it that marker, so
+    /// `declared` gives the type with a marker already taken off where the
+    /// program is at hand (`hgl_analyser::omission_removed`).
     pub(crate) fn tested_as<'a>(&self, declared: impl Fn(LocalId) -> &'a Type) -> Tested {
         if self.null_only
             || (self.ty == Type::Unknown
@@ -219,8 +219,6 @@ impl Value {
             Tested::Null
         } else if let Some(id) = self.local()
             && matches!(super::declared_read(declared(id)), Type::Nullable(_))
-            && (!matches!(self.kind, ValueKind::Read(_))
-                || matches!(self.ty, Type::Nullable(_) | Type::Unknown))
         {
             Tested::Binding(id)
         } else if matches!(self.ty, Type::Nullable(_)) {
@@ -621,7 +619,9 @@ impl Values<'_> {
                         return None;
                     };
                     let tested = part(tested);
-                    let test = tested.tested_as(|id| &self.locals[id].ty);
+                    let test = tested.tested_as(|id| {
+                        hgl_analyser::omission_removed(self.program, &self.locals[id].ty)
+                    });
                     K::TestNull(tested, equal, test)
                 }
                 _ => return None,

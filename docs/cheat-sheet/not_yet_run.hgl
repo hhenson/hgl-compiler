@@ -10,19 +10,6 @@ test values_of_a_dictionary {
     assert eval values_of(book: [{"a": 1, "b": 2}]) == [3]
 }
 
-# GEN-1a, GEN-17, TYPE-16: only the window position is under delta.
-const FIRST: i64 = 0
-const SECOND: i64 = 1
-struct Changes<...Ts> {
-    first: Ts[FIRST]
-    change: delta<Ts[SECOND]>
-}
-const fn has_change<T>(x: Changes<i64, T>?) -> bool => x != null
-
-test a_window_in_a_delta_position {
-    assert !has_change<rolling_window<f64, 3>>(null)
-}
-
 fn first_price(prices: list<f64>) -> f64 => prices[0]
 fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
 

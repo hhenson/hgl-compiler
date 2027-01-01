@@ -1580,7 +1580,16 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            if value.ty != boolean || *test != of.tested_as(|id| &code.locals[id].ty) {
+            // TYPE-12, TYPE-14. Only the program says whether a struct's fields
+            // make the `?` of a binding a mark of omission. The read then has
+            // the type of what is held, which is no nullable.
+            let omits = *test == code::Tested::Present
+                && !matches!(of.ty, Type::Nullable(_))
+                && of.local().is_some_and(|id| {
+                    matches!(&code.locals[id].ty, Type::Nullable(payload)
+                        if payload.any_part(&|part| matches!(part, Type::Named { .. }), &|_| false))
+                });
+            if value.ty != boolean || (!omits && *test != of.tested_as(|id| &code.locals[id].ty)) {
                 return Err("invalid null test");
             }
         }

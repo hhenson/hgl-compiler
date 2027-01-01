@@ -267,9 +267,9 @@ impl Search<'_> {
     }
 
     fn block(&mut self, statements: &[Stmt], tail: Option<&Expr>) {
-        let returns = statements.iter().position(|statement| {
-            crate::graphs::always_returns(self.program, std::slice::from_ref(statement))
-        });
+        let returns = statements
+            .iter()
+            .position(|statement| crate::graphs::always_returns(std::slice::from_ref(statement)));
         let (statements, tail) = match returns {
             Some(last) => (&statements[..=last], None),
             None => (statements, tail),

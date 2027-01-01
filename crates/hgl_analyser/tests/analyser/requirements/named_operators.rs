@@ -1559,7 +1559,9 @@ fn a_requires_that_calls_no_operator_is_rejected_where_it_is_written() {
 /// with the stated types, even when its hook never calls that candidate.
 #[test]
 fn a_value_requirement_checks_the_instantiated_positions() {
-    let declarations = r#"operator same<A, B>(value: A) -> B
+    let declarations = r#"const FIRST: i64 = 0
+const SECOND: i64 = 1
+operator same<A, B>(value: A) -> B
 impl const fn same<T>(value: T) -> T => value
 operator taken<V>(value: V) -> bool
 impl fn taken<V>(value: V) -> bool
@@ -1568,8 +1570,8 @@ impl fn taken<V>(value: V) -> bool
 struct Recent { prices: rolling_window<i64, 2> }
 struct History { recent: Recent }
 struct Saved { change: delta<Recent> }
-struct FirstAndDelta<...Ts> { first: Ts[0]
-    change: delta<Ts[1]> }
+struct FirstAndDelta<...Ts> { first: Ts[FIRST]
+    change: delta<Ts[SECOND]> }
 "#;
     for ty in [
         "rolling_window<i64, 3, 2>",
@@ -1585,7 +1587,7 @@ struct FirstAndDelta<...Ts> { first: Ts[0]
         ));
         assert_eq!(
             checked.summary(),
-            ["m.hgl:14:5 operator/operator.no_candidate GEN-5"],
+            ["m.hgl:16:5 operator/operator.no_candidate GEN-5"],
             "{ty}: {}",
             checked.report
         );
@@ -1603,27 +1605,26 @@ struct FirstAndDelta<...Ts> { first: Ts[0]
 
 /// GEN-16b.2, GEN-1a, TYPE-12: a `signal` is no ordinary value type, so no
 /// value candidate takes one for a requirement (#4168). Without the
-/// requirement the node takes it as its whole input.
+/// requirement the node takes it as its whole input (GEN-7o).
 #[test]
 fn a_value_requirement_does_not_hold_of_a_signal() {
-    let source = |requires: &str| {
-        format!(
+    let codes = |requires: &str| {
+        let checked = module(&format!(
             "operator same<A, B>(value: A) -> B\n\
              impl const fn same<T>(value: T) -> T => value\n\
-             operator taken<V>(value: V) -> bool\n\
-             impl fn taken<V>(value: V) -> bool{requires} {{ when valid([]) {{ return modified(value) }} }}\n\
-             fn written(tick: signal) -> bool =>\n    taken<signal>(tick)\n"
-        )
+             fn taken<V>(value: V) -> bool{requires} {{ when valid([]) {{ return modified(value) }} }}\n\
+             fn written(tick: signal) -> bool => taken<signal>(tick)\n"
+        ));
+        let codes: Vec<_> = checked
+            .judging()
+            .map(|finding| finding.code.clone())
+            .collect();
+        (codes, checked.report)
     };
-    let checked = module(&source(""));
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
-    let checked = module(&source(" requires same(V) -> V"));
-    assert_eq!(
-        checked.summary(),
-        ["m.hgl:7:5 operator/operator.no_candidate GEN-5"],
-        "{}",
-        checked.report
-    );
+    let (found, report) = codes("");
+    assert!(found.is_empty(), "{report}");
+    let (found, report) = codes(" requires same(V) -> V");
+    assert_eq!(found, ["constraint/requires.unmet"], "{report}");
 }
 
 /// GEN-16, GEN-17b: the type operand names its position by a constant.

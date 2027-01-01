@@ -24,7 +24,10 @@ analyser: done
 - A scalar Boolean category probe retains its value category after an unrefined constrained call fails, including under negation, so an outer short-circuit guard can reread it with the binding’s presence fact. The failed probe grants no fact to a separate temporal operand (EXPR-6, FN-6).
 - An intrinsic comparison with a written null needs only presence. A block
   or conditional operand that yields only null needs no inferred payload
-  type for that comparison (CTRL-10, TYPE-14, #3813).
+  type for that comparison (CTRL-10, TYPE-14, #3813). In a graph, a
+  temporal condition makes the conditional a connection, which needs a type:
+  with only nulls and returns in its branches it is `null.context_type`
+  (CTRL-13, #4159).
 - A nullable read in a place that expects its payload records a possible `value.null` failure and its phase. A written null still needs a nullable type (TYPE-14).
 
 lowering: done

@@ -928,3 +928,56 @@ fn a_panicking_hash_during_refresh_still_stops_every_member() {
     assert_eq!(stop.phase, Phase::Stop);
     assert_eq!(stop.panic.as_deref(), Some("refresh"));
 }
+
+node! {
+    /// How many keys the dictionary has.
+    FragileCount, 72, {},
+    (d: Dict<Fragile, i64>) -> i64,
+    |_own, out, _cx| {
+        out.write(d.keys().count() as i64);
+    }
+}
+
+/// CRUN-6, ERR-17.6. A map in a branch looks up its keys as the run ends. That panics for
+/// both members, and is reported once. The `stop` that fails after it is reported too.
+#[test]
+fn a_stop_that_fails_after_a_panicking_lookup_is_reported() {
+    use crate::common::branches::IF;
+
+    let mut wiring = Wiring::new();
+    let step = value(&mut wiring, vec![(1, 1)]);
+    let book = wiring.node::<FragileBook>((), (step,));
+    let side = wiring.replay(vec![(0, true)]);
+    let count = wiring.if_then(IF, side, |branch| {
+        let book = branch.outer(book);
+        let made = branch.map(MAP, Join::Inner, (book,), |inner, (v,)| {
+            inner.node::<Weak>((), (v, v))
+        });
+        branch.node::<FragileCount>((), (made,))
+    });
+    wiring.result(count);
+    let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts");
+    while let Next::Cycle(now) = run.next(Driver::Simulation) {
+        run.cycle(now).expect("no node fails");
+    }
+    said();
+    HASH_PANIC.set(Some("refresh"));
+    LEFT.set(("stop", 0));
+    let ended = run.finish();
+    HASH_PANIC.set(None);
+    LEFT.set(("", 0));
+    // Both members stopped.
+    assert_eq!(said().len(), 2);
+
+    let failed = ended.expect_err("the lookup panics");
+    let nodes = |failure: &Failure| -> Vec<_> {
+        let steps = failure.path.steps.iter();
+        steps.map(|step| step.node.name).collect()
+    };
+    assert_eq!(failed.first.panic.as_deref(), Some("refresh"));
+    assert_eq!((failed.first.node, failed.first.phase), (MAP, Phase::Stop));
+    assert_eq!(nodes(&failed.first), ["if"]);
+    let stop = failed.stop.expect("a member failed too");
+    assert_eq!((stop.code, stop.phase), ("test.weak", Phase::Stop));
+    assert_eq!(nodes(&stop), ["if", "map"]);
+}

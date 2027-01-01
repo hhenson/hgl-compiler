@@ -55,6 +55,7 @@ inert = [
     "runtime/rust/tests/graph/keys.rs",
     "runtime/rust/tests/graph/main.rs",
     "runtime/rust/tests/graph/map_ends.rs",
+    "runtime/rust/tests/graph/map_forms.rs",
     "runtime/rust/tests/graph/maps.rs",
     "runtime/rust/tests/graph/mesh.rs",
     "runtime/rust/tests/graph/misuse.rs",

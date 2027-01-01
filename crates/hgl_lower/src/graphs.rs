@@ -199,7 +199,7 @@ pub(crate) fn argument_arms<'s>(
     condition.walk_nodes(&mut |node| named_in(node, &mut named, &mut declared));
     let mut arm = |branch: &Expr| {
         let (statements, value) = parts(branch);
-        if always_returns(program, statements) {
+        if always_returns(statements) {
             return Some((statements.to_vec(), false));
         }
         if may_return(statements) || returning(value) {
@@ -501,9 +501,9 @@ pub fn nested_return(program: &Program, statements: &[Stmt]) -> bool {
 }
 
 /// `statements`, and after them `rest` where they can reach their end.
-pub fn continued(program: &Program, statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
+pub fn continued(statements: &[Stmt], rest: &[Stmt]) -> Vec<Stmt> {
     let mut all = statements.to_vec();
-    if !always_returns(program, statements) {
+    if !always_returns(statements) {
         all.extend_from_slice(rest);
     }
     all
@@ -613,48 +613,39 @@ pub(crate) fn anonymous_captures(expression: &Expr) -> &[LocalId] {
     }
 }
 
-/// CTRL-5: a graph path is complete when one of its statements returns or
-/// each path through a block or a selection among them returns. What is
-/// written after that, a block's tail too, is not reached. CTRL-6: a
+/// CTRL-5: a path of a graph or of value code is complete when one of its
+/// statements returns or each path through a block or a selection among
+/// them returns. What is written after that, a block's tail too, is not reached. CTRL-6: a
 /// `switch` needs its default to return only if a value can select it.
-pub fn always_returns(program: &Program, statements: &[Stmt]) -> bool {
+pub fn always_returns(statements: &[Stmt]) -> bool {
     // Most often it is the last one.
     statements.iter().rev().any(|statement| match statement {
         Stmt::Return { .. } => true,
-        Stmt::Expr(expr) => expression_always_returns(program, expr),
+        Stmt::Expr(expr) => expression_always_returns(expr),
         Stmt::Switch {
             covered,
             cases,
             default,
             ..
         } => {
-            cases.iter().all(|case| always_returns(program, &case.body))
-                && (*covered
-                    || default
-                        .as_deref()
-                        .is_some_and(|body| always_returns(program, body)))
+            cases.iter().all(|case| always_returns(&case.body))
+                && (*covered || default.as_deref().is_some_and(always_returns))
         }
         _ => false,
     })
 }
 
 /// The last expression of a statement block can itself be a block or an `if`.
-pub(crate) fn expression_always_returns(program: &Program, expr: &Expr) -> bool {
+pub(crate) fn expression_always_returns(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Block {
             statements, value, ..
-        } => {
-            always_returns(program, statements)
-                || (value.as_deref()).is_some_and(|tail| expression_always_returns(program, tail))
-        }
+        } => always_returns(statements) || value.as_deref().is_some_and(expression_always_returns),
         ExprKind::If {
             then,
             otherwise: Some(otherwise),
             ..
-        } => {
-            expression_always_returns(program, then)
-                && expression_always_returns(program, otherwise)
-        }
+        } => expression_always_returns(then) && expression_always_returns(otherwise),
         _ => false,
     }
 }

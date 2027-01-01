@@ -47,7 +47,9 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `invalidate(out[0])`<br>`out[0] = price` | Writing the same constant dictionary key after clearing it in one handler is an error, including through a delta update | [TIME-7][time] |
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | On both targets a field or fixed position loses its value. The others stay. Clearing an absent field wakes nobody | [END-11][end] |
 | `fn first_only(x: i64) -> Pair? {`<br>&nbsp;&nbsp;`if x > 1 { out = Pair(a: x, b: x) } else { invalidate(out.b) }` | On hgraph only, a field or position of a nullable result loses its value alone. After `Pair(a: 2, b: 2)` it publishes `delta<Pair>(removed: {"b",})` | [END-11][end], [TYPE-9][types] |
-| `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
+| `if !valid(out.ask) { out.ask = bid + 1.0 }` | A field, position or entry of the result is asked as the result is: `valid(out.ask)`, `all_valid(out[name])`. It sees the writes so far | [TIME-9][time] |
+| `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it. `null` before it first publishes.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time], [END-6][end] |
+| `last_modified(out.bid)` | The same for one part: `null` before that part first publishes. A field or a fixed position, and a part of an entry, on hgraph only; an entry of a dictionary, `last_modified(out[name])`, on both targets.<br>On hgraph a part of a `ref` result, or of a result that holds a growing list or a window, is not yet written | [TIME-9][time], [END-6][end] |
 
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |

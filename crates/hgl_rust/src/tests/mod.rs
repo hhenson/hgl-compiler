@@ -245,6 +245,42 @@ fn turned(side: Side) -> Side {
     }
 }
 
+/// FN-7, CTRL-5, CTRL-6: a hook runs a call for its effect, in a branch and in a block
+/// too, and a block that stands as a statement keeps its own scope.
+#[test]
+fn a_hook_runs_calls_and_blocks_as_statements() {
+    let (text, said) = module(
+        "module m
+fn noted(x: i64) -> i64 {
+    when {
+        write(\"first\")
+        { let y = x + 1
+            write(format(\"second {}\", y))
+            42 }
+        if x > 1 { write(\"third\")
+            12 // x }
+        switch x {
+            case 1: { write(\"fourth\") }
+            default: { return 0 }
+        }
+        return x
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "first",
+        "second",
+        "third",
+        "let _ = 42_i64;",
+        "12_i64",
+        "fourth",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
 /// TIME-6: a cell is a field of the piece, made at each start from the settings and the
 /// cells before it. One of a type with no form is named where it stands.
 #[test]
@@ -543,7 +579,7 @@ fn collect(x: i64, items: ...i64) -> i64 => x
 fn call(x: i64) -> i64 => absent(x)
 fn absent(x: i64, const opt: i64? = null) -> i64 => x
 fn comprehend(x: i64) -> i64 {
-    let xs = [for k in 0..<3: x + k]
+    let xs = [for k in [1, 2]: x + k]
     return x
 }
 fn wait(x: i64, const again: bool) -> i64 {
@@ -561,7 +597,7 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
             "3: the pack parameter `items` of `collect`",
             "5: a `null` value",
             "5: the type `i64?`",
-            "7: a list comprehension in a graph",
+            "7: a list comprehension over a collection in a graph",
             "11: a `while` loop in a graph",
             "14: an omitted nullable argument supplied as `null`",
             "15: the type `i64?`",
@@ -794,7 +830,7 @@ fn instance(value: i64) -> i64 => generic(value)
             "11: the field `x: list<i64>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
-            "21: the type `list<i64>`",
+            "21: a part of a connection",
         ]
     );
     assert!(text.contains("fn generic_i64(") && text.contains("fn instance("));

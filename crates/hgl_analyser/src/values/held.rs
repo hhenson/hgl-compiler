@@ -77,7 +77,8 @@ pub(super) fn candidate_holds_connection<'a>(
         .chain(pack_entries)
         .filter(|ty| !matches!(ty, Type::Endpoint(_)));
     for ty in types {
-        if non_ordinary(program, ty)? {
+        // TYPE-12: nor is a `signal`, which is part of no other type.
+        if is_signal(ty) || non_ordinary(program, ty)? {
             return Ok(true);
         }
     }
@@ -195,10 +196,9 @@ pub(super) fn marks_omission(program: &Program, ty: &Type) -> bool {
     omission_removed(program, ty) != ty && !names_parameter(ty)
 }
 
-/// TYPE-12: a `signal` is no ordinary value type, and is part of no other
-/// type. A connection can also be hidden in a declared field.
+/// TYPE-12: a connection can also be hidden in a declared field.
 fn non_ordinary(program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
-    if is_signal(ty) || connection_in_ordinary(program, ty) {
+    if connection_in_ordinary(program, ty) {
         return Ok(true);
     }
     Ok(struct_with_a_window(program, ty)?.is_some())
