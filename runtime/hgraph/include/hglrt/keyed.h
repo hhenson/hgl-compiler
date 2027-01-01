@@ -505,6 +505,14 @@ namespace keyed_detail {
 /// dictionary may be another one, or the one that it had already (CTRL-13.2).
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view);
 
+/// CTRL-13.5: the original publication of a branch-owned dictionary on
+/// restart, before the switch can replace its windows with samples.
+std::optional<hgraph::TSInputView> restarted_dictionary(const hgraph::TSInputView& dictionary);
+
+/// CTRL-13.5, CTRL-13.6: whether the selected dictionary had no value
+/// before this cycle's publication of its own window arrivals.
+bool was_vacant_dictionary(const hgraph::TSInputView& dictionary);
+
 /// Give `take` each key of the dictionary `view`, whose entries have the form
 /// `V`, that lost its value in the cycle (TIME-7, END-5). A key without a value
 /// can leave, which loses none, and an entry can lose its value while its key
@@ -517,6 +525,9 @@ void each_lost_key(const D& view, F&& take) {
             for (const auto& key : keys_lost_by_a_switch(view)) {
                 take(key.view());
             }
+            return;
+        }
+        if (view.base().schema()->contains_window() && was_vacant_dictionary(view.base())) {
             return;
         }
     }
@@ -547,6 +558,28 @@ struct endpoint_read<hgraph::TSD<K, V>> {
 
     template <class E>
     static delta_type delta(const E& endpoint) {
+        const auto& view = detail::viewed(endpoint);
+        if constexpr (requires { view.base().delta_is_sampled_rebind(); }) {
+            if (view.base().schema()->contains_window()) {
+                if (auto source = keyed_detail::restarted_dictionary(view.base())) {
+                    using Input = hgraph::In<"source", hgraph::TSD<K, V>>;
+                    return updates(Input{std::move(*source)});
+                }
+            }
+        }
+        auto change = updates(endpoint);
+        // TYPE-16: a key with an update holds a value, and is not removed.
+        keyed_detail::each_lost_key<V>(view, [&](const hgraph::ValueView& raw) {
+            if (K key = keyed_detail::key_of<K>(raw); !change.updated.contains(key)) {
+                change.removed.insert(std::move(key));
+            }
+        });
+        return change;
+    }
+
+    /// CTRL-13.5, CTRL-13.6: after a gap only the branch's updates apply.
+    template <class E>
+    static delta_type updates(const E& endpoint) {
         delta_type change;
         keyed_detail::any_modified_entry(detail::viewed(endpoint), [&](const auto& key, const auto& child) {
             // TYPE-11, CTRL-2: a window can tick with no arrival.
@@ -554,12 +587,6 @@ struct endpoint_read<hgraph::TSD<K, V>> {
                 change.updated.insert_or_assign(keyed_detail::key_of<K>(key), endpoint_read<V>::delta(child));
             }
             return false;
-        });
-        // TYPE-16: a key with an update holds a value, and is not removed.
-        keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView& raw) {
-            if (K key = keyed_detail::key_of<K>(raw); !change.updated.contains(key)) {
-                change.removed.insert(std::move(key));
-            }
         });
         return change;
     }

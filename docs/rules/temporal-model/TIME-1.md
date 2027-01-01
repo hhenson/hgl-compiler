@@ -51,7 +51,9 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A whole read of the engine dictionary skips unset entries. Checked reads of incomplete children remain open.
+- A whole read of the engine dictionary skips unset entries. A node's `len`, `has`
+  and `keys` fail with `value.unset_read` on a held entry with a missing part (#5362).
+  Checked reads of incomplete children remain open.
 - A node reads a part of an input through its own view. One without a value fails
   with `value.unset_read` (#4543).
 - A node reads a set or a dictionary of scalars in place, whole or by key (#4599).
