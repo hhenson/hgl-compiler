@@ -3,7 +3,7 @@
 //! be replaced, the earlier ones are put back as far as that succeeds.
 //!
 //! What may be written is one rule, [`writable`]: a regular file inside the
-//! workspace that no source of the pack is.
+//! workspace that is no source of the pack, and becomes none.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, Permissions};
@@ -68,22 +68,36 @@ pub(super) fn distinct(files: &[PathBuf]) -> Read<()> {
     Ok(())
 }
 
-/// Refuses to write one of `files` unless it is a regular file, or none yet,
-/// inside `root`, and is none of `sources`. Links are followed, as
-/// [`publish`] replaces what they name.
-pub(super) fn writable(root: &Path, files: &[PathBuf], sources: &[PathBuf]) -> Read<()> {
+/// What `path` names, through its links. Refuses what is outside `root`.
+pub(super) fn inside(root: &Path, path: &Path) -> Read<PathBuf> {
     let at = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
     let root = resolved(root).map_err(|error| at(root, error))?;
+    let found = resolved(path).map_err(|error| at(path, error))?;
+    if found.starts_with(&root) {
+        return Ok(found);
+    }
+    Err(format!(
+        "{} is {}, outside the workspace",
+        path.display(),
+        found.display()
+    ))
+}
+
+/// The places to write `files` to, for [`publish`]: what each names through its
+/// links. Refuses one unless it is a regular file, or none yet, inside `root`.
+/// It may be none of `sources`, nor become one: by its name, or as the end of
+/// one of the links `dangling`, which have the names of sources.
+pub(super) fn writable(
+    root: &Path,
+    files: &[PathBuf],
+    sources: &[PathBuf],
+    dangling: &[PathBuf],
+) -> Read<Vec<PathBuf>> {
+    let at = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
+    let mut places = Vec::new();
     let mut present = Vec::new();
     for file in files {
-        let found = resolved(file).map_err(|error| at(file, error))?;
-        if !found.starts_with(&root) {
-            return Err(format!(
-                "{} is {}, outside the workspace",
-                file.display(),
-                found.display()
-            ));
-        }
+        let found = inside(root, file)?;
         match fs::metadata(&found) {
             Ok(there) if !there.is_file() => {
                 return Err(format!("{} is no regular file", file.display()));
@@ -92,6 +106,7 @@ pub(super) fn writable(root: &Path, files: &[PathBuf], sources: &[PathBuf]) -> R
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(at(file, error)),
         }
+        places.push(found);
     }
     for source in sources {
         let found = identity(source)?;
@@ -104,7 +119,17 @@ pub(super) fn writable(root: &Path, files: &[PathBuf], sources: &[PathBuf]) -> R
             ));
         }
     }
-    Ok(())
+    // Names that differ only in case can be one file, as in `distinct`.
+    let folded = |path: &Path| path.to_string_lossy().to_lowercase();
+    // A link by a directory that is not there has no end to write to.
+    let ends = dangling.iter().filter_map(|link| resolved(link).ok());
+    let ends: Vec<_> = ends.map(|end| folded(&end)).collect();
+    for (file, place) in files.iter().zip(&places) {
+        if place.extension().is_some_and(|ext| ext == "hgl") || ends.contains(&folded(place)) {
+            return Err(format!("{} would become a source", file.display()));
+        }
+    }
+    Ok(places)
 }
 
 /// A new file beside `path` with `bytes`, to take its place by a rename. It
@@ -155,7 +180,7 @@ impl Lock {
     }
 }
 
-/// A file to replace, by its resolved path.
+/// A file to replace, by its place.
 struct Replacement {
     path: PathBuf,
     new: NamedTempFile,
@@ -165,8 +190,7 @@ struct Replacement {
 
 impl Replacement {
     fn of(path: &Path, text: &str) -> Result<Self> {
-        // Through a link, its target is replaced and not the link.
-        let path = resolved(path)?;
+        let path = path.to_path_buf();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -188,7 +212,8 @@ impl Replacement {
     }
 }
 
-/// Writes each text to its file. Every new file, and a copy of each old one,
+/// Writes each text to its place, as [`writable`] gives it: what was checked is
+/// what is written, and no link is followed again. Every new file, and a copy of each old one,
 /// is staged before the first is replaced. Where a later `put` fails, the
 /// files that were replaced are put back. A copy that cannot be put back is
 /// kept, and the error names it. `put` is [`rename`], or one that fails in a

@@ -64,15 +64,18 @@ impl Layout {
                 return Err(format!("the folder {} is there twice", folder.name));
             }
         }
-        let roots = layout.folder.iter().map(|folder| &folder.root);
-        for file in layout.files().chain(roots) {
+        let roots = layout.folder.iter().map(|folder| (&folder.root, true));
+        for (file, root) in layout.files().map(|file| (file, false)).chain(roots) {
             // With a `..`, a path could name a file that is written for
             // another folder before the directories on the way are there. An
-            // absolute one would name the same place for every `--root`.
-            if !file
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-            {
+            // absolute one would name the same place for every `--root`. The
+            // sources can be those of the whole workspace, `.`.
+            let plain = |part| match part {
+                Component::Normal(_) => true,
+                Component::CurDir => root,
+                _ => false,
+            };
+            if file.as_os_str().is_empty() || !file.components().all(plain) {
                 return Err(format!(
                     "{} is not a plain path from the workspace's root",
                     file.display()

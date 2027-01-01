@@ -26,7 +26,8 @@ impl Workspace {
         // Its arguments: test ROOT --target NAME --results-json FILE --record FILE.
         crate::executable::publish_executable(
             &made.at("hgl"),
-            "#!/bin/sh\nhere=$(dirname \"$0\")\ncp \"$here/results.json\" \"$6\"\n\
+            "#!/bin/sh\nhere=$(dirname \"$0\")\n\
+             if [ -f \"$here/during\" ]; then . \"$here/during\"; fi\ncp \"$here/results.json\" \"$6\"\n\
              cp \"$here/record.txt\" \"$8\"\nexit $(cat \"$here/status\")\n"
                 .as_bytes(),
             fs::Permissions::from_mode(0o700),
@@ -194,11 +195,84 @@ fn a_record_is_written_only_to_a_file_of_its_own() -> crate::Result<()> {
     Ok(())
 }
 
-/// The pack that is left after a record is written can be read: no pending list
-/// names a case that the new record lacks.
+/// A link that changes while the compiler runs is checked as it is then.
+#[test]
+fn a_record_is_written_where_it_was_checked() -> crate::Result<()> {
+    let pack = Workspace::new()?;
+    let source = pack.read("demo/a.hgl")?;
+    pack.write("during", "ln -s demo/a.hgl \"$here/demo.txt\"\n")?;
+    let said = pack.unreadable(&WRITE);
+    assert!(said.contains("is the source"), "{said}");
+    assert!(pack.at("demo.txt").is_symlink());
+    assert_eq!(pack.read("demo/a.hgl")?, source);
+    Ok(())
+}
+
+/// A new record is no source of the next run: by its own name, or by a link
+/// with the name of a source that has led to nothing so far.
+#[test]
+fn a_record_does_not_become_a_source() -> crate::Result<()> {
+    let pack = Workspace::new()?;
+    let layout = PACK.replace("demo.txt", "demo/new.hgl");
+    pack.write("conformance/pack.toml", &layout)?;
+    let said = pack.unreadable(&WRITE);
+    assert!(said.contains("would become a source"), "{said}");
+    assert!(!pack.at("demo/new.hgl").exists());
+
+    symlink("../demo.txt", pack.at("demo/new.hgl"))?;
+    for layout in [layout.as_str(), PACK] {
+        pack.write("conformance/pack.toml", layout)?;
+        let said = pack.unreadable(&WRITE);
+        assert!(said.contains("would become a source"), "{said}");
+        assert!(!pack.at("demo.txt").exists());
+    }
+    Ok(())
+}
+
+/// The sources are in a directory of the workspace, also through a link, and
+/// can be the workspace itself.
+#[test]
+fn the_sources_are_in_the_workspace() -> crate::Result<()> {
+    let pack = Workspace::new()?;
+    let outside = tempfile::tempdir()?;
+    symlink(outside.path(), pack.at("linked"))?;
+    for (root, wrong) in [
+        ("linked", "outside the workspace"),
+        ("none.toml", "is no directory"),
+        ("gone", "is no directory"),
+    ] {
+        let layout = PACK.replace("root = \"demo\"", &format!("root = \"{root}\""));
+        pack.write("conformance/pack.toml", &layout)?;
+        for arguments in [&["--target", "hgraph"][..], &WRITE] {
+            let said = pack.unreadable(arguments);
+            assert!(said.contains(wrong), "{said}");
+        }
+    }
+    pack.write(
+        "conformance/pack.toml",
+        &PACK.replace("root = \"demo\"", "root = \".\""),
+    )?;
+    // The compiler names a file by the root that it is given.
+    let results = pack.read("results.json")?;
+    pack.write(
+        "results.json",
+        &results.replace("/demo/a.hgl", "/./demo/a.hgl"),
+    )?;
+    assert_eq!(pack.run(&WRITE)?, 0);
+    assert_eq!(pack.run(&["--target", "hgraph"])?, 0);
+    Ok(())
+}
+
+/// The pack that is left after a record is written can be read: every pending
+/// list is there, and names no case that the new record lacks.
 #[test]
 fn a_rewrite_keeps_the_cases_that_are_listed() -> crate::Result<()> {
     let pack = Workspace::new()?;
+    fs::remove_file(pack.at("rust.toml"))?;
+    let said = pack.unreadable(&WRITE);
+    assert!(said.contains("rust.toml"), "{said}");
+    assert!(!pack.at("demo.txt").exists());
+    pack.write("rust.toml", "")?;
     assert_eq!(pack.run(&WRITE)?, 0);
     let old = pack.read("demo.txt")?;
     pack.write("rust.toml", "\"a window\" = [\"demo::a\"]\n")?;

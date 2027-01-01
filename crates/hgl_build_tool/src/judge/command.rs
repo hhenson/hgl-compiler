@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use super::publish::{Lock, distinct, publish, rename, writable};
+use super::publish::{Lock, distinct, inside, publish, rename, writable};
 use super::{
     Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases, pending_of, recorded,
 };
@@ -57,12 +57,7 @@ impl Options {
         let folders = layout
             .selected(self.folder.as_deref())
             .map_err(Unreadable)?;
-        let files = layout.files().map(PathBuf::as_path);
-        let files: Vec<_> = files
-            .chain([PACK, LOCK].map(Path::new))
-            .map(|file| self.root.join(file))
-            .collect();
-        distinct(&files).map_err(|error| Unreadable(format!("{PACK}: {error}")))?;
+        self.check_places(&layout)?;
         if self.write_expected {
             // Another target would be held to what it gave itself.
             if self.target != REFERENCE.word() {
@@ -104,10 +99,30 @@ impl Options {
         Ok(clean)
     }
 
+    /// Refuses a pack with two names of one file, or with sources that are not
+    /// in a directory of the workspace.
+    fn check_places(&self, layout: &Layout) -> Result<()> {
+        let wrong = |error: String| Unreadable(format!("{PACK}: {error}"));
+        let files = layout.files().map(PathBuf::as_path);
+        let files: Vec<_> = files
+            .chain([PACK, LOCK].map(Path::new))
+            .map(|file| self.root.join(file))
+            .collect();
+        distinct(&files).map_err(wrong)?;
+        for folder in &layout.folder {
+            let root = inside(&self.root, &self.root.join(&folder.root)).map_err(wrong)?;
+            if !root.is_dir() {
+                return Err(wrong(format!("{} is no directory", root.display())).into());
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the expected records, and none unless every folder gives one and
     /// every file can be written. [`publish`] says what a failure leaves.
     fn write(&self, layout: &Layout, folders: &[&Folder]) -> Result<bool> {
-        self.check_writable(layout, folders)?;
+        // Asked before the long run too, so that a wrong pack is known at once.
+        self.places(layout, folders)?;
         let mut made = Vec::new();
         let mut clean = true;
         for folder in folders {
@@ -123,6 +138,10 @@ impl Options {
         }
         if clean {
             let held = Lock::of(&self.root.join(LOCK))?;
+            // A link may have changed while the compiler ran. What is checked
+            // here is what is written.
+            self.check_places(layout)?;
+            let places = self.places(layout, folders)?;
             // The other records are read under the lock too: a writer of
             // another folder may have just written one.
             let others = self.others(layout, folders)?;
@@ -133,10 +152,9 @@ impl Options {
             if whole.len() == layout.folder.len() {
                 self.check_pending(layout, &known)?;
             }
-            let files: Vec<_> = made
-                .into_iter()
-                .map(|(folder, text)| (self.root.join(&folder.expected), text))
-                .collect();
+            // Each folder gave a record, in the order of `folders`.
+            let texts = made.into_iter().map(|(_, text)| text);
+            let files: Vec<_> = places.into_iter().zip(texts).collect();
             publish(&held, &files, rename)?;
             for (path, _) in &files {
                 println!("wrote {}", path.display());
@@ -145,35 +163,32 @@ impl Options {
         Ok(clean)
     }
 
-    /// Refuses a record of `folders` that may not be written. The sources are
-    /// those of every folder: each is as lost as another.
-    fn check_writable(&self, layout: &Layout, folders: &[&Folder]) -> Result<()> {
-        let mut named = Vec::new();
+    /// Where the records of `folders` go. Refuses one that may not be written.
+    /// The sources are those of every folder: each is as lost as another.
+    fn places(&self, layout: &Layout, folders: &[&Folder]) -> Result<Vec<PathBuf>> {
+        let (mut named, mut dangling) = (Vec::new(), Vec::new());
         for folder in &layout.folder {
-            let found = sources(&self.root.join(&folder.root))
+            let (found, links) = sources(&self.root.join(&folder.root))
                 .map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
             named.extend(found.into_iter().map(|source| source.path));
+            dangling.extend(links);
         }
         let records = folders
             .iter()
             .map(|folder| self.root.join(&folder.expected));
         let records: Vec<_> = records.collect();
-        writable(&self.root, &records, &named)
+        writable(&self.root, &records, &named, &dangling)
             .map_err(|error| Unreadable(format!("{PACK}: {error}")).into())
     }
 
     /// Refuses records of the cases `known` where a pending list names
-    /// another: no target could be judged by that pack. A list that is not
-    /// there yet names none.
+    /// another or is not there: no target could be judged by that pack.
     fn check_pending(&self, layout: &Layout, known: &BTreeSet<String>) -> Result<()> {
         for list in layout.pending.values() {
             let path = self.root.join(list);
             let wrong = |error: String| Unreadable(format!("{}: {error}", path.display()));
-            match fs::read_to_string(&path) {
-                Ok(text) => drop(pending_of(&text, known).map_err(wrong)?),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(wrong(error.to_string()).into()),
-            }
+            let text = fs::read_to_string(&path).map_err(|error| wrong(error.to_string()))?;
+            pending_of(&text, known).map_err(wrong)?;
         }
         Ok(())
     }

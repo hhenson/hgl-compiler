@@ -135,7 +135,7 @@ pub(super) fn header_constants<'a>(
                     for report in diagnostics.as_slice() {
                         sink.emit(report.clone());
                     }
-                } else if value.ty != integer && value.ty != Type::Unknown {
+                } else if value.ty != integer && !value.ty.is_untold() {
                     crate::declared::not_an_integer(written.at(), &format!("`{}`", value.ty), sink);
                 }
             }
@@ -498,7 +498,7 @@ fn default_place<'a>(
     actual: &Type,
     written: Written<'_>,
 ) -> &'a Type {
-    if !matches!(expected, Type::Unknown) {
+    if !matches!(expected, Type::Unknown | Type::Hole) {
         return expected;
     }
     let payload = match declared {
@@ -571,7 +571,8 @@ fn property_identities<'a>(
                         annotation(program.body_tree.annotation_key(owner, domain))
                     })
                     .filter(|ty| {
-                        !crate::type_facts::mentions_any(ty) && !matches!(ty, Type::Unknown)
+                        !crate::type_facts::mentions_any(ty)
+                            && !matches!(ty, Type::Unknown | Type::Hole)
                     })
                     .map(|expected| (identity, expected)),
             );

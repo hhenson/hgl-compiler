@@ -447,22 +447,25 @@ hgl-rust = "conformance/pending/hgl-rust.toml"
   has a list, which may be empty. A listed case needs an expected record, and
   is pending only in the folder that has it.
 
-Every path of the pack starts at the root and has no `..`. No two of the
-records and lists may be one file, also through a symbolic or hard link or by
-names that differ only in case. `--write-expected` writes only a regular file
-inside the root that is no source of the pack, or makes a new one there. It
-follows a link, and refuses one by a directory that is not there. It makes
-every new file beside its place before it replaces the first, each by a rename.
-A file keeps its permissions, and a link to one stays. If a file cannot be
-replaced, the command puts those before it back. For one that it cannot put
-back, it names the copy of the old file, which it keeps. So each file is whole
-at any time, but the files together are not one step: a command that is killed
-between two renames leaves some old and some new. Run it again. Writers of one
-pack wait for each other by a lock on `conformance/.judge.lock`, which stays.
-No two folders may have a case of one name, and nothing is written that would
-give a pack with two. Nor is anything written that would leave a listed case
-without its record, once every folder has one: to rename a case, change the
-lists first.
+Every path of the pack starts at the root and has no `..`. The `root` of a
+folder is a directory inside the workspace, also through its links, or `.` for
+all of it. No two of the records and lists may be one file, also through a
+symbolic or hard link or by names that differ only in case. `--write-expected`
+writes only a regular file inside the root that is no source of the pack, or
+makes a new one there that does not become one. It follows a link, and refuses
+one by a directory that is not there. It checks this before the run, and again
+under the lock. It makes every new file beside its place before it replaces the
+first, each by a rename. A file keeps its permissions, and a link to one stays.
+If a file cannot be replaced, the command puts those before it back. For one
+that it cannot put back, it names the copy of the old file, which it keeps. So
+each file is whole at any time, but the files together are not one step: a
+command that is killed between two renames leaves some old and some new. Run it
+again. Writers of one pack wait for each other by a lock on
+`conformance/.judge.lock`, which stays. No two folders may have a case of one
+name, and nothing is written that would give a pack with two. Nor is anything
+written that would leave a listed case without its record, or without one of
+the lists, once every folder has a record: to rename a case, change the lists
+first.
 
 Each folder is one `hgl test`. The judge reads its results and its record, and
 ignores which target the record names. Each of these is a fault:

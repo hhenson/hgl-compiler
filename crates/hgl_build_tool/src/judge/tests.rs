@@ -287,9 +287,14 @@ fn a_pack_that_contradicts_itself_is_refused() {
         // The sources are in the workspace that `--root` names.
         PACK.replace("root = \"demo\"", "root = \"/other/demo\""),
         PACK.replace("root = \"demo\"", "root = \"../demo\""),
+        PACK.replace("root = \"demo\"", "root = \"\""),
+        PACK.replace("demo.txt", ""),
+        PACK.replace("demo.txt", "."),
     ] {
         assert!(Layout::read(&text).is_err(), "{text}");
     }
+    // The whole workspace can be the sources.
+    assert!(Layout::read(&PACK.replace("root = \"demo\"", "root = \".\"")).is_ok());
     // Two records of one case.
     let second = second.replace("demo.txt", "more.txt");
     let layout = Layout::read(&format!("{folder}{second}{rest}")).unwrap();
@@ -513,12 +518,26 @@ fn a_link_through_a_missing_directory_names_no_file() {
     std::fs::write(at("notes.txt"), "notes").unwrap();
     std::os::unix::fs::symlink("missing/../notes.txt", at("demo.txt")).unwrap();
     assert!(publish::resolved(&at("demo.txt")).is_err());
-    assert!(published(directory.path(), &["demo.txt"], "text", &[]).is_some());
-    assert_eq!(std::fs::read_to_string(at("notes.txt")).unwrap(), "notes");
     // With the directory it is a link as any other.
     std::fs::create_dir(at("missing")).unwrap();
     let found = publish::resolved(&at("demo.txt")).unwrap();
     assert_eq!(found, publish::resolved(&at("notes.txt")).unwrap());
+}
+
+/// Takes the lock on the file `path`, which its writer has given back. A test
+/// beside this one that starts a process has a copy of every open file in the
+/// child until that runs its program, and the lock is held for so long.
+fn take_released(path: &Path) {
+    let file = std::fs::File::open(path).unwrap();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            taken => return taken.unwrap(),
+        }
+    }
 }
 
 /// Publishes `text` to `names` in `directory`, with its file `lock`. Replacing
@@ -527,7 +546,10 @@ fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> 
     let lock = directory.join("lock");
     let files: Vec<_> = names
         .iter()
-        .map(|name| (directory.join(name), text.to_owned()))
+        .map(|name| {
+            let place = publish::resolved(&directory.join(name)).unwrap();
+            (place, text.to_owned())
+        })
         .collect();
     // The second time that a file is put, it is put back.
     let mut put = BTreeSet::new();
@@ -555,7 +577,7 @@ fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> 
     });
     // The next writer does.
     drop(held);
-    std::fs::File::open(&lock).unwrap().try_lock().unwrap();
+    take_released(&lock);
     done.err().map(|error| error.to_string())
 }
 
