@@ -128,6 +128,7 @@ pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` 
 pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }
 pub struct Store { entries: RefCell<Entries> }           // Entries: by key an Option<T>, whose type the first get or put binds
 pub struct Settings { slab_first_slots: u32 /* 4 */, slab_block_slots: u32 /* 64 */, host_stack_bytes: usize /* 16 MiB; graph calls may use half */ }  // the tuning figures, for Wiring::with
+pub struct StackStart { address: usize }               // a mark that the host takes as its thread begins, for Wiring::on_stack
 pub struct RunConfig { start: Option<Time>, end: Option<Time>, length: Option<Time> }  // bounds(&Given) -> Result<Bounds, code>, before the wiring
 pub struct Wakes { pending: Time, status: Status /* idle, queued by entry number or delivered */, earliest: Time }  // in the struct of a source; Piece::timer gives it
 pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
