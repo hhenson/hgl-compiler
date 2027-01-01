@@ -16,6 +16,7 @@ mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
+mod references;
 mod signals;
 mod sources;
 mod structs;
@@ -1434,14 +1435,14 @@ fn test_x(x: i64) -> bool => differs<null>(x)
 }
 
 /// A refusal names the first unsupported form, and reaches a test through
-/// calls of the node. FN-16 remains outside node emission.
+/// calls of the node.
 #[test]
 fn written_nodes_name_their_first_unsupported_form() {
     let source = "module m
 fn optional(maybe: i64?) -> bool {
     when { return maybe != null }
 }
-fn pick(side: bool, a: f64, b: f64) -> ref f64 {
+fn pick(side: bool, b: f64, a: f64?) -> ref f64? {
     when modified(side) && valid(b, a) {
         if side { return a }
         return b
@@ -1462,7 +1463,7 @@ fn with_sum(x: i64) -> i64 {
     assert_eq!(
         said,
         [
-            "5: a `ref` result",
+            "8: a designation of an endpoint of another type",
             "13: a `Typed` statement",
             "19: a `Typed` statement",
         ]
