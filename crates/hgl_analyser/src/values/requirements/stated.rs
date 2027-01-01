@@ -17,7 +17,7 @@ use super::pack_predicates::quantified_type;
 use super::{
     Categories, FiniteDomains, StatedPack, StatedPart, Told, category_holds, conjoined_terms,
     field_view, forwarded_parameter, guaranteed_member, identity, named_operator, pack_view,
-    required, requires_holds, strip_null_where_resolved,
+    required, required_of_body, requires_holds, strip_null_where_resolved,
 };
 use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
@@ -492,7 +492,7 @@ impl Typer<'_> {
         forwarded_values: &[Location],
     ) -> Vec<(Location, Vec<Argument>)> {
         let seeds = relevant.iter().chain(dependencies).copied();
-        let related = match self.env.declaration.written_condition(self.env.program) {
+        let related = match self.env.declaration.stated_condition(self.env.program) {
             Some(condition) => {
                 // GEN-10h: the type of a loop's field is no parameter of the
                 // declaration. What its conditions read can exclude it too.
@@ -674,7 +674,7 @@ impl Typer<'_> {
             let Some(Argument::Type(ty)) = selected(field.at) else {
                 continue;
             };
-            let Some(condition) = self.env.declaration.written_condition(program) else {
+            let Some(condition) = self.env.declaration.stated_condition(program) else {
                 continue;
             };
             for fact in self.field_conditions(&condition, *subject) {
@@ -747,7 +747,7 @@ impl Typer<'_> {
         let (generics, type_packs) = (&*slots.0, &*slots.1);
         let (Some((parameters, _)), Some(own)) = (
             required(program, callee),
-            self.env.declaration.written_condition(program),
+            self.env.declaration.stated_condition(program),
         ) else {
             return;
         };
@@ -1351,7 +1351,7 @@ impl Typer<'_> {
         domains: &FiniteDomains,
         equal: &EqualTypes,
     ) -> Option<Vec<Vec<Trial>>> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return Some(Vec::new());
         };
         if domains.contradictory() || self.denies_equal_types(&condition, equal) {
@@ -1440,7 +1440,7 @@ impl Typer<'_> {
         let program = self.env.program;
         let generics = &self.env.signature.generics;
         let mut found: Vec<(StatedOf, Type)> = Vec::new();
-        let Some(condition) = self.env.declaration.written_condition(program) else {
+        let Some(condition) = self.env.declaration.stated_condition(program) else {
             return found;
         };
         let named = structs_named(program, &condition);
@@ -1830,7 +1830,8 @@ impl<'a> Questions<'a> {
                 if declaration.at.file != at.file {
                     continue;
                 }
-                let Some((parameters, condition)) = required(self.program, (index, position))
+                let Some((parameters, condition)) =
+                    required_of_body(self.program, (index, position))
                 else {
                     continue;
                 };
@@ -2187,7 +2188,7 @@ fn declared_requirement(
     given: (&[Argument], &[TypePackArgument]),
     value_types: &[(usize, Type)],
 ) -> Option<bool> {
-    let (_, condition) = required(scope.program, operator)?;
+    let (_, condition) = required_of_body(scope.program, operator)?;
     declared_condition_with_field(scope, operator, given, (&condition, None), value_types)
 }
 

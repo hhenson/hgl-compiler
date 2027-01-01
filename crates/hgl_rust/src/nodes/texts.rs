@@ -198,7 +198,6 @@ impl Writer<'_> {
                 let placed = self.placed_call(function, at);
                 format!("temp2.push_str(&{path}({}.clone()){placed}?); ", value.text)
             }
-            Err(Uncalled::Declined) => String::new(),
             Err(Uncalled::Unlowered | Uncalled::Unfit) => self.no_text(&of.ty, at),
         }
     }

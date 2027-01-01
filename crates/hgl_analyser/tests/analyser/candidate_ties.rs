@@ -789,8 +789,8 @@ fn unbound_boolean_category_negated_and_intersected_requires_witness_ties() {
         let definitions = format!(
             "{prelude}\
              operator pick<T>(x: i64) -> i64 requires {clause}\n\
-             impl const fn pick(x: i64) -> i64 => 0\n\
-             impl const fn pick(x: i64) -> i64 => 1\n"
+             impl const fn pick<T>(x: i64) -> i64 => 0\n\
+             impl const fn pick<T>(x: i64) -> i64 => 1\n"
         );
         let checked = module(&definitions);
         assert!(!checked.rejected, "{}", checked.report);
@@ -807,8 +807,8 @@ fn unbound_boolean_category_negated_and_intersected_requires_witness_ties() {
     let definitions = format!(
         "{enums}\
          operator pick<T>(x: i64) -> i64 requires T in {{{set}}} && T == E32\n\
-         impl const fn pick(x: i64) -> i64 => 0\n\
-         impl const fn pick(x: i64) -> i64 => 1\n"
+         impl const fn pick<T>(x: i64) -> i64 => 0\n\
+         impl const fn pick<T>(x: i64) -> i64 => 1\n"
     );
     let checked = module(&definitions);
     assert!(!checked.rejected, "{}", checked.report);
@@ -837,10 +837,16 @@ fn nonbinding_set_alternatives_and_disjoined_explicit_choices_witness_ties() {
             "<str, list<i64>>",
         ),
     ] {
+        // GEN-6: a candidate declares the type parameters that only the call says.
+        let own = if generics.starts_with("<const") {
+            ""
+        } else {
+            generics
+        };
         let definitions = format!(
             "operator pick{generics}(x: i64) -> i64 requires {clause}\n\
-             impl const fn pick(x: i64) -> i64 => 0\n\
-             impl const fn pick(x: i64) -> i64 => 1\n"
+             impl const fn pick{own}(x: i64) -> i64 => 0\n\
+             impl const fn pick{own}(x: i64) -> i64 => 1\n"
         );
         let checked = module(&definitions);
         assert!(!checked.rejected, "{}", checked.report);

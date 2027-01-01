@@ -3065,7 +3065,7 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
                 "operator choose_member<R, T>(value: T) -> R\n",
                 "impl const fn choose_member<T>(value: T) -> T => value\n",
                 "operator inspect_any<R>(value: any) -> i64\n",
-                "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
+                "impl const fn inspect_any<R, T>(value: any) -> i64 => 7\n",
                 "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
                 "impl const fn energy<U, const M: i64>(values: list<U, M>) -> i64 => 0\n",
                 "abstract struct Base { x: i64 }\n",

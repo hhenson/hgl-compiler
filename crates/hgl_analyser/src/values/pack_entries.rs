@@ -10,7 +10,7 @@ use super::type_queries::holds_type_query;
 use super::unification::type_pack;
 use super::{DeclarationOperands, InheritedDefault, OperatorDefaultReads, Typer};
 use crate::body::{
-    Term,
+    Term, TokenSite,
     terms::{Binder, CoreName, Head, NameKey, Operand, Predicate, Primitive, Role},
 };
 use crate::constant::{Fault, Scope};
@@ -146,6 +146,10 @@ pub(super) struct ForwardedInput {
 pub(super) fn spread_operands(list: &SourceUse) -> impl Iterator<Item = SourceUse> + '_ {
     list.spreads()
 }
+
+/// The expression that one pass of a comprehension selects, none where it omits
+/// its key, or the guard that has no value and why (CTRL-16).
+type SelectedEntry = Result<Option<SourceUse>, (SourceUse, Fault)>;
 
 /// An integer position or a name read from the pass in which it is bound.
 pub(super) fn pack_key_argument(key: &PackKey) -> Option<Argument> {
@@ -590,37 +594,10 @@ impl<'a> Typer<'a> {
             let Some(argument) = pack_key_argument(key) else {
                 return false;
             };
-            let mut runtime_read = None;
-            let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
-                let queries_type = holds_type_query(condition);
-                if !queries_type {
-                    match self.read_pack_condition(condition, Some((binding, &argument))) {
-                        Err(Fault::NotConstant) => {}
-                        result => return result,
-                    }
-                }
-                // TYPE-18: probe in the same lexical pass as the eventual read.
-                // A readiness check must leave no queries or diagnostics behind.
-                self.report_probe(|reader| {
-                    reader.flow.enter_pack_pass(
-                        (binding, argument.clone()),
-                        name.text.as_ref().to_string(),
-                        key.clone(),
-                    );
-                    if !queries_type {
-                        return reader.typed_pack_guard(condition);
-                    }
-                    let result = reader.queried_pack_guard(condition);
-                    if matches!(result, Err(Fault::NotConstant)) {
-                        // FN-19: an inner query can select the only runtime read.
-                        // Its answer is available only inside this probe.
-                        runtime_read = Some(reader.reads_runtime_binding(condition, &[]));
-                    }
-                    result
-                })
-            });
+            let (selected, runtime_read) =
+                self.probe_pack_entry(&entry, (&name, binding), (key, &argument));
             match selected {
-                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
+                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(..) | Fault::NoEnum)) => true,
                 // TYPE-18: replay a query to publish its diagnostics. Other
                 // reported guards go through the declaration checks instead.
                 Err((condition, Fault::Reported)) => holds_type_query(&condition),
@@ -633,6 +610,48 @@ impl<'a> Typer<'a> {
                 Err(_) => false,
             }
         })
+    }
+
+    /// The expression that the pass of `key` in a comprehension selects from
+    /// its body `entry`, or none where it omits the key (CTRL-16). Its guards
+    /// are probed, and no value is read. Gives also whether the last guard
+    /// without a value reads a runtime binding, where only the probe can tell.
+    fn probe_pack_entry(
+        &self,
+        entry: &SourceUse,
+        (name, binding): (&TokenSite, Location),
+        (key, argument): (&PackKey, &Argument),
+    ) -> (SelectedEntry, Option<bool>) {
+        let mut runtime_read = None;
+        let selected = Self::selected_pack_entry(entry.ungrouped(), |condition| {
+            let queries_type = holds_type_query(condition);
+            if !queries_type {
+                match self.read_pack_condition(condition, Some((binding, argument))) {
+                    Err(Fault::NotConstant) => {}
+                    result => return result,
+                }
+            }
+            // TYPE-18: probe in the same lexical pass as the eventual read.
+            // A readiness check must leave no queries or diagnostics behind.
+            self.report_probe(|reader| {
+                reader.flow.enter_pack_pass(
+                    (binding, argument.clone()),
+                    name.text.as_ref().to_string(),
+                    key.clone(),
+                );
+                if !queries_type {
+                    return reader.typed_pack_guard(condition);
+                }
+                let result = reader.queried_pack_guard(condition);
+                if matches!(result, Err(Fault::NotConstant)) {
+                    // FN-19: an inner query can select the only runtime read.
+                    // Its answer is available only inside this probe.
+                    runtime_read = Some(reader.reads_runtime_binding(condition, &[]));
+                }
+                result
+            })
+        });
+        (selected, runtime_read)
     }
 
     /// FN-1, GEN-7: a forwarding trial can know the keys before it
@@ -685,7 +704,7 @@ impl<'a> Typer<'a> {
     fn selected_pack_entry(
         mut entry: SourceUse,
         mut select: impl FnMut(&SourceUse) -> Result<bool, Fault>,
-    ) -> Result<Option<SourceUse>, (SourceUse, Fault)> {
+    ) -> SelectedEntry {
         while entry.conditional() {
             let (Some(condition), Some(then)) = (entry.guard(), entry.branch(true)) else {
                 return Ok(None);
@@ -925,6 +944,71 @@ impl<'a> Typer<'a> {
         }
         forwarded.sort_by_key(|entry| matches!(entry.key, PackKey::Position(_)));
         forwarded
+    }
+
+    /// The names that the spreads of `list` give. No entry is read, and nothing
+    /// is reported. A key that a comprehension omits is not among them
+    /// (CTRL-16). `None` where the names are not known.
+    pub(super) fn forwarded_names(&self, list: &SourceUse) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        let mut note = |key: &PackKey| {
+            if let PackKey::Name(name) = key {
+                names.push(name.clone());
+            }
+        };
+        for source in spread_operands(list) {
+            let operand = source.ungrouped();
+            if operand.pack_comprehension() {
+                self.computed_keys(&operand)?
+                    .into_iter()
+                    .for_each(&mut note);
+                continue;
+            }
+            // A slice is of a pack by position (FN-19d).
+            if self.sliced_pack(operand.view()).is_some() {
+                continue;
+            }
+            let local = self.pack_entries_of(operand.view())?;
+            match self.flow.bound_packs().get(&local) {
+                Some(BoundPack::Entries(entries)) => entries.iter().for_each(|(key, ..)| note(key)),
+                Some(_) => return None,
+                None => match self.env.inputs.pack_inputs {
+                    Some(inputs) => (inputs.values.iter())
+                        .filter(|input| input.parameter == local)
+                        .for_each(|input| note(&input.key)),
+                    None => {
+                        let parameter = self.parameter_pack(local)?;
+                        if parameter.pack != Some(Pack::Positional) {
+                            return None;
+                        }
+                    }
+                },
+            }
+        }
+        Some(names)
+    }
+
+    /// The keys for which `comprehension` gives an entry (CTRL-16). `None`
+    /// where the pack is not known, or a guard has no value yet.
+    fn computed_keys(&self, comprehension: &SourceUse) -> Option<Vec<&'a PackKey>> {
+        let pack = self.computed_pack(comprehension)?;
+        let name = comprehension.name()?;
+        let entry = comprehension.iteration_body()?;
+        // UNIT-12: see `computed_spread_ready`.
+        let mut passes = self.flow.pack_passes().iter();
+        if passes.any(|(active, _)| active == name.text.as_ref()) {
+            return None;
+        }
+        let binding = Location::new(self.env.file, name.span);
+        let mut keys = Vec::new();
+        for key in &pack.keys {
+            let argument = pack_key_argument(key)?;
+            let (selected, _) = self.probe_pack_entry(&entry, (&name, binding), (key, &argument));
+            if selected.ok()?.is_some() {
+                keys.push(key);
+            }
+        }
+        Some(keys)
     }
 
     /// FN-19 and CTRL-16: each pass reads its key as a constant and
