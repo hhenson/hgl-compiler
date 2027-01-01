@@ -27,6 +27,7 @@ use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use hgl_driver::notice;
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::target::Optimisation;
 use hgl_driver::tree::SourcePath;
@@ -83,14 +84,12 @@ impl Workspace {
         let failed = |error| format!("{} cannot be built in: {error}", directory.display());
         let directory = std::path::absolute(&directory).map_err(failed)?;
         fs::create_dir_all(&directory).map_err(failed)?;
-        let lock = fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(directory.join(LOCK))
-            .map_err(failed)?;
-        lock.lock().map_err(failed)?;
+        // The wait lasts for as long as the other command's run, so it is said.
+        // A reader that has stalled does not keep hgl from taking the lock.
+        let lock = hgl_fetch::hold(&directory.join(LOCK), || {
+            drop(notice::say(notice::waiting(&directory)));
+        })
+        .map_err(failed)?;
         Ok(Self {
             directory,
             _lock: lock,

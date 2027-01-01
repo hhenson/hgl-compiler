@@ -6,8 +6,11 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::channel;
+use std::time::Duration;
 
 use common::{argument, hgl_in, scratch, text, write};
 
@@ -263,6 +266,64 @@ fn a_filtered_run_keys_its_workspace_by_the_source_inventory() {
     assert_eq!(changed.len(), 2);
     assert!(first.is_subset(&changed));
     assert_eq!(workspaces(), changed);
+}
+
+/// A run that waits for the workspace of another says so in every form of the
+/// progress (#5733). In the live form the notice clears the line drawn in place,
+/// so that it does not go on from it.
+#[test]
+fn a_wait_for_the_workspace_is_said() {
+    let demo = Demo::new("workspace_wait");
+    let source = write(
+        &demo.directory,
+        "m.hgl",
+        "module m\nfn kept(x: i64) -> i64 => x\ntest runs { eval kept([1]) }\n",
+    );
+    let keep = demo.directory.join("w");
+    fs::create_dir(&keep).unwrap();
+    for (form, clear) in [("off", ""), ("plain", ""), ("live", "\r\x1b[2K")] {
+        let held = fs::File::create(keep.join(".hgl-lock")).unwrap();
+        held.lock().unwrap();
+        let mut hgl = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .args(["test", &source, "--target", "hgl-rust", "--progress", form])
+            .arg("--keep")
+            .arg(&keep)
+            // No Cargo: the run ends soon after it has the workspace.
+            .env("PATH", demo.directory.join("empty"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(hgl.stderr.take().unwrap());
+        let (send, lines) = channel();
+        let reader = std::thread::spawn(move || {
+            let mut line = Vec::new();
+            while stderr
+                .read_until(b'\n', &mut line)
+                .is_ok_and(|read| read > 0)
+            {
+                let _ = send.send(text(&std::mem::take(&mut line)));
+            }
+        });
+        // A limit for a hang. The workspace is let go before any check.
+        let mut said = Vec::new();
+        while let Ok(line) = lines.recv_timeout(Duration::from_secs(30)) {
+            let found = line.contains("waiting for another command");
+            said.push(line);
+            if found {
+                break;
+            }
+        }
+        drop(held);
+        hgl.wait().unwrap();
+        reader.join().unwrap();
+        let notice = format!(
+            "{clear}hgl: waiting for another command that uses {}\n",
+            keep.display()
+        );
+        let last = said.last().map_or("", String::as_str);
+        assert!(last.ends_with(&notice), "{form}: {said:?}");
+    }
 }
 
 /// The commands that the target has not got yet say so, with status 2, and

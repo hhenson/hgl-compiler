@@ -32,10 +32,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
 use hgl_driver::launch::TestRuns;
+use hgl_driver::notice::{self, say};
 use hgl_driver::progress::Phase;
 use hgl_driver::tree::SourcePath;
 use hgl_hgraph::{Executable, Native, Output, application_stem};
@@ -323,10 +323,7 @@ fn lock_workspace(directory: &Path) -> Result<fs::File, String> {
 /// [`lock_workspace`], with what it says given to `tell`.
 fn lock_workspace_telling(directory: &Path, tell: impl FnOnce(String)) -> Result<fs::File, String> {
     lock_or_wait(directory, || {
-        tell(format!(
-            "hgl: waiting for another command that uses {}",
-            directory.display()
-        ));
+        tell(notice::waiting(directory));
     })
 }
 
@@ -336,36 +333,6 @@ fn lock_or_wait(directory: &Path, waits: impl FnOnce()) -> Result<fs::File, Stri
     let path = directory.join(LOCK);
     hgl_fetch::hold(&path, waits)
         .map_err(|error| format!("{} could not be locked: {error}", path.display()))
-}
-
-/// Says `text` on standard error, as [`say_apart`] does. It is written to a
-/// descriptor of its own, and not through `io::stderr()`: that has one lock for
-/// the process, which a write to a stalled reader would keep from all others.
-fn say(text: String) -> Receiver<()> {
-    #[cfg(unix)]
-    let own = std::os::fd::AsFd::as_fd(&io::stderr()).try_clone_to_owned();
-    #[cfg(windows)]
-    let own = std::os::windows::io::AsHandle::as_handle(&io::stderr()).try_clone_to_owned();
-    match own {
-        Ok(own) => say_apart(fs::File::from(own), text),
-        // Nothing is said, and the receiver has ended.
-        Err(_) => channel().1,
-    }
-}
-
-/// Writes `text` and a line end to `to` on a thread of its own, as a reader
-/// that has stalled blocks the write. The receiver ends once it is written, or
-/// could not be.
-fn say_apart(mut to: impl io::Write + Send + 'static, text: String) -> Receiver<()> {
-    let (written, ends) = channel();
-    // Where no thread can be made, nothing is said, and `written` is dropped.
-    let _ = std::thread::Builder::new().spawn(move || {
-        // The line and its end are one buffer. Other writers can still come in
-        // between, as `write_all` may need several writes.
-        let _ = to.write_all(format!("{text}\n").as_bytes());
-        drop(written);
-    });
-    ends
 }
 
 /// Writes `text` to `path`, making the directories on the way, where
@@ -1430,9 +1397,10 @@ mod tests {
 
     use super::{
         Workspace, changed_object_outputs, lock, lock_or_wait, lock_workspace_telling, ninja_path,
-        object_prefixes, quoted, say_apart, snapshot_object_outputs,
+        object_prefixes, quoted, snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
+    use hgl_driver::notice::say_apart;
 
     /// A lock that is free is taken with nothing said. One that is held is refused
     /// first, which is said, and is had once its holder lets it go.

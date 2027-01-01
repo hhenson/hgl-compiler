@@ -270,7 +270,8 @@ const FORBIDDEN_CALLS: &[&str] = &["operand_at"];
 /// (#1553, #1644). Their producers still populate them and roll back trials.
 /// Any field read or struct pattern (#1615) can give a reference to a table.
 /// The check therefore allows only the operations used to publish and roll
-/// back records (`len` and `truncate` on `written` and `calls` only).
+/// back records (`len` and `truncate` on `written` and `calls` only). An
+/// `insert` is one only where its result is dropped ([`discards_insert`]).
 /// A local named `written` can also be a walk of the written origins.
 const FORBIDDEN_TABLES: &[&str] = &[
     "bindings",
@@ -826,6 +827,7 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
         let direct = match name(index + 1) {
             "(" => false, // A method such as `module.decided(owner, used)`.
             "=" if !matches!(name(index + 2), "=" | ">") => false,
+            "." if field && name(index + 2) == "insert" => !discards_insert(&stream, index),
             "." if name(index + 3) == "("
                 && (matches!(name(index + 2), "push" | "insert")
                     || matches!(word, "written" | "calls")
@@ -852,6 +854,34 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     found.sort();
     found.dedup();
     found
+}
+
+/// Whether the `insert` on the table field at `index` of `stream` is a whole
+/// statement, `self.bindings.insert(key, value);`. What it returns, the entry
+/// it replaces, is then dropped. Anywhere else the call reads the table.
+fn discards_insert(stream: &[Token], index: usize) -> bool {
+    let text = |index: usize| stream.get(index).map_or("", |token| token.text.as_str());
+    // The receiver: names joined by `.`, back to the start of the statement.
+    let mut start = index;
+    while start >= 2 && text(start - 1) == "." {
+        start -= 2;
+    }
+    if start > 0 && !matches!(text(start - 1), ";" | "{" | "}") {
+        return false;
+    }
+    // `index` is followed by `.`, `insert` and the arguments' `(`.
+    let mut depth = 0_usize;
+    for at in index + 3..stream.len() {
+        match text(at) {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return text(at) == ")" && text(at + 1) == ";";
+        }
+    }
+    false
 }
 
 /// The exact-span lookups of #1645 in `stream`: any use of a retired name,
@@ -1841,10 +1871,18 @@ mod tests {
                 "let Program { TABLE: keys, .. } = self;",
                 "let Program { TABLE: _, .. } = self; let keys = &self.TABLE;",
                 "let Module { TABLE: _, .. } = module;",
+                // An `insert` gives the entry it replaces (#5733).
+                "let old = p.TABLE.insert((0, 0), Vec::new());",
+                "return p.TABLE.insert((0, 0), Vec::new());",
+                "drop(p.TABLE.insert((0, 0), Vec::new()));",
+                "p.TABLE.insert((0, 0), Vec::new()).unwrap();",
+                "{ p.TABLE.insert((0, 0), Vec::new()) }",
             ] {
                 let text = read.replace("TABLE", table);
                 assert_eq!(reported_in(apart, &text), [(1, *table)], "{text}");
             }
+            let write = format!("let k = (0, 0); p.{table}.insert(k, made(k));");
+            assert!(reported_in(apart, &write).is_empty(), "{write}");
         }
     }
 

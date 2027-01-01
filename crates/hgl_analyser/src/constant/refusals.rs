@@ -204,8 +204,9 @@ impl NoDefault {
     }
 }
 
-/// How evaluating a constant can fail, for each report of it here.
-const FAILURES: &str = "an operation in it is out of its type's range, divides by zero, names no \
+/// How evaluating a constant can fail, for each report of it here and that of
+/// a constant its place requires (`values::constants`).
+pub(crate) const FAILURES: &str = "an operation in it is out of its type's range, divides by zero, names no \
                         member of its enum, reads what a list, a text, a `bytes` or a \
                         dictionary does not hold, or repeats a member of a set or a key of a \
                         dictionary";

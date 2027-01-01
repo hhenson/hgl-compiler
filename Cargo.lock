@@ -742,6 +742,7 @@ dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
  "hgl_driver",
+ "hgl_fetch",
  "hgl_lower",
  "hgl_parser",
  "hgl_runner",
