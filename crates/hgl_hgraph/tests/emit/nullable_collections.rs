@@ -97,7 +97,7 @@ fn a_child_of_a_nullable_collection_is_the_collections() {
         ("list<i64, 2>", "0"),
     ] {
         let text = written(&format!(
-            "module m\nexport fn part(row: {ty}?) -> i64 => row[{index}]\n"
+            "module m\nexport fn child(row: {ty}?) -> i64 => row[{index}]\n"
         ));
         assert!(text.contains("::hglrt::held_port("), "{text}");
         assert!(!text.contains("require_non_null"), "{text}");

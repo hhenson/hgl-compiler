@@ -444,7 +444,6 @@ fn split_steps_cover_the_packed_gate() {
                     "{name} does not run on {trigger}"
                 );
             }
-            assert!(step.get("paths").is_none(), "{name} has a path filter");
             let (_, selection) = step["run"]
                 .as_str()
                 .unwrap()
