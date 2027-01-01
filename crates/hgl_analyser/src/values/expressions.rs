@@ -71,7 +71,7 @@ impl ExpressionFit {
 
     pub(super) fn input_type(self, supplied: &Expr, expected: &Type) -> Option<Type> {
         match self {
-            Self::Value | Self::Publication | Self::NullTest => None,
+            Self::Value | Self::Publication | Self::FixedListPublication | Self::NullTest => None,
             Self::ListParameter | Self::LiftedParameter
                 if !super::fit::fixed_list_for_parameter(expected, &supplied.ty) =>
             {

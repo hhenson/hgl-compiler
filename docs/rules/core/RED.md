@@ -16,8 +16,9 @@ hgraph: partial
 
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
-- The pinned Core examples cover partial members and forwarding composite zero updates. Their traces that need nullable collections remain `no-run` (#1605, #2587).
-- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole. Partly valid composite members need a nullable representation that retains their parts (#1605, #2587).
+- The SDK case `fixtures::nullable_fixed_list_reductions` runs the #2351 trace with the ordered and tree folds in the pinned Core `mapping.hgl`. The pinned traces in `reduction_members` remain `no-run`.
+- Left: Core's `nullable_reduction_member` gives null for a partly valid fixed list (hgl_core#748). RED-2 passes that member as it is. A lifted value callback waits until the list is whole (FN-12). The #2351 trace checks the pin's current behaviour.
+- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole.
 
 hgl-rust: partial
 

@@ -31,7 +31,9 @@ Everything lives in `audit_records.hgl`, the module
 it is called with. An `any` over the keys of a named pack binds `label` to
 the first key that meets the equality, and a key of a named pack is a `str`
 ([GEN-10b][generics], [GEN-17a][generics]). The same `any` over a positional
-pack binds an `i64`, the position:
+pack binds an `i64`, the position. When `labelled_position` forwards a pair,
+the label fills the fixed input and the remaining cell has position 0
+([FN-19][functions], [GEN-17][generics]).
 
 ```hgl
 /** The leading label of an audit row: the name of its first value. */
@@ -41,6 +43,11 @@ export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
 /** The position of the first value given without a name. */
 const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
     requires any key in arg_keys(Ts) { position == key } => position
+
+# FN-19b, GEN-17, GEN-10b: number the data cells after the row label.
+const fn data_position<const position: i64, ...Ts>(label: str, cells: ...Ts) -> i64
+    requires any key in arg_keys(Ts) { position == key } => position
+const fn labelled_position<...Us{2}>(row: ...Us) -> i64 => data_position(...row)
 
 # FN-19, TYPE-18: count the text fields in a two-column row.
 const fn total_flags(a: i64, b: i64) -> i64 => a + b
@@ -52,6 +59,7 @@ test an_audit_row_is_led_by_its_first_name {
     assert text_fields("GBP", "London") == 2
     assert audit_label(currency: "GBP", minor: 500) == "currency"
     assert first_position(7) == 0
+    assert labelled_position("quantity", 7) == 0
 }
 ```
 

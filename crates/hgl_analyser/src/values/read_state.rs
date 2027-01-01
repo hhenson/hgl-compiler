@@ -53,6 +53,8 @@ pub(super) enum ExpressionFit {
     Value,
     /// TIME-7: a dictionary written to a result publishes each entry.
     Publication,
+    /// TIME-7: a direct index at a fixed-list publication may pass on an input.
+    FixedListPublication,
     InputPattern,
     /// GEN-2b: a component fitted to a written operator input pattern.
     OperatorInput(Location),

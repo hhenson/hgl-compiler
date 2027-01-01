@@ -2,7 +2,8 @@
 
 analyser: partial
 
-- Left for #2417: a direct return of a compound input forwards its delta under TIME-1 and TIME-7. The pinned Core case `quote_without_admission` still expects a whole-read diagnostic and moves with the coordinated Core change (hgl_core#726). The nodes cheat sheet uses explicit `delta_value`.
+- A direct fixed-list pack entry returned to its matching result uses the entry's delta admission, with the instance supplying the entry type (FN-19, TIME-1, #5176).
+- Left for #2417: remaining compound inputs returned directly still need delta admission under TIME-1 and TIME-7. The pinned Core case `quote_without_admission` still expects a whole-read diagnostic and moves with the coordinated Core change (hgl_core#726). The nodes cheat sheet uses explicit `delta_value` for those inputs.
 
 - After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
   A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.
@@ -21,6 +22,7 @@ analyser: partial
 
 lowering: partial
 
+- Plans designation observation for a fixed-list input returned or assigned directly to a matching result, including a passive input (TIME-10, #5176).
 - Lowers whole output writes and returns in written handlers to `Publish` (#3296).
 - Plans writes and invalidations of fields and fixed positions alongside
   their typed statements, including computed indices (#4547).
@@ -28,6 +30,7 @@ lowering: partial
 
 hgraph: partial
 
+- A direct fixed-list input, including a fitted pack entry, passes on only its current delta to a result of the same type. The reader samples a new designation with its position losses (TIME-10). A wake with no entry delta writes nothing (#5176).
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
 - Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. A direct input of the result type, `return book` or `out = book`, passes on its delta (#5171). Other forwarding cases remain under #2417.

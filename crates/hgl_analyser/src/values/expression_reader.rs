@@ -437,7 +437,10 @@ impl<'a> Typer<'a> {
             Term::Apply {
                 head: Head::Identity(CoreName::GetItem),
                 ..
-            } => self.index(node.view()),
+            } => self.index(
+                node.view(),
+                expected.filter(|_| fit == ExpressionFit::FixedListPublication),
+            ),
             Term::Apply {
                 head: Head::Identity(CoreName::Slice),
                 ..
