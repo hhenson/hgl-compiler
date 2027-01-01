@@ -42,8 +42,9 @@ use super::operands::{
 };
 use super::requirements::Omitted;
 use super::shared_packs::{
-    adopt_decided_packs, may_supply, open_callback_places, open_pack, partial_packs,
-    payload_of_pack, reopen, waiting_for_part, without_later_parts, without_partial_packs,
+    adopt_decided_packs, may_supply, null_beside_typed_sibling, open_callback_places, open_pack,
+    partial_packs, payload_of_pack, reopen, waiting_for_part, without_later_parts,
+    without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, takes_any_size};
 use super::typer::LiteralCalls;
@@ -2245,9 +2246,15 @@ impl<'a> Typer<'a> {
         {
             return;
         }
-        learned
-            .pending
-            .extend(self.pending_packs((node, value), pattern, generics));
+        // GEN-2b, item 4 (#5380): another argument may still decide the pack,
+        // and where none does the null lacks its context here.
+        let undecided = takes == Takes::Parameters
+            && null_beside_typed_sibling((node, value), pattern, generics);
+        if !undecided {
+            learned
+                .pending
+                .extend(self.pending_packs((node, value), pattern, generics));
+        }
         // GEN-2d.2: an instance-dependent value call can still supply a
         // generic value through its result type. Its fallback must not
         // constrain the result of the argument that can supply it.
@@ -2296,7 +2303,7 @@ impl<'a> Typer<'a> {
             }
             let generic = &generics[index];
             if learned.found[index].is_none() {
-                if unsettled && may_supply(node, pattern, generics, generic) {
+                if unsettled && !undecided && may_supply(node, pattern, generics, generic) {
                     learned.late.insert(generic.at);
                 }
                 if input_waits
@@ -3899,6 +3906,8 @@ struct Placing<'r, 's> {
     /// GEN-8b: whether each pack splices types from the caller.
     written_forwards: bool,
     bound_forwards: Vec<bool>,
+    /// FN-8b: for each pack, the entry of each argument given to it by name.
+    bound_entries: Vec<Vec<Option<usize>>>,
     pack_types: PackTypes<'r>,
     /// What each parameter that is no pack stands for.
     map: Vec<(Location, &'r Argument)>,
