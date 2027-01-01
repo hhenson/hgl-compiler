@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_parser::ast::{self, AstNode};
 use hgl_parser::{Entry, HasSpan, Limits, parse_file};
 use hgl_source::SourceMap;
+use hgl_stamp_and_path::resolve_path;
 use walkdir::WalkDir;
 
 use crate::EXIT_FAILED;
@@ -158,52 +159,33 @@ fn discover(
     Ok(found)
 }
 
-/// The links followed for one path before it is taken for a loop, as Linux
-/// does.
-const MOST_LINKS: usize = 40;
-
 /// Whether `path` ends at a place that is `held`, or is reached through a link
-/// that lies at one. `canonicalize` gives only the end, so each link on the
-/// way is followed here by itself. `held` is asked of canonical paths. The
-/// way begins at `base` where that holds `path`. A loop of links is no such
-/// path, and opening it says what is wrong.
+/// that lies at one. `canonicalize` gives only the end, so the shared walk
+/// shows each link on the way. `held` is asked of canonical paths. The way
+/// begins at `base` where that holds `path`. A path that cannot be resolved
+/// before it comes to such a place is not one: opening it says what is wrong.
 fn leads_into(base: &Path, path: &Path, held: impl Fn(&Path) -> bool) -> bool {
     let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    // Where the way has come to, with no link in it, and what is left of it.
-    let mut at = canonical(base);
-    let mut rest = path.strip_prefix(base).unwrap_or(path).to_path_buf();
-    let mut links = 0;
-    loop {
-        let mut parts = rest.components();
-        let Some(part) = parts.next() else {
-            return held(&canonical(&at));
-        };
-        let after = parts.as_path().to_path_buf();
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                at.pop();
-            }
-            // `push` of a root or a drive starts again from there.
-            Component::RootDir | Component::Prefix(_) => at.push(part),
-            Component::Normal(name) => {
-                // It fails for what is no link.
-                if let Ok(target) = fs::read_link(at.join(name)) {
-                    links += 1;
-                    if held(&canonical(&at).join(name)) {
-                        return true;
-                    }
-                    if links > MOST_LINKS {
-                        return false;
-                    }
-                    rest = target.join(after);
-                    continue;
-                }
-                at.push(name);
-            }
+    let way = match path.strip_prefix(base) {
+        Ok(below) => canonical(base).join(below),
+        Err(_) => path.to_path_buf(),
+    };
+    let mut through = false;
+    let end = resolve_path(&way, |part| {
+        if !part.symlink_metadata()?.is_symlink() {
+            return Ok(None);
         }
-        rest = after;
-    }
+        // Where the link itself lies, not what it leads to.
+        if let (Some(directory), Some(name)) = (part.parent(), part.file_name()) {
+            through = held(&canonical(directory).join(name));
+        }
+        if through {
+            // Nothing after it matters: the error only ends the walk.
+            return Err(io::Error::other("a link that is held"));
+        }
+        part.read_link().map(Some)
+    });
+    through || end.is_ok_and(|end| held(&canonical(&end)))
 }
 
 /// Visit sources in name order, keeping the written path even through a link.

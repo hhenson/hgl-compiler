@@ -212,6 +212,12 @@ goes on has `...` after its name. The last line is the summary: files,
 modules, diagnostics, units compiled and up to date, or that the whole
 build was reused, then each phase's time and the whole.
 
+In every form, `off` too, `hgl` says on standard error that a first stop
+waits for the native tool under way, and that it waits for another command
+which uses the same workspace. Both lines are a best effort. That of the stop
+can be missing where the tool ends right after it. That of the workspace can
+come after `hgl` has the workspace, or be missing where `hgl` ends soon after.
+
 Build, run and test report successful checks' warnings on standard error
 and count them in the progress summary. A reused native build reports
 the saved warnings for its input snapshot. A closed standard-output pipe
@@ -555,12 +561,17 @@ is needed.
 
 With no path, the directory of a `path` library is not searched, also where it
 is inside `source` or a link leads to it, and no link in it is followed, also
-as a step of another link. To find these directories, the manifests of the
-project's `path` libraries are read, and of those that they name, except for a
-library whose `rev` or `path` the project gives itself (LIB-9). A directory that is not there is passed over. A manifest that is there
-and cannot be read stops the command before any file is changed, also for a
-library outside `source`: it may name one inside. Giving a path reads no
-library's manifest for this.
+as a step of another link. That holds for what is found below a root. Each
+directory that `source` and `tests` name is resolved first, as for every command
+(LIB-6), so one that leads nowhere or out of the project is refused, also where
+a link in a library is the cause.
+
+To find the directories of the libraries, the manifests of the project's `path`
+libraries are read, and of those that they name, except for a library whose
+`rev` or `path` the project gives itself (LIB-9). A directory that is not there
+is passed over. A manifest that is there and cannot be read stops the command
+before any file is changed, also for a library outside `source`: it may name one
+inside. Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts

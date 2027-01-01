@@ -247,6 +247,34 @@ fn with_no_path_no_link_in_a_library_is_followed() {
     assert_eq!(fs::read_to_string(&shared).unwrap(), NEAT);
     assert_eq!(fs::read_to_string(&library).unwrap(), UGLY);
     assert_eq!(fs::read_to_string(&outside).unwrap(), UGLY);
+
+    // LIB-6: a root that the manifest names has to resolve all the same.
+    write(
+        &project,
+        "hgl.toml",
+        &manifest.replace("['.']", "['endless']"),
+    );
+    let output = inside(&project, &["--check"], 2);
+    let errors = text(&output.stderr);
+    assert!(errors.contains("cannot resolve"), "{errors}");
+}
+
+/// A link that the system cannot follow is a fault of the project, also where
+/// its text names a library: `plain` is a file and has no `..`.
+#[cfg(unix)]
+#[test]
+fn with_no_path_a_wrong_link_towards_a_library_is_reported() {
+    let directory = scratch("wrong_link");
+    let manifest = "source = ['.']\n[dependencies]\ncurves = { path = 'curves' }\n";
+    write(&directory, "hgl.toml", manifest);
+    write(&directory, "curves/hgl.toml", "source = ['.']\n");
+    write(&directory, "plain", "");
+    let own = write(&directory, "a.hgl", UGLY);
+    std::os::unix::fs::symlink("plain/../curves", directory.join("bad")).unwrap();
+    let output = inside(&directory, &[], 2);
+    let errors = text(&output.stderr);
+    assert!(errors.contains("bad"), "{errors}");
+    assert_eq!(fs::read_to_string(&own).unwrap(), UGLY);
 }
 
 /// A root with no file but a library's has nothing to format, and is no
