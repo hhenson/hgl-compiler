@@ -80,13 +80,14 @@ void note_link_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::Date
     });
 }
 
-/// CTRL-13, TIME-3: a branch can give a forwarding endpoint with no producer.
-/// If the old branch has already cleared its output, hgraph can leave the
-/// move unstamped. Wake active readers of the old value without making a tick.
+/// CTRL-13, TIME-3: the new branch may give a forwarding endpoint that
+/// shows nothing. Its own binding can reset the move record as it starts.
+/// Wake readers that had a publication even when the move is gone. A
+/// withdrawal already recorded in this cycle has its own wake.
 void wake_withdrawn_readers(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now) {
     const auto* root = link.state()->active_root();
-    if (root != nullptr && root->has_any_active() && link.structural_transition_time() == now &&
-        !link.structural_transition_active() && link.tracking.last_modified_time != hgraph::MIN_DT) {
+    const auto last = link.tracking.last_modified_time;
+    if (root != nullptr && root->has_any_active() && last != hgraph::MIN_DT && last < now) {
         link.state_.scheduling_notifier.notify(now);
     }
     link.structural_ops().followers_list(link).for_each([now](hgraph::SlotObserver* follower) {
@@ -110,16 +111,13 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
         return;
     }
     if (output.forwarding()) {
-        if (!output.forwarding_bound()) {
-            return;
-        }
-        const auto target = output.forwarding_target().view(output.evaluation_time());
-        if (!target.valid()) {
+        if (!output.valid()) {
             auto* link = hgraph::detail::mutable_target_link_storage(output.data_view());
-            if (link != nullptr && !link->producer_output().bound()) {
+            if (link != nullptr) {
                 wake_withdrawn_readers(*link, output.evaluation_time());
             }
-        } else if (!is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
+        } else if (output.forwarding_bound() &&
+                   !is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
             note_held(output);
             static_cast<void>(output.resample_forwarding_target());
         }

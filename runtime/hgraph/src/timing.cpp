@@ -244,6 +244,8 @@ bool lost_part(const View& child) {
 template <class View>
 bool changed(const View& view);
 
+bool part_held_before(const hgraph::TSDataView& part, hgraph::DateTime now);
+
 /// Whether the dictionary `data`, which held a value before the cycle `now` and
 /// lost none with an entry, holds none now. It was empty, or was cleared, so the
 /// cycle wrote each key that it has. With a key that the cycle did not write it
@@ -437,7 +439,11 @@ bool changed(const View& view) {
             }
             continue;
         }
-        if (lost_part(child)) {
+        // A fixed list that a selection forwards part by part has no record. A
+        // position that got a value and lost it in the cycle is no change.
+        if (lost_part(child) && (positions || schema->kind != hgraph::TSTypeKind::TSL ||
+                                 detail::child_before_cycle(view, index) == detail::Before::Held ||
+                                 part_held_before(part, now))) {
             return true;
         }
     }
@@ -533,8 +539,18 @@ detail::ListGrowth::Positions* detail::ListGrowth::positions(const hgraph::TSDat
         return &list_growth->positions_[&list.tracking()];
     }
     auto& entries = list_growth->positions_;
-    const auto found = entries.find(&list.tracking());
-    return list_growth->time_ == now && found != entries.end() ? &found->second : nullptr;
+    if (list_growth->time_ != now) {
+        return nullptr;
+    }
+    if (const auto found = entries.find(&list.tracking()); found != entries.end()) {
+        return &found->second;
+    }
+    // The writer's record is under the list that it owns. A growing list in the
+    // result of a selection is a link to that one.
+    const auto* link = hgraph::detail::target_link_storage(list);
+    return link != nullptr && link->structural_transition_time() != now
+               ? positions(link->producer_view(), now, false)
+               : nullptr;
 }
 
 void detail::ListGrowth::record(const hgraph::TSDataView& list, hgraph::DateTime now) {
@@ -984,6 +1000,12 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
     if (link != nullptr && link->structural_transition_active() && link->structural_transition_time() == now) {
         const auto before = link->previous_target_view();
         if (!before.valid()) {
+            // CTRL-13, TIME-3: a forwarding result can lose its producer
+            // while the new branch starts. The reader's record says what
+            // it held if the move no longer has a departing target.
+            if (!link->producer_output().bound() && input.bound_output().forwarding()) {
+                return std::nullopt;
+            }
             return false;
         }
         if (!holds_value(before)) {
@@ -1020,7 +1042,17 @@ std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty) 
         }
         return lost;
     }
-    return data.valid() ? had_value(data, now, empty) : std::nullopt;
+    if (!data.valid()) {
+        return std::nullopt;
+    }
+    const auto lost = had_value(data, now, empty);
+    // CTRL-13: a fresh, unpublished scalar under a forwarding endpoint
+    // cannot say what the reader held before the branch changed.
+    if (lost == false && schema != nullptr && schema->kind == hgraph::TSTypeKind::TS &&
+        !data.has_current_value() && input.bound_output().forwarding()) {
+        return std::nullopt;
+    }
+    return lost;
 }
 
 } // namespace hglrt
