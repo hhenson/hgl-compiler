@@ -220,7 +220,7 @@ impl Typer<'_> {
             Type::Result { value, error } if **error == Type::Error => value.as_ref(),
             other => other,
         };
-        if *bare != Type::Unknown {
+        if !bare.is_untold() {
             return false;
         }
         let Some(span) = node

@@ -34,7 +34,7 @@ pub(super) fn has_comparison_operand(value: &ConstantValue) -> bool {
 
 /// GEN-5, OPS-12: whether a comparison of two scalars in `value` waits for its
 /// candidate ([`ConstantValue::Compared`]).
-pub(crate) fn awaits_selection(value: &ConstantValue) -> bool {
+fn awaits_selection(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
 }
 
@@ -67,31 +67,42 @@ pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
     compared_in(read, scope)
 }
 
+/// GEN-5, OPS-12: whether `value` holds a comparison of two scalars, or of two
+/// collections, that waits for a candidate. An instance that gives what it
+/// names settles it.
+pub(crate) fn awaits_instance(value: &ConstantValue) -> bool {
+    awaits_selection(value) || comparisons_in(value).any(|operand| typed_operand(operand).is_some())
+}
+
 /// GEN-5, OPS-12: `value`, whose parameters an instance has given, with its
-/// comparisons of two scalars worked out. Any other value is unchanged.
+/// comparisons of two scalars, or of two collections, worked out. Any other
+/// value is unchanged.
 pub(crate) fn scalars_compared(
     value: ConstantValue,
     program: &Program,
     constants: &Constants,
     select: CompareConstants,
 ) -> ConstantValue {
-    if !awaits_selection(&value) {
+    if !awaits_instance(&value) {
         return value;
     }
     fold_instance_operation(value, program, constants, Some(select))
 }
 
 /// GEN-5, GEN-7: `value`, a constant in a type that an instance has placed,
-/// with its comparisons of two scalars worked out. A type is one in every view
-/// of the candidates (TST-1, UNIT-14), so the ordinary one selects, and what a
-/// test declares changes no type of the code it tests. `None` for a constant
-/// with no such comparison.
+/// with its comparisons of two scalars, or of two collections (OPS-2), worked
+/// out. A type is one in every view of the candidates (TST-1, UNIT-14): the
+/// ordinary one selects for the module's own code, and what a test declares
+/// changes no type of that. Each comparison of two collections that a test
+/// wrote is settled with the candidates of tests, beside any that the module
+/// wrote: an inherited field's type can hold both. `None` for a constant with
+/// no such comparison.
 pub(crate) fn settled_in_type(value: &ConstantValue, program: &Program) -> Option<ConstantValue> {
     let select = program.comparisons.compare?;
-    if !awaits_selection(value) {
+    if !awaits_instance(value) {
         return None;
     }
-    let constants = Constants::default();
+    let constants = Constants::by_origin();
     Some(scalars_compared(value.clone(), program, &constants, select))
 }
 
