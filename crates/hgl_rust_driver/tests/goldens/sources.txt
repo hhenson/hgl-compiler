@@ -119,3 +119,33 @@ cell 2 delta<dict<str, i64>>(updated: {"b": 22}, removed: {"a",}), holding {"b":
 cell 3 delta<dict<str, i64>>(updated: {"b": 23}), holding {"b": 23}
 ended
 passed
+test demo.sources::a_source_reads_the_clock
+eval 168
+cell 1 @2026-01-05T09:30Z
+cell 2 @2026-01-05T09:30:00.000001Z
+ended
+eval 169
+cell 0 true
+cell 1 true
+ended
+passed
+test demo.sources::a_source_writes_to_the_log
+eval 182
+cell 1 0
+cell 2 1
+ended
+passed
+test demo.sources::a_source_uses_the_store
+eval 199
+cell 1 10
+cell 2 11
+ended
+eval 200
+broke numeric.division_by_zero
+passed
+test demo.sources::a_source_with_parts_asks_its_run
+eval 220
+cell 0 @2026-01-05T09:30:00.000005Z
+cell 1 @2026-01-05T09:30:00.000006Z
+ended
+passed

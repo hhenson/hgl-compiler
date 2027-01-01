@@ -1163,3 +1163,39 @@ fn written_sizes_inside_conditional_rows() {
         }
     }
 }
+
+/// ERR-2, CTRL-10, TYPE-10: the place gives `ok` and `err` their result type
+/// through a branch, a block and a tuple as it does directly, so the payload
+/// keeps its fixed size. GEN-2b: another argument can decide the parameter.
+#[test]
+fn a_tagged_fixed_list_keeps_its_size_at_every_tail() {
+    let mut wrong = Vec::new();
+    for call in [
+        "tags<i64>(ok(ys))",
+        "tags<i64>(if c { ok(ys) } else { ok(ys) })",
+        "tags<i64>({ let k = 1\n ok(ys) })",
+        "tags<i64>(if c { ok(ys) } else { { let k = 1\n ok(ys) } })",
+        "fails<i64>(if c { err(ys) } else { err(ys) })",
+        "pairs<i64>((ok(ys), 1))",
+        "pairs<i64>((if c { ok(ys) } else { ok(ys) }, 1))",
+        "beside(1, ok(ys))",
+        "beside(1, if c { ok(ys) } else { ok(ys) })",
+        "beside(1, { let k = 1\n ok(ys) })",
+    ] {
+        let checked = module(&format!(
+            "operator tags<T>(v: result<list<T, 2>, error>) -> i64\n\
+             impl const fn tags<T>(v: result<list<T, 2>, error>) -> i64 => 1\n\
+             operator fails<T>(v: result<bool, list<T, 2>>) -> i64\n\
+             impl const fn fails<T>(v: result<bool, list<T, 2>>) -> i64 => 1\n\
+             operator pairs<T>(v: tuple<result<list<T, 2>, error>, i64>) -> i64\n\
+             impl const fn pairs<T>(v: tuple<result<list<T, 2>, error>, i64>) -> i64 => 1\n\
+             operator beside<U>(u: U, v: result<list<i64, 2>, error>) -> i64\n\
+             impl const fn beside<U>(u: U, v: result<list<i64, 2>, error>) -> i64 => 1\n\
+             const fn uses(c: bool, ys: list<i64, 2>) -> i64 => {call}\n"
+        ));
+        if !checked.summary().is_empty() {
+            wrong.push(format!("{call}: {}", checked.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

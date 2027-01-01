@@ -11,11 +11,12 @@ analyser: partial
 - A callback whose result the receiving type leaves open takes its result from the body. An empty collection, an unplaced null inside a tuple, or a generic call that needs a result type reports at that expression if the result remains incomplete. A nullable place alone leaves a bare result parameter open (FN-17c, GEN-2b, GEN-2c, EXPR-9, TYPE-14, GEN-8, #2453).
 - With a callback result written `R?`, a null return leaves the other returns to decide `R`. A returned `if` with no `else` whose branch returns supplies the implicit null on the false path, whatever follows that branch's `return` (CTRL-5, #4425). A `return` whose value returns on every path says nothing of `R`. Nulls alone need a type from their place. Two null-only callbacks sharing the same open result report `null.context_type` once, at the first literal (FN-17c, CTRL-10, TYPE-14, ERR-9, #2479, tested in `analyser_values`).
 - Where a body infers an anonymous function's result, a direct call's or a function argument's, every path gives a value or none does: an end it can reach is `return.missing`, and in value code a `return` with no value is `type.mismatch`, also where the result is written `any`; in a graph a bare `return` is accepted (CTRL-14). A `null` among the values makes the result a `T?` (CTRL-10). Alone it is `null.context_type` (TYPE-14).
-- A graph's direct call that is given a connection checks the anonymous function as a `fn`: each parameter is a connection, so one given to a `const` parameter is `connection.as_constant` (FN-3).
-- Left: a graph's direct call given ordinary values alone is still checked as value code (#2448).
+- A graph's direct call checks the anonymous function as a `fn`, whatever it is given: each parameter and the result is a connection, so one given to a `const` parameter is `connection.as_constant` (FN-3, #2448). In a function given where `const fn(...)` is expected it is value code, as in a value function, a hook or a test. Tested in `phases.rs`.
+- A direct call in a generic value argument, a `switch` label (UNIT-13) or a graph's `expect` condition (FN-20) is no composition and stays a `const fn`: a `return` with no value in one that gives a result is `type.mismatch`.
+- Left: the constant reader follows no direct call, so one in a generic value argument is `generic.argument_constant` (#5339) and one in a `switch` label is `switch.label_constant`.
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
 - A node's construct in an anonymous function of kind `fn`, a graph's direct call or one given where `fn(...)` is expected, is `node.in_composition` at its keyword (FN-17a). It is `node.in_value_function` in one of kind `const fn`.
-- A direct call whose body gives no result is no value, in a graph too: its use as one is `type.mismatch` (`Callee::UnreadWithoutResult`).
+- A direct call whose body gives no result is no value, in a graph too: its use as one is `type.mismatch` (`Callee::UnreadWithoutResult`). An inferred body that ends in a call each instance selects gives none where the operator declares none (GEN-6d), so a generic graph's direct call keeps a store write for the instance. Tested in `capabilities.rs`.
 - The returns that settle an unwritten result agree in any order: an integer literal is an `f64` beside one, and an `i64` is not (FN-17c, EXPR-5).
 - An `assert` outside a test gives no value, so a body that ends in one is still `return.missing` (TST-3).
 
@@ -44,10 +45,9 @@ hgraph: partial
   (TIME-1). A child that its dictionary or unsized list may not hold is read
   in the body, where a failure or a null is the read's own (#2423). One
   waiting for pack inputs (CTRL-16) is not closed and is declined.
-- A graph's direct call that is given a connection is composed as a `fn` is:
-  each parameter is a connection, and an ordinary argument is wired as a
-  constant (#1587).
-- Left: a graph's direct call given ordinary values alone is declined (#2448).
+- A graph's direct call is composed as a `fn` is: each parameter is a
+  connection, and an ordinary argument is wired as a constant (#1587), where
+  every argument is ordinary too (#2448).
 - Left: C++ declines an early return inside an ordinary call argument (#985) and some temporal branch continuations (#986). The analyser also rejects a valued source return under the proposed SOURCE-4.
 
 hgl-rust: partial

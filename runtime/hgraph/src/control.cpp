@@ -4,6 +4,7 @@
 #include "list_growth.h"
 
 #include <hglrt/control.h>
+#include <hglrt/timing.h>
 
 #include <hgraph/runtime/nested_bindings.h>
 #include <hgraph/types/graph_wiring.h>
@@ -57,6 +58,11 @@ struct Selected {
     /// The selector's value whose branch it sampled, none where no branch is
     /// selected.
     hgraph::Value key;
+    /// CTRL-13: a link can keep an old publication stamp across a gap.
+    /// Only a publication since the last empty selection can be lost.
+    hgraph::DateTime last_empty = hgraph::MIN_DT;
+    /// The cycle in which a reader needed a wake for such a loss.
+    hgraph::DateTime withdrawn_at = hgraph::MIN_DT;
     /// CTRL-13.6: a switch can reuse its collection storage across a gap.
     bool without_collection = false;
     /// The last cycle in which a selection in the selected branch sampled the
@@ -103,6 +109,23 @@ void note_link_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::Date
     });
 }
 
+/// CTRL-13, TIME-3: the new branch may give a forwarding endpoint that
+/// shows nothing. Its own binding can reset the move record as it starts.
+/// Wake readers of a publication since the last gap. A recorded withdrawal
+/// already has its own wake.
+void wake_withdrawn_readers(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now,
+                            Selected& selected) {
+    const auto last = link.tracking.last_modified_time;
+    const auto* root = link.state()->active_root();
+    if (root != nullptr && root->has_any_active() && selected.last_empty < last && last < now) {
+        selected.withdrawn_at = now;
+        link.state_.scheduling_notifier.notify(now);
+    }
+    link.structural_ops().followers_list(link).for_each([now, &selected](hgraph::SlotObserver* follower) {
+        wake_withdrawn_readers(static_cast<hgraph::detail::TSInputTargetLinkFollower*>(follower)->owner, now, selected);
+    });
+}
+
 bool is_set_or_dictionary(const hgraph::TSValueTypeMetaData* schema) {
     return schema->kind == hgraph::TSTypeKind::TSD || schema->kind == hgraph::TSTypeKind::TSS;
 }
@@ -132,20 +155,27 @@ bool left_for_an_unset_source(const hgraph::TSOutputView& output) {
 /// window has its arrival (TYPE-11). That tick does not tell what the reader held
 /// of the source before it (CTRL-13.2, CTRL-13.4). So a collection that holds no
 /// window is sampled there too, where the reader had such a source.
-void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection, bool after_gap = false) {
+void sample(const hgraph::TSOutputView& output, Selected& selected, bool after_gap = false) {
     if (output.schema()->kind == hgraph::TSTypeKind::REF) {
         // TIME-10: a `ref` reader follows the designation, which a change of
         // branch may leave as it is. An ordinary reader has the endpoint read
         // through it, and alone gets the sample.
-        sample(output.through_reference(), selection);
+        sample(output.through_reference(), selected);
         return;
     }
     if (output.forwarding()) {
+        if (!output.valid()) {
+            auto* link = hgraph::detail::mutable_target_link_storage(output.data_view());
+            if (link != nullptr) {
+                wake_withdrawn_readers(*link, output.evaluation_time(), selected);
+            }
+            return;
+        }
         if (!output.forwarding_bound() || !output.forwarding_target().view(output.evaluation_time()).valid()) {
             return;
         }
         const auto owner = hgraph::resolve_forwarding_source(output.borrowed_ref());
-        if (!is_made_in(owner.owner_node(), selection)) {
+        if (!is_made_in(owner.owner_node(), selected.within)) {
             note_held(output);
         } else if (after_gap) {
             // CTRL-13.5: a rebind would turn a new window arrival into a
@@ -171,7 +201,7 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
     // value in only some of them.
     const std::size_t children = output.data_view().indexed_child_count();
     for (std::size_t child = 0; child < children; ++child) {
-        sample(output.indexed_child_at(child), selection);
+        sample(output.indexed_child_at(child), selected);
     }
 }
 
@@ -258,7 +288,10 @@ struct SelectedResult {
         if (selected.sampled_within != now) {
             selected.within = node.input(now).indexed_child_at(selection_input).bound_output().owner_node().pointer();
         }
-        sample(output, selected.within, after_gap);
+        sample(output, selected, after_gap);
+        if (!output.valid()) {
+            selected.last_empty = now;
+        }
         // CTRL-13: "a tick of that value, its sample included, passes through
         // the outer `if` once". hgraph copies a branch's designation to the
         // selection around, and one that stays as it is carries no sample.
@@ -318,6 +351,12 @@ bool is_selected_result(const hgraph::WiringPortRef& port) {
 }
 
 } // namespace
+
+bool withdrawn_this_cycle(const hgraph::TSOutputView& source) {
+    const auto owner = source.owner_node();
+    return owner.valid() && is_named(owner.schema(), selected_result_name) &&
+           selected_of(owner).withdrawn_at == source.evaluation_time();
+}
 
 void note_held(const hgraph::TSOutputView& output) {
     if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {
