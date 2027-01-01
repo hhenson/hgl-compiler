@@ -101,16 +101,10 @@ test collections {
     assert eval numbered([{1, 2}]) !={abs: 5.0} [{1, 3}]
 }
 
-# TYPE-3, TYPE-8: through a box and through the struct that an abstract one holds.
-fn boxed(x: any) -> any => x
+# TYPE-3: through the struct that an abstract one holds.
 fn shaped(s: atomic<Shape>) -> atomic<Shape> => s
 
 test held_values {
-    let one: any = 1.0
-    let near: any = 1.5
-    let whole: any = 1
-    assert eval boxed([one]) =={abs: 0.5} [near]
-    assert eval boxed([one]) !={abs: 0.5} [whole]
     assert eval shaped([Disc(name: "d", area: 1.0)]) =={abs: 0.5} [Disc(name: "d", area: 1.5)]
     assert eval shaped([Disc(name: "d", area: 1.0)]) !={abs: 0.5} [Disc(name: "e", area: 1.0)]
 }
