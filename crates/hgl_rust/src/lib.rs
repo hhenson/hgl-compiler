@@ -51,6 +51,8 @@ mod nodes;
 #[cfg(test)]
 mod ordinary_tests;
 mod program;
+#[cfg(test)]
+mod reductions_tests;
 pub mod runtime;
 #[cfg(test)]
 mod structs_tests;

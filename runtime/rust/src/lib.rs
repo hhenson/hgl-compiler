@@ -86,6 +86,7 @@ mod due;
 mod error;
 mod failure;
 mod flow;
+mod fold;
 mod given;
 mod graph;
 mod hints;

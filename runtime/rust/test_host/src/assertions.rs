@@ -38,6 +38,9 @@ impl fmt::Display for TestFailure {
                 }
                 if let Some(error) = &fault.raised {
                     write!(f, ": {}", error.message().as_str())?;
+                    if let Some(at) = error.expected_at().filter(|at| *at != fault.at) {
+                        write!(f, ", at {}:{}", at.file, at.line)?;
+                    }
                 }
                 Ok(())
             }

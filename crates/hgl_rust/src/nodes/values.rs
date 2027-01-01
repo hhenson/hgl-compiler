@@ -728,10 +728,14 @@ impl Writer<'_> {
             let locals = scope.locals();
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
             nested.testing = self.testing;
-            // ERR-5. It is evaluated by the caller, whose failure it can be.
             nested.gives_result = self.gives_result;
-            if self.gives_result {
-                nested.propagates = scope.propagates;
+            // ERR-5. hgraph has no catch in the caller for such a failure, so the two
+            // targets would disagree.
+            if let Some(read) = scope
+                .raises
+                .filter(|read| read.unsettled(self.gives_result))
+            {
+                return self.missing(read.at, crate::graphs::RAISING_DEFAULT);
             }
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())

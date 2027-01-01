@@ -157,30 +157,39 @@ const fn message_first(x: i64) -> error => error(message: word(x), code: word(x 
     assert!(order(message_first), "{text}");
 }
 
-/// ERR-5: a default that reads a failed result ends the caller with its own failure, where
-/// both it and the function of the default give a `result`. Elsewhere it fails what
-/// evaluates it.
+/// ERR-5: a default that can raise is refused where its function or the caller gives a
+/// `result`, in value code and in a lifted call. Elsewhere it fails what evaluates it.
 #[test]
-fn a_default_raises_as_its_caller_does() {
-    let (text, said) = written(
-        "const fn low() -> i64 => 0 - 1
+fn a_default_that_can_raise_is_refused_beside_a_result() {
+    const WHAT: &str = "a default that can raise a failure, where a function that gives a \
+                        `result` is called or calls";
+    let functions = "const fn low() -> i64 => 0 - 1
 const fn checked(x: i64) -> result<i64, error> {
     if x < 0 { return err(error(message: \"low\")) }
     return ok(x)
 }
-const fn defaulted(x: i64 = checked(low())) -> result<i64, error> => ok(x)
-const fn handed_on() -> result<i64, error> => defaulted()
-const fn kept() -> bool {
-    let outcome = defaulted()
-    return is_err(outcome)
-}
-",
-    );
+const fn plain(x: i64, y: i64 = checked(low())) -> i64 => x + y
+const fn tagged(x: i64, y: i64 = checked(low())) -> result<i64, error> => ok(x + y)
+";
+    for (caller, line) in [
+        (
+            "const fn called(x: i64) -> result<i64, error> => ok(plain(x))\n",
+            12,
+        ),
+        (
+            "const fn called(x: i64) -> result<i64, error> => tagged(x)\n",
+            13,
+        ),
+        ("const fn called(x: i64) -> bool => is_err(tagged(x))\n", 13),
+        ("fn called(x: i64) -> result<i64, error> => tagged(x)\n", 13),
+    ] {
+        let (_, said) = written(&format!("{functions}{caller}"));
+        assert_eq!(said, [format!("{line}: {WHAT}")], "{caller}");
+    }
+    let caller = "const fn called(x: i64) -> i64 => plain(x)\n";
+    let (text, said) = written(&format!("{functions}{caller}"));
     assert_eq!(said, [""; 0]);
-    let (_, handed_on) = text.split_once("fn handed_on(").unwrap();
-    let (handed_on, kept) = handed_on.split_once("fn kept(").unwrap();
-    holds(handed_on, &["return Ok(::hgl_engine::Outcome::Err(temp3))"]);
-    holds(kept, &[".taken(crate::at(12))?"]);
+    holds(&text, &[".taken(crate::at(12))?"]);
 }
 
 /// FN-20, ERR-5, ERR-17.3: a false `expect` fails at the call, and is the failure of a

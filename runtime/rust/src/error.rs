@@ -152,6 +152,14 @@ impl CapturedError {
         })
     }
 
+    /// FN-20, ERR-17.3. The line of the `expect` that was false, where that is what failed.
+    pub fn expected_at(&self) -> Option<Place> {
+        match self.failure.detail.as_deref() {
+            Some(Detail::Expected { at, .. }) => Some(*at),
+            _ => None,
+        }
+    }
+
     /// `.context`, null for one that did not fail yet. The context has the node, the
     /// phase and the time of the error, and so is the error itself.
     pub fn context(&self) -> Option<Self> {
@@ -354,6 +362,9 @@ mod tests {
         assert_eq!(caught.failure.at, call);
         let said = "error.hgl:20: demo.positive, in run of `fails`: expect x > 0, at error.hgl:7";
         assert_eq!(caught.failure.to_string(), said);
+        // ERR-17.7. Raised again it keeps both lines.
+        let again = Failure::new(caught.raised_at(outer), NODE, Phase::Run);
+        assert_eq!(again.to_string(), said);
         let other = Fault::new("demo.other", AT).called_at(call);
         assert_eq!(other.at, AT);
     }

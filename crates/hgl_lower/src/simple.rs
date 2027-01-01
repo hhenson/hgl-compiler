@@ -396,6 +396,14 @@ pub fn comparison_member(program: &Program, expr: &Expr) -> Option<usize> {
 }
 
 impl Operand {
+    /// ERR-5. The first read of this default that can raise.
+    pub fn default_read(&self) -> Option<crate::code::DefaultRead> {
+        match self {
+            Operand::Default { value, .. } => crate::code::DefaultRead::of(&value.value),
+            _ => None,
+        }
+    }
+
     /// UNIT-7. Lower a specialized default in its isolated declaration scope.
     pub fn lowered_default(
         &self,

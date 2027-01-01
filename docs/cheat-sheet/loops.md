@@ -47,7 +47,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 
 | Write | What is missing | Rule |
 | --- | --- | --- |
-| `reduce{associative: true, commutative: true}(plus, book)` | Running this dictionary reduction is **not yet** supported ([370][i370]) | [RED-4][map] |
+| `reduce{associative: true, commutative: true}(plus, book)` | Running this dictionary reduction on hgraph is **not yet** supported ([370][i370]). `hgl-rust` runs it over scalars | [RED-4][map] |
 
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md

@@ -482,6 +482,7 @@ impl Builder<'_, '_> {
             received: None,
             graph: self.anonymous(callee),
             dispatch: None,
+            fold: self.fixed_fold(expr),
         };
         // GEN-6d, FN-17: convert the producer inside its graph, including
         // the child of a map, reduction or capture (MAP-1, RED-5, ERR-7).

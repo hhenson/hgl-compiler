@@ -167,7 +167,12 @@ impl fmt::Display for Failure {
                     write!(f, ", at {}:{}", at.file, at.line)?;
                 }
             }
-            Some(Detail::Raised(error)) => write!(f, ": {}", error.message().as_str())?,
+            Some(Detail::Raised(error)) => {
+                write!(f, ": {}", error.message().as_str())?;
+                if let Some(at) = error.expected_at().filter(|at| *at != self.at) {
+                    write!(f, ", at {}:{}", at.file, at.line)?;
+                }
+            }
             None => {}
         }
         self.panic.iter().try_for_each(|said| write!(f, ": {said}"))

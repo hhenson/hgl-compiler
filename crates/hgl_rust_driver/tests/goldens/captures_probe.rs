@@ -100,12 +100,25 @@ fn main() {
     let given = x(&mut wiring);
     let unexpected = m::unexpected(&mut wiring, given);
     wiring.result(unexpected);
-    fails_at(wiring, "numeric.out_of_range", 38);
+    fails_at(wiring, "numeric.out_of_range", 35);
     let mut wiring = Wiring::new();
     let given = x(&mut wiring);
     let unmade = m::unmade(&mut wiring, given);
     wiring.result(unmade);
-    fails_at(wiring, "numeric.division_by_zero", 46);
+    fails_at(wiring, "numeric.division_by_zero", 43);
+
+    // Raised again it has the line of the call, and that of the `expect`.
+    let mut wiring = Wiring::new();
+    let given = x(&mut wiring);
+    let reraised = m::reraised(&mut wiring, given);
+    wiring.result(reraised);
+    let failure = started(wiring).cycle(START).unwrap_err().first;
+    assert_eq!((failure.at.line, failure.node.name), (35, "again"));
+    let said = failure.to_string();
+    assert!(
+        said.contains("expect x > 0, at ") && said.ends_with(":32"),
+        "{said}"
+    );
 }
 
 /// The error that the first cycle gives has `code`, and is at `line`.

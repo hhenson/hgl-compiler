@@ -56,9 +56,6 @@ fn refused(x: i64) -> error {
     let seen = capture(strict, x)
     return seen.error
 }
-const fn low() -> i64 => 0 - 1
-const fn defaulted(x: i64 = checked(low())) -> result<i64, error> => ok(x)
-const fn handed_on() -> result<i64, error> => defaulted()
 const fn positive(x: i64) -> i64
     expect x > 0 raises \"numeric.out_of_range\"
 { return x }
@@ -80,14 +77,27 @@ fn unmade(x: i64) -> error {
     let seen = capture(making, x)
     return seen.error
 }
+fn again(failure: error) -> i64 {
+    when valid(failure) {
+        let held: result<i64, error> = err(failure)
+        return held
+    }
+}
+fn reraised(x: i64) -> i64 => again(unexpected(x))
 test wired {
-    assert is_err(handed_on())
     assert eval kept([{1: 2}]) == [{1: 106}]
 }
 ";
     let directory = scratch();
     let mut output = Checked::from_source(directory.path(), source).output;
-    for name in ["kept", "caught", "refused", "unexpected", "unmade"] {
+    for name in [
+        "kept",
+        "caught",
+        "refused",
+        "unexpected",
+        "unmade",
+        "reraised",
+    ] {
         let text = &mut emitted(&mut output, MODULE).text;
         let private = format!("\nfn {name}(");
         assert!(text.contains(&private), "{text}");
