@@ -75,6 +75,25 @@ fn the_size_limit_of_an_instance_is_the_commands() {
     assert!(!made(&["--instance-size-limit", "1"]));
 }
 
+/// FN-17, SVC-11: under a limit that leaves a graph no instance, the dump gives
+/// the finding to the diagnostics and exits as `hgl check` does.
+#[test]
+fn the_dump_refuses_what_the_check_refuses() {
+    let example =
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/weather-station");
+    let example = argument(&example);
+    for (limit, status) in [(&[][..], 0), (&["--instance-size-limit", "1"][..], 1)] {
+        for command in ["check", "dump-typed-bodies"] {
+            let output = hgl(&[&[command, example.as_str()], limit].concat());
+            let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+            assert_eq!(output.status.code(), Some(status), "{command}: {stderr}");
+            let refused = stderr.matches("admission.graph_unmade").count();
+            assert_eq!(refused, usize::from(status == 1), "{command}: {stderr}");
+            assert!(!stdout.contains("graph_unmade"), "{command}");
+        }
+    }
+}
+
 /// GEN-13: a rejected growing generic instance keeps `dump-typed-bodies`
 /// bounded and preserves the ordered `generic.instance_limit` diagnostic.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]

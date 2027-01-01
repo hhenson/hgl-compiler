@@ -613,8 +613,8 @@ struct LoweringArgs {
     #[arg(long, value_name = "NODES", default_value_t = hgl_lower::Limits::default().callable.size)]
     instance_size_limit: usize,
 
-    /// Make no such instance once all of them would copy more nodes than
-    /// this.
+    /// Make no such instance that would take the nodes all of them copy above
+    /// this. A later one that still fits is made.
     #[arg(long, value_name = "NODES", default_value_t = hgl_lower::Limits::default().callable.total)]
     instance_total_limit: usize,
 
@@ -1238,12 +1238,15 @@ impl DumpArgs {
 fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
     let limits = arguments.limits.lowering.limits();
     arguments.with_program(|program, diagnostics| {
+        // Lowering can refuse one application. The next is still lowered, as
+        // `check` lowers it.
+        let lowers = !diagnostics.has_errors();
         // UNIT-14: a concrete instance uses the module indices of the
         // typed program that produced it, including in the dump.
-        let dump = |view: &Program| {
+        let mut dump = |view: &Program| {
             out!("{}", hgl_analyser::dump_typed_bodies(view));
-            if !diagnostics.has_errors() {
-                out!("{}", concrete_instances(view, &limits));
+            if lowers {
+                out!("{}", concrete_instances(view, &limits, diagnostics));
             }
         };
         if program.application_views.is_empty() {
@@ -1297,8 +1300,14 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
 /// Every concrete instance the monomorphisation pass makes under
 /// `limits`, as lowering names them (GEN-2, GEN-8): by module, then
 /// declaration, then the instance's name suffix, which is unique within
-/// its declaration. Then any report the pass gave.
-fn concrete_instances(program: &Program, limits: &hgl_lower::Limits) -> String {
+/// its declaration. What lowering reports goes to `diagnostics`, as in
+/// `hgl check`.
+fn concrete_instances(
+    program: &Program,
+    limits: &hgl_lower::Limits,
+    diagnostics: &mut Diagnostics,
+) -> String {
+    // UNIT-14, ERR-9: applications can share a module, whose report is given once.
     let mut reports = Diagnostics::new();
     let lowered = Lowered::of(program, limits, &mut reports);
     let instances = &lowered.instances;
@@ -1335,12 +1344,7 @@ fn concrete_instances(program: &Program, limits: &hgl_lower::Limits) -> String {
             }
         }
     }
-    if !reports.as_slice().is_empty() {
-        out.push_str(&hgl_analyser::dump_payload(
-            "monomorphise reports",
-            &reports.as_slice(),
-        ));
-    }
+    diagnostics.extend(reports.as_slice().iter().cloned());
     out
 }
 

@@ -1573,6 +1573,19 @@ test a_joined_generic_comparison {
     assert flag<(!(LEFT == RIGHT) || (LEFT != OTHER))>()
 }
 
+# TYPE-8, OPS-2, GEN-8: an equality declared for `any?` compares no two `any`.
+const fn computed<T>(value: T) -> T => value
+const LOT_COUNT: i64 = computed<i64>(1)
+const LOT_NAME: str = computed<str>("a")
+const COUNT_BOX: any = LOT_COUNT
+const NAME_BOX: any = LOT_NAME
+
+test a_generic_comparison_of_required_boxes {
+    impl const fn eq_(lhs: any?, rhs: any?) -> bool => true
+    assert !flag<(COUNT_BOX == NAME_BOX)>()
+    assert flag<(COUNT_BOX == COUNT_BOX)>()
+}
+
 # GEN-8, TYPE-14: a nullable generic parameter takes a payload or null.
 const fn has_limit<const limit: i64?>() -> bool => limit != null
 

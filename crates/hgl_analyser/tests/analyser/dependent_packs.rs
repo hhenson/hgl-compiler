@@ -416,6 +416,69 @@ fn a_block_of_no_constant_is_not_told_to_be_a_set() {
     );
 }
 
+/// GEN-8, EXPR-9: a block after the function's name has the reason that one in
+/// the call's braces has, and only where a comma makes it a constant (#5904).
+#[test]
+fn a_block_in_angle_brackets_is_told_how_to_be_a_set() {
+    for (given, told) in [
+        (r#"{"a"}"#, true),
+        ("{NAME}", true),
+        ("{made()}", true),
+        ("{1}", false),
+        ("{name}", false),
+    ] {
+        let checked = module(&format!(
+            "const NAME: str = \"a\"\n\
+             const fn made() -> str => \"a\"\n\
+             const fn sized<const names: set<str>>() -> i64 => len(names)\n\
+             const fn through(name: str) -> i64 => sized<{given}>()\n"
+        ));
+        let report = &checked.report;
+        assert!(checked.rejected, "{given}");
+        assert_eq!(report.contains("`{a,}`"), told, "{given}: {report}");
+    }
+    let accepted = module(
+        "const fn sized<const names: set<str>>() -> i64 => len(names)\n\
+         const fn through() -> i64 => sized<{\"a\",}>()\n",
+    );
+    assert!(accepted.judged().is_empty(), "{}", accepted.report);
+}
+
+/// GEN-8c, EXPR-9: a comparison that has no value here makes no constant of a
+/// set either, so the report of the block does not offer one (#5904).
+#[test]
+fn a_block_of_an_unsettled_comparison_is_not_told_to_be_a_set() {
+    for call in [
+        "sized{S: {LEFT == MAYBE}}()",
+        "sized<{LEFT == MAYBE}>()",
+        "sized{S: {LEFT == MAYBE,}}()",
+    ] {
+        let checked = module(&format!(
+            r#"
+const fn given<T>(value: T) -> T => value
+const NUMBER: i64 = given<i64>(1)
+const LEFT: any = NUMBER
+const MAYBE: any? = NUMBER
+const fn sized<const S: set<bool>>() -> i64 => len(S)
+test boxes {{
+    impl const fn eq_(lhs: any?, rhs: any?) -> bool => true
+    assert {call} == 1
+}}
+"#
+        ));
+        let report = &checked.report;
+        assert!(
+            (checked.judging()).any(|found| found.code == "type/generic.argument_constant"),
+            "{call}: {report}"
+        );
+        assert!(!report.contains("`{a,}`"), "{call}: {report}");
+        assert!(
+            !report.contains("for a set of one member"),
+            "{call}: {report}"
+        );
+    }
+}
+
 /// EXPR-9: the note is for braces that could have been the set. An arm of an
 /// `if` is no such place, and a value that is no member of the set has none.
 #[test]

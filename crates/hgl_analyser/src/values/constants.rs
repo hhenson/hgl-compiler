@@ -1078,6 +1078,7 @@ impl<'a> Typer<'a> {
 
     /// EXPR-9: whether `sole`, the expression alone in a block
     /// ([`crate::brackets::one_member`]), is a constant of the type `member`.
+    /// A comparison with no value here is none (GEN-8c), in a set too.
     /// A block's last expression is written as a statement: the constant
     /// reader goes by the expression's own place.
     pub(super) fn constant_member(&self, sole: Written<'_>, member: &Type) -> bool {
@@ -1085,8 +1086,10 @@ impl<'a> Typer<'a> {
             at: sole.body().term_site(sole.used.term),
             ..sole.used
         });
-        self.checked_value(sole, Some(member))
-            .is_ok_and(|value| crate::constant::worked_out(&value))
+        self.checked_value(sole, Some(member)).is_ok_and(|value| {
+            crate::constant::worked_out(&value)
+                && !crate::constant::unsettled_comparison(&value, self.env.program, &self.constants)
+        })
     }
 
     /// Why the constant read as `read` at `node` is no compile-time constant this

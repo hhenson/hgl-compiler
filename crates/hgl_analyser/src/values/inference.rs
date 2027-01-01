@@ -1465,15 +1465,19 @@ impl<'a> Typer<'a> {
         (signature, slot): (&Signature, usize),
         at: Location,
     ) {
+        let pattern = callable_value_pattern(self.env.program, signature, slot);
         if !matches!(constant.value, ConstantValue::Unevaluated)
-            || callable_value_pattern(self.env.program, signature, slot)
-                .is_some_and(|ty| inferred_value_place(signature, slot, &ty))
+            || (pattern.as_ref()).is_some_and(|ty| inferred_value_place(signature, slot, ty))
         {
             return;
         }
+        // EXPR-9: a block where a set is expected may be meant as one.
+        let meant = pattern.filter(|ty| {
+            whole(ty) && !names_parameter(ty) && crate::brackets::one_member(node, ty).is_some()
+        });
         let node = node.retain();
         let read = self.computed_constant(&node, None);
-        if let Some(why) = self.not_constant(&read, node.view(), None) {
+        if let Some(why) = self.not_constant(&read, node.view(), meant.as_ref()) {
             let name = format!("`{}`", signature.generics[slot].name);
             self.results.diagnostics.emit(why.report(at, &name));
         }

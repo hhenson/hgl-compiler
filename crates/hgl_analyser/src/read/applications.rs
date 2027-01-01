@@ -2356,7 +2356,11 @@ impl Reader<'_> {
                     && !(self.argument_of_a_call(node) && self.rejected_comparison_run(node))
                 {
                     let used = (self.owner, node);
-                    let why = Refused::unvalued(self.program, used, failed, &self.constants);
+                    let why = if !failed && self.block_for_a_set(node, expected) {
+                        Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET)
+                    } else {
+                        Refused::unvalued(self.program, used, failed, &self.constants)
+                    };
                     let report = why.report(self.location(node), place);
                     self.diagnostics.emit(report);
                 }
@@ -2405,6 +2409,46 @@ impl Reader<'_> {
             text: self.text(node),
             value,
         }
+    }
+
+    /// EXPR-9: whether `node`, an argument for a place of type `expected`, is
+    /// a block that a comma would make a constant set (`{1}`, `{1,}`). The
+    /// candidates of a comparison are not selected yet (GEN-5), so one in the
+    /// block may have no value, and the answer is then no.
+    fn block_for_a_set(&self, node: Use, expected: Option<&Type>) -> bool {
+        let written = self.program.operand_use(self.owner, node);
+        let Some((sole, member)) =
+            expected.and_then(|expected| crate::brackets::one_member(written, expected))
+        else {
+            return false;
+        };
+        let open = |part: &Type| matches!(part, Type::Unknown | Type::Hole);
+        if member.any_part(&open, &|_| false) || crate::declared::names_parameter(member) {
+            return false;
+        }
+        // A block's last expression is written as a statement: the constant
+        // reader goes by the expression's own place.
+        let used = Use {
+            at: sole.body().term_site(sole.used.term),
+            ..sole.used
+        };
+        let read = match self.typed_constant(used, Some(member)) {
+            Err(Fault::NotConstant) => self.constant_scope(|scope| {
+                crate::constant::computed((self.owner, used), Some(member), scope)
+            }),
+            read => read,
+        };
+        let Ok(read) = read else {
+            return false;
+        };
+        !read.evaluation_failed()
+            && !(self.constants).reads_left_out(self.program, (self.owner, used))
+            && crate::constant::fit(read, Some(member), self.program).is_ok_and(|value| {
+                crate::constant::worked_out(&value)
+                    && !crate::constant::holds_comparison(&value)
+                    && !crate::constant::awaits_instance(&value)
+                    && !crate::constant::has_deferred_type_query(&value)
+            })
     }
 
     /// EXPR-9: warns of each set and dictionary that `node`, an argument for a

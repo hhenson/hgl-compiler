@@ -677,7 +677,7 @@ fn a_child_that_is_not_asked_for_is_admitted() {
     }
 }
 
-/// FN-17: an instance that the target's limits decline is held to the same.
+/// FN-17: an instance that the caller's limits decline is held to the same.
 #[test]
 fn a_client_in_a_graph_past_the_limits_fails() {
     let small = CallableLimits { size: 1, ..LIMITS };
@@ -715,6 +715,35 @@ fn a_service_call_past_the_total_copy_limit_reports_the_budget() {
         report.notes,
         ["specializing this call would take the total above 7 copied nodes"]
     );
+}
+
+/// FN-17, SVC-11 item 7: the note names the limit that the caller gave, and
+/// blames no target.
+#[test]
+fn a_service_call_past_a_limit_names_the_limit() {
+    let text = format!(
+        "{UNMADE}fn entry(s: str) -> f64 => beside(plain<2>, s)\n\
+         test t {{ let seen = eval entry([\"x\"]) }}\n"
+    );
+    let (_, program) = analysed(&[("m.hgl", &text)]);
+    for (limits, note) in [
+        (
+            CallableLimits { size: 1, ..LIMITS },
+            "specializing this call would copy more than 1 nodes",
+        ),
+        (
+            CallableLimits { depth: 1, ..LIMITS },
+            "specializing this call would nest deeper than 1 levels",
+        ),
+    ] {
+        let mut diagnostics = Diagnostics::new();
+        hgl_lower::admit(&program, limits, &mut diagnostics);
+        let [report] = diagnostics.as_slice() else {
+            panic!("{note}: {diagnostics:?}");
+        };
+        assert_eq!(report.code.as_str(), "admission.graph_unmade");
+        assert_eq!(report.notes, [note]);
+    }
 }
 
 /// SVC-11 item 8: "Admission fails where two bound adaptors serve one

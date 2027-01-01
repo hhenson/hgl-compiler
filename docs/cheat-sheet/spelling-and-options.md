@@ -70,7 +70,7 @@ An instance is the copy of a function made for the functions it is given.
 | Write | Get | Default | Rule |
 | --- | --- | --- | --- |
 | `hgl check --instance-size-limit 1` | No instance that copies more nodes than this | `200000` | [FN-17][fn] |
-| `hgl check --instance-total-limit 1` | No further instance once all would copy more nodes than this | `2000000` | [FN-17][fn] |
+| `hgl check --instance-total-limit 1` | No instance that would take the nodes all of them copy above this. A later one that still fits is made | `2000000` | [FN-17][fn] |
 | `hgl check --instance-depth-limit 512` | No instance whose body nests deeper | `512` | [FN-17][fn] |
 | `hgl check --instance-growth-limit 64` | At most so many requests of one chain of calls for the same function, given ever deeper functions | `64` | [FN-17][fn] |
 | `hgl check --returning-passes-limit 2` | At most so many passes written out of a graph's loops that return, and so many extra copies of what follows its branches. A pass counts again for each path that writes it | `128` | [CTRL-5][ctrl] |

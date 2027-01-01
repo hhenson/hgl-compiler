@@ -23,17 +23,22 @@ pub struct Limits {
     pub returning_passes: usize,
 }
 
+impl Limits {
+    /// The values of a command that is given none. They are written here alone.
+    pub const DEFAULT: Self = Self {
+        callable: CallableLimits {
+            size: 200_000,
+            total: 2_000_000,
+            depth: 512,
+            growth: 64,
+        },
+        returning_passes: 128,
+    };
+}
+
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            callable: CallableLimits {
-                size: 200_000,
-                total: 2_000_000,
-                depth: 512,
-                growth: 64,
-            },
-            returning_passes: 128,
-        }
+        Self::DEFAULT
     }
 }
 

@@ -28,8 +28,8 @@ use std::rc::Rc;
 use hgl_analyser::hir::{Bind, Expr, ExprKind, LocalId};
 use hgl_analyser::monomorphise::Applied;
 use hgl_analyser::{
-    Argument as GenericArgument, DeclarationKind, INSTANCES, InstanceKey, InstanceState,
-    ServedInstance,
+    Argument as GenericArgument, CallableLimit, DeclarationKind, INSTANCES, InstanceKey,
+    InstanceState, ServedInstance,
 };
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
 
@@ -359,13 +359,29 @@ impl Step<'_, '_, '_> {
                 "an argument it is made for is a constant that the compiler does not work out: \
                  write the value as a literal, or as a constant whose value is one"
             }
-            WhyUnmade::Limits(hgl_analyser::CallableLimit::Total) => {
-                return report.with_note(format!(
-                    "specializing this call would take the total above {} copied nodes",
-                    self.shared.bodies.made.callable_limits().total
-                ));
+            // FN-17: the limits are the caller's, and no target's.
+            WhyUnmade::Limits(limit) => {
+                let limits = self.shared.bodies.made.callable_limits();
+                return report.with_note(match limit {
+                    CallableLimit::Total => format!(
+                        "specializing this call would take the total above {} copied nodes",
+                        limits.total
+                    ),
+                    CallableLimit::Size => format!(
+                        "specializing this call would copy more than {} nodes",
+                        limits.size
+                    ),
+                    CallableLimit::Depth => format!(
+                        "specializing this call would nest deeper than {} levels",
+                        limits.depth
+                    ),
+                    CallableLimit::Growth => format!(
+                        "this chain of calls asks for the same function, given ever deeper \
+                         functions, more than {} times",
+                        limits.growth
+                    ),
+                });
             }
-            WhyUnmade::Limits(_) => "a function it is given makes it larger than the target writes",
             WhyUnmade::Followed => "it is past the instances that the compiler follows",
             WhyUnmade::Implementation => {
                 "an implementation of this call has no instance in this program"
