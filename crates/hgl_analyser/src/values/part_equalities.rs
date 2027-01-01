@@ -390,8 +390,18 @@ fn selects_otherwise(program: &Program, compare: &Answer, view: TestCandidateSco
             };
             waiting.extend(callee.declaration());
             answer_bodies(callee.requirements(), &mut waiting);
-            varies |=
-                read != Some(view) && call_varies(program, (value, callee), [read, Some(view)]);
+            let views = [read, Some(view)];
+            let differs = read != Some(view);
+            varies |= differs && call_varies(program, (value, callee), views);
+            // GEN-10: what a call requires of every member of a pack is
+            // answered apart from its other requirements.
+            let Some(members) = super::pack_entries::member_answers(program, callee) else {
+                // Which candidate takes each member is for an instance to say.
+                varies |= differs && matches!(callee, Callee::Candidate { .. });
+                return;
+            };
+            answer_bodies(&members, &mut waiting);
+            varies |= differs && answers_vary(program, &members, views);
         };
         if let Some(Some(body)) = unit.bodies.get(id.1) {
             walk_body_calls(body, &mut visit);
@@ -474,7 +484,17 @@ fn answers_vary(
             return false;
         };
         let given = |slot: usize| match &program.modules[*module].details[*declaration] {
-            Detail::Callable(signature) => signature.parameters.get(slot).map(|taken| &taken.ty),
+            Detail::Callable(signature) => {
+                let taken = &signature.parameters.get(slot)?.ty;
+                // GEN-2: a parameter of the type `T` takes what `T` stands for.
+                let bound = signature.generics.iter().zip(generics).find(
+                    |(generic, _)| matches!(taken, Type::Parameter { at, .. } if *at == generic.at),
+                );
+                match bound {
+                    Some((_, Argument::Type(ty))) => Some(ty),
+                    _ => Some(taken),
+                }
+            }
             _ => None,
         };
         let selected = (*operator, (*module, *declaration), generics.as_slice());

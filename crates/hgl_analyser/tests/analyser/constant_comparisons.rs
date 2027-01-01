@@ -29,7 +29,8 @@ fn compare(declarations: &str, holds: &[&str], fails: &[&str]) {
         })
         .collect();
     let checked = module(&format!("{SHARED}{declarations}{uses}"));
-    assert_eq!(checked.summary(), NONE, "{uses}\n{}", checked.report);
+    let text = format!("{declarations}{uses}");
+    assert_eq!(checked.summary(), NONE, "{text}\n{}", checked.report);
 }
 
 /// The codes `text` is rejected with.
@@ -324,16 +325,22 @@ test scoped {
 /// change has no value there, and keeps the one it has outside the tests.
 #[test]
 fn a_body_that_a_test_candidate_may_change_has_no_value_in_a_test() {
-    for body in [
-        "lhs.amount <=> rhs.amount",
-        "by_amount(lhs.amount, rhs.amount)",
-        "if lhs.amount == rhs.amount { .equivalent } else { .less }",
-        "if lhs.amount < rhs.amount { .less } else { .equivalent }",
+    let unknown = &["type/generic.argument_constant"][..];
+    for (body, of_i64) in [
+        ("lhs.amount <=> rhs.amount", unknown),
+        ("by_amount(lhs.amount, rhs.amount)", unknown),
+        ("compare_((lhs.amount, 0), (rhs.amount, 0))", unknown),
+        (
+            "if lhs.amount < rhs.amount { .less } else { .equivalent }",
+            unknown,
+        ),
+        // OPS-12: core has an `eq_` of two `i64` that asks no `compare_`.
+        (
+            "if lhs.amount == rhs.amount { .equivalent } else { .less }",
+            &NONE[..],
+        ),
     ] {
-        for (scalar, expected) in [
-            ("i64", &["type/generic.argument_constant"][..]),
-            ("str", &NONE[..]),
-        ] {
+        for (scalar, expected) in [("i64", of_i64), ("str", &NONE[..])] {
             let text = format!(
                 r#"{SHARED}
 struct M {{

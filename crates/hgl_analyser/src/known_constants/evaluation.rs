@@ -14,7 +14,8 @@ use super::{
 };
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
-    Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
+    Answer, Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
+    selected_case,
 };
 use crate::instance_set::{Instance, whole_generics};
 use crate::program_tables::ConstInputFault;
@@ -116,6 +117,11 @@ pub(crate) trait ValueCalls {
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
     fn omitted(&self, callee: &Callee, slot: usize, parameter: &Parameter) -> Option<Expr>;
+    /// What answers each requirement that `callee` states of every member of
+    /// its type packs (GEN-10, GEN-16), which its own answers leave out.
+    fn member_answers(&self, _callee: &Callee) -> Option<Vec<Answer>> {
+        None
+    }
 }
 
 /// What evaluating an expression where the call is compiled comes to.
@@ -521,7 +527,7 @@ impl<'a> Reader<'a> {
         let depth = depth.checked_sub(1).ok_or(ConstInputFault::ReaderLimit)?;
         if let ExprKind::Call {
             callee:
-                Callee::Candidate {
+                callee @ Callee::Candidate {
                     module,
                     declaration,
                     requirements,
@@ -544,6 +550,18 @@ impl<'a> Reader<'a> {
             let first = self.read(&left.value, depth, generics)?;
             let second = self.read(&right.value, depth, generics)?;
             let (left, right) = in_slots(swapped, first, second);
+            // GEN-16: one that answers a requirement has an answer for each
+            // position with it; a call of it, as `compare_(a, b)`, has none.
+            let members;
+            let requirements = if requirements.is_empty() && matches!(lhs.ty, Type::Tuple(_)) {
+                let answers = self
+                    .value_calls
+                    .and_then(|calls| calls.member_answers(callee));
+                members = answers.unwrap_or_default();
+                members.as_slice()
+            } else {
+                requirements.as_slice()
+            };
             let (left, right, repeated) = match (left.kind, right.kind) {
                 (ExprKind::Sequence(left), ExprKind::Sequence(right)) => {
                     match left.len().cmp(&right.len()) {
@@ -551,7 +569,7 @@ impl<'a> Reader<'a> {
                         std::cmp::Ordering::Greater => return Ok(Some("greater")),
                         std::cmp::Ordering::Equal => {}
                     }
-                    let [part] = requirements.as_slice() else {
+                    let [part] = requirements else {
                         return Err(Unread);
                     };
                     (left, right, Some(part))
