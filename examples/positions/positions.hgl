@@ -79,6 +79,18 @@ export const fn by_instrument(fills: list<Fill>) -> dict<str, list<i64>> {
     return groups
 }
 
+/** No entries of any kind. */
+const fn nothing<T>() -> list<T> => []
+
+/** The fills of several batches as one list, in order. */
+export const fn joined(batches: list<list<Fill>>) -> list<Fill> {
+    var fills: list<Fill> = []
+    for batch in batches {
+        for fill in batch { append(fills, fill) }
+    }
+    return fills
+}
+
 /** Each of `fills` in turn, `every` apart. */
 export fn fill_feed(const fills: list<Fill>, const every: duration = 1s) -> atomic<Fill> {
     for fill in fills {
@@ -150,6 +162,12 @@ test fills_are_listed_by_instrument {
         Fill(instrument: "MSFT", quantity: 50),
         Fill(instrument: "AAPL", quantity: -40),
     ]) == {"AAPL": [100, -40], "MSFT": [50]}
+}
+
+# EXPR-9, GEN-8: the other batch says what the empty one holds.
+test a_quiet_venue_sends_an_empty_batch {
+    let batches = [nothing(), [Fill(instrument: "AAPL", quantity: 100)]]
+    assert by_instrument(joined(batches)) == {"AAPL": [100]}
 }
 
 test a_change_says_what_moved_and_what_left {

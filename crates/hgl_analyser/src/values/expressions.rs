@@ -1977,7 +1977,11 @@ impl<'a> Typer<'a> {
         let has_typed_sibling = typed > 0;
         // GEN-2, GEN-8, EXPR-9: so for a call that leaves its result open. It
         // supplies no type, and takes that of the entries that have one.
-        let may_defer = typed > 1 && !misplaced;
+        let may_defer = if typed > 1 && !misplaced {
+            self.hold_generic_calls(node, items.iter().map(|item| &item.node))
+        } else {
+            vec![false; items.len()]
+        };
         let mut deferred = vec![false; items.len()];
         let mut read: Vec<Option<Expr>> = Vec::with_capacity(items.len());
         for (position, item) in items.iter().enumerate() {
@@ -1988,7 +1992,7 @@ impl<'a> Typer<'a> {
                 read.push(None);
                 continue;
             }
-            let entry = self.first_reading(item, of_entry, (may_defer, ordered));
+            let entry = self.first_reading(item, of_entry, (may_defer[position], ordered));
             deferred[position] = entry.is_none();
             read.push(entry);
         }
@@ -2219,21 +2223,17 @@ impl<'a> Typer<'a> {
 
     /// GEN-2, GEN-8, EXPR-9: the first reading of `item`, which says what type
     /// it has with no sibling. `None`, with the reading taken back, for one
-    /// that holds a call whose result only its place can decide, where
-    /// `may_defer` says that another entry may give that place. An `ordered`
-    /// sequence reads every entry again where it is written.
+    /// that holds a call whose result only its place can decide. `may_defer`
+    /// says that it holds a generic call, and that another entry may give that
+    /// place. An `ordered` sequence reads every entry again where it is written.
     fn first_reading(
         &mut self,
         item: &ListEntry,
         place: Option<&Type>,
         (may_defer, ordered): (bool, bool),
     ) -> Option<Expr> {
-        let program = self.env.program;
         // The entries of a loop form are read in their passes, and not deferred.
-        let may_defer = may_defer
-            && item.pass.is_none()
-            && (item.node.operations())
-                .any(|part| super::inference::contextual_result(program, &part));
+        let may_defer = may_defer && item.pass.is_none();
         if !may_defer && !ordered {
             return Some(self.read_entry(item, place));
         }
@@ -2263,10 +2263,11 @@ impl<'a> Typer<'a> {
         self.first_reading(item, place, (false, ordered))
     }
 
-    /// GEN-8, EXPR-9: reads `item`, whose call takes its result from the
-    /// other entries, where those do not say a whole type now. While the
-    /// sequence is `pending` the call is kept for the type that the instance
-    /// settles, as one among a dictionary's values is.
+    /// GEN-8, EXPR-9: reads `item`, which is or holds a call that takes its
+    /// result from the other entries, where those do not say a whole type now.
+    /// While the sequence is `pending` the entry is kept whole for the type that
+    /// the instance settles. An aggregate with a block that declares or assigns
+    /// is read here instead (CTRL-10).
     fn read_deferred(
         &mut self,
         item: &ListEntry,
@@ -2275,16 +2276,18 @@ impl<'a> Typer<'a> {
     ) -> Expr {
         if pending
             && !self.env.signature.generics.is_empty()
-            && super::inference::contextual_result(self.env.program, &item.node)
+            && (super::inference::contextual_result(self.env.program, &item.node)
+                || !item.node.stateful_block())
+            && self.retain_entry(&item.node)
         {
-            self.retain_entry(&item.node);
             let open = if has_null {
                 Type::Nullable(Box::new(Type::Unknown))
             } else {
                 Type::Unknown
             };
-            return self
-                .read_waiting_result(&item.node, |typer| typer.read_entry(item, Some(&open)));
+            return self.read_waiting(&item.node, Self::needs_sibling, |typer| {
+                typer.read_entry(item, Some(&open))
+            });
         }
         self.read_entry(item, if whole(of) { Some(of) } else { place })
     }

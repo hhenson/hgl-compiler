@@ -27,6 +27,8 @@ and not the whole book each time.
   and the keys that it `removed` ([TYPE-16][types], [END-3][core-endpoints]).
   Where an entry is a struct, the change of each says which of its fields moved.
 - A list inside a dictionary, grown in place with `append` ([FN-15][functions]).
+- An empty list from a generic function, which takes its type from the other
+  entries of the list it stands in ([EXPR-9][expressions], [GEN-8][generics]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).
@@ -376,6 +378,34 @@ fn measured(position: i64, measure: fn(i64) -> i64) -> i64 => measure(position)
 ```hgl
 export fn gross_sizes(fill: atomic<Fill>) -> dict<str, i64> =>
     map(measured, positions(fill), gross)
+```
+
+Fills can come in batches, one from each venue, and `joined` puts them in one
+list:
+
+```hgl
+export const fn joined(batches: list<list<Fill>>) -> list<Fill> {
+    var fills: list<Fill> = []
+    for batch in batches {
+        for fill in batch { append(fills, fill) }
+    }
+    return fills
+}
+```
+
+A venue with no fills sends an empty batch. `nothing` gives a list of any type,
+and the call names none: the other batch says that the list holds fills
+([EXPR-9][expressions], [GEN-8][generics]):
+
+```hgl
+const fn nothing<T>() -> list<T> => []
+```
+
+```hgl
+test a_quiet_venue_sends_an_empty_batch {
+    let batches = [nothing(), [Fill(instrument: "AAPL", quantity: 100)]]
+    assert by_instrument(joined(batches)) == {"AAPL": [100]}
+}
 ```
 
 A key need not be a scalar. `traded` keeps a total for each side of the

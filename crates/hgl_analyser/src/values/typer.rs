@@ -181,6 +181,9 @@ pub(super) struct Typer<'a> {
     pub(super) graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
     /// Candidate lookup and callback phase evidence for the read.
     pub(super) selection: Selector<'a, PairPhases>,
+    /// The generic calls of the outermost list or set literal read last, for
+    /// the literals nested in it (`Typer::hold_generic_calls`).
+    pub(super) literal_calls: Option<super::inference::LiteralCalls>,
     /// How many more expressions of the construct being read may be
     /// read a second time: see [`REREADS`].
     pub(super) rereads: u32,
@@ -398,6 +401,7 @@ impl<'a> Typer<'a> {
             checked_reads: HashMap::new(),
             proved_reads: HashMap::new(),
             admitted: None,
+            literal_calls: None,
             rereads,
             expressing: 0,
             construct: declaration.at,
