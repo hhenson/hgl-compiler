@@ -70,6 +70,10 @@ pub(super) fn function_laws(
     })
 }
 
+/// GEN-18b: what is known of a law of the function that a call gives, and
+/// whether it is a law of the body's own parameter that the body does not state.
+type LexicalAnswer = (Option<bool>, bool);
+
 /// Resolve a law predicate and its formal slot for any caller context.
 fn law_query(
     unit: &crate::Module,
@@ -482,12 +486,30 @@ impl Typer<'_> {
         condition: &SourceUse,
         argument: &dyn Fn(usize) -> Option<&'g Given>,
     ) -> Vec<(Site, Option<bool>)> {
+        self.adverse_laws(candidate, signature, condition, &|typer, parameter, law| {
+            let Some(given) = argument(parameter) else {
+                return (None, false);
+            };
+            let answer = typer.argument_law(law, given);
+            let missing = answer.is_none() && given.function_parameter().is_some();
+            (answer, missing)
+        })
+    }
+
+    /// [`Self::operator_laws`] by what `argument` says of a law of the function
+    /// given for a parameter.
+    pub(super) fn adverse_laws(
+        &self,
+        candidate: (usize, usize),
+        signature: &Signature,
+        condition: &SourceUse,
+        argument: &dyn Fn(&Typer<'_>, usize, Law) -> LexicalAnswer,
+    ) -> Vec<(Site, Option<bool>)> {
         let unstated = std::cell::RefCell::new(Vec::new());
         let mut laws = verdicts(condition, &|node| {
             self.law_answer(candidate, signature, node, &|typer, parameter, law| {
-                let given = argument(parameter)?;
-                let answer = typer.argument_law(law, given);
-                if answer.is_none() && given.function_parameter().is_some() {
+                let (answer, missing) = argument(typer, parameter, law);
+                if missing {
                     unstated.borrow_mut().push(node.site());
                 }
                 answer
