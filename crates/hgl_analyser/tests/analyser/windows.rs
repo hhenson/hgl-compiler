@@ -168,7 +168,7 @@ fn a_window_is_all_valid_and_its_value_a_list() {
         "    when { return 1 }\n",
         "}\n",
         "fn not_lifted(reading: i64) -> i64 => listed(collect(reading))\n",
-        "fn not_a_window(readings: rolling_window<i64, 3, 2>) -> rolling_window<i64, 3, 2> {\n",
+        "fn not_a_window(readings: rolling_window<i64, 3, 2>) -> rolling_window<i64, 4, 2> {\n",
         "    when { return readings }\n",
         "}\n",
         "fn scalar(reading: f64) -> bool {\n",

@@ -24,7 +24,10 @@ grows.
   ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
   [TIME-6][temporal]).
 - One calculation for each entry of a dictionary, with an input they all share
-  ([MAP-2][mapping]).
+  ([MAP-2][mapping]), and a join that keeps the entries of the first of two
+  ([MAP-5][mapping]).
+- A failed division that `capture` takes, so that the run goes on
+  ([ERR-7][errors], [ERR-8][errors]).
 - A source that replays values a step apart ([SOURCE-1][sources],
   [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
@@ -556,6 +559,54 @@ test one_skew_moves_every_instrument {
         skew_bps: [50.0, _, 100.0, _],
     ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
           {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+}
+```
+
+A desk can also set a skew for one instrument. `.left` joins the mids with
+these skews: each instrument that has a mid has a price, and a skew for one
+that has none starts nothing ([MAP-5][mapping]). Until an instrument has a skew
+of its own, that input is not valid, and the price is the mid
+([MAP-8][mapping]). This runs on both targets too.
+
+```hgl
+# MAP-5, MAP-8: with `.left` the mids alone say which instruments have a price.
+/** A mid moved by the instrument's own skew, or as it is while there is none. */
+fn own_skew(mid: f64, skew_bps: f64) -> f64 {
+    when valid(mid) {
+        if valid(skew_bps) { return shifted(mid, skew_bps) }
+        return mid
+    }
+}
+
+/** The fair price of each instrument, by a skew of its own where the desk has set one. */
+export fn prices_by_own_skew(mids: dict<str, f64>, skews_bps: dict<str, f64>) -> dict<str, f64> =>
+    map{join: .left}(own_skew, mids, skews_bps)
+
+test an_instrument_without_a_skew_keeps_its_mid {
+    assert eval prices_by_own_skew(
+        mids:      [{"VOD": 100.0, "BP": 200.0}, _],
+        skews_bps: [{"VOD": 50.0, "XYZ": 10.0}, delta<dict<str, f64>>(updated: {"BP": 100.0})],
+    ) == [{"VOD": 100.5, "BP": 200.0}, delta<dict<str, f64>>(updated: {"BP": 202.0})]
+}
+```
+
+A feed can send a price of zero. `capture` takes the failed division
+([ERR-7][errors]), so the run goes on, and the next price gives a count again
+([ERR-8][errors]). This runs on both hgraph and hgl-rust.
+
+```hgl
+/** How many whole shares a budget buys at each price. */
+fn whole_shares(cash: i64, price: i64) -> i64 { when { return cash // price } }
+
+/** The same for a feed that can send a price of zero: that price gives no count, and the next one does. */
+export fn affordable_shares(cash: i64, price: i64) -> i64 {
+    let count = capture(whole_shares, cash, price)
+    return count.value
+}
+
+# ERR-7, ERR-8: the division by zero ends the count, and the run goes on.
+test a_zero_price_gives_no_count {
+    assert eval affordable_shares(cash: [1000, _, _], price: [10, 0, 20]) == [100, _, 50]
 }
 ```
 

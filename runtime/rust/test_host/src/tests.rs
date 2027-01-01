@@ -24,6 +24,8 @@ impl Piece for Counts {
     };
     const STARTS: bool = true;
     const STOPS: bool = true;
+    // Both of two stay in the graph, though only one gives the result.
+    const SINK: bool = true;
     type Consts = i64;
     type In = ();
     type Out = i64;
@@ -203,8 +205,9 @@ fn a_command_line_with_no_results_file_is_refused() {
     assert!(refused.unwrap_err().contains("cannot be written"));
 }
 
-/// TST-10, TST-11, ERR-17.6: neither a failed stop nor a panic may pass
-/// raises, even when its code matches. Keep the first failure before cleanup.
+/// TST-10, TST-11, ERR-17.6: neither a stop that fails after another failure nor a panic
+/// may pass raises, even when its code matches. Keep the first failure before cleanup.
+/// CRUN-6: a stop that fails by itself is the failure of the run, and matches.
 #[test]
 fn cleanup_and_panics_cannot_match() {
     let tests = [
@@ -213,6 +216,17 @@ fn cleanup_and_panics_cannot_match() {
             body: |test| {
                 test.raises(1, "demo.stop", |test| {
                     test.eval::<i64>(1, |w| counts(w, -1))
+                })
+            },
+        },
+        Test {
+            name: "stops",
+            body: |test| {
+                test.raises(1, "demo.stop", |test| {
+                    test.eval::<i64>(1, |w| {
+                        counts(w, -1);
+                        w.node::<Counts>(-3, ());
+                    })
                 })
             },
         },
@@ -233,19 +247,25 @@ fn cleanup_and_panics_cannot_match() {
             },
         },
     ];
-    let text = results_of("cleanup", None, &["stop", "both", "panic"], &tests);
+    let text = results_of("cleanup", None, &["stop", "stops", "both", "panic"], &tests);
     assert!(
-        text.contains("failed 0 1 demo.hgl:4: demo.stop, in stop"),
+        text.contains("passed 0") && !text.contains("failed 0"),
         "{text}"
     );
     assert!(
         text.contains(
-            "failed 1 1 demo.hgl:3: demo.past_the_last, in run of `counts`\\ndemo.hgl:4: demo.stop"
+            "failed 1 1 demo.hgl:4: demo.stop, in stop of `counts`\\ndemo.hgl:4: demo.stop, in stop"
         ),
         "{text}"
     );
     assert!(
-        text.contains("failed 2 1 the block raised demo.hgl:2: engine.panic"),
+        text.contains(
+            "failed 2 1 demo.hgl:3: demo.past_the_last, in run of `counts`\\ndemo.hgl:4: demo.stop"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("failed 3 1 the block raised demo.hgl:2: engine.panic"),
         "{text}"
     );
 }
@@ -283,6 +303,18 @@ fn a_value_fault_reports_the_expectation() {
         TestFailure::Value(fault).to_string(),
         "demo.hgl:7: demo.bad: expect x > 0"
     );
+}
+
+/// ERR-17.3, ERR-17.7. Held as data and raised again, it still names the line of the
+/// `expect` beside that of the failure.
+#[test]
+fn a_raised_expectation_reports_both_lines() {
+    let fault = Fault::new("demo.bad", at(7)).with_message(&"expect x > 0");
+    let called = TestFailure::Value(fault.clone().called_at(at(9)));
+    let raised = hgl_engine::CapturedError::from(fault).raised_at(at(9));
+    let said = "demo.hgl:9: demo.bad: expect x > 0, at demo.hgl:7";
+    assert_eq!(called.to_string(), said);
+    assert_eq!(TestFailure::Value(raised).to_string(), said);
 }
 
 /// TST-4, TST-11, ERR-17. Only an execution failure can satisfy raises.

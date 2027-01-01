@@ -89,7 +89,10 @@ impl Emitter<'_> {
         let last = reads.last()?;
         let library = runtime::NAMESPACE;
         if let ReadKind::Compare(equal) = first.kind {
-            let Some(schema) = self.temporal_schema_of(&first.input) else {
+            // TIME-9a.2: two values are compared whole. A null test asks the mark.
+            let whole = other.and_then(|_| self.whole_nullable(&first.input));
+            let compared = whole.as_ref().unwrap_or(&first.input);
+            let Some(schema) = self.temporal_schema_of(compared) else {
                 return Some(self.missing_reason(first.at, &reasons::NULLABLE_COMPARISON));
             };
             let mut port = printer.supply(self, scope, of);
@@ -112,6 +115,12 @@ impl Emitter<'_> {
                     Err(stand_in) => return Some(stand_in),
                 };
                 let right = printer.supply(self, scope, other);
+                if whole.is_some() {
+                    let site = self.source_location(first.at);
+                    return Some(format!(
+                        "::{library}::compare_given<{schema}, {equal}{same}>({WIRING}, {port}, {right}, {site})"
+                    ));
+                }
                 format!(
                     "::hglrt::shared_node<::{library}::CompareNullable<{schema}, {equal}{same}>>({WIRING}, {port}, {right})"
                 )
@@ -185,10 +194,17 @@ impl Emitter<'_> {
     fn read_port(&mut self, reads: &[Read], port: &str) -> Option<String> {
         let first = &reads[0];
         let last = reads.last()?;
-        let input_schema = self.temporal_schema(&first.input, first.input_at)?;
+        // TIME-9a.2: the node reads the whole value of what was given.
+        let whole = self.whole_nullable(&first.input);
+        let port = match &whole {
+            Some(_) => self.whole_nullable_port(port, first.input_at),
+            None => port.to_string(),
+        };
+        let read = whole.as_ref().unwrap_or(&first.input);
+        let input_schema = self.temporal_schema(read, first.input_at)?;
         let output_schema = self.temporal_schema(&last.ty, last.at)?;
         // Asked for a success too: it reports a type that no family reads.
-        let mut input = self.temporal_read(&first.input, "input_", first.input_at);
+        let mut input = self.temporal_read(read, "input_", first.input_at);
         if first.kind == ReadKind::Tagged {
             // ERR-15: `read_node` has read the whole value it asked for.
             input = format!("*::std::move({WHOLE})");
@@ -196,7 +212,7 @@ impl Emitter<'_> {
         let value = self.apply_reader_chain(reads, &input);
         // FN-3: two uses of one result as its nullable are one endpoint.
         let shared = is_shared_nullable(reads);
-        Some(self.read_node(last, port, input_schema, output_schema, &value, shared))
+        Some(self.read_node(last, &port, input_schema, output_schema, &value, shared))
     }
 
     /// The node that reads the connection on `port` and publishes what
@@ -368,6 +384,11 @@ impl Emitter<'_> {
             return None;
         }
         let ty = &input.reads[0].ty;
+        // TIME-9a: a node's result has the declared fields alone, and so no whole
+        // value of an abstract struct for the lifted node.
+        if self.keeps_given(ty) {
+            return None;
+        }
         self.temporal_schema_of(ty).map(|_| ty)
     }
 
@@ -555,7 +576,8 @@ impl Emitter<'_> {
                     // TIME-9a.3: a structure query waits for concrete fields
                     // only where the graph knows a whole collection.
                     if matches!(form, Given::Structure | Given::Composite)
-                        || (form == Given::Whole && admit.fallback.is_some())
+                        || (matches!(form, Given::Whole | Given::Nullable)
+                            && admit.fallback.is_some())
                     {
                         port = Printer::hold(self, scope, "whole", "auto", port);
                         let held = HeldBack::of(self, id, &port, at, &indent, form);

@@ -1,6 +1,7 @@
 //! Temporal dictionaries and sets: published whole and by delta, staged or
 //! written directly, and read through `out` (TYPE-9, TIME-7).
 
+use super::part_evaluations::peeking_unit;
 use super::{assert_goldens, emit_with, keyed_unit};
 
 /// TYPE-14: a dictionary's value that is a nullable of a scalar or an
@@ -324,32 +325,14 @@ fn a_read_of_an_entry_of_out_is_written() {
 /// writes held, and is given what holds them.
 #[test]
 fn a_native_that_reads_out_leaves_the_writes_held() {
-    let emitted = emit_with(
-        &[
-            (
-                "peek.hgl",
-                "module core part peeking\n\
-                 export native const fn peek<T>(input: endpoint<T>) -> bool\n",
-            ),
-            (
-                "m.hgl",
-                "module m\n\
-                 export fn read(step: i64) -> dict<i64, dict<i64, i64>> {\n    inject out\n    when {\n        \
-                 out = delta<dict<i64, dict<i64, i64>>>(removed: {1,})\n        \
-                 if peek(out) { out[1] = {:} }\n    }\n}\n",
-            ),
-        ],
-        &|name| name == "fn_peek" || hgl_hgraph::runtime::provides(name),
+    let unit = peeking_unit(
+        "module m\n\
+         export fn read(step: i64) -> dict<i64, dict<i64, i64>> {\n    inject out\n    when {\n        \
+         out = delta<dict<i64, dict<i64, i64>>>(removed: {1,})\n        \
+         if peek(out) { out[1] = {:} }\n    }\n}\n",
+        "the whole result",
     );
-    assert_eq!(emitted.reported, Vec::<String>::new());
-    let unit = &emitted
-        .output
-        .files
-        .iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
-        .unwrap()
-        .text;
-    let held = unit.find("keyed_evaluation_.run(").expect(unit);
+    let held = unit.find("keyed_evaluation_.run(").expect(&unit);
     let read = unit.find("::hglrt::fn_peek(out_)").unwrap();
     assert!(held < read, "{unit}");
 }

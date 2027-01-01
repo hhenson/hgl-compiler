@@ -35,6 +35,28 @@ pub enum Moved<T> {
     Lost,
 }
 
+impl<T: Clone> Moved<T> {
+    /// What a struct's change has for the field: the value given, or null (TYPE-16c).
+    pub fn update(&self) -> Option<T> {
+        match self {
+            Moved::Given(value) => Some(value.clone()),
+            Moved::Kept | Moved::Lost => None,
+        }
+    }
+}
+
+/// The places of the leaves that `change` takes the value of, in their order (TYPE-16i).
+/// `P` is what the entry is made of.
+pub fn lost<P: EntryParts>(change: &P::Change) -> Vec<usize> {
+    let mut places = Vec::new();
+    P::visit(change, 0, &mut |place, given| {
+        if !given {
+            places.push(place);
+        }
+    });
+    places
+}
+
 impl<T> From<Option<T>> for Moved<T> {
     /// A property of a struct's change, which is null where the field has none
     /// (TYPE-16c).
@@ -213,6 +235,9 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
         on: (Wire<Dict<K, InPlace<W>>>, Wire<K>),
         nth: &mut u32,
     );
+    /// The same for the entry that a member of a `map` has of its own.
+    #[doc(hidden)]
+    fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32);
 
     /// The text of a value.
     #[doc(hidden)]
@@ -383,6 +408,11 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         *nth += 1;
     }
 
+    fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32) {
+        wiring.own_leaf::<W, T>(entry, *nth);
+        *nth += 1;
+    }
+
     fn text(value: &T, _: &Names) -> String {
         let mut out = String::new();
         value.write_text(&mut out, true);
@@ -440,6 +470,8 @@ impl EntryParts for () {
         _: &mut u32,
     ) {
     }
+
+    fn follow<W: EntryParts>(_: &mut Wiring, _: Wire<InPlace<W>>, _: &mut u32) {}
 
     fn text((): &(), _: &Names) -> String {
         String::new()
@@ -537,6 +569,11 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
     ) {
         A::select(wiring, on, nth);
         B::select(wiring, on, nth);
+    }
+
+    fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32) {
+        A::follow(wiring, entry, nth);
+        B::follow(wiring, entry, nth);
     }
 
     fn text(value: &Self::Value, names: &Names) -> String {
@@ -693,6 +730,12 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
     ) {
         for _ in 0..N {
             P::select(wiring, on, nth);
+        }
+    }
+
+    fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32) {
+        for _ in 0..N {
+            P::follow(wiring, entry, nth);
         }
     }
 

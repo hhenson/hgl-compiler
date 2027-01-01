@@ -16,6 +16,7 @@
 #include <hglrt/key_ticks.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
+#include <hglrt/nullables.h>
 #include <hglrt/references.h>
 #include <hglrt/sources.h>
 #include <hglrt/structs.h>
@@ -175,6 +176,16 @@ hgraph::Port<S> made(hgraph::Wiring& wiring, const P&... parts) {
     return detail::structural<S>(wiring, std::move(children));
 }
 
+/// The connection `held` of a struct, a tuple or a collection where its nullable
+/// is expected (TYPE-14): the same connection beside a null mark that is never
+/// valid, so each part keeps its own validity and delta (TYPE-9, TIME-9). The mark
+/// has a source, as a branch can give the nullable on (CTRL-2), and hgraph has
+/// nothing to bind there for a position with none.
+template <class S>
+hgraph::Port<null_or<S>> as_nullable(hgraph::Wiring& wiring, const hgraph::Port<S>& held) {
+    return made<null_or<S>>(wiring, never<hgraph::TS<hgraph::Bool>>(wiring), held);
+}
+
 /// The field of the schema `S` that a constructor leaves out, whose default is
 /// `value` (TYPE-5): `constant` of it, or, where it is null, "a child that is
 /// never valid". `T` is the nullable the default is held as.
@@ -229,46 +240,22 @@ hgraph::Port<S> given_constant(hgraph::Wiring& wiring, const detail::struct_of_s
     return hgraph::Port<S>{wiring, found->second(wiring, value.held_->struct_())};
 }
 
-/// The node of `cast_port` for a plain abstract struct, whose whole values are
-/// `S`: its nullable, `Form`, is one endpoint of the whole optional, as `S?`
-/// names no struct whose children it could have (TIME-9a). `whole_port` gives
-/// `fields`, and withholds a struct that is valid with some of its fields alone.
-/// One that is no longer whole takes the value with it.
-template <class S, class Form>
-struct NullableStruct {
-    static constexpr auto name = "hgl.nullable_struct";
-
-    static void eval(hgraph::In<"fields", S, hgraph::InputValidity::Unchecked> fields, hgraph::Out<Form> out) {
-        if (fn_valid(fields)) {
-            hglrt::publish(out, std::optional<schema_value_t<S>>{detail::value_of(fields)});
-        } else if (fn_valid(out)) {
-            fn_invalidate(out);
-        }
-    }
-};
-
 /// The cast `cast` as a connection of `S?`, `Form` (EXPR-34, condition 9): "`x`
 /// itself where its struct is an S, and else one that holds a null". The struct's
 /// own children are the nullable's (`null_or`), beside a null mark that is never
-/// valid, so no node is made of them and some may be valid alone (TYPE-9). An
-/// abstract struct's nullable is held whole (`NullableStruct`).
+/// valid, so no node is made of them and some may be valid alone (TYPE-9). One of
+/// an abstract struct keeps the struct given (TIME-9a.1).
 template <class Form, class R>
 hgraph::Port<Form> cast_port(hgraph::Wiring& wiring, const GraphCast<R>& cast,
-                             std::source_location where = std::source_location::current()) {
+                             std::source_location = std::source_location::current()) {
     // Condition 3: a type that is no struct is never present.
     if constexpr (!std::is_void_v<detail::struct_of_schema_t<R>>) {
         if (cast.present()) {
-            if constexpr (detail::plain_abstract<R>) {
-                using Whole = hgraph::TS<detail::struct_of_schema_t<R>>;
-                return ::hglrt::shared_node<NullableStruct<Whole, Form>>(wiring,
-                                                                         whole_port(wiring, cast.value(), where));
-            } else {
-                return made<Form>(wiring, never<hgraph::TS<hgraph::Bool>>(wiring), cast.value());
-            }
+            return made<Form>(wiring, never<hgraph::TS<hgraph::Bool>>(wiring), cast.value());
         }
     }
     // TYPE-14: the type of the null is that of `Form`, as S can be nullable.
-    return constant<schema_value_t<Form>, Form>(wiring, schema_value_t<Form>{});
+    return composite_constant<Form>(wiring, schema_value_t<Form>{});
 }
 
 /// `whole` with its element `index` from `part` (EXPR-15: "rebinds `point` to
@@ -339,6 +326,14 @@ hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value) {
         return constant<schema_value_t<S>, S>(wiring, value);
     } else if constexpr (detail::plain_abstract<S>) {
         return given_constant<S>(wiring, value);
+    } else if constexpr (detail::null_or_schema<S>::value) {
+        // TIME-9a.1: "A null has none": its V is a connection that stands for none.
+        using Held = typename detail::null_or_schema<S>::held;
+        using Mark = hgraph::TS<hgraph::Bool>;
+        if (!value.has_value()) {
+            return made<S>(wiring, constant<hgraph::Bool, Mark>(wiring, true), never<Held>(wiring));
+        }
+        return made<S>(wiring, never<Mark>(wiring), composite_constant<Held>(wiring, *value));
     } else if constexpr (detail::bundle<S>) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
             const auto field = [&]<std::size_t J>() {
@@ -446,7 +441,7 @@ struct LivePositions {
                 }
             } else if (sample || !fn_valid(target) || fn_modified(slots[slot]) ||
                        (slot >= keys.size() && fn_modified(moving[slot - keys.size()]))) {
-                publisher<C>::whole(target, endpoint_read<C>::delta(slots[slot]), std::source_location::current());
+                publisher<C>::change(target, endpoint_read<C>::delta(slots[slot]), std::source_location::current());
             }
         }
     }
@@ -512,9 +507,49 @@ struct CompositeValue {
     }
 };
 
+/// A `V?` of a V with a plain abstract struct in it, of its null mark and the
+/// whole values of the V, as a lifted call reads it (TIME-9a.2). One whose V is not
+/// whole has no value.
+template <class N>
+struct NullableWhole {
+    static constexpr auto name = "hgl.nullable_whole";
+    using V = typename N::value_type;
+
+    static void eval(hgraph::In<"null", hgraph::TS<hgraph::Bool>, hgraph::InputValidity::Unchecked> null,
+                     hgraph::In<"held", hgraph::TS<V>, hgraph::InputValidity::Unchecked> held,
+                     hgraph::Out<hgraph::TS<N>> out) {
+        if (null.valid()) {
+            hglrt::publish(out, N{});
+        } else if (held.valid()) {
+            hglrt::publish(out, N{std::in_place, value_of(held)});
+        } else if (fn_valid(out)) {
+            fn_invalidate(out);
+        }
+    }
+};
+
 template <class S>
 using WholeChild = std::conditional_t<holds_abstract<S>, hgraph::TS<schema_value_t<S>>, S>;
+
+/// The same of a child of what a lifted call takes. A `V?` keeps its null mark
+/// beside the whole value of its V, so one that is not valid reads as null (TIME-1)
+/// and gives its parent no value (END-7).
+template <class S>
+struct whole_part {
+    using type = WholeChild<S>;
+};
+template <class S>
+    requires holds_abstract<S>
+struct whole_part<null_or<S>> {
+    using type = null_or<WholeChild<S>>;
+};
+template <class S>
+using WholePart = typename whole_part<S>::type;
 } // namespace detail
+
+template <class S>
+hgraph::Port<detail::WholePart<S>> composite_part(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                  std::source_location where);
 
 /// TIME-9a.2: a lifted value function needs each concrete field, including
 /// fields invisible to a reader of the declared structure.
@@ -525,6 +560,9 @@ hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const
         return port;
     } else if constexpr (detail::plain_abstract<S>) {
         return whole_port(wiring, port, where);
+    } else if constexpr (detail::null_or_schema<S>::value) {
+        return ::hglrt::shared_node<detail::NullableWhole<schema_value_t<S>>>(
+            wiring, field_port<0>(port), composite_port(wiring, field_port<1>(port), where));
     } else {
         if (port.stands_for_none()) {
             return never<detail::WholeChild<S>>(wiring);
@@ -535,22 +573,22 @@ hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const
         if constexpr (detail::bundle<S>) {
             return [&]<std::size_t... I>(std::index_sequence<I...>) {
                 using Parts = hgraph::UnNamedTSB<hgraph::Field<detail::position_name<I>,
-                    detail::WholeChild<typename detail::field_of<I, S>::schema>>...>;
-                auto parts = made<Parts>(wiring, composite_port(wiring, field_port<I>(port), where)...);
+                    detail::WholePart<typename detail::field_of<I, S>::schema>>...>;
+                auto parts = made<Parts>(wiring, composite_part(wiring, field_port<I>(port), where)...);
                 return hgraph::wire<detail::CompositeValue<S, Parts>>(wiring, parts);
             }(std::make_index_sequence<detail::field_count<S>>{});
         } else if constexpr (detail::list_schema<S>::value) {
             using List = detail::list_schema<S>;
-            using C = detail::WholeChild<typename List::element>;
+            using C = detail::WholePart<typename List::element>;
             if constexpr (List::growing) {
                 auto parts = detail::live_positions<C>(wiring, port, [&](const auto& child) {
-                    return composite_port(wiring, child, where);
+                    return composite_part(wiring, child, where);
                 });
                 return hgraph::wire<detail::CompositeValue<S, hgraph::TSL<C>>>(wiring, parts);
             } else {
                 std::vector<hgraph::WiringPortRef> children;
                 for (std::size_t i = 0; i < List::size; ++i) {
-                    children.push_back(composite_port(wiring, element_port(port, static_cast<i64>(i)), where).erased());
+                    children.push_back(composite_part(wiring, element_port(port, static_cast<i64>(i)), where).erased());
                 }
                 using Parts = hgraph::TSL<C, List::size>;
                 auto parts = detail::structural<Parts>(wiring, std::move(children));
@@ -560,6 +598,52 @@ hgraph::Port<detail::WholeChild<S>> composite_port(hgraph::Wiring& wiring, const
             fail_uncoded("a whole dictionary with abstract entries is not written yet", where);
         }
     }
+}
+
+/// `composite_port` of a child of what the function takes (`WholePart`).
+template <class S>
+hgraph::Port<detail::WholePart<S>> composite_part(hgraph::Wiring& wiring, const hgraph::Port<S>& port,
+                                                  std::source_location where) {
+    if constexpr (detail::null_or_schema<S>::value && detail::holds_abstract<S>) {
+        return made<detail::WholePart<S>>(wiring, field_port<0>(port),
+                                          composite_port(wiring, field_port<1>(port), where));
+    } else {
+        return composite_port(wiring, port, where);
+    }
+}
+
+namespace detail {
+/// `CompareNullable` of two nullables of a plain abstract struct, each given as its
+/// whole values and as whether it is held back: valid, and no null, with a V that
+/// is not whole (LIFT-11). `S` is the form of the whole values.
+template <class S, bool Equal, class Same>
+struct CompareGiven {
+    using comparison = CompareGiven<S, Equal, void>;
+    using predicate = Same;
+    using Held = hgraph::TS<hgraph::Bool>;
+    static constexpr auto name = "hgl.compare_given";
+
+    static void eval(hgraph::In<"lhs", S, hgraph::InputValidity::Unchecked> lhs,
+                     hgraph::In<"rhs", S, hgraph::InputValidity::Unchecked> rhs,
+                     hgraph::In<"lhs_held", Held, hgraph::InputValidity::Unchecked> lhs_held,
+                     hgraph::In<"rhs_held", Held, hgraph::InputValidity::Unchecked> rhs_held,
+                     hgraph::Out<hgraph::TS<hgraph::Bool>> out) {
+        if ((lhs_held.valid() && lhs_held.value()) || (rhs_held.valid() && rhs_held.value())) {
+            return;
+        }
+        CompareNullable<S, Equal, Same>::eval(std::move(lhs), std::move(rhs), std::move(out));
+    }
+};
+} // namespace detail
+
+/// `a == b` of two connections of `Shape?`, `Shape` a plain abstract struct (OPS-2,
+/// TIME-9a.2): the values that the two were given, whole.
+template <class S, bool Equal, class Same = void, class Form>
+auto compare_given(hgraph::Wiring& wiring, const hgraph::Port<Form>& lhs, const hgraph::Port<Form>& rhs,
+                   std::source_location where) {
+    return ::hglrt::shared_node<detail::CompareGiven<S, Equal, Same>>(
+        wiring, composite_port(wiring, lhs, where), composite_port(wiring, rhs, where),
+        held_back_port(wiring, held_port(lhs), where), held_back_port(wiring, held_port(rhs), where));
 }
 
 /// MAP-2, SET-1: a dictionary within a position can gain a key without a

@@ -77,7 +77,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
   forward trade, one in each branch of an `if` ([GEN-1c][generics],
   [GEN-7][generics], [CTRL-10][control]). In `marked_hedge_size` the hedge is
   a `MarkedTrade<i64>` beside an opening `MarkedTrade<f64>`, though a block
-  builds it ([GEN-2e][generics], [CTRL-10][control]).
+  builds it and another works out its quantity ([GEN-2e][generics],
+  [CTRL-10][control]).
 - An operator, `reference_queue`, that uses a written type argument to
   send a missing text reference to the general queue ([GEN-1c][generics],
   [GEN-5][generics], [TYPE-14][types]).
@@ -427,6 +428,20 @@ export const fn changed_fields<S>(before: S, after: S) -> str
         }
     }
     return names
+}
+```
+
+A change to one fee marks the whole field. The value comparison reads
+the list held by the atomic field ([TYPE-12][types], [GEN-16][generics]).
+
+```hgl
+# GEN-10, TYPE-12. Audit the whole list of fees as one field.
+struct Fees { amounts: atomic<list<i64>> }
+
+test audit_fees {
+    let before = Fees(amounts: [10, 20])
+    let after = Fees(amounts: [10, 25])
+    assert changed_fields(before, after) == "amounts;"
 }
 ```
 

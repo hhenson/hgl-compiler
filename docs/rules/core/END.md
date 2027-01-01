@@ -85,6 +85,7 @@ hgl-rust: partial
 - Whole dictionary invalidation retires the entries and their designations.
   A returning key gets a fresh map member (END-10, MAP-7, #3796).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
+- A generated node with a scalar result notes its `invalidate(out)` and fails at a later write of the evaluation (#5224).
 - Hand-wired windows start afresh after withdrawal, cancelling pending
   exits, including one due that cycle. Invalidation of window children remains open.
 
@@ -154,7 +155,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated reads remain open.
+- The engine stamps dictionary entries on every exit from the writer. The writer sees the preceding publication time. Generated code reads the time of an entry by its key, of an input and of `out`. Left: that of a field, a fixed position or a part of an entry.
 - Window readers see the latest arrival, exit or member sample time.
   Generated reads of a window output remain open.
 
@@ -315,5 +316,5 @@ hgl-rust: partial
 
 - Invalidates a struct field or a tuple or fixed list position, including
   the leaves of a nested part. Siblings keep their stamps (#4547).
-- Invalidates a whole dictionary or an entry alone.
-- Left: a part inside that entry.
+- Invalidates a whole dictionary or an entry alone, and a whole scalar or nullable result (#5224).
+- Left: a part inside that entry, and a window.

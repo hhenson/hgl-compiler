@@ -71,3 +71,16 @@ fn price_age(price: f64, trigger: bool) -> duration {
         return (fn() -> duration => age(price))()
     }
 }
+
+# TIME-9: age borrows one field of out.
+struct AgedBid {
+    bid: f64
+    age: duration
+}
+fn aged_bid(bid: f64) -> AgedBid {
+    inject out
+    when {
+        if valid(out.bid) { out.age = age(out.bid) }
+        out.bid = bid
+    }
+}
