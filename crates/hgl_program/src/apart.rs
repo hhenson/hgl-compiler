@@ -152,6 +152,8 @@ impl Program {
             witness_paths: _,
             // Emptied where the operator's use has been read.
             given_entries: _,
+            // Put back where the side has been judged.
+            requirement_side: _,
             // `Typer::take_back` does, a module's `warning_reads` among them.
             unplanned_module_patterns: _,
             modules: _,
@@ -189,6 +191,7 @@ impl Program {
             pack_branch_reports: _,
             body_tree: _,
             left_out: _,
+            argument_typed: _,
         } = self;
         #[cfg(any(test, feature = "test_hooks"))]
         READ_APART.set({
@@ -438,6 +441,7 @@ mod tests {
             generics: Vec::new(),
             type_packs: Vec::new(),
             arguments: None,
+            reported_in_callee: false,
         });
         let ty = Type::Tuple(vec![Type::Signal; n as usize]);
         assert!(program.enter_equality(&ty, None));
