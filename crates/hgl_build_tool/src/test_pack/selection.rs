@@ -73,7 +73,10 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
     {
         required.insert("hgl_cli-test-hgraph".into());
     }
-    workspace.select(source, &files, required, changed::case_limit()? != 0)
+    let crate_tests = changed::case_limit()? != 0;
+    workspace.select(source, &files, required, |file| {
+        Ok(crate_tests && changed::edits_source(source, base, file)?)
+    })
 }
 
 fn changed_sources(source: &Path, diff: &str) -> Result<BTreeSet<PathBuf>> {
@@ -161,14 +164,14 @@ impl Batch {
 }
 
 impl Metadata {
-    /// `crate_tests` also selects the library or binary that owns a changed
-    /// source file without tests, for the unit tests near it (#5287).
+    /// A file for which `edits_source` holds also selects the library or binary
+    /// that owns it, for the unit tests near the change (#5287).
     fn select(
         &self,
         source: &Path,
         files: &BTreeSet<PathBuf>,
         mut expected: BTreeSet<String>,
-        crate_tests: bool,
+        edits_source: impl Fn(&Path) -> Result<bool>,
     ) -> Result<Plan> {
         let mut missing = files.clone();
         let mut needed = expected.clone();
@@ -198,11 +201,11 @@ impl Metadata {
                         missing.remove(&path);
                         selected = selected
                             || kind == "test"
-                            || (crate_tests
-                                && unit
+                            || may_hold_tests(source, &path)?
+                            || (unit
                                 && !module.test
-                                && path.starts_with(dir.join("src")))
-                            || may_hold_tests(source, &path)?;
+                                && path.starts_with(dir.join("src"))
+                                && edits_source(&path)?);
                     }
                 }
                 let switch = match kind.as_str() {
@@ -478,14 +481,14 @@ mod tests {
                 &source,
                 &format!("crates/hgl_analyser/tests/analyser/common/{path}\0"),
             )?;
-            let plan = workspace.select(&source, &files, BTreeSet::new(), true)?;
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
             assert_eq!(plan.expected, expected);
         }
         let files = changed_sources(
             &source,
             "crates/hgl_analyser/tests/analyser/aggregate_candidates.rs\0",
         )?;
-        let plan = workspace.select(&source, &files, BTreeSet::new(), true)?;
+        let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
         assert_eq!(
             plan.expected,
             BTreeSet::from(["hgl_analyser-test-analyser_calls".into()])
@@ -525,7 +528,7 @@ mod tests {
             fs::write(dir.join("indirect.rs"), indirect)?;
             assert!(
                 workspace
-                    .select(&source, &files, BTreeSet::new(), true)
+                    .select(&source, &files, BTreeSet::new(), |_| Ok(true))
                     .is_err(),
                 "{indirect}"
             );
@@ -551,7 +554,8 @@ mod tests {
             fs::write(&file, text)?;
             let files = changed_sources(&source, "crates/sample/src/lib.rs")?;
             for (crate_tests, needed) in [(false, needed), (true, true)] {
-                let plan = workspace.select(&source, &files, BTreeSet::new(), crate_tests)?;
+                let plan =
+                    workspace.select(&source, &files, BTreeSet::new(), |_| Ok(crate_tests))?;
                 assert_eq!(
                     plan.expected.contains("sample-lib-sample"),
                     needed,
@@ -610,12 +614,21 @@ mod tests {
             ("tests/whole.rs", true, Some("sample-test-whole")),
         ] {
             let files = changed_sources(&source, &format!("crates/sample/{path}"))?;
-            let plan = workspace.select(&source, &files, BTreeSet::new(), crate_tests)?;
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(crate_tests))?;
             assert_eq!(
                 plan.expected,
                 BTreeSet::from_iter(expected.map(String::from)),
                 "{path}"
             );
+        }
+        // The change removed the file's only test, or some of its source.
+        let files = changed_sources(&source, "crates/sample/src/values/calls.rs")?;
+        for (removed, expected) in [("-#[test]\n-fn t() {}\n", 0), ("-fn g() {}\n", 1)] {
+            let patch = format!("@@ -2,2 +1,0 @@\n{removed}");
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |file| {
+                changed::patch_edits_source(&fs::read_to_string(file)?, patch.as_bytes())
+            })?;
+            assert_eq!(plan.expected.len(), expected, "{removed}");
         }
         let modules = modules(&source, &dir.join("src/lib.rs"))?;
         assert_eq!(
@@ -666,7 +679,7 @@ mod tests {
             "one-test-shared".into(),
             "two-test-other".into(),
         ]);
-        let plan = workspace.select(Path::new("."), &BTreeSet::new(), required, true)?;
+        let plan = workspace.select(Path::new("."), &BTreeSet::new(), required, |_| Ok(true))?;
         assert_eq!(plan.commands[0], ["-p", "one", "--lib", "--test", "shared"]);
         assert_eq!(plan.commands[1], ["-p", "two", "--test", "other"]);
         Ok(())
@@ -688,7 +701,7 @@ mod tests {
         let files = BTreeSet::from([PathBuf::from("unclaimed.rs")]);
         assert!(
             workspace
-                .select(Path::new("."), &files, BTreeSet::new(), true)
+                .select(Path::new("."), &files, BTreeSet::new(), |_| Ok(true))
                 .is_err()
         );
     }

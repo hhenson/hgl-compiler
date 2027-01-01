@@ -55,40 +55,47 @@ pub(super) fn in_src(path: &Path) -> bool {
         && path.extension().is_some_and(|extension| extension == "rs")
 }
 
-/// Whether a change touches more than the tests written in the file. Text that
-/// is no Rust by itself counts as source, so a doubt adds tests.
+/// Whether a change touches more than the tests written in the file: whether
+/// the lines outside test items differ before and after it. So a function
+/// that becomes a test, or stops being one, counts as source. Text that is no
+/// sequence of Rust tokens does too, so a doubt adds tests.
 pub(super) fn edits_source(text: &str, hunks: &[Hunk]) -> bool {
-    let Some(tests) = test_lines(text) else {
+    let Some(before) = before(text, hunks) else {
         return true;
     };
-    let lines: Vec<_> = text.lines().collect();
-    hunks.iter().any(|hunk| {
-        // The unchanged lines on either side. Within one test item, the
-        // removed lines were of that item too.
-        let (before, after) = hunk.around();
-        if tests
-            .iter()
-            .any(|item| item.contains(&before) && item.contains(&after))
-        {
-            return false;
-        }
-        let added = (before + 1..after).any(|line| {
-            let blank = lines
-                .get(line - 1)
-                .is_none_or(|text| text.trim().is_empty());
-            !blank && !tests.iter().any(|item| item.contains(&line))
-        });
-        added || !only_tests(&hunk.removed)
-    })
+    match (source_lines(&before), source_lines(text)) {
+        (Some(before), Some(after)) => before != after,
+        _ => true,
+    }
 }
 
-/// Whether every line that is not blank belongs to a test item.
-fn only_tests(text: &str) -> bool {
-    test_lines(text).is_some_and(|tests| {
-        text.lines().enumerate().all(|(index, line)| {
-            line.trim().is_empty() || tests.iter().any(|item| item.contains(&(index + 1)))
-        })
-    })
+/// The file as it was: each hunk's lines replaced by those that it removed.
+fn before(text: &str, hunks: &[Hunk]) -> Option<String> {
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    let mut before = String::new();
+    let mut next = 0;
+    for hunk in hunks {
+        // A hunk that wrote nothing names the line before it.
+        let start = hunk.start.checked_sub(usize::from(hunk.count != 0))?;
+        before.extend(lines.get(next..start)?.iter().copied());
+        // The file's last line can lack its end.
+        if !before.is_empty() && !before.ends_with('\n') {
+            before.push('\n');
+        }
+        before.push_str(&hunk.removed);
+        next = start + hunk.count;
+    }
+    before.extend(lines.get(next..)?.iter().copied());
+    Some(before)
+}
+
+/// The lines outside test items, without the blank ones.
+fn source_lines(text: &str) -> Option<Vec<&str>> {
+    let tests = test_lines(text)?;
+    let lines = text.lines().enumerate().filter(|(index, line)| {
+        !line.trim().is_empty() && !tests.iter().any(|item| item.contains(&(index + 1)))
+    });
+    Some(lines.map(|(_, line)| line).collect())
 }
 
 /// The lines of each item marked `#[test]` or `#[cfg(test)]`, with its other
@@ -156,12 +163,16 @@ fn test_items(tokens: TokenStream, found: &mut Vec<RangeInclusive<usize>>) {
 }
 
 /// The changed modules of each library or binary of the pack, by its index.
+/// None are named where a program's modules cannot be followed: its tests then
+/// keep the order of the listing.
 pub(super) fn changed_modules(
     source: &Path,
     pack: &Pack,
     files: &ChangedFiles,
 ) -> BTreeMap<usize, Vec<Vec<String>>> {
     let mut changed = BTreeMap::new();
+    let mut owned = BTreeSet::new();
+    let mut unresolved = Vec::new();
     for (index, program) in pack.programs.iter().enumerate() {
         if !matches!(program.kind.as_str(), "lib" | "bin")
             || !program.crate_dir.starts_with("crates")
@@ -170,7 +181,7 @@ pub(super) fn changed_modules(
         }
         let krate = source.join(&program.crate_dir);
         let src = krate.join("src");
-        let edited: BTreeSet<_> = files
+        let edited: Vec<_> = files
             .iter()
             .filter(|(path, file)| file.edits_source && path.starts_with(&src))
             .map(|(path, _)| path)
@@ -183,18 +194,29 @@ pub(super) fn changed_modules(
         }
         match selection::modules(source, &krate.join(root)) {
             Ok(modules) => {
-                let near: Vec<_> = edited
-                    .into_iter()
-                    .filter_map(|path| modules.get(path))
-                    .filter(|module| !module.test)
-                    .map(|module| module.path.clone())
-                    .collect();
+                let mut near = Vec::new();
+                for path in edited {
+                    if let Some(module) = modules.get(path) {
+                        owned.insert(path);
+                        if !module.test {
+                            near.push(module.path.clone());
+                        }
+                    }
+                }
                 if !near.is_empty() {
                     changed.insert(index, near);
                 }
             }
-            // The tests of the changed files still run.
-            Err(error) => eprintln!("{}: no tests near the change: {error}", program.id()),
+            Err(error) => {
+                eprintln!("{}: its tests are in no order: {error}", program.id());
+                unresolved.push((index, edited));
+            }
+        }
+    }
+    // Another program of the crate can own each of the files.
+    for (index, edited) in unresolved {
+        if edited.iter().any(|path| !owned.contains(path)) {
+            changed.insert(index, Vec::new());
         }
     }
     changed
@@ -224,6 +246,8 @@ pub(super) fn distance(name: &str, changed: &[Vec<String>]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_pack::{Program, changed::ChangedFile};
+    use std::fs;
 
     #[test]
     fn nearer_modules_come_first() {
@@ -241,6 +265,21 @@ mod tests {
         assert_eq!(distance("values::a", &[Vec::new()]), usize::MAX);
         let both = [Vec::new(), vec!["values".into()]];
         assert_eq!(distance("values::a", &both), 0);
+    }
+
+    /// Replace `count` lines from line `at`, and say whether that edits source.
+    fn replaces(text: &str, at: usize, count: usize, new: &str) -> bool {
+        let lines: Vec<_> = text.split_inclusive('\n').collect();
+        let written = new.lines().count();
+        let hunk = Hunk {
+            start: if written == 0 { at - 1 } else { at },
+            count: written,
+            removed: lines[at - 1..at - 1 + count].concat(),
+        };
+        let (head, tail) = (lines[..at - 1].concat(), lines[at - 1 + count..].concat());
+        let after = format!("{head}{new}{tail}");
+        assert_eq!(before(&after, std::slice::from_ref(&hunk)).unwrap(), text);
+        edits_source(&after, &[hunk])
     }
 
     #[test]
@@ -266,38 +305,80 @@ mod tests {
     fn works() {}
 }
 ";
-        let hunk = |start, count, removed: &str| Hunk {
-            start,
-            count,
-            removed: removed.into(),
-        };
-        for (hunk, expected) in [
-            (hunk(1, 1, "fn f() { g() }\n"), true),
-            (hunk(3, 3, ""), false),
-            (hunk(8, 2, ""), false),
-            (hunk(10, 1, ""), true),
-            // The whole module is new, with the blank line before it.
-            (hunk(12, 8, ""), false),
-            (hunk(18, 1, "    fn worked() {}\n"), false),
-            // Lines went from within the module, and from between two items.
-            (hunk(15, 0, "    use std::fs;\n"), false),
-            (hunk(1, 0, "fn g() {}\n"), true),
-            (hunk(1, 0, "\n#[test]\nfn gone() {}\n"), false),
-            (hunk(1, 0, "}\n"), true),
+        for (at, count, new, expected) in [
+            (1, 1, "fn f() { g() }\n", true),
+            (1, 0, "fn g() {}\n", true),
+            (1, 1, "", true),
+            (2, 0, "\n#[test]\nfn new() {}\n", false),
+            (3, 1, "/// Helps much.\n", false),
+            (5, 1, "fn help() { f() }\n", false),
+            (8, 1, "    #[cfg(test)]\n", false),
+            (10, 1, "    fn method() { f() }\n", true),
+            // The whole module goes, with the blank line before it.
+            (12, 8, "", false),
+            (15, 1, "", false),
+            (18, 1, "    fn works() { f() }\n", false),
+            // What was source becomes a test, and the reverse.
+            (7, 0, "#[cfg(test)]\n", true),
+            (4, 1, "", true),
+            (1, 1, "fn open( {\n", true),
         ] {
-            assert_eq!(
-                edits_source(text, std::slice::from_ref(&hunk)),
-                expected,
-                "{hunk:?}"
-            );
+            assert_eq!(replaces(text, at, count, new), expected, "{at}: {new:?}");
         }
-        assert!(edits_source("fn open( {", &[hunk(1, 1, "")]));
+        // The first attribute of a test that stands by itself.
+        let text = "#[cfg(unix)]\n#[test]\nfn a() {}\nfn f() {}\n";
+        assert!(!replaces(text, 1, 1, "#[cfg(windows)]\n"));
+        assert!(!replaces(text, 1, 1, ""));
+        assert!(replaces(text, 2, 1, ""));
         // A test's own field hides no field after it, and a comma ends no function.
         let text = "struct A {\n    #[cfg(test)]\n    pub a: u8,\n    b: u8,\n}\n\
                     #[cfg(test)]\nfn f<A, B>(\n) {}\n";
-        for (line, expected) in [(3, false), (4, true), (7, false), (8, false)] {
-            assert_eq!(edits_source(text, &[hunk(line, 1, "")]), expected, "{line}");
+        assert!(!replaces(text, 3, 1, "    pub a: u16,\n"));
+        assert!(replaces(text, 4, 1, "    b: u16,\n"));
+        assert!(!replaces(text, 7, 1, "fn f<A, C>(\n"));
+    }
+
+    /// A module that the walk cannot follow leaves the crate its tests.
+    #[test]
+    fn a_program_with_unknown_modules_keeps_its_tests() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        let src = source.join("crates/sample/src");
+        fs::create_dir_all(&src)?;
+        fs::write(
+            src.join("lib.rs"),
+            "#[cfg_attr(unix, path = \"a.rs\")]\nmod odd;\nmod values;",
+        )?;
+        fs::write(src.join("values.rs"), "pub fn f() {}")?;
+        fs::write(src.join("main.rs"), "fn main() {}")?;
+        let program = |kind: &str, root: &str| Program {
+            crate_dir: "crates/sample".into(),
+            kind: kind.into(),
+            label: format!("unittests {root}"),
+            path: kind.into(),
+        };
+        let pack = Pack {
+            kind: crate::test_pack::Kind::Full,
+            programs: vec![program("bin", "src/main.rs"), program("lib", "src/lib.rs")],
+        };
+        for (path, index) in [("values.rs", 1), ("main.rs", 0)] {
+            let file = ChangedFile {
+                edits_source: true,
+                ..ChangedFile::default()
+            };
+            let changed = changed_modules(
+                &source,
+                &pack,
+                &ChangedFiles::from([(src.join(path), file)]),
+            );
+            let near = if index == 0 {
+                vec![Vec::new()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(changed, BTreeMap::from([(index, near)]), "{path}");
         }
+        Ok(())
     }
 
     #[test]

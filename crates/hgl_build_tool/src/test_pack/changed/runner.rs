@@ -37,7 +37,7 @@ struct Schedule<'a, L> {
 
 impl<'a, L, R> Schedule<'a, L>
 where
-    L: FnMut(&'a Program, Vec<&'a str>, usize) -> HarnessResult<Option<R>>,
+    L: FnMut(&'a Program, Vec<&'a str>, usize, Group) -> HarnessResult<Option<R>>,
 {
     /// Start the next case, or give none for it once the deadline has passed.
     /// The caller holds the lock until the process runs.
@@ -56,7 +56,9 @@ where
             .iter()
             .map(|&index| self.plan[index].name.as_str())
             .collect();
-        match (self.launch)(self.programs[indices[0]], names, self.threads) {
+        let first = indices[0];
+        let group = self.plan[first].group;
+        match (self.launch)(self.programs[first], names, self.threads, group) {
             Ok(running) => Ok(running),
             Err(error) => {
                 self.fail(error);
@@ -133,7 +135,7 @@ impl<W: Write> Printer<'_, W> {
                         .deferred_edits
                         .push(format!("Deferred (edited test): {label} {name}")),
                     Group::File => writeln!(self.out, "Deferred: {label} {name}")?,
-                    Group::Crate => *self.not_run.entry(crate_dir).or_default() += 1,
+                    Group::Crate(_) => *self.not_run.entry(crate_dir).or_default() += 1,
                 },
                 Err(()) => {}
             }
@@ -152,7 +154,8 @@ impl<W: Write> Printer<'_, W> {
     }
 }
 
-/// Keep launch order and the boundaries of the groups. Bound each process's share
+/// Keep launch order and the boundaries of the groups, and of the distances
+/// in the third one, as libtest orders the cases of a process by name. Bound each process's share
 /// of the deadline and leave multiple batches available to the workers.
 fn batches(
     indices: Vec<usize>,
@@ -168,7 +171,7 @@ fn batches(
     });
     let mut batches = Vec::new();
     for group in groups {
-        let size = if plan[group[0]].group == Group::Crate {
+        let size = if matches!(plan[group[0]].group, Group::Crate(_)) {
             group.len().div_ceil(jobs).clamp(2, MAX_CRATE_CASES)
         } else if programs[group[0]].crate_dir == Path::new("crates/hgl_analyser") {
             group.len().div_ceil(jobs).clamp(2, MAX_CASES)
@@ -209,7 +212,7 @@ pub(super) fn run_batches<'a, W, L, R, E>(
 ) -> Result<(bool, Vec<String>)>
 where
     W: Write,
-    L: FnMut(&'a Program, Vec<&'a str>, usize) -> HarnessResult<Option<R>> + Send,
+    L: FnMut(&'a Program, Vec<&'a str>, usize, Group) -> HarnessResult<Option<R>> + Send,
     R: FnOnce() -> (HarnessResult<()>, E),
     E: FnOnce(&mut File) -> HarnessResult<BatchResult>,
 {
@@ -227,7 +230,7 @@ where
     // The third group waits until every case of the others has ended.
     let (shared, of_crates): (Vec<_>, Vec<_>) = shared
         .into_iter()
-        .partition(|&index| plan[index].group != Group::Crate);
+        .partition(|&index| plan[index].group <= Group::File);
     let mut printer = Printer {
         plan,
         programs: &programs,
@@ -389,15 +392,22 @@ where
     R: FnOnce() -> (HarnessResult<()>, E),
     E: FnOnce(&mut File) -> HarnessResult<Option<u8>>,
 {
-    run_batches(plan, pack, jobs, scratch, out, |program, names, threads| {
-        assert_eq!(names.len(), 1);
-        Ok(launch(program, names[0], threads)?.map(|running| {
-            move || {
-                let (waited, record) = running();
-                (waited, move |out: &mut File| Ok(vec![record(out)?].into()))
-            }
-        }))
-    })
+    run_batches(
+        plan,
+        pack,
+        jobs,
+        scratch,
+        out,
+        |program, names, threads, _| {
+            assert_eq!(names.len(), 1);
+            Ok(launch(program, names[0], threads)?.map(|running| {
+                move || {
+                    let (waited, record) = running();
+                    (waited, move |out: &mut File| Ok(vec![record(out)?].into()))
+                }
+            }))
+        },
+    )
 }
 
 #[cfg(test)]
@@ -461,7 +471,7 @@ mod tests {
             2,
             scratch.path(),
             io::sink(),
-            |_, names, threads| {
+            |_, names, threads, _| {
                 if names[0].starts_with("total::") {
                     assert_eq!(threads, 2);
                     assert_eq!(names.len(), 1);
@@ -488,11 +498,11 @@ mod tests {
         Ok(())
     }
 
-    fn of_crate(name: &str) -> PlannedCase {
+    fn of_crate(name: &str, distance: usize) -> PlannedCase {
         PlannedCase {
             program: 0,
             name: name.into(),
-            group: Group::Crate,
+            group: Group::Crate(distance),
         }
     }
 
@@ -507,15 +517,20 @@ mod tests {
             planned(0, "kept", false),
             planned(1, "total::kept", false),
         ];
-        plan.extend((0..150).map(|index| of_crate(&format!("near_{index}"))));
+        plan.extend((0..150).map(|index| of_crate(&format!("near_{index}"), 0)));
         let ended = AtomicUsize::new(0);
         let ended = &ended;
         for failing in [false, true] {
             ended.store(0, Ordering::SeqCst);
             let mut sizes = Vec::new();
             let mut log = Vec::new();
-            let (failed, left_over) =
-                run_batches(&plan, &pack, 2, scratch.path(), &mut log, |_, names, _| {
+            let (failed, left_over) = run_batches(
+                &plan,
+                &pack,
+                2,
+                scratch.path(),
+                &mut log,
+                |_, names, _, _| {
                     let near = names[0].starts_with("near_");
                     if near {
                         assert_eq!(ended.load(Ordering::SeqCst), 3);
@@ -536,7 +551,8 @@ mod tests {
                             Ok(vec![Some(code); count].into())
                         })
                     }))
-                })?;
+                },
+            )?;
             assert_eq!(failed, failing);
             assert_eq!(sizes, [64, 64, 22]);
             assert_eq!(
@@ -553,7 +569,12 @@ mod tests {
     fn an_incomplete_crate_batch_is_retried_case_by_case() -> Result<()> {
         let pack = two_programs();
         let scratch = tempfile::tempdir()?;
-        let plan = ["a", "b"].map(of_crate);
+        // The far case is first by name, and has a process of its own.
+        let plan = [
+            of_crate("z::a", 0),
+            of_crate("z::b", 0),
+            of_crate("a::far", usize::MAX),
+        ];
         let mut launched = Vec::new();
         let (failed, left_over) = run_batches(
             &plan,
@@ -561,7 +582,7 @@ mod tests {
             1,
             scratch.path(),
             io::sink(),
-            |_, names, _| {
+            |_, names, _, _| {
                 let batch = names.len() > 1;
                 launched.push(names);
                 Ok(Some(move || {
@@ -580,7 +601,15 @@ mod tests {
         )?;
         assert!(!failed);
         assert!(left_over.is_empty());
-        assert_eq!(launched, [vec!["a", "b"], vec!["a"], vec!["b"]]);
+        assert_eq!(
+            launched,
+            [
+                vec!["z::a", "z::b"],
+                vec!["z::a"],
+                vec!["z::b"],
+                vec!["a::far"]
+            ]
+        );
         Ok(())
     }
 
@@ -601,7 +630,7 @@ mod tests {
             2,
             scratch.path(),
             io::sink(),
-            |_, names, _| {
+            |_, names, _, _| {
                 launched.push(names.clone());
                 if names == ["pending"] {
                     return Ok(None);

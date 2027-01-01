@@ -70,9 +70,9 @@ enum Group {
     Edited,
     /// Another test of a changed file.
     File,
-    /// A test of the crate whose source changed (#5287). It runs only in the
-    /// time that the others leave.
-    Crate,
+    /// A test of the crate whose source changed (#5287), with its distance
+    /// from the change. It runs only in the time that the others leave.
+    Crate(usize),
 }
 
 #[derive(Deserialize)]
@@ -206,14 +206,6 @@ impl Hunk {
     fn lines(&self) -> Option<RangeInclusive<usize>> {
         (self.count != 0).then(|| self.start..=self.start + (self.count - 1))
     }
-
-    /// The unchanged lines before and after. Zero is the start of the file.
-    fn around(&self) -> (usize, usize) {
-        match self.count {
-            0 => (self.start, self.start + 1),
-            count => (self.start.saturating_sub(1), self.start + count),
-        }
-    }
 }
 
 fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
@@ -328,7 +320,7 @@ fn discover(
     files: &ChangedFiles,
     (index, near): (usize, Option<&Vec<Vec<String>>>),
     deadline: Instant,
-) -> Result<Option<Vec<(usize, PlannedCase)>>> {
+) -> Result<Option<Vec<PlannedCase>>> {
     let expired = || Instant::now() >= deadline;
     let krate = source.join(&program.crate_dir);
     let mut command = Command::new(tree.join(&program.path));
@@ -368,20 +360,17 @@ fn discover(
         if case.ignore {
             continue;
         }
-        let (group, distance) = match (case.in_changed_file(files, source, &krate)?, near) {
-            (Some(true), _) => (Group::Edited, 0),
-            (Some(false), _) => (Group::File, 0),
-            (None, Some(near)) => (Group::Crate, crate_tests::distance(&case.name, near)),
+        let group = match (case.in_changed_file(files, source, &krate)?, near) {
+            (Some(true), _) => Group::Edited,
+            (Some(false), _) => Group::File,
+            (None, Some(near)) => Group::Crate(crate_tests::distance(&case.name, near)),
             (None, None) => continue,
         };
-        selected.push((
-            distance,
-            PlannedCase {
-                program: index,
-                name: case.name,
-                group,
-            },
-        ));
+        selected.push(PlannedCase {
+            program: index,
+            name: case.name,
+            group,
+        });
     }
     Ok(Some(selected))
 }
@@ -469,6 +458,40 @@ fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
     Ok(paths)
 }
 
+/// The change of one file, without context.
+fn patch(base: &str, path: &Path) -> Result<Vec<u8>> {
+    let patch = crate::output(
+        Command::new("git")
+            .args([
+                "--literal-pathspecs",
+                "diff",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--unified=0",
+                "--inter-hunk-context=0",
+                base,
+                "HEAD",
+                "--",
+            ])
+            .arg(path),
+    )?;
+    Ok(patch.stdout)
+}
+
+/// Whether the change touches more of this source file than its tests. The
+/// selection of a pull request's programs asks it too.
+pub(super) fn edits_source(source: &Path, base: &str, file: &Path) -> Result<bool> {
+    let patch = patch(base, file.strip_prefix(source)?)?;
+    patch_edits_source(&fs::read_to_string(file)?, &patch)
+}
+
+/// The same for a file's text and its patch.
+pub(super) fn patch_edits_source(text: &str, patch: &[u8]) -> Result<bool> {
+    Ok(crate_tests::edits_source(text, &hunks(patch)?))
+}
+
 /// Pack the changed paths and corresponding cases while Git and the
 /// unrelocated harnesses are available.
 pub(super) fn pack_cases(
@@ -491,26 +514,7 @@ pub(super) fn pack_cases(
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let files = changed_files(&diff, source, |path| {
-        let patch = crate::output(
-            Command::new("git")
-                .args([
-                    "--literal-pathspecs",
-                    "diff",
-                    "--no-renames",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-color",
-                    "--unified=0",
-                    "--inter-hunk-context=0",
-                    base,
-                    "HEAD",
-                    "--",
-                ])
-                .arg(path),
-        )?;
-        Ok(patch.stdout)
-    })?;
+    let files = changed_files(&diff, source, |path| patch(base, path))?;
     pack_cases_for_diff(tree, source, pack, &diff, &files, case_limit()?)
 }
 
@@ -531,7 +535,7 @@ fn pack_cases_for_diff(
     };
     let list_limit = Duration::from_secs(list_seconds);
     let discovery_end = start + DISCOVERY_BUDGET;
-    let mut plan = Vec::new();
+    let mut plan = Vec::<PlannedCase>::new();
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = 0;
     let near = if crate_limit == 0 {
@@ -586,9 +590,8 @@ fn pack_cases_for_diff(
         }
     }
     // A stable sort keeps the discovery order within each group and distance.
-    plan.sort_by_key(|(distance, case)| (case.group, *distance));
-    let mut plan: Vec<_> = plan.into_iter().map(|(_, case)| case).collect();
-    let changed = plan.partition_point(|case| case.group < Group::Crate);
+    plan.sort_by_key(|case| case.group);
+    let changed = plan.partition_point(|case| case.group <= Group::File);
     let of_crates = plan.len() - changed;
     plan.truncate(changed.saturating_add(crate_limit));
     println!(
@@ -698,9 +701,14 @@ fn record_cases(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
     names: &[&str],
     json: bool,
+    group: Group,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
     let report = Report::default();
+    // No status means that the limit stopped the process.
+    if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
+        return record_stopped(ended, names, out);
+    }
     if !json || matches!(ended.state, Ok(Err(_))) || children::stopped() {
         return Ok(vec![ended.record(&report, out)?].into());
     }
@@ -726,22 +734,12 @@ fn record_cases(
     if complete {
         ended.record(&report, out)?;
     } else {
-        let label = &ended.program.label;
-        // Without a status the limit stopped the batch. The runner reports
-        // the cases left over.
-        if status.is_none() {
-            writeln!(
-                out,
-                "{label}: the step limit stopped a batch of {} cases",
-                names.len()
-            )?;
-        } else {
-            writeln!(
-                out,
-                "{label}: incomplete batch for {}; retrying individual cases within the step limit",
-                names.join(", ")
-            )?;
-        }
+        writeln!(
+            out,
+            "{}: incomplete batch for {}; retrying individual cases within the step limit",
+            ended.program.label,
+            names.join(", ")
+        )?;
         ended.log.rewind()?;
         report.replay(BufReader::new(ended.log), out)?;
     }
@@ -749,6 +747,37 @@ fn record_cases(
         codes,
         retry: !complete,
     })
+}
+
+/// Record the cases of the third group that failed before the limit stopped
+/// their process. The runner counts those left over, so name none of them.
+fn record_stopped(
+    mut ended: Harness<'_, Result<Option<ExitStatus>>>,
+    names: &[&str],
+    out: &mut fs::File,
+) -> HarnessResult<runner::BatchResult> {
+    ended.log.rewind()?;
+    let (codes, _) = batch_results(BufReader::new(&ended.log), names, None)?;
+    if codes.contains(&Some(101)) {
+        ended.log.rewind()?;
+        writeln!(out, "{}", ended.header)?;
+        for line in BufReader::new(&ended.log).split(b'\n') {
+            let line = line?;
+            if serde_json::from_slice::<Value>(&line)
+                .is_ok_and(|event| event["type"] == "test" && event["event"] == "failed")
+            {
+                out.write_all(&line)?;
+                writeln!(out)?;
+            }
+        }
+        writeln!(
+            out,
+            "error: {} of {} failed before the step limit",
+            ended.program.label,
+            ended.program.crate_dir.display()
+        )?;
+    }
+    Ok(codes.into())
 }
 
 /// Run exact cases from the plan and report the cases deferred at the deadline.
@@ -793,7 +822,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         jobs,
         &scratch,
         io::stdout(),
-        |program, names, threads| {
+        |program, names, threads, group| {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
@@ -808,7 +837,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
                     _ => Ok(()),
                 };
                 (waited, move |record: &mut fs::File| {
-                    record_cases(ended, &names, json, record)
+                    record_cases(ended, &names, json, group, record)
                 })
             }))
         },
@@ -852,7 +881,13 @@ mod tests {
         let mut record = tempfile::tempfile()?;
         let run = |names: &[&str], record: &mut fs::File| {
             let child = start_cases(tree, &program, names, 1, true)?;
-            record_cases(wait_cases(child, deadline), names, true, record)
+            record_cases(
+                wait_cases(child, deadline),
+                names,
+                true,
+                Group::Edited,
+                record,
+            )
         };
         let batch = run(&names, &mut record)?;
         let singles = names
@@ -872,6 +907,51 @@ mod tests {
             batch_results(&partial[..], &["early", "late"], None)?,
             (vec![Some(101), None], false)
         );
+        Ok(())
+    }
+
+    /// #5287: the log of a batch that the limit stopped while `late` ran.
+    #[test]
+    fn a_stopped_crate_batch_shows_its_failures_and_names_no_case_left_over() -> HarnessResult<()> {
+        let program = Program {
+            crate_dir: "crates/sample".into(),
+            kind: "lib".into(),
+            label: "unittests src/lib.rs".into(),
+            path: PathBuf::new(),
+        };
+        let started = r#"{ "type": "test", "event": "started", "name": "late" }"#;
+        let passed = r#"{ "type": "test", "event": "ok", "name": "early" }"#;
+        let failed = r#"{ "type": "test", "event": "failed", "name": "early", "stdout": "why" }"#;
+        for (first, code) in [(passed, 0), (failed, 101)] {
+            for names in [&["early", "late"][..], &["late"]] {
+                let mut log = tempfile::tempfile()?;
+                if names.len() > 1 {
+                    writeln!(log, "{first}")?;
+                }
+                writeln!(log, "{started}")?;
+                let ended = Harness {
+                    program: &program,
+                    path: PathBuf::new(),
+                    case: String::new(),
+                    header: "Running the batch".into(),
+                    log,
+                    state: Ok(Ok(None)),
+                };
+                let mut record = tempfile::tempfile()?;
+                let result = record_cases(ended, names, true, Group::Crate(0), &mut record)?;
+                record.rewind()?;
+                let mut text = String::new();
+                record.read_to_string(&mut text)?;
+                assert!(!result.retry);
+                assert_eq!(result.codes.last(), Some(&None));
+                assert!(!text.contains("late"), "{text}");
+                if names.len() > 1 {
+                    assert_eq!(result.codes[0], Some(code));
+                }
+                assert_eq!(text.contains(failed), names.len() > 1 && code != 0);
+                assert_eq!(text.is_empty(), names.len() == 1 || code == 0);
+            }
+        }
         Ok(())
     }
 
@@ -961,6 +1041,28 @@ mod tests {
         Ok(())
     }
 
+    /// A pack in `tree` of this program alone, and the sources that it is of.
+    fn pack_of_this_program(tree: &Path) -> Result<(Pack, PathBuf)> {
+        let crate_dir = PathBuf::from("crates/hgl_build_tool");
+        fs::create_dir_all(tree.join(&crate_dir))?;
+        fs::create_dir_all(tree.join("target/debug"))?;
+        let binary = PathBuf::from("target/debug/fixture-harness");
+        std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
+        let pack = Pack {
+            kind: crate::test_pack::Kind::Full,
+            programs: vec![Program {
+                crate_dir,
+                kind: "bin".into(),
+                label: "unittests src/main.rs".into(),
+                path: binary,
+            }],
+        };
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        Ok((pack, source))
+    }
+
     fn pack_without_harnesses() -> Pack {
         Pack {
             kind: crate::test_pack::Kind::Full,
@@ -1013,25 +1115,9 @@ mod tests {
         let root = tempfile::tempdir()?;
         let root = root.path().canonicalize()?;
         let tree = root.join("tree");
-        let crate_dir = PathBuf::from("crates/hgl_build_tool");
-        let work = tree.join(&crate_dir);
-        fs::create_dir_all(&work)?;
-        fs::create_dir_all(tree.join("target/debug"))?;
-        fs::write(work.join("changed-test-fixture-input"), "")?;
-        let binary = PathBuf::from("target/debug/fixture-harness");
-        std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
-        let pack = Pack {
-            kind: crate::test_pack::Kind::Full,
-            programs: vec![Program {
-                crate_dir: crate_dir.clone(),
-                kind: "bin".into(),
-                label: "unittests src/main.rs".into(),
-                path: binary,
-            }],
-        };
-        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
-            .join("../..")
-            .canonicalize()?;
+        let (pack, source) = pack_of_this_program(&tree)?;
+        let crate_dir = &pack.programs[0].crate_dir;
+        fs::write(tree.join(crate_dir).join("changed-test-fixture-input"), "")?;
         let edited = concat!(
             "crates/hgl_build_tool/src/test_pack/changed/fixture.rs\0",
             "crates/hgl_build_tool/src/test_pack/changed/fixture_second.rs\0",
@@ -1110,22 +1196,7 @@ mod tests {
     fn a_source_change_plans_the_tests_of_its_crate_nearest_first() -> Result<()> {
         let root = tempfile::tempdir()?;
         let tree = root.path().canonicalize()?.join("tree");
-        fs::create_dir_all(tree.join("target/debug"))?;
-        let binary = PathBuf::from("target/debug/fixture-harness");
-        std::os::unix::fs::symlink(env::current_exe()?, tree.join(&binary))?;
-        let pack = Pack {
-            kind: crate::test_pack::Kind::Full,
-            programs: vec![Program {
-                crate_dir: "crates/hgl_build_tool".into(),
-                kind: "bin".into(),
-                label: "unittests src/main.rs".into(),
-                path: binary,
-            }],
-        };
-        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
-            .join("../..")
-            .canonicalize()?;
-        fs::create_dir_all(tree.join("crates/hgl_build_tool"))?;
+        let (pack, source) = pack_of_this_program(&tree)?;
         let plan = |paths: &[u8], limit| {
             let files = changed_files(paths, &source, |_| Ok(b"@@ -0,0 +1,6 @@\n".to_vec()))?;
             pack_cases_for_diff(&tree, &source, &pack, paths, &files, limit)?;
@@ -1136,7 +1207,7 @@ mod tests {
         };
         let changed = b"crates/hgl_build_tool/src/release/audit/paths.rs\0";
         let all = plan(changed, usize::MAX)?;
-        assert!(all.iter().all(|case| case.group == Group::Crate));
+        assert!(all.iter().all(|case| matches!(case.group, Group::Crate(_))));
         let near = |prefix: &str| {
             let (first, rest) =
                 all.split_at(all.partition_point(|case| case.name.starts_with(prefix)));
