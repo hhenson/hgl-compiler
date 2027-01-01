@@ -52,6 +52,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `requires T == delta<delta<strip_null(atomic<list<i64>>?)>>` | The inner delta gives the list, so the requirement accepts `delta<list<i64>>` | none | [GEN-3d][gen], [TYPE-16a][types], [TYPE-16b][types] |
 | `requires atomic<strip_null(T)?>? == i64?` | Accepts `i64` and `i64?`: an atomic `i64?` is already nullable, and the outer `?` adds nothing | none | [GEN-3d][gen], [TYPE-14][types] |
 | `requires N in {-1, -2}`, `from_end<-1>([3.0, 5.0])` | The negative numbers make `N` a value parameter. Here `-1` selects the last reading | none | [GEN-13a][gen], [EXPR-7][expr] |
+| `requires k == [7, 9][m]`, `chosen_entry<1>()`, `requires k == (true, 5)[1]`, `tuple_entry()` | The equality gives `k` the entry at the index. Here `k` is `9`, then `5`. A tuple's index also selects the type, and one outside the tuple is rejected | none | [GEN-3c][gen], [EXPR-7][expr] |
 | `type(U) == any`, `x: any = U`, `held<type(1)>()` | The query requires `U` itself to have type `any`, which conflicts with `U in {i64, f64}`. The default can box a descriptor while `U` still has type `Type` | none | [GEN-13b][gen], [GEN-5d][gen], [TYPE-8][types], [TYPE-18][types] |
 | `const fn none<P>() -> P requires P == i64? => null` | `none()` returns a null `i64?`. A result bound by `P == T?` can also give `null` with T still open. For a membership, every remaining type must admit `null` and at least one must remain | none | [GEN-3b][gen], [GEN-7d][gen], [TYPE-14][types] |
 | `stamp_time<Stamp<i64>(at: 5)>()` | The struct supplies the constant argument and the call returns `5`. The field and type arguments must fit. | none | [GEN-8][gen], [TYPE-5][types] |
@@ -127,6 +128,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `passed_on(apply_to, one_more, 2)` | 3: a pack can hold a function and pass it on | none | [FN-8][fn], [FN-17][fn] |
 | `passed_on(apply_to, f, x)` with `f: const fn(i64) -> i64` | The function can be the caller's own parameter. `give_on(one_more, 2)` returns 3 | none | [FN-17][fn] |
 | `operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>>` | Only the result names the pack. The candidate's `list<tuple<i64, str>>` gives its types | none | [GEN-6d][gen], [GEN-31][gen] |
+| `apply_named(price_gap, ask: 10.5, bid: 10.0)` with `args: ...{Ps for f}` | 0.5: an operator gives each named argument to the input of `price_gap` with that name, in whatever order they are written | none | [FN-8b][fn] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |
 | `...{for k in arg_keys(Ts): if type(cells[k]) == type("") { 1 } else { 0 }}` | Each string contributes 1. Other cells contribute 0. `text_cells(4, "west")` returns 1 | none | [FN-19][fn], [TYPE-18][types] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |

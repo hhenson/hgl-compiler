@@ -180,16 +180,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 &parameters,
                 &constants,
             ) {
-                diagnostics.emit(
-                    error(
-                        Category::Operator,
-                        codes::IMPL_REQUIRES,
-                        candidate.at,
-                        "this candidate cannot satisfy the operator's `requires`".to_string(),
-                        "GEN-6",
-                    )
-                    .with_related(declared.at, "the operator's declaration"),
-                );
+                diagnostics.emit(unmet_requirement(candidate, declared));
             }
         }
     }
@@ -363,6 +354,18 @@ fn shadowed(
                         && diagnostic.code.as_str() == codes::NAME_DUPLICATE
                 })
         })
+}
+
+/// GEN-6: `candidate` cannot satisfy the `requires` of the operator `declared`.
+fn unmet_requirement(candidate: &Declaration, declared: &Declaration) -> Diagnostic {
+    error(
+        Category::Operator,
+        codes::IMPL_REQUIRES,
+        candidate.at,
+        "this candidate cannot satisfy the operator's `requires`".to_string(),
+        "GEN-6",
+    )
+    .with_related(declared.at, "the operator's declaration")
 }
 
 /// GEN-6b.5: a candidate must satisfy the public requirement wherever

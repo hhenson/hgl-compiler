@@ -6,12 +6,15 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use crate::const_inputs::{collection_callback, map_bindings};
 use crate::instance::{DefaultInputs, InstanceDefaults, InstanceReads};
 pub use crate::layout_queries::fields_of;
 use crate::values::FieldDefaultInstances;
 use crate::values::FieldDefaults;
 use crate::values::omission_removed;
+use crate::values::{
+    collection_callback, fixed_map_bindings, map_bindings, native_collection_callback, set_member,
+    takes,
+};
 use std::borrow::Cow;
 use std::ops::Deref;
 
@@ -75,23 +78,6 @@ pub fn result_steps<'a>(
         steps.clear();
     }
     (promised, steps)
-}
-
-/// Find the checked static callback of a native core map or reduce (CTRL-7).
-pub(crate) fn native_collection_callback<'p, 'a>(
-    program: &'p Program,
-    callee: &Callee,
-    arguments: &'a [Argument],
-    name: &str,
-) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
-    let (module, declaration) = callee.declaration()?;
-    if !matches!(
-        program.modules[module].declarations[declaration].kind,
-        DeclarationKind::NativeCandidate(Role::Temporal, _)
-    ) {
-        return None;
-    }
-    collection_callback(program, (module, declaration), arguments, name)
 }
 
 /// A reduction and its combiner (RED-2 through RED-5). One over a list or a set is
@@ -398,33 +384,6 @@ fn deferred_map_splits_dictionary(
     arguments.iter().filter_map(split).reduce(|a, b| a && b) == Some(true)
 }
 
-/// MAP-2: whether a callback's parameter takes the given connection.
-/// TYPE-14: remove omission markers before checking for ordinary widening.
-fn takes(ty: &Type, given: &Type) -> bool {
-    let (ty, given) = (ty.omission_removed(), given.omission_removed());
-    ty == given || matches!(ty, Type::Nullable(payload) if payload.as_ref() == given)
-}
-
-/// MAP-2: "A `set<K>` for a parameter that is a K or an `atomic<K>` is split
-/// too". The type that a child reads its member as, where `ty` is one of these
-/// or the `T?` of one. TYPE-25: the member has none of the parts of its key.
-fn set_member(ty: &Type, key: &Type) -> Option<Type> {
-    let member = key.without_key_parts();
-    let whole = Type::atomic(member.clone());
-    [member, whole].into_iter().find(|given| takes(ty, given))
-}
-
-/// MAP-2: whether a map splits `given` for a callback's parameter of type `ty`, so that
-/// each child has an entry of its own. A type that is still generic is not judged.
-pub(crate) fn splits(ty: &Type, given: &Type) -> bool {
-    !takes(ty, given)
-        && match given {
-            Type::Dict { value: entry, .. } | Type::List { element: entry, .. } => takes(ty, entry),
-            Type::Set(member) => set_member(ty, member).is_some(),
-            _ => false,
-        }
-}
-
 /// MAP-2, MAP-7: the inputs of an anonymous fixed-position callback.
 pub(crate) struct FixedInputs<'a> {
     /// The anonymous function supplied to core's map.
@@ -442,8 +401,7 @@ pub(crate) fn fixed_map_inputs<'a>(program: &Program, expr: &'a Expr) -> Option<
     else {
         return None;
     };
-    let (Callee::Anonymous(function), bindings) =
-        crate::values::fixed_map_bindings(program, callee, arguments)?
+    let (Callee::Anonymous(function), bindings) = fixed_map_bindings(program, callee, arguments)?
     else {
         return None;
     };

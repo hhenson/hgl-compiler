@@ -101,7 +101,7 @@ pub(crate) use computed::{
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
-pub(crate) use parts::{ConstantParts, position};
+pub(crate) use parts::{ConstantParts, OutsideTuple, outside_literal_tuple, position};
 use scalars::{
     displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
 };
@@ -163,6 +163,11 @@ pub(crate) struct Constants {
     pub(crate) folded_structs: Rc<RefCell<HashSet<Location>>>,
     /// Set where a call of a value function is followed ([`computed`]).
     followed: Option<computed::Calls>,
+    /// Set while the operands of a read are judged for a failure
+    /// ([`computed::or_failed`]), which goes down to each by itself. A read
+    /// inside one then judges no more, so that nesting is not read over and
+    /// over, but where it is in the body of a function that one calls.
+    judging: Option<computed::Judging>,
     /// Types already checked in the enclosing lexical reading (TYPE-18).
     types: RefCell<HashMap<Location, QueryType>>,
     /// The constants being worked out, so that one whose value depends
@@ -212,6 +217,22 @@ impl Constants {
             defer_type_queries: true,
             ..Self::default()
         }
+    }
+
+    /// What reads a declaration that sees the candidates of `view`, for a
+    /// reader that sees others: nothing worked out yet, and the same record of
+    /// folded struct literals. `None` where the reader sees those already.
+    pub(crate) fn apart_in(&self, view: Option<crate::TestCandidateScope>) -> Option<Self> {
+        if self.left_out.borrow().view() == view {
+            return None;
+        }
+        let apart = Self {
+            defer_type_queries: self.defer_type_queries,
+            folded_structs: self.folded_structs.clone(),
+            ..Self::default()
+        };
+        apart.see(view);
+        Some(apart)
     }
 
     /// Reads on as a call that sees the candidates of `view` does (TST-1,
@@ -1580,11 +1601,11 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
             name(at, scope).map(|read| present_payload(read, expected, scope))
         }
         WrittenForm::ImpliedMember => implied_member(at, expected, scope),
-        WrittenForm::Member => qualified_member(at, scope),
+        WrittenForm::Member => computed::or_failed(at, scope, qualified_member(at, scope)),
         // FN-1: "an entry at a constant index of, a constant".
-        WrittenForm::Index => parts::part(at, scope),
+        WrittenForm::Index => computed::or_failed(at, scope, parts::part(at, scope)),
         WrittenForm::Call => match constructed_member(at, scope) {
-            Err(Fault::NotConstant) => computed::call(at, scope),
+            Err(Fault::NotConstant) => computed::or_failed(at, scope, computed::call(at, scope)),
             read => read,
         },
         WrittenForm::PackKeyMembership => pack_key_membership(at, scope),
@@ -1613,18 +1634,19 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         // TYPE-10: "`unbounded` is the size sentinel."
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
-        // GEN-8: `count<i64>(3)`, a call with written generic arguments.
-        _ if matches!(
-            at.term(),
+        _ => match at.term() {
+            // GEN-8: `count<i64>(3)`, a call with written generic arguments.
             Term::Apply {
                 head: Head::Callable(_),
                 ..
-            }
-        ) =>
-        {
-            computed::call(at, scope)
-        }
-        _ => Err(Fault::NotConstant),
+            } => computed::or_failed(at, scope, computed::call(at, scope)),
+            // ERR-9: a slice is not worked out here, and what it reads can fail.
+            Term::Apply {
+                head: Head::Identity(CoreName::Slice),
+                ..
+            } => computed::or_failed(at, scope, Err(Fault::NotConstant)),
+            _ => Err(Fault::NotConstant),
+        },
     }
 }
 
@@ -3529,36 +3551,59 @@ fn numeric_hint(expected: Option<&Type>) -> Option<&Type> {
     expected.filter(|expected| is_float(expected))
 }
 
-/// `left op right`, and a chain of them, `a + b + c`, which is
-/// `(a + b) + c`.
-///
-/// A chain is read in a loop, from its innermost left operand out, and
-/// not by reading calls nested as deep as it is long: the parser nests
-/// a chain's links in the tree, though not in the source, and a chain
-/// may be as long as the tree is deep (`hgl_parser::Limits`). An
-/// operand that is itself nested, `(a + b)`, is read by a call, as deep
-/// as the source nests.
-fn binary<'b>(at: At<'b>, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
-    // Each link, outermost first, with the hints for its operands.
-    let mut links = Vec::new();
-    let mut link = at;
-    let mut expected = expected.cloned();
-    let innermost = loop {
-        let (left, right, operator) = operands(link)?;
-        let hints = operand_hints(operator, expected.as_ref(), left, right, scope);
-        links.push((link, hints));
-        let hint = hints[0].expected();
-        if left.form() != WrittenForm::Binary {
-            break value(left, hint.as_ref(), scope)?;
-        }
-        link = left.own();
-        expected = hint;
-    };
-    let mut read = innermost;
-    for (link, hints) in links.into_iter().rev() {
-        read = joined(link, read, hints, scope)?;
+/// One operation of a chain, `a + b + c`, with the hints for its operands.
+struct Link<'b> {
+    at: At<'b>,
+    left: At<'b>,
+    right: At<'b>,
+    operator: BinaryOperator,
+    hints: [NumericHint; 2],
+}
+
+/// The links of the chain `at`, a value of `expected`, outermost first. The
+/// left operand of the last is the innermost. `next` gives the link that a
+/// left operand is, if any. It is a loop, and not calls nested as deep as the
+/// tree, which a chain may fill (`hgl_parser::Limits`).
+fn links<'b>(
+    at: At<'b>,
+    expected: Option<&Type>,
+    scope: &Scope,
+    next: impl Fn(At<'b>) -> Option<At<'b>>,
+) -> Result<Vec<Link<'b>>, Fault> {
+    let mut links: Vec<Link> = Vec::new();
+    let mut following = Some(at);
+    while let Some(at) = following {
+        let (left, right, operator) = operands(at)?;
+        let outer = links.last().map(|link| link.hints[0].expected());
+        let expected = outer.as_ref().map_or(expected, Option::as_ref);
+        links.push(Link {
+            hints: operand_hints(operator, expected, left, right, scope),
+            at,
+            left,
+            right,
+            operator,
+        });
+        following = next(left);
     }
-    Ok(read)
+    Ok(links)
+}
+
+/// `left op right`, and a chain of them, which is `(a + b) + c`, read from its
+/// innermost left operand out. An operand that is itself nested, `(a + b)`, is
+/// read by a call, as deep as the source nests.
+fn binary(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    let links = links(at, expected, scope, |left| {
+        (left.form() == WrittenForm::Binary).then(|| left.own())
+    })?;
+    let mut read = None;
+    for link in links.into_iter().rev() {
+        let left = match read {
+            Some(left) => left,
+            None => value(link.left, link.hints[0].expected().as_ref(), scope)?,
+        };
+        read = Some(joined(link.at, left, link.hints, scope)?);
+    }
+    read.ok_or(Fault::Reported)
 }
 
 /// The left and the right operand of the binary operation `at`, and
@@ -3728,7 +3773,8 @@ impl NumericHint {
 /// GEN-5h, NUM-2: choose the hints before reading either operand.
 /// R3 keeps a literal integer beside a float, including a symbolic one.
 /// R7 widens both literals when two integers would give the wrong result
-/// type. True division already gives f64 for two integers.
+/// type. True division already gives f64 for two integers. Core has the mixed
+/// candidates of `//` and `%` too, so they are read as `+` is.
 fn operand_hints(
     operator: BinaryOperator,
     expected: Option<&Type>,
@@ -3737,17 +3783,24 @@ fn operand_hints(
     scope: &Scope,
 ) -> [NumericHint; 2] {
     use BinaryOperator as Op;
-    use NumericHint::{Float, Plain};
+    use NumericHint::Plain;
     if !expected.is_some_and(is_float) {
         return [Plain; 2];
     }
     match operator {
-        Op::Add | Op::Subtract | Op::Multiply => {
-            let a = operand_type(left, scope);
-            let b = operand_type(right, scope);
-            [a.hint(&b), b.hint(&a)]
+        Op::Add | Op::Subtract | Op::Multiply | Op::FloorDivide | Op::Modulo => {
+            let (a, b) = (arm_expression(left, scope), arm_expression(right, scope));
+            // GEN-5: an operation inside another is an operand, and is asked
+            // for no type: `(1 - 2) * 0.5` is an `i64` beside an `f64`.
+            let hint = |at: At, own: &OperandType, peer: &OperandType| {
+                if operands(numeric_base(at)).is_ok() {
+                    Plain
+                } else {
+                    own.hint(peer)
+                }
+            };
+            [hint(left, &a, &b), hint(right, &b, &a)]
         }
-        Op::FloorDivide | Op::Modulo => [Float; 2],
         _ => [Plain; 2],
     }
 }
@@ -5067,6 +5120,70 @@ fn has_comparison_operand(value: &ConstantValue) -> bool {
     })
 }
 
+/// Whether `value` holds a comparison of a constructed or named constant.
+pub(crate) fn holds_comparison(value: &ConstantValue) -> bool {
+    comparisons_in(value).next().is_some()
+}
+
+/// The left operand of each comparison in `value` that has a constructed or
+/// named constant on a side.
+fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    computed::copied_parts(value).filter_map(|part| match part {
+        ConstantValue::Binary(operator, left, right)
+            if operator.is_comparison()
+                && *operator != BinaryOperator::Membership
+                && (has_comparison_operand(left) || has_comparison_operand(right)) =>
+        {
+            Some(&**left)
+        }
+        _ => None,
+    })
+}
+
+/// Whether `value` is an operation on a named constant, or a read of an entry
+/// that a comparison of one decides: `XS[(if t == C { 0 } else { 1 })]`. Any
+/// other read of a part is kept as it is (UNIT-13), and so is one whose
+/// comparison the fields do not tell (OPS-14).
+fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
+    match value {
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..) => {
+            has_comparison_operand(value)
+        }
+        ConstantValue::Entry(..) | ConstantValue::Field(..) => {
+            holds_comparison(value) && comparisons_told(value, program)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the reader tells each comparison in `value` of a constructed or
+/// named constant ([`parts::compares_every_part`]).
+fn comparisons_told(value: &ConstantValue, program: &Program) -> bool {
+    comparisons_in(value).all(|operand| {
+        given_type(program, operand).is_some_and(|ty| parts::compares_every_part(program, &ty))
+    })
+}
+
+/// OPS-2, UNIT-13: `value`, an argument of a declared type, with each `==` of
+/// two struct constants worked out, now that the fields of structs are read.
+/// `None` where one is left in it. One that names a generic parameter waits for
+/// an instance (GEN-7).
+pub(crate) fn settled_comparison(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> Option<ConstantValue> {
+    if !holds_comparison(value)
+        || crate::type_facts::symbolic(value)
+        || !comparisons_told(value, program)
+    {
+        return None;
+    }
+    let select = program.comparisons.compare;
+    let read = fold_instance_operation(value.clone(), program, constants, select);
+    (!holds_comparison(&read)).then_some(read)
+}
+
 /// OPS-12: settle a scoped read and retain errors for its required place.
 pub(crate) fn compared_read(
     mut read: Typed,
@@ -5074,11 +5191,7 @@ pub(crate) fn compared_read(
     constants: &Constants,
     select: CompareConstants,
 ) -> Typed {
-    if !matches!(
-        read.value,
-        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-    ) || !has_comparison_operand(&read.value)
-    {
+    if !awaits_folding(&read.value, program) {
         return read;
     }
     let value = parts::read_out(&read.value, program, constants, Some(select));
@@ -5113,11 +5226,7 @@ pub(crate) fn fold_instance_operation(
     constants: &Constants,
     select: Option<CompareConstants>,
 ) -> ConstantValue {
-    if !matches!(
-        value,
-        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-    ) || !has_comparison_operand(&value)
-    {
+    if !awaits_folding(&value, program) {
         return value;
     }
     let read = parts::read_out(&value, program, constants, select);

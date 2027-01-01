@@ -8,10 +8,10 @@ lowering: partial
 
 hgl-rust: partial
 
-- A guard proves the side of a `result<T, error>` with a scalar T, in value code and in a
-  node, and `.value` and `.error` read it. A test of a connection is a node of its own.
+- A guard proves the side of a `result<T, error>`, in value code of any T that it holds and
+  in a node of a connection with a scalar or an enum T, and `.value` and `.error` read it. A test of a connection is a node of its own.
   Tests: `tests::captures`, `generated::captures` (#4524, #5191).
-- Left: a T that is no scalar, and an E that is not `error`.
+- Left: a connection with any other T, and an E that is not `error`.
 
 hgraph: done
 

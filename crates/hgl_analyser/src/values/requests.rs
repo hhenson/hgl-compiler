@@ -20,7 +20,7 @@ use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::reports::ResultOrigins;
 use super::requirements::{intersect_results, result_sets, trial_arguments};
-use super::shared_packs::with_written_packs;
+use super::shared_packs::{entries_by_name, pack_arguments, with_written_packs};
 use super::slots::Takes;
 use super::unification::{
     already_found, atomic_result_input, bare_parameter, has_tuple_equation, infer, infer_key_parts,
@@ -1006,12 +1006,17 @@ impl<'a> Typer<'a> {
             let Some(generic) = type_pack(parameter, &public.generics) else {
                 continue;
             };
-            let entries: Vec<_> = given
+            let values = given
                 .iter()
                 .zip(&slots)
                 .filter(|(_, placed)| **placed == Some(slot))
+                .map(|(argument, _)| argument);
+            let names: Vec<_> = values.clone().map(|value| value.key.name()).collect();
+            let inputs = super::shared_packs::fixed_inputs(&resolved.packs, generic, &names);
+            let entries: Vec<_> = values
+                .zip(inputs)
                 .enumerate()
-                .map(|(position, (argument, _))| {
+                .map(|(position, (argument, input))| {
                     let key = argument
                         .key
                         .name()
@@ -1020,7 +1025,7 @@ impl<'a> Typer<'a> {
                         });
                     // GEN-3, GEN-4, EXPR-5: supply the leading places
                     // before deciding if the public pack is known.
-                    let ty = super::shared_packs::fixed_input(&resolved.packs, generic, position)
+                    let ty = input
                         .map(|ty| self.without_empty_splices_in(ty))
                         .unwrap_or_else(|| argument.ty().clone());
                     (key, ty)
@@ -1287,23 +1292,29 @@ impl<'a> Typer<'a> {
             })
             .map(|(_, generic)| generic.at)
             .collect();
-        for ((argument, slot), place) in given.iter().zip(&slots).zip(places) {
+        // FN-8b: the entry that each argument of a value pack takes.
+        let mut entries = vec![None; given.len()];
+        for (pack, taken) in pack_arguments(public, &resolved.packs, &slots) {
+            let names = taken.iter().map(|&at| given[at].key.name());
+            for (&at, entry) in taken.iter().zip(entries_by_name(&pack.keys, names)) {
+                entries[at] = Some((pack, entry));
+            }
+        }
+        let placed = given.iter().zip(&slots).zip(places).zip(entries);
+        for (((argument, slot), place), entry) in placed {
             let Some(parameter) = slot.map(|slot| &public.parameters[slot]) else {
                 continue;
             };
             if argument.by_function || matches!(parameter.ty, Type::Function(_)) {
                 continue;
             }
-            if let (Some(Place::Pack(_, position)), Some(generic)) =
+            if let (Some(Place::Pack(..)), Some(generic)) =
                 (place, type_pack(parameter, &public.generics))
             {
-                let Some(pack) = resolved.packs.iter().find(|pack| pack.parameter == generic)
-                else {
+                let Some((pack, entry)) = entry else {
                     continue;
                 };
-                let fits = pack
-                    .types
-                    .get(*position)
+                let fits = (pack.types.get(entry))
                     .is_some_and(|ty| !whole(ty) || self.input_fits(argument, ty, &parameter.name));
                 if !fits {
                     failed.push(public.generics[generic].at);
