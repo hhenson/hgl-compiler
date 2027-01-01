@@ -915,16 +915,21 @@ impl<'a> Typer<'a> {
 
     /// GEN-2b, EXPR-5, EXPR-9: reads each kept key or value again in the
     /// settled type of its column. Even when the original type fits, the
-    /// column can decide a call's generic arguments. Returns whether any
-    /// entry changed type.
+    /// column can decide a call's generic arguments. A connection that a
+    /// dictionary with a connected key reads stays as it is (EXPR-33, FN-12).
+    /// Returns whether any entry changed type.
     fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], key: &Type, value: &Type) -> bool {
         let mut changed = false;
+        let called = entries.iter().any(|(key, _)| self.composes(key));
         for (entry_key, entry_value) in entries {
             for (entry, place, label) in [
                 (entry_key, key, "a dictionary's key"),
                 (entry_value, value, "a dictionary's value"),
             ] {
                 if entry.ty == *place || !whole(&entry.ty) && !waiting_entry(entry) {
+                    continue;
+                }
+                if called && self.lifted_entry(entry, place) {
                     continue;
                 }
                 let Some(node) = self.contextual_source(entry.at) else {

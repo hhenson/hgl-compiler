@@ -34,6 +34,8 @@ reader may also want to know which reading left.
   once the window holds its minimum ([FN-12][functions]).
 - A value function given an operator's window directly or in a dictionary
   ([GEN-5c][generics]).
+- A dictionary with a live key, whose value is a window's list
+  ([EXPR-33][expressions], [FN-12][functions]).
 - A loop over a list in a value function ([CTRL-12][control]).
 - The value that left a window, `removed_value`, read as a `result`
   ([END-9][core-endpoints]).
@@ -531,6 +533,23 @@ appears on the fourth tick, when the lab window is ready too.
 const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hall"])
 
 fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, reading))
+```
+
+A dictionary can also have a live key. Here `name` says which sensor the
+feed now reads, and the window under it is its list of readings. The
+dictionary waits for the window's minimum, and has one entry, which moves
+with the name ([EXPR-33][expressions], [FN-12][functions]):
+
+```hgl
+fn recent_by_sensor(name: str, reading: f64) -> dict<str, list<f64>> =>
+    {name: last_three(reading)}
+
+test the_latest_readings_go_by_the_sensors_name {
+    assert eval recent_by_sensor(
+        name:    ["hall",   _, "lab"],
+        reading: [   1.0, 2.0,   3.0],
+    ) == [_, {"hall": [1.0, 2.0]}, {"lab": [1.0, 2.0, 3.0]}]
+}
 ```
 
 A test can select one of two recorded averages with an `if` and compare

@@ -208,7 +208,7 @@ impl Context {
             .iter()
             .position(|role| *role == Role::Out)
             .is_some_and(|out| {
-                hgl_lower::writes::stages_writes(
+                hgl_hgraph_plan::writes::stages_writes(
                     running
                         .iter()
                         .map(|handler| (handler.body, handler.conditions.iter().copied())),
@@ -1822,7 +1822,7 @@ impl Emitter<'_> {
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
         let split_params = if wired.starts_with("::hglrt::shared_node<") {
-            hgl_lower::references::node_split_ref_params(signature, body)
+            hgl_hgraph_plan::references::node_split_ref_params(signature, body)
         } else {
             std::collections::BTreeSet::new()
         };
@@ -2548,7 +2548,7 @@ fn stop_hooks(
     code: &str,
 ) -> bool {
     let indent = INDENT.repeat(2);
-    let readers: Vec<_> = hgl_lower::references::stop_inputs(physical, statements)
+    let readers: Vec<_> = hgl_hgraph_plan::references::stop_inputs(physical, statements)
         .into_iter()
         .filter(|&i| matches!(physical.parameters[i].ty, Type::Scalar(_)))
         .collect();
