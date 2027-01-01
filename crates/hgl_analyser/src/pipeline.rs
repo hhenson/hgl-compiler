@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_program::lookup::CoreScope;
-use hgl_source::{FileId, Span};
+use hgl_source::Span;
 
 use crate::ParsedFile;
 use crate::rejection_cases::{ModuleTests, ProgramKeys, Surviving};

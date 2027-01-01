@@ -69,8 +69,8 @@ pub enum Waking {
     Switch(bool, Vec<LocalId>),
 }
 
-/// ERR-2 to ERR-4, END-9. An operation on a result or an error, or what a window
-/// published or lost.
+/// ERR-2 to ERR-4, END-9, TST-16. An operation on a result or an error, what a window
+/// published or lost, or what an `eval` recorded.
 #[derive(Debug, Clone)]
 pub enum ResultOp {
     /// Test success when true, failure otherwise.
@@ -92,6 +92,9 @@ pub enum ResultOp {
     Arrival(LocalId),
     /// END-9. The value leaving the input window.
     Departure(LocalId),
+    /// TST-16. The publications of the trace that a test binds to this local, each with
+    /// its time, for a `const fn`.
+    Recorded(LocalId),
 }
 
 impl Value {
@@ -468,6 +471,7 @@ impl Values<'_> {
             ExprKind::ErrorPart { base, part } => {
                 return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
             }
+            ExprKind::Publications(trace) => return trace.local_read().map(ResultOp::Recorded),
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,
         };
