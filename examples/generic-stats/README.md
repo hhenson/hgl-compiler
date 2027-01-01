@@ -1017,7 +1017,8 @@ a quote by itself:
 ```hgl
 /** Whether two tagged lots match, whatever their tags say. */
 const fn same_tagged_lot<U, ...Tags>(a: tuple<U, ...Tags>, b: tuple<U, ...Tags>) -> bool
-    requires eq_(U, U) -> bool => a[0] == b[0]
+    requires eq_(U, U) -> bool
+    => a[0] == b[0]
 
 test tagged_lots_compare_without_their_tags {
     let price = Money(currency: "GBP", minor: 150)
@@ -1203,6 +1204,17 @@ $ hgl check
 checked 3 files in 3 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
+The annotation of `mixed_currencies` names the code `type.mismatch`. The
+compiler itself says what a code means and which rules are behind it,
+with no network:
+
+```console
+$ hgl explain type.mismatch
+type/type.mismatch: the source is rejected
+Category: type
+...
 ```
 
 To try adding a library, work in a copy of this example. The first

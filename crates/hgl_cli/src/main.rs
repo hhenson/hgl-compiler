@@ -1119,9 +1119,8 @@ fn check(arguments: &CheckArgs) -> ExitCode {
 /// Prints the diagnostics of `hgl check` and gives its exit status. Where
 /// the check failed, the last line says how to read the rule of a code.
 fn report_check(sources: &SourceMap, diagnostics: Diagnostics) -> ExitCode {
-    let explained = explain::applies_to(&diagnostics);
     let status = report(sources, diagnostics);
-    if explained {
+    if status != ExitCode::SUCCESS {
         explain::print_hint();
     }
     status

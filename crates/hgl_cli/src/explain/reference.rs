@@ -5,16 +5,19 @@
 //! **Title.**` inside the item, and each is found by its own ID too. The
 //! catalogue is the tables of `errors-and-diagnostics.md` that have a column
 //! of codes. Their columns are read by their headings, so a table may have
-//! more or fewer of them, in any order.
+//! more or fewer of them, in any order. What a table's codes are given for
+//! is read from the codes, by the lists of `hgl_diagnostics::catalogue`.
 //!
 //! Nothing here runs unless `hgl explain` does. `tests/explain.rs` compiles
 //! this file into itself to hold it to the pins.
 
 use std::ops::Range;
 
+use hgl_diagnostics::catalogue::{EXECUTION_CODES, SOURCE_CODES, WARNING_CODES};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::chapters::{CHAPTERS, Chapter};
+use super::rule_head::{canonical, words};
 
 /// The chapter that has the catalogue.
 const CATALOGUE: &str = "spec/language/errors-and-diagnostics.md";
@@ -66,6 +69,27 @@ pub enum Kind {
 }
 
 impl Kind {
+    const ALL: [Kind; 3] = [Kind::Rejection, Kind::Failure, Kind::Warning];
+
+    /// Whether the compiler's own list of this kind has the code.
+    fn lists(self, code: &str) -> bool {
+        match self {
+            Kind::Rejection => SOURCE_CODES.iter().any(|(_, listed)| *listed == code),
+            Kind::Failure => EXECUTION_CODES.contains(&code),
+            Kind::Warning => WARNING_CODES.contains(&code),
+        }
+    }
+
+    /// The kind of a table: the one whose list has the most of its codes,
+    /// the first of those that have as many. A few codes are in two lists,
+    /// so one code alone does not tell.
+    fn of_table(rows: &[Row]) -> Kind {
+        let listed = |kind: &Kind| rows.iter().filter(|row| kind.lists(&row.code)).count();
+        // `max_by_key` gives the last of equals.
+        let most = Kind::ALL.into_iter().rev().max_by_key(listed);
+        most.expect("there are three kinds")
+    }
+
     /// The kind's name in the JSON record.
     pub fn name(self) -> &'static str {
         match self {
@@ -109,6 +133,8 @@ pub struct Reference {
     pub rules: Vec<Rule>,
     /// Every row of the catalogue.
     pub rows: Vec<Row>,
+    /// The chapter that has the catalogue.
+    pub catalogue: &'static Chapter,
 }
 
 /// What a question names.
@@ -128,7 +154,11 @@ impl Reference {
             .find(|chapter| chapter.path == CATALOGUE)
             .expect("the chapters hold the catalogue");
         let rows = rows_in(catalogue.text, &rules);
-        Reference { rules, rows }
+        Reference {
+            rules,
+            rows,
+            catalogue,
+        }
     }
 
     /// The rule with this ID.
@@ -189,14 +219,6 @@ impl Reference {
     }
 }
 
-/// Splits `- **ID.** text` into the ID and the text.
-fn rule_head(line: &str) -> Option<(&str, &str)> {
-    let (id, text) = line.strip_prefix("- **")?.split_once(".** ")?;
-    let (family, number) = id.split_once('-')?;
-    let is = |part: &str, of: fn(&u8) -> bool| !part.is_empty() && part.bytes().all(|b| of(&b));
-    (is(family, u8::is_ascii_uppercase) && is(number, u8::is_ascii_digit)).then_some((id, text))
-}
-
 /// The ID of the part of `rule` that `line` of its item begins:
 /// `TYPE-16e. **Title.** text`.
 fn part_head<'a>(rule: &str, line: &'a str) -> Option<&'a str> {
@@ -231,7 +253,8 @@ fn rules_in(source: &'static Chapter) -> Vec<Rule> {
             chapter = plain(title);
         } else if line.starts_with("##") {
             section = plain(line.trim_start_matches('#').trim());
-        } else if let Some((id, first)) = rule_head(line) {
+        } else if let Some(id) = canonical(line) {
+            let (_, first) = line.split_once(".** ").expect("a rule's head has its end");
             let end = item_end(&lines, at);
             let mut text = vec![first];
             // The list item's indent is not part of its text.
@@ -260,14 +283,14 @@ fn rules_in(source: &'static Chapter) -> Vec<Rule> {
     rules
 }
 
-/// The line after the last of the item whose second line is `from`. A table
-/// or a fenced block that follows the item directly is the rule's too:
-/// "observes what this table gives". The catalogue's tables are not.
+/// The line after the last of the item whose second line is `from`. A fenced
+/// block that follows the item directly is the rule's too, and so is a table
+/// that the item's last paragraph introduces.
 fn item_end(lines: &[&str], from: usize) -> usize {
     let indented = |line: &&str| line.is_empty() || line.starts_with(' ');
     let end = from + lines[from..].iter().take_while(|l| indented(l)).count();
     match lines.get(end) {
-        Some(line) if line.starts_with('|') && Columns::read(line).is_none() => {
+        Some(line) if line.starts_with('|') && introduces_table(&lines[from - 1..end]) => {
             end + lines[end..]
                 .iter()
                 .take_while(|l| l.starts_with('|'))
@@ -283,6 +306,22 @@ fn item_end(lines: &[&str], from: usize) -> usize {
         }
         _ => end,
     }
+}
+
+/// Whether the last paragraph of an item introduces the table after it: "The
+/// expected output is:" or "observes what this table gives" (CAP-8). Another
+/// table there is the chapter's, as the operators after OPS-17 are.
+fn introduces_table(item: &[&str]) -> bool {
+    let mut paragraph: Vec<&str> = item
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .skip_while(|line| line.is_empty())
+        .take_while(|line| !line.is_empty())
+        .collect();
+    paragraph.reverse();
+    let paragraph = paragraph.join(" ");
+    paragraph.ends_with(':') || paragraph.contains("this table")
 }
 
 /// The parts of `rule`, each with its lines in the rule's `text`.
@@ -323,7 +362,6 @@ fn joined(lines: &[&str]) -> String {
 
 /// Where a table of the catalogue has what, by its headings.
 struct Columns {
-    kind: Kind,
     code: usize,
     category: Option<usize>,
     condition: Option<usize>,
@@ -341,11 +379,6 @@ impl Columns {
         let named = |is: &dyn Fn(&str) -> bool| names.iter().position(|name| is(name));
         let code = named(&|name| matches!(name, "code" | "execution code" | "warning code"))?;
         Some(Columns {
-            kind: match names[code].as_str() {
-                "execution code" => Kind::Failure,
-                "warning code" => Kind::Warning,
-                _ => Kind::Rejection,
-            },
             code,
             category: named(&|name| name == "category"),
             condition: named(&|name| name.contains("condition")),
@@ -378,7 +411,9 @@ fn cells(line: &str) -> Option<Vec<String>> {
 /// The rows of the catalogue in `text`. Of what a row cites only the IDs of
 /// `rules` are kept: `UTF-8` has the form of one.
 pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
-    let mut rows = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
+    // The first row of the table that the line is in.
+    let mut first = 0;
     // The columns of the table that the line is in: `None` outside a table,
     // `Some(None)` in one without codes.
     let mut table: Option<Option<Columns>> = None;
@@ -388,6 +423,8 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
             continue;
         }
         let Some(columns) = &table else {
+            settle_kind(&mut rows[first..]);
+            first = rows.len();
             table = Some(Columns::read(line));
             continue;
         };
@@ -410,20 +447,30 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
         };
         rows.push(Row {
             code,
-            kind: columns.kind,
+            // Told by the whole table, once it is read.
+            kind: Kind::Rejection,
             category: cell(columns.category),
             condition,
             status: cell(columns.status),
             rules: cited(&citing.unwrap_or_default(), rules),
         });
     }
+    settle_kind(&mut rows[first..]);
     rows
+}
+
+/// Gives each row of one table the table's kind.
+fn settle_kind(table: &mut [Row]) {
+    let kind = Kind::of_table(table);
+    for row in table {
+        row.kind = kind;
+    }
 }
 
 /// The rules that `text` names, each once.
 fn cited(text: &str, rules: &[Rule]) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+    for word in words(text) {
         if word.contains('-')
             && !found.iter().any(|id| id == word)
             && rules.iter().any(|rule| rule.id == word)

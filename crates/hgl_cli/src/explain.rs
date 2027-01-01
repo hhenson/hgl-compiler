@@ -8,12 +8,14 @@
 
 mod chapters;
 mod reference;
+// The one spelling of a rule's head, which the tests and the build tool use too.
+#[path = "../tests/common/rule_head.rs"]
+mod rule_head;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Args;
-use hgl_diagnostics::{Code, Diagnostics, Severity};
 use serde_json::{Value, json};
 
 use crate::project::failure;
@@ -52,14 +54,6 @@ pub fn run(arguments: &ExplainArgs) -> ExitCode {
         write_text(&mut stdout, &reference, &found)
     });
     ExitCode::SUCCESS
-}
-
-/// Whether a failed check should name this command: an error has a code that
-/// the catalogue explains. It reads none of the specification's text.
-pub fn applies_to(diagnostics: &Diagnostics) -> bool {
-    diagnostics.as_slice().iter().any(|diagnostic| {
-        diagnostic.severity == Severity::Error && matches!(diagnostic.code, Code::Catalogued(_))
-    })
 }
 
 /// The last line of a failed check, once for all its reports.
@@ -134,8 +128,8 @@ fn write_rule(writer: &mut impl Write, reference: &Reference, rule: &Rule) -> io
     Ok(())
 }
 
-/// `{"version": 1, "rule": {...}}` for a rule. For a code `code`, `rows` and
-/// `rules` come too, and `rule` is `null` unless the code has one rule.
+/// `{"version": 1, "rule": {...}}` for a rule. For a code `code`, `catalogue`,
+/// `rows` and `rules` come too, and `rule` is `null` unless the code has one rule.
 fn write_json(writer: &mut impl Write, reference: &Reference, found: &Found<'_>) -> io::Result<()> {
     let report = match found {
         Found::Rule(rule) => json!({ "version": 1, "rule": rule_json(reference, rule) }),
@@ -148,6 +142,10 @@ fn write_json(writer: &mut impl Write, reference: &Reference, found: &Found<'_>)
             json!({
                 "version": 1,
                 "code": rows[0].code,
+                "catalogue": {
+                    "repository": reference.catalogue.repository,
+                    "path": reference.catalogue.path,
+                },
                 "rows": rows.iter().map(|row| row_json(row)).collect::<Vec<_>>(),
                 "rules": rules.into_iter().map(heading_json).collect::<Vec<_>>(),
                 "rule": only,

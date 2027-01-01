@@ -324,3 +324,7 @@ fn guard_local<T>(const input: T, x: i64) -> i64? {
 }
 # expect-error(phase, "capture.phase")
 fn ordinary_local(x: i64) -> i64? => guard_local("fixed", x)
+
+# EXPR-5: what `hgl explain type.mismatch` is shown for.
+# expect-error(type, "type.mismatch")
+const fn lots_as_text() -> i64 => "ten"

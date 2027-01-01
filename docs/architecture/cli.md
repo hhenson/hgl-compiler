@@ -769,16 +769,18 @@ For a code it has these keys:
 | --- | --- |
 | `version` | 1 |
 | `code` | The code, without its category |
+| `catalogue` | The chapter that has the rows: its `repository` and `path` |
 | `rows` | Each row: `kind`, which is `rejection`, `failure` of a running program or `warning`; `category`, `condition` and `status`, each `null` where the table has none; `rules`, the IDs it cites |
 | `rules` | The heading of each rule cited: `id`, `title`, which only a part has, `chapter`, `section`, `repository` and `path` |
 | `rule` | The rule whole where one is cited, otherwise `null` |
 
 A whole rule has the keys of a heading, `text`, and `codes`, each with `kind`,
 `category` and `code`. `text`, `condition` and `status` are Markdown as the
-specification has it, and a relative link in them is relative to `path`.
+specification has it. A relative link in `text` is relative to the rule's
+`path`, and one in a row to the `path` of `catalogue`.
 
-A `hgl check` that fails with a code of the catalogue ends its reports with
-one line that names this command. `--json` does not have it.
+A failed `hgl check` ends its reports with one line that names this command.
+`--json` does not have it.
 
 ## Native application debug launch
 

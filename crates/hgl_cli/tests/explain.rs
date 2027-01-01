@@ -25,7 +25,7 @@ use common::{argument, hgl, scratch, text, workspace, write};
 use hgl_diagnostics::catalogue;
 use markdown::{markdown_in, read_text};
 use reference::{Found, Kind, Reference, plain, rows_in};
-use rules::{rule_parts, rules_defined};
+use rules::{rule_head, rule_parts, rules_defined};
 use serde_json::Value;
 
 /// Runs `hgl explain` and gives its standard output.
@@ -122,7 +122,7 @@ fn every_code_and_each_rule_it_cites_is_found() {
         }
         // Each ID that the row writes is of a rule, and the rule names the code.
         let condition = row.condition.as_deref().unwrap_or_default();
-        for id in condition.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        for id in rule_head::words(condition) {
             let whole = id.trim_end_matches(|c: char| c.is_ascii_lowercase());
             if rule_parts(whole).is_some() && !id.starts_with("UTF-") {
                 assert!(
@@ -139,7 +139,8 @@ fn every_code_and_each_rule_it_cites_is_found() {
     }
 }
 
-/// hgl_spec#331: the columns are found by their headings.
+/// hgl_spec#331: the columns are found by their headings, and what a table
+/// is of by its codes. `key.unstable` is a rejection and a failure.
 #[test]
 fn a_catalogue_of_another_form_is_read_by_its_headings() {
     let rules = Reference::read().rules;
@@ -147,23 +148,31 @@ fn a_catalogue_of_another_form_is_read_by_its_headings() {
         "| Code | Category | Rule | Status |\n\
          | --- | --- | --- | --- |\n\
          | `type.mismatch` | type | [EXPR-5](x.md), TYPE-16e | agreed |\n\n\
-         | Execution code | Rule |\n\
-         | --- | --- |\n\
-         | `value.null` | ERR-12 |\n\n\
+         | Code | Category | Rule | Status |\n\
+         | --- | --- | --- | --- |\n\
+         | `key.unstable` | | TYPE-1 | agreed |\n\
+         | `value.null` | | ERR-12 | agreed |\n\n\
+         | Code | Category | Rule | Status |\n\
+         | --- | --- | --- | --- |\n\
+         | `node.no_activation` | | ERR-10 | agreed |\n\n\
          | Form | Codes |\n\
          | --- | --- |\n\
          | `a.b` | `c.d` |\n",
         &rules,
     );
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 4);
     assert_eq!(rows[0].written(), "type/type.mismatch");
     assert_eq!(rows[0].kind, Kind::Rejection);
     assert_eq!(rows[0].status.as_deref(), Some("agreed"));
     assert_eq!(rows[0].condition, None);
     assert_eq!(rows[0].rules, ["EXPR-5", "TYPE-16e"]);
-    assert_eq!(rows[1].written(), "value.null");
+    assert_eq!(rows[1].written(), "key.unstable");
     assert_eq!(rows[1].kind, Kind::Failure);
-    assert_eq!(rows[1].rules, ["ERR-12"]);
+    assert_eq!(rows[2].written(), "value.null");
+    assert_eq!(rows[2].kind, Kind::Failure);
+    assert_eq!(rows[2].rules, ["ERR-12"]);
+    assert_eq!(rows[3].written(), "node.no_activation");
+    assert_eq!(rows[3].kind, Kind::Warning);
 
     let old = rows_in(
         "| Category | Code | Condition / primary location |\n\
@@ -206,6 +215,15 @@ fn a_rule_is_shown_with_its_heading_and_its_codes() {
     assert!(!shown.contains("EXPR-6."), "{shown}");
     // A rule of core, and a part of a rule.
     assert!(explained(&["CAP-8"]).contains("| `clock.now` |"));
+    // A table that the rule introduces is its own, and no other is: after
+    // OPS-17 the chapter's table of operators follows.
+    assert!(explained(&["LIFT-2"]).contains("| Cycle |"));
+    let window = explained(&["OPS-17"]);
+    assert!(
+        window.contains("7. The candidates are temporal"),
+        "{window}"
+    );
+    assert!(!window.contains("| Operator |"), "{window}");
     let part = explained(&["TYPE-16e"]);
     assert!(
         part.starts_with("TYPE-16e: A list's delta: its size ("),
@@ -274,6 +292,14 @@ fn json_is_one_versioned_record() {
     let code = read("parse/string.invalid_escape");
     assert_eq!(code["version"], 1);
     assert_eq!(code["code"], "string.invalid_escape");
+    // What a relative link of a row is relative to.
+    assert_eq!(
+        code["catalogue"],
+        serde_json::json!({
+            "repository": "hgl_spec",
+            "path": "spec/language/errors-and-diagnostics.md",
+        })
+    );
     assert_eq!(code["rows"][0]["category"], "parse");
     assert_eq!(code["rows"][0]["rules"], serde_json::json!(["LEX-24"]));
     assert_eq!(code["rules"][0]["id"], "LEX-24");
@@ -303,6 +329,19 @@ fn a_failed_check_names_the_command_once() {
         "{said}"
     );
     assert_eq!(said.matches(LINE).count(), 1, "{said}");
+    assert_eq!(said.lines().last(), Some(LINE), "{said}");
+
+    // A code of the compiler's own fails a check as well.
+    let print = write(
+        &root,
+        "print.hgl",
+        "module p\nfn log(x: i64) {\n    when { debug_print(\"{}\", x) }\n}\n",
+    );
+    let denied = hgl(&["check", "--deny", "debug-print", &print]);
+    assert_eq!(denied.status.code(), Some(1));
+    let said = text(&denied.stderr);
+    assert_eq!(said.matches("error[").count(), 1, "{said}");
+    assert!(said.contains("denied.debug_print"), "{said}");
     assert_eq!(said.lines().last(), Some(LINE), "{said}");
 
     let json = hgl(&["check", "--json", &wrong]);
