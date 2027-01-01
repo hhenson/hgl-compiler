@@ -133,8 +133,8 @@ where it runs no test, as with no target it runs none. A rejection case
   comment beside a test or a helper select none of these. Then it runs the cheat
   sheet's other tests and the whole test of each other document of which it
   changes a file that the test reads (#5379). Both come after the changed SDK
-  fixtures, in the ten minutes that all share, and the log names a document that
-  did not fit, which runs before the change lands.
+  fixtures, in the ten minutes that all share. A document that does not fit
+  fails the step and is named.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
   item 1 for every document, and the run of item 7, in
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run

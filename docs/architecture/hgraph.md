@@ -1173,9 +1173,10 @@ remaining files run afterwards in their original order. Declaration
 rejections also run in separate harnesses with individual results. A file
 with cases in a folder that no suite runs fails the step. The log marks
 proposed batch members as selected and reports elapsed time for the files
-that completed. It names a file with no case of its own, or one that does
-not fit in ten minutes, as "not run here". It also reports the number of
-runtime libraries built. The report,
+that completed. It names a file with no case of its own as "not run here".
+It fails if a file does not fit in ten minutes, and names it. Both steps
+fail if the pack has no comparison base (#5599). The log also reports the
+number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
@@ -1187,12 +1188,13 @@ whole, once: the commands of its README run all its tests. A release note is
 not among them. Last, it runs each other checked document of which the change
 touches a file, and the cheat sheet's other tests, one harness for each, so that
 these take no time from the others. No run repeats a test of an earlier one.
-On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
+The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
 leave out, and the documents, with their changed tests, that those lists leave
-out. It fails if one does not fit or if the pack has no comparison base. Both
-steps unpack the SDK only if the change leaves them a file, which can be a
-companion module with no case.
+out. It has a longer limit and the same two failures. It is paused on the
+landing train, whose groups only compile for now, and runs only when it is
+dispatched. It and `run-changed-fixtures` unpack the SDK only if the change
+leaves them a file, which can be a companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core

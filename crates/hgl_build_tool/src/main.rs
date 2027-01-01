@@ -18,6 +18,7 @@ mod executable;
 mod file_length;
 #[cfg(unix)]
 mod includes;
+mod judge;
 mod launch;
 mod list_checks;
 mod packed;
@@ -172,6 +173,12 @@ enum Mode {
         #[arg(long, value_name = "FILE")]
         accepted: Option<PathBuf>,
     },
+    /// Run the conformance pack on a target and hold its records to the
+    /// expected ones.
+    ///
+    /// Exits 0 when every case passes as expected or is listed as pending, 1
+    /// when one does not, and 2 for unreadable or invalid input.
+    Judge(judge::command::Options),
     /// Run every check of a hand-kept count or list (#2694).
     CheckLists {
         /// Only the checks of the lists that follow the spec pins.
@@ -356,6 +363,7 @@ fn run(mode: Mode) -> Result<u8> {
             right,
             accepted,
         } => return records::check(&left, &right, accepted.as_deref()).map(check_status),
+        Mode::Judge(options) => return options.check().map(check_status),
         Mode::CheckLists {
             pins,
             no_pins,

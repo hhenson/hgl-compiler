@@ -70,6 +70,7 @@ parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # Check each changed fixture program with the packed compiler, without the SDK.
+# A pack with no comparison base fails the step (#5599).
 # The paths of the checked documents are here for `run-changed-fixtures`, which needs
 # this step to have run. It checks no document itself.
 [[step]]
@@ -203,8 +204,9 @@ needs = ["tool:tar"]
 # and each example with such a test (#5295). Then it runs the cheat sheet's other tests
 # and the case of each other checked document of which a file changed (document_cases.rs
 # of the harness), an ignored test. No other case runs (#5379).
-# After ten minutes it stops the fixture that runs, starts no other and names
-# each as "not run here". The rest of `time` is for unpacking.
+# After ten minutes it stops what runs, starts no other and fails, naming each
+# fixture or document left. A pack with no comparison base fails too (#5599).
+# The rest of `time` is for unpacking.
 # The step's log counts the runtime libraries built and those taken ready-made.
 [[step]]
 name = "run-changed-fixtures"
@@ -245,9 +247,9 @@ parser = "cargo"
 needs = ["step:check-changed-fixtures", "sdk:hgraph-deps", "tool:tar"]
 
 # The landing stack's part of #4478: the changed fixtures of the suites that
-# gate.txt and integration.txt leave out, such as those under `full/`. Without
-# it a fixture that had no time in Ready would first run at night. Here a
-# fixture that does not fit fails the step, and so does a pack with no base.
+# gate.txt and integration.txt leave out, such as those under `full/`. As in
+# Ready, a fixture that does not fit fails the step, and so does a pack with
+# no base.
 [[step]]
 name = "gate-changed-fixtures"
 on = ["workflow-dispatch"]
