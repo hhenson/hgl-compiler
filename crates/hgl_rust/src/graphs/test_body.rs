@@ -16,7 +16,7 @@ use hgl_lower::wire::Operand;
 use super::structs::struct_of;
 use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed, listed};
-use crate::composites::{PATH, SIGNAL, Shape, atomic_type, is_signal, nullable_scalar};
+use crate::composites::{PATH, Shape, atomic_type, nullable_scalar};
 use crate::names::{self, STARTED};
 use crate::nodes::{Code, ordinary_type};
 use crate::program::place;
@@ -832,19 +832,6 @@ impl Writer<'_> {
                 return String::new();
             };
             return self.entries_trace((cells, &entries), &replayed.ty, start);
-        }
-
-        // TST-5, TYPE-12. A cell of a `signal` is `true`, and says only when it ticks.
-        if is_signal(&replayed.ty) {
-            let Trace::Cells(cells) = &replayed.trace else {
-                self.decline(replayed.at, "a trace that is not written out");
-                return String::new();
-            };
-            let tick = |_: &mut Self, _: &Expr, _: bool| SIGNAL.to_owned();
-            let cells = self.each_cell((cells, None), start, Some, tick, |_, _| None);
-            let cells = cells.iter().map(|(time, tick)| format!("({time}, {tick})"));
-            let cells = cells.collect::<Vec<_>>().join(", ");
-            return format!("wiring.replay::<{SIGNAL}>(vec![{cells}])");
         }
 
         // TST-16. Check the connection before its cells so an unsupported

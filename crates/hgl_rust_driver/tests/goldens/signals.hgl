@@ -84,7 +84,7 @@ test a_signal_loses_its_validity {
 test a_signal_beside_an_input {
     assert eval with_beat([7, _, 8], [_, "beat", _]) == [false, true, false]
     assert eval with_none([7, _, 8]) == [false, _, false]
-    assert eval of_two([1, _, 2], [_, _, "b"]) == [true, _, true]
+    assert eval of_two([1, _, 2], [_, _, "b"]) == [_, _, true]
 }
 
 test texts_of_a_trigger {

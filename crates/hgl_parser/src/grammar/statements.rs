@@ -381,7 +381,8 @@ impl Parser<'_> {
             }
         });
         if assignment == Verdict::Yes {
-            // `assignment = place, assignment_operator, expression ;`
+            // `assignment = place, ( "=" | compound_operator,
+            //  [ operator_configuration ] ), expression ;`
             let mark = self.mark();
             let mut kind = AssignStmt;
             if let Place::Slice(colon) = self.place() {
@@ -390,7 +391,11 @@ impl Parser<'_> {
                 self.expected_behind(colon, "`]`", "EXPR-35", SLICE_IS_NO_PLACE);
                 kind = Error;
             }
+            let compound = !self.at(Eq);
             self.bump();
+            if compound {
+                self.operator_config();
+            }
             self.expression();
             self.wrap(mark, kind);
         } else {

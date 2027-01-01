@@ -46,7 +46,6 @@ cell 0 false
 cell 2 false
 ended
 eval 87
-cell 0 true
 cell 2 true
 ended
 passed

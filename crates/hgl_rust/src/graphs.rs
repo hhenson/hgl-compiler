@@ -80,8 +80,8 @@ pub(crate) struct Piece {
     pub(crate) rules: bool,
     /// Whether it calls the crate's `failed`, which names that crate too.
     pub(crate) fails: bool,
-    /// The modules that its value calls are of and its own does not import, each with the
-    /// place of the call.
+    /// The modules that its calls of selected functions are of and its own does not import,
+    /// each with the place of the call.
     pub(crate) unimported: Vec<(usize, Location)>,
 }
 
@@ -95,6 +95,33 @@ impl Piece {
         } else {
             self.reach.uses.insert(used);
         }
+    }
+
+    /// Notes a call at `at` of a function of `module` from the crate of `own`. It can stand
+    /// in a crate that uses this one: an instance of a generic function stands in the crate
+    /// of its own module and can call a candidate of a module that it does not import (GEN-2,
+    /// GEN-16). Whether the crates would then use each other is known once all are written
+    /// (`program::decline_cycles`). Gives what is not written where core would call the
+    /// program: nearly every crate uses that of core.
+    pub(crate) fn calls(
+        &mut self,
+        lowered: &Lowered,
+        core: Option<usize>,
+        own: usize,
+        (module, at): (usize, Location),
+    ) -> Result<(), &'static str> {
+        if module == own || core == Some(module) {
+            return Ok(());
+        }
+        if core == Some(own) {
+            return Err("a core specialization that calls back into the program");
+        }
+        let mut files = lowered.program.modules[own].files.iter();
+        let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
+        if !imported {
+            self.unimported.push((module, at));
+        }
+        Ok(())
     }
 
     /// Include a lowered expression, keeping the earliest refusal.
@@ -360,8 +387,7 @@ impl<'a> Writer<'a> {
             self.name_locals(&graph.body(written).locals);
         }
         let name = self.names.function((self.module, declaration), instance);
-        let public =
-            declared.exported || names::writes_text(self.names.core, self.module, declared);
+        let public = names::is_public(self.lowered.program, (self.module, declaration));
         let name = format!("{}fn {name}", if public { "pub " } else { "" });
         self.function(&name, signature, declared.at, graph)
     }
@@ -793,8 +819,7 @@ impl<'a> Writer<'a> {
         let Some((module, declaration)) = call.callee.declaration() else {
             return self.anonymous_call(call, at);
         };
-        // RED-9: core's own fold over a list of a fixed size. It is a candidate of an
-        // operator, and no other one is written here.
+        // RED-9: core's own fold over a list of a fixed size is written here.
         if let Some(fold) = &call.fold
             && let Some(made) = self.fixed_fold(fold, call, at)
         {
@@ -807,11 +832,22 @@ impl<'a> Writer<'a> {
             return made;
         }
         let declared = &program.modules[module].declarations[declaration];
-        if declared.kind != DeclarationKind::Function(Role::Temporal)
-            && !names::writes_text(self.names.core, module, declared)
+        // SET-1: a node of the engine.
+        if matches!(
+            declared.kind,
+            DeclarationKind::NativeCandidate(Role::Temporal, _)
+        ) && let Some(id) = self.lowered.operations.get(module, declaration)
+            && natives::is_keys(id)
         {
+            return self.key_set(call, at);
+        }
+        // The piece of any other declaration says what is not written.
+        if !names::is_called(program, (module, declaration)) {
             self.piece
                 .uses((module, declaration, None), at, self.names.core);
+            return String::new();
+        }
+        if !self.may_call(module, at) {
             return String::new();
         }
         // GEN-2: the call and emitted body share the same lowered instance.
@@ -846,6 +882,33 @@ impl<'a> Writer<'a> {
         let written = self.lowered.nodes.declared((module, declaration), suffix);
         let placed = written.first().is_some_and(crate::nodes::takes_its_call);
         self.invoked(&path, call, at, graph, placed)
+    }
+
+    /// GEN-16: see [`Piece::calls`]. `false` where the call is declined here.
+    fn may_call(&mut self, module: usize, at: Location) -> bool {
+        let noted = self
+            .piece
+            .calls(self.lowered, self.names.core, self.module, (module, at));
+        noted.map_err(|what| self.decline(at, what)).is_ok()
+    }
+
+    /// SET-1, MAP-10: the connection of the keys that the one dictionary of `call` has.
+    fn key_set(&mut self, call: &Call, at: Location) -> String {
+        let [input] = call.inputs.as_slice() else {
+            self.decline(at, "this call of `keys`");
+            return String::new();
+        };
+        if !input.reads.is_empty() || !call.publishes.is_empty() {
+            self.decline(at, "a call of `keys` that reads what its connection holds");
+            return String::new();
+        }
+        match &input.from {
+            Ok(from) => format!("wiring.keys({})", self.operand(from, at)),
+            Err(unwritten) => {
+                self.refuse(unwritten);
+                String::new()
+            }
+        }
     }
 
     /// The call of the Rust function `path` with the arguments of `call`, and its place

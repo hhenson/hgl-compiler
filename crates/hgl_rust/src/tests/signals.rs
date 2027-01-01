@@ -55,7 +55,7 @@ fn alone(x: i64) -> bool => beside(x)
 }
 
 /// CTRL-13, FN-8, TST-5: an `if` gives one of two signals, a pack has an input for each,
-/// and the trace of one has a tick for each `true`.
+/// and the trace of one is that of a `bool`, each `true` a tick.
 #[test]
 fn a_signal_from_a_branch_a_pack_and_a_trace() {
     let (text, said) = written(
@@ -73,7 +73,8 @@ test ticks { assert eval count(tick: [true, _, true]) == [true, _, true] }
         &[
             "wiring.if_else(",
             "type In = (::hgl_engine::Signal, ::hgl_engine::Signal,);",
-            "wiring.replay::<::hgl_engine::Signal>(vec![(0, ::hgl_engine::Signal), (2, ::hgl_engine::Signal)])",
+            "wiring.replay::<bool>(vec![(0, true), (2, true)])",
+            "wiring.signal(&input0)",
         ],
     );
 }
