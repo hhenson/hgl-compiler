@@ -2217,7 +2217,7 @@ pub(super) fn whole(ty: &Type) -> bool {
 
 /// ERR-9: only a missing type suppresses further checking.
 pub(super) fn open(ty: &Type) -> bool {
-    matches!(ty, Type::Unknown)
+    matches!(ty, Type::Unknown | Type::Hole)
 }
 
 /// EXPR-5, EXPR-9, ERR-2: public places that type literal entries or
@@ -2243,7 +2243,7 @@ pub(super) fn has_any_slot(pattern: &Type) -> bool {
 
 /// TYPE-8, EXPR-5: a box gives a literal or call no payload type to infer.
 pub(super) fn no_context(ty: &Type) -> bool {
-    matches!(ty, Type::Unknown | Type::Scalar(Scalar::Any))
+    matches!(ty, Type::Unknown | Type::Hole | Type::Scalar(Scalar::Any))
 }
 
 /// True when an `i64` is widened in a place that expects `expected`: an
@@ -3154,5 +3154,22 @@ mod tests {
             assert!(!whole(&Type::Set(Box::new(open.clone()))), "{open:?}");
         }
         assert!(whole(&Type::Set(Box::new(Type::Scalar(Scalar::I64)))));
+    }
+
+    /// A hole says no more of a place than an unknown, and fills none.
+    #[test]
+    fn a_hole_gives_no_context_and_fills_nothing() {
+        use crate::values::lifting::fill_type;
+        for unsolved in [Type::Unknown, Type::Hole] {
+            assert!(open(&unsolved), "{unsolved:?}");
+            assert!(no_context(&unsolved), "{unsolved:?}");
+            for mut current in [Type::Unknown, Type::Hole] {
+                let before = current.clone();
+                assert!(!fill_type(&mut current, unsolved.clone()), "{before:?}");
+                assert_eq!(current, before);
+                assert!(fill_type(&mut current, Type::Scalar(Scalar::I64)));
+                assert_eq!(current, Type::Scalar(Scalar::I64));
+            }
+        }
     }
 }

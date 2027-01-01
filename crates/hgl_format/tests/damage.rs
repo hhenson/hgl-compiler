@@ -3,8 +3,7 @@
 use hgl_diagnostics::Diagnostics;
 use hgl_format::check::{Damage, compare};
 use hgl_format::{Options, Outcome, format};
-use hgl_lexer::lex;
-use hgl_parser::{Entry, Limits, SyntaxNode, parse};
+use hgl_parser::{Entry, Limits, SyntaxNode, parse_file};
 use hgl_source::SourceMap;
 
 const SOURCE: &str = "\
@@ -25,10 +24,9 @@ fn tree(text: &str) -> SyntaxNode {
     let mut sources = SourceMap::new();
     let file = sources.add("test.hgl", text).unwrap();
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
     let limits = Limits::default();
     let entry = Entry::SourceFile;
-    parse(&sources, file, &tokens, entry, limits, &mut diagnostics).syntax()
+    parse_file(&sources, file, entry, limits, &mut diagnostics).syntax()
 }
 
 /// Compares `SOURCE` with itself after `from` is replaced by `to`.

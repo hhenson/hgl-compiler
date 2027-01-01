@@ -224,6 +224,67 @@ pub(super) fn declared_result(
         })
 }
 
+/// GEN-5, OPS-12: whether `a <=> b` of two values of the types `operands` may
+/// select a candidate that a program declares, in place of core. `equality`
+/// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
+/// parameter of another type that the source tells apart does not take them;
+/// what its `requires` says is left to the typing pass.
+pub(super) fn may_compare(
+    program: &Program,
+    equality: bool,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    let name = match equality {
+        // `ne_` and `eq_`, and `compare_` beside them.
+        true => BinaryOperator::NotEqual,
+        false => BinaryOperator::Compare,
+    };
+    comparison_operators(program, name, equality).any(|operator| {
+        candidates
+            .of(program, operator)
+            .iter()
+            .filter(|id| id.0 != operator.0)
+            .any(|id| {
+                let Some(of) = program.modules[id.0].declarations[id.1].owner else {
+                    return true;
+                };
+                let body = program.body_tree.owner(of);
+                let parameters = &body.declaration.parameters;
+                parameters.iter().zip(operands).all(|(parameter, ty)| {
+                    let taken = parameter
+                        .annotation
+                        .and_then(|used| written_type(program, (of, body), used));
+                    taken.is_none_or(|taken| may_take(taken.shape, ty))
+                })
+            })
+    })
+}
+
+/// Whether a parameter written with the shape `taken` may take a value of `ty`.
+/// A struct can be taken as its parent (TYPE-3).
+fn may_take(taken: Shape, ty: &Type) -> bool {
+    use TypeConstructor as Of;
+    match ty {
+        Type::Nullable(of) => may_take(taken, of),
+        Type::Scalar(scalar) => taken == Shape::Scalar(*scalar),
+        Type::List { .. } => taken == Shape::Collection(Of::List),
+        Type::Tuple(_) => taken == Shape::Collection(Of::Tuple),
+        Type::Set(_) => taken == Shape::Collection(Of::Set),
+        Type::Dict { .. } => taken == Shape::Collection(Of::Dict),
+        Type::Named {
+            module,
+            declaration,
+            kind,
+            ..
+        } => match taken {
+            Shape::Declared(id) => *kind == NamedKind::Struct || id == (*module, *declaration),
+            _ => false,
+        },
+        _ => true,
+    }
+}
+
 /// OPS-12: a comparison can also use core's compare_ fallback.
 fn comparison_operators(
     program: &Program,
@@ -283,28 +344,38 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
     body.declaration.parameters.iter().filter(takes).count() >= 2
 }
 
-/// GEN-5, OPS-12: whether a `compare_` declared outside core may be the one
-/// selected for two values of `ty`, a scalar or an enum, or of a type not known
-/// yet. What the source does not say of a parameter's type, a generic one's,
-/// leaves it possible. Any other type is compared by parts. A candidate of any
-/// view counts: a body is read once for the callers of every view, and its
-/// instance selects in its own (TST-1, UNIT-14).
-pub(super) fn may_compare(program: &Program, ty: Option<&Type>) -> bool {
-    compared_shape(ty).is_some_and(|compared| {
-        (declared_comparisons(program).iter()).any(|&id| takes_two(program, id, compared))
+/// GEN-5, OPS-12: whether a `compare_` declared outside core, or for an
+/// `equality` an `eq_` or a `ne_`, may be the one selected for two values of
+/// `ty`, a scalar or an enum, or of a type not known yet. What the source does
+/// not say of a parameter's type, a generic one's, leaves it possible. Any
+/// other type is compared by parts. A candidate of any view counts: a body is
+/// read once for the callers of every view, and its instance selects in its own
+/// (TST-1, UNIT-14).
+pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -> bool {
+    let Some(compared) = compared_shape(ty) else {
+        return false;
+    };
+    // OPS-12: core's own `==` of two numbers is more specific than the one
+    // that reads `compare_`.
+    let numbers = matches!(compared, Some(Shape::Scalar(Scalar::I64 | Scalar::F64)));
+    let equalities = match equality {
+        true => of_symbol(program, CoreName::Binary(BinaryOperator::NotEqual)),
+        false => Vec::new(),
+    };
+    let order = compare_operator(program).filter(|_| !(equality && numbers));
+    order.into_iter().chain(equalities).any(|operator| {
+        (declared_outside(program, operator).iter()).any(|&id| takes_two(program, id, compared))
     })
 }
 
-/// The candidates of `compare_` declared outside core, in every view.
-fn declared_comparisons(program: &Program) -> Arc<[Id]> {
-    let Some((module, declaration)) = compare_operator(program) else {
-        return Arc::new([]);
-    };
-    let operator = OperatorRef {
-        module,
-        declaration,
-    };
-    program.comparisons.outside_core(|| {
+/// The candidates of core's comparison `operator` that are declared outside
+/// core, in every view.
+fn declared_outside(program: &Program, (module, declaration): Id) -> Arc<[Id]> {
+    program.comparisons.outside_core((module, declaration), || {
+        let operator = OperatorRef {
+            module,
+            declaration,
+        };
         operator_candidates(program, operator, false)
             .map(|(module, declaration, _)| (module, declaration))
             .filter(|id| id.0 != module)
@@ -312,7 +383,7 @@ fn declared_comparisons(program: &Program) -> Arc<[Id]> {
     })
 }
 
-/// OPS-12: whether a `compare_` declared outside core may take the list or the
+/// OPS-12: whether a comparison declared outside core may take the list or the
 /// tuple `value` whole, and so decide without its positions.
 pub(super) fn may_compare_whole(program: &Program, value: &ConstantValue) -> bool {
     match value {
@@ -325,12 +396,22 @@ pub(super) fn may_compare_whole(program: &Program, value: &ConstantValue) -> boo
 /// [`may_compare_whole`] of the collections that `constructor` makes.
 fn collection_may_compare(program: &Program, constructor: TypeConstructor) -> bool {
     let compared = Some(Shape::Collection(constructor));
-    (declared_comparisons(program).iter()).any(|&id| takes_two(program, id, compared))
+    comparison_operators(program, BinaryOperator::NotEqual, true).any(|operator| {
+        (declared_outside(program, operator).iter()).any(|&id| takes_two(program, id, compared))
+    })
+}
+
+/// OPS-2, OPS-14: whether two positions of the type `ty` may ask a comparison
+/// declared outside core: by their `==`, or by the `compare_` that core's own
+/// of the whole asks, also of two numbers.
+fn position_may_compare(program: &Program, ty: Option<&Type>) -> bool {
+    may_select(program, true, ty) || may_select(program, false, ty)
 }
 
 /// OPS-2, OPS-12: whether `==` of two lists or two tuples, one of which is
-/// `value`, may ask a `compare_` declared outside core: one of the two whole,
-/// or of a scalar or an enum member at a position, at any depth.
+/// `value`, may ask a comparison declared outside core: one of the two whole,
+/// or of a scalar or an enum member at a position, at any depth. A candidate of
+/// any view counts, as for [`may_select`].
 pub(super) fn positions_may_compare(program: &Program, value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Tuple(values) | ConstantValue::List(values) => {
@@ -338,9 +419,9 @@ pub(super) fn positions_may_compare(program: &Program, value: &ConstantValue) ->
                 || (values.iter()).any(|value| positions_may_compare(program, value))
         }
         value => match super::ordinary_type(program, value) {
-            Some(ty) => may_compare(program, Some(&ty)),
+            Some(ty) => position_may_compare(program, Some(&ty)),
             // An instance gives this one.
-            None => super::needs_evaluation(value) && may_compare(program, None),
+            None => super::needs_evaluation(value) && position_may_compare(program, None),
         },
     }
 }
@@ -358,7 +439,7 @@ pub(super) fn type_may_compare(program: &Program, ty: &Type) -> bool {
             collection_may_compare(program, TypeConstructor::List)
                 || type_may_compare(program, element)
         }
-        ty => may_compare(program, Some(ty).filter(|ty| !super::unknown(ty))),
+        ty => position_may_compare(program, Some(ty).filter(|ty| !super::unknown(ty))),
     }
 }
 

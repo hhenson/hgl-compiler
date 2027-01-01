@@ -283,7 +283,7 @@ fn query_type_with_bindings_inner(
             let new_errors = typer.results.diagnostics.as_slice()[before..]
                 .iter()
                 .any(|report| report.severity == Severity::Error);
-            let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+            let has_unknown = ty.holds_unsolved();
             if new_errors {
                 QueryType::Reported
             // A selected generic fallback can already have a definite result, yet
@@ -545,11 +545,7 @@ fn settled_served(
         };
         settled.arguments[place].1 = next;
     }
-    for report in found.as_slice() {
-        if !diagnostics.as_slice().contains(report) {
-            diagnostics.emit(report.clone());
-        }
-    }
+    diagnostics.extend(found.as_slice().iter().cloned());
     (settled != *served).then_some(settled)
 }
 
@@ -1563,7 +1559,11 @@ impl<'a> Typer<'a> {
         let report = match read {
             Ok(value)
                 if crate::constant::worked_out(&value)
-                    && !crate::constant::unselected(&value)
+                    && !crate::constant::unsettled_comparison(
+                        &value,
+                        self.env.program,
+                        &self.constants,
+                    )
                     && !crate::constant::has_deferred_type_query(&value) =>
             {
                 return value;
@@ -1577,14 +1577,7 @@ impl<'a> Typer<'a> {
                 .and_then(|(place, ty)| fault.report(expr_at, place, ty)),
         };
         // A loop name can fail at the same source in several passes.
-        if let Some(report) = report
-            && (self.flow.pack_passes().is_empty()
-                && !self
-                    .env
-                    .program
-                    .is_field_name_argument(node.owner, node.used)
-                || !self.results.diagnostics.as_slice().contains(&report))
-        {
+        if let Some(report) = report {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
@@ -1703,7 +1696,7 @@ impl<'a> Typer<'a> {
         if let Some(operand) = operand {
             self.keep_deferred_body(at, &[crate::hir::Stmt::Expr(operand)]);
         }
-        let has_unknown = ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+        let has_unknown = ty.holds_unsolved();
         let result = if new_errors {
             QueryType::Reported
         } else if !querying

@@ -168,3 +168,40 @@ fn opened() -> datetime {
         ]
     );
 }
+
+/// SOURCE-2, SOURCE-3, TYPE-16f: a `yield` evaluates a computed position, and what the look-up
+/// gives waits with the change. A source that computes none waits with the change alone.
+#[test]
+fn a_computed_position_fails_when_it_is_due() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn delayed(const i: i64) -> list<i64, 2> {
+    yield 1us: [1, 2]
+    yield 1us: delta<list<i64, 2>>(updated: {i: 7})
+}
+fn cut(const name: str) -> Quote { yield 1us: delta<Quote>(removed: {name,}) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "::hgl_engine::Source<::hgl_engine::Late<<",
+        "::hgl_engine::Late::new(Ok(<",
+        "::hgl_engine::Late::new({ let temp4: i64 = ",
+        "(|| -> ::std::result::Result<<",
+        "Ok(temp2) })() })",
+        "\"value.no_field\"",
+        "temp0.publish(temp2.take()?, temp3)?;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    let (text, _) = module(
+        "module m
+fn first() -> list<i64, 2> { yield 1us: delta<list<i64, 2>>(updated: {0: 7}) }
+",
+    );
+    assert!(!text.contains("::hgl_engine::Late"), "{text}");
+}

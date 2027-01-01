@@ -2641,7 +2641,7 @@ impl<'a> DomainContext<'a> {
     fn written_type(&self, node: &SourceUse) -> Option<Type> {
         if let Some(index) = self.generic_index(node) {
             return match &self.arguments[index] {
-                Argument::Type(ty) if !matches!(ty, Type::Unknown) => Some(ty.clone()),
+                Argument::Type(ty) if !matches!(ty, Type::Unknown | Type::Hole) => Some(ty.clone()),
                 Argument::Type(Type::Unknown | Type::Hole) => Some(Type::Parameter {
                     name: self.public.generics[index].name.clone(),
                     at: self.public.generics[index].at,
@@ -2651,7 +2651,7 @@ impl<'a> DomainContext<'a> {
         }
         let read = self.typer.env.program.written_of(node.owner, node.used)?;
         let ty = substitute_within(&read.ty, &self.resolved_map);
-        (!matches!(ty, Type::Unknown)).then_some(ty)
+        (!matches!(ty, Type::Unknown | Type::Hole)).then_some(ty)
     }
 
     fn constant_value(&self, node: &SourceUse, expected: Option<&Type>) -> Option<Constant> {

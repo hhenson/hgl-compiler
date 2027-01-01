@@ -452,3 +452,45 @@ const fn given_whole() -> bool => whole<(\"a\", Marker.ready)>()
     assert_eq!(keys.len(), 1, "{keys:?}");
     assert!(keys[0].contains("true"), "{keys:?}");
 }
+
+/// OPS-2, TYPE-14, GEN-3: a `null` leaves the type of a tuple open, and a
+/// `requires` compares two tuples as the operation does.
+#[test]
+fn a_position_compares_where_the_type_of_the_tuple_is_open() {
+    holds(
+        SAME_TEXT,
+        &[
+            ("(\"a\", null) == (\"b\", null)", true),
+            ("((\"a\", null), 1) == ((\"b\", null), 2)", false),
+        ],
+    );
+    let checked = case(&format!(
+        "{SAME_TEXT}const fn only<const P: tuple<str, Marker>>() -> bool
+    requires P == (\"b\", Marker.ready) => true
+const fn calls() -> bool => only<(\"a\", Marker.ready)>()
+"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TST-1, GEN-7: a generic body is read once, and its instance in a test
+/// compares a position by the test's candidate.
+#[test]
+fn an_instance_made_in_a_test_compares_positions_by_the_tests_candidate() {
+    let checked = case(
+        "enum Marker { ready }
+const fn told<const B: bool>() -> bool => B
+const fn same<const N: str>() -> bool => told<((N, Marker.ready) == (\"b\", Marker.ready))>()
+test scoped {
+    impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent
+    assert same<\"a\">()
+}
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let keys = told_keys(&checked);
+    assert!(
+        !keys.is_empty() && keys.iter().all(|key| key.contains("true")),
+        "{keys:?}"
+    );
+}

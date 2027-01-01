@@ -25,13 +25,14 @@ use crate::hir::{
     self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
     ValueCategory,
 };
-use crate::instance_set::TypeKey;
+use crate::instance_set::{TypeKey, called_or_referenced, walk_body_calls};
 use crate::layout_queries::LayoutChecks;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 use std::sync::Arc;
 
-use crate::program::{CollectionComparison, Equality};
+use crate::program::{CollectionComparison, Equality, OperatorRef};
+use crate::test_candidates::operator_candidates;
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
@@ -178,6 +179,14 @@ pub(crate) fn compare_constants(
     operands: [&crate::ConstantValue; 2],
     selections: &ComparisonSelections,
 ) -> Comparison {
+    // TYPE-9, OPS-14: a part is ordered as the value it holds.
+    let held;
+    let ty = if operator == BinaryOperator::Compare {
+        held = super::held::held_type(program, ty);
+        &held
+    } else {
+        ty
+    };
     let cached = selections
         .answers
         .borrow()
@@ -192,6 +201,16 @@ pub(crate) fn compare_constants(
             (program.comparisons).keep(scope, operator, (&key, ty), &selected);
             Some(selected)
         });
+        // A later reading can still find a candidate: this is not kept.
+        let selected = selected.or_else(|| {
+            let ordered = (operator == BinaryOperator::Compare)
+                .then(|| super::part_orders::has_order(program, ty, scope))??;
+            Some(Arc::new(if ordered {
+                ComparisonSelection::Ordered
+            } else {
+                ComparisonSelection::NoOrder
+            }))
+        });
         selections
             .answers
             .borrow_mut()
@@ -200,9 +219,18 @@ pub(crate) fn compare_constants(
     });
     match selected.as_deref() {
         Some(ComparisonSelection::Structural) => Comparison::Structural,
+        Some(ComparisonSelection::Ordered) => Comparison::Ordered,
+        Some(ComparisonSelection::NoOrder) => Comparison::NoOrder,
         Some(ComparisonSelection::Selected(compare, at)) => {
-            evaluate_comparison(program, (compare, *at), ty, scope, operator, operands)
-                .unwrap_or(Comparison::Deferred)
+            let of_core = matches!(compare, Answer::Candidate { module, .. }
+                if Some(*module) == program.core());
+            evaluate_comparison(program, (compare, *at), ty, scope, operator, operands).unwrap_or(
+                if of_core && operator == BinaryOperator::Compare {
+                    Comparison::Ordered
+                } else {
+                    Comparison::Deferred
+                },
+            )
         }
         None => Comparison::Deferred,
     }
@@ -223,7 +251,12 @@ fn select_comparison(
     });
     let _apart = program.read_apart();
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
-    if equality && core_equality(program, ty, scope, operator) {
+    // OPS-14: core compares two values typed as an abstract struct by the
+    // order of their fields, which a program can declare.
+    if equality
+        && super::requirements::abstract_struct(program, ty) != Some(true)
+        && core_equality(program, ty, scope, operator)
+    {
         return Some(ComparisonSelection::Structural);
     }
     let name = if operator == BinaryOperator::Compare {
@@ -239,8 +272,9 @@ fn select_comparison(
         })?
     };
     let answer = probe(program, asking, scope, |typer| {
-        let admitted = equality
-            || operator == BinaryOperator::Compare
+        // OPS-12: core's `ne_` negates `eq_` only where it is selected
+        // itself, and not a `ne_` that a program declares.
+        let admitted = matches!(operator, BinaryOperator::Equal | BinaryOperator::Compare)
             || typer.selects_comparison(ty, asking, name);
         admitted.then(|| typer.equality_answer(asking, ty))
     })?;
@@ -250,16 +284,23 @@ fn select_comparison(
         {
             return Some(ComparisonSelection::Structural);
         }
-        let Answer::Candidate { requirements, .. } = &answer else {
-            return None;
-        };
-        let [compare] = requirements.as_slice() else {
-            return None;
-        };
-        compare
+        // OPS-12: only core's own `eq_` is the outcome of the `compare_` it
+        // requires. One that a program declares can require a `compare_` and
+        // answer otherwise, so it has no value here (GEN-8c).
+        match &answer {
+            Answer::Candidate {
+                module,
+                requirements,
+                ..
+            } if Some(*module) == program.core() && requirements.len() == 1 => &requirements[0],
+            _ => return None,
+        }
     } else {
         &answer
     };
+    if equality && compares_parts(program, compare, ty) {
+        return Some(ComparisonSelection::Ordered);
+    }
     // OPS-12: core's own order of two scalars, which the reader has.
     if operator != BinaryOperator::Compare
         && matches!(ty, Type::Scalar(_))
@@ -276,12 +317,26 @@ fn select_comparison(
     Some(ComparisonSelection::Selected(compare.clone(), at))
 }
 
-/// What a selected `compare_` gives for a pair of constants.
-enum Outcome {
-    /// The member of `CmpResult` of this name.
-    Member(String),
-    /// The evaluation fails (ERR-9).
-    Failed,
+/// OPS-12, OPS-14: whether `compare`, selected for `==` of two values of `ty`,
+/// is core's own `compare_` of a composite: two are then equal where their
+/// parts are equivalent ([`Comparison::Ordered`]). That needs no body of core,
+/// which is not typed yet where a constant is first read. A set finds its
+/// members by key (COLL-11), and is none.
+fn compares_parts(program: &Program, compare: &Answer, ty: &Type) -> bool {
+    let composite = matches!(
+        crate::constant::non_null(ty),
+        Type::List { .. }
+            | Type::Tuple(_)
+            | Type::Dict { .. }
+            | Type::Named {
+                kind: crate::types::NamedKind::Struct,
+                ..
+            }
+    );
+    composite
+        && matches!(compare, Answer::Candidate { operator, module, .. }
+            if Some(*module) == program.core()
+                && program.modules[operator.0].declarations[operator.1].name == "compare_")
 }
 
 /// Evaluate a pair with a previously selected comparison candidate.
@@ -293,16 +348,58 @@ fn evaluate_comparison(
     operator: BinaryOperator,
     operands: [&crate::ConstantValue; 2],
 ) -> Option<Comparison> {
-    let (outcome, result) = selected_outcome(program, (compare, at), ty, scope, operands)?;
-    let Outcome::Member(outcome) = outcome else {
-        return Some(Comparison::Failed);
+    use crate::known_constants::{Evaluated, Reader, comparison_call};
+    if scope.is_some_and(|view| selects_otherwise(program, compare, view)) {
+        return None;
+    }
+    let [left, right] = operands.map(|value| {
+        Some(Expr::unsettled(
+            program.constant(value, ty, at)?,
+            ty.clone(),
+            at,
+        ))
+    });
+    let call = comparison_call(program, compare, [left?, right?], (scope, at))?;
+    let calls = super::pack_entries::GuardCalls(program);
+    let outcome = Reader::new(program).constant_outcome(&calls, &call);
+    let outcome = match outcome {
+        Evaluated::Value(member) => member.to_string(),
+        Evaluated::None => return Some(Comparison::Failed),
+        Evaluated::ReaderLimit => return None,
+        Evaluated::Unsupported => {
+            let Answer::Candidate {
+                operator,
+                module,
+                declaration,
+                generics,
+                ..
+            } = compare
+            else {
+                return None;
+            };
+            if !generics.is_empty() || Some(*module) == program.core() {
+                return None;
+            }
+            match crate::constant::selected_comparison(
+                program,
+                scope,
+                (*module, *declaration),
+                *operator,
+                ty,
+                operands,
+            ) {
+                Ok(crate::ConstantValue::Member(member)) => member.name,
+                Err(crate::constant::Fault::Failed) => return Some(Comparison::Failed),
+                _ => return None,
+            }
+        }
     };
     if operator == BinaryOperator::Compare {
         let Type::Named {
             module,
             declaration,
             ..
-        } = result
+        } = call.ty
         else {
             return None;
         };
@@ -315,105 +412,214 @@ fn evaluate_comparison(
     Some(Comparison::Value(crate::ConstantValue::Bool(value)))
 }
 
-/// The outcome of the candidate `compare` for two constants of `ty`, and the
-/// type of that outcome. `None` where it is not worked out.
-fn selected_outcome(
-    program: &Program,
-    (compare, at): (&Answer, Location),
-    ty: &Type,
-    scope: Option<TestCandidateScope>,
-    operands: [&crate::ConstantValue; 2],
-) -> Option<(Outcome, Type)> {
-    use crate::known_constants::{Evaluated, Reader, comparison_call};
-    let [left, right] = operands.map(|value| {
-        Some(Expr::unsettled(
-            program.constant(value, ty, at)?,
-            ty.clone(),
-            at,
-        ))
-    });
-    let call = comparison_call(program, compare, [left?, right?], (scope, at))?;
-    let calls = super::pack_entries::GuardCalls(program);
-    let outcome = match Reader::new(program).constant_outcome(&calls, &call) {
-        Evaluated::Value(member) => Outcome::Member(member.to_string()),
-        Evaluated::None => Outcome::Failed,
-        Evaluated::ReaderLimit => return None,
-        Evaluated::Unsupported => {
-            let Answer::Candidate {
-                operator,
-                module,
-                declaration,
-                generics,
-                requirements,
-                ..
-            } = compare
-            else {
-                return None;
+/// GEN-5, TST-1, UNIT-14: whether a body that `compare` runs may select
+/// another candidate in `view` than where it is declared, which is how it was
+/// read. The program runs it as `view` has it, so that reading tells no value.
+fn selects_otherwise(program: &Program, compare: &Answer, view: TestCandidateScope) -> bool {
+    let _apart = program.read_apart();
+    let mut seen = Vec::new();
+    let mut waiting = Vec::new();
+    answer_bodies(std::slice::from_ref(compare), &mut waiting);
+    while let Some(id) = waiting.pop() {
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        let unit = &program.modules[id.0];
+        let read = TestCandidateScope::of(program, unit, unit.declarations[id.1].test_only);
+        let mut varies = false;
+        let mut visit = |value: &Expr| {
+            let Some(callee) = called_or_referenced(value) else {
+                return;
             };
-            if Some(*module) == program.core() {
-                outcome_by_position(program, (requirements, at), ty, scope, operands)?
-            } else if !generics.is_empty() {
-                return None;
-            } else {
-                match crate::constant::selected_comparison(
-                    program,
-                    scope,
-                    (*module, *declaration),
-                    *operator,
-                    ty,
-                    operands,
-                ) {
-                    Ok(crate::ConstantValue::Member(member)) => Outcome::Member(member.name),
-                    Err(crate::constant::Fault::Failed) => Outcome::Failed,
-                    _ => return None,
-                }
-            }
-        }
-    };
-    Some((outcome, call.ty))
-}
-
-/// OPS-14: the outcome of core's `compare_` of two lists or two tuples, where
-/// the body of a position's candidate is not typed yet: that of the first
-/// position that is not `equivalent`, and of two lists their lengths' first.
-/// `requirements` holds the candidate of each position of a tuple, and the one
-/// of a list's elements.
-fn outcome_by_position(
-    program: &Program,
-    (requirements, at): (&[Answer], Location),
-    ty: &Type,
-    scope: Option<TestCandidateScope>,
-    operands: [&crate::ConstantValue; 2],
-) -> Option<Outcome> {
-    use crate::ConstantValue as V;
-    let member = |name: &str| Some(Outcome::Member(name.to_string()));
-    let (lefts, rights) = match (ty, operands) {
-        (Type::Tuple(types), [V::Tuple(left), V::Tuple(right)])
-            if [left.len(), right.len(), requirements.len()] == [types.len(); 3] =>
-        {
-            (left, right)
-        }
-        (Type::List { .. }, [V::List(left), V::List(right)]) if requirements.len() == 1 => {
-            match left.len().cmp(&right.len()) {
-                std::cmp::Ordering::Less => return member("less"),
-                std::cmp::Ordering::Greater => return member("greater"),
-                std::cmp::Ordering::Equal => (left, right),
-            }
-        }
-        _ => return None,
-    };
-    for (index, (left, right)) in lefts.iter().zip(rights).enumerate() {
-        let (part, compare) = match ty {
-            Type::Tuple(types) => (types.get(index)?, requirements.get(index)?),
-            Type::List { element, .. } => (&**element, requirements.first()?),
-            _ => return None,
+            waiting.extend(callee.declaration());
+            answer_bodies(callee.requirements(), &mut waiting);
+            let views = [read, Some(view)];
+            let differs = read != Some(view);
+            varies |= differs && call_varies(program, (value, callee), views);
+            // GEN-10: what a call requires of every member of a pack is
+            // answered apart from its other requirements.
+            let Some(members) = super::pack_entries::member_answers(program, callee) else {
+                // Which candidate takes each member is for an instance to say.
+                varies |= differs && matches!(callee, Callee::Candidate { .. });
+                return;
+            };
+            answer_bodies(&members, &mut waiting);
+            varies |= differs && answers_vary(program, &members, views);
         };
-        match selected_outcome(program, (compare, at), part, scope, [left, right])?.0 {
-            Outcome::Member(name) if name == "equivalent" => {}
-            decided => return Some(decided),
+        if let Some(Some(body)) = unit.bodies.get(id.1) {
+            walk_body_calls(body, &mut visit);
+        }
+        if let Some(lines) = unit.expectations.get(id.1) {
+            walk_body_calls(&lines.as_body(), &mut visit);
+        }
+        for default in unit.defaults.get(id.1).into_iter().flatten().flatten() {
+            walk_body_calls(&default.clone().into_body(), &mut visit);
+        }
+        if varies {
+            return true;
         }
     }
-    member("equivalent")
+    false
+}
+
+/// The candidates of `answers` and of what answers their own requirements.
+fn answer_bodies(answers: &[Answer], found: &mut Vec<(usize, usize)>) {
+    for answer in answers {
+        if let Answer::Candidate {
+            module,
+            declaration,
+            requirements,
+            ..
+        } = answer
+        {
+            found.push((*module, *declaration));
+            answer_bodies(requirements, found);
+        }
+    }
+}
+
+/// Whether the call `value` of `callee`, or an answer to a requirement of it,
+/// may select otherwise in the second of `views` than in the first.
+fn call_varies(
+    program: &Program,
+    (value, callee): (&Expr, &Callee),
+    views: [Option<TestCandidateScope>; 2],
+) -> bool {
+    if answers_vary(program, callee.requirements(), views) {
+        return true;
+    }
+    let Callee::Candidate {
+        operator,
+        module,
+        declaration,
+        generics,
+        ..
+    } = callee
+    else {
+        return false;
+    };
+    let given = |slot| match &value.kind {
+        ExprKind::Call { arguments, .. } => (arguments.iter())
+            .find(|argument| argument.parameter == Some(slot))
+            .map(|argument| &argument.value.ty),
+        _ => None,
+    };
+    let selected = (*operator, (*module, *declaration), generics.as_slice());
+    selection_varies(program, selected, &given, views)
+}
+
+/// [`call_varies`] for what answers a requirement, at any depth.
+fn answers_vary(
+    program: &Program,
+    answers: &[Answer],
+    views: [Option<TestCandidateScope>; 2],
+) -> bool {
+    answers.iter().any(|answer| {
+        let Answer::Candidate {
+            operator,
+            module,
+            declaration,
+            generics,
+            requirements,
+            ..
+        } = answer
+        else {
+            return false;
+        };
+        let given = |slot: usize| match &program.modules[*module].details[*declaration] {
+            Detail::Callable(signature) => {
+                let taken = &signature.parameters.get(slot)?.ty;
+                // GEN-2: a parameter of the type `T` takes what `T` stands for.
+                let bound = signature.generics.iter().zip(generics).find(
+                    |(generic, _)| matches!(taken, Type::Parameter { at, .. } if *at == generic.at),
+                );
+                match bound {
+                    Some((_, Argument::Type(ty))) => Some(ty),
+                    _ => Some(taken),
+                }
+            }
+            _ => None,
+        };
+        let selected = (*operator, (*module, *declaration), generics.as_slice());
+        selection_varies(program, selected, &given, views)
+            || answers_vary(program, requirements, views)
+    })
+}
+
+/// Whether the second of `views` lacks the candidate that the first selected
+/// for operands of the types `given`, or has one more that may take them.
+fn selection_varies<'t>(
+    program: &Program,
+    (operator, candidate, generics): ((usize, usize), (usize, usize), &[Argument]),
+    given: &dyn Fn(usize) -> Option<&'t Type>,
+    [read, view]: [Option<TestCandidateScope>; 2],
+) -> bool {
+    // OPS-2: the structural `==` selects again for each part.
+    if structural_equality(program) == Some(candidate) {
+        let same = matches!(generics, [Argument::Type(ty)]
+            if !ty.any_part(&undecided, &|_| false)
+                && core_equality(program, ty, view, BinaryOperator::Equal));
+        if !same {
+            return true;
+        }
+    }
+    let sees = |view, (module, declaration): (usize, usize)| {
+        let declared = &program.modules[module].declarations[declaration];
+        TestCandidateScope::sees(program, view, module, declared)
+    };
+    let operator = OperatorRef {
+        module: operator.0,
+        declaration: operator.1,
+    };
+    !sees(view, candidate)
+        || operator_candidates(program, operator, false).any(|(module, declaration, _)| {
+            let other = (module, declaration);
+            other != candidate
+                && sees(view, other)
+                && !sees(read, other)
+                && matches!(&program.modules[module].details[declaration], Detail::Callable(signature)
+                    if (signature.parameters.iter().enumerate()).all(|(slot, taken)| {
+                        given(slot).is_none_or(|ty| may_take(program, &taken.ty, ty))
+                    }))
+        })
+}
+
+/// Whether a parameter of the type `taken` may take a value of `given`. One
+/// that takes it by a conversion is less specific than what was selected.
+fn may_take(program: &Program, taken: &Type, given: &Type) -> bool {
+    use crate::constant::non_null;
+    let (taken, given) = (non_null(taken), non_null(given));
+    if undecided(taken) || undecided(given) {
+        return true;
+    }
+    match (taken, given) {
+        (Type::Scalar(taken), Type::Scalar(given)) => taken == given,
+        (
+            Type::Named {
+                module,
+                declaration,
+                ..
+            },
+            Type::Named {
+                module: of,
+                declaration: given,
+                ..
+            },
+        ) => {
+            (module, declaration) == (of, given)
+                || super::requirements::abstract_struct(program, taken) == Some(true)
+        }
+        _ => std::mem::discriminant(taken) == std::mem::discriminant(given),
+    }
+}
+
+/// Whether `ty` is known only where an instance gives it, or not at all.
+fn undecided(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
+    )
 }
 
 /// The equality of each part of a value.

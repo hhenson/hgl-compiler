@@ -84,6 +84,7 @@ impl Checked {
         let prepared = hgl_runner::prepare_all(
             &sources,
             &parsed.files,
+            &parsed.kept,
             &parsed.diagnostics,
             &Selection::default(),
             &[],
@@ -209,6 +210,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
         limits: LimitArgs {
             nesting_limit: limits.nesting,
             tree_depth_limit: limits.tree_depth,
+            lowering: hgl_lower::Limits::default(),
         },
         denied: vec![],
         // `CARGO_BUILD_JOBS` says, which the builder sets.
