@@ -83,6 +83,7 @@ mod config;
 mod due;
 mod failure;
 mod flow;
+mod fold;
 mod given;
 mod graph;
 mod hints;

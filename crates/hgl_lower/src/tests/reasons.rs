@@ -130,8 +130,8 @@ fn g(x: i64) -> i64 => scaled(x)",
     // RED-4.
     (
         "COLLECTION_CALL",
-        "const fn sum(a: i64, b: i64) -> i64 => a + b
-fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)",
+        "fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)",
     ),
     // FN-6, ERR-7.
     (

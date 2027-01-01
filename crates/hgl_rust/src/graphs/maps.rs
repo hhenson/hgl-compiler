@@ -24,7 +24,7 @@
 use std::fmt::Write as _;
 
 use hgl_diagnostics::Location;
-use hgl_lower::selection::Output;
+use hgl_lower::selection::{Graph, Output};
 use hgl_lower::wire::{Call, KeyedMap, MapOperand, MapSource, Parent};
 
 use super::map_forms::{Form, Passed};
@@ -178,17 +178,7 @@ impl Writer<'_> {
             Some((_, passed)) => passed.output(),
             None => "()".to_owned(),
         };
-        // A failure in a member leaves its closure (ERR-17).
-        let left = format!("return wiring.silent::<{output}>();");
-        let abort = std::mem::replace(&mut self.abort, left);
-        let around = std::mem::replace(&mut self.inputs, inputs);
-        let (producers, call) = map.child.call();
-        for step in producers {
-            text.push_str(&self.step(step, call.at, depth + 1, false));
-        }
-        let made = self.wired(call);
-        self.inputs = around;
-        self.abort = abort;
+        let made = self.child_call(&map.child, inputs, &output, &mut text, depth + 1);
         let given = match &form.gives {
             // MAP-10: it runs, and has no entry with a value.
             None => format!("{tab}{made};\n{tab}wiring.silent::<()>()\n"),
@@ -217,6 +207,34 @@ impl Writer<'_> {
         };
         let _ = write!(text, "{given}{}}}", indent(depth));
         text
+    }
+
+    /// The call that `child` ends in, in a closure that gives a wire of a `result`: a
+    /// member of a `map` or a step of a `reduce`. `inputs` are the names of what the child
+    /// takes. What it makes before the call goes to `text`, at `depth`.
+    pub(super) fn child_call(
+        &mut self,
+        child: &Graph,
+        inputs: Vec<String>,
+        result: &str,
+        text: &mut String,
+        depth: usize,
+    ) -> String {
+        // A failure in the child leaves its closure (ERR-17).
+        let left = format!("return wiring.silent::<{result}>();");
+        let abort = std::mem::replace(&mut self.abort, left);
+        let around = std::mem::replace(&mut self.inputs, inputs);
+        // The child numbers its connections from zero again.
+        let temps = self.borrowed_temps.clone();
+        let (producers, call) = child.call();
+        for step in producers {
+            text.push_str(&self.step(step, call.at, depth, false));
+        }
+        let made = self.wired(call);
+        self.borrowed_temps = temps;
+        self.inputs = around;
+        self.abort = abort;
+        made
     }
 
     /// FN-14, FN-17: the call of an anonymous function that wires a graph. Its Rust

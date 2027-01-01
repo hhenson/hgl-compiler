@@ -49,6 +49,7 @@ mod lifted;
 mod list_traces;
 mod map_forms;
 mod maps;
+mod reductions;
 mod structs;
 mod test_body;
 
@@ -551,7 +552,7 @@ impl<'a> Writer<'a> {
             Step::Each(each) => return self.each(each, depth, ends),
             Step::Refused { error, .. } => self.refuse(error),
             Step::KeyedMap(map) => return self.keyed_map(map, depth, ends),
-            Step::Reduction(_) => self.decline(at, "a `reduce`"),
+            Step::Reduction(fold) => return self.reduction(fold, depth, ends),
             Step::Selection(selection) => return self.selection(selection, depth, ends),
             Step::Choice(choice) => return self.choice(choice, depth, ends),
             Step::Block(block) => return self.block(block, depth, ends),
@@ -726,6 +727,13 @@ impl<'a> Writer<'a> {
         let Some((module, declaration)) = call.callee.declaration() else {
             return self.anonymous_call(call, at);
         };
+        // RED-9: core's own fold over a list of a fixed size. It is a candidate of an
+        // operator, and no other one is written here.
+        if let Some(fold) = &call.fold
+            && let Some(made) = self.fixed_fold(fold, call, at)
+        {
+            return made;
+        }
         let declared = &program.modules[module].declarations[declaration];
         if declared.kind != DeclarationKind::Function(Role::Temporal) {
             self.piece
