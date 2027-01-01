@@ -4232,6 +4232,91 @@ fn a_failed_field_is_a_constant_failure() {
     }
 }
 
+/// GEN-5h, NUM-2, UNIT-13: an operation inside another is asked for no type,
+/// so its integer literals stay `i64` beside an `f64`, and a generic argument
+/// has the value that the constant has when it is read.
+#[test]
+fn an_integer_operation_beside_a_float_keeps_its_integers() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const TICKS: f64 = 1e-9\n",
+            "const D: f64 = (1735689600000000001 - 1735689600000000000) * TICKS\n",
+            "const fn d(x: FBox<D>) -> FBox<1e-9> => x\n",
+            "const E: f64 = (1735689600000000001 - 1735689600000000000) // 0.5\n",
+            "const fn e(x: FBox<E>) -> FBox<2.0> => x\n",
+            "const F: f64 = 3.0 % (9007199254740993 - 9007199254740991)\n",
+            "const fn f(x: FBox<F>) -> FBox<1.0> => x\n",
+            "const G: f64 = -(9007199254740993 - 9007199254740992) + 0.5\n",
+            "const fn g(x: FBox<G>) -> FBox<-0.5> => x\n",
+            "const H: f64 = 9007199254740993 - 9007199254740992 + 1\n",
+            "const fn h(x: FBox<H>) -> FBox<2.0> => x\n",
+            "const I: f64 = 1 + (9007199254740993 - 9007199254740992)\n",
+            "const fn i(x: FBox<I>) -> FBox<2.0> => x\n",
+            "const J: f64 = 1 // 2\n",
+            "const fn j(x: FBox<J>) -> FBox<0.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// UNIT-13, ERR-9, NUM-12: two `i64` divided by zero fail beside an `f64`
+/// too.
+#[test]
+fn an_integer_division_by_zero_beside_a_float_fails() {
+    expect(
+        concat!(
+            "const TICKS: f64 = 1e-9\n",
+            "const A: f64 = (1 // 0) * TICKS\n",
+            "const B: f64 = TICKS + 1 % 0\n",
+            "const C: f64 = (1 // 0) // TICKS\n",
+            "const D: f64 = 1.0 // 0\n",
+        ),
+        &[
+            "3 constant.failure",
+            "4 constant.failure",
+            "5 constant.failure",
+        ],
+    );
+}
+
+/// UNIT-13, ERR-9, EXPR-2: the whole operand of a read of a part, and of
+/// `len`, is evaluated, so an entry that is not read can fail the constant.
+#[test]
+fn an_unread_part_that_fails_is_a_constant_failure() {
+    let shared = "struct P {\n    a: i64\n    b: i64\n    c: i64 = 3\n}\n";
+    for failing in [
+        "[1 // 0, 7][-1]",
+        "(1 // 0, 7)[1]",
+        "P(a: 1 // 0, b: 7, c: 1).b",
+        "P(a: 1 // 0, b: 7).b",
+        "{1: 1 // 0, 2: 7}[2]",
+        "[[1 // 0], [7]][1][0]",
+        "[7, 8][1 // 0]",
+        "len([1, 1 // 0])",
+        "1 + len([[1], [1 // 0]])",
+    ] {
+        expect(
+            &format!("{shared}const X: i64 = {failing}\n"),
+            &["7 constant.failure"],
+        );
+    }
+    for sound in [
+        "[1 // 1, 7][-1]",
+        "P(a: 1, b: 7).b",
+        "{1: 1, 2: 7}[2]",
+        "len([1, 2])",
+    ] {
+        expect(&format!("{shared}const X: i64 = {sound}\n"), &[]);
+    }
+    // EXPR-6: what a connective skips is not evaluated.
+    expect(
+        "const X: bool = false && [1 // 0, 7][1] == 7\n\
+         const Y: bool = true || len([1 // 0]) == 1\n",
+        &[],
+    );
+}
+
 /// UNIT-13: retaining the shared name keeps the constant graph linear.
 #[test]
 fn repeated_struct_fields_share_a_named_constant() {

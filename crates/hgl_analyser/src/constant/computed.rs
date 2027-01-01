@@ -1051,7 +1051,12 @@ type Omitted<'a> = (Location, Type, At<'a>);
 /// What the call `at` of a value function comes to, where `scope` follows
 /// calls. [`Fault::NotConstant`] for any other.
 pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
-    let (function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
+    let Some((function, inputs)) = Function::called(at, scope) else {
+        return match length_fails(at, scope) {
+            true => Ok(failure(Some(&Type::Scalar(Scalar::I64)))),
+            false => Err(Fault::NotConstant),
+        };
+    };
     let result = function
         .type_of(function.body.root(Slot::Result), scope)
         .ok_or(Fault::NotConstant)?;
@@ -1068,6 +1073,27 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
             .transpose()?;
         Ok((ty, read))
     })
+}
+
+/// UNIT-13, ERR-9: whether `at` is a call of core's `len` whose argument fails.
+/// The function is native, and is not followed, but EXPR-2 evaluates the
+/// argument first. Its parameter is of any collection (COLL-1), and so gives
+/// the literals in the argument no type.
+fn length_fails(at: At, scope: &Scope) -> bool {
+    let Some(NamedCall {
+        id: (module, declaration),
+        inputs: [input],
+        ..
+    }) = named_call(at, scope)
+    else {
+        return false;
+    };
+    let program = scope.program;
+    let declared = &program.modules[module].declarations[declaration];
+    program.core() == Some(module)
+        && declared.kind == DeclarationKind::Operator
+        && declared.name == "len"
+        && parts::fails_where_written(at.to(input.value), None, scope)
 }
 
 /// Bind the explicit and omitted parameters and charge the same budget

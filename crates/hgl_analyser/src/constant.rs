@@ -3708,7 +3708,8 @@ impl NumericHint {
 /// GEN-5h, NUM-2: choose the hints before reading either operand.
 /// R3 keeps a literal integer beside a float, including a symbolic one.
 /// R7 widens both literals when two integers would give the wrong result
-/// type. True division already gives f64 for two integers.
+/// type. True division already gives f64 for two integers. Core has the mixed
+/// candidates of `//` and `%` too, so they are read as `+` is.
 fn operand_hints(
     operator: BinaryOperator,
     expected: Option<&Type>,
@@ -3717,17 +3718,24 @@ fn operand_hints(
     scope: &Scope,
 ) -> [NumericHint; 2] {
     use BinaryOperator as Op;
-    use NumericHint::{Float, Plain};
+    use NumericHint::Plain;
     if !expected.is_some_and(is_float) {
         return [Plain; 2];
     }
     match operator {
-        Op::Add | Op::Subtract | Op::Multiply => {
-            let a = operand_type(left, scope);
-            let b = operand_type(right, scope);
-            [a.hint(&b), b.hint(&a)]
+        Op::Add | Op::Subtract | Op::Multiply | Op::FloorDivide | Op::Modulo => {
+            let (a, b) = (arm_expression(left, scope), arm_expression(right, scope));
+            // GEN-5: an operation inside another is an operand, and is asked
+            // for no type: `(1 - 2) * 0.5` is an `i64` beside an `f64`.
+            let hint = |at: At, own: &OperandType, peer: &OperandType| {
+                if numeric_base(at).form() == WrittenForm::Binary {
+                    Plain
+                } else {
+                    own.hint(peer)
+                }
+            };
+            [hint(left, &a, &b), hint(right, &b, &a)]
         }
-        Op::FloorDivide | Op::Modulo => [Float; 2],
         _ => [Plain; 2],
     }
 }

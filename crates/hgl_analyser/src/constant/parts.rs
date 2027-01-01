@@ -375,6 +375,14 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         base = inner;
     }
     if !matches!(base.form(), WrittenForm::Name | WrittenForm::NamedType) {
+        // UNIT-13, ERR-9: what is written in place is evaluated whole before
+        // a part of it is taken, so an entry that is not read can fail it.
+        if steps.iter().any(Step::fails) || fails_where_written(base, None, scope) {
+            return Ok(Typed {
+                failed: true,
+                ..Typed::unevaluated(None)
+            });
+        }
         return Err(Fault::NotConstant);
     }
     // A local, a parameter and a function are no constant.
@@ -464,6 +472,43 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         ConstantValue::Unevaluated => Err(Fault::NotConstant),
         held => Ok(projected(Typed::of(held, Some(ty)))),
     }
+}
+
+/// Whether evaluating `at`, written in a place of the type `expected`, fails
+/// (ERR-9). Each entry and field that it writes is looked at by itself, so one
+/// that is not worked out here hides no failure of another. A field whose type
+/// is not known is not judged: the type says what its literals are (EXPR-5).
+pub(super) fn fails_where_written(at: At, expected: Option<&Type>, scope: &Scope) -> bool {
+    let at = constructor(at.to(walk::ungrouped(at.body, at.used)));
+    if let Some(fields) = constructed_fields(at, expected, scope) {
+        return fields
+            .into_iter()
+            .any(|(field, ty)| ty.is_some_and(|ty| fails_where_written(field, Some(&ty), scope)));
+    }
+    if let Some(entries) = elements(at, expected) {
+        return entries
+            .into_iter()
+            .any(|(entry, ty)| fails_where_written(entry, ty.as_ref(), scope));
+    }
+    if matches!(
+        at.term(),
+        Term::Apply {
+            head: Head::Primitive(Primitive::Aggregate(_)),
+            ..
+        }
+    ) {
+        return written_inputs(at).into_iter().any(|input| {
+            let entry = at.to(input.value);
+            // EXPR-9: an entry of a dictionary is its key and its value.
+            match (operand(entry, Operand::Key), operand(entry, Operand::Value)) {
+                (Some(key), Some(given)) => [key, given]
+                    .into_iter()
+                    .any(|side| fails_where_written(entry.to(side.value), None, scope)),
+                _ => fails_where_written(entry, None, scope),
+            }
+        });
+    }
+    value(at, expected, scope).is_ok_and(|read| read.failed)
 }
 
 /// The type of what `steps`, the last first, take of a value whose place has

@@ -1,0 +1,21 @@
+module demo.constant_operands
+
+# GEN-5h, NUM-2, UNIT-13: a constant has one value, read by its name and
+# given to a generic parameter. The differences are of integers past 2^53.
+const TICKS: f64 = 1e-9
+const SPAN: f64 = (1735689600000000001 - 1735689600000000000) * TICKS
+const FLOOR: f64 = (1735689600000000001 - 1735689600000000000) // TICKS
+const REST: f64 = 3.0 % (9007199254740993 - 9007199254740991)
+const CHAIN: f64 = 9007199254740993 - 9007199254740992 + 1
+
+const fn given<const N: f64>() -> f64 => N
+
+test a_constant_is_the_same_as_a_generic_argument {
+    assert SPAN == 1e-9
+    assert given<SPAN>() == SPAN
+    assert given<FLOOR>() == FLOOR
+    assert REST == 1.0
+    assert given<REST>() == REST
+    assert CHAIN == 2.0
+    assert given<CHAIN>() == CHAIN
+}
