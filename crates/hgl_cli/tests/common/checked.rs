@@ -1065,6 +1065,62 @@ pub fn run_sources(checked: &Checked, scratch: &Path) -> Vec<String> {
     )]
 }
 
+/// Runs the tests called `names` in `files`, paths in the sources of
+/// `checked`, in a copy, and gives each that did not pass. The commands of
+/// the document are not run. One of a source that the release cannot run yet
+/// is to be declined.
+pub fn run_tests(
+    checked: &Checked,
+    scratch: &Path,
+    files: &[PathBuf],
+    names: &[&str],
+) -> Vec<String> {
+    copy_directory(&checked.sources, scratch);
+    let mut command = Process::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"));
+    command.args(["test", ".", "--target", "hgraph"]);
+    for file in files {
+        command.arg("--test-path").arg(file);
+    }
+    for name in names {
+        command.args(["--test", name]);
+    }
+    let ran = command
+        .current_dir(scratch)
+        .output()
+        .expect("the hgl binary runs");
+    let output = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    let problems = unmet_tests(&output, names);
+    if problems.is_empty() {
+        return problems;
+    }
+    vec![format!(
+        "{}: {}\n{output}{}",
+        checked.name(),
+        problems.join("\n"),
+        String::from_utf8_lossy(&ran.stderr)
+    )]
+}
+
+/// What `output`, which `hgl test --target hgraph` prints, lacks of a pass of
+/// each test in `names`, and each failure in it.
+pub fn unmet_tests(output: &str, names: &[&str]) -> Vec<String> {
+    let met = |name: &str| {
+        output.lines().any(|line| {
+            let declined = line.starts_with("not run  executable ");
+            (line.starts_with("passed ") || declined && line.contains(&format!(".{NOT_YET}")))
+                && line.ends_with(&format!("::{name}"))
+        })
+    };
+    let failed = output.lines().filter(|line| line.starts_with("FAILED"));
+    failed
+        .map(|line| format!("`{line}`: it is to pass"))
+        .chain(
+            (names.iter().filter(|name| !met(name)))
+                .map(|name| format!("the test `{name}` did not pass")),
+        )
+        .collect()
+}
+
 /// The lines of `output`, what `hgl test --target hgraph` prints, that
 /// [`run_sources`] does not expect.
 pub fn unexpected_results(output: &str) -> Vec<String> {

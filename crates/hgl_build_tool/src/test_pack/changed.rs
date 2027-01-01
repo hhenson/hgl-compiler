@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
 
-use super::{Harness, HarnessResult, Pack, Program, Report, Result, children, relocate, step_jobs};
+use super::{
+    Harness, HarnessResult, Pack, Program, Report, Result, children, documents, relocate, step_jobs,
+};
 
 mod runner;
 
@@ -170,7 +172,7 @@ fn changed_files(
     Ok(files)
 }
 
-fn added_lines(patch: &[u8]) -> Result<Vec<RangeInclusive<usize>>> {
+pub(super) fn added_lines(patch: &[u8]) -> Result<Vec<RangeInclusive<usize>>> {
     let mut lines = Vec::new();
     // Zero-context hunks describe exactly the lines written on the HEAD side.
     for header in patch
@@ -428,7 +430,7 @@ pub(super) fn pack_cases(
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let files = changed_files(&diff, source, |path| {
+    let patch = |path: &Path| -> Result<Vec<u8>> {
         let patch = crate::output(
             Command::new("git")
                 .args([
@@ -447,7 +449,9 @@ pub(super) fn pack_cases(
                 .arg(path),
         )?;
         Ok(patch.stdout)
-    })?;
+    };
+    let files = changed_files(&diff, source, patch)?;
+    documents::pack(tree, source, &diff, patch)?;
     pack_cases_for_diff(tree, source, pack, &diff, &files)
 }
 

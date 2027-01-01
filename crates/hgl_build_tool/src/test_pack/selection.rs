@@ -67,7 +67,7 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
     // checked documents independent of that overlap if the list checks move.
     let run_by_sdk: [&[u8]; 3] = [
         b"crates/hgl_cli/tests/hgraph/fixtures/",
-        b"docs/cheat-sheet",
+        b"docs/cheat-sheet/",
         b"examples/",
     ];
     if diff

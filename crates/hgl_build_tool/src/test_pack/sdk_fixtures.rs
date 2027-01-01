@@ -1,8 +1,8 @@
 //! Run the SDK fixtures that a change adds or edits (#4478), each through
 //! its suite of the SDK harness. A Ready run has a short time limit. The
 //! landing gate's lists hold most suites, and `--landing` runs the changed
-//! fixtures of the others there. A checked document whose page or sources
-//! change is run too, through its own test of the harness (#5295).
+//! fixtures of the others there. The tests that a change adds or edits in a
+//! checked document run after them, through the document's test (#5295).
 
 use std::collections::{BTreeSet, VecDeque};
 use std::env;
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
 
-use super::{Harness, Pack, Program, Report, changed, checked, children, sdk_harness};
+use super::{Harness, Pack, Program, Report, changed, checked, children, documents, sdk_harness};
 use crate::{
     Result,
     packed::{self, timing},
@@ -36,6 +36,10 @@ const FILE: &str = "HGL_FIXTURE_FILE";
 const FILES: &str = "HGL_FIXTURE_FILES";
 /// Where a batch reports fixtures that need separate harnesses.
 const ISOLATED: &str = "HGL_FIXTURE_ISOLATED";
+/// The variables by which a test of `hgraph/documents.rs` runs some tests of
+/// its document: a path list of sources, and names with commas between them.
+const DOCUMENT_FILES: &str = "HGL_DOCUMENT_FILES";
+const DOCUMENT_TESTS: &str = "HGL_DOCUMENT_TESTS";
 
 /// The fixture beside the suites' folders, and its own test, which expects
 /// some of its cases to fail.
@@ -43,37 +47,6 @@ const ALONE: (&str, &str) = (
     "demo.nullable_delta_expectations.hgl",
     "nullable_delta_expectations::nullable_delta_expectations_run_on_the_sdk",
 );
-
-/// The cheat sheet, its sources, and its test of `hgraph/documents.rs`.
-const CHEAT_SHEET: (&str, &str, &str) = (
-    "docs/cheat-sheet.md",
-    "docs/cheat-sheet",
-    "documents::the_cheat_sheet_runs_as_shown",
-);
-
-/// The checked document that `path` is part of: an example's README, or the
-/// cheat sheet. A release note is not among them: its steps run every suite.
-fn document_of(path: &Path) -> Option<PathBuf> {
-    if path == Path::new(CHEAT_SHEET.0) || path.starts_with(CHEAT_SHEET.1) {
-        return Some(CHEAT_SHEET.0.into());
-    }
-    let mut parts = path.strip_prefix("examples").ok()?.iter();
-    let example = parts.next()?;
-    // A file beside the examples, such as their index, is of none.
-    parts.next()?;
-    Some(Path::new("examples").join(example).join("README.md"))
-}
-
-/// The test of `hgraph/documents.rs` that runs `document`, a path that
-/// [`document_of`] gives.
-fn document_test(document: &Path) -> Option<String> {
-    if document == Path::new(CHEAT_SHEET.0) {
-        return Some(CHEAT_SHEET.2.into());
-    }
-    let example = document.strip_prefix("examples").ok()?.parent()?.to_str()?;
-    let example = example.replace('-', "_");
-    Some(format!("documents::the_{example}_example_runs_as_shown"))
-}
 
 /// Whether an entry of this step is a checked document. A fixture is an HGL file.
 fn is_document(path: &Path) -> bool {
@@ -99,28 +72,21 @@ struct Case {
     file: Option<PathBuf>,
 }
 
-/// The changed fixtures that the tree still has, by their paths in [`FIXTURES`],
-/// and the checked documents that it still has of which a file changed.
+/// The changed fixtures that the tree still has, by their paths in [`FIXTURES`].
 fn changed_fixtures(tree: &Path, diff: &[u8]) -> BTreeSet<PathBuf> {
-    let paths = || {
-        diff.split(|&byte| byte == 0)
-            .map(|entry| Path::new(OsStr::from_bytes(entry)))
-    };
-    let fixtures = paths()
+    diff.split(|&byte| byte == 0)
+        .map(|entry| Path::new(OsStr::from_bytes(entry)))
         .filter(|path| path.extension() == Some(OsStr::new("hgl")) && tree.join(path).is_file())
         .filter_map(|path| path.strip_prefix(FIXTURES).ok())
-        .map(Path::to_owned);
-    let documents = paths()
-        .filter_map(document_of)
-        .filter(|document| tree.join(document).is_file());
-    fixtures.chain(documents).collect()
+        .map(Path::to_owned)
+        .collect()
 }
 
 /// The nearest folder above `fixture` that is a suite runs it. A suite's
 /// test is named by its folder, with `_` for `/`. A document has its own test.
 fn suite_case(fixture: &Path, tests: &BTreeSet<String>) -> Option<Case> {
     if is_document(fixture) {
-        let test = document_test(fixture)?;
+        let test = documents::harness_test(fixture)?;
         return tests.contains(&test).then_some(Case { test, file: None });
     }
     if fixture == Path::new(ALONE.0) {
@@ -216,7 +182,8 @@ fn gate_tests(tree: &Path) -> Result<BTreeSet<String>> {
     Ok(tests)
 }
 
-/// The fixtures for this run, from the pack's comparison. Without one a
+/// The fixtures for this run, and the documents with a changed test, from
+/// the pack's comparison. Without one a
 /// Ready run says so and passes. The landing gate fails, for no later step
 /// would run what it leaves out.
 fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
@@ -228,6 +195,7 @@ fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
         return Ok(BTreeSet::new());
     };
     let mut fixtures = changed_fixtures(tree, &diff);
+    fixtures.extend(documents::read(tree)?.into_keys());
     if landing {
         let gate = gate_tests(tree)?;
         fixtures.retain(|fixture| suite_case(fixture, &gate).is_none());
@@ -294,6 +262,7 @@ fn run_fixtures(
         .transpose()?;
     let launcher = env::current_exe()?;
     let tests = listed(tree, program, expired)?;
+    let documents = documents::read(tree)?;
     let report = Report::default();
     let outcome = run_in_time(
         tree,
@@ -322,6 +291,17 @@ fn run_fixtures(
                     command.env(FILES, files).env(ISOLATED, &isolated);
                 } else if let Some(file) = &case.file {
                     command.env(FILE, file);
+                }
+                let changed = documents.iter().find(|(document, _)| {
+                    documents::harness_test(document).as_ref() == Some(&case.test)
+                });
+                if let Some((_, changed)) = changed {
+                    let names: Vec<_> = changed.names.iter().map(String::as_str).collect();
+                    // Git's paths of the workspace's sources hold no separator.
+                    let files = env::join_paths(&changed.files).expect("a path list of sources");
+                    command
+                        .env(DOCUMENT_FILES, files)
+                        .env(DOCUMENT_TESTS, names.join(","));
                 }
                 if let Some(store) = &store {
                     command
@@ -409,7 +389,10 @@ fn run_in_time<W: Write>(
     out: &mut W,
 ) -> Result<Outcome> {
     let mut outcome = Outcome::default();
-    let mut pending = fixtures.iter().peekable();
+    // A document builds its whole program: no fixture waits for one.
+    let (documents, fixtures): (Vec<_>, Vec<_>) =
+        fixtures.iter().partition(|path| is_document(path));
+    let mut pending = fixtures.into_iter().chain(documents).peekable();
     let mut queued = VecDeque::<(Vec<PathBuf>, Vec<Case>)>::new();
     loop {
         if queued.is_empty() {
@@ -556,6 +539,10 @@ if [ "$1" = --list ]; then
     exit 0
 fi
 test "$1 $2 $4" = '--ignored --exact --' || exit 2
+if [ -n "$HGL_DOCUMENT_TESTS" ]; then
+    echo "$5 $HGL_DOCUMENT_FILES $HGL_DOCUMENT_TESTS" >> "$HGL_TEST_ROOT/ran"
+    exit 0
+fi
 echo "$5 ${HGL_FIXTURE_FILES:-$HGL_FIXTURE_FILE}" >> "$HGL_TEST_ROOT/ran"
 if [ -n "$HGL_FIXTURE_ISOLATED" ]; then
     echo '[]' > "$HGL_FIXTURE_ISOLATED"
@@ -609,66 +596,41 @@ esac
         Ok(())
     }
 
-    /// #5295: a page or a source of a checked document selects the document,
-    /// once. An index, a release note and a document that is gone select none.
+    /// #5295: the changed tests of a document run through the document's own
+    /// test, after the fixtures, so that none of those waits for a document.
     #[test]
-    fn a_changed_source_selects_its_checked_document() -> Result<()> {
-        let (root, program) = pack(&[("calls/one.hgl", PASSES)])?;
+    fn the_changed_tests_of_a_document_run_after_the_fixtures() -> Result<()> {
+        let fixtures = [("full/graph/two.hgl", PASSES)];
+        let (root, program) = pack(&fixtures)?;
         let tree = root.path();
-        for document in ["docs/cheat-sheet.md", "examples/two-words/README.md"] {
-            let path = tree.join(document);
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(path, "")?;
-        }
-        let diff = b"docs/cheat-sheet/values.hgl\0docs/cheat-sheet/values.md\0\
-                     examples/two-words/src/main.hgl\0examples/README.md\0\
-                     examples/gone/main.hgl\0docs/releases/1.md\0docs/examples.md\0";
-        let documents = changed_fixtures(tree, diff);
-        assert_eq!(
-            documents,
-            all(&[
-                ("docs/cheat-sheet.md", ""),
-                ("examples/two-words/README.md", "")
-            ])
-        );
-        let out = &mut Vec::new();
-        assert_eq!(
-            run_fixtures(tree, &program, &documents, LIMITS[0], false, out)?,
-            1
-        );
+        fs::write(
+            tree.join("target/debug/changed-test-cases.json"),
+            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+        )?;
+        fs::write(
+            tree.join("target/debug/changed-test-paths"),
+            format!("{FIXTURES}/full/graph/two.hgl\0docs/cheat-sheet/values.hgl\0"),
+        )?;
+        fs::write(
+            tree.join("target/debug/changed-document-tests.json"),
+            r#"{"docs/cheat-sheet.md":{"files":["values.hgl"],"names":["a","b"]},
+                "examples/two-words/README.md":{"files":["main.hgl"],"names":["c"]}}"#,
+        )?;
+        let chosen = selected(tree, false)?;
+        assert_eq!(chosen.len(), 3);
+        let out = &mut Vec::<u8>::new();
+        let code = run_fixtures(tree, &program, &chosen, LIMITS[0], false, out)?;
         // The stand-in lists the cheat sheet's test, and none for the example.
+        assert_eq!(code, 1);
         assert_eq!(
             fs::read_to_string(tree.join("ran"))?,
-            "documents::the_cheat_sheet_runs_as_shown \n"
+            "fixtures::full_graph two.hgl\n\
+             documents::the_cheat_sheet_runs_as_shown values.hgl a,b\n"
         );
         let log = String::from_utf8_lossy(out);
-        assert!(log.contains("docs/cheat-sheet.md took"), "{log}");
-        assert!(
-            log.contains("error: examples/two-words/README.md has no test"),
-            "{log}"
-        );
+        let missing = "error: examples/two-words/README.md has no test";
+        assert!(log.contains(missing), "{log}");
         Ok(())
-    }
-
-    /// [`document_test`] finds the test of each document but the release notes.
-    #[test]
-    fn each_document_test_is_named_by_its_document() {
-        let mut documents = 0;
-        for line in include_str!("../../../hgl_cli/tests/hgraph/documents.rs").lines() {
-            let Some((test, document)) = line
-                .trim()
-                .strip_suffix("\";")
-                .and_then(|entry| entry.split_once(": \""))
-                .filter(|(_, document)| !document.starts_with("docs/releases/"))
-            else {
-                continue;
-            };
-            let document = Path::new(document);
-            assert_eq!(document_of(document).as_deref(), Some(document));
-            assert_eq!(document_test(document), Some(format!("documents::{test}")));
-            documents += 1;
-        }
-        assert!(documents > 1, "no document");
     }
 
     #[test]
