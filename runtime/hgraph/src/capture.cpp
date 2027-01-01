@@ -75,6 +75,11 @@ struct Attempt {
     bool designated = false;
     // The final designation, read while the part still owns its nodes.
     EndedEndpoint end;
+    // What `designation` names, read as the part returned it. A branch that
+    // gave it can be gone when the part fails.
+    EndedEndpoint returned;
+    // CTRL-6: when the selection that gives the result last matched no case.
+    hgraph::DateTime unmatched_at = hgraph::MIN_DT;
     std::optional<hgraph::NodePtr> reader;
     std::optional<hgraph::NodePtr> holder;
     // The node in the restart host that chooses the part its switch runs.
@@ -162,6 +167,31 @@ EndedEndpoint ended_endpoint(const hgraph::TimeSeriesReference& reference, const
     return end;
 }
 
+/// Whether `reference` names nothing that holds a value, as the result of a
+/// selection does once it has left its branch for one that matches no case.
+bool names_nothing(const hgraph::TimeSeriesReference& reference, const void* graph_data, hgraph::DateTime now) {
+    if (reference.is_non_peered()) {
+        return std::ranges::any_of(reference.items(), [&](const auto& item) {
+            return names_nothing(item, graph_data, now);
+        });
+    }
+    if (!reference.is_peered()) {
+        return true;
+    }
+    const auto target = reference.target_output().view(now);
+    return !target.bound() || (!target.valid() && produced_inside(target.owner_node(), graph_data));
+}
+
+/// `end`, where each endpoint of the part's own leaves the value it gave. Its
+/// branch has stopped, and that withdraws nothing (ERR-8.5).
+EndedEndpoint keeping_values(EndedEndpoint end) {
+    end.valued = true;
+    for (auto& part : end.parts) {
+        part = keeping_values(std::move(part));
+    }
+    return end;
+}
+
 void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now) {
     // ERR-8, ERR-17: only a failure of an evaluation gets here, as
     // `evaluate_part` lets those of a start or a stop out. The phase in the
@@ -189,7 +219,16 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
             const auto returned = hgraph::NodeView{*attempt.reader}.input(now).indexed_child_at(0);
             const auto held = hgraph::NodeView{*attempt.holder}.output(now);
             attempt.end = EndedEndpoint{};
-            if (returned.valid()) {
+            if (attempt.unmatched_at == now &&
+                (!returned.valid() ||
+                 names_nothing(returned.value().checked_as<hgraph::TimeSeriesReference>(), part->view().data(), now))) {
+                // ERR-8.5, CTRL-6: the switch left its branch and then failed, so
+                // nothing took the place of the result. The designation held
+                // stays, and `.value` goes on with what it observed.
+                if (attempt.designated) {
+                    attempt.end = keeping_values(attempt.returned);
+                }
+            } else if (returned.valid()) {
                 // ERR-8.5: a withdrawal must clear the copy (END-4). Losing a
                 // local target at teardown must leave the copy intact.
                 const auto value = returned.value();
@@ -422,20 +461,27 @@ bool host_sampled(const hgraph::NodeView& host, hgraph::DateTime now) {
     return false;
 }
 
+/// The attempt whose part is `graph`, a child of `parent`, or null.
+Attempt* attempt_of_part(const hgraph::GraphView& graph, const hgraph::GraphView& parent, hgraph::DateTime now) {
+    if (graph.node_count() == 0) {
+        return nullptr;
+    }
+    const auto selector = find_selector(parent, now);
+    if (!selector.valid()) {
+        return nullptr;
+    }
+    auto& attempt = Attempt::of(selector);
+    return attempt.part == graph.node_at(0).graph_value() ? &attempt : nullptr;
+}
+
 /// Carry the sample through inner captures started in the cycle in which the
 /// outer part sampled, including branches first selected during evaluation.
 const void* enclosing_sample(hgraph::GraphView graph, hgraph::DateTime now) {
     while (graph.parent_kind() == hgraph::GraphParentKind::Nested) {
         auto parent = graph.as_nested().parent_node().graph();
-        if (graph.node_count() != 0) {
-            const auto selector = find_selector(parent, now);
-            if (selector.valid()) {
-                const auto& attempt = Attempt::of(selector);
-                if (attempt.sampled_at == now &&
-                    attempt.part == graph.node_at(0).graph_value()) {
-                    return graph.data();
-                }
-            }
+        const auto* attempt = attempt_of_part(graph, parent, now);
+        if (attempt && attempt->sampled_at == now) {
+            return graph.data();
         }
         graph = std::move(parent);
     }
@@ -458,6 +504,26 @@ bool produced_inside(hgraph::NodeView producer, const void* graph_data) {
 
 } // namespace
 
+void note_unmatched(const hgraph::NodeView& failing, hgraph::DateTime now) {
+    if (CaptureRun::active && !CaptureRun::active->needed) {
+        return;
+    }
+    // The nearest part takes the failure (ERR-8.2).
+    auto graph = failing.graph();
+    while (graph.parent_kind() == hgraph::GraphParentKind::Nested) {
+        auto parent = graph.as_nested().parent_node().graph();
+        if (auto* attempt = attempt_of_part(graph, parent, now)) {
+            if (attempt->reader &&
+                is_in_selection_read(
+                    failing, hgraph::NodeView{*attempt->reader}.input(now).indexed_child_at(0), now)) {
+                attempt->unmatched_at = now;
+            }
+            return;
+        }
+        graph = std::move(parent);
+    }
+}
+
 void returns_designation(const hgraph::NodeView& reader, hgraph::DateTime now) {
     const auto boundary = reader.graph().as_nested().parent_node();
     auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
@@ -473,6 +539,7 @@ void return_designation(const hgraph::NodeView& reader, std::optional<hgraph::Ti
         return;
     }
     attempt.designated = found.has_value();
+    attempt.returned = found ? ended_endpoint(*found, reader.graph().data(), now) : EndedEndpoint{};
     attempt.designation = std::move(found);
     // The holder is wired out where nothing reads the designation.
     if (attempt.holder) {

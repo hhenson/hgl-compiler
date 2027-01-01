@@ -36,6 +36,10 @@ hgraph: partial
   leaves the outside observation in place until the successor has a value.
   Its first publication takes precedence over a simultaneous endpoint tick
   (CTRL-13, `review.capture_results`).
+- A switch whose selector then matches no case leaves what its last branch gave:
+  an outside endpoint goes on, and a value of the part's own stays (CTRL-6, #5887).
+  An ordinary argument that the part returns with no selection and no `ref` is not
+  observed through a reference, so `.value` keeps its last value (#4492).
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside

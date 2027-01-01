@@ -358,6 +358,18 @@ bool withdrawn_this_cycle(const hgraph::TSOutputView& source) {
            selected_of(owner).withdrawn_at == source.evaluation_time();
 }
 
+bool is_in_selection_read(const hgraph::NodeView& node, const hgraph::TSInputView& reader, hgraph::DateTime now) {
+    const auto source = reader.bound_output();
+    if (!source.bound()) {
+        return false;
+    }
+    auto selection = source.owner_node();
+    if (selection.valid() && is_named(selection.schema(), selected_result_name)) {
+        selection = selection.input(now).indexed_child_at(selection_input).bound_output().owner_node();
+    }
+    return selection.valid() && is_made_in(hgraph::NodeView{node.pointer()}, selection.pointer());
+}
+
 void note_held(const hgraph::TSOutputView& output) {
     if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {
         note_link_held(*link, output.evaluation_time(), true);
