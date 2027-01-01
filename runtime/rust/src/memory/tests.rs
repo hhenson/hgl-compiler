@@ -674,7 +674,9 @@ fn readers_of<'p>(call: impl FnOnce(Job<'_, '_>) -> Flow<'p>) -> &'p [u32] {
     let mut cx = Cx::new(1, InstanceId(1), &mut hints, true);
     match call(Job::Run(frame.write(), &mut cx)) {
         Flow::Ran(readers) => readers,
-        Flow::Idle | Flow::Fail(_) | Flow::Waits => panic!("each of them answers with its readers"),
+        Flow::Idle | Flow::Keyed(_) | Flow::Fail(_) | Flow::Waits => {
+            panic!("each of them answers with its readers")
+        }
     }
 }
 

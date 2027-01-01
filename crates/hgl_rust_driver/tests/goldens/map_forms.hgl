@@ -129,4 +129,32 @@ test no_result {
     }
 }
 
-# eval-run: compiler, 7 tests: the other forms of `map`, by one record for both targets
+# MAP-2, TYPE-5: a tuple and a fixed list that all members share, each whole.
+fn scaled_by(x: f64, p: tuple<f64, bool>) -> f64 {
+    when valid(x) && valid(p[0]) && valid(p[1]) {
+        if p[1] { return x * p[0] }
+        return x
+    }
+}
+fn scale(xs: dict<str, f64>, p: tuple<f64, bool>) -> dict<str, f64> => map(scaled_by, xs, p)
+fn moved(x: f64, ends: list<f64, 2>) -> f64 {
+    when valid(x) && all_valid(ends) { return x - ends[0] + ends[1] }
+}
+fn offsets(xs: dict<str, f64>, ends: list<f64, 2>) -> dict<str, f64> => map(moved, xs, ends)
+test shared_parts {
+    assert eval scale([{"a": 2.0}, _], [(3.0, true), (3.0, false)]) == [{"a": 6.0}, {"a": 2.0}]
+    assert eval offsets([{"a": 5.0}, _], [[1.0, 2.0], delta<list<f64, 2>>(updated: {1: 4.0})]) == [{"a": 6.0}, {"a": 8.0}]
+}
+
+# MAP-5: four dictionaries, and three with explicit keys.
+fn sum_four(w: i64, x: i64, y: i64, z: i64) -> i64 => w + x + y + z
+fn sum4(ws: dict<str, i64>, xs: dict<str, i64>, ys: dict<str, i64>, zs: dict<str, i64>) -> dict<str, i64> =>
+    map(sum_four, ws, xs, ys, zs)
+fn selected(ks: set<str>, xs: dict<str, i64>, ys: dict<str, i64>, zs: dict<str, i64>) -> dict<str, i64> =>
+    map{keys: ks}(sum_of, xs, ys, zs)
+test four_at_once {
+    assert eval sum4([{"a": 1}], [{"a": 10}], [{"a": 100}], [{"a": 1000}, {"a": 2000}]) == [{"a": 1111}, {"a": 2111}]
+    assert eval selected([{"a",}], [{"a": 1, "b": 2}], [{"a": 10, "b": 20}], [{"a": 100, "b": 200}]) == [{"a": 111}]
+}
+
+# eval-run: compiler, 9 tests: the other forms of `map`, by one record for both targets

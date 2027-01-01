@@ -18,7 +18,7 @@
 //! What has no form is named, and the `map` is refused where it stands.
 
 use hgl_analyser::{Program, Type};
-use hgl_lower::wire::{Join, KeyedMap, MapSource};
+use hgl_lower::wire::{Join, KeyedMap, MapSource, Membership};
 
 use super::structs::struct_of;
 use super::{CMP, scalar_type};
@@ -152,7 +152,7 @@ impl<'m> Form<'m> {
             ));
         }
         Ok(Self {
-            join: join(map, split)?,
+            join: join(map)?,
             method: if map.positional {
                 "map_positions"
             } else {
@@ -165,21 +165,16 @@ impl<'m> Form<'m> {
     }
 }
 
-/// The engine's join of a `map` that splits so many connections (MAP-5).
-fn join(map: &KeyedMap, split: usize) -> Result<&'static str, String> {
-    let written = map.written_join();
-    let Some(written) = written else {
+/// The engine's name for what lowering says of the children (MAP-5).
+fn join(map: &KeyedMap) -> Result<&'static str, String> {
+    let Some(members) = map.membership() else {
         return Err("a `map` whose join is not known in the source".into());
     };
-    Ok(match written {
-        // The keys come first, and alone say which members there are. So does the only
-        // split, whatever the join.
-        _ if map.keys.is_some() => "Left",
-        _ if split == 1 => "Inner",
-        Join::Inner => "Inner",
-        // MAP-8: a member has an invalid input where a dictionary lacks its key.
-        Join::Outer => "Outer",
-        Join::Left => "Left",
+    Ok(match members {
+        // The keys are the first of the dictionaries that the engine is given.
+        Membership::Given | Membership::Joined(Join::Left) => "Left",
+        Membership::Only | Membership::Joined(Join::Inner) => "Inner",
+        Membership::Joined(Join::Outer) => "Outer",
     })
 }
 

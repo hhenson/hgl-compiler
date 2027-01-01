@@ -24,7 +24,8 @@ grows.
   ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
   [TIME-6][temporal]).
 - One calculation for each entry of a dictionary, with an input they all share
-  ([MAP-2][mapping]).
+  ([MAP-2][mapping]), and a join that keeps the entries of the first of two
+  ([MAP-5][mapping]).
 - A source that replays values a step apart ([SOURCE-1][sources],
   [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
@@ -450,6 +451,24 @@ const fn tick_label(price: i64) -> str =>
     if price > 100 { "high" } else { "regular" }
 ```
 
+A backup venue is of use while it shows the same market as the primary one.
+Either may withdraw its quote, which is then null. The comparison waits while
+a quote has only one of its sides, and two withdrawn quotes are equal
+([OPS-2][core-scalar], [FN-11][functions], [TIME-9][temporal]). It runs on
+hgraph.
+
+```hgl
+/** Whether two venues show the same market. A venue that withdraws its quote shows null. */
+export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == backup
+
+test two_venues_are_compared_once_their_quotes_are_whole {
+    assert eval same_market(
+        primary: [delta<Quote>(bid: 99.0), delta<Quote>(ask: 101.0), null, _],
+        backup:  [Quote(bid: 99.0, ask: 101.0), _, _, null],
+    ) == [_, true, false, true]
+}
+```
+
 A trade carries a size and an indication names a venue. Both carry a price.
 Each tick of `atomic<Mark>` supplies the whole trade or indication, so
 `marked_price` can read the price even as the source changes from one kind
@@ -518,6 +537,34 @@ test one_skew_moves_every_instrument {
         skew_bps: [50.0, _, 100.0, _],
     ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
           {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+}
+```
+
+A desk can also set a skew for one instrument. `.left` joins the mids with
+these skews: each instrument that has a mid has a price, and a skew for one
+that has none starts nothing ([MAP-5][mapping]). Until an instrument has a skew
+of its own, that input is not valid, and the price is the mid
+([MAP-8][mapping]). This runs on both targets too.
+
+```hgl
+# MAP-5, MAP-8: with `.left` the mids alone say which instruments have a price.
+/** A mid moved by the instrument's own skew, or as it is while there is none. */
+fn own_skew(mid: f64, skew_bps: f64) -> f64 {
+    when valid(mid) {
+        if valid(skew_bps) { return shifted(mid, skew_bps) }
+        return mid
+    }
+}
+
+/** The fair price of each instrument, by a skew of its own where the desk has set one. */
+export fn prices_by_own_skew(mids: dict<str, f64>, skews_bps: dict<str, f64>) -> dict<str, f64> =>
+    map{join: .left}(own_skew, mids, skews_bps)
+
+test an_instrument_without_a_skew_keeps_its_mid {
+    assert eval prices_by_own_skew(
+        mids:      [{"VOD": 100.0, "BP": 200.0}, _],
+        skews_bps: [{"VOD": 50.0, "XYZ": 10.0}, delta<dict<str, f64>>(updated: {"BP": 100.0})],
+    ) == [{"VOD": 100.5, "BP": 200.0}, delta<dict<str, f64>>(updated: {"BP": 202.0})]
 }
 ```
 

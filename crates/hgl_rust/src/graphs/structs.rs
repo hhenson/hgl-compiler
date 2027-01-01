@@ -357,8 +357,13 @@ impl Writer<'_> {
                 let Shape::List(_, length) = shape else {
                     return Err(PART);
                 };
-                let Some(Simple::Int(index)) = index.simple() else {
-                    return Err("a part of a connection at an index that is no literal");
+                let index = match index.simple() {
+                    Some(Simple::Int(index)) => index,
+                    // FN-3, CTRL-15: a value of the graph, such as the name of a loop.
+                    Some(Simple::Local(local)) => {
+                        return Ok(self.part_at(&base(), length, local, at));
+                    }
+                    _ => return Err("a part of a connection at an index that is no literal"),
                 };
                 let length = i64::try_from(length).map_err(|_| PART)?;
                 let place = if index < 0 { index + length } else { index };
@@ -369,6 +374,18 @@ impl Writer<'_> {
             }
             _ => Err(PART),
         }
+    }
+
+    /// EXPR-3, EXPR-7: the element of `of`, a list of `length` connections, at the index
+    /// that `local` holds as the graph is built. One outside the list fails that.
+    fn part_at(&mut self, of: &str, length: usize, local: usize, at: Location) -> String {
+        self.piece.engine.insert("Place");
+        let (index, at) = (self.locals[local].clone(), place_of(self, at));
+        format!(
+            "{of}[match {PATH}::place_of({length}, {index}) {{ Some(place) => place, None => {{ \
+             wiring.fail(::hgl_engine::Fault::new(\"value.index_out_of_range\", {at})); {} }} }}]",
+            self.abort
+        )
     }
 
     /// TYPE-9: the node that publishes a part of the connection `of` at each
@@ -549,6 +566,12 @@ impl Writer<'_> {
             && let Some(ty) = scalar_type(ty)
         {
             return Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"));
+        }
+        // EXPR-9: a set or a dictionary that is written out.
+        if let Operand::Value { value, .. } = value
+            && let Some(made) = self.keyed_constant(&value.value, ty)
+        {
+            return Ok(made);
         }
         let given = value.fitted_literal().or_else(|| value.simple());
         if struct_of(ty).is_some() {

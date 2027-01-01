@@ -666,6 +666,13 @@ pub fn row<T: Clone, const N: usize>(list: &[T]) -> Row<T, N> {
     Row(std::array::from_fn(|nth| list[nth].clone()))
 }
 
+/// EXPR-17. The connections that the passes of a loop gave, as those of a list of this
+/// length. Panics if there are not as many.
+pub fn collected<T, const N: usize>(parts: Vec<T>) -> [T; N] {
+    let parts = <[T; N]>::try_from(parts).ok();
+    parts.expect("the loop has a pass for each position")
+}
+
 /// EXPR-7. The place of `index` in a list of this length, counted in the same way.
 pub fn place_of(length: usize, index: i64) -> Option<usize> {
     let at = if index < 0 {

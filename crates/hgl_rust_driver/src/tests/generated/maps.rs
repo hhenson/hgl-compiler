@@ -152,7 +152,10 @@ fn maps_over_lists_have_one_record_on_both_targets() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn map_forms_compile_in_the_other_places() {
     let source = "module m
-struct Quote { bid: i64 ask: i64 }
+struct Quote {
+    bid: i64
+    ask: i64
+}
 fn same(x: i64) -> i64 => x
 fn same_quote(q: Quote) -> Quote => q
 fn same_pair(xs: list<i64, 2>) -> list<i64, 2> => xs
@@ -267,8 +270,13 @@ fn the_pricing_example_maps_its_instruments() {
     let directory = scratch();
     // Other tests of the file may still wait for this target.
     let (_, record) = ran(directory.path(), &[("pricing.hgl", &source)]);
-    let test = "test examples.pricing::one_skew_moves_every_instrument\n";
-    let (_, ours) = record.split_once(test).unwrap();
-    let ours = ours.split("test ").next().unwrap();
-    assert!(ours.ends_with("\npassed\n"), "{record}");
+    for test in [
+        "one_skew_moves_every_instrument",
+        "an_instrument_without_a_skew_keeps_its_mid",
+    ] {
+        let test = format!("test examples.pricing::{test}\n");
+        let (_, ours) = record.split_once(&*test).unwrap();
+        let ours = ours.split("test ").next().unwrap();
+        assert!(ours.ends_with("\npassed\n"), "{record}");
+    }
 }

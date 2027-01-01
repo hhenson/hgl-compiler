@@ -511,6 +511,22 @@ impl Writer<'_> {
         start: i64,
         edit: impl Fn(&mut Self, simple::Entries<'_>, bool) -> String,
     ) -> Vec<(i64, String)> {
+        self.each_cell(
+            cells,
+            start,
+            |published| simple::entries(ty, published),
+            edit,
+        )
+    }
+
+    /// The same for a trace of any collection, by what `read` makes of a cell's value.
+    pub(super) fn each_cell<'c, C>(
+        &mut self,
+        cells: &'c [Cell],
+        start: i64,
+        read: impl Fn(&'c Expr) -> Option<C>,
+        edit: impl Fn(&mut Self, C, bool) -> String,
+    ) -> Vec<(i64, String)> {
         let mut written = Vec::new();
         for (place, cell) in (0..).zip(cells) {
             let Some(published) = &cell.value else {
@@ -519,7 +535,7 @@ impl Writer<'_> {
             let Some(time) = self.cell_time(cell, place, start) else {
                 continue;
             };
-            let Some(entries) = simple::entries(ty, published) else {
+            let Some(entries) = read(published) else {
                 self.decline(published.at, "a cell of a trace that is no literal");
                 continue;
             };
@@ -546,18 +562,36 @@ impl Writer<'_> {
                     None => key,
                 }
             });
-            let given = format!("vec![{}]", given.collect::<Vec<_>>().join(", "));
+            let given = given.collect::<Vec<_>>();
             if whole {
-                return format!("{}({given})", keyed.made("Edit::Whole"));
+                return whole_edit(keyed, &given);
             }
+            let given = format!("vec![{}]", given.join(", "));
             let removed = writer.removed_keys(entries.removed);
             let delta = keyed.delta(&given, &removed);
             format!("{}({delta})", keyed.made("Edit::Delta"))
         });
-        let written = written
-            .iter()
-            .map(|(time, edit)| format!("({time}, {edit})"));
-        written.collect::<Vec<_>>().join(", ")
+        timed(&written)
+    }
+
+    /// FN-3, EXPR-9. The source that publishes once, at the start, the set or the
+    /// dictionary `value` of the type `ty`. `None` where that is not written out.
+    pub(super) fn keyed_constant(&mut self, value: &Expr, ty: &Type) -> Option<String> {
+        let keyed = Keyed::of(ty)?;
+        let entries = simple::entries(ty, value)?;
+        let mut given = Vec::with_capacity(entries.changed.len());
+        for (key, value) in entries.changed {
+            let key = self.written_literal(key)?;
+            given.push(match value {
+                Some(value) => format!("({key}, {})", self.written_literal(value)?),
+                None => key,
+            });
+        }
+        let edit = whole_edit(keyed, &given);
+        Some(format!(
+            "wiring.replay_edits::<{}>(vec![(0, {edit})])",
+            keyed.endpoint()
+        ))
     }
 
     /// TST-5. The cells that a result of the dictionary `ty` is held to, whose entries
@@ -572,14 +606,18 @@ impl Writer<'_> {
 
     /// A member, a key or a value in a cell, fitted to its type (EXPR-5), or a local.
     pub(super) fn held_literal(&mut self, held: &Expr) -> String {
-        if let Some(value) = simple::fitted_literal(held).or_else(|| simple::local(held)) {
-            return self.value(Some(value), held.at);
-        }
-        let text = simple::scalar_literal(held).and_then(super::scalar_literal);
-        text.unwrap_or_else(|| {
+        self.written_literal(held).unwrap_or_else(|| {
             self.decline(held.at, "a cell of a trace that is no literal");
             String::new()
         })
+    }
+
+    /// The same, or `None` for any other value.
+    fn written_literal(&mut self, held: &Expr) -> Option<String> {
+        if let Some(value) = simple::fitted_literal(held).or_else(|| simple::local(held)) {
+            return Some(self.value(Some(value), held.at));
+        }
+        simple::scalar_literal(held).and_then(super::scalar_literal)
     }
 
     /// The time of `cell`, at `place` in its trace, in microseconds from the start.
@@ -628,4 +666,15 @@ impl Writer<'_> {
         });
         scalar.to_owned()
     }
+}
+
+/// The edit that publishes a whole set or dictionary of these members or entries.
+fn whole_edit(keyed: Keyed, given: &[String]) -> String {
+    format!("{}(vec![{}])", keyed.made("Edit::Whole"), given.join(", "))
+}
+
+/// The cells of a trace, each with its time.
+pub(super) fn timed(cells: &[(i64, String)]) -> String {
+    let cells = cells.iter().map(|(time, edit)| format!("({time}, {edit})"));
+    cells.collect::<Vec<_>>().join(", ")
 }

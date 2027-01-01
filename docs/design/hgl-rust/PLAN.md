@@ -173,14 +173,15 @@ their place: a result that is a nullable, a dictionary of structs or an `atomic`
 taken, more than one result, an enum in a node, and a test's local of an enum in a trace.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
-Of 4b, generated code has `map` over dictionaries, sets and lists of scalars that grow (#4736, #5192), up to four with `keys` among them: a
-callback named or written in place, settings, the key, and each join. An entry, a result and a connection that all
-members share can be a scalar, a struct, a tuple, a fixed list, or a set or a dictionary of scalars, and a function can
-give nothing. A `map` can stand in a branch or in a member of another, over a dictionary made there. A cycle evaluates
-only the members with something new. A probe puts a generated `map` in a `capture`, which is written by hand until 4d:
-a failure in one member ends them all, and the next input starts them fresh. The pricing example uses `map` on both
-targets. Reported with their place: a list that grows of anything but scalars or in a node, more than four splits, a join that only wiring knows,
-and a trace of a dictionary of collections. The many-member workload is left too.
+Of 4b, generated code has `map` over dictionaries, sets and lists of scalars that grow (#4736, #5192), up to four with
+`keys` among them: a callback named or written in place, settings, the key, and each join. Over a fixed list it is
+wiring, a pass for each position. An entry, a result and a connection that all members share can be a scalar, a struct,
+a tuple, a fixed list, or a set or a dictionary of scalars, and a function can give nothing. A `map` can stand in a
+branch or in a member of another, over a dictionary made there. A cycle evaluates only the members with something new.
+A probe puts a generated `map` in a `capture`, which is written by hand until 4d: a failure in one member ends them all,
+and the next input starts them fresh. The pricing example uses `map` on both targets. Reported with their place: a list
+that grows of anything but scalars or in a node, more than four splits, a join that only wiring knows, and a trace of a
+dictionary of collections. 4b is not complete: the many-member workload, its checksum and its times are left (#5211).
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts

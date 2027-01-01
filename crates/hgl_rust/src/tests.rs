@@ -482,7 +482,7 @@ fn collect(x: i64, items: ...i64) -> i64 => x
 fn call(x: i64) -> i64 => absent(x)
 fn absent(x: i64, const opt: i64? = null) -> i64 => x
 fn comprehend(x: i64) -> i64 {
-    let xs = [for k in 0..<3: x + k]
+    let xs = [for k in [1, 2]: x + k]
     return x
 }
 fn wait(x: i64, const again: bool) -> i64 {
@@ -500,7 +500,7 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
             "3: the pack parameter `items` of `collect`",
             "5: a `null` value",
             "5: the type `i64?`",
-            "7: a list comprehension in a graph",
+            "7: a list comprehension over a collection in a graph",
             "11: a `while` loop in a graph",
             "14: an omitted nullable argument supplied as `null`",
             "15: the type `i64?`",

@@ -117,7 +117,7 @@ impl<V: Value + PartialEq> ListRecord<V> {
 
     /// The text of a record (`docs/architecture/runner.md`).
     pub fn to_text(&self) -> String {
-        let held = self.held.as_ref().map(|held| elements_text(held));
+        let held = self.held.as_ref().map(Value::text);
         holding(self.change.to_text(), held)
     }
 }
@@ -131,7 +131,7 @@ impl<V: Value> ListEdit<V> {
     /// Its text in the message of a comparison that fails.
     pub fn to_text(&self) -> String {
         match self {
-            Self::Whole(elements) => elements_text(elements),
+            Self::Whole(elements) => elements.text(),
             Self::Delta(delta) => delta.to_text(),
         }
     }
@@ -159,17 +159,4 @@ impl<V: Value> ListDelta<V> {
         }
         format!("delta<list<{}>>({text})", V::NAME)
     }
-}
-
-/// `[1, 2]`
-fn elements_text<V: Value>(elements: &[V]) -> String {
-    let mut text = String::from("[");
-    for (place, element) in elements.iter().enumerate() {
-        if place > 0 {
-            text.push_str(", ");
-        }
-        element.write_text(&mut text, true);
-    }
-    text.push(']');
-    text
 }

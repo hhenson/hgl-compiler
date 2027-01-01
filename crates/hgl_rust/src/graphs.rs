@@ -44,6 +44,7 @@ use crate::program::place;
 use crate::{TARGET, codes};
 
 mod branches;
+mod comprehensions;
 mod lifted;
 mod list_traces;
 mod map_forms;
@@ -526,6 +527,10 @@ impl<'a> Writer<'a> {
             Step::Block(block) => (
                 std::mem::take(&mut self.borrowed_temps),
                 block.gives.as_ref(),
+            ),
+            Step::Each(each) => (
+                self.borrowed_temps.clone(),
+                each.entry.as_ref().map(|entry| &entry.gives),
             ),
             // Maps and temporal selections can also read outer operands.
             Step::Selection(selection) => (self.borrowed_temps.clone(), selection.gives.first()),
@@ -1126,7 +1131,10 @@ impl<'a> Writer<'a> {
     fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
         let what = match (&each.over, each.names.as_slice(), &each.entry) {
             // EXPR-17: a comprehension collects connections even over a range.
-            (_, _, Some(_)) => "a list comprehension in a graph",
+            (Over::Range { lower, upper }, [name], Some(entry)) => {
+                return self.comprehension(each, (lower, upper), *name, entry, depth);
+            }
+            (_, _, Some(_)) => "a list comprehension over a collection in a graph",
             (Over::While(_), _, _) => "a `while` loop in a graph",
             (Over::Positions { .. } | Over::Children { .. }, _, _) => {
                 "a `for` loop over a list connection in a graph"
@@ -1141,15 +1149,8 @@ impl<'a> Writer<'a> {
         String::new()
     }
 
-    /// The single binding and body of a half-open range loop (CTRL-15).
-    fn range(
-        &mut self,
-        (lower, upper): (&Ordinary, &Ordinary),
-        name: usize,
-        pass: &[Statement],
-        depth: usize,
-        ends: bool,
-    ) -> String {
+    /// The Rust of the two ends of a range (EXPR-16).
+    fn bounds(&mut self, lower: &Ordinary, upper: &Ordinary) -> (String, String) {
         let mut bound = |bound: &Ordinary| {
             let simple = bound.simple();
             let written = self.value(simple, bound.value.at);
@@ -1161,6 +1162,19 @@ impl<'a> Writer<'a> {
         if let Some(Simple::Int(_)) = first {
             lower.push_str("_i64");
         }
+        (lower, upper)
+    }
+
+    /// The single binding and body of a half-open range loop (CTRL-15).
+    fn range(
+        &mut self,
+        (lower, upper): (&Ordinary, &Ordinary),
+        name: usize,
+        pass: &[Statement],
+        depth: usize,
+        ends: bool,
+    ) -> String {
+        let (lower, upper) = self.bounds(lower, upper);
         let name = self.locals[name].clone();
         let pass = self.statements(pass, depth + 1, false);
         let indent = indent(depth);

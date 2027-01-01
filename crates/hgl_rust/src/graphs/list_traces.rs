@@ -12,6 +12,7 @@ use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::simple::{self, Positions};
 
 use super::Writer;
+use super::test_body::timed;
 use crate::collections::PATH;
 
 /// The Rust type of what a test records of such a list, whose elements are `element`s.
@@ -33,22 +34,10 @@ impl Writer<'_> {
     /// The cells of such a trace that publish, each with its time: to be published, or to
     /// be compared with what was.
     pub(super) fn list_cells(&mut self, cells: &[Cell], start: i64) -> String {
-        let mut written = Vec::new();
-        for (place, cell) in (0..).zip(cells) {
-            let Some(published) = &cell.value else {
-                continue;
-            };
-            let Some(time) = self.cell_time(cell, place, start) else {
-                continue;
-            };
-            let Some(positions) = simple::positions(published) else {
-                self.decline(published.at, "a cell of a trace that is no literal");
-                continue;
-            };
-            let edit = self.list_edit(positions);
-            written.push(format!("({time}, {edit})"));
-        }
-        written.join(", ")
+        let cells = self.each_cell(cells, start, simple::positions, |writer, positions, _| {
+            writer.list_edit(positions)
+        });
+        timed(&cells)
     }
 
     fn list_edit(&mut self, positions: Positions<'_>) -> String {

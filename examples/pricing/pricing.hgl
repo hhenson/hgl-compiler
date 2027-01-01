@@ -356,6 +356,26 @@ test one_skew_moves_every_instrument {
           {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
 }
 
+# MAP-5, MAP-8: with `.left` the mids alone say which instruments have a price.
+/** A mid moved by the instrument's own skew, or as it is while there is none. */
+fn own_skew(mid: f64, skew_bps: f64) -> f64 {
+    when valid(mid) {
+        if valid(skew_bps) { return shifted(mid, skew_bps) }
+        return mid
+    }
+}
+
+/** The fair price of each instrument, by a skew of its own where the desk has set one. */
+export fn prices_by_own_skew(mids: dict<str, f64>, skews_bps: dict<str, f64>) -> dict<str, f64> =>
+    map{join: .left}(own_skew, mids, skews_bps)
+
+test an_instrument_without_a_skew_keeps_its_mid {
+    assert eval prices_by_own_skew(
+        mids:      [{"VOD": 100.0, "BP": 200.0}, _],
+        skews_bps: [{"VOD": 50.0, "XYZ": 10.0}, delta<dict<str, f64>>(updated: {"BP": 100.0})],
+    ) == [{"VOD": 100.5, "BP": 200.0}, delta<dict<str, f64>>(updated: {"BP": 202.0})]
+}
+
 # TST-5, TYPE-16. Check the first bid alone, then both sides, then only the new ask.
 # TIME-1, TIME-7. Pass on each side as it arrives, even before the other is valid.
 fn relay_quote(q: Quote) -> Quote { when { return q } }
@@ -364,4 +384,15 @@ fn live_quote(bid: f64, ask: f64) -> Quote => relay_quote(Quote(bid: bid, ask: a
 test the_quote_keeps_the_bid_when_the_ask_moves {
     assert eval live_quote([99.0, _, _], [_, 101.0, 102.0]) ==
         [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
+}
+
+# OPS-2, FN-11, TIME-9: a quote with one side waits, and two nulls are equal.
+/** Whether two venues show the same market. A venue that withdraws its quote shows null. */
+export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == backup
+
+test two_venues_are_compared_once_their_quotes_are_whole {
+    assert eval same_market(
+        primary: [delta<Quote>(bid: 99.0), delta<Quote>(ask: 101.0), null, _],
+        backup:  [Quote(bid: 99.0, ask: 101.0), _, _, null],
+    ) == [_, true, false, true]
 }

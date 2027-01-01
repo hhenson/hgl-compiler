@@ -168,6 +168,21 @@ fn a_list_is_split_by_position() {
     gives::<Dict<i64, i64>>(wiring, &expected);
 }
 
+/// TYPE-16, MAP-10: positions without a value have members too. A list that only such
+/// positions come to or leave has no value, and a `map` over it hears of them.
+#[test]
+fn a_list_with_no_value_has_members() {
+    let mut wiring = Wiring::new();
+    let list = wiring.replay_list::<i64>(vec![
+        (1, resized(vec![], vec![], Some(2))),
+        (2, resized(vec![], vec![], Some(3))),
+        (3, resized(vec![], vec![], Some(1))),
+    ]);
+    let made = wiring.map_positions(MAP, Join::Inner, (list,), |inner, _| inner.key::<i64>());
+    wiring.result(made);
+    gives::<Dict<i64, i64>>(wiring, &["1 {0: 0, 1: 1}", "2 {2: 2}", "3 {} -1 -2"]);
+}
+
 /// TYPE-16: a member that starts and gives nothing changes the size of a list that has a
 /// value, and that is a tick. Of a dictionary it is none (MAP-10).
 #[test]

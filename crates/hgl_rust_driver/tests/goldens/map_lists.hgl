@@ -53,4 +53,25 @@ test joins {
     assert eval firsts([[1, 2]], [[10]]) == [[11, 2]]
 }
 
-# eval-run: compiler, 4 tests: `map` over lists that grow, by one record for both targets
+# MAP-10: a position that fails ends the `map`.
+fn portion(x: i64) -> i64 { when { return 12 // x } }
+fn portions(values: list<i64>) -> list<i64> => map(portion, values)
+test a_position_fails {
+    assert raises("numeric.division_by_zero") {
+        eval portions([[2], [0]])
+    }
+}
+
+# MAP-7: over a list of a fixed length each position is wired in the graph around.
+fn doubled_pair(values: list<i64, 2>) -> list<i64, 2> => map(twice, values)
+fn placed_pair(values: list<i64, 2>, by: i64) -> list<i64, 2> => map(placed, values, by)
+fn portion_pair(values: list<i64, 2>) -> list<i64, 2> => map(portion, values)
+test a_fixed_list {
+    assert eval doubled_pair([[1, 2], delta<list<i64, 2>>(updated: {1: 5})]) == [[2, 4], [2, 10]]
+    assert eval placed_pair([[10, 20]], [100]) == [[10, 120]]
+    assert raises("numeric.division_by_zero") {
+        eval portion_pair([[2, 0]])
+    }
+}
+
+# eval-run: compiler, 6 tests: `map` over lists that grow, by one record for both targets

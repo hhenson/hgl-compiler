@@ -347,6 +347,9 @@ pub struct Out<'c, T> {
     /// `entry` tracks the request that wakes the resolver.
     pub(crate) last: Time,
     changed: bool,
+    /// Whether the evaluation changed only keys that have no value (MAP-10), where
+    /// `changed` says no.
+    pub(crate) keyed: bool,
     /// What ends the evaluation of a dictionary, once this one has begun to edit
     /// it.
     pub(crate) finish: Option<fn(&mut T)>,
@@ -401,6 +404,7 @@ impl<'c, T> Out<'c, T> {
             retain: None,
             last: entry.time(),
             changed: false,
+            keyed: false,
             finish: None,
             named: None,
         }

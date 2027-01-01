@@ -630,8 +630,11 @@ hgl-rust: partial
   up to 1024 values (#4543).
   In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
 - Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
-- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one and one
-  of structs, `len` of a fixed list, and a list held in a local as a node's result.
+- A list of scalars that grows is a connection of a graph, which has it as the dictionary of
+  its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
+  `map` splits and gives one.
+- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
+  node or of anything but scalars, and one of structs, `len` of a fixed list, and a list held in a local as a node's result.
 
 ## TYPE-11
 
@@ -891,7 +894,7 @@ analyser: partial
 
 lowering: partial
 
-- A graph's `==` or `!=` of a nullable scalar or tuple connection with null, or with a second connection of its type, is a read step of its own: the two are compared whole (`hgl_lower::wire::reads`).
+- A graph's `==` or `!=` of a nullable scalar, tuple or struct connection with null, or with a second connection of its type, is a read step of its own: the two are compared whole (`hgl_lower::wire::reads`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -906,7 +909,7 @@ hgraph: partial
   Boolean on each publication of either. Of two `Quote?` it publishes nothing
   while either is valid but not `all_valid`. A published null is `all_valid`
   (TIME-9). It is compared as null, and so is one that is not valid, as before
-  its first publication (FN-11, #1605).
+  its first publication (FN-11, #1605, #5189). Test: `demo.nullable_children.hgl`.
 - A graph's comparison of a `Quote?` with null publishes on each publication,
   of a quote with only some fields valid too (ERR-12, #1605). Test:
   `demo.nullable_children.hgl`.
@@ -983,8 +986,10 @@ hgl-rust: partial
   the change of an input, and a trace gives and expects one (`collections`, #4599).
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
   their parts (`composite::entries`, #4608).
-  Left: reads of its properties, a change that names what a struct lost, and a change of
-  a dictionary of anything else.
+  A trace gives and expects a change of a list of scalars that grows, with its
+  `size_modified` (`table::endpoint::positions`, #5192).
+  Left: reads of its properties, a change that names what a struct lost, a change of
+  a dictionary of anything else, and one of a list that grows in a node.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting
   window deltas and propagating them to parents remain open.

@@ -25,7 +25,7 @@ use std::fmt::Write as _;
 
 use hgl_diagnostics::Location;
 use hgl_lower::selection::Output;
-use hgl_lower::wire::{Call, KeyedMap, MapSource, Parent};
+use hgl_lower::wire::{Call, KeyedMap, MapOperand, MapSource, Parent};
 
 use super::map_forms::{Form, Passed};
 use super::structs::struct_of;
@@ -74,24 +74,27 @@ impl Writer<'_> {
         text
     }
 
-    /// EXPR-2: the lines that take each argument once, in the order written, under the
-    /// names from `first` on.
+    /// EXPR-2: the lines that take each operand once, in the order that lowering gives,
+    /// under the names from `first` on.
     fn given_to_map(&mut self, map: &KeyedMap, first: usize, depth: usize) -> String {
         let tab = indent(depth);
         let mut text = String::new();
-        let mut keys = map.keys.as_ref();
-        for slot in map.evaluation_order() {
-            let input = &map.inputs[slot];
-            let (from, position) = match &input.source {
-                MapSource::Split(from) | MapSource::Whole(from) | MapSource::Configured(from) => {
-                    (&from.binding.from, from.position)
+        for operand in map.operands() {
+            let slot = match operand {
+                MapOperand::Input(slot) => slot,
+                MapOperand::Keys(keys) => {
+                    text.push_str(&self.given_keys(keys, first + map.inputs.len(), depth));
+                    continue;
                 }
-                MapSource::Captured(from) => (from, usize::MAX),
-                MapSource::Key => unreachable!("the key is no input of the graph around"),
             };
-            if let Some(given) = keys.take_if(|keys| keys.position < position) {
-                text.push_str(&self.given_keys(given, first + map.inputs.len(), depth));
-            }
+            let input = &map.inputs[slot];
+            let from = match &input.source {
+                MapSource::Split(from) | MapSource::Whole(from) | MapSource::Configured(from) => {
+                    &from.binding.from
+                }
+                MapSource::Captured(from) => from,
+                MapSource::Key => unreachable!("the key is no operand of the graph around"),
+            };
             let name = names::member(first + slot);
             match from {
                 Ok(from) => {
@@ -103,9 +106,6 @@ impl Writer<'_> {
                 }
                 Err(unwritten) => self.refuse(unwritten),
             }
-        }
-        if let Some(given) = keys {
-            text.push_str(&self.given_keys(given, first + map.inputs.len(), depth));
         }
         text
     }

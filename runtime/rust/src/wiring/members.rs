@@ -17,7 +17,6 @@ use std::marker::PhantomData;
 use super::parts::Nth;
 use super::{PartWires, Wire, Wiring};
 use crate::branch::Single;
-use crate::collections::DictDelta;
 use crate::composite::{EntryParts, Group, InPlace};
 use crate::memory::{In, Out, Stamped, Stored};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place, WithKeys};
@@ -110,27 +109,8 @@ impl<K: Key> Piece for Members<K> {
         out: &mut Out<'_, Dict<K, K>>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let Some(members) = set.value() else {
-            out.invalidate();
-            return Ok(());
-        };
-        let Some(delta) = set.delta() else {
-            return Ok(());
-        };
-        let held = |key: &K| out.value().is_some_and(|dict| dict.has(key));
-        let mut removed = delta.removed;
-        if set.first_seen()
-            && let Some(dict) = out.value()
-        {
-            // CTRL-2. To a graph that started in this cycle every member is new, and its
-            // delta names no removal by an earlier walk.
-            let keys = dict.entries().map(|(key, _)| key);
-            removed.extend(keys.filter(|key| !members.has(key)));
-        }
-        // END-5. On a later walk of a cycle the delta still names what is there.
-        let added = delta.added.into_iter().filter(|key| !held(key));
-        let updated = added.map(|key| (key.clone(), key)).collect();
-        out.apply(DictDelta { updated, removed }, Self::DESC.at)
+        out.follow_members(set);
+        Ok(())
     }
 }
 

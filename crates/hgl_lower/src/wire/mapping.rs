@@ -93,7 +93,63 @@ pub enum Join {
     Left,
 }
 
+/// Which children a map has (MAP-5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Membership {
+    /// One for each of the explicit `keys`, whatever the split arguments have.
+    Given,
+    /// One for each key or position of the only split argument, whatever the join.
+    Only,
+    /// Those that the join of several takes.
+    Joined(Join),
+}
+
+/// What the graph around evaluates for a map (EXPR-2).
+#[derive(Clone, Copy, Debug)]
+pub enum MapOperand<'a> {
+    /// The explicit `keys`.
+    Keys(&'a Parent),
+    /// The input at this position of [`KeyedMap::inputs`].
+    Input(usize),
+}
+
 impl KeyedMap {
+    /// MAP-5: which children there are. Explicit `keys` take precedence over the join.
+    /// `None` where only wiring knows the join, which is evaluated all the same.
+    pub fn membership(&self) -> Option<Membership> {
+        let join = self.written_join()?;
+        let split = |input: &&MapInput| matches!(input.source, MapSource::Split(_));
+        Some(if self.keys.is_some() {
+            Membership::Given
+        } else if self.inputs.iter().filter(split).count() == 1 {
+            Membership::Only
+        } else {
+            Membership::Joined(join)
+        })
+    }
+
+    /// EXPR-2: the operands of the map in the order in which the graph around evaluates
+    /// them, `keys` among them where they are written. The join is none: where it is
+    /// known, it is a literal.
+    pub fn operands(&self) -> Vec<MapOperand<'_>> {
+        let inputs = self.evaluation_order().into_iter();
+        let mut operands: Vec<_> = inputs.map(MapOperand::Input).collect();
+        if let Some(keys) = &self.keys {
+            let before = |operand: &MapOperand<'_>| match operand {
+                MapOperand::Input(slot) => match &self.inputs[*slot].source {
+                    MapSource::Split(from)
+                    | MapSource::Whole(from)
+                    | MapSource::Configured(from) => from.position < keys.position,
+                    MapSource::Captured(_) | MapSource::Key => false,
+                },
+                MapOperand::Keys(_) => true,
+            };
+            let at = operands.partition_point(before);
+            operands.insert(at, MapOperand::Keys(keys));
+        }
+        operands
+    }
+
     /// MAP-5: the join, where the source says it. `None` where `keys` are given, and
     /// where only wiring knows the option's value.
     pub fn known_join(&self) -> Option<Join> {
@@ -102,7 +158,7 @@ impl KeyedMap {
 
     /// MAP-5: the same where `keys` are given too. They take precedence, and the option
     /// is still evaluated (EXPR-2).
-    pub fn written_join(&self) -> Option<Join> {
+    fn written_join(&self) -> Option<Join> {
         let Some(join) = &self.join else {
             return Some(Join::Inner);
         };

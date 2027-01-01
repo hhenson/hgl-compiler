@@ -73,3 +73,22 @@ ended
 eval 128
 broke numeric.division_by_zero
 passed
+test demo.map_forms::shared_parts
+eval 145
+cell 0 delta<dict<str, f64>>(updated: {"a": 6.0}), holding {"a": 6.0}
+cell 1 delta<dict<str, f64>>(updated: {"a": 2.0}), holding {"a": 2.0}
+ended
+eval 146
+cell 0 delta<dict<str, f64>>(updated: {"a": 6.0}), holding {"a": 6.0}
+cell 1 delta<dict<str, f64>>(updated: {"a": 8.0}), holding {"a": 8.0}
+ended
+passed
+test demo.map_forms::four_at_once
+eval 156
+cell 0 delta<dict<str, i64>>(updated: {"a": 1111}), holding {"a": 1111}
+cell 1 delta<dict<str, i64>>(updated: {"a": 2111}), holding {"a": 2111}
+ended
+eval 157
+cell 0 delta<dict<str, i64>>(updated: {"a": 111}), holding {"a": 111}
+ended
+passed

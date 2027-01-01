@@ -189,6 +189,28 @@ fn longest(xs: list<i64>, ys: list<i64>) -> list<i64> => map{join: .outer}(both,
     );
 }
 
+/// MAP-7, EXPR-17: over a fixed list it is wiring, a pass for each position. MAP-5,
+/// EXPR-9: `keys` that are written out are a source that publishes once.
+#[test]
+fn a_fixed_list_is_wired_and_literal_keys_publish_once() {
+    let (text, said) = written(
+        "fn twice(x: i64) -> i64 => x * 2
+fn pairs(xs: list<i64, 2>) -> list<i64, 2> => map(twice, xs)
+fn only(xs: dict<i64, i64>) -> dict<i64, i64> => map{keys: {1, 2}}(twice, xs)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "::hgl_engine::composite::place_of(2, ",
+            "::hgl_engine::composite::collected::<_, 2>(passes_",
+            "wiring.replay_edits::<::hgl_engine::Set<i64>>(vec![(0, \
+             ::hgl_engine::collections::SetEdit::Whole(vec![1, 2]))])",
+        ],
+    );
+}
+
 /// Each form that is not written is named where it stands.
 #[test]
 fn the_other_maps_are_named() {

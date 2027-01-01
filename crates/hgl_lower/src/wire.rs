@@ -25,7 +25,9 @@ pub use dispatch::{Arm, ArmInput, Dispatched, LAYOUTS, Plan, ProgramId};
 pub(crate) use lifting::lifted;
 pub use lifting::{Admits, Lifted, binary_symbol};
 pub(crate) use mapping::split_set;
-pub use mapping::{Binding, Join, KeyedMap, MapInput, MapSource, Parent, Reduction};
+pub use mapping::{
+    Binding, Join, KeyedMap, MapInput, MapOperand, MapSource, Membership, Parent, Reduction,
+};
 pub use reads::property;
 pub use reads::{Read, ReadKind, null_test, watches_failure};
 
