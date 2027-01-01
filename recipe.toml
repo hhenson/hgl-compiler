@@ -212,6 +212,7 @@ paths = [
     "runtime/rust/tests/baseline/windows.hgl",
     "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
     "examples/order-validation/desk_cap.hgl",

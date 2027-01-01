@@ -66,7 +66,7 @@ fn noted_growing_renamed(items: list<i64>) { map{key: "position"}(note_const_pos
 /// when it starts.
 #[test]
 fn keyed_maps_give_a_constant_parameter_no_connection() {
-    marked(&[(
+    let checked = marked(&[(
         "m.hgl",
         r#"module m
 fn scaled(x: i64, const k: i64) -> i64 => x * k
@@ -97,6 +97,31 @@ fn generic_fixed<T>(d: dict<str, T>, const n: T) -> dict<str, T> => map(kept<T>,
 fn called(d: dict<str, i64>) -> dict<str, i64> => generic_fixed(d, 3)
 "#,
     )]);
+    // Each report is at the argument, not at the callback or the call.
+    let places: Vec<_> = checked
+        .findings
+        .iter()
+        .map(|each| (each.at.as_str(), each.primary.as_str()))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("m.hgl:7:76", "n"),
+            ("m.hgl:8:76", "n + 1"),
+            ("m.hgl:9:70", "n"),
+            ("m.hgl:10:71", "n"),
+            ("m.hgl:11:52", "n"),
+            ("m.hgl:12:57", "n"),
+            ("m.hgl:13:73", "n"),
+            ("m.hgl:15:87", "n"),
+            ("m.hgl:16:71", r#"{"a": 3, "b": 4}"#),
+            ("m.hgl:17:84", "ks"),
+            ("m.hgl:18:89", "ks"),
+            ("m.hgl:19:88", "n"),
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// FN-1, FN-3, FN-19: an entry of a temporal pack is a connection, as a
