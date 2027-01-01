@@ -12,6 +12,7 @@
 #include <limits>
 #include <optional>
 #include <source_location>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1016,6 +1017,49 @@ TEST_CASE("END-11: a field invalidated alone is a removal, and the last one take
     CHECK(quote_seen[3] == QuoteSeen{start + 4us, true, false, true, Change{3, none}, std::nullopt, true});
     CHECK(quote_seen[4] == QuoteSeen{start + 5us, true, true, true, Change{1, 2}, t::Quote{1, 2}, true});
     CHECK(quote_seen[5] == QuoteSeen{start + 6us, true, false, true, Change{6, none, {"ask"}}, std::nullopt, true});
+}
+
+/// How many evaluations of `RestoreFields` ended.
+int fields_restored = 0;
+
+/// `invalidate(out.bid)` and `invalidate(out.ask)`, and then a call that is lent
+/// `out` and sets both. At 0 the call returns, and at 1 it fails.
+struct RestoreFields {
+    static constexpr auto name = "test::restore_fields";
+
+    static void eval(hgraph::In<"at", hgraph::TS<i64>> at, hgraph::Out<QuoteTS> out) {
+        const bool fails = hglrt::checked_whole(at) == 1;
+        hglrt::publish(out, t::Quote{1, 2});
+        hglrt::Invalidation invalidated;
+        invalidated.part(out, {0});
+        invalidated.part(out, {1});
+        const auto restore = [&] {
+            invalidated.lend(out, [&] {
+                hglrt::child<0>(out).set(6);
+                hglrt::child<1>(out).set(7);
+                if (fails) {
+                    throw std::runtime_error("the native failed");
+                }
+            });
+        };
+        if (fails) {
+            CHECK_THROWS_AS(restore(), std::runtime_error);
+        } else {
+            CHECK(hglrt_test::code_raised(restore) == hglrt::codes::write_after_invalidate);
+        }
+        CHECK_FALSE(hglrt::fn_valid(hglrt::child<0>(out)));
+        CHECK_FALSE(hglrt::fn_valid(hglrt::child<1>(out)));
+        CHECK_FALSE(hglrt::fn_valid(out));
+        ++fields_restored;
+    }
+};
+
+TEST_CASE("every field that a lent call restores is cleared, also where it fails (TIME-7, END-11, FN-15)") {
+    fields_restored = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<RestoreFields>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+    });
+    CHECK(fields_restored == 2);
 }
 
 using QuoteRows = hgraph::TSL<QuoteTS>;

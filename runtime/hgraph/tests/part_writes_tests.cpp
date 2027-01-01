@@ -169,6 +169,52 @@ TEST_CASE("the writes before a failure are given once, and it is passed on (ERR-
     CHECK(of.second.writes == 0);
 }
 
+TEST_CASE("a lent call that fails or returns gives no invalidated part a held write (TIME-7, END-11, FN-15)") {
+    struct Failed {};
+    Counted of;
+    of.first.present = true;
+    of.second.present = true;
+    hglrt::Invalidation invalidated;
+    SUBCASE("one part, and the call fails") {
+        const auto fails = [&](auto& out) {
+            invalidated.part(out, {0});
+            invalidated.lend(out, [&] {
+                hglrt::publish(out, std::tuple<i64, i64>{8, 9});
+                throw Failed{};
+            });
+        };
+        CHECK_THROWS_AS(of.run(fails), Failed);
+        CHECK(of.first.writes == 0);
+        CHECK(of.first.clears == 1);
+        // The other part was not invalidated, so its write stays (ERR-8).
+        CHECK(of.second.writes == 1);
+        CHECK(of.second.present);
+    }
+    SUBCASE("the whole, and the call fails") {
+        const auto fails = [&](auto& out) {
+            invalidated.mark();
+            hglrt::fn_invalidate(out);
+            invalidated.lend(out, [&] {
+                hglrt::publish(out, std::tuple<i64, i64>{8, 9});
+                throw Failed{};
+            });
+        };
+        CHECK_THROWS_AS(of.run(fails), Failed);
+        CHECK(of.first.writes + of.second.writes == 0);
+        CHECK_FALSE(of.output.valid());
+    }
+    SUBCASE("both parts, and the call returns") {
+        const auto restores = [&](auto& out) {
+            invalidated.part(out, {0});
+            invalidated.part(out, {1});
+            invalidated.lend(out, [&] { hglrt::publish(out, std::tuple<i64, i64>{8, 9}); });
+        };
+        CHECK(hglrt_test::code_raised([&] { of.run(restores); }) == hglrt::codes::write_after_invalidate);
+        CHECK(of.first.writes + of.second.writes == 0);
+        CHECK_FALSE(of.output.valid());
+    }
+}
+
 // ---- A list that grows, and a window in one ---------------------------------
 
 using Grown = hgraph::TSL<hgraph::TS<i64>>;

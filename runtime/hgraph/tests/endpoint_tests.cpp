@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -309,6 +310,24 @@ TEST_CASE("a call that takes an invalidated result fails where it wrote it (TIME
         // The evaluation has not ended, so the result is as it was.
         CHECK(held);
     }
+}
+
+TEST_CASE("a lent call that writes an invalidated result and fails leaves it not valid (TIME-7, FN-15, ERR-8)") {
+    bool held = false;
+    const OutputDouble out{&held};
+    hglrt::Invalidation invalidated;
+    const auto write_and_fail = [&] {
+        out.set(8);
+        throw std::runtime_error("the native failed");
+    };
+    // Before an invalidate the write stays, as any before a failure does.
+    CHECK_THROWS_AS(invalidated.lend(out, write_and_fail), std::runtime_error);
+    CHECK(held);
+    invalidated.mark();
+    hglrt::fn_invalidate(out);
+    // After it the call's own failure is passed on, and its write is not kept.
+    CHECK_THROWS_AS(invalidated.lend(out, write_and_fail), std::runtime_error);
+    CHECK_FALSE(held);
 }
 
 TEST_CASE("any designation counts as a value of an invalidated ref result (TIME-7, FN-16)") {
