@@ -119,11 +119,11 @@ impl<'a> Typer<'a> {
         }
         // GEN-13: a parameter written without a type, which nothing in the
         // signature places, says none.
-        let ty = callable_value_pattern(self.env.program, signature, slot).unwrap_or(Type::Unknown);
+        let ty = callable_value_pattern(self.env.program, signature, slot).unwrap_or(Type::Hole);
         if names_parameter(&ty) || inferred_value_place(signature, slot, &ty) {
             return true;
         }
-        let ty = if whole(&ty) { ty } else { Type::Unknown };
+        let ty = argument_context(self.env.program, (signature, slot), ty);
         let node = node.retain();
         if !matches!(
             self.source_constant(&node, Some(&ty)),
@@ -217,9 +217,7 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected)
-            && !self.results.diagnostics.as_slice().contains(&report)
-        {
+        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected) {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
@@ -332,7 +330,9 @@ impl<'a> Typer<'a> {
             // Store the constant in its fitted type (EXPR-5).
             if whole(&expected) {
                 let read = self.computed_constant(node, Some(&expected));
-                let known = matches!(&read, Ok(value) if crate::constant::worked_out(value));
+                let known = matches!(&read, Ok(value)
+                    if crate::constant::worked_out(value)
+                        && !crate::constant::unsettled_comparison(value, self.env.program, &self.constants));
                 let quiet = self.results.diagnostics.len() == reported;
                 let value = if !known && quiet && inferred_value_place(signature, *index, pattern) {
                     self.resolve_deferred_constant(
@@ -357,10 +357,7 @@ impl<'a> Typer<'a> {
                     }
                     read.unwrap_or(ConstantValue::Unknown)
                 };
-                found[*index] = Some(Argument::Constant(Constant {
-                    text: constant_text(node),
-                    value,
-                }));
+                found[*index] = Some(self.fitted_named_value(node, value, &expected));
             }
         }
         // GEN-13a, EXPR-5: check all alternatives of a forwarded value.
@@ -374,6 +371,21 @@ impl<'a> Typer<'a> {
                 }),
             );
         }
+    }
+
+    /// UNIT-13: the argument that `node`, written by the parameter's name,
+    /// gives as `value` of the type `expected`: the one that the same constant
+    /// written after the callee's name gives.
+    fn fitted_named_value(
+        &self,
+        node: &SourceUse,
+        value: ConstantValue,
+        expected: &Type,
+    ) -> Argument {
+        Argument::Constant(Constant {
+            text: constant_text(node),
+            value: self.normalize_struct_argument(node.view(), value, Some(expected)),
+        })
     }
 
     /// TYPE-11: use declared parameter types for both written and inferred arguments.
@@ -682,5 +694,56 @@ impl<'a> Typer<'a> {
             ));
             return;
         }
+    }
+}
+
+/// What the value written for the generic value parameter `slot`, whose
+/// pattern is `ty`, is read at: its type where that is known. A hole stands
+/// for one that the value itself says (GEN-13b), and `Unknown` for a declared
+/// type that was reported (ERR-9).
+fn argument_context(program: &Program, (signature, slot): (&Signature, usize), ty: Type) -> Type {
+    if whole(&ty) {
+        ty
+    } else if crate::services::typed_by_argument(program, signature, slot) {
+        Type::Hole
+    } else {
+        Type::Unknown
+    }
+}
+
+/// GEN-13b, ERR-9: only a parameter whose type was reported is read at an
+/// unknown one. One written with no type is read at a hole.
+#[test]
+fn a_written_value_is_read_at_a_hole_unless_its_type_was_reported() {
+    let source = "module m
+        const fn open<N>() -> i64 => 1
+        const fn stated<N>() -> i64 requires N == 1 => 1
+        const fn typed<const N: i64>() -> i64 => 1
+        const fn missing<const N: Missing>() -> i64 => 1
+        const fn part<const N: list<Missing>>() -> i64 => 1
+";
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", source).unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let program = crate::tests::analyse_files(&sources, &[file], &mut diagnostics);
+    let module = program.module("m").unwrap();
+    for (name, expected) in [
+        ("open", Type::Hole),
+        ("stated", Type::Hole),
+        ("typed", Type::Scalar(Scalar::I64)),
+        ("missing", Type::Unknown),
+        ("part", Type::Unknown),
+    ] {
+        let Some(crate::types::Detail::Callable(signature)) =
+            module.details.get(module.scope[name][0])
+        else {
+            panic!("`{name}` has a signature")
+        };
+        let ty = callable_value_pattern(&program, signature, 0).unwrap_or(Type::Hole);
+        assert_eq!(
+            argument_context(&program, (signature, 0), ty),
+            expected,
+            "{name}"
+        );
     }
 }

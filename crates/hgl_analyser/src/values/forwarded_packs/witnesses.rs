@@ -535,7 +535,7 @@ impl Typer<'_> {
             ty.is_unresolved() || of().is_some_and(|of| same_type(&of, ty) == Some(true))
         });
         for generic in own {
-            if matches!(&generic.kind, GenericKind::Value(own) if own.is_unresolved() || own == ty)
+            if matches!(&generic.kind, GenericKind::Value(own) if *own == Type::Unknown || own == ty)
             {
                 values.push(ConstantValue::Parameter {
                     name: generic.name.clone(),

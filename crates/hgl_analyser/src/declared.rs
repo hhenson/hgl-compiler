@@ -4107,7 +4107,9 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
                     && delta_may_normalize(of)
                     && of.any_part(&|part| part.is_unresolved(), &|_| false) =>
             {
-                *ty = Type::Unknown;
+                // ERR-9: a part that was reported makes the whole so.
+                let reported = of.any_part(&|part| *part == Type::Unknown, &|_| false);
+                *ty = if reported { Type::Unknown } else { Type::Hole };
             }
             // A trace's cell names what its endpoint publishes (TST-5), and
             // a callback's slots are matched on their own (FN-17).

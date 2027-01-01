@@ -7,8 +7,11 @@ returns plans that preserve its places and source spans. The first pass
 uses the checked Core string operator and the body's local declarations.
 Further passes belong beside it in `hgl_lower::optimise`.
 
-The one entry is `lower(program, limits, passes, diagnostics) -> Lowered`. The
-limits are the target's (FN-17); a target's driver supplies them. `Lowered`
+The one entry is `Lowered::of(program, &limits, diagnostics)`. Its caller gives
+the `Limits` (FN-17, CTRL-5), whose defaults are in `limits`, and a transpiler
+reads them from `Lowered::limits()`. `limits::check` is for a program that no
+target writes. `lower` and `check_program` are the same two with the limits
+apart: the drivers still call them with their target's own. `Lowered`
 (`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`,
 its `Runs`, `Services`, `Graphs` and `Nodes`.
 A transpiler reads these from `&Lowered`.
@@ -228,9 +231,15 @@ or its instances', to functions and nodes alike.
 
 What has not moved is `Typed`: `var`, assignments, loops, `switch`, bare
 blocks and dropped values, as in a hook. `hgl dump-lowered` counts these
-statements and values after `=== functions`. The body of a function
-written in place stays typed in its call. The C++ writer prints both with
-the block writer of the hooks (#3782).
+statements and values after `=== functions`, and those of hooks after
+`=== nodes`. It then counts the `planned` ones: a plan beside the typed
+tree says the same again (#5559). Those inside a plan count too, though
+the dump does not show them. A target that reads no typed tree asks
+`Statement::action` and the accessors of `code::Value` (`part`,
+`member`, `compare`, `make`, `collection`, `result_op`, `waking`), and
+not where the plan is kept. The body of a function written in place
+stays typed in its call. The C++ writer prints both with the block
+writer of the hooks (#3782).
 
 ## Admission of a run's services
 

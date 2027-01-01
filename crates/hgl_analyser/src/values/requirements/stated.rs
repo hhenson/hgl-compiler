@@ -6,6 +6,10 @@
 //! condition: what the body states of a T holds for the callee, and lets it
 //! be given where an S is expected (GEN-7d).
 
+mod entries;
+
+pub(super) use entries::StatedEntry;
+
 use super::equated::unwritten;
 use super::fields::FieldCondition;
 use super::options::{written_marks, written_options};
@@ -56,6 +60,28 @@ struct Given<'g> {
     follows: bool,
     /// A universal binder on the caller's side and the field it describes.
     field: Option<(Location, &'g Argument)>,
+    /// The one entry of a callee's pack that a quantifier over its keys visits.
+    entry: Option<KeyedEntry>,
+}
+
+/// GEN-17: the entry `Ts[k]` of the callee's pack, on a pass whose key `k` the
+/// body does not know: the packs before it in the call shift its position.
+#[derive(Clone)]
+struct KeyedEntry {
+    /// The callee's pack `Ts`.
+    pack: Location,
+    /// Where its quantifier binds `k`.
+    key: Location,
+    /// What the body calls the type of that entry.
+    ty: Type,
+}
+
+impl KeyedEntry {
+    /// Whether the member of `pack` under `key` is this entry.
+    fn is(&self, pack: Location, key: &Constant) -> bool {
+        pack == self.pack
+            && matches!(key.value, ConstantValue::Parameter { at, .. } if at == self.key)
+    }
 }
 
 /// Whether a `!` stands above a relation or a quantifier of `condition`.
@@ -224,8 +250,17 @@ impl Given<'_> {
     /// as the body's own, where a declaration calls itself.
     fn supplies(&self, written: &Type) -> bool {
         let slot = |at| self.parameters.iter().position(|slot| slot.at == at);
-        !written.any_part(
+        let entry = |part: &Type| {
+            matches!(part, Type::PackMember { pack, key, sequence: None, .. }
+                if self.entry.as_ref().is_some_and(|entry| entry.is(*pack, key)))
+        };
+        // A key that the body does not know says nothing outside its entry.
+        let unknown = |constant: &Constant| {
+            (self.entry.as_ref()).is_some_and(|entry| constant.value.names_one_of(&[entry.key]))
+        };
+        !written.any_part_within(
             &|part| match part {
+                Type::PackMember { .. } if entry(part) => false,
                 Type::PackMember { pack, .. } => {
                     slot(*pack).is_some() && self.positional_pack_given(*pack).is_none()
                 }
@@ -237,7 +272,8 @@ impl Given<'_> {
                     .is_some_and(|reflected| slot(reflected.at).is_some()),
                 _ => false,
             },
-            &|_| false,
+            &unknown,
+            &|part| !entry(part),
         )
     }
 
@@ -259,6 +295,9 @@ impl Given<'_> {
             })
         };
         let member = |pack, _: &str, key: &Constant| {
+            if let Some(entry) = self.entry.as_ref().filter(|entry| entry.is(pack, key)) {
+                return Some(entry.ty.clone());
+            }
             let pack = self.positional_pack_given(pack)?;
             Some(Type::PackMember {
                 pack,
@@ -664,18 +703,56 @@ impl Typer<'_> {
         (generics, type_packs): (&[Argument], &[TypePackArgument]),
         condition: &SourceUse,
     ) -> Vec<StatedPart> {
-        let program = self.env.program;
         let mut stated = Vec::new();
+        self.against_own(callee, (generics, type_packs), |own, conjuncts, given| {
+            let mut left = vec![condition.condition_term()];
+            while let Some(part) = left.pop() {
+                // GEN-13: what the body states of the type of one value is
+                // tried type by type ([`Typer::prove_stated_types`]).
+                let of_a_value = part
+                    .predicate_pair()
+                    .is_some_and(|(a, b)| a.type_query_operand() != b.type_query_operand());
+                if !of_a_value
+                    && (conjuncts
+                        .iter()
+                        .any(|own| self.same_condition(&part, own, given))
+                        || self.stated_for_field(&part, own, given)
+                        || self.stated_by_projection(&part, given))
+                {
+                    stated.push((part.site(), true));
+                } else if !of_a_value && self.stated_to_fail(&part, own, given) {
+                    stated.push((part.site(), false));
+                } else if matches!(
+                    part.predicate(),
+                    Some(Predicate::Not | Predicate::And | Predicate::Or)
+                ) {
+                    left.extend(part.parts().map(|side| side.condition_term()));
+                }
+            }
+        });
+        stated
+    }
+
+    /// Gives `read` the body's own `requires`, the conjuncts of it, and the
+    /// callee's side of a comparison with them. Reads nothing where either
+    /// declaration states no `requires`.
+    fn against_own(
+        &self,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[TypePackArgument]),
+        read: impl FnOnce(&SourceUse, &[SourceUse], &Given<'_>),
+    ) {
+        let program = self.env.program;
         let slots = super::arguments_by_slot(program, callee, (generics, type_packs));
         let (generics, type_packs) = (&*slots.0, &*slots.1);
         let (Some((parameters, _)), Some(own)) = (
             required(program, callee),
             self.env.declaration.written_condition(program),
         ) else {
-            return stated;
+            return;
         };
         if parameters.len() != generics.len() {
-            return stated;
+            return;
         }
         let mut conjuncts = Vec::new();
         conjoined_terms(
@@ -691,32 +768,9 @@ impl Typer<'_> {
             names: Vec::new(),
             follows: true,
             field: None,
+            entry: None,
         };
-        let mut left = vec![condition.condition_term()];
-        while let Some(part) = left.pop() {
-            // GEN-13: what the body states of the type of one value is
-            // tried type by type ([`Typer::prove_stated_types`]).
-            let of_a_value = part
-                .predicate_pair()
-                .is_some_and(|(a, b)| a.type_query_operand() != b.type_query_operand());
-            if !of_a_value
-                && (conjuncts
-                    .iter()
-                    .any(|own| self.same_condition(&part, own, &given))
-                    || self.stated_for_field(&part, &own, &given)
-                    || self.stated_by_projection(&part, &given))
-            {
-                stated.push((part.site(), true));
-            } else if !of_a_value && self.stated_to_fail(&part, &own, &given) {
-                stated.push((part.site(), false));
-            } else if matches!(
-                part.predicate(),
-                Some(Predicate::Not | Predicate::And | Predicate::Or)
-            ) {
-                left.extend(part.parts().map(|side| side.condition_term()));
-            }
-        }
-        stated
+        read(&own, &conjuncts, &given);
     }
 
     /// GEN-7b, GEN-7c: whether `own`, the body's condition, states the
@@ -871,6 +925,7 @@ impl Typer<'_> {
             // The two arms have to state the same, neither only what follows.
             follows: false,
             field: None,
+            entry: None,
         };
         self.same_condition(&left.term, &right.term, &given)
     }
@@ -896,7 +951,8 @@ impl Typer<'_> {
             // The pass of a quantifier over a pack has no answer to record:
             // an instance answers it for the types it has (GEN-7e).
             if callee.predicate() == Some(Predicate::Call) {
-                return !given.names.is_empty() && self.same_requirement(callee, own, given);
+                return (!given.names.is_empty() || given.entry.is_some())
+                    && self.same_requirement(callee, own, given);
             }
             self.same_value(callee, own, given).unwrap_or(false)
         };
@@ -1091,6 +1147,7 @@ impl Typer<'_> {
             names: Vec::new(),
             follows: false,
             field: None,
+            entry: None,
         };
         self.same_bound_body(left, right, &given, view.bare_name() == Some("arg_keys"))
             == Some(true)
@@ -1216,6 +1273,12 @@ impl Typer<'_> {
             return Some(matches!(self.binding(own), Some(Binding::Local { at, .. })
                     if key.value.names_one_of(&[*at])));
         }
+        // GEN-17: nor is the key of an entry beside others known to be the body's.
+        if let (Some(entry), Some(Binding::Local { at, .. })) = (&given.entry, self.binding(callee))
+            && *at == entry.key
+        {
+            return Some(false);
+        }
         if let Some(at) = self.value_name(callee) {
             let slot = given.parameters.iter().position(|slot| slot.at == at)?;
             let passed = forwarded_parameter(&given.generics[slot])?;
@@ -1241,7 +1304,9 @@ impl Typer<'_> {
         }
         let read = |node| self.source_constant(node, None).ok();
         let (value, own) = (read(callee)?, read(own)?);
-        let parameters: Vec<_> = given.parameters.iter().map(|slot| slot.at).collect();
+        let parameters: Vec<_> = (given.parameters.iter().map(|slot| slot.at))
+            .chain(given.entry.as_ref().map(|entry| entry.key))
+            .collect();
         let settled = !matches!(value, ConstantValue::Type(_)) && !value.names_one_of(&parameters);
         Some(settled && value.same(&own) == Some(true))
     }
@@ -2239,6 +2304,7 @@ fn declared_condition_with_field(
             reads: None,
             field,
             stated: &[],
+            stated_entries: &[],
             deferred: &[],
             reflected_views: &[],
             value_types,

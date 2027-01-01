@@ -147,7 +147,7 @@ impl<'a> Reader<'a> {
             // every type of the pack, where the lone `Ts` is one; it is
             // held as an expansion to tell the two apart.
             return match expansion {
-                Some(pack) if self.expanding.contains(&pack) && !ty.is_unresolved() => {
+                Some(pack) if self.expanding.contains(&pack) && ty != Type::Unknown => {
                     Type::Expansion {
                         pack,
                         pattern: Box::new(ty),
@@ -165,7 +165,7 @@ impl<'a> Reader<'a> {
             },
         );
         self.expanding.pop();
-        if pattern.is_unresolved() {
+        if pattern == Type::Unknown {
             return Type::Unknown;
         }
         Type::Expansion {

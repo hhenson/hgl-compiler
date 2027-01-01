@@ -450,9 +450,8 @@ pub enum Type {
     Unknown,
     /// To be inferred, which is not [`Type::Unknown`]: nothing has been
     /// reported of it. Inference writes one for a generic parameter, or a
-    /// part of a place, that nothing has decided yet. Each test and `match`
-    /// arm that names `Unknown` takes it the same way
-    /// ([`Type::is_unresolved`]).
+    /// part of a place, that nothing has decided yet. A reader that can meet
+    /// one takes it as it takes `Unknown` ([`Type::is_unresolved`]).
     Hole,
 }
 

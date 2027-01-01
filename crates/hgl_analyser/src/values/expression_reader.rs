@@ -597,15 +597,17 @@ impl<'a> Typer<'a> {
                 // An `any` place makes it an `any?` (TYPE-8), and a
                 // type not known leaves it unknown.
                 Some(expected) => type_null_tails(&mut value, &nullable(expected.clone())),
-                None => self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::NULL_CONTEXT,
-                    at,
-                    "this is null when its condition does not hold, and nothing here \
+                None => {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::NULL_CONTEXT,
+                        at,
+                        "this is null when its condition does not hold, and nothing here \
                      gives that a type: write the type"
-                        .to_string(),
-                    "TYPE-14",
-                )),
+                            .to_string(),
+                        "TYPE-14",
+                    ));
+                }
             }
             return (value, source);
         }

@@ -8,33 +8,17 @@
 use std::sync::{Arc, OnceLock};
 
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{Token, lex, literal};
 use hgl_parser::ast::{AstNode, TestDecl};
-use hgl_parser::{Entry, HasSpan, Limits, Parse, SyntaxNode, parse};
-use hgl_source::{FileId, SourceError, SourceMap, Span};
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxNode, parse_file};
+use hgl_source::{SourceError, SourceMap, Span};
 
 use crate::{CORE_FILES, CoreInput, ParsedFile};
 
-/// Use exactly the same front end for a fresh file and a shared one. The
-/// driver reads the program's own files with it too.
-pub fn parse_input(
-    sources: &SourceMap,
-    file: FileId,
-    limits: Limits,
-    diagnostics: &mut Diagnostics,
-) -> (Vec<Token>, Parse) {
-    let tokens = lex(sources, file, diagnostics);
-    literal::validate_literals(sources, file, &tokens, diagnostics);
-    let entry = Entry::SourceFile;
-    let tree = parse(sources, file, &tokens, entry, limits, diagnostics);
-    (tokens, tree)
-}
-
 /// UNIT-11: the silent front end of the bundled core, shared by checks in
-/// this process. The tokens and green trees contain byte spans, independent
-/// of file IDs. The analyser reuses unbound bodies at fixed IDs only.
+/// this process. The green trees contain byte spans, independent of file IDs.
+/// The analyser reuses unbound bodies at fixed IDs only.
 pub struct CoreBase {
-    files: Vec<(Vec<Token>, Arc<CoreInput>)>,
+    files: Vec<Arc<CoreInput>>,
 }
 
 impl CoreBase {
@@ -53,14 +37,15 @@ impl CoreBase {
         let mut files = Vec::new();
         for &(name, text) in inputs {
             let file = sources.add_supplied(name, text).ok()?;
-            let (tokens, tree) = parse_input(&sources, file, Limits::DEFAULT, &mut diagnostics);
+            let entry = Entry::SourceFile;
+            let tree = parse_file(&sources, file, entry, Limits::DEFAULT, &mut diagnostics);
             diagnostics.publish_warnings();
             if !diagnostics.is_empty() {
                 return None;
             }
             let omit = supplied_omissions(&tree.syntax());
             let input = CoreInput::new(sources.file(file).clone(), tree, omit);
-            files.push((tokens, Arc::new(input)));
+            files.push(Arc::new(input));
         }
         Some(Self { files })
     }
@@ -71,7 +56,7 @@ impl CoreBase {
         CORE_FILES
             .iter()
             .zip(&self.files)
-            .map(|(&(name, text), (_, input))| {
+            .map(|(&(name, text), input)| {
                 let file = sources
                     .add_supplied(name, text)
                     .expect("core fit when parsed");
@@ -106,7 +91,8 @@ pub fn read_core(
     for &(name, text) in inputs {
         let file = sources.add_supplied(name, text)?;
         let mut reported = Diagnostics::new();
-        let (_, tree) = parse_input(sources, file, Limits::DEFAULT, &mut reported);
+        let entry = Entry::SourceFile;
+        let tree = parse_file(sources, file, entry, Limits::DEFAULT, &mut reported);
         let mut parsed = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
         parsed.compiler_supplied = true;
         parsed.omit = supplied_omissions(&parsed.root);

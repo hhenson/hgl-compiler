@@ -1044,9 +1044,9 @@ impl<'a> Typer<'a> {
             // TYPE-9: an inferred field may become a scalar. Where
             // even its shape is open, wait to decide whether it is atomic.
             match &ty {
-                Type::Unknown | Type::Hole => Type::Unknown,
+                Type::Unknown | Type::Hole => ty,
                 Type::Nullable(payload) | Type::Delta(payload) if payload.is_unresolved() => {
-                    Type::Unknown
+                    (**payload).clone()
                 }
                 _ => Type::atomic(ty),
             }

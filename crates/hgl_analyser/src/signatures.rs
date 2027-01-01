@@ -705,7 +705,7 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let sibling = |at: Location| {
                 let generic = generics.iter().find(|generic| generic.at == at)?;
                 match &generic.kind {
-                    GenericKind::Value(ty) if !names_parameter(ty) && !ty.is_unresolved() => {
+                    GenericKind::Value(ty) if !names_parameter(ty) && *ty != Type::Unknown => {
                         Some(match ty {
                             Type::Nullable(payload) => (**payload).clone(),
                             ty => ty.clone(),
@@ -753,16 +753,18 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                     }
                 }
                 match crate::constant::fit(read.clone(), Some(ty), program) {
-                    Err(Fault::Mismatch(_)) => diagnostics.emit(error(
-                        Category::Type,
-                        codes::TYPE_MISMATCH,
-                        at,
-                        format!(
-                            "this is {}, and {place} is `{ty}`",
-                            crate::constant::described(&read)
-                        ),
-                        "GEN-13",
-                    )),
+                    Err(Fault::Mismatch(_)) => {
+                        diagnostics.emit(error(
+                            Category::Type,
+                            codes::TYPE_MISMATCH,
+                            at,
+                            format!(
+                                "this is {}, and {place} is `{ty}`",
+                                crate::constant::described(&read)
+                            ),
+                            "GEN-13",
+                        ));
+                    }
                     Err(fault) => {
                         if let Some(report) = fault.report(at, place, ty) {
                             diagnostics.emit(report);

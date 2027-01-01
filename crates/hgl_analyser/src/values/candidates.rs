@@ -966,9 +966,8 @@ impl<'a> Typer<'a> {
             lifted: None,
             callback: None,
         };
-        let mark = self.mark();
-        let (mut selected, untold) = self.admitted(operator, &candidates, given, &plain, None);
-        self.take_back(mark, false);
+        let tried = self.trial(|typer| typer.admitted(operator, &candidates, given, &plain, None));
+        let (mut selected, untold) = tried.value;
         if untold || selected.len() != 1 {
             return None;
         }
@@ -1017,18 +1016,14 @@ impl<'a> Typer<'a> {
                         .cloned();
                     let request = match call {
                         Some(call) => {
-                            let mark = self.mark();
-                            let before = self.results.diagnostics.len();
-                            let result =
-                                self.trial_reflected_call(operator, public, &call, &mut arguments);
-                            let diagnostics =
-                                self.results.diagnostics.as_slice()[before..].to_vec();
-                            self.take_back(mark, false);
-                            match result {
+                            let tried = self.trial(|typer| {
+                                typer.trial_reflected_call(operator, public, &call, &mut arguments)
+                            });
+                            match tried.value {
                                 Ok(request) => Some(request),
                                 Err(()) => {
-                                    if !diagnostics.is_empty() {
-                                        trials.public_failures.push(diagnostics);
+                                    if !tried.reports.is_empty() {
+                                        trials.public_failures.push(tried.reports);
                                     }
                                     continue;
                                 }
@@ -1747,125 +1742,125 @@ impl<'a> Typer<'a> {
             if !kept && !self.may_reread() {
                 return None;
             }
-            let mark = self.mark();
-            let reported = self.results.diagnostics.len();
-            let value = if let Some(reading) = &given.dependent_callback {
-                let unit = &program.modules[operator.module];
-                let Detail::Callable(public) = &unit.details[operator.declaration] else {
-                    return None;
-                };
-                let public_bindings: Vec<_> = reading
-                    .substitutions
-                    .iter()
-                    .map(|(at, value)| (*at, value))
-                    .collect();
-                let evidence = CallbackEvidence::from_callables(
-                    program,
-                    [
-                        (
-                            (operator.module, operator.declaration, public),
-                            public_bindings.as_slice(),
-                            reading.defaulted.as_slice(),
-                        ),
-                        (
+            let tried = self.trial(|typer| {
+                let observed = typer.results.mark().reports;
+                let reported_parts = program.reported_parts.borrow().len();
+                let value = if let Some(reading) = &given.dependent_callback {
+                    let unit = &program.modules[operator.module];
+                    let Detail::Callable(public) = &unit.details[operator.declaration] else {
+                        return None;
+                    };
+                    let public_bindings: Vec<_> = reading
+                        .substitutions
+                        .iter()
+                        .map(|(at, value)| (*at, value))
+                        .collect();
+                    let evidence = CallbackEvidence::from_callables(
+                        program,
+                        [
+                            (
+                                (operator.module, operator.declaration, public),
+                                public_bindings.as_slice(),
+                                reading.defaulted.as_slice(),
+                            ),
+                            (
+                                (module, declaration, signature),
+                                map.as_slice(),
+                                defaulted.as_slice(),
+                            ),
+                        ],
+                    );
+                    let supplied: Vec<_> = reading
+                        .supplied
+                        .iter()
+                        .map(|&index| (checking[index].key.name(), &checking[index].value))
+                        .collect();
+                    let anonymous_entries: Vec<_> = reading
+                        .supplied
+                        .iter()
+                        .map(|&index| &checking[index])
+                        .filter(|argument| typer.forwarded_function(argument))
+                        .filter_map(|argument| argument.node.as_ref())
+                        .filter(|node| node.ungrouped().lambda())
+                        .collect();
+                    let excluded: Vec<_> = reading.excluded.iter().map(String::as_str).collect();
+                    let Type::Function(written) = &parameter.ty else {
+                        return None;
+                    };
+                    let result_shapes = typer.sibling_result_shapes(
+                        signature,
+                        written.result.as_ref(),
+                        &map,
+                        checking.iter().zip(bound).filter_map(|(argument, slot)| {
+                            Some((
+                                &signature.parameters[slot.parameter()?].ty,
+                                argument.node.as_ref()?,
+                            ))
+                        }),
+                    );
+                    if template.result.as_ref().is_some_and(Type::is_unresolved) {
+                        template.result.clone_from(&reading.template.result);
+                    }
+                    let mut law_inputs = Vec::new();
+                    if source.ungrouped().reference() {
+                        if let Some(public_slot) = given.key.public_parameter(public) {
+                            law_inputs.extend(typer.callback_law_inputs(
+                                (operator.module, operator.declaration, public),
+                                &reading.defaulted,
+                                public_slot,
+                                checking.iter().filter_map(|argument| {
+                                    Some((
+                                        argument.key.public_parameter(public)?,
+                                        argument.node.as_ref()?,
+                                        Some(&argument.value),
+                                    ))
+                                }),
+                            ));
+                        }
+                        law_inputs.extend(typer.callback_law_inputs(
                             (module, declaration, signature),
-                            map.as_slice(),
-                            defaulted.as_slice(),
-                        ),
-                    ],
-                );
-                let supplied: Vec<_> = reading
-                    .supplied
-                    .iter()
-                    .map(|&index| (checking[index].key.name(), &checking[index].value))
-                    .collect();
-                let anonymous_entries: Vec<_> = reading
-                    .supplied
-                    .iter()
-                    .map(|&index| &checking[index])
-                    .filter(|argument| self.forwarded_function(argument))
-                    .filter_map(|argument| argument.node.as_ref())
-                    .filter(|node| node.ungrouped().lambda())
-                    .collect();
-                let excluded: Vec<_> = reading.excluded.iter().map(String::as_str).collect();
-                let Type::Function(written) = &parameter.ty else {
-                    return None;
-                };
-                let result_shapes = self.sibling_result_shapes(
-                    signature,
-                    written.result.as_ref(),
-                    &map,
-                    checking.iter().zip(bound).filter_map(|(argument, slot)| {
-                        Some((
-                            &signature.parameters[slot.parameter()?].ty,
-                            argument.node.as_ref()?,
-                        ))
-                    }),
-                );
-                if template.result.as_ref().is_some_and(Type::is_unresolved) {
-                    template.result.clone_from(&reading.template.result);
-                }
-                let mut law_inputs = Vec::new();
-                if source.ungrouped().reference() {
-                    if let Some(public_slot) = given.key.public_parameter(public) {
-                        law_inputs.extend(self.callback_law_inputs(
-                            (operator.module, operator.declaration, public),
-                            &reading.defaulted,
-                            public_slot,
-                            checking.iter().filter_map(|argument| {
+                            &defaulted,
+                            slot.parameter()?,
+                            checking.iter().zip(bound).filter_map(|(argument, slot)| {
                                 Some((
-                                    argument.key.public_parameter(public)?,
+                                    slot.parameter()?,
                                     argument.node.as_ref()?,
                                     Some(&argument.value),
                                 ))
                             }),
                         ));
                     }
-                    law_inputs.extend(self.callback_law_inputs(
-                        (module, declaration, signature),
-                        &defaulted,
-                        slot.parameter()?,
-                        checking.iter().zip(bound).filter_map(|(argument, slot)| {
-                            Some((
-                                slot.parameter()?,
-                                argument.node.as_ref()?,
-                                Some(&argument.value),
-                            ))
-                        }),
-                    ));
-                }
-                // The trial records its single chosen reading through the shared inputs.
-                let inferred = std::cell::Cell::default();
-                let inputs = CallbackInputs {
-                    supplied: Some(&supplied),
-                    anonymous_entries: &anonymous_entries,
-                    excluded: &excluded,
-                    evidence: Some(&evidence),
-                    inferred: Some(&inferred),
-                    result_shapes: &result_shapes,
-                    law_inputs: &law_inputs,
+                    // The trial records its single chosen reading through the shared inputs.
+                    let inferred = std::cell::Cell::default();
+                    let inputs = CallbackInputs {
+                        supplied: Some(&supplied),
+                        anonymous_entries: &anonymous_entries,
+                        excluded: &excluded,
+                        evidence: Some(&evidence),
+                        inferred: Some(&inferred),
+                        result_shapes: &result_shapes,
+                        law_inputs: &law_inputs,
+                    };
+                    let value = typer.ranking_callback(source, &template, &inputs);
+                    checking[position].dependent_callback.as_mut()?.inferred =
+                        inferred.into_inner();
+                    value
+                } else {
+                    typer.ranking_callback(source, &template, &CallbackInputs::default())
                 };
-                let value = self.ranking_callback(source, &template, &inputs);
-                checking[position].dependent_callback.as_mut()?.inferred = inferred.into_inner();
-                value
-            } else {
-                self.ranking_callback(source, &template, &CallbackInputs::default())
-            };
-            // FN-17: only dependent callbacks reuse this trial's HIR.
-            // Other callbacks are typed again after selection.
-            if given.dependent_callback.is_some()
-                && let Some(sink) = self.results.reports()
-            {
-                reports.extend(sink.since(mark.results.reports));
-            }
-            let mut errors = self.results.diagnostics.as_slice()[reported..].to_vec();
-            let parts = self
-                .env
-                .program
-                .reported_parts
-                .borrow()
-                .since(mark.reported_parts);
-            if !self.take_back(mark, false) {
+                // FN-17: only dependent callbacks reuse this trial's HIR.
+                // Other callbacks are typed again after selection.
+                if given.dependent_callback.is_some()
+                    && let Some(sink) = typer.results.reports()
+                {
+                    reports.extend(sink.since(observed));
+                }
+                let parts = program.reported_parts.borrow().since(reported_parts);
+                Some((value, parts))
+            });
+            let (value, parts) = tried.value?;
+            let mut errors = tried.reports;
+            if !errors.is_empty() {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
                 let places = packs::keyed_places(signature, &type_packs, &checking, bound);
