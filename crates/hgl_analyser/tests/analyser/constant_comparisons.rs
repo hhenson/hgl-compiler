@@ -312,7 +312,9 @@ const K: M = kept(M(at: @2026-01-01T00:00Z))
 /// GEN-6f, UNIT-13: a plain `==` of two boxes with no value here is held for the
 /// run beside an `eq_` that needs a further argument or option, as it cannot
 /// call that one. An `eq_` whose further parameter or option may be left out
-/// counts (#5760).
+/// counts (#5760), and so does one whose generic option has a default or is
+/// resolved from the operands (GEN-2b). Its `requires` gives an omitted option
+/// no value (GEN-6f.3, #5792).
 #[test]
 fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
     for (candidate, counts) in [
@@ -322,13 +324,25 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
         ("eq_(lhs: i64, rhs: i64, forced: bool = true)", true),
         ("eq_{forced: bool = true}(lhs: i64, rhs: i64)", true),
         ("eq_(lhs: i64, rhs: i64, forced: bool?)", true),
+        ("eq_<const forced: bool>(lhs: i64, rhs: i64)", false),
+        ("eq_<const forced: bool = true>(lhs: i64, rhs: i64)", true),
+        ("eq_<const n: i64>(lhs: i64, rhs: Tag<n>)", true),
+        (
+            "eq_<const forced: bool>(lhs: i64, rhs: i64) requires forced == true",
+            false,
+        ),
     ] {
-        let declared = match candidate {
+        let (head, requires) = match candidate.split_once(" requires ") {
+            Some((head, condition)) => (head, format!(" requires {condition}")),
+            None => (candidate, String::new()),
+        };
+        let declared = match head {
             "" => String::new(),
-            candidate => format!("impl const fn {candidate} -> bool => true\n"),
+            head => format!("impl const fn {head} -> bool{requires} => true\n"),
         };
         let text = format!(
             r#"
+struct Tag<const n: i64> {{ v: i64 }}
 const fn missing_value<T>() -> T? => null
 const LEFT_NUMBER: i64? = missing_value<i64>()
 const RIGHT_TEXT: str? = missing_value<str>()
@@ -401,6 +415,12 @@ fn an_equality_of_two_scalars_waits_for_its_scoped_candidate() {
     let equal = "impl const fn eq_(lhs: CmpResult, rhs: CmpResult) -> bool => false";
     let unequal = "impl const fn ne_(lhs: CmpResult, rhs: CmpResult) -> bool => false";
     let equal_text = "impl const fn eq_(lhs: str, rhs: str) -> bool => false";
+    // GEN-6f: a plain `==` calls no candidate that needs more than its operands.
+    let needs_input = "impl const fn eq_(lhs: str, rhs: str, forced: bool) -> bool => forced";
+    let needs_option =
+        "impl const fn eq_<const forced: bool>(lhs: str, rhs: str) -> bool => forced";
+    let has_default =
+        "impl const fn eq_<const forced: bool = false>(lhs: str, rhs: str) -> bool => forced";
     let ordered =
         format!("{equal}\n    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less");
     let same = "(1 <=> 2) == CmpResult.less";
@@ -418,6 +438,10 @@ fn an_equality_of_two_scalars_waits_for_its_scoped_candidate() {
         (equal_text, "\"a\" == \"a\"", unknown),
         (equal_text, "\"a\" != \"b\"", unknown),
         (equal_text, same, none),
+        (needs_input, "\"a\" == \"a\"", none),
+        (needs_input, "\"a\" != \"b\"", none),
+        (needs_option, "\"a\" == \"a\"", none),
+        (has_default, "\"a\" == \"a\"", unknown),
     ] {
         let asked = match expected.is_empty() {
             true => format!("holds(flag<({comparison})>())"),
@@ -752,6 +776,71 @@ test another {{
             );
             assert_eq!(codes(&text), expected, "{text}");
         }
+    }
+}
+
+/// GEN-6f, TST-1: a candidate that a test declares changes no body whose calls
+/// cannot select it: one with a parameter or an option that they do not give and
+/// that has no default (#5792).
+#[test]
+fn a_test_candidate_that_needs_more_changes_no_body() {
+    let unknown = &["type/generic.argument_constant"][..];
+    let none = &NONE[..];
+    let compared = "lhs.amount <=> rhs.amount";
+    let rated = "if rated(lhs.amount, forced: true) == 0 { .equivalent } else { .less }";
+    for (body, candidate, expected) in [
+        (compared, "compare_(lhs: i64, rhs: i64, forced: bool)", none),
+        (compared, "compare_{forced: bool}(lhs: i64, rhs: i64)", none),
+        (
+            compared,
+            "compare_<const forced: bool>(lhs: i64, rhs: i64)",
+            none,
+        ),
+        (
+            compared,
+            "compare_(lhs: i64, rhs: i64, forced: bool = true)",
+            unknown,
+        ),
+        (
+            compared,
+            "compare_{forced: bool = true}(lhs: i64, rhs: i64)",
+            unknown,
+        ),
+        (
+            compared,
+            "compare_<const forced: bool = true>(lhs: i64, rhs: i64)",
+            unknown,
+        ),
+        // This call gives the option that the test's candidate needs.
+        (rated, "rated(x: i64, forced: bool)", unknown),
+    ] {
+        let result = match candidate.starts_with("rated") {
+            true => "i64 => 1",
+            false => "CmpResult => .less",
+        };
+        let text = format!(
+            r#"{SHARED}
+struct M {{
+    amount: i64
+    note: str
+}}
+operator rated<T>(x: T) -> i64
+impl const fn rated<T>(x: T, forced: bool = false) -> i64 => 0
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+test declares {{
+    impl const fn {candidate} -> {result}
+    assert true
+}}
+test another {{
+    assert told<(M1 == M2)>()
+}}
+"#
+        );
+        assert_eq!(codes(&text), expected, "{text}");
     }
 }
 

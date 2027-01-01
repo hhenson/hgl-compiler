@@ -508,8 +508,8 @@ fn call_varies(
     let given = |slot| match &value.kind {
         ExprKind::Call { arguments, .. } => (arguments.iter())
             .find(|argument| argument.parameter == Some(slot))
-            .map(|argument| &argument.value.ty),
-        _ => None,
+            .map(|argument| Some(&argument.value.ty)),
+        _ => Some(None),
     };
     let selected = (*operator, (*module, *declaration), generics.as_slice());
     selection_varies(program, selected, &given, views)
@@ -533,7 +533,7 @@ fn answers_vary(
         else {
             return false;
         };
-        let given = |slot: usize| match &program.modules[*module].details[*declaration] {
+        let taken = |slot: usize| match &program.modules[*module].details[*declaration] {
             Detail::Callable(signature) => {
                 let taken = &signature.parameters.get(slot)?.ty;
                 // GEN-2: a parameter of the type `T` takes what `T` stands for.
@@ -547,18 +547,25 @@ fn answers_vary(
             }
             _ => None,
         };
+        // Which options the requirement gives is not kept: each may be given.
+        let given = |slot| Some(taken(slot));
         let selected = (*operator, (*module, *declaration), generics.as_slice());
         selection_varies(program, selected, &given, views)
             || answers_vary(program, requirements, views)
     })
 }
 
+/// The type given to a parameter of the selected candidate, by its index:
+/// `None` where the call leaves it out, and `Some(None)` where the type, or
+/// whether it is given, is not known.
+type Given<'g, 't> = dyn Fn(usize) -> Option<Option<&'t Type>> + 'g;
+
 /// Whether the second of `views` lacks the candidate that the first selected
 /// for operands of the types `given`, or has one more that may take them.
-fn selection_varies<'t>(
+fn selection_varies(
     program: &Program,
     (operator, candidate, generics): ((usize, usize), (usize, usize), &[Argument]),
-    given: &dyn Fn(usize) -> Option<&'t Type>,
+    given: &Given,
     [read, view]: [Option<TestCandidateScope>; 2],
 ) -> bool {
     // OPS-2: the structural `==` selects again for each part.
@@ -584,11 +591,63 @@ fn selection_varies<'t>(
             other != candidate
                 && sees(view, other)
                 && !sees(read, other)
-                && matches!(&program.modules[module].details[declaration], Detail::Callable(signature)
-                    if (signature.parameters.iter().enumerate()).all(|(slot, taken)| {
-                        given(slot).is_none_or(|ty| may_take(program, &taken.ty, ty))
-                    }))
+                && may_take_call(program, operator, [candidate, other], given)
         })
+}
+
+/// GEN-6f: whether the candidate `other` of `operator` may take the call that
+/// selected `candidate` with the arguments `given`: none of them is of a type it
+/// does not take, and it needs none that the call does not give.
+fn may_take_call(
+    program: &Program,
+    operator: OperatorRef,
+    [candidate, other]: [(usize, usize); 2],
+    given: &Given,
+) -> bool {
+    let signature = |id: (usize, usize)| match &program.modules[id.0].details[id.1] {
+        Detail::Callable(signature) => Some(signature),
+        _ => None,
+    };
+    let operator = (operator.module, operator.declaration);
+    let (Some(public), Some(selected), Some(taking)) =
+        (signature(operator), signature(candidate), signature(other))
+    else {
+        return false;
+    };
+    // GEN-4, FN-18: the operator's parameters stand in its order, whatever
+    // options each candidate adds. Any other input goes by its name.
+    let paired: Vec<_> = (public.candidate_parameters(selected))
+        .zip(public.candidate_parameters(taking))
+        .collect();
+    let further = |slot: &usize| !paired.iter().any(|(own, _)| *own == Some(*slot));
+    let fits = taking.parameters.iter().enumerate().all(|(slot, taken)| {
+        let from = match paired.iter().find(|(_, to)| *to == Some(slot)) {
+            Some((from, _)) => *from,
+            None => (selected.parameters.iter())
+                .position(|own| own.name == taken.name)
+                .filter(further),
+        };
+        (from.and_then(given).flatten()).is_none_or(|ty| may_take(program, &taken.ty, ty))
+    });
+    if !fits {
+        return false;
+    }
+    let Some(of) = program.modules[other.0].declarations[other.1].owner else {
+        return true;
+    };
+    // A call names an option only where the candidate it selects, or the
+    // operator, declares it. Whether it gives one of these may not be known.
+    let options = (selected.parameters.iter().enumerate())
+        .filter(|(slot, _)| further(slot) && given(*slot).is_some())
+        .map(|(_, parameter)| parameter);
+    let names: Vec<&str> = (public.parameters.iter().chain(options))
+        .map(|parameter| parameter.name.as_str())
+        .chain(
+            (public.generics.iter().chain(&selected.generics)).map(|generic| generic.name.as_str()),
+        )
+        .collect();
+    let body = program.body_tree.owner(of);
+    crate::constant::takes_with(program, operator, (of, body), &names)
 }
 
 /// Whether a parameter of the type `taken` may take a value of `given`. One

@@ -18,10 +18,11 @@ use std::rc::Rc;
 
 use hgl_source::FileId;
 
+use super::generic_reads;
 use crate::TestCandidateScope;
 use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
-    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Policy, Primitive, Role,
+    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Policy, Predicate, Primitive, Role,
     TypeConstructor,
 };
 use crate::body::walk;
@@ -227,7 +228,7 @@ pub(super) fn declared_result(
 /// select a candidate that a program declares, in place of core. `equality`
 /// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
 /// parameter of another type that the source tells apart does not take them,
-/// nor does one that needs more than the two operands ([`takes_operands_alone`]).
+/// nor does one that needs more than the two operands ([`takes_with`]).
 /// What its `requires` says is left to the typing pass.
 pub(super) fn may_compare(
     program: &Program,
@@ -251,7 +252,7 @@ pub(super) fn may_compare(
                 };
                 let body = program.body_tree.owner(of);
                 let parameters = &body.declaration.parameters;
-                let alone = takes_operands_alone(program, operator, (of, body));
+                let alone = takes_with(program, operator, (of, body), &[]);
                 alone
                     && parameters.iter().zip(operands).all(|(parameter, ty)| {
                         let taken = parameter
@@ -263,24 +264,92 @@ pub(super) fn may_compare(
     })
 }
 
-/// GEN-6f: whether a plain `a == b` or `a <=> b`, which gives two operands and
-/// no option, may call `candidate`: each further parameter and each option has a
-/// value of its own. `eq_(lhs: i64, rhs: i64, forced: bool)` is called only by
+/// GEN-6f: whether a call that gives the operands of `operator`, and beside them
+/// no more than the names `given`, may call `candidate`: each further parameter
+/// and each option has a value of its own. A plain `a == b` gives no name, so
+/// `eq_(lhs: i64, rhs: i64, forced: bool)` is called only by
 /// `a =={forced: true} b` or by its name.
-fn takes_operands_alone(
+pub(crate) fn takes_with(
     program: &Program,
     operator: Id,
     (of, candidate): (OwnerId, &OwnerBody),
+    given: &[&str],
 ) -> bool {
-    // Core's operators declare the two operands alone, so a further parameter
-    // has no default of theirs (GEN-6g).
+    let Some(public) = program.modules[operator.0].declarations[operator.1].owner else {
+        return true;
+    };
+    let operands = &program.body_tree.owner(public).declaration.parameters;
+    // How many arguments a pack of the operator takes is not asked here.
+    let packed = (operands.iter()).any(|operand| operand.policy == Policy::Pack);
+    // The operator does not declare a further parameter, so it has no default of
+    // the operator's (GEN-6g).
     let supplied = |parameter: &Binder| {
         parameter.policy == Policy::Pack
+            || names(given, parameter)
             || default_of(candidate, parameter).is_some()
             || null_of_its_own(candidate, parameter)
     };
-    (candidate.declaration.parameters.iter().skip(2)).all(supplied)
-        && options_supplied(program, operator, (of, candidate), &[]) != Some(false)
+    let mut further = candidate.declaration.parameters.iter().skip(operands.len());
+    (packed || further.all(supplied))
+        && options_supplied(program, operator, (of, candidate), given) != Some(false)
+        && (candidate.declaration.generics.iter()).all(|generic| {
+            generic.policy != Policy::GenericValue
+                || names(given, generic)
+                || default_of(candidate, generic).is_some()
+                || may_resolve(program, (of, candidate), generic)
+        })
+}
+
+/// Whether `given` holds the name of `binder`, or recovery lost that name.
+fn names(given: &[&str], binder: &Binder) -> bool {
+    (binder.name.as_ref()).is_none_or(|name| given.contains(&&*name.text))
+}
+
+/// GEN-2b, GEN-6f.3: whether something other than its name in a call may give
+/// the generic value parameter `generic` of `candidate` its value: a type that
+/// the signature writes with it, or a plain conjunct of the `requires` that
+/// equates it with another parameter. One that tests it against a constant, as
+/// `requires forced == true` does, gives an omitted option no value.
+fn may_resolve(program: &Program, (of, body): (OwnerId, &OwnerBody), generic: &Binder) -> bool {
+    let Some(name) = &generic.name else {
+        return true;
+    };
+    let declaration = &body.declaration;
+    let typed = (declaration.parameters.iter())
+        .chain(&declaration.configuration)
+        .chain(&declaration.generics)
+        .filter_map(|binder| binder.annotation)
+        .chain(body.root(Slot::Result))
+        .any(|used| generic_reads(program, (of, used)).any(|at| at.span == name.span));
+    if typed {
+        return true;
+    }
+    let mut pending: Vec<Use> = body.root(Slot::Requires).into_iter().collect();
+    while let Some(used) = pending.pop() {
+        let used = walk::ungrouped(body, used);
+        match body.term(used.term) {
+            Term::Apply {
+                head: Head::Primitive(Primitive::Predicate(Predicate::And)),
+                inputs,
+            } => pending.extend(inputs.iter().map(|input| input.value)),
+            // GEN-3c.2: a negation and a disjunction bind nothing.
+            Term::Apply {
+                head:
+                    Head::Primitive(Primitive::Predicate(
+                        Predicate::Not | Predicate::Or | Predicate::NotEqual,
+                    )),
+                ..
+            } => {}
+            _ => {
+                let (own, other): (Vec<_>, Vec<_>) =
+                    generic_reads(program, (of, used)).partition(|at| at.span == name.span);
+                if !own.is_empty() && !other.is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// GEN-6g.4, UNIT-8: whether `binder` is written `T?`, which has the `null` of
@@ -359,8 +428,9 @@ fn compared_shape(ty: Option<&Type>) -> Option<Option<Shape>> {
     })
 }
 
-/// Whether the candidate `id` may take two operands of the shape `compared`.
-fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
+/// Whether the candidate `id` of `operator` may take two operands of the shape
+/// `compared` and nothing else ([`takes_with`]).
+fn takes_two(program: &Program, operator: Id, id: Id, compared: Option<Shape>) -> bool {
     let declared = &program.modules[id.0].declarations[id.1];
     let Some(owner) = declared.owner else {
         return false;
@@ -376,8 +446,8 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
             (Some(taken), None) => !matches!(taken, Shape::Collection(_)),
         }
     };
-    // The others are options or have a default.
-    body.declaration.parameters.iter().filter(takes).count() >= 2
+    let operands = body.declaration.parameters.iter().take(2);
+    operands.filter(takes).count() == 2 && takes_with(program, operator, (owner, body), &[])
 }
 
 /// GEN-5, OPS-12: whether a `compare_` declared outside core, or for an
@@ -411,7 +481,7 @@ pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -
                 .filter(|id| id.0 != module)
                 .collect()
         });
-        (declared.iter()).any(|&id| takes_two(program, id, compared))
+        (declared.iter()).any(|&id| takes_two(program, operator, id, compared))
     })
 }
 
