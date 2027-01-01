@@ -67,7 +67,9 @@ test passes_run {
 fn a_guarded_index_runs_past_the_pass_limit() {
     run_range_case(
         "m",
-        include_str!("fixtures/collections/guarded_index.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/collections/guarded_index.hgl"
+        ),
         "prefix",
     );
 }

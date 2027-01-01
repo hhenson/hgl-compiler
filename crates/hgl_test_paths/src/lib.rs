@@ -16,6 +16,22 @@ macro_rules! path {
     }};
 }
 
+/// The text of a fixture, read when the caller is compiled. Its path is from the
+/// root of the repository, the same in every file that names it:
+/// `fixture!("crates/hgl_cli/tests/fixtures/accepted.hgl")`. A macro that makes
+/// the name gives the path in pieces, the first a folder that ends in `/`.
+///
+/// The caller is a crate in `crates/`: `env!` gives the folder of the crate that
+/// the macro is used in, not of this one. Use [`path!`] for a file that a test
+/// opens when it runs. The build tool's check of step inputs knows this macro by
+/// its name (`list_checks/step_inputs/sources.rs`).
+#[macro_export]
+macro_rules! fixture {
+    ($($piece:literal),+ $(,)?) => {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../", $($piece),+))
+    };
+}
+
 /// Resolve a path for [`path!`]. The pack keeps the workspace layout but
 /// collects executables from all profiles under `target/debug`.
 pub fn resolve(key: &str, compiled: &str) -> PathBuf {

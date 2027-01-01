@@ -564,9 +564,12 @@ fn each_way_to_name_an_input_is_found() {
         const E: &[&str] = &wrapped![r#include_str!("e.txt")];
         const F: &str = r#include_str!("f.txt");
         #[cfg_attr(unix, doc = include_str!("g.txt"))]
+        const G: &str = hgl_test_paths::fixture!("extra/other.txt");
+        const H: &[&str] = &wrapped![fixture!("extra/", "pieces", ".txt")];
+        macro_rules! fixture { ($name:literal) => { include_str!($name) }; }
         include!(concat!(env!("OUT_DIR"), "/made.rs"));
     "##;
-    // The file read is the joined one, and neither `in.txt` nor all of `extra`.
+    // The script reads the joined file, and neither `in.txt` nor all of `extra`.
     let script = r#"
         fn main() {
             let here = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set"));
@@ -593,6 +596,8 @@ fn each_way_to_name_an_input_is_found() {
             "a/src/inner/leaf.rs",
             "a/src/lib.rs",
             "extra/in.txt",
+            "extra/other.txt",
+            "extra/pieces.txt",
         ]
     );
 }
@@ -772,6 +777,23 @@ fn a_build_input_that_cannot_be_told_is_refused() {
         let search = std::panic::AssertUnwindSafe(|| crate_inputs(&tree, "a", false));
         assert!(std::panic::catch_unwind(search).is_err(), "{made}");
     }
+}
+
+/// The native reader takes the folder where a macro makes the name of a fixture.
+#[test]
+fn a_fixture_that_a_macro_names_is_found_by_its_folder() {
+    let library = r#"macro_rules! text { ($name:literal) => { fixture!("extra/", $name) }; }"#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
+    assert!(found.contains("extra/in.txt"), "{found:?}");
+}
+
+#[test]
+#[should_panic(expected = "cannot tell what fixture!")]
+fn a_fixture_that_cannot_be_read_is_refused() {
+    let library = r#"macro_rules! text { ($name:literal) => { fixture!("extra/", $name) }; }"#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    crate_inputs(&tree, "a", false);
 }
 
 #[test]

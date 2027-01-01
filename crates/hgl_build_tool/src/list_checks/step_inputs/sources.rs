@@ -20,6 +20,14 @@ use super::{Tree, parent, resolve};
 /// The macros that read a file when the crate is compiled.
 const EMBEDS: [&str; 3] = ["include", "include_bytes", "include_str"];
 
+/// `hgl_test_paths::fixture!`, which embeds a file named from the root.
+const FIXTURE: &str = "fixture";
+
+/// Whether a macro of this name reads a file when the crate is compiled.
+fn embeds(name: &str) -> bool {
+    name == FIXTURE || EMBEDS.contains(&name)
+}
+
 /// The functions that read what their first argument names, or ask about it.
 const READS: [&str; 13] = [
     "canonicalize",
@@ -317,6 +325,9 @@ impl File<'_, '_> {
     }
 
     fn embed(&mut self, kind: &str, tokens: TokenStream) {
+        if kind == FIXTURE {
+            return self.fixture(tokens);
+        }
         let shown = tokens.to_string();
         let arguments = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
         let first = arguments.as_ref().and_then(List::first);
@@ -335,6 +346,22 @@ impl File<'_, '_> {
         }
     }
 
+    /// Take the file that `fixture!` names in one or more pieces.
+    fn fixture(&mut self, tokens: TokenStream) {
+        let pieces = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
+        let name: Option<String> = pieces.and_then(|all| all.iter().map(text_of).collect());
+        if let Some(file) = name.and_then(|name| resolve("", &name)) {
+            self.walk.inputs.insert(file);
+            return;
+        }
+        let known = self.walk.reads_from.is_some() && self.folder_of_first("", tokens.clone());
+        assert!(
+            known,
+            "{}: cannot tell what {FIXTURE}!({tokens}) reads. Give it literals.",
+            self.path
+        );
+    }
+
     /// A macro may supply the filename after a fixed directory in concat!.
     fn embed_folder(&mut self, tokens: &TokenStream) -> bool {
         let mut tokens = tokens.clone().into_iter();
@@ -349,7 +376,13 @@ impl File<'_, '_> {
         if name != "concat" || bang.as_char() != '!' {
             return false;
         }
-        let Some(TokenTree::Literal(first)) = parts.stream().into_iter().next() else {
+        let from = self.folder.clone();
+        self.folder_of_first(&from, parts.stream())
+    }
+
+    /// Open the folder that the first of `pieces` names, seen from `from`.
+    fn folder_of_first(&mut self, from: &str, pieces: TokenStream) -> bool {
+        let Some(TokenTree::Literal(first)) = pieces.into_iter().next() else {
             return false;
         };
         let Ok(first) = syn::parse_str::<syn::LitStr>(&first.to_string()) else {
@@ -358,7 +391,7 @@ impl File<'_, '_> {
         let prefix = first.value();
         let Some(folder) = prefix
             .strip_suffix('/')
-            .and_then(|folder| resolve(&self.folder, folder))
+            .and_then(|folder| resolve(from, folder))
         else {
             return false;
         };
@@ -671,7 +704,7 @@ impl File<'_, '_> {
                         _ => None,
                     };
                     if let Some(given) = called
-                        && EMBEDS.contains(&name.as_str())
+                        && embeds(&name)
                     {
                         self.embed(&name, given);
                         i += 2;
@@ -737,9 +770,16 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
         }
     }
 
+    /// The definition of `fixture!` names no file. Each call of it does.
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if item.ident.as_ref().is_none_or(|name| name != FIXTURE) {
+            visit::visit_item_macro(self, item);
+        }
+    }
+
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
         let name = last_name(&called.path);
-        if EMBEDS.contains(&name.as_str()) {
+        if embeds(&name) {
             self.embed(&name, called.tokens.clone());
         } else {
             self.tokens(called.tokens.clone());
@@ -750,7 +790,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
     fn visit_use_rename(&mut self, renamed: &'ast syn::UseRename) {
         let name = plain(&renamed.ident);
         assert!(
-            !EMBEDS.contains(&name.as_str()),
+            !embeds(&name),
             "{}: this check does not follow {name}! under another name",
             self.path
         );

@@ -13,26 +13,32 @@ macro_rules! alone {
     ($name:literal) => {
         (
             $name,
-            include_str!(concat!(
-                "../fixtures/demo.native_types/alone/",
+            hgl_test_paths::fixture!(
+                "crates/hgl_cli/tests/fixtures/demo.native_types/alone/",
                 $name,
                 ".hgl"
-            )),
-            include_str!(concat!(
-                "../fixtures/demo.native_types/alone/",
+            ),
+            hgl_test_paths::fixture!(
+                "crates/hgl_cli/tests/fixtures/demo.native_types/alone/",
                 $name,
                 ".cpp"
-            )),
+            ),
         )
     };
 }
 
-const WIRES: &str = include_str!("../fixtures/demo.native_types/wires.hgl");
-const WIRES_CPP: &str = include_str!("../fixtures/demo.native_types/wires.cpp");
-const USERS: &str = include_str!("../fixtures/demo.native_types/users.hgl");
-const FORMS: &str = include_str!("../fixtures/demo.native_types/forms.hgl");
-const STRUCTS: &str = include_str!("../fixtures/demo.native_types/structs.hgl");
-const FAILING: &str = include_str!("../fixtures/demo.native_types/failing.hgl");
+const WIRES: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/wires.hgl");
+const WIRES_CPP: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/wires.cpp");
+const USERS: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/users.hgl");
+const FORMS: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/forms.hgl");
+const STRUCTS: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/structs.hgl");
+const FAILING: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/failing.hgl");
 /// Modules with nothing beside what each tries: the name, the module and its
 /// provider.
 const ALONE: [(&str, &str, &str); 4] = [
