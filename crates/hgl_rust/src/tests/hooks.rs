@@ -236,3 +236,13 @@ fn the_desk_cap_example_is_written() {
         [("a_desk_caps_each_order".to_owned(), None)]
     );
 }
+
+/// CTRL-15, CTRL-16, #1216: the example that loops over fields and names is written whole.
+#[test]
+fn the_audit_fields_example_is_written() {
+    let source = include_str!("../../../../examples/audit-records/audit_fields.hgl");
+    assert_eq!(
+        blocked(&[("audit_fields.hgl", source)]),
+        [("an_audit_row_has_each_field_of_the_trade".to_owned(), None)]
+    );
+}
