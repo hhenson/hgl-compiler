@@ -25,13 +25,13 @@ struct Quote {
     bid: f64
     ask: f64
 }
-fn late(quote: Quote?, on: bool) -> Quote? {
+fn late(on: bool, quote: Quote?) -> Quote? {
     when {
         if !on { return null }
         return quote
     }
 }
-fn own(quote: Quote?, on: bool) -> Quote? {
+fn own(on: bool, quote: Quote?) -> Quote? {
     when valid(on) {
         if !on { return Quote(bid: 1.0, ask: 2.0) }
         return quote
@@ -39,8 +39,8 @@ fn own(quote: Quote?, on: bool) -> Quote? {
 }
 # The read fails where the null stands beside a bid.
 fn bid_of(quote: Quote?) -> f64 { when valid(quote.bid) { return quote.bid } }
-fn late_bid(quote: Quote?, on: bool) -> f64 => bid_of(late(quote, on))
-fn own_bid(quote: Quote?, on: bool) -> f64 => bid_of(own(quote, on))
+fn late_bid(on: bool, quote: Quote?) -> f64 => bid_of(late(on, quote))
+fn own_bid(on: bool, quote: Quote?) -> f64 => bid_of(own(on, quote))
 fn published(row: list<i64>?) -> bool { when { return last_modified(row[0]) != null } }
 test given_on {
     assert eval late(

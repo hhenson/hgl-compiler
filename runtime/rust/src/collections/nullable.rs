@@ -50,10 +50,16 @@ impl<T: Nullable> Out<'_, T> {
         write: impl FnOnce(&mut Self) -> Result<(), Fault>,
     ) -> Result<(), Fault> {
         self.note_null();
-        if self.stored().is_null() {
+        let null = self.stored().is_null();
+        if null {
             T::mark(self, false);
         }
-        write(self)
+        let written = write(self);
+        // ERR-5. A write that is refused has changed nothing, so the null still stands.
+        if written.is_err() && null {
+            T::mark(self, true);
+        }
+        written
     }
 
     /// Keeps what it held as the evaluation began.
@@ -336,5 +342,24 @@ mod tests {
         holds::<Set<i64>, _>(|| SetEdit::Whole(Vec::<i64>::new()));
         holds::<Dict<i64, i64>, _>(|| DictEdit::Whole(Vec::<(i64, i64)>::new()));
         holds::<Dict<i64, i64>, _>(|| ListEdit::Whole(Vec::<i64>::new()));
+    }
+    /// ERR-5, TYPE-16f: a change that the list cannot take leaves the null that the same
+    /// evaluation published before it.
+    #[test]
+    fn a_refused_change_leaves_the_null() {
+        let mut list = Stamped::never(Dict::<i64, i64>::default());
+        let whole = NullEdit::Held(ListEdit::Whole(vec![1, 2]));
+        cycle::<ListRecord<i64>, _>(&mut list, 1, &whole);
+        let before = ListDelta {
+            updated: vec![(-1, 7)],
+            ..ListDelta::default()
+        };
+        let mut out = Evaluation::new(&mut list, 2);
+        out.publish_null(AT).unwrap();
+        let refused = NullEdit::Held(ListEdit::Delta(before)).publish(&mut out, AT);
+        assert_eq!(refused.unwrap_err().code, "value.index_out_of_range");
+        drop(out);
+        let view = In::new(&list, 2);
+        assert_eq!((view.modified(), view.null()), (true, Some(true)));
     }
 }
