@@ -337,4 +337,19 @@ test s2m {
         {"c": 5}, delta<dict<str, i64>>(updated: {"a": 1}, removed: {"c",}), _, {"a": 2},
     ]
 }
-# eval-run: compiler, 23 tests: Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508 #3353 #5359
+
+# FN-9, MAP-8, CTRL-13: a branch gives a dictionary of dictionaries as a
+# result of its own, which the child copies from its start on (#5645).
+fn chosen_rows(c: bool, d: dict<str, dict<i64, i64>>) -> dict<str, dict<i64, i64>> =>
+    if c { nested(d) } else { d }
+
+test a_branch_gives_rows {
+    assert eval chosen_rows(c: [true, _], d: [
+        {"a": {1: 5, 2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 6})}),
+    ]) == [
+        {"a": {1: 5, 2: 7}},
+        delta<dict<str, dict<i64, i64>>>(updated: {"a": delta<dict<i64, i64>>(updated: {1: 6})}),
+    ]
+}
+# eval-run: compiler, 24 tests: Hgraph published and membership cursors of a map result as entries lose values and copies change source #2043 #2508 #3353 #5359 #5645
