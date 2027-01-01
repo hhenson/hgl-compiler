@@ -642,8 +642,8 @@ analyser: planned
 analyser: done
 
 - A set written with an entry that is a connection, `{bid, ask}`, and a dictionary with a key that is one select among the candidates of core's `make_set_` and `make_dict_`, with the type the place expects requested (GEN-5). One a program adds (GEN-4a) makes the literal its call, in each instance of a generic graph too (GEN-7). Core's leaves it the literal.
-- Each entry is taken as lifting passes it, an `atomic<V>` as its V and a window as its list, also where the literal's type is inferred, so an `f64` in one is `key.unstable` (FN-12, TYPE-1). A pair is the tuple of its columns' types, as `{name: bid}` is at a `dict<str, f64?>`.
-- An instance of a generic graph decides which entries are connections (GEN-7). Where none is, or core's candidate is selected, the call is the literal again. Tests: `lifted_outputs` (#2918).
+- Each entry is taken as lifting passes it, an `atomic<V>` as its V and a window as its list, also where the literal's type is inferred, so an `f64` in one is `key.unstable` (FN-12, TYPE-1). A pair is the tuple of its columns' types, as `{name: bid}` is at a `dict<str, f64?>`, and so is a window at a `list<V>?` or an `atomic<V>` at a `V?`.
+- An instance of a generic graph decides which entries are connections (GEN-7). Where none is, or core's candidate is selected, the call is the literal again. Of a dictionary only the keys are asked. While they are unsettled, a value that only the call takes waits, and with ordinary keys it is `type.mismatch` at the call that makes the instance. Tests: `lifted_outputs` (#2918).
 - EXPR-9's checks are of the literal and come first: `type.mismatch`, `set.duplicate_member`, `dict.duplicate_key`, `signal.position`.
 
 lowering: done

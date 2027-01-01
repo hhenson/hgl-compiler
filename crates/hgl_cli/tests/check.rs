@@ -1156,6 +1156,24 @@ fn deny_missing_docs_on_the_documents_sources() {
     assert_eq!(status, Some(0), "{report}");
 }
 
+/// #461: everything the pinned core exports has its documentation comment
+/// (SDOC-1, SDOC-10). Core is given as a source root here, as the check does
+/// not ask the core that the compiler supplies. The count of files shows that
+/// it was read as the program's own. This guards the pin alone: the check in
+/// core's own repository is #5428.
+#[test]
+fn deny_missing_docs_accepts_the_pinned_core() {
+    let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core/hgl");
+    let output = hgl(&["check", &argument(&core), "--deny", "missing-docs"]);
+    let stdout = text(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let files = hgl_analyser::CORE_FILES.len();
+    assert!(
+        stdout.contains(&format!("checked {files} files in 1 module: no errors\n")),
+        "{stdout}"
+    );
+}
+
 /// #435: a name no check has is an error of the command line, which lists
 /// the names there are. No source is read.
 #[test]

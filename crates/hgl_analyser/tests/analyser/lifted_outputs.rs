@@ -531,22 +531,77 @@ impl const fn chosen(x: str) -> i64 => 3
 "#;
 
 /// EXPR-33, EXPR-9, GEN-5: a pair is the tuple of its columns' types, so
-/// core's candidate takes a widened one beside a program's.
+/// core's candidate takes a widened one beside a program's. So it does of a
+/// connection that lifting reads, at a `V?` of its V (FN-12).
 #[test]
 fn a_widened_pair_selects_cores_candidate() {
+    let mut rejected = Vec::new();
     for caller in [
         "fn widened(name: str, bid: f64) -> dict<str, f64?> => {name: bid}",
         "fn with_null(name: str, other: str) -> dict<str, i64?> => {name: 1, other: null}",
         "fn inferred(name: str, other: str, x: i64) -> i64 {\n    let d = {name: x, other: null}\n    return x\n}",
         "abstract struct Base { x: i64 }\nstruct Child: Base { y: i64 }\nfn parent(name: str, c: atomic<Child>) -> dict<str, Base> => {name: c}",
+        "fn window(name: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>?> => {name: w}",
+        "struct Order { qty: i64 }\nfn whole(name: str, p: atomic<Order>) -> dict<str, Order?> => {name: p}",
     ] {
         let checked = check(&[("m.hgl", &format!("{CANDIDATES}{caller}\n"))]);
-        assert!(
-            !checked.report.contains("no_candidate"),
-            "{caller}\n{}",
-            checked.report
-        );
+        if !checked.summary().is_empty() {
+            rejected.push(format!("{caller}\n{}", checked.report));
+        }
     }
+    assert!(rejected.is_empty(), "{}", rejected.join("\n"));
+}
+
+/// EXPR-33, GEN-7: the keys alone say whether a dictionary is a call. A
+/// connection beside an ordinary key is wired as its value.
+#[test]
+fn an_instance_asks_only_the_keys_of_its_dictionary() {
+    for (given, calls) in [("5", 1), ("\"a\"", 0)] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!(
+                "{CANDIDATES}fn late<T>(const x: T, v: i64) -> dict<i64, i64> requires chosen(T) -> i64 => {{chosen(x): v}}\nfn caller(v: i64) -> dict<i64, i64> => late({given}, v)\n"
+            ),
+        )]);
+        assert!(checked.summary().is_empty(), "{given}\n{}", checked.report);
+        let chosen = selected_in_instances(&checked, "late");
+        let count = (chosen.iter())
+            .filter(|one| one.contains("make_dict_"))
+            .count();
+        assert_eq!(count, calls, "{given}: {chosen:?}");
+    }
+}
+
+/// GEN-7, FN-12: a value that only a call takes waits for its key. Where no
+/// place asks for the list, either outcome has a type of its own.
+#[test]
+fn a_lifted_value_waits_for_its_key() {
+    const PLACED: &str = "fn late<T>(const x: T, w: rolling_window<i64, 2>) -> dict<i64, list<i64>> requires chosen(T) -> i64 => {chosen(x): w}\nfn caller(w: rolling_window<i64, 2>) -> dict<i64, list<i64>> =>";
+    const INFERRED: &str = "fn late<T>(const x: T, w: rolling_window<i64, 2>) -> i64 requires chosen(T) -> i64 {\n    let d = {chosen(x): w}\n    return len(d)\n}\nfn caller(w: rolling_window<i64, 2>) -> i64 =>";
+    const NESTED: &str = "const fn counted(book: dict<i64, list<i64>>) -> i64 => len(book)\nfn late<T>(const x: T, w: rolling_window<i64, 2>) -> i64 requires chosen(T) -> i64 => counted({chosen(x): w})\nfn caller(w: rolling_window<i64, 2>) -> i64 =>";
+    let mut wrong = Vec::new();
+    for (text, given, fits) in [
+        (PLACED, "5", true),
+        // EXPR-9: with an ordinary key the window is wired as it is.
+        (PLACED, "\"a\"", false),
+        (INFERRED, "5", true),
+        (INFERRED, "\"a\"", true),
+        (NESTED, "5", true),
+        (NESTED, "\"a\"", true),
+    ] {
+        let source = format!("{CANDIDATES}{text} late({given}, w)\n");
+        let checked = check(&[("m.hgl", &source)]);
+        let judged = checked.judged();
+        let expected = if fits {
+            judged.is_empty()
+        } else {
+            judged.len() == 1 && judged[0].contains("type/type.mismatch")
+        };
+        if !expected {
+            wrong.push(format!("{text} late({given}, w)\n{}", checked.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// EXPR-33, GEN-7: an instance says whether an entry is a connection, and

@@ -234,26 +234,40 @@ impl<'a> Typer<'a> {
         self.fit_literal_part(value, expected, place, fit)
     }
 
-    /// EXPR-33: whether a key among `items` is a connection. A value written
-    /// before that key is then an argument of `make_dict_` too. A key that is
-    /// a known constant is not read for it.
-    fn connects_a_key(&mut self, items: &[SourceUse], key_type: &Type) -> bool {
-        items.iter().any(|item| {
+    /// EXPR-33: what `entry`, a key or a member, is in a graph. Elsewhere
+    /// each is an ordinary value, and no literal is a call.
+    fn entry_category(&self, entry: &Expr) -> ValueCategory {
+        if self.in_composition() {
+            self.category(entry)
+        } else {
+            ValueCategory::Value
+        }
+    }
+
+    /// EXPR-33: what the keys among `items` are together. A value written
+    /// before one that is a connection is an argument of `make_dict_` too. A
+    /// key that is a known constant is not read for it.
+    fn later_keys(&mut self, items: &[SourceUse], key_type: &Type) -> ValueCategory {
+        let mut keys = ValueCategory::Value;
+        for item in items {
+            if keys == ValueCategory::Connection {
+                break;
+            }
             let Some(key) = item.operand(Operand::Key) else {
-                return false;
+                continue;
             };
             let constant = self
                 .read_value(key.view(), Some(key_type))
                 .is_ok_and(|value| value.key().is_some());
             if constant || !self.may_reread() {
-                return false;
+                continue;
             }
             let mark = self.mark();
             let read = self.expression(&key, Some(key_type));
-            let connects = self.composes(&read);
+            keys = join_categories(keys, self.entry_category(&read));
             self.take_back(mark, false);
-            connects
-        })
+        }
+        keys
     }
 
     /// EXPR-34.9: a mutable binding can later hold another connection.
@@ -1290,7 +1304,9 @@ impl<'a> Typer<'a> {
         // EXPR-9 has held each part to its column, whose type it is taken as:
         // the `f64` of a `dict<str, f64?>` is an `f64?`. A connection that
         // lifting reads keeps its own type (FN-12), an `atomic` of a child
-        // that of its parent (TYPE-3).
+        // that of its parent (TYPE-3). At a `V?` its V is not the column's
+        // type, and a pair widens no position: the column is what is matched,
+        // and `lifting::restore_lifted_parts` gives the type back.
         let part = |entry: &Expr, column: &Type| {
             if !whole(column) {
                 return entry.ty.clone();
@@ -1300,6 +1316,7 @@ impl<'a> Typer<'a> {
                 Type::Atomic(payload) if self.widens(payload, column) => {
                     Type::atomic(column.clone())
                 }
+                _ if self.passed_entry(entry) != *column => column.clone(),
                 ty => ty.clone(),
             }
         };
@@ -1432,7 +1449,8 @@ impl<'a> Typer<'a> {
         }
         // EXPR-33, FN-12: with a key that is a connection, each part is
         // given as the value that lifting passes.
-        let called = read[0].iter().any(|key| self.composes(key));
+        let called = (read[0].iter().map(|key| self.entry_category(key)))
+            .fold(ValueCategory::Value, join_categories);
         let known = [0, 1].map(|side| self.entry_types(&read[side], called));
         self.take_back(mark, false);
         // EXPR-9: a key or a value that is a connection of `signal` rejects
@@ -1517,19 +1535,21 @@ impl<'a> Typer<'a> {
     }
 
     /// EXPR-9: the types that `column`, the keys or the values of a
-    /// dictionary, give it. `called` is true where a key is a connection, so
-    /// that the dictionary is a call (EXPR-33).
+    /// dictionary, give it. `keys` is what its keys are together: one that is
+    /// a connection makes the dictionary a call (EXPR-33). Where that waits
+    /// for the instance, so does a type that turns on it (GEN-7).
     fn entry_types<'e>(
         &self,
         column: impl IntoIterator<Item = &'e Expr>,
-        called: bool,
+        keys: ValueCategory,
     ) -> Vec<Type> {
-        let column = column.into_iter();
-        if called {
-            column.map(|entry| self.passed_entry(entry)).collect()
-        } else {
-            column.map(|entry| entry.ty.clone()).collect()
-        }
+        let of = |entry: &Expr| match keys {
+            ValueCategory::Value => entry.ty.clone(),
+            ValueCategory::Connection => self.passed_entry(entry),
+            ValueCategory::Unsettled if self.passed_entry(entry) == entry.ty => entry.ty.clone(),
+            ValueCategory::Unsettled => Type::Unknown,
+        };
+        column.into_iter().map(of).collect()
     }
 
     /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can
@@ -1740,11 +1760,13 @@ impl<'a> Typer<'a> {
         let key_type = &plain_key;
         let mut key_null = false;
         let mut value_null = false;
-        // EXPR-33: whether a key is a connection, which makes this a call
-        // that takes each value as lifting passes it. The keys after the
-        // first are asked before its value is read, as they decide that too.
+        // EXPR-33: a key that is a connection makes this a call that takes
+        // each value as lifting passes it. The keys after the first are asked
+        // before its value is read, as they decide that too. While one is
+        // unsettled (GEN-7) such a value is kept, and the instance, which
+        // knows the keys, fits it (`GraphDestinations`).
         let key_fit = self.entry_fit(fit);
-        let mut called = false;
+        let mut called = ValueCategory::Value;
         let mut asked = key_fit == fit;
         let entries: Vec<(Expr, Expr)> = items
             .iter()
@@ -1802,12 +1824,14 @@ impl<'a> Typer<'a> {
                     }
                 };
                 let key = read(self, (&key, key_fit), key_type, &mut key_null, waiting[0]);
-                called |= self.composes(&key);
-                if !called && !asked {
-                    called = self.connects_a_key(&items[position + 1..], key_type);
+                called = join_categories(called, self.entry_category(&key));
+                if called != ValueCategory::Connection && !asked {
+                    let later = self.later_keys(&items[position + 1..], key_type);
+                    called = join_categories(called, later);
                 }
                 asked = true;
-                let value_fit = if called { key_fit } else { fit };
+                let ordinary = called == ValueCategory::Value;
+                let value_fit = if ordinary { fit } else { key_fit };
                 let value = read(
                     self,
                     (&value, value_fit),
@@ -1830,10 +1854,10 @@ impl<'a> Typer<'a> {
                     let key_place = "a dictionary's key";
                     let value_place = "a dictionary's value";
                     let key = self.fit_call_entry(key, key_type, key_place, fit);
-                    let value = if called {
-                        self.fit_call_entry(value, value_type, value_place, fit)
-                    } else {
+                    let value = if ordinary {
                         self.fit_literal_part(value, value_type, value_place, fit)
+                    } else {
+                        self.fit_call_entry(value, value_type, value_place, fit)
                     };
                     (key, value)
                 } else {
@@ -1863,12 +1887,18 @@ impl<'a> Typer<'a> {
                 // EXPR-33: make_dict_ reads each connection separately.
                 // Its result holds ordinary values. Only a dictionary with
                 // ordinary keys wires the value connections as children.
-                let called = keys.iter().any(|key| self.composes(key));
-                let wired = if fit.lifts() && !called {
+                let called = (keys.iter().map(|key| self.entry_category(key)))
+                    .fold(ValueCategory::Value, join_categories);
+                let wired = if fit.lifts() && called != ValueCategory::Connection {
                     self.wired_element(values.iter().copied(), value, fit)
                 } else {
                     None
                 };
+                // GEN-7: which of the two it is waits for the keys.
+                let wired = wired.map(|ty| match called {
+                    ValueCategory::Unsettled => Type::Unknown,
+                    _ => ty,
+                });
                 let keys = self.entry_types(keys, called);
                 let values = self.entry_types(values, called);
                 Type::Dict {

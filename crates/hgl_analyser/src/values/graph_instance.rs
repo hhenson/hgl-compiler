@@ -26,7 +26,7 @@ use super::forms::{
 };
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
-    iteration_types, record, record_with, resolve_contextual_tail,
+    iteration_types, join_categories, record, record_with, resolve_contextual_tail,
 };
 use super::members::{index_operand, index_uses_generic_value};
 use super::operands::ungrouped;
@@ -67,6 +67,9 @@ pub(crate) struct GraphDestinations {
     list_assignments: HashSet<Location>,
     /// The sets and dictionaries whose key type the source did not know (EXPR-9).
     unsettled_keys: HashSet<Location>,
+    /// EXPR-33: the values of dictionaries that fit only where a key, whose
+    /// category awaited selection, is a connection ([`waiting_values`]).
+    waiting_values: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
     /// The sequences of loops already reported in source (CTRL-12, CTRL-15).
     rejected_sequences: HashSet<Location>,
@@ -86,6 +89,42 @@ fn pending_captures(body: &Body) -> HashSet<Location> {
     captures
 }
 
+/// EXPR-33, EXPR-9: the values of the dictionary `value` whose type is not
+/// its column's, where no key is known to be a connection and one may be. A
+/// call takes what lifting passes of them (FN-12), and a literal the
+/// connections as they are.
+fn waiting_values(value: &Expr) -> Vec<Location> {
+    let Type::Dict { value: column, .. } = &value.ty else {
+        return Vec::new();
+    };
+    let pairs: Vec<(&Expr, &Expr)> = match &value.kind {
+        ExprKind::Pairs(entries) => entries.iter().map(|(key, held)| (key, held)).collect(),
+        // A program's candidate takes each pair as a tuple.
+        ExprKind::Call {
+            arguments,
+            form: hir::Form::Written,
+            ..
+        } => arguments
+            .iter()
+            .filter_map(|argument| match &argument.value.kind {
+                ExprKind::Tuple(parts) => Some((parts.first()?, parts.get(1)?)),
+                _ => None,
+            })
+            .collect(),
+        _ => return Vec::new(),
+    };
+    let keys = pairs.iter().map(|(key, _)| key.category);
+    if keys.fold(ValueCategory::Value, join_categories) != ValueCategory::Unsettled {
+        return Vec::new();
+    }
+    pairs
+        .into_iter()
+        .filter(|(_, held)| held.category == ValueCategory::Connection)
+        .filter(|(_, held)| whole(&held.ty) && held.ty != **column)
+        .map(|(_, held)| held.at)
+        .collect()
+}
+
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
     pub(crate) fn pending(body: &Body, sources: super::ReadSources, compound_reads: bool) -> Self {
@@ -98,6 +137,7 @@ impl GraphDestinations {
         let mut unsettled_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
         let mut unsettled_keys = HashSet::new();
+        let mut waiting = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
         let mut rejected_sequences = HashSet::new();
         hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -132,6 +172,7 @@ impl GraphDestinations {
             {
                 unsettled_keys.insert(value.at);
             }
+            waiting.extend(waiting_values(value));
             match &value.kind {
                 ExprKind::Range { lower, upper } => {
                     for bound in [lower, upper] {
@@ -230,6 +271,7 @@ impl GraphDestinations {
             unsettled_indices,
             list_assignments,
             unsettled_keys,
+            waiting_values: waiting,
             unsettled_iterations,
             rejected_sequences,
             replay_source,
@@ -355,6 +397,7 @@ impl GraphDestinations {
             || !self.list_assignments.is_empty()
             || !self.unsettled_indices.is_empty()
             || !self.unsettled_iterations.is_empty()
+            || !self.waiting_values.is_empty()
         {
             let mut matched = HashSet::new();
             hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
@@ -747,7 +790,11 @@ impl GraphDestinations {
                     }
                     if whole(value) && !passed(typer, entry_value, value) {
                         let place = "a dictionary's value";
-                        self.fit_entry(typer, entry_value, value, place, settled);
+                        if !called && self.waiting_values.contains(&entry_value.at) {
+                            *entry_value = typer.fit(entry_value.clone(), value, place);
+                        } else {
+                            self.fit_entry(typer, entry_value, value, place, settled);
+                        }
                     }
                 }
                 return;

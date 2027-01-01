@@ -624,6 +624,53 @@ fn check_const_arguments(
     let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
         return;
     };
+    // MAP-2, MAP-7, FN-1: a keyed map, or one over a list that grows, has no
+    // body that calls its callback. Its arguments are held here to what the
+    // callback's `const` parameters take.
+    if let Some((map, callback, _)) =
+        crate::call_inputs::native_collection_callback(program, callee, arguments, "map")
+        && let Type::Function(function) = &callback.ty
+        && let Some(bindings) =
+            super::position_selection::map_bindings(map, &function.parameters, arguments)
+    {
+        for binding in bindings {
+            let Some(parameter) = binding.item.declared().filter(|item| item.constant) else {
+                continue;
+            };
+            let Some((_, argument)) = binding.given else {
+                continue;
+            };
+            let name = &parameter.name;
+            let given = &argument.value;
+            let message = if category(given) == ValueCategory::Connection {
+                format!(
+                    "the `map` gives this to `{name}`, a `const` parameter, and it is a \
+                     connection: it has no value while the graph is built"
+                )
+            } else if crate::call_inputs::splits(&parameter.ty, &given.ty) {
+                // An entry is a connection, whatever the collection is.
+                format!(
+                    "the `map` splits this for `{name}`, a `const` parameter: each child \
+                     has its entry when it starts, after the graph is built"
+                )
+            } else {
+                continue;
+            };
+            diagnostics.emit(
+                error(
+                    Category::Phase,
+                    codes::CONNECTION_AS_CONSTANT,
+                    given.at,
+                    message,
+                    "FN-3",
+                )
+                .with_related(
+                    parameter.at,
+                    "this `const` parameter needs a fixed value (FN-1)",
+                ),
+            );
+        }
+    }
     for argument in arguments {
         let parameter = argument
             .parameter
@@ -2037,7 +2084,7 @@ fn recorded(program: &Program, locals: &[Local], composition: bool, value: &mut 
     }
     value.category = category(program, locals, value);
     if composition {
-        written_out(value);
+        written_out(program, locals, value);
         formed_in_composition(program, locals, value);
     }
     if let ExprKind::Call { callee, lifted, .. } = &mut value.kind {
@@ -2050,8 +2097,10 @@ fn recorded(program: &Program, locals: &[Local], composition: bool, value: &mut 
 /// is the literal again where core's candidate is selected, which is lifted
 /// over its parts, a key and its value apart (FN-11), and where no entry is a
 /// connection, which makes it EXPR-9's ordinary value. A generic declaration's
-/// own types are known only in an instance, which selects again (GEN-7).
-fn written_out(value: &mut Expr) {
+/// own types are known only in an instance, which selects again (GEN-7). A
+/// connection beside ordinary keys makes no call, so only the members and the
+/// keys are asked, and a call is kept while one of them is unsettled.
+fn written_out(program: &Program, locals: &[Local], value: &mut Expr) {
     let ExprKind::Call {
         callee: Callee::Candidate {
             operator, module, ..
@@ -2063,8 +2112,23 @@ fn written_out(value: &mut Expr) {
     else {
         return;
     };
+    if names_parameter(&value.ty) {
+        return;
+    }
+    let keyed = matches!(value.ty, Type::Dict { .. });
+    let asked = arguments.iter().map(|argument| {
+        let entry = match &argument.value.kind {
+            ExprKind::Tuple(parts) if keyed => parts.first().unwrap_or(&argument.value),
+            _ => &argument.value,
+        };
+        category(program, locals, entry)
+    });
+    let entries = asked.fold(ValueCategory::Value, join_categories);
     let core = *module == operator.0;
-    if names_parameter(&value.ty) || !core && value.category != ValueCategory::Value {
+    if !core && entries != ValueCategory::Value {
+        for argument in arguments.iter_mut().filter(|_| keyed) {
+            restore_lifted_parts(program, locals, &mut argument.value);
+        }
         return;
     }
     let pair = |argument: &crate::hir::Argument| matches!(&argument.value.kind, ExprKind::Tuple(parts) if parts.len() == 2);
@@ -2088,6 +2152,24 @@ fn written_out(value: &mut Expr) {
         _ => return,
     };
     value.kind = literal;
+}
+
+/// FN-12: a pair that a program's candidate takes was matched at its column's
+/// `V?`. The connection of an `atomic<V>` or a window is given to the lifted
+/// helper as it is, so its own type is the part's.
+fn restore_lifted_parts(program: &Program, locals: &[Local], pair: &mut Expr) {
+    let (ExprKind::Tuple(parts), Type::Tuple(types)) = (&pair.kind, &mut pair.ty) else {
+        return;
+    };
+    for (part, ty) in parts.iter().zip(types) {
+        let held = held_type(program, super::held::omission_removed(program, &part.ty));
+        if held != part.ty
+            && category(program, locals, part) == ValueCategory::Connection
+            && matches!(&*ty, Type::Nullable(payload) if **payload == held)
+        {
+            *ty = part.ty.clone();
+        }
+    }
 }
 
 /// A function given as an argument contributes runtime parameters only for

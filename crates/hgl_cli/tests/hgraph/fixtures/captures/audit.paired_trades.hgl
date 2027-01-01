@@ -1,0 +1,102 @@
+module audit.paired_trades
+
+# TIME-2, CAP-6, ERR-7, ERR-8: the cases that hgl_core#664 proposes, here for #5347.
+# Each book is a capture and runs whole at the rank of its host, before the parent
+# reads both offers and sets the ceiling. So an inspection uses the ceiling of the
+# cycle before, and there is none in the first cycle.
+# Inside a book, inspection can fail, and the other path reaches payment one rank
+# later without reading the check.
+# A report gives the two offers the parent saw, then A and B separately.
+# 23 means a second payment, of 3. X means a new error and - means quiet.
+# The book that follows a failure is a fresh one, so it counts from its first
+# payment again (ERR-8).
+
+fn send_on(x: i64) -> i64 { when { return x } }
+
+fn bid_for(x: i64, const book: str) -> i64 {
+    inject global_state
+    when {
+        put(global_state, book, x)
+        return x
+    }
+}
+
+fn price_limit(top: i64) -> i64 {
+    inject global_state
+    when {
+        put(global_state, "ceiling", top)
+        let a: i64 = get(global_state, "A")
+        let b: i64 = get(global_state, "B")
+        return 10 * a + b
+    }
+}
+
+fn inspect_bid(x: i64, const book: str) {
+    inject global_state
+    when {
+        if has(global_state, "ceiling") {
+            let top: i64 = get(global_state, "ceiling")
+            if x > top { let bad = 1 // (x - x) }
+        }
+    }
+}
+
+fn pay_bid(x: i64, const book: str) -> i64 {
+    state count: i64 = 0
+    when {
+        count += 1
+        return 10 * count + x
+    }
+}
+
+fn trade_book(x: i64, const book: str) -> i64 {
+    let bid = send_on(bid_for(x, book))
+    inspect_bid(bid, book)
+    return pay_bid(send_on(bid), book)
+}
+
+fn trade_report(paid: i64, fault: error, pulse: i64) -> str {
+    inject clock
+    state failed: bool = false
+    when modified(pulse) && valid(pulse) {
+        if modified(fault) && valid(fault) {
+            if modified(paid) { return "paid on failure" }
+            if fault.code != "numeric.division_by_zero" { return "wrong error" }
+            let origin = fault.context
+            if origin == null { return "missing context" }
+            if origin.phase != "evaluate" || origin.evaluation_time != clock.evaluation_time {
+                return "wrong context"
+            }
+            failed = true
+            return "X"
+        }
+        if failed != valid(fault) { return "lost error" }
+        if modified(paid) && valid(paid) { return format("{}", paid) }
+        return "-"
+    }
+}
+
+fn two_books(a: i64, b: i64, top: i64) -> str {
+    let first = capture(trade_book, a, "A")
+    let second = capture(trade_book, b, "B")
+    let seen = send_on(send_on(price_limit(send_on(top))))
+    let left = trade_report(first.value, first.error, seen)
+    let right = trade_report(second.value, second.error, seen)
+    return format("{} {} {}", seen, left, right)
+}
+
+test a_failed_inspection_leaves_the_other_book_live {
+    assert eval two_books(a: [2, 5, 6, 3], b: [4, 3, 9, 6], top: [5, 4, 5, 7]) ==
+        ["24 12 14", "53 25 23", "69 X X", "36 13 X"]
+}
+
+# B stays quiet while only A bids.
+test another_bid_does_not_retry_a_failed_inspection {
+    assert eval two_books(a: [7, _, 3, 1, _], b: [2, 6, _, 8, 2], top: [4, 6, 3, 2, 5]) ==
+        ["72 17 12", "76 - X", "36 23 -", "18 31 X", "12 - 12"]
+}
+
+test an_inspection_stops_only_its_own_later_work {
+    assert eval two_books(a: [3, 7, 1, 4], b: [2, 4, 9, 2], top: [5, 5, 5, 5]) ==
+        ["32 13 12", "74 X 24", "19 11 X", "42 24 12"]
+}
