@@ -58,7 +58,8 @@ hgl_lower::refusal_catalogue! {
     SECOND_CONSTANT = "the additional constant argument {}", Some("FN-6"), None;
     STOPPED_CALL = "the call of {}", None, None;
     TIMER_TWICE = "a timer given twice in one call", Some("TIME-8"), None;
-    TYPED_EXPRESSION = "a `Typed` expression", None, None;
+    // It stands for every value that lowering gives as the typed tree alone.
+    TYPED_VALUE = "a `Typed` expression", None, None;
     UNLOWERED_CALL = "the call of `{}` without a lowered function", None, None;
     UNRESOLVED_CALL = "an unresolved call ({})", None, None;
     VALUE_HERE = "this value of the type `{}`", Some("TYPE-1"), None;

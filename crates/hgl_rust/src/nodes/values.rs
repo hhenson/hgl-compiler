@@ -122,16 +122,33 @@ impl<'a> Writer<'a> {
             intrinsic.or(expected)
         };
         let rust = match &value.kind {
+            // What a value does is asked first, whatever its kind: lowering can then
+            // move it from beside the typed tree to a kind of its own.
             _ if let Some(made) = self.of_run(value, depth) => made,
+            _ if let Some(op) = value.result_op() => self.result_op(op, value, depth),
+            _ if self.updates(value) => self.updated_part(),
+            _ if let Some(of) = value.part()
+                && (value.member().is_none() || self.through_engine(of)) =>
+            {
+                self.part(of, value, composite, depth)
+            }
+            _ if let Some(of) = value.collection() => self.collection(of, value, depth),
+            _ if let Some(of) = value.member() => self.member(of, value, depth),
+            _ if let Some(of) = value.compare() => self.compare(of, value, depth),
+            _ if let Some(make) = value.make() => {
+                if composite {
+                    self.make(make, value, depth)
+                } else {
+                    self.make_value(make, value, depth)
+                }
+            }
             K::Literal(Constant::PlacedNull) => self.literal(&Literal::Null, repr, at),
             K::Literal(Constant::Written(literal)) => {
                 let written = self.literal(literal, repr, at);
                 // GEN-8, TYPE-14. The literal already carries its optional place.
-                if matches!(intrinsic, Some(Repr::Optional(_))) && !matches!(literal, Literal::Null)
-                {
-                    format!("Some({written})")
-                } else {
-                    written
+                match intrinsic {
+                    Some(repr) if !matches!(literal, Literal::Null) => repr.present(written),
+                    _ => written,
                 }
             }
             K::Literal(Constant::Member(module, declaration, index))
@@ -150,12 +167,11 @@ impl<'a> Writer<'a> {
                     None => self.constant((*module, *declaration), at, false),
                     Some(literal) => {
                         let written = self.literal(literal, repr, at);
-                        if matches!(repr, Some(Repr::Optional(_)))
-                            && !matches!(literal, Literal::Null)
-                        {
-                            format!("Some({written})")
-                        } else {
-                            written
+                        match repr {
+                            Some(repr) if !matches!(literal, Literal::Null) => {
+                                repr.present(written)
+                            }
+                            _ => written,
                         }
                     }
                 }
@@ -163,14 +179,10 @@ impl<'a> Writer<'a> {
             K::Read(local) if composite => self.whole(*local, at),
             K::Read(local) => {
                 let read = self.read(*local, at);
-                // ERR-12. A read that a test proved present has the payload's type. That can
-                // be a nullable's change, which is an `Option` too (TYPE-16g).
+                // ERR-12. A read that a test proved present has the payload's type.
                 let declared = &self.bindings[*local].ty;
                 if matches!(declared, Type::Nullable(_))
-                    && intrinsic.is_some_and(|read| {
-                        !matches!(read, Repr::Optional(_))
-                            || self.repr(declared) == Some(Repr::Optional(Box::new(read.clone())))
-                    })
+                    && intrinsic.is_some_and(|read| !matches!(read, Repr::Optional(_)))
                 {
                     self.take(read, "value.null", at)
                 } else {
@@ -238,86 +250,48 @@ impl<'a> Writer<'a> {
             }
             K::Call(call) => self.call(call, value, depth),
             K::Format(Ok(plan)) => self.format(plan, at, depth),
-            K::Typed(_) if let Some(op) = value.result_op.as_ref() => {
-                self.result_op(op, value, depth)
-            }
             K::Take(taken, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 self.take_result(*taken, of, at, depth)
             }
             K::OrNull(of)
-                if let Some(Collection::Received(input)) = of.collection.as_deref()
+                if let Some(Collection::Received(input)) = of.collection()
                     && !self.publishes_itself(*input, of) =>
             {
                 self.received_or_null(*input, at)
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
-                // TYPE-14. A null that is a success is the null of the place.
+                // TYPE-14. A null that is a success is the null of the place. One that was
+                // published is a change, which the place holds (TYPE-16g).
                 let flat = match self.repr(&of.ty) {
                     Some(Repr::Checked(of)) if matches!(*of, Repr::Optional(_)) => ".flatten()",
                     _ => "",
                 };
                 format!("({}).or_null(){flat}", self.value(of, depth))
             }
-            K::Typed(_) | K::Element(_)
-                if self.updated.as_ref().is_some_and(|part| part.at == at) =>
-            {
-                self.updated_part()
-            }
             K::Element(of) => self.element(of, value, depth),
-            K::Typed(_)
-                if let Some(of) = &value.part
-                    && (value.member.is_none() || self.through_engine(of)) =>
-            {
-                self.part(of, value, composite, depth)
-            }
-            K::Typed(_) if let Some(of) = &value.collection => self.collection(of, value, depth),
-            K::Typed(_) if let Some(of) = &value.member => self.member(of, value, depth),
-            K::Typed(_) if let Some(of) = &value.compare => self.compare(of, value, depth),
-            K::Typed(_) if let Some(make) = &value.make => {
-                if composite {
-                    self.make(make, value, depth)
-                } else {
-                    self.make_value(make, value, depth)
-                }
-            }
             K::Format(Err(_)) => self.missing_for(at, &reasons::FORMATTER_TEXT, None),
-            K::Typed(_) => self.missing_for(at, &reasons::TYPED_EXPRESSION, None),
             K::Take(..) | K::OrNull(_) => self.missing_for(at, &reasons::RESULT_PAYLOAD, None),
+            _ => self.missing_for(at, &reasons::TYPED_VALUE, None),
         };
         let (Some(expected), Some(given)) = (expected, intrinsic) else {
             return rust;
         };
-        match (expected, given) {
-            _ if composite || expected == given => rust,
-            // EXPR-5, NUM-1. The numeric conversion widens to f64.
-            _ if widens(given, expected) => format!("({rust} as f64)"),
-            // TYPE-14. A T is a value where a `T?` is expected.
-            (Repr::Optional(payload), _) if **payload == *given => format!("Some({rust})"),
-            (Repr::Optional(payload), _) if widens(given, payload) => {
-                format!("Some({rust} as f64)")
-            }
-            _ => self.missing_for(at, &reasons::VALUE_MISMATCH, Some(&value.ty.to_string())),
+        if composite {
+            return rust;
         }
+        expected.takes(given, rust).unwrap_or_else(|| {
+            self.missing_for(at, &reasons::VALUE_MISMATCH, Some(&value.ty.to_string()))
+        })
     }
 
     /// GEN-6d, EXPR-5, NUM-1, TYPE-14. The value `of` as one of the type of `value`: an
     /// i64 as an f64, and a T as a `T?`.
     fn converted(&mut self, of: &Value, value: &Value, depth: usize) -> String {
-        let (from, to) = (self.repr(&of.ty), self.repr(&value.ty));
-        let Some(to) = to else {
+        let Some(to) = self.repr(&value.ty) else {
             let ty = value.ty.to_string();
             return self.missing_for(value.at, &reasons::CONVERSION, Some(&ty));
         };
         // An untyped null takes the type of its place.
-        let Some(from) = from else {
-            return self.fitted(of, Some(&to), depth);
-        };
-        if let (Repr::Optional(held), Repr::Optional(wanted)) = (&from, &to)
-            && widens(held, wanted)
-        {
-            let held = self.value(of, depth);
-            return format!("({held}).map(|temp3| temp3 as f64)");
-        }
         self.fitted(of, Some(&to), depth)
     }
 
@@ -788,10 +762,10 @@ impl<'a> Writer<'a> {
 
     /// LEX-7, TYPE-1, TYPE-14. Write decoded literals with their Rust types.
     fn literal(&mut self, literal: &Literal, repr: Option<&Repr>, at: Location) -> String {
-        let held = match repr {
-            Some(Repr::Optional(of)) => Some(&**of),
-            repr => repr,
-        };
+        let mut held = repr;
+        while let Some(Repr::Optional(of) | Repr::Published(of)) = held {
+            held = Some(of);
+        }
         match literal {
             // EXPR-5. An integer written where an f64 is expected.
             Literal::Int(value) if matches!(held, Some(Repr::Scalar("f64"))) => {
@@ -806,8 +780,8 @@ impl<'a> Writer<'a> {
             Literal::Float(value) => format!("{value:?}_f64"),
             Literal::Bool(value) => value.to_string(),
             Literal::Null => {
-                let ty = match (repr, held) {
-                    (Some(Repr::Optional(_)), Some(held)) => held.text(),
+                let ty = match repr {
+                    Some(Repr::Optional(of) | Repr::Published(of)) => of.text(),
                     _ => "()".to_owned(),
                 };
                 format!("None::<{ty}>")
@@ -926,11 +900,6 @@ pub(crate) fn called_at(function: &Function, at: &str) -> String {
         return String::new();
     }
     format!(".map_err(|fault| fault.called_at({at}))")
-}
-
-/// EXPR-5, NUM-1. Whether a value of the form `from` is an i64 where an f64 is expected.
-fn widens(from: &Repr, to: &Repr) -> bool {
-    matches!((from, to), (Repr::Scalar("i64"), Repr::Scalar("f64")))
 }
 
 /// EXPR-18. Read the compound assignment receiver after the right operand.
