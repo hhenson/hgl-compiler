@@ -67,7 +67,16 @@ impl Writer<'_> {
                     change: Change::Whole(value),
                     ..
                 } if matches!(value.ty, Type::RollingWindow { .. }) => {
-                    self.decline(statement.at, "a window that is passed on");
+                    // A departure, or a wake by another input, brings no arrival.
+                    let Some(local) = self.window(value) else {
+                        self.decline(statement.at, "a part that is a window, passed on");
+                        continue;
+                    };
+                    let (view, publish) = (self.view(local), self.whole_write());
+                    let _ = writeln!(
+                        text,
+                        "{tab}if let Some(temp2) = {view}.arrival().cloned() {{ temp0.{publish}; }}"
+                    );
                 }
                 StatementKind::Publish {
                     to,
@@ -114,15 +123,7 @@ impl Writer<'_> {
                     };
                     let written = self.fitted(value, expected.as_ref(), depth);
                     let value = self.written(value, written);
-                    // TYPE-11, END-5. A value given to a window of a tick count
-                    // arrives there.
-                    let publish = if self.inline_time {
-                        "update_window(Some(temp2), &mut self.temp6)"
-                    } else if self.arrives {
-                        "arrive(temp2)"
-                    } else {
-                        "write(temp2)"
-                    };
+                    let publish = self.whole_write();
                     // Finish the expression before borrowing the output for
                     // the write. A branch can publish and leave from inside it.
                     let _ = writeln!(text, "{tab}let temp2 = {value};");
@@ -364,6 +365,18 @@ impl Writer<'_> {
             }
         }
         text
+    }
+
+    /// TYPE-11, END-5. The call that gives the output the whole value `temp2`. In a
+    /// window of a tick count it arrives.
+    fn whole_write(&self) -> &'static str {
+        if self.inline_time {
+            "update_window(Some(temp2), &mut self.temp6)"
+        } else if self.arrives {
+            "arrive(temp2)"
+        } else {
+            "write(temp2)"
+        }
     }
 }
 
