@@ -41,6 +41,7 @@ fn value_parts(value: &ConstantValue) -> usize {
     1 + match value {
         ConstantValue::Str(text) => text.len(),
         ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)

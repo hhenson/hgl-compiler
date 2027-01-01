@@ -224,7 +224,7 @@ pub fn warning_strings(body: &OwnerBody) -> impl Iterator<Item = (&TokenSite, St
 /// binding and its errors, unless another reading typed it.
 pub fn function_binding(ty: &Type) -> Option<bool> {
     match ty {
-        Type::Unknown => None,
+        Type::Unknown | Type::Hole => None,
         Type::Function(_) => Some(true),
         _ => Some(false),
     }

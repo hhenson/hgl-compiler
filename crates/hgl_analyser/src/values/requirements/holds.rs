@@ -179,6 +179,8 @@ pub(super) struct Told<'t> {
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
     /// GEN-7c: the parts of the condition the caller's `requires` settles.
     pub(super) stated: &'t [StatedPart],
+    /// GEN-7c.2: the quantifiers known for the entries of a pack of the caller's.
+    pub(super) stated_entries: &'t [stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'t [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -581,6 +583,7 @@ pub(super) fn requires_holds(
         annotation: &keyed_type,
         symbolic: &symbolic,
         stated: place.stated,
+        stated_entries: place.stated_entries,
         deferred: place.deferred,
         callable: &callable,
         constant: place.constant,
@@ -766,6 +769,8 @@ pub(super) struct PackScope<'a> {
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
     pub(super) stated: &'a [StatedPart],
+    /// See [`Told::stated_entries`].
+    pub(super) stated_entries: &'a [stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// Whether a requirement inside a quantifier holds.
@@ -1074,12 +1079,16 @@ fn holds_subtree(
                 node.predicate(),
                 Some(Predicate::Equal | Predicate::NotEqual)
             ) {
-                let equal = node.predicate() == Some(Predicate::Equal);
+                let wanted = node.predicate() == Some(Predicate::Equal);
                 if let Some((known, operand)) = key(left)
                     .map(|key| (key, right))
                     .or_else(|| key(right).map(|key| (key, left)))
                 {
-                    return compared(known, &constant(operand)?, of).map(|same| same == equal);
+                    // OPS-12: by the `compare_` that the scope selects.
+                    if crate::constant::compares_in_scope(of.program, known) {
+                        return equal(left, right).map(|same| same == wanted);
+                    }
+                    return compared(known, &constant(operand)?, of).map(|same| same == wanted);
                 }
             }
             // GEN-3, GEN-17a: a key a quantifier binds is a constant, and a
@@ -1262,9 +1271,15 @@ fn holds_subtree(
                 // with `const k: f64`, `requires k == 0.0` holds where `k`
                 // is `-0.0`." Where the value is not known, whether it
                 // holds is not either.
+                // OPS-12: one whose type has a `compare_` of the program's is
+                // compared by the candidate that the scope selects.
                 named
                     .and_then(|(name, constant)| {
-                        compared(&(of.value_of)(name)?, &operand(constant, name)?, of)
+                        let value = (of.value_of)(name)?;
+                        if crate::constant::compares_in_scope(of.program, &value) {
+                            return None;
+                        }
+                        compared(&value, &operand(constant, name)?, of)
                     })
                     .or_else(|| equal(left, right))
                     .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
