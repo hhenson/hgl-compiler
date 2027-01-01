@@ -548,3 +548,60 @@ test scoped {{
         }
     }
 }
+
+/// TST-1, GEN-7: a written type that an instance completes compares by the
+/// candidates that its own declaration sees: a test's for what the test
+/// declares, and the ordinary ones for the module's, whatever other candidate
+/// of a collection the module declares.
+#[test]
+fn an_instance_completes_a_type_by_the_candidates_of_its_declaration() {
+    let unrelated =
+        "impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less\n";
+    let written = "[N] == [\"a\"]";
+    let open = |name: &str| {
+        format!("const fn {name}<const N: str>() -> Truth<({written})> => flag<({written})>()\n")
+    };
+    for ordinary in ["", unrelated] {
+        let text = format!(
+            "{ordinary}{}const fn given() -> Truth<false> => open<\"b\">()
+test scoped {{
+    {EQUIVALENT}    {}    let x: Truth<true> = own<\"b\">()
+    assert true
+}}
+",
+            open("open"),
+            open("own"),
+        );
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+    }
+}
+
+/// GEN-7, OPS-2, UNIT-13: an enum member and a struct constant that an instance
+/// gives a collection in a written type compare by their own candidates.
+#[test]
+fn an_instance_completes_a_type_that_compares_members_and_structs() {
+    let checked = case(
+        "enum Pool { north, south }
+impl const fn compare_(lhs: Pool, rhs: Pool) -> CmpResult => .equivalent
+struct Price { minor: i64 }
+impl const fn compare_(lhs: Price, rhs: Price) -> CmpResult => lhs.minor <=> rhs.minor
+struct Quote {
+    venue: str
+    price: Price
+}
+impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs.price
+const NORTH: Quote = Quote(venue: \"north\", price: Price(minor: 1))
+const SOUTH: Quote = Quote(venue: \"south\", price: Price(minor: 1))
+const DEAR: Quote = Quote(venue: \"south\", price: Price(minor: 2))
+const fn pool<const P: Pool>() -> Truth<([P] == [Pool.north])> => flag<([P] == [Pool.north])>()
+const fn tone<const T: Tone>() -> Truth<([T] == [Tone.dark])> => flag<([T] == [Tone.dark])>()
+const fn quote<const Q: Quote>() -> Truth<([Q] == [SOUTH])> => flag<([Q] == [SOUTH])>()
+const fn pools() -> Truth<true> => pool<(Pool.south)>()
+const fn tones() -> Truth<false> => tone<(Tone.light)>()
+const fn quotes() -> Truth<true> => quote<NORTH>()
+const fn dear() -> Truth<false> => quote<DEAR>()
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}

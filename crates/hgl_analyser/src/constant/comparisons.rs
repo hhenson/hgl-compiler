@@ -9,8 +9,8 @@
 //! here (GEN-8c). `==` itself is in the reader, [`equal`](super::equal).
 
 use super::{
-    CompareConstants, ConstantSubstitution, Constants, Scope, Typed, compared_by_type, computed,
-    enum_type, fails_when_given, given_type, has_deferred_type_query, needs_evaluation,
+    CompareConstants, ConstantSubstitution, Constants, Scope, Typed, computed, enum_type,
+    fails_when_given, given_type, has_deferred_type_query, held_operand, needs_evaluation,
     operator_calls, ordinary_type, parts, typed_operand,
 };
 use crate::hir::BinaryOperator;
@@ -66,17 +66,17 @@ pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
     compared_in(read, scope)
 }
 
-/// The declared type of the left operand of each comparison in `value` that is
-/// held with the types of its operands ([`with_type`](super::with_type)).
-fn compared_types(value: &ConstantValue) -> impl Iterator<Item = &Type> {
-    comparisons_in(value).filter_map(|operand| typed_operand(operand).map(|(ty, _)| ty))
+/// For each comparison in `value` that is held with the types of its operands
+/// ([`with_type`](super::with_type)), the module whose test wrote it, if one did.
+fn typed_comparisons(value: &ConstantValue) -> impl Iterator<Item = Option<usize>> {
+    comparisons_in(value).filter_map(|operand| held_operand(operand).map(|(_, _, tests)| tests))
 }
 
 /// GEN-5, OPS-12: whether `value` holds a comparison of two scalars, or of two
 /// collections, that waits for a candidate. An instance that gives what it
 /// names settles it.
 pub(crate) fn awaits_instance(value: &ConstantValue) -> bool {
-    awaits_selection(value) || compared_types(value).next().is_some()
+    awaits_selection(value) || typed_comparisons(value).next().is_some()
 }
 
 /// GEN-5, OPS-12: `value`, whose parameters an instance has given, with its
@@ -96,25 +96,20 @@ pub(crate) fn scalars_compared(
 
 /// GEN-5, GEN-7: `value`, a constant in a type that an instance has placed,
 /// with its comparisons of two scalars, or of two collections (OPS-2), worked
-/// out. A type is one in every view of the candidates (TST-1, UNIT-14), so the
-/// ordinary one selects, and what a test declares changes no type of the code
-/// it tests. `None` for a constant with no such comparison, and where only a
-/// test's candidate may take a part of a collection: the type is then the
-/// test's own, and the ordinary candidates do not have its answer.
+/// out. A type is one in every view of the candidates (TST-1, UNIT-14): the
+/// ordinary one selects for the module's own code, and what a test declares
+/// changes no type of that. A collection's comparison that a test wrote is
+/// settled with the candidates of tests. `None` for a constant with no such
+/// comparison.
 pub(crate) fn settled_in_type(value: &ConstantValue, program: &Program) -> Option<ConstantValue> {
     let select = program.comparisons.compare?;
     if !awaits_instance(value) {
         return None;
     }
     let constants = Constants::default();
-    let ordinary = {
-        let view = constants.left_out.borrow();
-        let declared =
-            |ty: &Type| operator_calls::may_compare(program, true, [ty, ty], view.candidates());
-        compared_types(value).all(|ty| compared_by_type(program, ty, true, &declared))
-    };
-    if !ordinary {
-        return None;
+    let tests = typed_comparisons(value).flatten().next();
+    if let Some(module) = tests.and_then(|module| program.modules.get(module)) {
+        constants.see(crate::TestCandidateScope::of(program, module, true));
     }
     Some(scalars_compared(value.clone(), program, &constants, select))
 }

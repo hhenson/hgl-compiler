@@ -1848,10 +1848,40 @@ const ROUND_LOT: LotSize = LotSize(size: 100)
 const ODD_LOT: LotSize = LotSize(size: 7)
 const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x
 
+# GEN-8c, UNIT-13: once Lot is given, the comparison says which key to take.
+const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
+const fn lot_step<const Lot: LotSize>() -> i64 =>
+    sized_by<LOT_STEPS[(if Lot == ROUND_LOT { "round" } else { "odd" })]>(1)
+
 test constants_in_types {
     assert ladder_lots(LadderLots(lots: [1, 2, 3, 4])) == 4
     assert sized_by<BOOK.legs[0].lots>(3) == 12
     assert weighted_lots<true, 0.5>() == 2.0
     assert weighted_lots<false, 0.5>() == 1.0
     assert same_lots(SameLots<false>(v: 7)).v == 7
+    assert lot_step<ROUND_LOT>() == 10
+    assert lot_step<ODD_LOT>() == 1
+}
+
+# GEN-7, OPS-2, OPS-12: an instance completes the comparison in a written type.
+enum Pool { north, south }
+enum Floor { north, south }
+
+# The two pools clear together. The two floors keep the enum's own equality.
+impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
+
+struct Cleared<const together: bool> { lots: i64 }
+
+const fn cleared<const together: bool>(lots: i64) -> Cleared<together> => Cleared(lots: lots)
+
+const fn from_pool<const P: Pool>(lots: i64) -> Cleared<([P] == [Pool.north])> =>
+    cleared<([P] == [Pool.north])>(lots)
+
+const fn from_floor<const F: Floor>(lots: i64) -> Cleared<([F] == [Floor.north])> =>
+    cleared<([F] == [Floor.north])>(lots)
+
+test a_type_compares_lists_by_their_parts {
+    let pools: Cleared<true> = from_pool<(Pool.south)>(3)
+    let floors: Cleared<false> = from_floor<(Floor.south)>(3)
+    assert pools.lots == floors.lots
 }
