@@ -9,13 +9,12 @@
 //! "Where the program would be accepted so too": the other reading is judged by
 //! an analysis of the whole program, and each `return` with the others as they
 //! stand. One analysis can still serve many. Where a program with several
-//! ended has no error, each of them alone has none, unless ending one takes
-//! away what another conflicts with. Two things can be taken away:
-//!
-//! * A label, which another of the same `switch` would repeat. Of any two in
-//!   one `switch`, each is therefore judged without the other at least once.
-//! * A use in a label, of what a whole-program check compares (TIME-12). A
-//!   `return` before a label that uses anything declared is judged alone.
+//! ended has no error, each of them alone has none, unless ending another takes
+//! away what this one conflicts with: a label of its `switch`, or a use that a
+//! whole-program check compares with its own (TIME-12). Such a conflict is of
+//! two places. So of any two `return`s of the program, each is judged at least
+//! once where the other stands: the number of analyses grows with the digits of
+//! their number, and what a label uses need not be known.
 //!
 //! An error of several shows nothing of each: two can conflict only with one
 //! another. They are judged again in halves, down to one. Only an error that
@@ -36,8 +35,6 @@ struct Candidate<'a> {
     /// The name it returns.
     at: Location,
     found: &'a LabelReturn,
-    /// Its position among those of one outermost `switch`.
-    number: usize,
     /// Whether the program with this one alone ended is accepted, once known.
     accepted: Option<bool>,
 }
@@ -55,38 +52,29 @@ pub(crate) fn warn(
     for owner in program.modules.iter().flat_map(owners) {
         let body = store.owner(owner);
         let file = store.files[body.key.file as usize].file;
-        let mut numbers: HashMap<_, usize> = HashMap::new();
         for found in &body.label_returns {
             let code = codes::SWITCH_RETURN_VALUE;
             if program.acknowledges_warning_in(owner, found.name, code) {
                 continue;
             }
-            let next = numbers.entry(found.within).or_default();
             candidates.push(Candidate {
                 at: Location::new(file, found.name),
                 found,
-                number: *next,
                 accepted: None,
             });
-            *next += 1;
         }
     }
-    let Some(most) = candidates.iter().map(|found| found.number).max() else {
+    if candidates.is_empty() {
         return;
-    };
-    candidates.sort_by_key(|found| (found.at.file, found.at.span.start));
-    for index in 0..candidates.len() {
-        if !candidates[index].found.plain {
-            settle(&mut candidates, vec![index], &judge);
-        }
     }
-    // The numbers of two in one `switch` differ in a bit. In the rounds of
-    // that bit each is ended where the other stands.
-    for bit in 0..(usize::BITS - most.leading_zeros()).max(1) {
+    candidates.sort_by_key(|found| (found.at.file, found.at.span.start));
+    // The positions of two differ in a bit. In the rounds of that bit each is
+    // ended where the other stands.
+    let last = candidates.len() - 1;
+    for bit in 0..(usize::BITS - last.leading_zeros()).max(1) {
         for side in 0..2 {
-            let open =
-                |found: &Candidate| found.accepted.is_none() && (found.number >> bit) & 1 == side;
-            let group = (0..candidates.len()).filter(|&index| open(&candidates[index]));
+            let open = (0..candidates.len()).filter(|index| (index >> bit) & 1 == side);
+            let group = open.filter(|&index| candidates[index].accepted.is_none());
             let group = group.collect();
             settle(&mut candidates, group, &judge);
         }
@@ -205,7 +193,9 @@ mod tests {
 
     /// A module with a node for each of `hooks`.
     fn nodes(hooks: &[&str]) -> String {
-        let mut text = String::from("module m\nconst case: i64 = 7\nconst default: i64 = 3\n");
+        let mut text = String::from(
+            "module m\nconst case: i64 = 7\nconst default: i64 = 3\nconst LIMIT: i64 = 2\n",
+        );
         for (index, hook) in hooks.iter().enumerate() {
             text.push_str(&format!(
                 "fn node{index}(x: i64) -> i64 {{\n    when {{ {hook} }}\n}}\n"
@@ -237,48 +227,47 @@ mod tests {
         (user.count(), diagnostics.len())
     }
 
-    /// CTRL-6: one analysis for each half of a round judges every node whose
-    /// other reading is accepted, and those beside nodes whose is not.
+    /// CTRL-6: the analyses for many `return`s grow with the digits of their
+    /// number: two for each digit beside that of the program, and one more in
+    /// a round that rejects some. So it is for many nodes, for many `switch`es
+    /// of one node and for many labels of one `switch`, whatever a label uses.
     #[test]
     fn many_returns_are_judged_together() {
-        let one = "switch x { case 1: return (case) default: return 0 }";
+        let digits = |count: usize| (count - 1).ilog2() as usize + 1;
+        let nodes_of = |hook: &str| vec![hook.to_string(); 12];
+        let named = "switch x { case 1: return case case -LIMIT: return 5 default: return 0 }";
         // `case default:` would be the second label of 3.
         let repeated = "switch x { case 3: return 2 case 1: return case default: return 0 }";
-        let (plain, none) = read(&[one; 12]);
-        assert!(plain >= 12 && none == 0, "{plain} bodies, {none} warnings");
-        let (bodies, warnings) = read(&[TWO; 12]);
-        assert!(bodies <= 2 * plain, "{bodies} bodies, {plain} without");
-        assert_eq!(warnings, 12);
-        let (bodies, warnings) = read(&[[TWO; 6], [repeated; 6]].concat());
-        assert!(bodies <= 3 * plain, "{bodies} bodies, {plain} without");
-        assert_eq!(warnings, 6);
-    }
-
-    /// CTRL-6: the analyses for many `return`s in one `switch` grow with the
-    /// digits of their number. Those of many `switch`es of one node do not grow.
-    #[test]
-    fn many_returns_of_one_node_are_judged_together() {
+        let mixed = [vec![TWO.to_string(); 6], vec![repeated.to_string(); 6]].concat();
         // `case - 100` and the like repeat no label.
-        let arms = |name: &str| {
-            let arms: String = (1..=16)
-                .map(|label| format!("case -{label}00: return {name} "))
+        let arms: String = (1..=16)
+            .map(|label| format!("case -{label}00: return case "))
+            .collect();
+        let arms = format!("switch x {{ {arms}default: return 0 }}");
+        let switches = "switch x { case 1: return case default: {} }\n".repeat(16) + "return 0";
+        for (hooks, count, warned, rounds_that_reject) in [
+            (nodes_of(TWO), 12, 12, 0),
+            (nodes_of(named), 12, 12, 0),
+            (mixed, 12, 6, 2),
+            (vec![arms], 16, 16, 0),
+            (vec![switches], 16, 16, 0),
+        ] {
+            let hooks: Vec<&str> = hooks.iter().map(String::as_str).collect();
+            let (bodies, warnings) = read(&hooks);
+            let single: Vec<String> = (hooks.iter())
+                .map(|hook| hook.replace("return case ", "return (case) "))
                 .collect();
-            format!("switch x {{ {arms}default: return 0 }}")
-        };
-        let (plain, _) = read(&[&arms("(case)")]);
-        let (bodies, warnings) = read(&[&arms("case")]);
-        assert_eq!(warnings, 16);
-        // The program itself, and two halves for each of four digits.
-        assert!(bodies <= 9 * plain, "{bodies} bodies, {plain} without");
-
-        let switches = |name: &str| {
-            let one = format!("switch x {{ case 1: return {name} default: {{}} }}\n");
-            one.repeat(16) + "return 0"
-        };
-        let (plain, _) = read(&[&switches("(case)")]);
-        let (bodies, warnings) = read(&[&switches("case")]);
-        assert_eq!(warnings, 16);
-        assert!(bodies <= 2 * plain, "{bodies} bodies, {plain} without");
+            let single: Vec<&str> = single.iter().map(String::as_str).collect();
+            let (plain, none) = read(&single);
+            assert!(plain >= hooks.len() && none == 0, "{none} warnings");
+            assert_eq!(warnings, warned, "{}", hooks[0]);
+            let analyses = 1 + 2 * digits(count) + rounds_that_reject;
+            assert!(
+                bodies <= analyses * plain,
+                "{bodies} bodies, {plain} without: {}",
+                hooks[0]
+            );
+        }
     }
 
     /// CTRL-6: each `return` has the verdict of the program with it alone
@@ -314,7 +303,10 @@ mod tests {
         let both: Rejects = &|ended| {
             (ended.contains(&third) && ended.contains(&fourth)).then_some((repeat, fourth))
         };
-        for rejects in [conflict, elsewhere, taken, both] {
+        // TIME-12: the key has one type where neither or both are ended.
+        let agreed: Rejects =
+            &|ended| (ended.contains(&first) != ended.contains(&second)).then_some((key, second));
+        for rejects in [conflict, elsewhere, taken, both, agreed] {
             let judged = Cell::new(0);
             let mut warned = Diagnostics::new();
             super::warn(&program, &mut warned, |ended| {

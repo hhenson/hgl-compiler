@@ -24,10 +24,6 @@ pub struct LabelAfter {
     pub text: String,
     /// Where that colon ends.
     pub end: u32,
-    /// The label is `default:`, or a `case` of nothing but literals, signs,
-    /// parentheses and an enum's member: reading it uses nothing that is
-    /// declared.
-    pub plain: bool,
     /// The outermost `switch` or anonymous function around the `return`.
     pub within: Span,
 }
@@ -42,15 +38,6 @@ impl Comparisons {
         let next = returned.parent()?.next_sibling()?;
         let colon = colon_of(&next)?;
         let parts: Vec<_> = next.children_with_tokens().take(colon + 1).collect();
-        let plain = (parts.iter().filter_map(|part| part.as_node()))
-            .flat_map(|value| value.descendants())
-            .all(|node| {
-                let kind = node.kind();
-                matches!(
-                    kind,
-                    K::Literal | K::UnaryExpr | K::ParenExpr | K::ImpliedMember
-                )
-            });
         let around = returned.ancestors();
         let within = around
             .filter(|node| matches!(node.kind(), K::SwitchStmt | K::FnExpr))
@@ -58,7 +45,6 @@ impl Comparisons {
         Some(LabelAfter {
             text: parts.iter().map(|part| part.to_string()).collect(),
             end: parts.last()?.text_range().end().into(),
-            plain,
             within: within.span(),
         })
     }
@@ -120,23 +106,59 @@ pub fn with_returns_ended(
     readings: &[&Comparisons],
     names: &[Span],
 ) -> SyntaxNode {
-    let mut ended: Vec<Ended> = names
-        .iter()
-        .filter_map(|name| {
-            let fragment = readings.iter().find_map(|kept| kept.2.get(name))?;
-            let label = fragment.children().find_map(|part| part.into_node())?;
-            let returned = returned_at(root, *name)?;
-            let next = returned.parent()?.next_sibling()?;
-            colon_of(&next)?;
-            Some(Ended {
-                returned,
-                next,
-                label: label.to_owned(),
-            })
-        })
-        .collect();
-    ended.sort_by_key(|ended| ended.returned.text_range().start());
-    SyntaxNode::new_root(rebuilt(root, &ended))
+    let mut names = names.to_vec();
+    names.sort_unstable();
+    names.dedup();
+    SyntaxNode::new_root(ended_in(root, 0, readings, &names))
+}
+
+/// [`with_returns_ended`] for a tree whose text begins at byte `base` of the
+/// file, and `names` in order.
+fn ended_in(
+    root: &SyntaxNode,
+    base: u32,
+    readings: &[&Comparisons],
+    mut names: &[Span],
+) -> GreenNode {
+    let mut all = Vec::new();
+    while let Some((&name, later)) = names.split_first() {
+        names = later;
+        let Some((returned, next, colon)) = label_of(root, base, name) else {
+            continue;
+        };
+        let Some(label) = readings.iter().find_map(|kept| kept.2.get(&name)) else {
+            continue;
+        };
+        // An anonymous function in the label can hold others. The label kept
+        // takes the place of the one written, so they end in the one kept.
+        let inner = later.partition_point(|later| later.start < colon);
+        let (inner, later) = later.split_at(inner);
+        names = later;
+        let label = ended_in(
+            &SyntaxNode::new_root(label.clone()),
+            name.start,
+            readings,
+            inner,
+        );
+        let label = label.children().find_map(|part| part.into_node());
+        all.push(Ended {
+            returned,
+            next,
+            label: label.expect("a fragment holds its label").to_owned(),
+        });
+    }
+    rebuilt(root, &all)
+}
+
+/// The `return` of `root` that takes the name at `name`, the arm after it, and
+/// where the colon of that arm's label ends in the file.
+fn label_of(root: &SyntaxNode, base: u32, name: Span) -> Option<(SyntaxNode, SyntaxNode, u32)> {
+    let place = Span::new(name.start.checked_sub(base)?, name.end.checked_sub(base)?);
+    let returned = returned_at(root, place)?;
+    let next = returned.parent()?.next_sibling()?;
+    let colon = next.children_with_tokens().nth(colon_of(&next)?)?;
+    let end = base + u32::from(colon.text_range().end());
+    Some((returned, next, end))
 }
 
 /// The position of the colon of the label `arm`.
@@ -145,7 +167,8 @@ fn colon_of(arm: &SyntaxNode) -> Option<usize> {
         .position(|child| child.kind() == K::Colon)
 }
 
-/// `node` with the `return`s of `ended`, which are in it and in order.
+/// `node` with the `return`s of `ended`, which are in it and in order. None is in
+/// a label that the name of another begins anew.
 fn rebuilt(node: &SyntaxNode, ended: &[Ended]) -> GreenNode {
     GreenNode::new(node.green().kind(), children_from(node, 0, ended))
 }

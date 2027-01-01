@@ -215,8 +215,6 @@ pub struct LabelReturn {
     pub label: String,
     /// From the `return` to the colon of that label: what reads otherwise.
     pub read: Span,
-    /// That label as it stands uses nothing that is declared.
-    pub plain: bool,
     /// The outermost `switch` or anonymous function around the `return`.
     pub within: Span,
 }

@@ -851,7 +851,8 @@ fn the_other_reading_of_a_return_before_a_label_is_kept() {
 }
 
 /// CTRL-6: several `return`s can end before their names in one tree: two that
-/// follow one another, and one in a `switch` inside an arm of another.
+/// follow one another, and one in a `switch` inside an arm of another, or
+/// inside the label that the other's name begins.
 #[test]
 fn several_returns_end_before_their_names() {
     use hgl_parser::{HasSpan, with_returns_ended};
@@ -865,6 +866,10 @@ fn several_returns_end_before_their_names() {
             "switch x { case 1: switch y { case 2: return case default: {} } return case default: return 0 }",
             "switch x { case 1: switch y { case 2: return\ncase default: {} } return\ncase default: return 0 }",
         ),
+        (
+            "switch x { case 1: return case case -(fn(y: i64) -> i64 { switch y { case 2: return case default: return 0 } })(1): return 5 default: return 0 }",
+            "switch x { case 1: return\ncase case -(fn(y: i64) -> i64 { switch y { case 2: return\ncase default: return 0 } })(1): return 5 default: return 0 }",
+        ),
     ] {
         // Two statements on one line are no matter here.
         let text = text.replace("} return", "}\nreturn");
@@ -874,7 +879,7 @@ fn several_returns_end_before_their_names() {
         let kept = &parsed.comparisons;
         let found = parsed.tree.descendants().filter_map(|node| {
             let label = kept.label_after(&node)?;
-            assert!(label.plain && label.within == parsed.tree.first_child()?.span());
+            assert_eq!(label.within, parsed.tree.first_child()?.span());
             Some(node.first_child()?.span())
         });
         let names: Vec<_> = found.collect();
@@ -884,26 +889,6 @@ fn several_returns_end_before_their_names() {
         let same = statements(&same);
         let outline = hgl_parser::outline(&ended);
         assert!(outline.contains(&same), "{outline}\n{same}");
-    }
-}
-
-/// CTRL-6: a label that uses a declared name is not plain.
-#[test]
-fn a_label_after_a_return_says_whether_it_uses_a_name() {
-    for (label, plain) in [
-        ("default", true),
-        ("case -1", true),
-        ("case(2)", true),
-        ("case .buy", true),
-        ("case -LIMIT", false),
-        ("case(f(1))", false),
-    ] {
-        let text = format!("switch x {{ case 1: return case {label}: return 0 }}");
-        let parsed = run(Entry::Statements, &text);
-        assert_eq!(parsed.findings, [], "{text}");
-        let mut nodes = parsed.tree.descendants();
-        let found = nodes.find_map(|node| parsed.comparisons.label_after(&node));
-        assert_eq!(found.expect(&text).plain, plain, "{text}");
     }
 }
 

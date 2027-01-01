@@ -223,7 +223,6 @@ impl Lower<'_> {
                 name,
                 label: label.text,
                 read: Span::new(node.span().start, label.end),
-                plain: label.plain,
                 within: label.within,
             });
         }

@@ -1254,10 +1254,10 @@ files that hold one are built again.
 
 The warning is about each `return` alone, with the others as they stand. One
 analysis can still serve many: where it has no error, none of them has one
-alone, unless ending one takes away what another conflicts with. So any two
-`return`s of one `switch` are each judged without the other at least once,
-which takes two analyses for each binary digit of their number. A `return`
-before a label that uses a declared name is judged alone. Where several have an
+alone, unless ending one takes away what another conflicts with: a label of its
+`switch`, or a use elsewhere in the program (TIME-12). So of any two `return`s
+of the program, each is judged without the other at least once, which takes two
+analyses for each binary digit of their number. Where several have an
 error together, two of them can conflict only with one another, so they are
 judged again in halves. Only an error of the reading itself, of its label or its
 bare `return`, rejects one at once. An accepted reading is warned of
