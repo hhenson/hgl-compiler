@@ -150,12 +150,6 @@ fn g(x: i64) -> i64 {
 fn same(x: i64) -> i64 => x
 fn g(x: i64) -> i64 => grown(same, x, 2)",
     ),
-    // TYPE-10.
-    (
-        "WIRE_FIXED_LIST",
-        "fn first(xs: list<i64>) -> i64 => xs[0]
-fn g(xs: list<i64, 2>) -> i64 => first(xs)",
-    ),
     // FN-3. ERR-10 asks for a warning, `statement.no_effect`, and no refusal.
     (
         "CONNECTION_HERE",

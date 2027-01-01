@@ -799,14 +799,32 @@ fn read_struct(
 /// of its type, so a struct that may hold one is not told. TYPE-6: nor is one
 /// whose fields apply it to ever more arguments, `Grow<n + 1>` in `Grow<n>`,
 /// which is only rejected later.
-pub(super) fn compares_every_part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+pub(super) fn compares_every_part(program: &Program, ty: &Type) -> bool {
+    let mut steps = super::computed::STEPS;
+    compares_parts(program, ty, &mut Vec::new(), DEPTH, &mut steps)
+}
+
+/// [`compares_every_part`] within the bounds of [`equal_fields`]: `depth`
+/// limits how far the parts nest, and `steps` how many there are in all. The
+/// struct types in `seen` are asked of already.
+fn compares_parts(
+    program: &Program,
+    ty: &Type,
+    seen: &mut Vec<Type>,
+    depth: usize,
+    steps: &mut usize,
+) -> bool {
+    let (Some(depth), Some(left)) = (depth.checked_sub(1), steps.checked_sub(1)) else {
+        return false;
+    };
+    *steps = left;
     match ty {
         Type::Nullable(payload) | Type::Set(payload) => plain_value_type(payload),
         Type::Dict { key, value } => plain_value_type(key) && plain_value_type(value),
-        Type::List { element, .. } => compares_every_part(program, element, seen),
+        Type::List { element, .. } => compares_parts(program, element, seen, depth, steps),
         Type::Tuple(entries) => entries
             .iter()
-            .all(|entry| compares_every_part(program, entry, seen)),
+            .all(|entry| compares_parts(program, entry, seen, depth, steps)),
         Type::Named {
             module,
             declaration,
@@ -817,9 +835,6 @@ pub(super) fn compares_every_part(program: &Program, ty: &Type, seen: &mut Vec<T
             // TYPE-4: a struct can hold a list of itself.
             if seen.contains(ty) {
                 return true;
-            }
-            if seen.len() == DEPTH {
-                return false;
             }
             seen.push(ty.clone());
             let of = (*module, *declaration);
@@ -833,7 +848,7 @@ pub(super) fn compares_every_part(program: &Program, ty: &Type, seen: &mut Vec<T
             concrete
                 && structure.members.iter().all(|member| {
                     member_type(program, of, arguments, &member.name).is_some_and(|ty| {
-                        compares_every_part(program, &ordinary(program, &ty), seen)
+                        compares_parts(program, &ordinary(program, &ty), seen, depth, steps)
                     })
                 })
         }

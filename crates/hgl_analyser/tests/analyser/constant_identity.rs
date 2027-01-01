@@ -1485,3 +1485,22 @@ fn an_equality_of_an_endless_struct_ends() {
     ));
     assert!(!checked.summary().is_empty());
 }
+
+/// OPS-2, UNIT-13 (#5324): the bound is on how deep the parts nest, and not
+/// on how many struct types stand beside one another.
+#[test]
+fn an_equality_of_a_wide_struct_is_worked_out() {
+    let each = |part: &dyn Fn(usize) -> String| (0..80).map(part).collect::<Vec<_>>();
+    let fields = each(&|n| format!("    f{n}: Cell<{n}>")).join("\n");
+    let values = each(&|n| format!("f{n}: Cell<{n}>(v: {n})")).join(", ");
+    expect(
+        &format!(
+            "struct Cell<const n: i64> {{ v: i64 }}\n\
+             struct Wide {{\n{fields}\n}}\n\
+             struct F<const b: bool> {{ z: i64 = 0 }}\n\
+             const A: Wide = Wide({values})\n\
+             const fn same(x: F<(A == A)>) -> F<true> => x\n"
+        ),
+        &[],
+    );
+}

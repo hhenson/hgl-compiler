@@ -5123,8 +5123,7 @@ fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
 /// named constant ([`parts::compares_every_part`]).
 fn comparisons_told(value: &ConstantValue, program: &Program) -> bool {
     comparisons_in(value).all(|operand| {
-        given_type(program, operand)
-            .is_some_and(|ty| parts::compares_every_part(program, &ty, &mut Vec::new()))
+        given_type(program, operand).is_some_and(|ty| parts::compares_every_part(program, &ty))
     })
 }
 
