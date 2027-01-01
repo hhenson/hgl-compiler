@@ -39,7 +39,7 @@ registered! {
 
 /// The failure of one operation in a node. The engine adds the node and what
 /// it was doing: see [`Failure`](crate::Failure).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     /// The execution code.
     pub code: &'static str,
@@ -47,6 +47,13 @@ pub struct Fault {
     pub message: Option<&'static &'static str>,
     /// The operation that failed (ERR-17).
     pub at: Place,
+    /// FN-20, ERR-17.3. The line of the failed expectation, once the call it is checked
+    /// of has given its own place.
+    pub expected: Option<Place>,
+    /// ERR-5. The `error` that the program raised here, where it is one that the program
+    /// made or that failed before. Then `code` does not say all of it: see
+    /// [`reported_code`](Self::reported_code).
+    pub raised: Option<Box<crate::CapturedError>>,
 }
 
 impl Fault {
@@ -56,12 +63,24 @@ impl Fault {
             code,
             at,
             message: None,
+            expected: None,
+            raised: None,
         }
+    }
+
+    /// ERR-17.3. A false expectation fails at the call it is checked of, which is at
+    /// `at`. Any other failure, and one that has its call, stays as it is.
+    pub fn called_at(mut self, at: Place) -> Self {
+        if self.message.is_some() && self.expected.is_none() {
+            self.expected = Some(self.at);
+            self.at = at;
+        }
+        self
     }
 
     /// FN-20. Include the condition in the failure report. A reference to
     /// the static string slice keeps the extra field to one machine word.
-    pub const fn with_message(mut self, message: &'static &'static str) -> Self {
+    pub fn with_message(mut self, message: &'static &'static str) -> Self {
         self.message = Some(message);
         self
     }
@@ -300,6 +319,20 @@ impl<'r> Cx<'r> {
         &self.given().store
     }
 
+    /// The same run for the same node, for what only asks it: its times, its log and a
+    /// wake. A body that edits an output in parts lends its own `Cx` to that, and has this
+    /// one beside it.
+    pub fn aside(&self) -> Cx<'r> {
+        Cx {
+            node: self.node,
+            says: self.says,
+            in_cycle: self.in_cycle,
+            walk: self.walk,
+            of: self.of,
+            ..Cx::ending(self.now)
+        }
+    }
+
     /// The node asks for a wake with `at`, which can be dropped.
     pub(crate) fn may_drop(&self) {
         assert!(
@@ -500,15 +533,20 @@ impl<'a, 'c> Reader<'a, 'c> {
 /// of this type.
 pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
 
+/// The entry of a member as the type of one input, seen beside the leaves of it that a
+/// later walk edited (CTRL-13). There is no value of this type.
+pub(crate) struct ByLeaf<P>(PhantomData<fn(P) -> P>);
+
 /// What keeps other crates from implementing [`Inputs`]: they cannot name the
 /// traits of this module.
 mod sealed {
     use super::{
-        Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
-        Stored, Wire, WithKeys,
+        ByLeaf, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader,
+        Sources, Stored, Wire, WithKeys,
     };
-    use crate::composite::{Group, Placed};
+    use crate::composite::{Group, InPlace, Placed};
     use crate::table::endpoint::{Dict, Key};
+    use crate::views::Edited;
 
     pub trait Sealed {}
 
@@ -555,6 +593,31 @@ mod sealed {
     }
     single!(T, add, woke);
     single!(WithKeys<T>, add_with_keys, heard);
+
+    impl<P: Placed> Input for ByLeaf<P> {
+        type View<'c> = (In<'c, InPlace<P>>, Edited<'c>);
+        type Wire = Wire<InPlace<P>>;
+        type Links = Link<InPlace<P>>;
+
+        fn wire(wire: Self::Wire, to: &mut Edges<'_>) {
+            to.add(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> Self::Links {
+            from.next()
+        }
+
+        fn view<'c>(link: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            // CTRL-2. Without a report this is the first walk, or all of the entry is new
+            // to the reader.
+            let edited = reader.report.and_then(|_| reader.lower.edited(*link));
+            (reader.view(*link), edited)
+        }
+
+        fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+            reader.woke(*link, view.0)
+        }
+    }
 
     impl<T: Stored, const N: usize> Input for Parts<T, N> {
         type View<'c> = [In<'c, T>; N];

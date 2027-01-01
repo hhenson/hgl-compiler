@@ -85,4 +85,10 @@ hgl-rust: partial
 
 - Hand-wired graphs expose a captured value and error as independent
   connections. An outputless graph of sinks exposes only its error.
-  Rust emission and the full HGL error value remain open.
+- Generated graphs have `capture` of a graph, a node, a lifted call and a `map`, with a
+  scalar, an enum, a nullable, an `error`, a `result`, a struct, a tuple, a fixed list, a
+  set or a dictionary of scalars as the result, or none (`graphs::captures`, #5191). One
+  can stand in a branch, in a member and in another, and a branch takes either connection.
+  Tests: `tests::captures`, `generated::captures`.
+- Left: a window taken or given, a dictionary of structs or an `atomic` as the result, an
+  input given to a `ref` parameter, and a function written in place that reads a capture.

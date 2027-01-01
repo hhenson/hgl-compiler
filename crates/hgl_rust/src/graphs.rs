@@ -45,6 +45,7 @@ use crate::program::place;
 use crate::{TARGET, codes};
 
 mod branches;
+mod captures;
 mod comprehensions;
 mod fixed_maps;
 mod lifted;
@@ -53,6 +54,7 @@ mod map_forms;
 mod maps;
 mod reductions;
 mod results;
+mod store;
 mod structs;
 mod test_body;
 mod texts;
@@ -140,6 +142,10 @@ pub(crate) fn unsupported(at: Location, what: impl Display) -> Diagnostic {
 pub(crate) fn refused(at: Location, reason: &Reason, detail: Option<&str>) -> Diagnostic {
     reason.report(TARGET, codes::UNSUPPORTED, at, reason.form(detail))
 }
+
+/// ERR-5. What is said of a default that [`hgl_lower::code::DefaultRead`] does not settle.
+pub(crate) const RAISING_DEFAULT: &str =
+    "a default that can raise a failure, where a function that gives a `result` is called or calls";
 
 /// The engine’s shared string representation (TYPE-1).
 pub(crate) const STR: &str = "::hgl_engine::types::Str";
@@ -271,8 +277,12 @@ pub(crate) struct Writer<'a> {
     reads: BTreeSet<usize>,
     /// What the branch at hand makes of the struct that it gives.
     apart: Option<branches::Apart>,
+    /// The locals that hold a `capture`, which has no type (ERR-7).
+    captured: BTreeSet<usize>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
+    /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
+    unknown_start: bool,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
@@ -305,7 +315,9 @@ impl<'a> Writer<'a> {
             held: BTreeSet::new(),
             reads: BTreeSet::new(),
             apart: None,
+            captured: BTreeSet::new(),
             inputs: Vec::new(),
+            unknown_start: false,
             nodes: String::new(),
             node_count: 0,
             member_count: 0,
@@ -585,7 +597,7 @@ impl<'a> Writer<'a> {
             Step::Selection(selection) => return self.selection(selection, depth, ends),
             Step::Choice(choice) => return self.choice(choice, depth, ends),
             Step::Block(block) => return self.block(block, depth, ends),
-            Step::Evaluate(_) => self.decline(at, "an ordinary statement in a graph"),
+            Step::Evaluate(evaluate) => return self.evaluated(evaluate, at, depth),
             Step::Reserve(local) => return self.reserved(*local, at, depth),
             // CTRL-14: the result of that path, where there is one, never ticks.
             Step::Leave => return format!("{}{}\n", indent(depth), self.abort),
@@ -595,6 +607,9 @@ impl<'a> Writer<'a> {
 
     /// A connection made or named, with what takes it (FN-3, CTRL-14).
     fn wire(&mut self, wire: &Wire, depth: usize, ends: bool) -> String {
+        if let Wired::Capture { capture, .. } = &wire.what {
+            return self.capture(wire, capture, depth);
+        }
         let made = match &wire.gives {
             Some(Output::Value { name, ty }) if composite_input(ty) => {
                 let value = self.composite_temp(wire, ty);
@@ -737,7 +752,16 @@ impl<'a> Writer<'a> {
             }
             Wired::Call { call, .. } => return self.call(call, wire.at),
             Wired::Lifted { lifted, .. } => return self.lifted(lifted, wire.at),
-            Wired::Capture { .. } | Wired::Captured { .. } => "a `capture`",
+            Wired::Captured { capture, error, .. } => {
+                return self.captured_field(wire, capture, *error);
+            }
+            Wired::Read {
+                of,
+                reads,
+                other: None,
+                ..
+            } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
+            Wired::Capture { .. } => "a `capture` in this place",
             structural => match self.structural(structural, wire.at) {
                 Ok(made) => return made,
                 Err(what) => what,
@@ -838,6 +862,11 @@ impl<'a> Writer<'a> {
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
                     format!("default_arg_{slot}")
                 }
+                // FN-9. The store is the wiring's, which the call borrows.
+                Ok(from) if let Some(value) = self.stored_argument(from) => {
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 // EXPR-2. What is worked out keeps its turn, whatever its parameter is.
                 Ok(from) if let Some(value) = self.built_text(from) => {
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
@@ -851,6 +880,15 @@ impl<'a> Writer<'a> {
             };
             if borrow {
                 arguments[slot].insert(0, '&');
+            }
+            // EXPR-5, NUM-1. A value held around a `capture` or a `map` has its own type.
+            if matches!(input.from, Ok(Operand::Input { .. }))
+                && let Some((given, _, _)) = input.configuration_source()
+                && let Some((wanted, _)) = &input.constant
+                && scalar_type(given) == Some("i64")
+                && scalar_type(wanted) == Some("f64")
+            {
+                arguments[slot] = format!("({} as f64)", arguments[slot]);
             }
         }
         arguments.insert(0, "wiring".to_string());
@@ -1069,6 +1107,10 @@ impl<'a> Writer<'a> {
     /// takes the same numeric conversion as an ordinary argument (EXPR-5).
     fn fallback(&mut self, operand: &Operand, at: Location, expected: Option<&str>) -> String {
         if let Some((locals, value)) = operand.lowered_default(self.lowered) {
+            if let Some(read) = operand.default_read().filter(|read| read.unsettled(false)) {
+                self.decline(read.at, RAISING_DEFAULT);
+                return String::new();
+            }
             let piece = crate::nodes::expression(
                 self.lowered,
                 self.names,
@@ -1118,6 +1160,11 @@ impl<'a> Writer<'a> {
             return format!("*{name}");
         }
         match operand {
+            // ERR-7. Only its two connections are read, and each where it is named.
+            Operand::Local { local, .. } if self.captured.contains(local) => {
+                self.decline(at, "a `capture` read in a function written in place");
+                String::new()
+            }
             // A struct's connection can be read again after this use.
             Operand::Local { local, .. } => {
                 let clone = if self.structs[*local] { ".clone()" } else { "" };

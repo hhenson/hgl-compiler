@@ -79,6 +79,11 @@ impl Stamp {
     }
 }
 
+/// CTRL-13. The leaves of a dictionary's entry on a later walk of one cycle, in their
+/// order: `Some` for each that this walk edited. `None` in place of the list where the
+/// stamps say as much.
+pub(crate) type Edited<'c> = Option<&'c [Option<Stamp>]>;
+
 /// A value and its stamp, the time of its last change of state.
 ///
 /// Above 0, it is valid and was published then. Below 0, it lost its value

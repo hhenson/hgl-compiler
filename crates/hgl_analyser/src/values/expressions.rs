@@ -1404,19 +1404,6 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-2b, GEN-8: a call with no pending input needs its place
-    /// to decide its open result. It cannot itself supply that place.
-    pub(super) fn call_needs_result(&self, entry: &Expr) -> bool {
-        let ExprKind::Call { arguments, .. } = &entry.kind else {
-            return false;
-        };
-        !whole(&entry.ty)
-            && super::lifting::pending_function_inference(&entry.kind)
-            && !arguments
-                .iter()
-                .any(|argument| super::shared_packs::waiting_for_input(self, &argument.value))
-    }
-
     /// GEN-7, EXPR-9: whether an entry of each of a dictionary's `columns`
     /// waits for a graph value that can still change the type the entries
     /// share, as one of a list does. Where the first entry of either has its
