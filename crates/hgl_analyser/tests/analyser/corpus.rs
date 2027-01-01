@@ -124,6 +124,19 @@ impl ExampleLists {
             pending_modules,
         })
     }
+
+    /// The pending entry of the program whose first sample, from `origin`
+    /// (`document:line`), has the text `text`: its place in the list and its
+    /// reason. An entry is of one document and one module.
+    fn pending(&self, (origin, text): (&str, &str)) -> Option<(usize, &str)> {
+        let (document, _) = origin.rsplit_once(':').expect("example origin");
+        let (module, _) = header(text);
+        self.pending_modules
+            .iter()
+            .enumerate()
+            .find(|(_, [file, name, _])| *file == document && *name == module)
+            .map(|(index, [_, _, reason])| (index, reason.as_str()))
+    }
 }
 
 /// The arrays of a document by name, each entry with its place in the text.
@@ -328,9 +341,8 @@ fn a_candidate_in_the_pinned_application_is_rejected_or_pending() {
             "{application}:{line} operator/application.implementation"
         )]
     );
-    let pending = (lists.pending_modules.iter()).any(|[_, name, _]| name == "examples.charges");
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
-    if pending {
+    if lists.pending(files[0]).is_some() {
         assert!(found.is_empty(), "{}", checked.report);
     } else {
         assert_eq!(found, expected, "{}", checked.report);
@@ -576,11 +588,7 @@ fn every_example_module_is_accepted_but_for_its_stated_rejections() {
         expected.sort();
         found.sort();
         let accepted = checked.front_end_errors == 0 && found == expected;
-        if let Some((index, [_, _, reason])) = pending
-            .iter()
-            .enumerate()
-            .find(|(_, [file, name, _])| *file == path && *name == module)
-        {
+        if let Some((index, reason)) = lists.pending(files[0]) {
             met[index] += 1;
             if accepted {
                 failures.push(format!(
