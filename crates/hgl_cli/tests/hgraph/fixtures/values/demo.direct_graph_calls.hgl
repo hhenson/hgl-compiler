@@ -1,5 +1,5 @@
 module demo.direct_graph_calls
-# eval-run: compiler, 22 tests: a graph's direct call of an anonymous function given a connection, on the hgraph runtime
+# eval-run: compiler, 25 tests: a graph's direct call of an anonymous function, given a connection or not, on the hgraph runtime
 
 # FN-7: "A direct call in composition gives the anonymous function kind `fn`."
 const fn plus(x: i64) -> i64 => x + 1
@@ -46,6 +46,11 @@ struct P { x: i64
 fn fields(p: P) -> P => (fn(q) => P(x: q.y, y: q.x))(p)
 fn returns(a: i64) -> i64 => (fn(x) { if x > 1 { return x } else { return child(x) } })(a)
 
+# Given ordinary values alone or nothing, it composes a `fn` too.
+fn graph_body() -> i64 => (fn(x: i64) -> i64 => child(x))(7)
+fn no_argument() -> i64 => (fn() => 7)()
+fn beside(a: i64, const n: i64) -> i64 => a + (fn(x, y) => kept(x) + y)(n, 2)
+
 test a_parenthesized_anonymous_function_may_be_called { assert (fn(x) => x + 1)(7) == 8 }
 test in_a_graph { assert eval g([1, 2]) == [2, 3] }
 test writtens { assert eval written([1, 2]) == [20, 30] }
@@ -68,3 +73,6 @@ test maps { assert eval mapped([{"a": 1}]) == [{"a": 2}] }
 test conditionals { assert eval conditional(c: [true, false], a: [1, _]) == [2, 0] }
 test field { assert eval fields([P(x: 1, y: 2)]) == [P(x: 2, y: 1)] }
 test return_arms { assert eval returns([1, 2]) == [10, 2] }
+test ordinary_ones { assert eval graph_body() == [70] }
+test no_arguments { assert eval no_argument() == [7] }
+test besides { assert eval beside(a: [1, 2], n: 5) == [8, 9] }

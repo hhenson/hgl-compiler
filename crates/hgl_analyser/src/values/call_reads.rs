@@ -112,6 +112,7 @@ impl PairEvaluation {
     fn of(typer: &Typer<'_>) -> Self {
         Self {
             graph: typer.modes.graph(),
+            compile_time: typer.modes.compile_time(),
             testing: typer.env.testing(),
             value_code: typer.modes.value_code(),
             evaluating: typer.modes.evaluating(),
@@ -124,7 +125,8 @@ impl PairEvaluation {
 
     fn matches(&self, other: &Self, ignore_value_mode: bool) -> bool {
         if ignore_value_mode {
-            self.testing == other.testing
+            self.compile_time == other.compile_time
+                && self.testing == other.testing
                 && self.evaluating == other.evaluating
                 && self.integration == other.integration
                 && self.generating == other.generating
