@@ -507,6 +507,7 @@ passing = [
     "conformance.runtime::first_helpers",
     "conformance.runtime::fixed_list_children_become_readable_independently",
     "conformance.runtime::generic_nullable_child_compares_the_payload",
+    "conformance.runtime::generic_nullable_child_still_raises_if_unset",
     "conformance.runtime::generic_nullable_duration_delta",
     "conformance.runtime::generic_specializations_use_one_list_type",
     "conformance.runtime::generic_yield_time",

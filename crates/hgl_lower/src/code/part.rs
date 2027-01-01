@@ -29,6 +29,10 @@ pub struct Part {
     pub path: Vec<Step>,
     /// The operation on it, `None` where its value is read.
     pub asks: Option<EndpointOperation>,
+    /// Whether an optional part that is not valid can be read as null (TIME-9). It is false
+    /// for a read that is checked as it runs and that no guard on `all_valid` of the parent
+    /// admits (TIME-1): that read fails, whatever the siblings of the part hold.
+    pub admitted: bool,
 }
 
 /// One step into a composite.
@@ -165,13 +169,25 @@ impl Values<'_> {
             ExprKind::BoundChild(_) => (whole, None),
             _ => return None,
         };
+        let admitted = !matches!(
+            whole.kind,
+            ExprKind::CheckedChild {
+                admitted: false,
+                ..
+            }
+        );
         let path = read_path(child)?;
         let root = match path.root {
             Root::Local(root) => root,
             Root::Bound(root) if path.steps.is_empty() && self.holds_window(root) => {
                 let path = Vec::new();
                 let asked = asks != Some(EndpointOperation::LastModified);
-                return asked.then_some(Part { root, path, asks });
+                return asked.then_some(Part {
+                    root,
+                    path,
+                    asks,
+                    admitted,
+                });
             }
             Root::Bound(_) => return None,
         };
@@ -188,7 +204,12 @@ impl Values<'_> {
         {
             return None;
         }
-        Some(Part { root, path, asks })
+        Some(Part {
+            root,
+            path,
+            asks,
+            admitted,
+        })
     }
 
     /// The part of an ordinary value that `whole` reads. `None` for any other
@@ -341,6 +362,7 @@ impl Values<'_> {
             root,
             path,
             asks: None,
+            admitted: true,
         })
     }
 

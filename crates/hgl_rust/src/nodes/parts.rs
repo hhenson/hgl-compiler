@@ -376,7 +376,10 @@ impl Writer<'_> {
             };
         }
         let mut optional = None;
-        if matches!(shape, Shape::Nullable(_)) && held == Held::Views && of.asks.is_none() {
+        // TIME-1, TIME-9. Only a guard makes a null of a part that is not valid. Without one
+        // the read fails, also where the parent is all valid as it runs.
+        let admitted = of.admitted && of.asks.is_none();
+        if matches!(shape, Shape::Nullable(_)) && held == Held::Views && admitted {
             // EXPR-2. The way to the parent can have a key or an index that changes a value.
             optional = Some(format!(
                 "{{ {selectors}let {PARENT} = {parent}; {PATH}::optional(&{PARENT}, {last}) }}"

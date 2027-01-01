@@ -360,14 +360,10 @@ fn quiet(x: i64) -> Noted { when { return delta<Noted>(bid: x, note: null) } }
 ",
     );
     assert_eq!(said, [""; 0]);
-    let (_, read) = text.split_once("let temp100 = book.parts(").unwrap();
-    let (key, read) = read
-        .split_once("::optional(&temp100, temp100.rest.first)")
-        .unwrap();
-    assert!(
-        !key.contains("temp100.") && !read.contains("book.parts("),
-        "{text}"
-    );
+    // TIME-1: no guard admits the read, so it does not ask the parent.
+    let (_, read) = text.split_once("book.parts(").unwrap();
+    assert!(read.contains(").rest.first.value().cloned()"), "{text}");
+    assert!(!text.contains("::optional("), "{text}");
     assert_eq!(text.matches("book.parts(").count(), 1, "{text}");
     let (text, said) = module(
         "module m
@@ -392,6 +388,31 @@ fn counted(x: i64) -> Noted {
                 ::std::option::Option<::hgl_engine::types::Str>>::from(";
     assert_eq!(text.matches(part).count(), 2, "{text}");
     assert!(text.contains(".map(|temp3| Some(temp3))"), "{text}");
+}
+
+/// TIME-1, TIME-9, ERR-14, GEN-7: a nullable element at an index known as the node runs asks
+/// its parent only under `all_valid` of that.
+#[test]
+fn only_a_guard_makes_a_null_of_an_unset_element() {
+    let (text, said) = module(
+        "module m
+fn guarded(xs: list<i64?, 2>, i: i64) -> bool {
+    when all_valid(xs) && valid(i) { return xs[i] == null }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("::optional(").count(), 1, "{text}");
+    let (text, said) = module(
+        "module m
+fn plain(xs: list<i64?, 2>, i: i64) -> bool { when { return xs[i] == null } }
+fn is_null<T>(xs: list<T, 2>, i: i64) -> bool { when { return xs[i] == null } }
+fn generic(xs: list<i64?, 2>, i: i64) -> bool => is_null(xs, i)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert!(!text.contains("::optional("), "{text}");
+    assert!(text.contains(".value().cloned()"), "{text}");
 }
 
 /// TYPE-16g: an `i64?` given to a nullable field of a change is written. Its null is no update.
