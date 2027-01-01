@@ -350,9 +350,10 @@ macro_rules! suite {
         #[test]
         #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
         fn $name() {
-            let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
-                .join("tests/hgraph/fixtures")
-                .join($folder);
+            // The generated C++ names its sources as they are given. A path
+            // from the crate, where Cargo and the pack both start a test
+            // program, is the same in each run, so objects can be reused (#5595).
+            let root = Path::new("tests/hgraph/fixtures").join($folder);
             run_suite(&root, $folder == "integration");
         }
     };

@@ -12,6 +12,7 @@ repository.workspace = true
 nightly = []
 
 [dependencies]
+blake3.workspace = true
 hgl_analyser.workspace = true
 hgl_diagnostics.workspace = true
 hgl_lower.workspace = true
