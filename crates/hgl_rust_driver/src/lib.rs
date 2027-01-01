@@ -2,7 +2,7 @@
 //! `--target hgl-rust`.
 //!
 //! It hands the program to the transpiler (`hgl_rust`), writes what comes back
-//! as a Cargo workspace (`workspace`, `manifests`), has Cargo build that with
+//! as a Cargo workspace (`workspace`, `manifests`, `profile`), has Cargo build that with
 //! no network (`cargo`), and has the shared runner launch the tests
 //! (`hgl_driver::launch`). The other commands are not there yet, and say so.
 //!
@@ -14,6 +14,7 @@
 
 mod cargo;
 mod manifests;
+mod profile;
 #[cfg(test)]
 mod tests;
 mod workspace;

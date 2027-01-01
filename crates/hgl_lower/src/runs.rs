@@ -1334,7 +1334,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             }
             let ty = default.ty.clone();
             given.push(Given::Held {
-                value: wire::default_operand(index, default),
+                value: wire::default_operand(index, default, 0),
                 ty,
                 constant,
             });
@@ -1390,6 +1390,7 @@ fn held(value: &Expr) -> Box<Ordinary> {
     Box::new(Ordinary {
         value: value.clone(),
         inside: Vec::new(),
+        after: 0,
     })
 }
 

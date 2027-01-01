@@ -122,7 +122,7 @@ implementation, then add cases the old readers miss.
 
 | Today | Destination | Tests to keep |
 | --- | --- | --- |
-| `constant.rs`, `parts`, `left_out`, `operator_calls`, `refusals` | Keep written admission and value operations. Project typed values. Follow selected calls and defaults for missing offsets, then delete source candidate filtering. | `analyser_values` modules `constants`, `constant_values`, `constant_identity`, `left_out_offsets` (especially `a_candidate_the_call_cannot_select_leaves_the_constant_known`) |
+| `constant.rs`, `parts`, `comparisons`, `given`, `left_out`, `operator_calls`, `refusals` | Keep written admission and value operations. Project typed values. Follow selected calls and defaults for missing offsets, then delete source candidate filtering. | `analyser_values` modules `constants`, `constant_values`, `constant_identity`, `left_out_offsets` (especially `a_candidate_the_call_cannot_select_leaves_the_constant_known`) |
 | `constant/computed.rs` | Replace the restricted call interpreter and deferred choices with typed bodies and instance replay. | `analyser_values` module `constant_parts` including `a_computed_constant_is_its_value`, `a_conditional_waits_for_its_instance`, `following_a_call_ends` |
 | `known_constants.rs` | Generalise the frame runner. Route formatting, store keys, configured labels and const inputs through it. Retain each caller's eligibility checks. | Library tests `module_helper_read_budgets_do_not_depend_on_previous_checks`, `const_keys_compare_normalized_parts`, `core_comparison_defaults_require_core_answers` |
 | `expected_calls.rs` | Shares argument, default and condition execution. Keeps call discovery, provider and parameter reads, line order and blame. | `analyser_declarations` module `expected_calls` including `a_condition_runs_the_functions_it_calls`, `the_first_false_line_rejects`, `a_generic_value_is_judged_in_each_instance`, `a_provider_is_found_in_the_defaults_left_out` |
@@ -207,8 +207,15 @@ Steps 1 and 2 cover `expected_calls`. In layer 5,
 `known_constants/evaluation.rs` owns the frames and budget.
 `Reader::evaluate` runs each admitted argument, omitted default or
 condition with a fresh root. Nested calls and their defaults share that
-root. The recursive depth guard remains 64. FN-20 stops at either
-`ReaderLimit` or `Unsupported` and leaves the runtime guard in place.
+root. The recursive depth guard remains 64.
+
+`Outcome` is what a root comes to (#5550): its value, a runtime input, a
+provider, a failure, an unsupported operation or a spent limit, each but
+the value with its place. A limit names its counter, bound and root.
+`Limits` holds the bounds of a root. FN-20 stops at a limit or an
+unsupported operation and leaves the runtime guard in place. No caller
+reports a limit yet. Pending requests and errors already reported get
+their outcomes with the change that first gives one.
 
 The source and computed readers remain. Formatting, store keys,
 configured labels and const inputs still use their existing bounded
@@ -217,8 +224,8 @@ helper budget before switching the pattern reader.
 
 ## Independently landable changes
 
-1. Preserve `ConstInputFault::ReaderLimit` as a separate outcome in
-   `condition_value`. Map it and `Evaluated::Unsupported` to today's
+1. Preserve a spent limit as a separate outcome in
+   `condition_value`. Map it and `Outcome::Unsupported` to today's
    stop at the FN-20 boundary. Add one small-budget unit test and one
    two-line regression proving the later code stays silent. No new syntax
    or diagnostic.

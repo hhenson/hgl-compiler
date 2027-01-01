@@ -801,7 +801,7 @@ fn empty_and_invalid_test_paths_are_reported_before_building() {
 
 /// TST-13, TST-14: `hgl check` leaves each rejection owner out of the
 /// program and checks its case as `hgl test` does (owner report on
-/// #1940; hgl_spec#504 asks TST-14 to say so). A case whose annotations
+/// #1940). A case whose annotations
 /// are met rejects nothing, and its errors are counted as expected;
 /// invalid metadata rejects.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
@@ -1130,12 +1130,16 @@ fn dependent_call_packs_reject_invalid_arguments() {
     let declarations = write(
         &root,
         "demo.packdepends.hgl",
-        include_str!("hgraph/fixtures/full/packs/demo.packdepends.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/packs/demo.packdepends.hgl"
+        ),
     );
     let cases = write(
         &root,
         "demo.packdepends_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_rejections.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.packdepends_rejections.hgl"
+        ),
     );
     check_rejections(&root);
     // TST-13: `hgl check` meets the same annotations, and reports each
@@ -1166,7 +1170,7 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
     let file = write(
         &root,
         "demo.range_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
     );
     check_rejections(&root);
     let checked = hgl(&["check", "--json", &file]);
@@ -1196,7 +1200,9 @@ fn forwarded_packs_reject_invalid_arguments() {
     write(
         &root,
         "demo.forwarded_packs_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.forwarded_packs_rejections.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.forwarded_packs_rejections.hgl"
+        ),
     );
     check_rejections(&root);
 }
@@ -1210,7 +1216,9 @@ fn reflected_pack_followups_reject_invalid_calls() {
     write(
         &root,
         "demo.reflected_pack_followups.hgl",
-        include_str!("hgraph/fixtures/full/places/demo.reflected_pack_followups.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/places/demo.reflected_pack_followups.hgl"
+        ),
     );
     check_rejections(&root);
 }
@@ -1224,7 +1232,9 @@ fn a_missing_reflected_pack_member_is_reported() {
     let file = write(
         &root,
         "demo.packdepends_missing_member.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_missing_member.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.packdepends_missing_member.hgl"
+        ),
     );
     let output = hgl(&["check", &file, "--json"]);
     let stdout = text(&output.stdout);
@@ -1245,7 +1255,9 @@ fn any_and_operator_law_rejections_are_checked() {
     write(
         &root,
         "demo.any_laws.hgl",
-        include_str!("hgraph/fixtures/operators/demo.any_laws.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/operators/demo.any_laws.hgl"
+        ),
     );
     check_rejections(&root);
 }

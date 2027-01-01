@@ -576,7 +576,9 @@ hgl-rust: partial
   even if the old member edits it before the move. Whole replacements transfer
   ownership without requiring cloneable leaves
   (`moving_reader_keeps_the_quote_before_edits`,
-  `moving_reader_accepts_opaque_fixed_outputs`, #4547).
+  `moving_reader_accepts_opaque_fixed_outputs`, #4547). Where the member's result
+  is one part of a node's output, that part alone is kept
+  (`moving_from_a_part_of_an_output_uses_its_old_value`, #5673).
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
   (`results.hgl`, #5200).
@@ -663,9 +665,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A graph `for` over a range, and a `switch` over a connection.
-- Left: a `for` over a connection or an ordinary collection, and a `switch` over an ordinary
-  value.
+- A graph `for` over a range, an ordinary list, set or dictionary, and the connections of a
+  fixed list, a `while`, and a `switch` over a connection. A collection is evaluated once,
+  before the first pass (CTRL-17). A `while` has no limit of its own, as on hgraph (#5310).
+- Left: a comprehension over a collection in a graph, and an `if` with a computed condition
+  or a `switch` over an ordinary value.
 
 ## CTRL-16
 
