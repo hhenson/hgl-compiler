@@ -106,8 +106,12 @@ hgraph: partial
   A null field can require a generic leaf before any constructor runs.
   Registration follows substituted fields. The analyser infers leaf arguments
   from the parent and checks pack bounds, repeated captures, sizes and requirements.
-- Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
-  structs (#2778 part 2), unsupported fields or bases, and
+- Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
+  and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
+  own or a parent's, is one too: its separate bundle names its parents
+  (`hglrt::parted`, #5343). Tests: `fixtures/struct_connections`, `given.nullable_fields`.
+- Left: Reports self-containing structs (TYPE-6), a plain connection of a struct with a
+  nullable tuple field (#5464), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
@@ -554,7 +558,7 @@ hgraph: partial
   through a supported parent. Nested list and dictionary fields, atomic
   tuples (including fixed lists) and nullable atomic tuple entries in
   dictionaries preserve a field's concrete leaf.
-- Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
+- Left: Reports plain connections of structs with a nullable tuple field (#5464), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
@@ -840,7 +844,8 @@ analyser: partial
 
 lowering: partial
 
-- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark.
+- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark. That mark is for the same T. A connection of a struct that inherits from T has none, and `Builder::connection` finds it by the struct's parents: a `Round` given for a `Shape?` is the same view (TYPE-3, #5369). Tests: `a_composite_connection_is_widened_to_its_nullable` of `emit/nullable_structs.rs`, `given.nullables`.
+- Left: a `Round` that a `map` gives to a child's `Shape?` is not tested.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial

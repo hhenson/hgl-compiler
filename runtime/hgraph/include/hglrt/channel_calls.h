@@ -188,7 +188,6 @@ class End {
     [[nodiscard]] Instance& instance() const noexcept { return instance_; }
     [[nodiscard]] std::source_location bind_site() const { return instance_.bind_site(); }
     void live(bool is_live, datetime now) { instance_.live(is_live, now); }
-    void sends_beside(services::detail::Wake node) { instance_.sends_beside(node); }
     [[nodiscard]] bool sends(bool ticked, datetime now) { return instance_.sends(ticked, now); }
 
     /// As `Receiving` has them.
@@ -453,25 +452,6 @@ struct Call {
         } else {
             return detail::taken<F, R>(wiring, wake, handle);
         }
-    }
-};
-
-/// What a channel call in a child sends, where it is made outside that child
-/// (SVC-25): composed before the child, which `services::holding` then names. One
-/// of several sites sends where it is the call.
-template <class R, class S>
-struct Beside {
-    std::size_t site = 0;
-
-    void operator()(hgraph::Wiring& wiring, const hgraph::Port<S>& value, std::string_view name) const {
-        if (detail::served_in_hgl(name)) {
-            services::send_beside<S, R>(wiring, name, value, site);
-            return;
-        }
-        services::detail::ChannelSite& channel = detail::found(name, typeid(End<R, S>));
-        channel.beside.push_back(give_beside(wiring, value, detail::end_of<R, S>(channel),
-                                             services::detail::chosen_at(name, site)));
-        services::detail::note_beside(name, site, channel.beside.back());
     }
 };
 
