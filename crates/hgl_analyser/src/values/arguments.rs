@@ -1534,6 +1534,13 @@ impl<'a> Typer<'a> {
                 || self.lifted_window(expected, true, value, Takes::Parameters))
     }
 
+    /// EXPR-33, FN-12: the type of the value that lifting passes for `entry`,
+    /// an entry of a set or a dictionary that is a call: an `atomic<V>` is
+    /// its V, and a window the list of its values.
+    pub(super) fn passed_entry(&self, entry: &Expr) -> Type {
+        self.inferred_from(true, entry, Takes::Parameters)
+    }
+
     /// FN-12, TYPE-10: a parameter or block tail may also give a fixed list.
     pub(super) fn lifted_tail(&self, value: &Expr, expected: &Type) -> bool {
         self.lifted_entry(value, expected) || self.lifted_fixed_list(expected, value)
