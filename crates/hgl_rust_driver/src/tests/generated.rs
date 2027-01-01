@@ -255,7 +255,8 @@ fn record_fixtures_match_hgraph() {
             include_str!("../../tests/goldens/composites.txt"),
         ),
         // TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
-        // write of an entry that has parts, whole and by a part. The test
+        // write of an entry that has parts, whole and by a part. An incomplete entry
+        // fails `len`, `has` and a loop alike. The test
         // `entry_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
         (
             "entries.hgl",

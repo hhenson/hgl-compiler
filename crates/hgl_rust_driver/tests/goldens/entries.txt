@@ -34,7 +34,7 @@ eval 84
 cell 0 13.0
 cell 1 15.0
 ended
-eval 88
+eval 89
 broke value.unset_read
 passed
 test demo.entry_parts::other_entries
@@ -45,5 +45,21 @@ cell 2 2.0
 ended
 eval 107
 cell 1 2.0
+ended
+passed
+test demo.entry_parts::incomplete_entry
+eval 123
+broke value.unset_read
+eval 126
+broke value.unset_read
+eval 129
+broke value.unset_read
+passed
+test demo.entry_parts::complete_entries
+eval 133
+cell 0 1
+ended
+eval 134
+cell 0 true
 ended
 passed
