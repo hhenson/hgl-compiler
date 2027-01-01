@@ -59,6 +59,9 @@ missing or of any length, and are totalled too.
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
+- `route_primary_pair` passes on the fixed-list entry of a readings pack
+  under ordinary input admission ([FN-19][functions], [TIME-1][temporal],
+  [TIME-7][temporal]).
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).

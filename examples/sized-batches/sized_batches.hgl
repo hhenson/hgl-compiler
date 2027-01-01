@@ -283,6 +283,13 @@ test an_update_to_the_backup_does_not_publish_the_primary {
     assert eval updates([2, _, 3], [_, 5, _]) == [2, _, 3]
 }
 
+# FN-19, TIME-1, TIME-7: relay the primary pair under ordinary admission.
+fn primary_pair<...As>(readings: ...As) -> list<i64, 2> {
+    when { return readings[0] }
+}
+
+fn route_primary_pair(primary: list<i64, 2>) -> list<i64, 2> => primary_pair(primary)
+
 /** The reading that leads a batch. */
 operator lead_reading<T>(readings: list<T>) -> T
 impl const fn lead_reading<T>(readings: list<T>) -> T requires T in {i64, f64} => readings[0]
