@@ -45,6 +45,10 @@ hgraph: partial
 hgl-rust: partial
 
 - The engine dictionary exposes updates and removals on publication, including an empty first delta. Branch sampling remains open.
+- A node reads what an input of any written type but a window published: a scalar, a nullable or an `atomic` its
+  value, and a struct, a tuple or a fixed list the change of each part, with what it lost
+  (`composite::delta`, #5307). Left: the `delta_value` of a part of an input, and that of a
+  struct, a tuple, a fixed list or a dictionary that holds a window. Each is refused by name.
 - A window lends its arrival even below the minimum. At a sample or an
   exit alone the checked delta read gives `value.unset_read` (#3798).
   Generated readers can keep this result and test its tag (#4524).
