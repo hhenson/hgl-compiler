@@ -2231,13 +2231,14 @@ fn a_candidates_abstract_value_type_leaves_the_operators_requires_open() {
         ),
         &[],
     );
-    for (asked, written, expected) in [
-        ("Child", "Base?", &[][..]),
+    let cases: [(&str, &str, &[&str]); 5] = [
+        ("Child", "Base?", &[]),
         ("list<Child>", "list<Base>", &[]),
         ("tuple<Child, i64>", "tuple<Base, i64>", &[]),
         ("Box<Child>", "Box<Base>", &["7 impl.requires"]),
         ("Base", "Child", &["7 impl.requires"]),
-    ] {
+    ];
+    for (asked, written, expected) in cases {
         expect(
             &format!(
                 "{shared}operator p<M>(x: i64) -> i64 requires type(M) == {asked}\n\

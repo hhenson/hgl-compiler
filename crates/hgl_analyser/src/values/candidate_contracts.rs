@@ -529,7 +529,7 @@ fn violates_requirement(
                 })
             }
         };
-        public_value_types(public, signature, parameters, values, map)
+        public_value_types(program, public, signature, parameters, values, map)
             .iter()
             .all(violated)
     };
@@ -565,6 +565,7 @@ fn violates_requirement(
 /// of those that the candidate states or writes, with `map` in place. A value
 /// whose type is not known in full is left out, and each value stays open.
 fn public_value_types(
+    program: &Program,
     public: &Signature,
     signature: &Signature,
     parameters: &ParameterTypes,

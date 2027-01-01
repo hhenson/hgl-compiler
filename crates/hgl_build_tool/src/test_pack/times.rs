@@ -68,7 +68,7 @@ static BANNER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^running ([0-9]+) tests?$").unwrap());
 
 /// What libtest writes to standard error, with no end of line, before all else.
-const DEPRECATED: &[u8] = b"warning: `--logfile` is deprecated";
+pub(super) const DEPRECATED: &[u8] = b"warning: `--logfile` is deprecated";
 
 /// The named pipe that libtest takes for its file, and its reader.
 pub(super) struct Results {

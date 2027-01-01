@@ -274,11 +274,12 @@ fn an_ordinary_let_in_a_graph_is_written() {
 }
 
 /// The tests of the pricing example that its README says run on both targets.
-const PRICED: [&str; 4] = [
+const PRICED: [&str; 5] = [
     "one_skew_moves_every_instrument",
     "an_instrument_without_a_skew_keeps_its_mid",
     "each_request_has_the_next_number",
     "a_zero_price_gives_no_count",
+    "the_opening_price_follows_its_venue",
 ];
 
 /// The pricing example checks, and the target writes those tests. This needs no Cargo, so it
@@ -296,7 +297,8 @@ fn the_pricing_example_is_written_as_its_readme_says() {
 }
 
 /// What its README says of the pricing example runs on both targets: the prices of `map`,
-/// a source that counts (SOURCE-1) and a division that `capture` takes (ERR-7).
+/// a source that counts (SOURCE-1), a division that `capture` takes (ERR-7) and a price that a
+/// node names (FN-16).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_pricing_example_runs_what_its_readme_says() {
