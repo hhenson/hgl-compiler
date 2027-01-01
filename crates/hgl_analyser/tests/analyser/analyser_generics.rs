@@ -1,6 +1,8 @@
 //! Integration tests for generics in the analyser.
 
-use hgl_analyser::{Detail, GenericKind};
+use hgl_analyser::{Detail, GenericKind, Type, analyse};
+use hgl_diagnostics::Diagnostics;
+use hgl_source::SourceMap;
 
 use common::module;
 
@@ -573,4 +575,32 @@ fn a_constant_that_is_not_reported_leaves_the_conflict_at_the_type() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-2, ERR-9: an application with too few or too many arguments supplies
+/// no type each time it is read, into a sink that has the report too, and is
+/// told once.
+#[test]
+fn a_rejected_application_supplies_no_type_each_time_it_is_read() {
+    for written in ["Box", "Box<i64, i64>"] {
+        let text = format!(
+            "module m\nstruct Box<T> {{ item: T }}\nconst fn f(x: {written}) -> i64 => 0\n"
+        );
+        let mut diagnostics = Diagnostics::new();
+        let parsed = common::with_core(&mut SourceMap::new(), &text, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        for read in 1..=2 {
+            let program = analyse(&parsed, &mut diagnostics);
+            let codes: Vec<&str> = (diagnostics.as_slice().iter())
+                .map(|report| report.code.as_str())
+                .collect();
+            assert_eq!(codes, ["generic.argument_count"], "{written}, read {read}");
+            let module = program.module("m").expect("the module exists");
+            let Detail::Callable(signature) = &module.details[1] else {
+                panic!("f is {:?}", module.details[1]);
+            };
+            let ty = &signature.parameters[0].ty;
+            assert_eq!(*ty, Type::Unknown, "{written}, read {read}");
+        }
+    }
 }

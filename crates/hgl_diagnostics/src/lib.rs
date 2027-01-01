@@ -293,6 +293,9 @@ pub struct Diagnostics {
     // How many reports `emit` has compared with a new one.
     #[cfg(test)]
     compared: usize,
+    // How many places of the index `remove` has visited to move them.
+    #[cfg(test)]
+    visited: usize,
 }
 
 impl Diagnostics {
@@ -446,6 +449,10 @@ impl Diagnostics {
         self.forget(&removed, index);
         // Each report after it has moved one place to the left.
         for other in self.said.values_mut().flatten() {
+            #[cfg(test)]
+            {
+                self.visited += 1;
+            }
             if *other > index {
                 *other -= 1;
             }
@@ -666,6 +673,9 @@ mod tests {
             diagnostics.publish_warnings();
             diagnostics.compared
         };
+        // Reports of different places are compared with none. A caller that
+        // searched the list before each, as the HGraph emitter did, made
+        // 0 + 1 + ... + (COUNT - 1) = 499,500 comparisons.
         assert_eq!(publish(&mut diagnostics), 0);
         assert_eq!(publish(&mut diagnostics), COUNT);
         // A search of the whole list, `as_slice().contains(report)`, stops
@@ -692,30 +702,64 @@ mod tests {
         assert_eq!(diagnostics.len(), 2 * COUNT);
     }
 
-    /// ERR-9, UNIT-14: the callers that merge the reports of several
-    /// applications leave the search for an equal one to the sink. A second
-    /// search changes no output and is outside the count of the test above,
-    /// so their text is what shows it.
+    /// ERR-9: the reports of a refused reading are taken back from the last,
+    /// as the analyser does. Each is found by its own place, and only those
+    /// after it move.
     #[test]
-    fn a_merge_of_applications_searches_once() {
+    fn a_report_taken_back_visits_only_those_after_it() {
+        const COUNT: usize = 1000;
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "x".repeat(COUNT)).unwrap();
+        let report = |index: usize| sample(file, index as u32, Severity::Error);
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.extend((0..COUNT).map(report));
+        for index in (0..COUNT).rev() {
+            assert_eq!(diagnostics.remove(index), report(index));
+        }
+        assert!(diagnostics.said.is_empty());
+        assert_eq!(diagnostics.visited, 0);
+
+        diagnostics.extend((0..COUNT).map(report));
+        diagnostics.remove(COUNT - 11);
+        assert_eq!(diagnostics.visited, 10);
+    }
+
+    /// ERR-9, UNIT-14: the callers that merge the reports of several
+    /// applications, and the HGraph emitter with its refusals, leave the
+    /// search for an equal one to the sink. A second search changes no output
+    /// and is outside the counts of the tests above, so their text is what
+    /// shows it, whatever the report is called.
+    #[test]
+    fn a_report_is_searched_for_by_the_sink_alone() {
+        let lower = hgl_test_paths::fixture!("crates/hgl_lower/src/lib.rs");
+        let rust = hgl_test_paths::fixture!("crates/hgl_rust/src/program.rs");
+        let hgraph = hgl_test_paths::fixture!("crates/hgl_hgraph/src/lib.rs");
         for (name, text) in [
-            (
-                "hgl_lower",
-                hgl_test_paths::fixture!("crates/hgl_lower/src/lib.rs"),
-            ),
-            (
-                "hgl_rust",
-                hgl_test_paths::fixture!("crates/hgl_rust/src/program.rs"),
-            ),
-            (
-                "hgl_hgraph",
-                hgl_test_paths::fixture!("crates/hgl_hgraph/src/lib.rs"),
-            ),
+            ("hgl_lower", lower),
+            ("hgl_rust", rust),
+            ("hgl_hgraph", hgraph),
         ] {
             let merge = "diagnostics.extend(local.as_slice().iter().cloned());";
             assert_eq!(text.matches(merge).count(), 1, "{name}");
-            assert!(!text.contains(".as_slice().contains(report)"), "{name}");
         }
+        let searches: Vec<(&str, usize)> = [
+            ("hgl_lower", lower),
+            ("hgl_rust", rust),
+            ("hgl_hgraph", hgraph),
+            (
+                "hgl_hgraph emit",
+                hgl_test_paths::fixture!("crates/hgl_hgraph/src/emit.rs"),
+            ),
+            (
+                "hgl_hgraph assemble",
+                hgl_test_paths::fixture!("crates/hgl_hgraph/src/assemble.rs"),
+            ),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name, text.matches(".as_slice().contains(").count()))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+        assert!(searches.is_empty(), "{searches:?}");
     }
 
     /// Reports of one place and code are taken back from the last.
