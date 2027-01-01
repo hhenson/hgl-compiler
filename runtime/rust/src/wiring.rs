@@ -34,6 +34,7 @@ use crate::table::endpoint::{Dict, Key};
 mod branch;
 mod capture;
 mod connection;
+mod folds;
 mod lifted;
 mod map;
 mod mesh;

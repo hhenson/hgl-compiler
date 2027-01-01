@@ -109,8 +109,8 @@ pub(crate) fn golden(path: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// The golden is a program whose nodes and value functions are by hand (slices
-/// 2b and 3d). All the rest of it is what the emitter writes for its HGL.
+/// The golden is a program whose nodes and value functions are by hand, from before the
+/// emitter wrote any. All the rest of it is what the emitter writes for its HGL.
 #[test]
 fn the_golden_is_what_is_written_but_for_its_nodes() {
     let (common, scalar) = (golden("hgl/common.hgl"), golden("hgl/scalar.hgl"));
@@ -173,15 +173,20 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         assert_eq!(file.text, golden(&file.path));
         assert_eq!(used.uses, ["bench_scalar", "hgl_test_host"]);
     });
-    // Only the independent functions are emitted.
+    // The emitter writes the program whole, its source too.
     let (output, said) = written(&files);
-    assert_eq!(output.files.len(), 2);
-    assert_eq!(said, ["5: the node `ticks`"]);
-    // What a function names is looked at in the order of the modules, and the
-    // module of `ticks` is the first.
+    assert_eq!(said, [""; 0]);
+    let paths: Vec<_> = output.files.iter().map(|file| &*file.path).collect();
+    assert_eq!(
+        paths,
+        [
+            "crates/bench_common/src/lib.rs",
+            "crates/bench_scalar/src/lib.rs",
+            "program/src/main.rs"
+        ]
+    );
     for test in &output.tests {
-        let blocked = test.blocked.as_ref().unwrap();
-        assert!(blocked.message.contains("does not write the node `ticks`"));
+        assert!(test.blocked.is_none());
         assert_eq!(test.statements.len(), 1);
     }
 }
@@ -377,7 +382,9 @@ fn each_test_calls_its_own_helper() {
 #[test]
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
-        fn ticks(const n: i64) -> i64 { yield 1us: n }\n\
+        fn ticks(const n: i64) -> i64\n    \
+            expect n > 0 raises \"numeric.out_of_range\"\n\
+        { yield 1us: n }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
         fn text(value: str) -> str => value\n\
@@ -399,10 +406,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("2: the node `ticks`"), None, None, None, None,]
+        [Some("3: an `expect` check"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["2: the node `ticks`"]);
+    assert_eq!(said, ["3: an `expect` check"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
@@ -1318,8 +1325,8 @@ test t { eval again([{1,}]) }
 #[test]
 fn a_refusal_of_lowering_names_its_issue() {
     let source = "module m
-const fn sum(a: i64, b: i64) -> i64 => a + b
-fn g(xs: dict<str, i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
+fn sum(a: i64, b: i64) -> i64 => a + b
+fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, xs)
 ";
     let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
     lowered(&[("m.hgl", source)], |lowered| {
