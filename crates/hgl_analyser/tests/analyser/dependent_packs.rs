@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::{check, example_modules, expected_rejections, module};
+use common::{as_annotated, check, example_modules, expected_rejections, module};
 use hgl_analyser::{Argument, Binding, ConstantValue, Detail, LocalKind, Type};
 
 #[test]
@@ -320,22 +320,14 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
 fn the_example_of_without_has_only_its_stated_rejection() {
     let sample = example_modules()
         .into_iter()
-        .find(|sample| sample.text.starts_with("module examples.pack_without\n"))
+        .find(|sample| {
+            let text = sample.text.trim_start();
+            text.starts_with("module examples.pack_without\n")
+        })
         .expect("the specification has the module");
     assert!(sample.text.contains(r#"fewer{skip: {"key", "weight"}}"#));
-    let checked = check(&[("m.hgl", &sample.text)]);
-    let stated: Vec<String> = expected_rejections(&sample.text)
-        .into_iter()
-        .map(|(line, code)| format!("m.hgl:{line} {code}"))
-        .collect();
-    let found: Vec<String> = (checked.findings.iter())
-        .map(|finding| {
-            let (line, _column) = finding.at.rsplit_once(':').unwrap();
-            format!("{line} {}", finding.code)
-        })
-        .collect();
-    assert_eq!(stated.len(), 1);
-    assert_eq!(found, stated, "{}", checked.report);
+    assert_eq!(expected_rejections(&sample.text).len(), 1);
+    as_annotated("m.hgl", &sample.text);
 }
 
 /// A function that reads its setting in its body, and the call `{call}` of it.

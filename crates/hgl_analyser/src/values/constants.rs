@@ -1092,7 +1092,13 @@ impl<'a> Typer<'a> {
         let block = expected
             .and_then(|expected| crate::brackets::one_member(node, expected))
             .filter(|(sole, member)| {
-                self.checked_value(*sole, Some(*member))
+                // A block's last expression is written as a statement: the
+                // constant reader goes by the expression's own place.
+                let sole = sole.to(Use {
+                    at: sole.body().term_site(sole.used.term),
+                    ..sole.used
+                });
+                self.checked_value(sole, Some(*member))
                     .is_ok_and(|value| crate::constant::worked_out(&value))
             })
             .map(|_| Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET));

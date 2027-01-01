@@ -3,10 +3,10 @@
 //! candidate trials.
 
 use crate::body::terms::{
-    Aggregate, CollectionMode, CoreName, Head, Input, Literal, Match, NameKey, Operand, Role,
+    Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Role,
 };
-use crate::body::{OwnerBody, Term, TokenSite, Use, WrittenForm, walk};
-pub(super) use crate::written_use::{OperandUses, Written};
+use crate::body::{Term, TokenSite, walk};
+pub(super) use crate::written_use::{OperandUses, Written, modifier, same_operand};
 
 /// The parts of a slice as they are written, in brackets or in a call.
 #[derive(Clone, Copy)]
@@ -193,110 +193,6 @@ impl<'a> Written<'a> {
         let mut arguments = self.arguments();
         let (name, payload) = arguments.next()?;
         (name.is_none() && arguments.next().is_none()).then_some((success, payload))
-    }
-}
-
-/// Compare two operands by their lowered terms and lexical name paths,
-/// ignoring source spans, spacing and interior comments (GEN-3).
-pub(super) fn same_operand(left: Written<'_>, right: Written<'_>) -> bool {
-    if !left.store.origin(left.site()).is_written()
-        || !right.store.origin(right.site()).is_written()
-        || wrap_depth(left) != wrap_depth(right)
-    {
-        return false;
-    }
-    let left = left.own();
-    let right = right.own();
-    match (left.term(), right.term()) {
-        (Term::Atom(a), Term::Atom(b)) => a == b,
-        (Term::Ref(a), Term::Ref(b)) => same_name_key(a, b),
-        (
-            Term::Apply {
-                head: left_head,
-                inputs: left_inputs,
-            },
-            Term::Apply {
-                head: right_head,
-                inputs: right_inputs,
-            },
-        ) => {
-            same_head(left, left_head, right, right_head)
-                && left_inputs.len() == right_inputs.len()
-                && left_inputs.iter().zip(right_inputs).all(|(a, b)| {
-                    same_role(&a.role, &b.role)
-                        && a.mode == b.mode
-                        && modifier(left.body(), a).map(|word| word.is_var())
-                            == modifier(right.body(), b).map(|word| word.is_var())
-                        && same_operand(left.to(a.value), right.to(b.value))
-                })
-        }
-        _ => false,
-    }
-}
-
-/// GEN-16g: the `var` or `const` written before the type that `input` gives
-/// a requirement. Such an argument has a node of its own, which starts with
-/// the word.
-pub(super) fn modifier<'b>(body: &'b OwnerBody, input: &Input) -> Option<&'b TokenSite> {
-    let origin = body.origin(input.at);
-    (origin.form == WrittenForm::ConstraintArg)
-        .then(|| origin.tokens.first().map(|(_, word)| word))
-        .flatten()
-}
-
-/// Count transparent grouping wrappers so `(T)` does not equal `T`.
-fn wrap_depth(mut node: Written<'_>) -> usize {
-    let mut depth = 0;
-    loop {
-        let own = node.own();
-        match own.body().origin(own.used.at).wrapped {
-            Some(inner) if inner != own.used.at => {
-                depth += 1;
-                node = own.to(Use {
-                    term: own.used.term,
-                    at: inner,
-                });
-            }
-            _ => return depth,
-        }
-    }
-}
-
-fn same_name_key(left: &NameKey, right: &NameKey) -> bool {
-    match (left, right) {
-        (NameKey::Builtin(a), NameKey::Builtin(b)) => a == b,
-        (NameKey::Lexical(a), NameKey::Lexical(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b)
-                    .all(|(x, y)| x.is_qualifier() == y.is_qualifier() && x.text == y.text)
-        }
-        _ => false,
-    }
-}
-
-fn same_head(left: Written<'_>, a: &Head, right: Written<'_>, b: &Head) -> bool {
-    match (a, b) {
-        (Head::Callable(ca), Head::Callable(cb)) => same_operand(left.to(*ca), right.to(*cb)),
-        (Head::Identity(a), Head::Identity(b)) => a == b,
-        (Head::Primitive(a), Head::Primitive(b)) => a == b,
-        _ => false,
-    }
-}
-
-fn same_role(left: &Role, right: &Role) -> bool {
-    match (left, right) {
-        (Role::Positional, Role::Positional)
-        | (Role::Spread, Role::Spread)
-        | (Role::Generic, Role::Generic)
-        | (Role::Binder, Role::Binder) => true,
-        (Role::Labelled(a), Role::Labelled(b))
-        | (Role::Configuration(a), Role::Configuration(b)) => a.text == b.text,
-        (Role::Param(a, _), Role::Param(b, _)) => {
-            a.as_ref().map(|token| &token.text) == b.as_ref().map(|token| &token.text)
-        }
-        (Role::Operand(a), Role::Operand(b)) => a == b,
-        _ => false,
     }
 }
 
