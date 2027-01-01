@@ -3,13 +3,14 @@
 
 use std::sync::Arc;
 
-use hgl_engine::composite::{self, InPlace, Moved};
+use hgl_engine::composite::{self, InPlace, Leaf, Moved, Row};
 use hgl_engine::{
     Activity, Cx, Dict, Fault, Join, Keyed, Named, NodeDesc, NodeId, Out, Parts, Piece, Time, Wire,
     Wiring, stored,
 };
 
 use crate::common::Alone;
+use crate::common::branch_parts::tell;
 use crate::common::branches::IF;
 use crate::common::composites::{PartialQuote, Quote};
 use crate::common::members::Act::{Remove, Set};
@@ -620,6 +621,52 @@ fn a_gathered_result_follows_each_source_alone() {
         run.wake(source);
         run.cycle(10).unwrap();
         assert_eq!(said(), told, "step {nth}");
+    }
+    run.stop().unwrap();
+}
+
+/// TIME-3, TYPE-5. A result wired by hand can have more parts than a generated one, which has
+/// 1024 at most. The last of them is told apart from the others too.
+#[test]
+fn the_last_part_of_a_long_gathered_result_is_told_alone() {
+    const PARTS: usize = 1025;
+    let mut graph = Wiring::new();
+    // Their own times are after all of the steps: only the wakes below play them.
+    let xs = vec![(100, vec![Set(1, 1)]), (101, vec![Set(1, 2)])];
+    let xs = dict(&mut graph, xs);
+    let last = maybe(
+        &mut graph,
+        vec![(100, Some(3)), (101, Some(4)), (102, None)],
+    );
+    let rows: Wire<Dict<i64, InPlace<Row<Leaf<i64>, PARTS>>>> =
+        graph.map(MAP, Join::Inner, (xs,), |inner, (x,)| {
+            let mut parts = [x; PARTS];
+            parts[PARTS - 1] = inner.outer(last);
+            inner.owned_parts::<Row<Leaf<i64>, PARTS>>(parts)
+        });
+    graph.map(MAP, Join::Inner, (rows,), |inner, (row,)| {
+        let parts = inner.entry_parts(row);
+        for (number, nth) in [(0, 0), (1, PARTS - 2), (2, PARTS - 1)] {
+            tell(inner, number, parts[nth]);
+        }
+        inner.silent::<()>()
+    });
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    let steps: [(&[_], &[&str]); 4] = [
+        (&[xs.node(), last.node()], &["0 1", "1 1", "2 3"]),
+        (&[last.node()], &["2 4"]),
+        (&[xs.node()], &["0 2", "1 2"]),
+        (&[last.node()], &["2 lost"]),
+    ];
+    for (nth, (sources, told)) in steps.into_iter().enumerate() {
+        for source in sources {
+            run.wake(*source);
+        }
+        run.cycle(10).unwrap();
+        let mut heard = said();
+        heard.sort();
+        assert_eq!(heard, told, "step {nth}");
     }
     run.stop().unwrap();
 }

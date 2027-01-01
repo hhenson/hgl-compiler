@@ -650,18 +650,26 @@ mod sealed {
         }
     }
 
+    /// Writes how an [`Input`] is wired that takes the parts of a composite `P`, each from
+    /// its own connection. What a node sees of them is up to the input.
+    macro_rules! parts_wired {
+        () => {
+            type Wire = P::Wires;
+            type Links = P::Links;
+
+            fn wire(wires: P::Wires, to: &mut Edges<'_>) {
+                P::wire(wires, to);
+            }
+
+            fn link(from: &mut Sources<'_>) -> P::Links {
+                P::link(from)
+            }
+        };
+    }
+
     impl<P: Placed> Input for Group<P> {
         type View<'c> = P::Views<'c>;
-        type Wire = P::Wires;
-        type Links = P::Links;
-
-        fn wire(wires: P::Wires, to: &mut Edges<'_>) {
-            P::wire(wires, to);
-        }
-
-        fn link(from: &mut Sources<'_>) -> P::Links {
-            P::link(from)
-        }
+        parts_wired!();
 
         fn view<'c>(links: &P::Links, reader: Reader<'_, 'c>) -> P::Views<'c> {
             P::view(links, reader)
@@ -674,16 +682,7 @@ mod sealed {
 
     impl<P: EntryParts> Input for Published<P> {
         type View<'c> = P::Change;
-        type Wire = P::Wires;
-        type Links = P::Links;
-
-        fn wire(wires: P::Wires, to: &mut Edges<'_>) {
-            P::wire(wires, to);
-        }
-
-        fn link(from: &mut Sources<'_>) -> P::Links {
-            P::link(from)
-        }
+        parts_wired!();
 
         fn view<'c>(links: &P::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
             P::published(links, &P::view(links, reader), reader)
