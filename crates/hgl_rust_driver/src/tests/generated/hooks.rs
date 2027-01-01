@@ -24,10 +24,22 @@ fn hooks_have_one_record_on_both_targets() {
     );
 }
 
-/// FN-20, ERR-17.3: the part of the order validation example that caps a count of lots.
+/// FN-20, ERR-17.3: the part of the order validation example that caps a count of lots. Its
+/// README says that a release build runs it too, with the same record: two of its checks
+/// unwind.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_order_validation_example_checks_its_desk_cap() {
     let source = include_str!("../../../../../examples/order-validation/desk_cap.hgl");
-    record(scratch().path(), &[("desk_cap.hgl", source)]);
+    let directory = scratch();
+    let plain = record(directory.path(), &[("desk_cap.hgl", source)]);
+
+    let keep = directory.path().join("w");
+    let mut arguments = arguments(&directory.path().join("hgl"), &keep);
+    arguments.optimisation = Optimisation::Full;
+    let path = directory.path().join("full.txt");
+    let file = RecordFile::create(&path, TARGET).unwrap();
+    let status = test(&arguments, &Selection::default(), None, Some(file)).unwrap();
+    let full = passed((status, fs::read_to_string(&path).unwrap()));
+    assert_eq!(full, plain);
 }

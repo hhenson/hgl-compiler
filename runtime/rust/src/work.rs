@@ -24,7 +24,9 @@ pub struct Work {
     pub filtered: u64,
     /// Members that started. One whose start failed is not among them.
     pub started: u64,
-    /// Members that were stopped, also where a `stop` failed.
+    /// Members that were stopped, also where a `stop` failed. As the graph around ends, a
+    /// `map` stops its members only if a node in them has something to do then. Where none
+    /// has, that end is no work, and the members that are left are not counted.
     pub stopped: u64,
 }
 
@@ -59,20 +61,24 @@ mod tests {
     use std::sync::Arc;
 
     use super::Work;
-    use crate::common::members::Act::{Remove, Set};
-    use crate::common::members::{MAP, dict};
+    use crate::common::members::Act::{self, Remove, Set};
+    use crate::common::members::{MAP, dict, hooked};
     use crate::common::{START, chained};
     use crate::{Driver, FOREVER, Join, Next, Run, Wiring};
 
-    /// A `map` whose members have two nodes: two keys come, one ticks, and one leaves.
-    fn start() -> Run {
-        let mut wiring = Wiring::new();
-        let d = vec![
+    /// Two keys come, one ticks, and one leaves.
+    fn script() -> Vec<(i64, Vec<Act>)> {
+        vec![
             (0, vec![Set(1, 1), Set(2, 2)]),
             (1, vec![Set(1, 3)]),
             (2, vec![Remove(2)]),
-        ];
-        let d = dict(&mut wiring, d);
+        ]
+    }
+
+    /// A `map` over these whose members have two nodes.
+    fn start() -> Run {
+        let mut wiring = Wiring::new();
+        let d = dict(&mut wiring, script());
         let made = wiring.map(MAP, Join::Inner, (d,), |inner, (x,)| chained(inner, x, 2));
         wiring.result(made);
         Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts")
@@ -86,7 +92,7 @@ mod tests {
     }
 
     /// The source and the host have a turn in each cycle, and of the members those that
-    /// are due. The end stops the member that is left. Another run has its own numbers.
+    /// are due. Another run has its own numbers.
     #[test]
     fn each_run_counts_its_own_work() {
         let (mut run, mut other) = (start(), start());
@@ -111,11 +117,24 @@ mod tests {
         expected.stopped += 1;
         assert_eq!(run.work(), expected);
 
+        // No node here has a `stop`, so the end visits no member.
         run.end().expect("no stop fails");
-        expected.stopped += 1;
         assert_eq!(run.work(), expected);
         // It had its first cycle alone.
         assert_eq!((other.work().evaluated, other.work().stopped), (6, 0));
         other.end().expect("no stop fails");
+    }
+
+    /// CRUN-6. The end stops the member that is left where a node in it has a `stop`.
+    #[test]
+    fn the_end_counts_the_members_that_it_stops() {
+        let plan = Arc::new(hooked(script(), vec![(0, 1)]).plan());
+        let mut run = Run::start(&plan, START, FOREVER).expect("it starts");
+        for _ in 0..3 {
+            cycle(&mut run);
+        }
+        assert_eq!((run.work().started, run.work().stopped), (2, 1));
+        run.end().expect("no stop fails");
+        assert_eq!((run.work().started, run.work().stopped), (2, 2));
     }
 }

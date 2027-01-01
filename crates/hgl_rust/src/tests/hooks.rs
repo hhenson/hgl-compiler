@@ -3,6 +3,8 @@
 //! runs a program of them.
 
 use hgl_diagnostics::Diagnostics;
+use hgl_lower::sized_stack::on_stack;
+use hgl_parser::Limits;
 
 use crate::tests::{lowering, module};
 use crate::transpile;
@@ -131,14 +133,18 @@ fn spread(quote: Quote) -> i64
     );
 }
 
-/// What the target does not write of each test of `files`, by the name of the test.
-fn blocked(files: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
-    // Some of core's runs fail admission on purpose, so what lowering says is left.
-    let (output, _) = lowering(files, |lowered| transpile(lowered, &mut Diagnostics::new()));
-    let tests = output.tests.into_iter();
-    tests
-        .map(|test| (test.name, test.blocked.map(|report| report.message)))
-        .collect()
+/// What the target does not write of each test of `files`, by the name of the test. It works on
+/// a thread with the stack that `hgl` has: core nests some expressions deeply, and a test's own
+/// thread has 2 MiB.
+pub(super) fn blocked(files: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+    on_stack(hgl_analyser::stack_size(Limits::default()), || {
+        // Some of core's runs fail admission on purpose, so what lowering says is left.
+        let (output, _) = lowering(files, |lowered| transpile(lowered, &mut Diagnostics::new()));
+        let tests = output.tests.into_iter();
+        tests
+            .map(|test| (test.name, test.blocked.map(|report| report.message)))
+            .collect()
+    })
 }
 
 /// TIME-5: each of core's cases that needs a hook is written whole, or names the next form
