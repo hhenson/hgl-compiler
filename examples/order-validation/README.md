@@ -45,6 +45,8 @@ alongside the accepted orders.
 - A node with an optional cap in braces ([FN-18][functions], [UNIT-8][units]).
   Omitting the cap leaves the input silent and skips its `expect` check.
   An explicit null fails the check ([FN-20][functions]).
+- A node whose setting is checked as it starts and whose input is checked at each
+  wake ([FN-20][functions]).
 - A Boolean policy over two checks: `&&` with an option that the module's own
   candidate of `and_` declares ([EXPR-10][expressions],
   [EXPR-20][expressions]).
@@ -328,6 +330,29 @@ test an_expect_line_fails_the_call {
     assert raises("order.limit") {
         eval sized(order: [Order(id: "a5", instrument: "MSFT", quantity: 100, limit: 0.0)])
     }
+}
+```
+
+A node can have such lines too. One that reads no input is checked once, as the
+node starts. One that reads an input is checked each time the node wakes, before
+its handlers, where that input is valid. `desk_cap.hgl` has one of each, and
+runs on both hgraph and hgl-rust:
+
+```hgl
+/** The lots of each order, and at most `most` of them. */
+export fn capped_lots(count: i64, const most: i64) -> i64
+    expect most > 0 raises "desk.cap"
+    expect count >= 0 raises "desk.lots"
+{
+    when { return if count > most { most } else { count } }
+}
+```
+
+```hgl
+test a_desk_caps_each_order {
+    assert eval desk(count: [3, _, 1], most: 2) == [2, _, 1]
+    assert raises("desk.cap") { eval desk(count: [3], most: 0) }
+    assert raises("desk.lots") { eval desk(count: [3, -1], most: 2) }
 }
 ```
 
