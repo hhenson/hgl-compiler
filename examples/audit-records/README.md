@@ -20,11 +20,13 @@ records a change of any type in one kind of record.
   ([GEN-32][generics], [FN-19][functions]).
 - Values of any type, `any`, equal only when type and value match, and
   `any?` for a tag that may be absent ([TYPE-8][types], [TYPE-14][types]).
+- Loops over the fields of a trade and over the names of a row
+  ([CTRL-15][control], [CTRL-16][control]).
 - Value tests ([TST-3][tests]).
 
 ## How it works
 
-Everything lives in `audit_records.hgl`, the module
+Most of it lives in `audit_records.hgl`, the module
 `examples.audit_records`.
 
 `audit_label` gives a row its leading label: the name of the first value
@@ -189,6 +191,29 @@ test records_a_count_and_a_change_of_symbols {
 }
 ```
 
+`audit_fields.hgl` writes a row from a trade. A loop over a struct has one pass
+for each field, with its name and its value at its own type
+([CTRL-15][control]). A loop over `arg_keys(Ts)` has one pass for each name,
+and a `return` in it leaves the function ([CTRL-16][control]). This file runs on
+both hgraph and hgl-rust:
+
+```hgl
+/** Each field of the trade as `name=value;`, in the order declared. */
+export const fn audit_fields(trade: Trade) -> str {
+    var row = ""
+    for name, value in trade { row += name + "=" + format("{}", value) + ";" }
+    return row
+}
+
+/** Whether a row has a cell named `column`. */
+export const fn has_column<...Ts>(column: str, cells: ...{Ts}) -> bool {
+    for key in arg_keys(Ts) {
+        if key == column { return true }
+    }
+    return false
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target:
@@ -210,4 +235,5 @@ no lock file.
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[control]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
