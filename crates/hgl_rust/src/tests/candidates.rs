@@ -187,7 +187,7 @@ fn a_null_that_is_dropped_writes_nothing() {
         "module m\nfn present(x: i64?) -> i64 => not_null(x)\n",
     )]);
     assert_eq!(said, [""; 0]);
-    let text = krate(&output, "core_");
+    let text = crate_text(&output, "core_");
     let (before, after) = text
         .split_once("?).is_some() {\n")
         .unwrap_or_else(|| panic!("no test for null in\n{text}"));
