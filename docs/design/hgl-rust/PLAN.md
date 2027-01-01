@@ -170,8 +170,8 @@ and without `else`, by a `bool`, an integer, a text or an enum, with an early `r
 assigns and ordinary values. A result is a scalar, an enum, a nullable of one, a struct, a tuple, a fixed list, an
 `atomic` of one of these three, a set of scalars, or a dictionary of scalars or of composites, and a branch takes
 any of these. Several results are the parts of one composite. A node takes, keeps and gives an enum and a nullable
-of one. Reported with their place: a nullable composite or a growing list as a result, a set or a dictionary among
-several results, and a window or a reference as a result or taken.
+of one. Reported with their place: a nullable composite or a growing list on a connection, and a set or a dictionary
+among several results (#5215), and a window or a reference as a result or taken.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
 Of 4b, generated code has `map` over one or two dictionaries of scalars, with a scalar result (#4736): a callback
