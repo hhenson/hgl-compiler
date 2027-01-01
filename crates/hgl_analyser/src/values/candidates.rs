@@ -49,6 +49,7 @@ use exact::callback_input_from_arguments;
 mod inferred_bindings;
 use inferred_bindings::{candidate_bindings, instance};
 mod comparison_order;
+mod core_comparison;
 mod listed;
 pub(super) use listed::written_bindings;
 mod literals;
@@ -1629,10 +1630,10 @@ impl<'a> Typer<'a> {
             let counts = !public_type_refusal && typer.counts_for_literals(&trial, &admits);
             (admits, counts)
         });
-        // GEN-44a (A6): no type that fails the order test participates
-        // in literal precision or ranking.
+        // GEN-44a (A6), OPS-18: no type that fails the order test, or core's
+        // test of `compare_`, participates in literal precision or ranking.
         if public_holds == Some(true) && admits == Admits::Yes {
-            match self.order_holds(reading, tried, taken) {
+            match self.comparison_tests_hold(reading, tried, taken) {
                 Some(true) => {}
                 Some(false) => return None,
                 None => admits = Admits::Unknown(None),
