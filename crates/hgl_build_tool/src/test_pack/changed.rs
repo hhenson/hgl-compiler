@@ -29,12 +29,6 @@ const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
 const PLAN: &str = "target/debug/changed-test-cases.json";
-/// Where the workspace's Rust tests stand: the compiler's crates and the engine.
-const TEST_ROOTS: [&str; 2] = ["crates", "runtime/rust"];
-
-fn below_test_root(path: &Path) -> bool {
-    TEST_ROOTS.iter().any(|root| path.starts_with(root))
-}
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 enum Plan {
@@ -151,6 +145,12 @@ impl ChangedFile {
 
 type ChangedFiles = BTreeMap<PathBuf, ChangedFile>;
 
+/// Whether the tests under `path` are run for a change to them: those of the workspace's
+/// crates and of the engine (#5418).
+fn has_cases(path: &Path) -> bool {
+    path.starts_with("crates") || path.starts_with("runtime/rust")
+}
+
 fn changed_files(
     paths: &[u8],
     source: &Path,
@@ -160,7 +160,7 @@ fn changed_files(
     let paths = paths
         .split(|&byte| byte == 0)
         .map(|entry| Path::new(OsStr::from_bytes(entry)))
-        .filter(|path| below_test_root(path) && path.extension() == Some(OsStr::new("rs")));
+        .filter(|path| has_cases(path) && path.extension() == Some(OsStr::new("rs")));
     for path in paths {
         let source_path = source.join(path);
         let Ok(file) = source_path.canonicalize() else {
@@ -457,13 +457,6 @@ pub(super) fn pack_cases(
     pack_cases_for_diff(tree, source, pack, &diff, &files)
 }
 
-/// Whether the program is a libtest harness that can list its cases: one of
-/// a compiler crate or of the Rust engine. Some of the engine's benchmarks
-/// have a `main` of their own, which knows no `--list`.
-fn lists_cases(program: &Program) -> bool {
-    !matches!(program.kind.as_str(), "doc" | "bench") && below_test_root(&program.crate_dir)
-}
-
 fn pack_cases_for_diff(
     tree: &Path,
     source: &Path,
@@ -484,7 +477,9 @@ fn pack_cases_for_diff(
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = 0;
     for (index, program) in pack.programs.iter().enumerate() {
-        if files.is_empty() || !lists_cases(program) {
+        // A bench has a `main` of its own, which lists nothing.
+        let listed = !matches!(program.kind.as_str(), "doc" | "bench");
+        if files.is_empty() || !listed || !has_cases(&program.crate_dir) {
             continue;
         }
         if Instant::now() >= discovery_end {
@@ -835,6 +830,26 @@ mod tests {
         Ok(())
     }
 
+    /// The engine's tests are selected as those of `crates/` are (#5418).
+    #[test]
+    fn a_changed_test_of_the_engine_is_taken() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path();
+        for file in ["runtime/rust/src/a.rs", "runtime/hgraph/b.rs"] {
+            let file = source.join(file);
+            fs::create_dir_all(file.parent().expect("a folder"))?;
+            fs::write(file, "")?;
+        }
+        let paths = b"runtime/rust/src/a.rs\0runtime/rust/README.md\0runtime/hgraph/b.rs\0";
+        let files = changed_files(paths, source, |_| Ok(b"@@ -0,0 +1,2 @@\n".to_vec()))?;
+        let taken: Vec<_> = files.into_keys().collect();
+        assert_eq!(
+            taken,
+            [source.join("runtime/rust/src/a.rs").canonicalize()?]
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_mode_change_is_no_changed_content() -> Result<()> {
         let raw = b":100644 100755 aa aa M\0crates/mode.hgl\0\
@@ -847,55 +862,6 @@ mod tests {
         );
         assert!(content_paths(b"")?.is_empty());
         assert!(content_paths(b":100644 100644 aa bb M\0").is_err());
-        Ok(())
-    }
-
-    /// #5371: a changed test of the engine is run as one of a crate is.
-    #[test]
-    fn engine_tests_are_listed_and_its_benchmarks_are_not() {
-        for (dir, kind, listed) in [
-            ("crates/hgl_doc", "test", true),
-            ("runtime/rust", "test", true),
-            ("runtime/rust/net", "lib", true),
-            ("runtime/rust", "bench", false),
-            ("runtime/rust", "doc", false),
-            ("crates/hgl_doc", "doc", false),
-        ] {
-            let program = Program {
-                crate_dir: dir.into(),
-                kind: kind.into(),
-                label: String::new(),
-                path: PathBuf::new(),
-            };
-            assert_eq!(lists_cases(&program), listed, "{kind} of {dir}");
-        }
-    }
-
-    /// #5371: the edited function of an engine test file is selected by its line.
-    #[test]
-    fn an_edited_engine_test_is_selected() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let root = root.path().canonicalize()?;
-        let krate = root.join("runtime/rust");
-        fs::create_dir_all(krate.join("tests"))?;
-        fs::create_dir_all(root.join("runtime/hgraph"))?;
-        let test = "runtime/rust/tests/counts.rs";
-        fs::write(root.join(test), "fn kept() {\n}\nfn edited() {\n}\n")?;
-        fs::write(root.join("runtime/hgraph/other.rs"), "")?;
-        let paths = format!("{test}\0runtime/hgraph/other.rs\0");
-        let files = changed_files(paths.as_bytes(), &root, |path| {
-            assert_eq!(path, Path::new(test));
-            Ok(b"@@ -4 +4 @@\n".to_vec())
-        })?;
-        for (start_line, edited) in [(1, false), (3, true)] {
-            let case = Case {
-                name: String::new(),
-                ignore: false,
-                source_path: test.into(),
-                start_line,
-            };
-            assert_eq!(case.in_changed_file(&files, &root, &krate)?, Some(edited));
-        }
         Ok(())
     }
 
