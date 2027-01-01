@@ -717,6 +717,15 @@ impl ConstantComparisons {
         self.settled = true;
     }
 
+    /// Drop what is kept, and keep nothing until [`Self::settle`] is called
+    /// again: the declarations are about to change.
+    pub fn forget(&mut self) {
+        self.settled = false;
+        self.selected.get_mut().clear();
+        self.declared.get_mut().clear();
+        self.outside.get_mut().clear();
+    }
+
     /// The candidates of core's `operator`, a comparison, that the program
     /// declares outside core, by module and declaration, which `find` looks for
     /// the first time.

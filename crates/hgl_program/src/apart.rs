@@ -191,6 +191,7 @@ impl Program {
             pack_branch_reports: _,
             body_tree: _,
             left_out: _,
+            argument_typed: _,
         } = self;
         #[cfg(any(test, feature = "test_hooks"))]
         READ_APART.set({
