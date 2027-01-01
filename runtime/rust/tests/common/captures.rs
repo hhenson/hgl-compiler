@@ -1,7 +1,7 @@
 //! What the readers of a captured composite hear (ERR-7, TYPE-5). The engine's tests run
 //! these, and so does `crates/hgl_build_tool/tests/baseline/captures.rs`.
 
-use hgl_engine::{CapturedError, Cx, Fault, In, NodeDesc, Out, Piece, Wiring, stored};
+use hgl_engine::{CapturedError, Cx, Fault, NodeDesc, Out, Piece, Wiring, stored};
 
 use super::branch_parts::tell;
 use super::members::{Div, desc, drive, said, say};

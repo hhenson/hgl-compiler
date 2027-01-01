@@ -9,7 +9,6 @@ use crate::branch::{BranchResult, BranchWires};
 use crate::capture::{Host, State};
 use crate::flow::{Flow, Job};
 use crate::memory::{Called, Layout, Link, Node, Off, Records, Room, Stored};
-use crate::plan::UNUSED;
 use crate::{CapturedError, NodeDesc};
 
 /// The two independent outputs of [`Wiring::capture`]. `W` is the connection of the
@@ -140,13 +139,12 @@ impl<V: BranchResult> Kind for Hosts<V> {
         let ports = child.capture_ports(from);
         let mut plan = child.plan();
         let result = plan.has_result().then(|| plan.take_result());
-        // Every combination the host can announce is one contiguous range,
-        // including a failure after a write: error, key, value, or for an
-        // output with parts the groups of the value and then that of the error.
-        let errors = readers.named;
-        let grouped = readers.all.first() == Some(&UNUSED);
+        // Error, key, value. Every combination the host can announce
+        // is one contiguous range, including a failure after a write.
+        // The lists of a composite are in order: its parts, then the error.
+        let errors = readers.only_names;
         let mut ordered = readers.all.to_vec();
-        if !grouped {
+        if !readers.grouped {
             ordered.rotate_right(errors);
         }
         to.push(
@@ -158,7 +156,7 @@ impl<V: BranchResult> Kind for Hosts<V> {
                 plan,
                 ports,
                 errors,
-                grouped,
+                grouped: readers.grouped,
                 splitters: readers.splitters,
             },
             &ordered,

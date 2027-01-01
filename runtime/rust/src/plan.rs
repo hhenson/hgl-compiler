@@ -29,7 +29,7 @@ use crate::wakes::Timer;
 use crate::wiring::{AnyLink, Edge, Graph, Heard, NodeId, Storage, Wiring};
 
 /// The `seq` of a node that the plan leaves out.
-pub(crate) const UNUSED: u32 = u32::MAX;
+const UNUSED: u32 = u32::MAX;
 
 /// What the instances of a graph share. It does not change.
 pub struct Plan {
@@ -70,15 +70,15 @@ pub struct Plan {
 /// share one buffer during planning. The lists end up in the records.
 #[derive(Default)]
 struct PartReaders {
-    /// Where the list of each node is, and how many at its end hear of a name alone.
-    ranges: ByNumber<u32, (std::ops::Range<usize>, usize)>,
+    ranges: ByNumber<u32, std::ops::Range<usize>>,
     lists: Vec<u32>,
 }
 
 impl PartReaders {
-    fn of(&self, node: u32) -> Option<(&[u32], usize)> {
-        let (range, named) = self.ranges.get(&node)?;
-        Some((&self.lists[range.clone()], *named))
+    fn of(&self, node: u32) -> Option<&[u32]> {
+        self.ranges
+            .get(&node)
+            .map(|range| &self.lists[range.clone()])
     }
 }
 
@@ -86,26 +86,24 @@ impl PartReaders {
 /// In the record keep a separate list for each leaf that has readers.
 /// A seq is below 2^28 (Edge), so UNUSED unambiguously marks these lists.
 /// Each group is its one-based leaf number (zero for the whole), length,
-/// then the readers. Those that hear of a name alone are a last group, also
-/// with zero: a `capture` tells them of its error and not of its value (ERR-7).
+/// then the readers. That of the whole is the last one, so a capture can leave it out
+/// or name its readers alone (ERR-8).
 fn part_readers(graph: &Graph, used: &[bool], seqs: &[u32]) -> PartReaders {
     let mut groups = PartReaders::default();
     if graph.parts.is_empty() {
         return groups;
     }
     let direct = Readers::new(graph, used, false);
-    let append = |list: &mut Vec<u32>, node, nth, takes: fn(Hears) -> bool| {
+    let append = |list: &mut Vec<u32>, node, nth| {
         let start = list.len();
         list.extend([nth, 0]);
-        let woken = direct.woken(node).filter(|(_, hears)| takes(*hears));
-        list.extend(woken.map(|(reader, _)| seqs[reader as usize]));
+        list.extend(direct.woken(node).map(|(reader, _)| seqs[reader as usize]));
         let count = list.len() - start - 2;
         if count == 0 {
             list.truncate(start);
         } else {
             list[start + 1] = count as u32;
         }
-        count
     };
     // Wiring::parts adds all leaves of a producer in one call.
     for parts in graph
@@ -119,13 +117,12 @@ fn part_readers(graph: &Graph, used: &[bool], seqs: &[u32]) -> PartReaders {
         let list = &mut groups.lists;
         let start = list.len();
         list.push(UNUSED);
-        append(list, giver, 0, |hears| !matches!(hears, Hears::Name));
         for &part in parts {
             let nth = graph.nodes[part as usize].part.expect("a leaf");
-            append(list, part, nth.get(), |_| true);
+            append(list, part, nth.get());
         }
-        let named = append(list, giver, 0, |hears| matches!(hears, Hears::Name));
-        groups.ranges.insert(giver, (start..list.len(), named));
+        append(list, giver, 0);
+        groups.ranges.insert(giver, start..list.len());
     }
     groups
 }
@@ -467,7 +464,7 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         let (wired, seq) = (&graph.nodes[node as usize], seqs[node as usize]);
         let woken = parts
             .of(node)
-            .map_or_else(|| readers.woken(node).count(), |(lists, _)| lists.len());
+            .map_or_else(|| readers.woken(node).count(), <[u32]>::len);
         let hooks = kinds.place(wired, woken, &mut layout, &mut room);
         if hooks.starts {
             starts.push(seq);
@@ -490,9 +487,9 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
     let (mut woken, mut splitters) = (Vec::new(), Vec::new());
     for (&node, place) in order.iter().zip(0..) {
         let mut heard = readers.hear(node, &seqs, &mut woken);
-        if let Some((lists, named)) = parts.of(node) {
+        if let Some(lists) = parts.of(node) {
             heard.all = lists;
-            heard.named = named;
+            heard.grouped = true;
         } else if heard.splitters > 0 {
             splitters.push((seqs[node as usize], heard.splitters));
         }
@@ -699,8 +696,9 @@ impl Readers {
         }
         let [splitters, names, values] = ends;
         Heard {
-            named: woken.len() - values,
+            only_names: woken.len() - values,
             all: woken,
+            grouped: false,
             splitters,
             values,
             names,

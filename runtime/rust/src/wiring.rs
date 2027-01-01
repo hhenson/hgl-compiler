@@ -405,12 +405,10 @@ thread_local! {
 /// together.
 #[derive(Clone, Copy)]
 pub(crate) struct Heard<'a> {
-    /// What the node hands to [`notify`](crate::plan::notify). For an output with parts
-    /// it is grouped by part. Then only `named` counts in it.
     pub(crate) all: &'a [u32],
-    /// How many, the last ones, hear of a name alone and not of the value. In a grouped
-    /// list they are a group of their own, the last one, if there are any.
-    pub(crate) named: usize,
+    /// Whether `all` has a list for each part of the output in place of the readers
+    /// alone: see `part_readers`. The counts below are of readers, and no places in it.
+    pub(crate) grouped: bool,
     /// How many, the first ones, hear also of keys that come or go without a
     /// value.
     pub(crate) splitters: usize,
@@ -419,6 +417,8 @@ pub(crate) struct Heard<'a> {
     /// Where those begin that hear of what a reference names. They are the last
     /// ones, and the first of them may hear of the value too.
     pub(crate) names: usize,
+    /// How many hear of what a reference names and not of the value.
+    pub(crate) only_names: usize,
 }
 
 /// Finds the places of one node's inputs, one after the other.

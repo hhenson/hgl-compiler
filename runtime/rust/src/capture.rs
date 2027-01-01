@@ -24,7 +24,8 @@ pub(crate) struct Host<V: BranchResult> {
     pub(crate) ports: Box<[(Source, Tell, Option<Tell>)]>,
     /// How many readers the error has.
     pub(crate) errors: usize,
-    /// Whether the readers are grouped by part, for [`notify`](crate::plan::notify).
+    /// Whether the readers of each part of the value have a list of their own, before
+    /// that of the error: see `part_readers` of the plan.
     pub(crate) grouped: bool,
     pub(crate) splitters: usize,
 }
@@ -145,29 +146,6 @@ impl<V: BranchResult> Host<V> {
             .unwrap_or(NEVER)
     }
 
-    /// ERR-7, ERR-8. Those of `readers` that hear of `news` of the value, and of the
-    /// error if the part `failed`. The groups of a value stay whole.
-    fn hearing<'p>(&self, readers: &'p [u32], news: News, failed: bool) -> &'p [u32] {
-        if self.grouped {
-            // The error's group is the last one: its number, its length, its readers.
-            let errors = readers.len() - self.errors;
-            return match (news, failed) {
-                (News::None, false) => &[],
-                (News::None, true) => &readers[errors..],
-                (_, true) => readers,
-                (_, false) if self.errors == 0 => readers,
-                (_, false) => &readers[..errors - 2],
-            };
-        }
-        let first = if failed { 0 } else { self.errors };
-        let end = match news {
-            News::None => self.errors,
-            News::Keys => self.errors + self.splitters,
-            News::Value => readers.len(),
-        };
-        &readers[first..end]
-    }
-
     fn run<'p>(
         &self,
         host: Lower<'_>,
@@ -238,8 +216,32 @@ impl<V: BranchResult> Host<V> {
         state.wakes.after(now + 1, cx);
         match self.hearing(readers, news, failed) {
             [] => Flow::Idle,
-            hearing => Flow::Ran(hearing),
+            heard => Flow::Ran(heard),
         }
+    }
+
+    /// ERR-8, TIME-3. The readers of the value that hear such news, and those of the
+    /// error where the part `failed`.
+    fn hearing<'p>(&self, readers: &'p [u32], news: News, failed: bool) -> &'p [u32] {
+        if self.grouped {
+            // The list of the error has two numbers before its readers, and is left out
+            // where it has none. Parts have no keys.
+            let errors = readers.len() - self.errors;
+            let values = if self.errors == 0 { errors } else { errors - 2 };
+            return match (news, failed) {
+                (News::None | News::Keys, false) => &[],
+                (News::None | News::Keys, true) => &readers[errors..],
+                (News::Value, false) => &readers[..values],
+                (News::Value, true) => readers,
+            };
+        }
+        let first = if failed { 0 } else { self.errors };
+        let end = match news {
+            News::None => self.errors,
+            News::Keys => self.errors + self.splitters,
+            News::Value => readers.len(),
+        };
+        &readers[first..end]
     }
 }
 
