@@ -100,8 +100,11 @@ name = "test-changed"
 on = ["workflow-dispatch"]
 paths = [
     "crates/*/tests/**", "crates/*/src/**",
-    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs.
-    "examples/pricing/pricing.hgl",
+    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs, and what a test embeds.
+    "docs/cheat-sheet/language.hgl", "docs/cheat-sheet/nodes.hgl",
+    "docs/cheat-sheet/return_labels.hgl",
+    "examples/audit-records/audit_fields.hgl", "examples/order-validation/desk_cap.hgl",
+    "examples/pricing/pricing.hgl", "examples/sized-batches/sized_batches.hgl",
     # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.
     "runtime/rust/Cargo.toml",
     "runtime/rust/alloc_count/**",
@@ -875,8 +878,11 @@ name = "pr-test-changed"
 on = ["pull-request"]
 paths = [
     "crates/*/tests/**", "crates/*/src/**",
-    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs.
-    "examples/pricing/pricing.hgl",
+    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs, and what a test embeds.
+    "docs/cheat-sheet/language.hgl", "docs/cheat-sheet/nodes.hgl",
+    "docs/cheat-sheet/return_labels.hgl",
+    "examples/audit-records/audit_fields.hgl", "examples/order-validation/desk_cap.hgl",
+    "examples/pricing/pricing.hgl", "examples/sized-batches/sized_batches.hgl",
     # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.
     "runtime/rust/Cargo.toml",
     "runtime/rust/alloc_count/**",

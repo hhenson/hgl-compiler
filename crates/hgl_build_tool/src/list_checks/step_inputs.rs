@@ -14,6 +14,7 @@ use toml::Value;
 use walkdir::WalkDir;
 
 use crate::test_pack::changed::inputs::{READERS, Reader};
+use crate::test_pack::selection::known_modules;
 
 mod sources;
 
@@ -196,8 +197,49 @@ fn crate_inputs(tree: &Tree, folder: &str, tests: bool) -> BTreeSet<String> {
     inputs
 }
 
+/// The file that holds the test `test` of `program`, by its name in the pack: a library, a
+/// binary or an integration test. None where no module of the program has a plain test of
+/// that name, as one that is ignored.
+fn file_of_test(tree: &Tree, program: &str, test: &str) -> Option<String> {
+    let (krate, target) = program.split_once('-').unwrap();
+    let (kind, target) = target.split_once('-').unwrap();
+    let krate = format!("crates/{krate}");
+    let root = match kind {
+        "lib" => format!("{krate}/src/lib.rs"),
+        "bin" => format!("{krate}/src/main.rs"),
+        _ => {
+            let manifest = tree.table(&format!("{krate}/Cargo.toml"));
+            let tests = manifest.get("test").and_then(Value::as_array);
+            let given = tests.into_iter().flatten().find_map(|test| {
+                let named = test.get("name")?.as_str()? == target;
+                named.then(|| test.get("path")?.as_str())?
+            });
+            let file = format!("{krate}/tests/{target}.rs");
+            match given {
+                Some(path) => resolve(&krate, path)?,
+                None if tree.exists(&file) => file,
+                None => format!("{krate}/tests/{target}/main.rs"),
+            }
+        }
+    };
+    let (module, name) = test.rsplit_once("::").unwrap_or(("", test));
+    let module: Vec<_> = module.split("::").filter(|part| !part.is_empty()).collect();
+    // A module written out in its parent's file has no file of its own.
+    let files = known_modules(&tree.0, &tree.0.join(root)).files;
+    let (file, _) = files
+        .iter()
+        .filter(|(_, found)| {
+            let path: Vec<_> = found.path.iter().map(String::as_str).collect();
+            module.starts_with(&path)
+        })
+        .max_by_key(|(_, found)| found.path.len())?;
+    let file = file.strip_prefix(&tree.0).unwrap().to_str().unwrap();
+    let plain = Regex::new(&format!(r"(?m)^ *#\[test\]\r?\n *fn {name}\(\)")).unwrap();
+    plain.is_match(&tree.text(file)).then(|| file.to_owned())
+}
+
 /// #5637: each test in `READERS` is there and needs no Cargo, and `test-changed` starts for
-/// each program that it reads.
+/// each program that it reads, and for each that a test embeds (#5927).
 #[test]
 fn the_changed_tests_start_for_each_program_they_read() {
     let tree = Tree::repository();
@@ -208,23 +250,71 @@ fn the_changed_tests_start_for_each_program_they_read() {
         inputs: read,
     } in READERS
     {
-        let krate = program.split_once("-lib-").unwrap().1;
-        let (module, name) = test.rsplit_once("::").unwrap();
-        let file = format!("crates/{krate}/src/{}.rs", module.replace("::", "/"));
-        let text = tree.text(&file);
-        assert!(
-            text.contains(&format!("#[test]\nfn {name}()")),
-            "{file} has no plain test {name}"
-        );
+        let file = file_of_test(&tree, program, test);
+        assert!(file.is_some(), "{program} has no plain test {test}");
         for path in *read {
             let files = tree.files(path.trim_end_matches('/'));
             assert!(!files.is_empty(), "{path}");
             inputs.extend(files);
         }
     }
+    let embeds = Regex::new(r#"\b(include_str|fixture)!\(\s*"([^"]+\.hgl)""#).unwrap();
+    for file in tree.files("crates") {
+        if !file.ends_with(".rs") {
+            continue;
+        }
+        for found in embeds.captures_iter(&tree.text(&file)) {
+            let folder = if &found[1] == "fixture" {
+                ""
+            } else {
+                parent(&file)
+            };
+            // A change of the pinned submodules is planned by their own checks. A text
+            // within a test can name a file that is not there.
+            let path = resolve(folder, &found[2]);
+            inputs.extend(path.filter(|path| !path.starts_with("spec/") && tree.exists(path)));
+        }
+    }
+    assert!(inputs.contains("docs/cheat-sheet/language.hgl"));
     let plan = tree.table("tests.toml");
     let filter = Filter::new(&step(&plan, "test-changed")["paths"]);
     filter.covers("test-changed", &inputs);
+}
+
+/// #5927: a test is found by its name in any program of its crate, and in a `mod.rs`.
+#[test]
+fn a_reader_is_found_in_each_kind_of_program() {
+    let tree = Tree::repository();
+    let (rust, lower) = ("hgl_rust-lib-hgl_rust", "hgl_lower-test-lower");
+    for (program, test, file) in [
+        (
+            rust,
+            "tests::the_golden_is_what_is_written_but_for_its_nodes",
+            Some("crates/hgl_rust/src/tests/mod.rs"),
+        ),
+        (
+            rust,
+            "tests::graph_code::the_program_that_cargo_runs_is_written_whole",
+            Some("crates/hgl_rust/src/tests/graph_code.rs"),
+        ),
+        (
+            lower,
+            "services::plans::the_plan_of_wire",
+            Some("crates/hgl_lower/tests/lower/services/plans.rs"),
+        ),
+        (lower, "services::renamed::the_plan_of_wire", None),
+        (
+            "hgl_rust_driver-lib-hgl_rust_driver",
+            "tests::generated::record_fixtures_match_hgraph",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            file_of_test(&tree, program, test).as_deref(),
+            file,
+            "{test}"
+        );
+    }
 }
 
 #[test]

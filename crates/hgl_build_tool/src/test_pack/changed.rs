@@ -24,6 +24,7 @@ use super::{
 };
 
 mod crate_tests;
+pub(super) mod embedded;
 pub(crate) mod inputs;
 mod runner;
 
@@ -114,7 +115,8 @@ struct PlannedCase {
 /// Why a case is in the plan. The groups start in this order.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 enum Group {
-    /// The change edits the test, or a program in HGL that it reads ([`inputs`]).
+    /// The change edits the test, or a program in HGL that it reads ([`embedded`],
+    /// [`inputs`]).
     Edited,
     /// Another test of a changed file.
     File,
@@ -217,6 +219,10 @@ struct ChangedFile {
     edits_source: bool,
     /// The edited functions by the line that the name stands on.
     edited_functions: OnceCell<BTreeMap<usize, Edited>>,
+    /// The lines of the names of its tests that embed a changed program in HGL.
+    readers: BTreeSet<usize>,
+    /// Whether it is here for those tests alone: the change does not touch the file.
+    unchanged: bool,
 }
 
 /// The edited functions whose names stand on one line.
@@ -298,6 +304,17 @@ fn changed_files(
         changed.hunks.extend(hunks);
     }
     Ok(files)
+}
+
+/// Add the tests that embed a changed program, each at its place.
+fn add_readers(files: &mut ChangedFiles, places: embedded::Places) {
+    for (path, lines) in places {
+        let file = files.entry(path).or_insert_with(|| ChangedFile {
+            unchanged: true,
+            ..ChangedFile::default()
+        });
+        file.readers = lines;
+    }
 }
 
 /// One zero-context hunk. It describes exactly the lines written on the HEAD side.
@@ -422,10 +439,12 @@ impl Case {
             if let Ok(path) = root.join(&self.source_path).canonicalize()
                 && let Some(file) = files.get(&path)
             {
-                if edits(file, &path, self.start_line)? {
+                if file.readers.contains(&self.start_line) || edits(file, &path, self.start_line)? {
                     return Ok(Some(true));
                 }
-                matched = Some(false);
+                if !file.unchanged {
+                    matched = Some(false);
+                }
             }
         }
         Ok(matched)
@@ -730,7 +749,8 @@ pub(super) fn pack_cases(
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let files = changed_files(&diff.written, source, |path| patch(base, path))?;
+    let mut files = changed_files(&diff.written, source, |path| patch(base, path))?;
+    add_readers(&mut files, embedded::readers(source, &diff.written)?);
     documents::pack(tree, source, &diff.written, |path| patch(base, path))?;
     pack_cases_for_diff(tree, source, pack, &diff, &files, case_limit()?)
 }
@@ -1784,6 +1804,39 @@ mod tests {
         );
         let error = planned(&[reader, "gone"]).unwrap_err().to_string();
         assert!(error.contains(r#"{"gone"}"#), "{error}");
+        Ok(())
+    }
+
+    /// #5927: a test that embeds a changed program is planned as an edited one, and the
+    /// others of its file are not.
+    #[test]
+    fn a_test_that_embeds_a_changed_program_is_planned_alone() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (pack, source) = pack_of_this_program(&tree)?;
+        let path = source.join("crates/hgl_build_tool/src/test_pack/changed/fixture.rs");
+        let text = fs::read_to_string(&path)?;
+        let name = "earlier_in_discovery_order";
+        let line = text
+            .lines()
+            .position(|line| line.starts_with(&format!("fn {name}()")))
+            .ok_or("expected the fixture")?
+            + 1;
+        let mut files = ChangedFiles::new();
+        let places = embedded::Places::from([(path, BTreeSet::from([line]))]);
+        add_readers(&mut files, places);
+        pack_cases_for_diff(&tree, &source, &pack, &written(b""), &files, usize::MAX)?;
+        let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
+            panic!("expected a compared plan");
+        };
+        assert_eq!(
+            cases,
+            [PlannedCase {
+                program: 0,
+                name: format!("test_pack::changed::fixture::{name}"),
+                group: Group::Edited,
+            }]
+        );
         Ok(())
     }
 

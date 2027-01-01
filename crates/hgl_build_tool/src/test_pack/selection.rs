@@ -70,7 +70,9 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
         "HEAD",
         "--",
     ]))?;
-    let files = changed_sources(source, std::str::from_utf8(&diff.stdout)?)?;
+    let mut files = changed_sources(source, std::str::from_utf8(&diff.stdout)?)?;
+    // A test that embeds a changed program needs its own program in the pack (#5927).
+    files.extend(changed::embedded::readers(source, &diff.stdout)?.into_keys());
     let metadata = crate::output(Command::new("cargo").args([
         "metadata",
         "--locked",
@@ -279,11 +281,11 @@ impl Metadata {
 
 /// A source file's place in its program.
 #[derive(Clone, Default)]
-pub(super) struct Module {
+pub(crate) struct Module {
     /// The names from the root, as in the path of a test.
-    pub(super) path: Vec<String>,
+    pub(crate) path: Vec<String>,
     /// Whether the module is compiled for tests alone.
-    pub(super) test: bool,
+    pub(crate) test: bool,
 }
 
 impl Module {
@@ -323,11 +325,11 @@ pub(super) fn cfg_test(meta: &syn::Meta) -> bool {
 
 /// The modules that a walk from a program's root found.
 #[derive(Default)]
-pub(super) struct Modules {
-    pub(super) files: BTreeMap<PathBuf, Module>,
+pub(crate) struct Modules {
+    pub(crate) files: BTreeMap<PathBuf, Module>,
     /// The first module that could not be followed. Those beside it are in
     /// `files` all the same.
-    pub(super) error: Option<Box<dyn std::error::Error>>,
+    pub(crate) error: Option<Box<dyn std::error::Error>>,
 }
 
 /// The source files of the program with this root. An error where one of its
@@ -338,7 +340,7 @@ fn modules(source: &Path, root: &Path) -> Result<BTreeMap<PathBuf, Module>> {
 }
 
 /// The source files of the program with this root, as far as they are known.
-pub(super) fn known_modules(source: &Path, root: &Path) -> Modules {
+pub(crate) fn known_modules(source: &Path, root: &Path) -> Modules {
     let mut modules = Modules::default();
     if let Err(error) = collect(source, root, true, Module::default(), &mut modules) {
         modules.error.get_or_insert(error);

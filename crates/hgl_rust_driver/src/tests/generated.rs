@@ -296,13 +296,12 @@ fn a_difference_of_two_records_names_its_test_and_lines() {
     assert_eq!(named(&expected, &longer), "test m::b");
 }
 
-/// Holds the program `source` to `expected`, hgraph's record of it. Nor does
-/// Cargo or the compiler warn of anything.
+/// Holds the program `source` to `expected`, hgraph's record of it with the header of this
+/// target. Nor does Cargo or the compiler warn of anything.
 fn one_record_on_both_targets(source: &str, expected: &str) {
     let directory = scratch();
     let made = record(directory.path(), &[("shared.hgl", source)]);
-    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
-    assert_eq!(first_difference(&made, &expected), None);
+    assert_eq!(first_difference(&made, expected), None);
     assert_eq!(made, expected);
 }
 

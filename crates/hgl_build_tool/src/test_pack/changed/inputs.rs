@@ -1,7 +1,8 @@
-//! The Rust tests that read programs in HGL while they run (#5637). A change of such a
+//! The Rust tests that open programs in HGL while they run (#5637). A change of such a
 //! program edits no Rust, so neither the compiler's test descriptors nor Cargo's targets
 //! lead from it to the test. This list does, for the plan of the changed tests and for the
-//! programs of a pull request's pack.
+//! programs of a pull request's pack. A test that embeds a program needs no row:
+//! [`super::embedded`] finds it.
 //!
 //! It holds the tests that need no Cargo: the others run on main alone. The paths are also
 //! in the `paths` of `test-changed`, which a list check compares
@@ -22,6 +23,7 @@ pub(crate) struct Reader {
 }
 
 const DRIVER: &str = "hgl_rust_driver-lib-hgl_rust_driver";
+const RUST: &str = "hgl_rust-lib-hgl_rust";
 
 /// Each such test.
 pub(crate) const READERS: &[Reader] = &[
@@ -44,6 +46,11 @@ pub(crate) const READERS: &[Reader] = &[
         program: DRIVER,
         test: "tests::generated::maps::an_ordinary_let_in_a_graph_is_written",
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"],
+    },
+    Reader {
+        program: RUST,
+        test: "tests::the_golden_is_what_is_written_but_for_its_nodes",
+        inputs: &["crates/hgl_rust_driver/tests/goldens/scalar/hgl/"],
     },
 ];
 
@@ -84,11 +91,16 @@ mod tests {
         };
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
+        let scalar = "the_golden_is_what_is_written_but_for_its_nodes";
         for (diff, expected) in [
             (&b"examples/pricing/pricing.hgl\0"[..], &[pricing][..]),
             (
                 b"crates/hgl_rust_driver/tests/goldens/windows.hgl\0",
                 &[records],
+            ),
+            (
+                b"crates/hgl_rust_driver/tests/goldens/scalar/hgl/scalar.hgl\0",
+                &[records, scalar],
             ),
             (
                 b"README.md\0crates/hgl_rust_driver/tests/goldens/recordings/recordings.hgl\0\

@@ -80,7 +80,7 @@ fn a_window_in_a_part_is_written() {
 fn changes_match_the_baseline() {
     let source = hgl_test_paths::fixture!("runtime/rust/tests/baseline/windows.hgl");
     let baseline = hgl_test_paths::fixture!("runtime/rust/tests/baseline/hgraph.txt");
-    let mut expected = String::from("target hgraph");
+    let mut expected = String::from("target hgl-rust");
     for case in baseline.split("\ntest ") {
         if case.starts_with("bench.windows::") {
             expected.push_str("\ntest ");

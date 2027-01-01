@@ -333,8 +333,10 @@ does not see author-requested names, so a missing program fails its check.
 It runs no ignored test, and its log names each edited one that it leaves out (#5821).
 Where such a test's place in the source is not known, the log lists it apart,
 as one that may be edited, if an edited function has its name.
-A test that reads a changed or removed HGL program and needs no Cargo counts as edited:
-`READERS` in `test_pack/changed/inputs.rs` lists them (#5637).
+A test that reads a changed HGL program and needs no Cargo counts as edited.
+`test_pack/changed/embedded.rs` finds those that embed it with `include_str!` or
+`fixture!` (#5927). `READERS` in `test_pack/changed/inputs.rs` lists those that open it
+when they run, also for a removed program (#5637).
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first (#5287).
 Unit tests that left `src` for a program of their own count too: `UNIT_PROGRAMS`
