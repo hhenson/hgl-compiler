@@ -47,7 +47,7 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::substitute_within;
-use crate::type_facts::{symbolic, temporal_type};
+use crate::type_facts::{plain_value_type, symbolic, temporal_type};
 use crate::types::{
     Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
 };
@@ -240,6 +240,18 @@ impl<'b> Place<'b> {
             self.at = self.at.own();
         }
         self
+    }
+
+    /// TYPE-9: the type of the value read from a place of this type: of an
+    /// `atomic<T>`, its T.
+    fn held(self, scope: &Scope<'b>) -> Self {
+        let mut place = self.resolved(scope);
+        while place.at.form() == WrittenForm::AtomicType
+            && let Some(payload) = type_input(place.at.body, place.at.used)
+        {
+            place = place.to(payload).resolved(scope);
+        }
+        place
     }
 
     /// The struct this type names, and what it gives the struct's generic
@@ -486,7 +498,47 @@ fn type_of_read<'s>(
         return Some((property.ty(), None));
     }
     let place = place_of_part(place, last, scope)?;
-    Some((place_type(&place, scope)?, Some(place)))
+    Some((ordinary(place_type(&place, scope)?), Some(place)))
+}
+
+/// The type of the field or the entry that `at` reads, without its value
+/// (TYPE-4, EXPR-7). `None` where `at` reads none of a constant or of a
+/// generic value parameter, and where the type is not told here.
+pub(super) fn type_of_part(at: At, scope: &Scope) -> Option<Type> {
+    let mut steps = Vec::new();
+    let mut base = at;
+    while let Some((inner, step)) = step(base, scope).ok()? {
+        steps.push(step);
+        base = inner;
+    }
+    if steps.is_empty() || !matches!(base.form(), WrittenForm::Name | WrittenForm::NamedType) {
+        return None;
+    }
+    let (ty, _) = type_of_read(declared(base, scope), &mut steps, scope)?;
+    (!names_parameter(&ty)).then_some(ty)
+}
+
+/// TYPE-9: a constant's part is an ordinary value, and each `atomic<T>` of
+/// its written type, in a collection too, is its T.
+fn ordinary(ty: Type) -> Type {
+    let inside = |ty: Box<Type>| Box::new(ordinary(*ty));
+    match ty {
+        Type::Atomic(payload) => ordinary(*payload),
+        Type::Nullable(payload) => match ordinary(*payload) {
+            optional @ Type::Nullable(_) => optional,
+            payload => Type::Nullable(Box::new(payload)),
+        },
+        Type::List { element, size } => Type::List {
+            element: inside(element),
+            size,
+        },
+        Type::Dict { key, value } => Type::Dict {
+            key,
+            value: inside(value),
+        },
+        Type::Tuple(entries) => Type::Tuple(entries.into_iter().map(ordinary).collect()),
+        ty => ty,
+    }
 }
 
 /// `value` with each part it reads of a constant that is held by its name
@@ -745,6 +797,48 @@ fn read_struct(
     Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
 }
 
+/// Whether [`compare`] tells how `==` has two constants of the type `ty`
+/// (OPS-2), at every depth. It compares an abstract struct by the fields of
+/// the parent alone, and the value of an `any` or of a `T?` with no `compare_`
+/// of its type, so a struct that may hold one is not told.
+pub(super) fn compares_every_part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
+    match ty {
+        Type::Nullable(payload) | Type::Set(payload) => plain_value_type(payload),
+        Type::Dict { key, value } => plain_value_type(key) && plain_value_type(value),
+        Type::List { element, .. } => compares_every_part(program, element, seen),
+        Type::Tuple(entries) => entries
+            .iter()
+            .all(|entry| compares_every_part(program, entry, seen)),
+        Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        } => {
+            // TYPE-4: a struct can hold a list of itself.
+            if seen.contains(ty) {
+                return true;
+            }
+            seen.push(ty.clone());
+            let of = (*module, *declaration);
+            let Detail::Struct(structure) = &program.modules[of.0].details[of.1] else {
+                return false;
+            };
+            let concrete = program.modules[of.0].declarations[of.1]
+                .owner
+                .and_then(|owner| super::body_of(program, owner))
+                .is_some_and(|body| !body.declaration.abstract_struct);
+            concrete
+                && structure.members.iter().all(|member| {
+                    member_type(program, of, arguments, &member.name)
+                        .is_some_and(|ty| compares_every_part(program, &ordinary(ty), seen))
+                })
+        }
+        ty => plain_value_type(ty),
+    }
+}
+
 /// Candidate selection inherited from the comparison's caller.
 type FieldSelection<'a> = (
     super::CompareConstants,
@@ -840,7 +934,7 @@ fn equal_fields(
     for member in &structure.members {
         let fields = pair
             .map(|value| ConstantValue::field_of(value, &member.name, ProjectionType::default()));
-        let ty = member_type(program, of, arguments, &member.name)?;
+        let ty = ordinary(member_type(program, of, arguments, &member.name)?);
         let result = compare_part(&ty, [&fields[0], &fields[1]])?;
         match result {
             ConstantValue::Bool(value) => equal &= value,
@@ -1123,13 +1217,13 @@ fn index(key: &Typed) -> bool {
 /// part of its own, so such a step is the last one a read takes.
 fn reads_an_octet<'s>(place: &Place<'s>, step: &Step, scope: &Scope<'s>) -> bool {
     matches!(step, Step::Entry(key) if index(key))
-        && scalar(place.clone().resolved(scope).at) == Some(Scalar::Bytes)
+        && scalar(place.clone().held(scope).at) == Some(Scalar::Bytes)
 }
 
 /// The property `name` of a scalar (TYPE-2, TYPE-24). As an octet's, its
 /// type is written nowhere and has no part of its own.
 fn property<'s>(place: &Place<'s>, name: &str, scope: &Scope<'s>) -> Option<ScalarProperty> {
-    let scalar = scalar(place.clone().resolved(scope).at)?;
+    let scalar = scalar(place.clone().held(scope).at)?;
     Some(scalar.property(name)?.1)
 }
 
@@ -1138,7 +1232,7 @@ fn property<'s>(place: &Place<'s>, name: &str, scope: &Scope<'s>) -> Option<Scal
 /// where its type is not told by what is written there, as that of an
 /// octet is not ([`reads_an_octet`]).
 fn place_of_part<'s>(place: Place<'s>, step: &mut Step, scope: &Scope<'s>) -> Option<Place<'s>> {
-    let place = place.resolved(scope);
+    let place = place.held(scope);
     let at = place.at;
     match (at.form(), step) {
         (WrittenForm::NamedType, Step::Field(name)) => {
@@ -1898,7 +1992,7 @@ fn written_property<'s>(
     if property(place, name, scope).is_none() {
         return Ok(None);
     }
-    let Some(of) = scalar(place.clone().resolved(scope).at) else {
+    let Some(of) = scalar(place.clone().held(scope).at) else {
         return Ok(None);
     };
     let read = with_supplied(given, scope, |values| whole(at, &Type::Scalar(of), values))?;
@@ -1927,7 +2021,7 @@ fn argument<'s>(
     let Term::Apply { head, inputs } = at.term() else {
         return Selected::Untold;
     };
-    let place = place.map(|place| place.resolved(scope));
+    let place = place.map(|place| place.held(scope));
     let mut given = None;
     let of = match head {
         // `Settings(width: 3)`, `Box<i64>(value: 3)`.
@@ -1982,7 +2076,7 @@ fn argument<'s>(
         // "An optional field with no default may be left out too, and is
         // then null."
         Some(Field { annotation, .. })
-            if annotation.at.own().form() == WrittenForm::NullableType =>
+            if annotation.clone().held(scope).at.form() == WrittenForm::NullableType =>
         {
             Selected::Value(Source::Value(ConstantValue::Null))
         }
@@ -2001,7 +2095,7 @@ fn entry<'s>(
     within: &Given<'s>,
     (scope, values): (&Scope<'s>, &Scope<'_>),
 ) -> Result<Selected<Source<'s>>, Fault> {
-    let Some(place) = place.map(|place| place.resolved(scope)) else {
+    let Some(place) = place.map(|place| place.held(scope)) else {
         return Ok(Selected::Untold);
     };
     // EXPR-7: a character of a `str` is no expression of its own, so the

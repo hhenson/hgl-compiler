@@ -16,8 +16,9 @@
 //! The graph of [`super`] has each default as production reads it, and no
 //! cycle there. This walks what each module's tests reach instead: the
 //! instances their calls make in the tests' view and the defaults those calls
-//! leave out. A function that a call hands on counts where the body called
-//! invokes it (FN-17), as [`super::callbacks`] finds it.
+//! leave out, of generic value parameters too (GEN-2d). A function that a call
+//! hands on counts where the body called invokes it (FN-17), as
+//! [`super::callbacks`] finds it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ use crate::instance_set::{Instance, InstanceKey};
 use crate::program::{Module, Program};
 use crate::test_candidates::declares_test_candidates;
 use crate::types::Detail;
+use crate::values::reread_generic_default;
 
 /// Reports each default that needs itself in a test's view, at its
 /// expression, unless the ordinary reading has reported it.
@@ -167,6 +169,9 @@ struct Reached<'a> {
     /// The nodes of the defaults, by place, and written out as a call takes
     /// them: each generic argument may give another.
     defaults: HashMap<(Location, String), NodeIndex>,
+    /// The nodes of the generic defaults, by function and parameter. `None`
+    /// for one that makes no call in the tests' view.
+    generic_defaults: HashMap<(Declared, usize), Option<NodeIndex>>,
     /// The nodes whose calls are not followed yet.
     pending: Vec<(NodeIndex, Vec<Made>)>,
 }
@@ -180,6 +185,7 @@ impl<'a> Reached<'a> {
             instances: HashMap::new(),
             made: Vec::new(),
             defaults: HashMap::new(),
+            generic_defaults: HashMap::new(),
             pending: Vec::new(),
         };
         for body in module.test_bodies.iter().flatten() {
@@ -233,6 +239,7 @@ impl<'a> Reached<'a> {
             };
             self.edge(from, node);
         }
+        self.generic_defaults_of(from, callee);
         let unit = &program.modules[declaration.0];
         let Some(Detail::Callable(signature)) = unit.details.get(declaration.1) else {
             return;
@@ -260,6 +267,68 @@ impl<'a> Reached<'a> {
             };
             self.edge(from, node);
         }
+    }
+
+    /// GEN-2d: the generic defaults that `callee` leaves its parameters to are
+    /// evaluated by the call that `from` makes.
+    fn generic_defaults_of(&mut self, from: Option<NodeIndex>, callee: &Callee) {
+        let (own, inherited): (_, Option<(Declared, &[usize])>) = match callee {
+            Callee::Function {
+                module,
+                declaration,
+                defaulted,
+                ..
+            } => (((*module, *declaration), defaulted), None),
+            Callee::Candidate {
+                operator,
+                operator_defaulted,
+                module,
+                declaration,
+                defaulted,
+                ..
+            } => (
+                ((*module, *declaration), defaulted),
+                Some((*operator, &operator_defaulted[..])),
+            ),
+            _ => return,
+        };
+        let slots = (own.1.iter().map(|&slot| (own.0, slot))).chain(
+            inherited
+                .into_iter()
+                .flat_map(|(owner, slots)| slots.iter().map(move |&slot| (owner, slot))),
+        );
+        for (owner, slot) in slots {
+            let node = match self.generic_defaults.get(&(owner, slot)) {
+                Some(&node) => node,
+                None => {
+                    let node = self.generic_default(owner, slot, callee);
+                    self.generic_defaults.insert((owner, slot), node);
+                    node
+                }
+            };
+            if let Some(node) = node {
+                self.edge(from, node);
+            }
+        }
+    }
+
+    /// The node of the default of the generic parameter at `slot` of `owner`,
+    /// read as a call of `callee` in the tests' view takes it.
+    fn generic_default(
+        &mut self,
+        owner: Declared,
+        slot: usize,
+        callee: &Callee,
+    ) -> Option<NodeIndex> {
+        let program = self.walk.program;
+        let default = reread_generic_default(program, owner, slot, callee.test_candidates())?;
+        let Some(Detail::Callable(signature)) = program.modules[owner.0].details.get(owner.1)
+        else {
+            return None;
+        };
+        let of = (default.value.at, signature.generics[slot].name.clone());
+        let calls = self.walk.calls_of(&default.into_body().statements);
+        (!calls.is_empty()).then(|| self.add(owner, Some(of), calls))
     }
 
     /// A new node, whose `calls` are followed later.

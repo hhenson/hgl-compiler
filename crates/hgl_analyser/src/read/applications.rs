@@ -2631,7 +2631,17 @@ impl Reader<'_> {
                     present: &[],
                     constants: &self.constants,
                 };
-                crate::constant::read((owner, default), expected.as_ref(), &scope)
+                let used = (owner, default);
+                match crate::constant::read(used, expected.as_ref(), &scope) {
+                    // GEN-2d.8, GEN-8c: a default that a value function or an
+                    // `if` computes has one value, as an argument written so has.
+                    Err(Fault::NotConstant) => {
+                        crate::constant::computed(used, expected.as_ref(), &scope).and_then(
+                            |read| crate::constant::fit(read, expected.as_ref(), self.program),
+                        )
+                    }
+                    read => read,
+                }
             };
             let at = Location::new(file, body.origin(walk::own(body, default).at).span);
             // What is wrong with a default is reported where it is

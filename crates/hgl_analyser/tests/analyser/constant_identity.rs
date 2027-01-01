@@ -1392,3 +1392,101 @@ fn the_two_zeros_are_one_value_in_a_key() {
         &["2 key.unstable", "3 key.unstable", "3 set.duplicate_member"],
     );
 }
+
+/// OPS-2, UNIT-13 (#5324): `==` of two struct constants is worked out in a
+/// declared type, as that of every other type is: by the fields, at every
+/// depth, and by the program's own `compare_` where it declares one.
+#[test]
+fn an_equality_of_struct_constants_is_worked_out_in_a_type() {
+    let shared = concat!(
+        "struct In { t: tuple<i64, str> }\n",
+        "struct T {\n    x: i64\n    of: In = In(t: (1, \"a\"))\n    y: f64 = 0.0\n}\n",
+        "struct F<const b: bool> { z: i64 = 0 }\n",
+        "const A: T = T(x: 1)\n",
+        "const B: T = T(x: 1, y: -0.0)\n",
+        "const C: T = T(x: 2)\n",
+        "const N: T = T(x: 1, y: 0.0 / 0.0)\n",
+        "const LA: list<T> = [A, C]\n",
+        "const LB: list<T> = [B, C]\n",
+        "const LC: list<T> = [C, A]\n",
+    );
+    for (equality, value) in [
+        ("A == A", true),
+        ("A == B", true),
+        ("A == C", false),
+        ("A != C", true),
+        ("N == N", false),
+        ("LA == LB", true),
+        ("LA == LC", false),
+        ("A == B && A != C", true),
+        ("if A == C { false } else { true }", true),
+    ] {
+        let text = |value: bool| {
+            format!(
+                "{shared}const fn taken(x: F<({equality})>) -> F<{value}> => x\n\
+                 struct Has {{ f: F<({equality})> }}\n\
+                 const fn field(x: Has) -> F<{value}> => x.f\n\
+                 const fn local(x: F<{value}>) -> i64 {{\n    \
+                 let y: F<({equality})> = x\n    return y.z\n}}\n"
+            )
+        };
+        expect(&text(value), &[]);
+        let checked = module(&text(!value));
+        assert_eq!(checked.summary().len(), 3, "{equality}\n{}", checked.report);
+    }
+    expect(
+        concat!(
+            "struct M {\n    amount: i64\n    note: str\n}\n",
+            "impl const fn compare_(a: M, b: M) -> CmpResult =>\n",
+            "    if a.amount == b.amount { .equivalent } else { .less }\n",
+            "struct F<const b: bool> { z: i64 = 0 }\n",
+            "const A: M = M(amount: 1, note: \"a\")\n",
+            "const B: M = M(amount: 1, note: \"b\")\n",
+            "const fn same(x: F<(A == B)>) -> F<true> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// OPS-14, UNIT-13 (#5324): what the fields that the reader compares do not
+/// tell is not guessed. Two constants of an abstract struct can hold two
+/// structs, and the type with their comparison is then no other's.
+#[test]
+fn an_equality_of_abstract_constants_is_not_guessed_in_a_type() {
+    let shared = concat!(
+        "abstract struct Shape { area: f64 }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "struct Square : Shape { side: f64 }\n",
+        "struct Holds { s: Shape }\n",
+        "struct F<const b: bool> { z: i64 = 0 }\n",
+        "const R: Shape = Round(area: 1.0, radius: 2.0)\n",
+        "const S: Shape = Square(area: 1.0, side: 2.0)\n",
+        "const HR: Holds = Holds(s: R)\n",
+        "const HS: Holds = Holds(s: S)\n",
+    );
+    for equality in ["R == S", "HR == HS"] {
+        expect(
+            &format!("{shared}const fn taken(x: F<({equality})>) -> F<true> => x\n"),
+            &["11 type.mismatch"],
+        );
+    }
+}
+
+/// OPS-2, CTRL-10 (#5324): an entry that a comparison of struct constants
+/// selects has its value in the instance that gives the constant.
+#[test]
+fn a_comparison_of_struct_constants_selects_an_entry() {
+    let text = |value: &str| {
+        format!(
+            "struct T {{ x: i64 }}\n\
+             struct Z<const n: i64> {{ w: i64 = 0 }}\n\
+             const TC: T = T(x: 1)\n\
+             const TD: T = T(x: 2)\n\
+             const DI: dict<i64, i64> = {{1: 10, 2: 20}}\n\
+             const fn make<const n: i64>() -> Z<n> => Z<n>()\n\
+             const fn here() -> Z<{value}> => make<DI[(if TC == TD {{ 1 }} else {{ 2 }})]>()\n"
+        )
+    };
+    expect(&text("20"), &[]);
+    expect(&text("10"), &["8 type.mismatch"]);
+}

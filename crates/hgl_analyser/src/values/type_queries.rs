@@ -7,7 +7,7 @@
 
 use crate::body::Site;
 use crate::body::terms::Operand;
-use crate::substitution::Specialization;
+use crate::substitution::{Specialization, TypePart, for_each_part};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
@@ -405,6 +405,148 @@ pub(crate) fn resolve_declared_type_queries(
         }
     }
     any_struct_changed
+}
+
+/// OPS-2, UNIT-13: works out each `==` of two struct constants that an argument
+/// of a declared or a written type holds, `F<(A == B)>`, once the fields of
+/// every struct are read. Returns `true` where a struct changed, as
+/// [`resolve_declared_type_queries`] does.
+pub(crate) fn settle_declared_comparisons(program: &mut Program) -> bool {
+    let mut updates = Vec::new();
+    let mut struct_changed = false;
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, detail) in module.details.iter().enumerate() {
+            let test = module.declarations[position].test_only;
+            let settled = |ty: &Type| settled_comparisons(program, module, test, ty);
+            let found = compared_slots(detail, (index, position), &settled);
+            struct_changed |= matches!(detail, Detail::Struct(_)) && !found.is_empty();
+            updates.extend(found);
+        }
+        // TST-1: what belongs to no declaration is a test's.
+        let settled = |key: crate::body::TermKey, ty: &Type| {
+            if !holds_comparison(ty) {
+                return None;
+            }
+            let test = (module.declarations.iter())
+                .find(|declared| declared.owner == Some(key.owner()))
+                .is_none_or(|declared| declared.test_only);
+            settled_comparisons(program, module, test, ty)
+        };
+        for (slot, (key, written)) in module.keyed_annotations().enumerate() {
+            let next = settled(key, &written.ty);
+            updates.extend(next.map(|ty| SlotUpdate::Written(index, slot, ty)));
+        }
+        for (slot, input) in module.delta_inputs.iter().enumerate() {
+            let next = settled(input.key, &input.payload);
+            updates.extend(next.map(|ty| SlotUpdate::DeltaInput(index, slot, ty)));
+        }
+    }
+    apply_updates(program, updates);
+    struct_changed
+}
+
+/// What `settled` changes of the types that `detail`, of the declaration
+/// `(module, declaration)`, holds.
+fn compared_slots(
+    detail: &Detail,
+    (module, declaration): (usize, usize),
+    settled: &dyn Fn(&Type) -> Option<Type>,
+) -> Vec<SlotUpdate> {
+    let mut updates = Vec::new();
+    let mut add = |ty: &Type, slot: &dyn Fn(Type) -> SlotUpdate| {
+        updates.extend(settled(ty).map(slot));
+    };
+    match detail {
+        Detail::Constant(ty) => add(ty, &|ty| SlotUpdate::Constant(module, declaration, ty)),
+        Detail::Struct(read) => {
+            for (slot, generic) in read.generics.iter().enumerate() {
+                if let GenericKind::Value(ty) = &generic.kind {
+                    add(ty, &|ty| {
+                        SlotUpdate::StructGeneric(module, declaration, slot, ty)
+                    });
+                }
+            }
+            for (slot, parent) in read.parents.iter().enumerate() {
+                add(parent, &|ty| {
+                    SlotUpdate::StructParent(module, declaration, slot, ty)
+                });
+            }
+            for (slot, field) in read.fields.iter().enumerate() {
+                if let Some(ty) = &field.ty {
+                    add(ty, &|ty| {
+                        SlotUpdate::StructField(module, declaration, slot, ty)
+                    });
+                }
+            }
+        }
+        Detail::Native(native) => {
+            for (slot, property) in native.properties.iter().enumerate() {
+                add(&property.ty, &|ty| {
+                    SlotUpdate::NativeProperty(module, declaration, slot, ty)
+                });
+            }
+        }
+        Detail::Callable(signature) => {
+            for (slot, generic) in signature.generics.iter().enumerate() {
+                if let GenericKind::Value(ty) = &generic.kind {
+                    add(ty, &|ty| {
+                        SlotUpdate::CallableGeneric(module, declaration, slot, ty)
+                    });
+                }
+            }
+            for (slot, parameter) in signature.parameters.iter().enumerate() {
+                add(&parameter.ty, &|ty| {
+                    SlotUpdate::CallableParam(module, declaration, slot, ty)
+                });
+            }
+            if let Some(result) = &signature.result {
+                add(result, &|ty| {
+                    SlotUpdate::CallableResult(module, declaration, ty)
+                });
+            }
+        }
+        Detail::Enum(_) | Detail::Plain => {}
+    }
+    updates
+}
+
+/// Whether an argument in `ty` holds a comparison of a named constant.
+fn holds_comparison(ty: &Type) -> bool {
+    ty.any_part(&|_| false, &|constant| {
+        crate::constant::holds_comparison(&constant.value)
+    })
+}
+
+/// `ty`, written in `module` or in one of its tests, with the comparisons in
+/// it worked out. `None` where none is.
+fn settled_comparisons(
+    program: &Program,
+    module: &crate::Module,
+    test: bool,
+    ty: &Type,
+) -> Option<Type> {
+    fn settle(program: &Program, constants: &Constants, ty: &mut Type) -> bool {
+        let mut changed = false;
+        for_each_part(ty, &mut |part| match part {
+            TypePart::Type(ty) | TypePart::Key(ty) => changed |= settle(program, constants, ty),
+            TypePart::Constant(constant) => {
+                let value = &constant.value;
+                if let Some(value) = crate::constant::settled_comparison(value, program, constants)
+                {
+                    constant.value = value;
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
+    if !holds_comparison(ty) {
+        return None;
+    }
+    let constants = Constants::default();
+    constants.see(crate::TestCandidateScope::of(program, module, test));
+    let mut settled = ty.clone();
+    settle(program, &constants, &mut settled).then_some(settled)
 }
 
 /// Reads the generic arguments each `serves` writes once what they are

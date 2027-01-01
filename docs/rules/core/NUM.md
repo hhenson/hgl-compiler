@@ -3,6 +3,7 @@
 analyser: done
 
 - The constant reader folds floating `//` and `%` with zero divisors and nonfinite operands (NUM-12).
+- In a generic argument, an `if` of `i64`s beside an `f64` keeps its type where an arm is a field or an entry (GEN-8c, #5324, `constant_parts`).
 - Selects core's numeric arithmetic and unary negation candidates in value functions, node hooks and graph composition.
 
 hgraph: done

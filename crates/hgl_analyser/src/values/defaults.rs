@@ -595,6 +595,38 @@ pub(crate) enum ParameterDefaultRead<'a> {
     LexicalDependencies,
 }
 
+/// TST-1, GEN-2d: the default of the generic value parameter at `slot` of a
+/// function, with each call in it selected among the candidates of `view`.
+/// `None` where it has none, or does not read in that view.
+pub(crate) fn reread_generic_default(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    slot: usize,
+    view: Option<crate::TestCandidateScope>,
+) -> Option<DefaultExpr> {
+    let unit = &program.modules[module];
+    let declared = &unit.declarations[declaration];
+    let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
+        return None;
+    };
+    let generic = signature.generics.get(slot)?;
+    let GenericKind::Value(ty) = &generic.kind else {
+        return None;
+    };
+    let written = written_generic_default(program, declared, generic)?;
+    let expected = (!names_parameter(ty)).then_some(ty);
+    let _apart = program.read_apart();
+    let readers = tables::BareReaders::new(program, unit);
+    let mut diagnostics = Diagnostics::new();
+    let default = {
+        let mut typer =
+            readers.scoped_signature_reader(declared, signature, view, &mut diagnostics);
+        let value = typer.expression_use(written, expected);
+        typer.take_default(value)
+    };
+    (!diagnostics.has_errors()).then_some(default)
+}
+
 /// UNIT-7: reuse the default's defining scope without any formal arguments.
 /// CTRL-16 selects an arm for a concrete omission. UNIT-8 reads both arms
 /// to find lexical dependencies independently of that selection.

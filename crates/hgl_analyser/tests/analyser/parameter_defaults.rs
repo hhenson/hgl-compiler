@@ -2305,3 +2305,50 @@ fn a_required_call_of_a_default_has_the_tests_answer() {
     );
     assert_eq!(taken, [true, false]);
 }
+
+/// UNIT-8, GEN-2d, TST-1 (#5324): a generic default that needs itself through a
+/// test's candidate is reported as a parameter's is: of a function, of an
+/// operator's candidate and one that the operator declares. One that the call
+/// in the candidate gives ends.
+#[test]
+fn a_generic_default_that_needs_itself_through_a_tests_candidate_is_reported() {
+    for (declared, call, given, at) in [
+        (
+            "const fn taken<const k: i64 = kind(7)>() -> i64 => k\n",
+            "taken()",
+            "taken<1>()",
+            "4:31",
+        ),
+        (
+            "operator taken(x: i64) -> i64\n\
+             impl const fn taken<const k: i64 = kind(7)>(x: i64) -> i64 => k\n",
+            "taken(1)",
+            "taken(1, k: 2)",
+            "5:36",
+        ),
+        (
+            "operator taken<const k: i64 = kind(7)>(x: i64) -> i64\n\
+             impl const fn taken<const k: i64>(x: i64) -> i64 => k\n",
+            "taken(1)",
+            "taken<2>(1)",
+            "4:31",
+        ),
+    ] {
+        let found = |body: &str| {
+            module(&format!(
+                "{KIND}{declared}test t {{\n    \
+                 impl const fn kind(value: i64) -> i64 => {body}\n    \
+                 assert {call} == 1\n}}\n"
+            ))
+        };
+        let cycle = found(call);
+        assert_eq!(
+            cycle.summary(),
+            [format!("m.hgl:{at} name/default.cycle UNIT-8")],
+            "{declared}\n{}",
+            cycle.report
+        );
+        let ends = found(given);
+        assert!(ends.summary().is_empty(), "{declared}\n{}", ends.report);
+    }
+}
