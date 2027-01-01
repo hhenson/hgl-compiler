@@ -4,10 +4,10 @@ use super::Typer;
 use super::fit::{named_place, not_null, whole};
 use crate::declared::mentions;
 use crate::hir::TypePackArgument;
-use crate::substitution::collect_key_bindings;
+use crate::substitution::{Finding, collect_key_bindings};
 pub(super) use crate::substitution::{
-    TupleSplit, bare_parameter, binding_pattern, expanded_pack, incomplete, infer,
-    infer_with_parts, tuple_split,
+    MayBind, TupleSplit, bare_parameter, binding_pattern, expanded_pack, incomplete, infer,
+    infer_allowed, infer_with_parts, tuple_split,
 };
 use crate::types::{
     Argument, ConstantValue, GenericKind, GenericParameter, Parameter, Signature, Type,
@@ -137,7 +137,8 @@ pub(super) fn infer_key_parts(
         return;
     }
     let mut keys = vec![None; generics.len()];
-    collect_key_bindings(pattern, actual, generics, &mut keys, false);
+    let known = &mut Finding::new(&mut keys, MayBind::default());
+    collect_key_bindings(pattern, actual, generics, known, false);
     for (index, key) in keys.into_iter().enumerate() {
         if let (Some(Argument::Type(previous)), Some(Argument::Type(key))) = (&found[index], key)
             && !fixed.contains(&generics[index].at)

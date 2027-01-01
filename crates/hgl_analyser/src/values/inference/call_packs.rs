@@ -2,7 +2,7 @@
 //! result say of them, their defaults, and the entries read once their
 //! types are known (GEN-2, GEN-2b, FN-17). Part of [`super`].
 
-use super::{CallPacks, GivenArguments, Learned, Places, known_arguments};
+use super::{CallPacks, GivenArguments, Learned, Places, Source, known_arguments};
 use crate::body::TokenSite;
 use crate::declared::mentions;
 use crate::hir::{self, Expr};
@@ -368,6 +368,7 @@ impl<'a> Typer<'a> {
                 );
             }
         }
+        learned.record(Source::Argument);
         packs
     }
 
@@ -415,25 +416,19 @@ impl<'a> Typer<'a> {
                     && !given.reads_at_source(at)
             })
             .collect();
-        let open: Vec<_> = (0..generics.len())
-            .filter(|&index| learned.found[index].is_none())
-            .collect();
         settle_tuple_inputs(&tuple_inputs, generics, &mut learned.found);
         for index in held {
             learned.found[index] = None;
         }
-        let decided = open
-            .into_iter()
-            .filter(|&index| learned.found[index].is_some());
-        learned.by_tuples.extend(decided);
+        learned.record(Source::Tuples);
         // GEN-1c restricts fields to a bare T. GEN-2b.6 allows
         // function arguments to widen through a settled tuple.
         if takes == Takes::Parameters && !tuple_inputs.is_empty() {
             // A type first decided by a tuple split also came from an
             // argument. Leave written and expected bindings fixed.
             let mut by_input = learned.by_argument.clone();
-            for &index in &learned.by_tuples {
-                by_input[index] = true;
+            for (index, by_input) in by_input.iter_mut().enumerate() {
+                *by_input |= learned.sources.is(index, Source::Tuples);
             }
             super::widen_inputs(
                 &tuple_inputs,
