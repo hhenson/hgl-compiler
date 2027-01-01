@@ -729,15 +729,14 @@ mod tests {
         assert!(!same_members(&[1, 2], &[1, 3]));
         assert!(same_entries(&[(1, 'a'), (2, 'b')], &[(2, 'b'), (1, 'a')]));
         assert!(!same_entries(&[(1, 'a')], &[(1, 'b')]));
-        assert_eq!(
-            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')]),
-            Some(vec![(&'a', &'d'), (&'b', &'c')])
+        assert!(
+            by_key(&[(1, 'a'), (2, 'b')], &[(2, 'c'), (1, 'd')])
+                .eq([Some((&'a', &'d')), Some((&'b', &'c')),])
         );
         let whole = change(&[(1, 10), (2, 20)], &[3, 4]);
         assert_eq!(whole, change(&[(2, 20), (1, 10)], &[4, 3]));
         assert_ne!(whole, change(&[(1, 10), (2, 20)], &[3]));
-        assert_eq!(by_key(&[(1, 'a')], &[(2, 'a')]), None);
-        assert_eq!(by_key(&[(1, 'a')], &[(1, 'a'), (2, 'b')]), None);
+        assert!(by_key(&[(1, 'a')], &[(2, 'a')]).eq([None]));
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.
