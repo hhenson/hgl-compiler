@@ -507,6 +507,10 @@ pub struct Program {
     /// rejection case that cannot change what they say (TST-13). Each has no
     /// typed body. Empty for every other program.
     pub left_out: HashSet<OwnerId>,
+    /// The generic parameters written with no type of which nothing was
+    /// reported where they are declared, by that place. A call's argument can
+    /// say what such a value is of (GEN-13b), unless a struct placement does.
+    pub argument_typed: HashSet<Location>,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is
@@ -1257,6 +1261,7 @@ const _: fn(&Program, &Module) = |program, module| {
         has_dependent_type_queries: _,
         struct_constants: _,
         rejected_recursive_fields: _,
+        argument_typed: _,
         // Declared: summaries of the struct fields, made when first asked for.
         type_value_storage: _,
         float_key_storage: _,

@@ -8,7 +8,8 @@
 //! publishes and leaves (FN-7).
 //!
 //! The body of a function written in place stays typed: its call holds it
-//! ([`super::Target::Anonymous`]).
+//! ([`super::Target::Anonymous`]). [`super::Call::anonymous`] lowers it for a target that
+//! reads no typed tree.
 
 use std::collections::HashSet;
 
@@ -75,6 +76,26 @@ pub struct Function {
     /// FN-12: per parameter, the calls that also receive the list.
     /// None for parameters needing ownership or of another type.
     pub list_calls: Vec<Option<Vec<ListCall>>>,
+    /// The statements in execution order.
+    pub body: Block,
+}
+
+/// The body of a value function written in place (FN-14, FN-17), lowered as that of a
+/// [`Function`] is. It has no `expect` lines (FN-20).
+#[derive(Debug, Clone)]
+pub struct Anonymous {
+    /// Where the function is written.
+    pub at: Location,
+    /// In the body's local numbering: the parameters, what it captures, and then the rest.
+    pub locals: Vec<Local>,
+    /// How many of `locals` the call gives, what it captures among them.
+    pub parameters: usize,
+    /// The type of what it gives, absent for a function that gives nothing.
+    pub result: Option<Type>,
+    /// As [`Function::raises`].
+    pub raises: Raises,
+    /// As [`Function::propagates`].
+    pub propagates: Propagation,
     /// The statements in execution order.
     pub body: Block,
 }
@@ -204,12 +225,9 @@ impl Functions {
                     };
                     let copies = Copies::of(program, concrete.body);
                     let calls = Calls::of(instances, operations, &copies, &pending);
-                    let lower = Lower::of(program, &concrete, Returns::Gives, calls);
                     let plans = crate::optimise::Optimisations::of(concrete.body);
-                    let lower = Lower {
-                        optimisations: Some(&plans),
-                        ..lower
-                    };
+                    let typed = (concrete.signature, concrete.body);
+                    let lower = Lower::gives(program, typed, &plans, calls);
                     let checks = concrete.expectations;
                     functions.push(Function::lower(of, written.at, &lower, checks));
                 }
@@ -272,6 +290,36 @@ impl Function {
     }
 }
 
+impl super::Call {
+    /// FN-14, FN-17. The function that this calls, where that is a value function written
+    /// in place. Its arguments are those of the call, which binds what it captures too.
+    pub fn anonymous(&self, lowered: &crate::Lowered) -> Option<Anonymous> {
+        let Ok(super::Target::Anonymous(function)) = &self.target else {
+            return None;
+        };
+        if !function.template.value {
+            return None;
+        }
+        let (program, body) = (lowered.program, &function.body);
+        let signature = crate::wire::anonymous_signature(function);
+        let copies = Copies::of(program, body);
+        let pending = Pending::default();
+        let plans = crate::optimise::Optimisations::of(body);
+        let (instances, operations) = (&lowered.instances, &lowered.operations);
+        let calls = Calls::of(instances, operations, &copies, &pending);
+        let lower = Lower::gives(program, (&signature, body), &plans, calls);
+        Some(Anonymous {
+            at: function.at,
+            locals: locals(program, body),
+            parameters: signature.parameters.len(),
+            result: signature.result.clone(),
+            raises: Raises::of(signature.result.as_ref()),
+            propagates: Propagation::of(&body.statements),
+            body: lower.block(&body.statements),
+        })
+    }
+}
+
 /// Gives `look` the context in which `body` is lowered as value code that is of no function: a
 /// constant, or a part of a graph (UNIT-13, FN-3). Its locals are its own and none is a
 /// parameter. `result` is the type of what it gives, where it gives something.
@@ -290,17 +338,8 @@ pub(crate) fn standing_alone<T>(
         result: result.cloned(),
         reference: false,
     };
-    look(&Lower {
-        program,
-        signature: &signature,
-        body,
-        returns: Returns::Gives,
-        copies: &copies,
-        optimisations: Some(&plans),
-        selected_empty: false,
-        reads: &[],
-        calls: Calls::of(instances, operations, &copies, pending),
-    })
+    let calls = Calls::of(instances, operations, &copies, pending);
+    look(&Lower::gives(program, (&signature, body), &plans, calls))
 }
 
 /// FN-20. Gives `look` the context in which the conditions of `lines` are lowered: value
