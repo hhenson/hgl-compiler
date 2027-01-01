@@ -628,10 +628,11 @@ analyser: partial
   Outside a written list size, a generic argument spelled `unbounded` uses
   ordinary name lookup.
 - Left: A temporal candidate over `list<T>` does not take a fixed-size
-  connection until Core's reduction candidates allow it (#1045, hgl_core#748).
+  connection until Core's reduction candidates allow it (#2995, hgl_core#748).
   An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
-  (#1046). A live
+  (#1046). A fixed-size constant that a call gives to a node's or a graph's
+  `list<T>` input is refused, where a default is taken (#5406). A live
   local list extent can pass source checking (#929).
 
 lowering: partial
@@ -656,8 +657,10 @@ hgraph: partial
   For a nullable fixed list in a value call, only a present payload is copied,
   including when the argument comes from a default (UNIT-8).
   Tested in `fixed_lists` and `examples.sized_batches` (GEN-5d, #2467).
-- Left: a fixed-size connection given to an unsized input of a node or a graph
-  is reported even when the input is nullable (`WIRE_FIXED_LIST`, #1045, #2587).
+- A fixed-size connection given to an unsized input of a node or a graph is the growing list of its positions (`wire::Wired::Unsized`,
+  `hglrt::unsized_list`), each with its own validity and ticks, so a whole read needs
+  `valid` only (FN-3, TIME-1). A nullable one keeps its null (TYPE-14). Tested in
+  `fixed_lists`, `nullable_collections` and `probe.fixed_list_parameters` (#1045, #2587).
 - Left: A zero-size fixed list in a form the target does not write yet follows
   that form's limit, and a live designation of a position of one is reported
   (it has no position). Temporal element forms follow TYPE-9.
@@ -672,7 +675,8 @@ hgl-rust: partial
   its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
   `map` splits and gives one.
 - Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
-  node or of anything but scalars, and one of structs, `len` of a fixed list, and a list held in a local as a node's result.
+  node or of anything but scalars, and one of structs, `len` of a fixed list, a fixed list given to an
+  unsized input of a node or a graph, and a list held in a local as a node's result.
 
 ## TYPE-11
 
@@ -844,7 +848,7 @@ analyser: partial
 
 lowering: partial
 
-- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark. That mark is for the same T. A connection of a struct that inherits from T has none, and `Builder::connection` finds it by the struct's parents: a `Round` given for a `Shape?` is the same view (TYPE-3, #5369). Tests: `a_composite_connection_is_widened_to_its_nullable` of `emit/nullable_structs.rs`, `given.nullables`.
+- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark. That mark is for the same T. A connection of a struct that inherits from T has none, and `Builder::connection` finds it by the struct's parents: a `Round` given for a `Shape?` is the same view (TYPE-3, #5369). Its own fields neither hold back nor wake a reader of the parent's (TIME-9a, #5435). Tests: `a_composite_connection_is_widened_to_its_nullable` of `emit/nullable_structs.rs`, `given.nullables`.
 - Left: a `Round` that a `map` gives to a child's `Shape?` is not tested.
 - Left: the forms the `hgraph` entry lists.
 
@@ -1024,6 +1028,7 @@ hgraph: partial
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
 - Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
 - Publishing a computed fixed size change raises `value.size_mismatch` after position checks (TYPE-16e, ERR-18).
+- A list's `removed` names each position in bounds that held a value before the cycle and ends with none, and each that a shrink drops, with a value or not (TYPE-16e.1, TYPE-16e.6, #5346). See END-3 and TIME-7. Tests: `demo.resized_lists`, `list_endpoints_tests.cpp`.
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3).
 - A generic struct with a parameter under `delta` takes a window for it. `hglrt::windowed` keeps
   the window's identity, its samples for a field `value: T` and its arrival for `delta<T>`.

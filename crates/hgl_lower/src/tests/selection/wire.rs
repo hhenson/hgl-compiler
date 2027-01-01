@@ -3,6 +3,7 @@
 use super::{At, program};
 use crate::selection::{Output, Step};
 use crate::tests::{lifted, returned};
+use crate::types::unwidened;
 use crate::wire::{self, Held, Operand, Temp, Wire, Wired};
 use hgl_analyser::{LocalKind, Type};
 
@@ -943,6 +944,54 @@ fn atomic_child_connection_widens_to_abstract_parent() {
         ),
         "{run:#?}"
     );
+}
+
+/// TYPE-10, GEN-5d: a fixed-size list given to an unsized temporal input is
+/// one step before the call, in a graph's body and for an input already held.
+/// A nullable one grows too (TYPE-14), and a `list<T, unbounded>` is given as
+/// it is.
+#[test]
+fn a_fixed_list_grows_at_an_unsized_temporal_input() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\n\
+         fn first(xs: list<i64>) -> i64 => xs[0]\n\
+         fn maybe(xs: list<i64>?) -> i64 { when { return 1 } }\n\
+         fn given(p: list<i64, 2>) -> i64 => first(p)\n\
+         fn nullable(p: list<i64, 2>?) -> i64 => maybe(p)\n\
+         fn open_ended(p: list<i64, unbounded>) -> i64 => first(p)\n",
+    )]);
+    let fixed = |ty: &Type| matches!(unwidened(ty), Type::List { size: Some(_), .. });
+    let growing = |ty: &Type| matches!(unwidened(ty), Type::List { size: None, .. });
+    let at = At::new(&program, "given", 0);
+    let run = wire::held_call(
+        &at.site(false, true),
+        returned(at.body),
+        Held {
+            given: &[0],
+            ..Held::default()
+        },
+    )
+    .unwrap();
+    for (steps, held, count) in [
+        (steps(&program, "given"), false, 1),
+        (run.steps, true, 1),
+        (steps(&program, "nullable"), false, 1),
+        (steps(&program, "open_ended"), false, 0),
+    ] {
+        let grown = steps.iter().filter(|step| {
+            matches!(
+                step,
+                Step::Wire(Wire {
+                    what: Wired::Unsized { of: Ok(of), from, ty },
+                    ..
+                }) if fixed(from)
+                    && growing(ty)
+                    && matches!(of, Operand::Input { index: 0 }) == held
+            )
+        });
+        assert_eq!(grown.count(), count, "{steps:#?}");
+    }
 }
 
 /// EXPR-34.9: the cast of a plain connection retains its input. The cast

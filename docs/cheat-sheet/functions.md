@@ -121,6 +121,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `check_lots(one_more)`, `count: bool = is_count<Ps[lots_key]>(null)` | `true`. The operator default reads the type of the forwarded callback’s `lots` input, which is `i64` | none | [GEN-17][gen], [GEN-6g][gen] |
 | `(fn(n: i64) -> i64 => next_tick(n))(7)` | In a graph, a function called where it is written is a `fn`: it can call a node, and its parameters and result are connections, also when given a literal. Giving one to a `const` parameter, as `fixed_lots((fn(n: i64) -> i64 => n + 1)(7))` does, is `connection.as_constant`. In value code it is a `const fn` | none | [FN-7][fn], [FN-3][fn] |
 | `passed_on(apply_to, one_more, 2)` | 3: a pack can hold a function and pass it on | none | [FN-8][fn], [FN-17][fn] |
+| `passed_on(apply_to, f, x)` with `f: const fn(i64) -> i64` | The function can be the caller's own parameter. `give_on(one_more, 2)` returns 3 | none | [FN-17][fn] |
+| `operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>>` | Only the result names the pack. The candidate's `list<tuple<i64, str>>` gives its types | none | [GEN-6d][gen], [GEN-31][gen] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |
 | `...{for k in arg_keys(Ts): if type(cells[k]) == type("") { 1 } else { 0 }}` | Each string contributes 1. Other cells contribute 0. `text_cells(4, "west")` returns 1 | none | [FN-19][fn], [TYPE-18][types] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |

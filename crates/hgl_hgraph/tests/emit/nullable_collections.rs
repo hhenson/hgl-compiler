@@ -70,22 +70,27 @@ fn a_nullable_collection_is_refined_and_widened_in_place() {
     }
 }
 
-/// TYPE-10, TYPE-14: adding a null mark cannot change a connected list's extent.
+/// TYPE-10, TYPE-14: a fixed-size list, null or not, given to a nullable
+/// unsized input keeps its null mark and grows the list beside it.
 #[test]
-fn a_fixed_list_given_to_a_nullable_growing_input_is_reported_at_the_argument() {
-    let emitted = emit(
-        "module m
-fn seen(row: list<i64>?) -> i64 { when { return 1 } }
-fn forward(row: list<i64, 2>) -> i64 => seen(row)
-",
-    );
-    assert_eq!(
-        emitted.reported,
-        [
-            "m.hgl:3:46 the hgraph target does not write a connection of a fixed-size list given to an unsized `list<T>` input yet"
-        ]
-    );
-    assert!(!emitted.module_cpp("m").contains("::hglrt::as_nullable<"));
+fn a_fixed_list_given_to_a_nullable_growing_input_grows() {
+    let fixed = "::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>";
+    let grown = "::hglrt::null_or<::hgraph::TSL<::hgraph::TS<::hgraph::Int>>>";
+    for (ty, held) in [
+        ("list<i64, 2>", fixed.to_string()),
+        ("list<i64, 2>?", format!("::hglrt::null_or<{fixed}>")),
+    ] {
+        let text = written(&format!(
+            "module m
+fn seen(row: list<i64>?) -> i64 {{ when {{ return 1 }} }}
+fn forward(row: {ty}) -> i64 => seen(row)
+"
+        ));
+        assert!(
+            text.contains(&format!("::hglrt::unsized_list<{grown}, {held}>(wiring_, ")),
+            "{text}"
+        );
+    }
 }
 
 /// TIME-9: a child of the connection in a graph is one of the collection's.
