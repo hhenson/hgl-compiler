@@ -386,6 +386,15 @@ pub(super) fn candidate_bindings(
     let program = typer.env.program;
     let candidate = (signature, declaration);
     let fixed = listed::fix_key_parts(program, candidate, wanted.said, &mut found);
+    if let Some(said) = wanted.said
+        && let Some((_, Some(operator))) = declaration.kind.candidate()
+        && let Some(Detail::Callable(public)) = program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+    {
+        let declared = &program.modules[operator.module].declarations[operator.declaration];
+        listed::bind_written_types(program, signature, (declared, public), said, &mut found);
+    }
     // The generic parameters an argument decided: what the call writes,
     // or its place expects, is not widened (GEN-2).
     let mut by_argument = vec![false; generics.len()];
