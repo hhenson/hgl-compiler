@@ -9,6 +9,7 @@
 //! [`analyse_store`] runs the passes over it in order: each reads what the
 //! passes before it leave in the program and the store.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
@@ -47,6 +48,8 @@ struct Asked<'a> {
     /// For a rejection case, the surviving source beside it: a body that the
     /// case cannot change is left unread ([`Surviving::left_out`]).
     surviving: Option<&'a Surviving>,
+    /// For the modules alone, where to put what their tests need.
+    needed: Option<&'a RefCell<cycles::Needed>>,
 }
 
 impl From<View> for Asked<'_> {
@@ -55,6 +58,7 @@ impl From<View> for Asked<'_> {
             view,
             reports: None,
             surviving: None,
+            needed: None,
         }
     }
 }
@@ -551,6 +555,9 @@ fn analyse_store(
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, &headers, diagnostics);
+    if let Some(needed) = asked.needed {
+        needed.replace(cycles::Needed::of(&program, &headers));
+    }
     // SVC-13, SVC-40: asked of the typed program, where a branch and a
     // loop are what they compose.
     channel_sites::check(&program, diagnostics);
@@ -567,8 +574,8 @@ fn analyse_store(
     expected_calls::check(&program, diagnostics);
     // UNIT-14: the modules' tests see no application's candidate, and a
     // module's constant is read once, in the ordinary view. A production
-    // build writes no test.
-    let module_tests = tests.then(|| ModuleTests::of(&program)).flatten();
+    // build judges them too (TST-1).
+    let module_tests = ModuleTests::of(&program);
     let alone = (module_tests.as_ref())
         .is_some_and(|tests| values::unlike_released(&program, &tests.reached));
     // GEN-2: the instances analysis made; the monomorphisation pass
@@ -588,28 +595,72 @@ fn analyse_store(
         // may already have been judged against the first application's value.
         // Replace those reports with the ones from independent readings.
         diagnostics.truncate(before_bodies);
-        keys.clear();
-        let analyse = |single: body::BodyStore, local: &mut Diagnostics| {
-            let asked = Asked {
-                reports: None,
-                ..asked
-            };
-            let store = Arc::new(single);
-            analyse_store(&store, omitted, rejection_owners, core, local, asked)
+        let apart = Apart {
+            unbound,
+            analyse: &|single, needed, local| {
+                let asked = Asked {
+                    reports: None,
+                    needed,
+                    ..asked
+                };
+                let store = Arc::new(single);
+                analyse_store(&store, omitted, rejection_owners, core, local, asked)
+            },
         };
+        keys = apart.read(&mut program, module_tests.as_ref(), alone, diagnostics);
+        if !tests {
+            // A production build writes no test, and has views of its own
+            // only where its applications need them.
+            if alone {
+                program.application_views.remove(0);
+            }
+            if !separate {
+                program.application_views.clear();
+            }
+        }
+    }
+    (program, keys)
+}
+
+/// Analyses the program of a store, with the place for what its tests need.
+type Analyse<'a> = dyn Fn(
+        body::BodyStore,
+        Option<&RefCell<cycles::Needed>>,
+        &mut Diagnostics,
+    ) -> (Program, ProgramKeys)
+    + 'a;
+
+/// UNIT-14: the readings of a program for each of its applications, and for
+/// its modules alone.
+struct Apart<'a> {
+    unbound: &'a body::BodyStore,
+    analyse: &'a Analyse<'a>,
+}
+
+impl Apart<'_> {
+    /// Reads `program` once for each application, and first for the modules
+    /// alone where `alone` says that their tests need it. The tests are read
+    /// once: there, or else with the first application. Gives the store keys of
+    /// each reading, in the order of the views.
+    fn read(
+        &self,
+        program: &mut Program,
+        tests: Option<&ModuleTests>,
+        alone: bool,
+        diagnostics: &mut Diagnostics,
+    ) -> ProgramKeys {
+        let mut keys = ProgramKeys::new();
         let applications = program.modules.iter().filter(|unit| unit.application);
         for (index, module) in applications.enumerate() {
-            let mut single = (**unbound).clone();
+            let mut single = self.unbound.clone();
             single.keep_application(Some(module.files[0].header));
-            // The modules' tests are read once: in the view without an
-            // application, or in the first one where the two agree.
             if alone || index > 0 {
-                for owner in module_tests.iter().flat_map(ModuleTests::owners) {
+                for owner in tests.into_iter().flat_map(ModuleTests::owners) {
                     single.omit(owner);
                 }
             }
             let mut local = Diagnostics::new();
-            let (typed, its_keys) = analyse(single, &mut local);
+            let (typed, its_keys) = (self.analyse)(single, None, &mut local);
             let file = module.files[0].file;
             keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
             for report in local.as_slice() {
@@ -619,58 +670,79 @@ fn analyse_store(
             }
             program.application_views.push(typed);
         }
-        if let Some(tests) = module_tests.filter(|_| alone) {
-            let (typed, its_keys) = modules_alone(unbound, &tests, analyse, diagnostics);
-            keys.extend(its_keys);
-            // First, as the modules' tests are taken from the first view.
-            program.application_views.insert(0, typed);
-        }
-    }
-    (program, keys)
-}
-
-/// UNIT-14: the program of the modules with no application, which `tests`,
-/// the modules' own, are run in. Reports what those tests reach.
-///
-/// A module can leave an operator for each application to implement. Without
-/// one, a declaration that calls it is in error. That is no error of a
-/// program whose tests do not reach the declaration, so it is left out here.
-fn modules_alone(
-    unbound: &body::BodyStore,
-    tests: &ModuleTests,
-    analyse: impl Fn(body::BodyStore, &mut Diagnostics) -> (Program, ProgramKeys),
-    diagnostics: &mut Diagnostics,
-) -> (Program, ProgramKeys) {
-    let mut modules = unbound.clone();
-    modules.keep_application(None);
-    let mut left_out = HashSet::new();
-    loop {
-        let mut local = Diagnostics::new();
-        let made = analyse(modules.clone(), &mut local);
-        let errors = (local.as_slice().iter())
-            .filter(|report| report.severity == Severity::Error)
-            .flat_map(|report| tests.unreached(report));
-        let more: Vec<_> = errors.filter(|&owner| left_out.insert(owner)).collect();
-        if !more.is_empty() {
-            for owner in more {
-                modules.omit(owner);
+        if let Some(tests) = tests {
+            if alone {
+                let (typed, mut first) = self.modules_alone(tests, diagnostics);
+                first.append(&mut keys);
+                keys = first;
+                // First, as the modules' tests are taken from the first view.
+                program.application_views.insert(0, typed);
             }
-            continue;
-        }
-        for report in local.as_slice() {
-            if report.severity != Severity::Error {
-                if !diagnostics.as_slice().contains(report) {
-                    diagnostics.emit(report.clone());
+            // TIME-12: a test's key is the program's, whichever reading the
+            // test is in.
+            if let Some(((_, of_tests), others)) = keys.split_first() {
+                let is_test = |at| tests.are_at(at);
+                for (_, other) in others {
+                    store_keys::check_apart(program, (of_tests, &is_test), other, diagnostics);
                 }
-            } else if !values::told(report, diagnostics)
-                // An import of what is left out names nothing here.
-                && (left_out.is_empty() || tests.holds(report))
-            {
-                let note = "with the candidates of the modules alone, which their tests see";
-                diagnostics.emit(report.clone().with_note(note));
             }
         }
-        return made;
+        keys
+    }
+
+    /// The program of the modules with no application, which `tests`, the
+    /// modules' own, are run in. Reports what is in error in what those need.
+    ///
+    /// A module can leave an operator for each application to implement.
+    /// Without one, a declaration that calls it is in error. That is no error
+    /// of a program whose tests do not evaluate the call
+    /// ([`cycles::Needed`]), so the declaration is left out here.
+    fn modules_alone(
+        &self,
+        tests: &ModuleTests,
+        diagnostics: &mut Diagnostics,
+    ) -> (Program, ProgramKeys) {
+        let mut modules = self.unbound.clone();
+        modules.keep_application(None);
+        let mut left_out = HashSet::new();
+        loop {
+            let mut local = Diagnostics::new();
+            let needed = RefCell::default();
+            let made = (self.analyse)(modules.clone(), Some(&needed), &mut local);
+            let needed = needed.into_inner();
+            let errors = || {
+                let all = local.as_slice().iter();
+                all.filter(|report| report.severity == Severity::Error)
+            };
+            // What the tests select is told with every candidate in place.
+            if !errors().any(|report| tests.holds(report, &needed)) {
+                let more: Vec<_> = errors()
+                    .flat_map(|report| tests.unneeded(report, &needed))
+                    .filter(|&owner| left_out.insert(owner))
+                    .collect();
+                if !more.is_empty() {
+                    for owner in more {
+                        modules.omit(owner);
+                    }
+                    continue;
+                }
+            }
+            for report in local.as_slice() {
+                if report.severity != Severity::Error {
+                    if !diagnostics.as_slice().contains(report) {
+                        diagnostics.emit(report.clone());
+                    }
+                } else if !values::told(report, diagnostics)
+                    // An import of what is left out names nothing here.
+                    && (tests.holds(report, &needed)
+                        || left_out.is_empty() && tests.in_no_declaration(report))
+                {
+                    let note = "with the candidates of the modules alone, which their tests see";
+                    diagnostics.emit(report.clone().with_note(note));
+                }
+            }
+            return made;
+        }
     }
 }
 

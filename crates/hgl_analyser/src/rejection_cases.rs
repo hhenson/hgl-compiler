@@ -34,14 +34,16 @@ use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::FileId;
 
 use crate::body::{OwnerId, Slot};
+use crate::cycles::Needed;
 use crate::program::{Binding, Declaration, DeclarationKind, Module, Program};
-use crate::store_keys::KeyTypes;
+use crate::store_keys::{KeyTypes, StoreKeys};
 use crate::types::Detail;
 
-/// The types of each store key in each program of an analysis: one for each
-/// application, by its file, where they are read apart (UNIT-14), or else the
-/// one program of all the files.
-pub(crate) type ProgramKeys = Vec<(Option<FileId>, KeyTypes)>;
+/// The uses of the store keys in each program of an analysis: one for each
+/// application, by its file, where they are read apart (UNIT-14), after one for
+/// the modules alone where their tests need it, or else the one program of all
+/// the files. The first has the modules' tests.
+pub(crate) type ProgramKeys = Vec<(Option<FileId>, StoreKeys)>;
 
 /// What the analysis of the surviving source leaves for its cases.
 ///
@@ -92,13 +94,21 @@ impl Surviving {
     /// TIME-12: whether the key uses of a case that left bodies unread say
     /// all that the whole case would: in each program, each key that the
     /// surviving source uses too has the type it has there. Two applications
-    /// can give one key two types (UNIT-14), so none answers for another.
-    pub(crate) fn agrees(&self, case: &[(Option<FileId>, KeyTypes)]) -> bool {
+    /// can give one key two types (UNIT-14), so none answers for another. The
+    /// first program has the modules' tests, whose uses count in each.
+    pub(crate) fn agrees(&self, case: &[(Option<FileId>, StoreKeys)]) -> bool {
+        let same = |types: &KeyTypes, known: &KeyTypes| {
+            (types.iter()).all(|(key, types)| known.get(key).is_none_or(|known| known == types))
+        };
+        let (Some((_, known_first)), Some((_, first))) = (self.keys.first(), case.first()) else {
+            return self.keys.len() == case.len();
+        };
         self.keys.len() == case.len()
-            && (self.keys.iter().zip(case)).all(|((of, known), (at, types))| {
+            && (self.keys.iter().zip(case)).all(|((of, known), (at, keys))| {
                 of == at
-                    && (types.iter())
-                        .all(|(key, types)| known.get(key).is_none_or(|known| known == types))
+                    && same(&keys.types, &known.types)
+                    && same(&keys.types, &known_first.types)
+                    && same(&first.types, &known.types)
             })
     }
 
@@ -248,7 +258,8 @@ impl Surviving {
 pub(crate) struct ModuleTests {
     /// The tests, and what is declared for testing alone (TST-1).
     tests: HashSet<OwnerId>,
-    /// Those, and all that they reach.
+    /// Those, and all that they may reach by name or by a symbol. What they
+    /// do evaluate, [`Needed`] says of the typed program.
     pub(crate) reached: HashSet<OwnerId>,
     /// The owners that name each owner.
     readers: HashMap<OwnerId, Vec<OwnerId>>,
@@ -290,6 +301,21 @@ impl ModuleTests {
             })
             .filter_map(|declaration| declaration.owner);
         let mut names = Names::of(program);
+        let mut readers = names.readers();
+        // GEN-4: an operator is there without a candidate, and no candidate
+        // without its operator.
+        for declaration in modules().flat_map(|module| &module.declarations) {
+            if let Some((_, Some(operator))) = declaration.kind.candidate()
+                && let Some(candidate) = declaration.owner
+                && let Some(operator) =
+                    program.modules[operator.module].declarations[operator.declaration].owner
+            {
+                if let Some(readers) = readers.get_mut(&candidate) {
+                    readers.retain(|&reader| reader != operator);
+                }
+                readers.entry(operator).or_default().push(candidate);
+            }
+        }
         let private: HashSet<OwnerId> = (program.modules.iter())
             .filter(|module| module.application)
             .flat_map(owners)
@@ -299,7 +325,7 @@ impl ModuleTests {
         }
         Some(Self {
             reached: reach(tests.iter().copied().chain(by_symbol), &names.reads),
-            readers: names.readers(),
+            readers,
             places: modules()
                 .flat_map(owners)
                 .map(|owner| (owner, written_at(program, owner)))
@@ -313,26 +339,39 @@ impl ModuleTests {
         self.tests.iter().copied()
     }
 
-    /// The declarations that `report` is in, where the tests reach none of
-    /// them, and what names those. Empty for a report that is the tests' own.
-    pub(crate) fn unreached(&self, report: &Diagnostic) -> HashSet<OwnerId> {
-        if self.holds(report) {
+    /// Whether `at` is in a test, or in what is declared for testing alone.
+    pub(crate) fn are_at(&self, at: Location) -> bool {
+        self.around(at).any(|owner| self.tests.contains(&owner))
+    }
+
+    /// The declarations that `report` is in, where the tests need none of
+    /// them, and what names those. Empty for a report in one they need.
+    pub(crate) fn unneeded(&self, report: &Diagnostic, needed: &Needed) -> HashSet<OwnerId> {
+        let needs = |owner: &OwnerId| self.tests.contains(owner) || needed.has(*owner);
+        let around: Vec<_> = self.around(report.primary).collect();
+        if around.iter().any(needs) {
             return HashSet::new();
         }
-        let mut found = reach(self.around(report), &self.readers);
-        found.retain(|owner| !self.reached.contains(owner));
+        let mut found = reach(around, &self.readers);
+        found.retain(|owner| !needs(owner));
         found
     }
 
-    /// Whether `report` is in something that the tests reach.
-    pub(crate) fn holds(&self, report: &Diagnostic) -> bool {
-        self.around(report)
-            .any(|owner| self.reached.contains(&owner))
+    /// Whether `report` is in something that the tests evaluate. A default of
+    /// a declaration they need is none where each call gives the argument.
+    pub(crate) fn holds(&self, report: &Diagnostic, needed: &Needed) -> bool {
+        !needed.in_unread_default(report.primary)
+            && (self.around(report.primary))
+                .any(|owner| self.tests.contains(&owner) || needed.has(owner))
     }
 
-    /// The owners that `report` is written in.
-    fn around(&self, report: &Diagnostic) -> impl Iterator<Item = OwnerId> + '_ {
-        let at = report.primary;
+    /// Whether `report` is in a file of the modules and in nothing declared.
+    pub(crate) fn in_no_declaration(&self, report: &Diagnostic) -> bool {
+        self.around(report.primary).next().is_none()
+    }
+
+    /// The owners that `at` is written in.
+    fn around(&self, at: Location) -> impl Iterator<Item = OwnerId> + '_ {
         (self.places.iter())
             .filter(move |(_, place)| {
                 place.file == at.file

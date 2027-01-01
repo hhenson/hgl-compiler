@@ -534,8 +534,12 @@ leaves it out (`DefaultInputs::test_candidates`): it is part of the
 function a test calls (TST-1). A module constant and a field default have
 one value in a program. Where the modules' tests reach one that selects
 otherwise without an application, the modules alone are one more program,
-which has those tests (`unlike_released`, `pipeline::modules_alone`). What
-is in error only there, and no test reaches, is left out of it.
+which has those tests (`unlike_released`, `pipeline::Apart`). What is in
+error only there, and no test evaluates, is left out of it: `cycles::Needed`
+follows the typed tests to the candidates they select and the defaults they
+leave out. A production build makes that reading for its reports alone. Where
+programs are read apart, a store key of a module's test is compared with each
+application's own uses (`store_keys::check_apart`, TIME-12).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,

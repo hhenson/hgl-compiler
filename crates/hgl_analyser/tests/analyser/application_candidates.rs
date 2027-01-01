@@ -6,7 +6,7 @@
 //!
 //! A finding is written `file:line:column category/code rule`.
 
-use crate::common::check;
+use crate::common::{check, check_production};
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 
 /// No lines.
@@ -298,39 +298,124 @@ test own { assert base == 3 }
     assert_eq!([tests(0), tests(1)], [1, 0]);
 }
 
-/// UNIT-14, GEN-5: an operator that a module leaves to the applications has
-/// no candidate for the module's tests. That is an error of a constant that
-/// a test reads, and none of what no test reaches, in any module.
-#[test]
-fn a_modules_tests_need_a_candidate_only_for_what_they_reach() {
-    let lib = |test: &str| {
-        format!(
-            "module lib
+/// A module that leaves `hook` to the applications, with this test, another
+/// module, and an application that implements it.
+fn hooked(test: &str) -> [(&'static str, String); 3] {
+    let lib = format!(
+        "module lib
 export operator o<T>(x: T) -> T
 impl const fn o<T>(x: T) -> T => x
 export operator hook(x: i64) -> i64
 export const base: i64 = o(3)
 const scaled: i64 = hook(2)
 export const fn h(x: i64) -> i64 => hook(x)
+struct Money {{ v: i64 }}
+impl const fn add_(lhs: Money, rhs: Money) -> Money => Money(v: hook(lhs.v + rhs.v))
+const fn f(x: i64 = hook(2)) -> i64 => x
+struct Held {{ v: i64 = hook(2) }}
 test own {{ {test} }}
 "
-        )
-    };
+    );
     let other = "module other\nuse lib::{h, base}\nexport const fn k(x: i64) -> i64 => h(x)\ntest own { assert base == 3 }\n";
     let p = application(
         "p",
         "use lib::{o, hook}\nimpl const fn o(x: i64) -> i64 => x * 2\nimpl const fn hook(x: i64) -> i64 => x",
     );
-    let found = |test: &str| {
-        let lib = lib(test);
-        check(&[("lib.hgl", &lib), ("other.hgl", other), ("p.hgl", &p)])
-    };
-    let unreached = found("assert base == 3");
+    [("lib.hgl", lib), ("other.hgl", other.into()), ("p.hgl", p)]
+}
+
+/// The files of [`hooked`], as a check takes them.
+fn named<'a>(files: &'a [(&'static str, String); 3]) -> [(&'a str, &'a str); 3] {
+    files.each_ref().map(|(name, text)| (*name, text.as_str()))
+}
+
+/// UNIT-14, GEN-5: an operator that a module leaves to the applications has
+/// no candidate for the module's tests. That is an error of a constant that
+/// a test reads, and none of what no test reaches, in any module.
+#[test]
+fn a_modules_tests_need_a_candidate_only_for_what_they_reach() {
+    let unreached = check(&named(&hooked("assert base == 3")));
     assert_eq!(unreached.summary(), NONE);
     assert_eq!(unreached.program.application_views.len(), 2);
     assert_eq!(
-        found("assert scaled == 2").summary(),
+        check(&named(&hooked("assert scaled == 2"))).summary(),
         ["lib.hgl:6:21 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// GEN-5, UNIT-8, TYPE-5: a test needs the candidate that a symbol selects,
+/// and a default that its call leaves out, and no other.
+#[test]
+fn a_modules_tests_need_what_they_select_and_leave_out() {
+    for given in ["f(base) == 3", "Held(v: base).v == 3"] {
+        let checked = check(&named(&hooked(&format!("assert {given}"))));
+        assert_eq!(checked.summary(), NONE, "{given}");
+    }
+    for left_out in [
+        "f() == 2",
+        "Held().v == 2",
+        "(Money(v: 1) + Money(v: 2)).v == 3",
+    ] {
+        let found = check(&named(&hooked(&format!("assert {left_out}")))).summary();
+        assert!(
+            !found.is_empty()
+                && (found.iter())
+                    .all(|line| line.ends_with("operator/operator.no_candidate GEN-5")),
+            "{left_out}: {found:?}"
+        );
+    }
+}
+
+/// TST-1, UNIT-14: a production build judges the modules' tests without an
+/// application too, and keeps no program of them.
+#[test]
+fn a_production_build_judges_the_modules_tests_alone() {
+    let clean = check_production(&named(&hooked("assert base == 3")));
+    assert_eq!(clean.summary(), NONE);
+    assert_eq!(clean.program.application_views.len(), 0);
+    assert_eq!(
+        check_production(&named(&hooked("assert scaled == 2"))).summary(),
+        ["lib.hgl:6:21 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// TIME-12, UNIT-14: a module's test and an application give one key one type,
+/// also where they are read apart, whichever application it is.
+#[test]
+fn a_modules_test_and_an_application_give_a_key_one_type() {
+    let lib = "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+const base: i64 = o(3)
+fn save(const key: str) {
+    inject global_state
+    put(global_state, key, 7)
+}
+test own {
+    assert base == 3
+    eval save(key: \"k\")
+}
+";
+    let keeping = |name: &str, value: &str| {
+        application(
+            name,
+            &format!(
+                "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * 2\nfn keep() {{\n    inject global_state\n    put(global_state, \"k\", {value})\n}}"
+            ),
+        )
+    };
+    let (same, other) = (keeping("p", "7"), keeping("p", "\"text\""));
+    let found = |files: &[(&str, &str)]| check(files).summary();
+    assert_eq!(found(&[("lib.hgl", lib), ("p.hgl", &same)]), NONE);
+    assert_eq!(
+        found(&[("lib.hgl", lib), ("p.hgl", &other)]),
+        ["p.hgl:6:5 injectable/store.key_type TIME-12"]
+    );
+    // The tests are read with `p` here, which selects as the modules do.
+    let (p, q) = (application("p", ""), keeping("q", "\"text\""));
+    assert_eq!(
+        found(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]),
+        ["q.hgl:6:5 injectable/store.key_type TIME-12"]
     );
 }
 

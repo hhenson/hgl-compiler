@@ -17,7 +17,7 @@ use crate::values::SelectingTerms;
 use easy_ext::ext;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use crate::body::OwnerId;
 use crate::declared::substitute_within;
@@ -120,9 +120,132 @@ impl KeyUses {
 /// written as (TIME-12).
 pub(crate) type KeyTypes = BTreeMap<String, BTreeSet<String>>;
 
+/// The uses of the store keys in one program.
+pub(crate) struct StoreKeys {
+    /// The types of each key.
+    pub(crate) types: KeyTypes,
+    /// Each use, in the order written.
+    seen: Vec<SeenUse>,
+}
+
+/// A use of a key, told without the program it was read in.
+struct SeenUse {
+    key: String,
+    /// The type, as [`KeyTypes`] writes it and as a report does.
+    ty: String,
+    shown: String,
+    at: Location,
+    /// The call outside every instance that leads to the use, or else `at`.
+    outermost: Location,
+    /// The calls out to the one rejected ([`rejected_path`]).
+    path: Vec<MakingCall>,
+}
+
+impl SeenUse {
+    fn of(program: &Program, used: &KeyUse) -> Self {
+        let shown = used.ty.to_string();
+        Self {
+            key: used.key.clone(),
+            ty: crate::canonical::canonical(program, &used.ty).unwrap_or_else(|| shown.clone()),
+            shown,
+            at: used.at,
+            outermost: used.made_by.last().map_or(used.at, MakingCall::at),
+            path: rejected_path(program, used).to_vec(),
+        }
+    }
+
+    /// The place that a report of the use is at.
+    fn rejected_at(&self) -> Location {
+        self.path.last().map_or(self.at, MakingCall::at)
+    }
+
+    /// Reports the use, whose key has another type at `earlier`.
+    fn reject(&self, earlier: &Self, diagnostics: &mut Diagnostics) {
+        let report = error(
+            Category::Injectable,
+            codes::STORE_KEY_TYPE,
+            self.at,
+            format!(
+                "{} is used here as `{}`, and before as `{}`: a key has one type in a program",
+                named(&self.key),
+                self.shown,
+                earlier.shown
+            ),
+            "TIME-12",
+        )
+        .with_related(earlier.at, "used here before");
+        if self.path.is_empty() {
+            diagnostics.emit(report);
+        } else {
+            let source = "the instance uses the key here";
+            emit_labeled_instance_report(report, &[self.path.as_slice()], diagnostics, source);
+        }
+    }
+}
+
+/// A key, as a report starts with it.
+fn named(key: &str) -> String {
+    format!("the key `\"{key}\"` of the global store")
+}
+
+/// The place of a location in the files of `program`, in its order.
+fn positions(program: &Program) -> impl Fn(Location) -> (Option<(usize, usize)>, u32) + use<> {
+    let mut order = HashMap::new();
+    for (module_index, module) in program.modules.iter().enumerate() {
+        for (file_index, file) in module.files.iter().enumerate() {
+            order.insert(file.file, (module_index, file_index));
+        }
+    }
+    move |at| (order.get(&at.file).copied(), at.span.start)
+}
+
+/// TIME-12, UNIT-14: compares the keys that the modules' tests use, in one
+/// reading of `program`, with those of `other`, a reading of an application
+/// without them. `tests` is the reading that has the tests, and what tells
+/// where one is. The later use is reported.
+///
+/// What both readings have is compared in each. Only what the tests' reading
+/// does not have is compared here: a type of the modules' own code can differ
+/// between the two readings (UNIT-13), which are of two programs.
+pub(crate) fn check_apart(
+    program: &Program,
+    (tests, is_test): (&StoreKeys, &dyn Fn(Location) -> bool),
+    other: &StoreKeys,
+    diagnostics: &mut Diagnostics,
+) {
+    let known: HashSet<_> = (tests.seen.iter())
+        .map(|used| (&used.key, used.at, used.outermost))
+        .collect();
+    let of_tests = (tests.seen.iter())
+        .filter(|used| is_test(used.outermost))
+        .map(|used| (true, used));
+    let others = (other.seen.iter())
+        .filter(|used| !known.contains(&(&used.key, used.at, used.outermost)))
+        .map(|used| (false, used));
+    let mut seen: Vec<_> = of_tests.chain(others).collect();
+    let position = positions(program);
+    seen.sort_by_key(|(_, used)| (position(used.at), position(used.outermost)));
+    for (index, (in_test, found)) in seen.iter().enumerate() {
+        let earlier = seen[..index].iter().find(|(of_test, earlier)| {
+            of_test != in_test && earlier.key == found.key && earlier.ty != found.ty
+        });
+        let at = found.rejected_at();
+        let told = |report: &Diagnostic| {
+            report.code == Code::Catalogued(codes::STORE_KEY_TYPE)
+                && report.primary == at
+                && report.message.starts_with(&named(&found.key))
+        };
+        if let Some((_, earlier)) = earlier
+            && !diagnostics.as_slice().iter().any(told)
+        {
+            found.reject(earlier, diagnostics);
+        }
+    }
+}
+
 /// Compare the known keys and exact types of native get and put calls (TIME-12).
 /// Uses in the original bodies and concrete instances are compared together.
-/// Gives the types of each key.
+/// Gives the uses, and the types of each key.
 pub(crate) fn key_types(
     program: &Program,
     KeyUses {
@@ -130,13 +253,9 @@ pub(crate) fn key_types(
         ..
     }: KeyUses,
     diagnostics: &mut Diagnostics,
-) -> KeyTypes {
+) -> StoreKeys {
     let mut uses = Vec::new();
-    let mut file_order = HashMap::new();
-    for (module_index, module) in program.modules.iter().enumerate() {
-        for (file_index, file) in module.files.iter().enumerate() {
-            file_order.insert(file.file, (module_index, file_index));
-        }
+    for module in &program.modules {
         let bodies = module
             .declarations
             .iter()
@@ -187,7 +306,7 @@ pub(crate) fn key_types(
             });
         }
     }
-    let position = |at: Location| (file_order.get(&at.file).copied(), at.span.start);
+    let position = positions(program);
     uses.extend(instances);
     // The uses in the order written; those of one place in the order of the
     // calls that make their instances, from the outermost in.
@@ -200,57 +319,36 @@ pub(crate) fn key_types(
             .collect();
         (position(used.at), made_by)
     });
+    let seen: Vec<_> = (uses.iter())
+        .map(|used| SeenUse::of(program, used))
+        .collect();
     let mut types = KeyTypes::new();
-    for used in &uses {
-        let ty = crate::canonical::canonical(program, &used.ty);
-        let ty = ty.unwrap_or_else(|| used.ty.to_string());
-        types.entry(used.key.clone()).or_default().insert(ty);
+    for used in &seen {
+        let known = types.entry(used.key.clone()).or_default();
+        known.insert(used.ty.clone());
     }
     // The type each key has so far, and the use that gave it.
-    let mut first: HashMap<&str, &KeyUse> = HashMap::new();
+    let mut first: HashMap<&str, usize> = HashMap::new();
     let mut reported = HashSet::new();
     // The uses rejected where they are declared, which no instance repeats.
     let mut declared: Vec<&KeyUse> = Vec::new();
-    for found in &uses {
-        let Some(earlier) = first.get(found.key.as_str()).copied() else {
-            first.insert(found.key.as_str(), found);
-            continue;
-        };
-        if earlier.ty == found.ty
+    for (index, found) in uses.iter().enumerate() {
+        let earlier = *first.entry(found.key.as_str()).or_insert(index);
+        if uses[earlier].ty == found.ty
             || declared
                 .iter()
                 .any(|told| told.at == found.at && told.key == found.key && told.ty == found.ty)
         {
             continue;
         }
-        let path = rejected_path(program, found);
-        if path.is_empty() {
+        if seen[index].path.is_empty() {
             declared.push(found);
         }
-        let at = path.last().map_or(found.at, MakingCall::at);
-        if !reported.insert((at, found.key.as_str())) {
-            continue;
-        }
-        let report = error(
-            Category::Injectable,
-            codes::STORE_KEY_TYPE,
-            found.at,
-            format!(
-                "the key `\"{}\"` of the global store is used here as `{}`, and before as \
-                 `{}`: a key has one type in a program",
-                found.key, found.ty, earlier.ty
-            ),
-            "TIME-12",
-        )
-        .with_related(earlier.at, "used here before");
-        if path.is_empty() {
-            diagnostics.emit(report);
-        } else {
-            let source = "the instance uses the key here";
-            emit_labeled_instance_report(report, &[path], diagnostics, source);
+        if reported.insert((seen[index].rejected_at(), found.key.as_str())) {
+            seen[index].reject(&seen[earlier], diagnostics);
         }
     }
-    types
+    StoreKeys { types, seen }
 }
 
 /// GEN-7p: the calls from the instance of `found` out to the first one

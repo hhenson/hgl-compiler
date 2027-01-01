@@ -48,7 +48,10 @@
 
 mod callbacks;
 mod graphs;
+mod needed;
 mod tests_view;
+
+pub(crate) use needed::Needed;
 
 use crate::layout_queries::LayoutChecks;
 use crate::values::{BranchTables, HeaderConstants};
