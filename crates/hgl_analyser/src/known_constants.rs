@@ -889,7 +889,6 @@ impl<'a> Reader<'a> {
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Expr, Outcome> {
-        let unread = || Outcome::Unsupported(expression.at);
         let mut held = self.read(value, depth, generics)?;
         if matches!(held.kind, ExprKind::Literal(Value::Null)) {
             return Err(Outcome::Failed(expression.at));
@@ -1425,7 +1424,8 @@ impl<'a> Reader<'a> {
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Expr, Outcome> {
-        let unread = || Outcome::Unsupported(value.at);
+        let at = value.at;
+        let unread = || Outcome::Unsupported(at);
         if !builtin_operation(self.program, value) {
             return Err(unread());
         }
@@ -1465,7 +1465,7 @@ impl<'a> Reader<'a> {
             if matches!(value, ConstantValue::Unevaluated)
                 && matches!(operand, ConstantValue::Int(_) | ConstantValue::Duration(_))
             {
-                return Err(Outcome::Failed(value.at));
+                return Err(Outcome::Failed(at));
             }
             value
         } else {
