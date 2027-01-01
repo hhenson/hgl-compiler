@@ -117,7 +117,7 @@ pub(super) fn required_of_body(
 }
 
 /// The generic parameters that a condition of a function or a struct can name.
-fn condition_parameters(
+pub(super) fn condition_parameters(
     program: &Program,
     (module, declaration): (usize, usize),
 ) -> Option<&[GenericParameter]> {

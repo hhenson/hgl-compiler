@@ -34,6 +34,8 @@ missing or of any length, and are totalled too.
   with `requires N != 0` ([GEN-13][generics], [TYPE-10][types],
   [GEN-3][generics], [GEN-7][generics], [CTRL-12][control],
   [NUM-1][core-numeric]).
+- A setting, `Span`, that the width of a batch selects from a table in a
+  `requires` ([GEN-3c][generics], [EXPR-7][expressions]).
 - A size that a `const fn` computes from a constant,
   `flat_batch<readings_for(VENUES)>(2.5)` ([GEN-8][generics],
   [FN-1][functions]). `with_reserve<f64>` is a generic one.
@@ -158,6 +160,26 @@ readings. The sibling condition on `N` filters the sizes offered by
 const fn sample_width<const N: i64, ...Ts>(batches: ...Ts) -> i64
     requires any T in types(Ts) { T == list<f64, N> } && N != 0 && N != 1
     => N
+```
+
+`smoothing_span` reads the width of a batch among its arguments, and its
+`requires` takes the span for that width from a table written in place. The
+span is fixed as the program is compiled. An empty batch, or one of more
+than three readings, has no span in the table, and the call is rejected
+([GEN-3c][generics], [GEN-10b][generics], [EXPR-7][expressions]).
+
+```hgl
+/** The smoothing span for a batch of one, two or three readings (GEN-3c, EXPR-7). */
+const fn smoothing_span<const N: i64, const Span: i64, ...Ts>(batches: ...Ts) -> i64
+    requires any T in types(Ts) { T == list<f64, N> } && N in {1, 2, 3}
+        && Span == [1, 5, 20][N - 1] => Span
+
+test the_batch_width_selects_its_smoothing_span {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    assert smoothing_span("morning", pair) == 5
+    assert smoothing_span("evening", trio) == 20
+}
 ```
 
 `bin_edges` takes the edges of some bins and the count in each bin. Its
