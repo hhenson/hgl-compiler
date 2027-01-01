@@ -884,12 +884,15 @@ pub struct ReadSources {
     /// The brackets that a program's candidate may read (GEN-19), each with
     /// its place. The last reading of one says what its place expects.
     pub brackets: Option<Arc<HashMap<(OwnerId, Location), KeptBrackets>>>,
+    /// The dictionaries given to a lifted call whose keys wait for the
+    /// instance (EXPR-33, GEN-7). The last reading of one says whether it is.
+    pub lifted_dictionaries: Option<Arc<HashSet<(OwnerId, Location)>>>,
 }
 
 impl ReadSources {
     /// Whether the lexical graph needs to pass anything to its instances.
     pub fn is_empty(&self) -> bool {
-        self.records.is_none()
+        self.records.is_none() && self.lifted_dictionaries.is_none()
     }
 }
 
