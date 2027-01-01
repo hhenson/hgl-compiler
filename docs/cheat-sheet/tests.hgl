@@ -246,6 +246,14 @@ test abstract_result {
     assert eval item_seen([stock]) == { [stock] }
 }
 
+# TST-4, NUM-4: the numbers of the data are compared within the tolerance.
+fn third(value: f64) -> f64 => value / 3.0
+test within_a_tolerance {
+    assert eval third(value: [1.0]) =={abs: 0.01} [0.33]
+    assert eval third(value: [1.0]) !={rel: 0.001} [0.33]
+    assert raises("numeric.invalid_tolerance") { assert eval third(value: []) =={abs: -1.0} [] }
+}
+
 # TST-4, CTRL-10: each branch gives a recorded trace.
 test a_trace_chosen_by_an_if {
     # TST-4, TST-16 compare publication instants across runs.

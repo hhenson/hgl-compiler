@@ -584,6 +584,14 @@ pub(in crate::values) struct SolverSnapshot {
     flip_run: Option<(usize, u64)>,
 }
 
+/// The answers that [`Solver::set_answers_aside`] keeps.
+pub(super) struct AnswersAside {
+    cache: Option<Vec<(Tested, AdmissionAnswer)>>,
+    #[cfg(debug_assertions)]
+    track: Option<StackTrack>,
+    stamp: u64,
+}
+
 /// The active requirement tests, their cached answers and the records
 /// used to recognize or replay a recursive test (GEN-10, GEN-13, GEN-16).
 #[derive(Clone, Default)]
@@ -1726,6 +1734,35 @@ impl Solver {
             outer_cache_track,
             outer_answers,
         }
+    }
+
+    /// GEN-7b: keeps the answers given so far from a reading that is made
+    /// under other facts, and its answers from those after it.
+    pub(super) fn set_answers_aside(&mut self) -> AnswersAside {
+        let aside = AnswersAside {
+            cache: self.admission_answered.take(),
+            #[cfg(debug_assertions)]
+            track: self.admission_answered_track.take(),
+            stamp: self.observers.answers,
+        };
+        self.observers.answers = next_stamp();
+        aside
+    }
+
+    /// Takes up again what [`Self::set_answers_aside`] kept.
+    pub(super) fn put_answers_back(&mut self, aside: AnswersAside) {
+        self.admission_answered = aside.cache;
+        #[cfg(debug_assertions)]
+        {
+            self.admission_answered_track = aside.track;
+        }
+        self.observers.answers = aside.stamp;
+    }
+
+    /// Whether the requirement under test repeats one that is being tested,
+    /// whose answers are kept by the candidates left out (GEN-16d).
+    pub(super) fn in_repeat(&self) -> bool {
+        self.repeat_set().is_some()
     }
 
     /// Ends admission and restores the enclosing test and answer cache.

@@ -7,6 +7,7 @@
 use super::Written;
 use super::forms::tagged_side;
 use crate::body::{Term, TokenSite, terms::Literal, walk};
+use crate::near_names::{among_names, among_unwritten};
 use hgl_diagnostics::{Category, Location};
 use hgl_lexer::literal::decode_string;
 
@@ -200,16 +201,22 @@ impl<'a> Typer<'a> {
             "value" => true,
             "error" => false,
             other => {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    at,
-                    format!(
-                        "`{}` has no `{other}`: a result has `.value` and `.error`",
-                        base.ty
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::MEMBER_UNKNOWN,
+                        at,
+                        format!(
+                            "`{}` has no `{other}`: a result has `.value` and `.error`",
+                            base.ty
+                        ),
+                        "ERR-3",
+                    )
+                    .seeking(
+                        other,
+                        among_names("a result", "a property", ["value", "error"]),
                     ),
-                    "ERR-3",
-                ));
+                );
                 return (ExprKind::Unread, Type::Unknown);
             }
         };
@@ -262,15 +269,21 @@ impl<'a> Typer<'a> {
             "code" => (ErrorPart::Code, nullable(Type::Scalar(Scalar::Str))),
             "context" => (ErrorPart::Context, nullable(Type::ErrorContext)),
             other => {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    at,
-                    format!(
-                        "an `error` has no `{other}`: it has `.message`, `.code` and `.context`"
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::MEMBER_UNKNOWN,
+                        at,
+                        format!(
+                            "an `error` has no `{other}`: it has `.message`, `.code` and `.context`"
+                        ),
+                        "ERR-4",
+                    )
+                    .seeking(
+                        other,
+                        among_names("an `error`", "a property", ["message", "code", "context"]),
                     ),
-                    "ERR-4",
-                ));
+                );
                 return (ExprKind::Unread, Type::Unknown);
             }
         };
@@ -296,16 +309,26 @@ impl<'a> Typer<'a> {
             "phase" => (ErrorPart::Phase, Type::Scalar(Scalar::Str)),
             "evaluation_time" => (ErrorPart::EvaluationTime, Type::Scalar(Scalar::Datetime)),
             other => {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    at,
-                    format!(
-                        "an error's context has no `{other}`: it has `.node`, `.phase` and \
-                         `.evaluation_time`"
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::MEMBER_UNKNOWN,
+                        at,
+                        format!(
+                            "an error's context has no `{other}`: it has `.node`, `.phase` and \
+                             `.evaluation_time`"
+                        ),
+                        "ERR-4",
+                    )
+                    .seeking(
+                        other,
+                        among_names(
+                            "an error's context",
+                            "a property",
+                            ["node", "phase", "evaluation_time"],
+                        ),
                     ),
-                    "ERR-4",
-                ));
+                );
                 return (ExprKind::Unread, Type::Unknown);
             }
         };
@@ -344,13 +367,20 @@ impl<'a> Typer<'a> {
                 "message" => (&mut message, &text, message_place),
                 "code" => (&mut code, &optional, code_place),
                 other => {
-                    self.results.diagnostics.emit(error(
-                        Category::Name,
-                        codes::ARGUMENT_UNKNOWN,
-                        Location::new(self.env.file, label.span),
-                        format!("`error` takes `message` and `code`, and no `{other}`"),
-                        "ERR-4",
-                    ));
+                    let call = (node.owner, node.used);
+                    self.results.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::ARGUMENT_UNKNOWN,
+                            Location::new(self.env.file, label.span),
+                            format!("`error` takes `message` and `code`, and no `{other}`"),
+                            "ERR-4",
+                        )
+                        .seeking(
+                            other,
+                            among_unwritten("`error`", "a parameter", ["message", "code"], call),
+                        ),
+                    );
                     self.expression_use(value, Some(&Type::Unknown));
                     continue;
                 }
@@ -547,13 +577,19 @@ impl<'a> Typer<'a> {
                 (false, Type::Unknown)
             }
             (other, _) => {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    at,
-                    format!("a capture has no `{other}`: it is read through `.value` and `.error`"),
-                    "ERR-7",
-                ));
+                let names = ["value", "error"];
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::MEMBER_UNKNOWN,
+                        at,
+                        format!(
+                            "a capture has no `{other}`: it is read through `.value` and `.error`"
+                        ),
+                        "ERR-7",
+                    )
+                    .seeking(other, among_names("a capture", "a property", names)),
+                );
                 return (ExprKind::Unread, Type::Unknown);
             }
         };

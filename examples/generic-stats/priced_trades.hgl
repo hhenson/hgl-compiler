@@ -50,6 +50,27 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert agreed.lots == 10
 }
 
+# GEN-8, UNIT-13: a whole quote is part of the trade's type.
+/** A trade done at an opening quote, which its type holds. */
+struct OpeningTrade<const opening: Quote> { lots: i64 }
+
+/** What a trade at an opening quote costs, in minor units. */
+const fn opening_cost<const opening: Quote>(trade: OpeningTrade<opening>) -> i64 =>
+    opening.price.minor * trade.lots
+
+# GEN-2, GEN-13a: the fee has the type that T is given.
+/** Lots that carry a fee for each, in the number type of the lots. */
+struct FeeTrade<T, const fee: T> { lots: T }
+
+/** The fee due on fractional lots. */
+const fn fee_due<const fee: f64>(trade: FeeTrade<f64, fee>) -> f64 => trade.lots * fee
+
+test the_type_of_a_trade_fixes_its_quote_and_its_fee {
+    let trade = OpeningTrade<NORTH_OPEN>(lots: 10)
+    assert opening_cost(trade) == 1500
+    assert fee_due(FeeTrade<f64, 2>(lots: 2.5)) == 5.0
+}
+
 /** Apply a calculation to prices given by the names of its inputs. */
 operator from_prices<...Ps>(
     calculate: const fn(...{Ps}) -> i64,

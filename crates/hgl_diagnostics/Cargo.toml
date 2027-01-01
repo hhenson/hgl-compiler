@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 hgl_source.workspace = true
 codespan-reporting.workspace = true
+strsim.workspace = true
 
 [lints]
 workspace = true
