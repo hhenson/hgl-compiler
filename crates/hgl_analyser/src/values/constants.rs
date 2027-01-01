@@ -32,7 +32,7 @@ use crate::constant::{
 };
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
-use crate::program::{Binding, Declaration, Program};
+use crate::program::{Binding, Declaration, DeclarationKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
     Parameter, Scalar, Signature, Type,
@@ -1024,14 +1024,50 @@ impl<'a> Typer<'a> {
         };
         // GEN-2d: nothing that the caller is given is in the default's scope.
         let expected = expected.filter(|expected| whole(expected));
-        let value = self
-            .typed_in_scope(default, expected, &|_| None, &[])
-            .and_then(|read| crate::constant::fit(read, expected, self.env.program))
-            .unwrap_or(ConstantValue::Unknown);
+        let fit = |read| crate::constant::fit(read, expected, self.env.program);
+        let value = match self.typed_in_scope(default, expected, &|_| None, &[]) {
+            Err(Fault::NotConstant) if declaration.kind == DeclarationKind::Struct => self
+                .computed_struct_default(declaration, default, expected)
+                .and_then(fit)
+                .ok()
+                .filter(crate::constant::worked_out),
+            read => read.and_then(fit).ok(),
+        }
+        .unwrap_or(ConstantValue::Unknown);
         Some(Constant {
             text: default.text().trim().to_owned(),
             value,
         })
+    }
+
+    /// GEN-2d.8: what `default` of the struct `declaration` comes to where a
+    /// value function computes it. A type that leaves the argument out has the
+    /// candidates that the declaration sees, and a construction has the same
+    /// value: a test's own candidates do not change it (TST-1).
+    fn computed_struct_default(
+        &self,
+        declaration: &Declaration,
+        default: Written<'_>,
+        expected: Option<&Type>,
+    ) -> Result<Typed, Fault> {
+        let program = self.env.program;
+        let module = program.module_of(default.owner).ok_or(Fault::NotConstant)?;
+        let constants = Constants::default();
+        constants.see(crate::TestCandidateScope::of(
+            program,
+            module,
+            declaration.test_only,
+        ));
+        let scope = Scope {
+            program,
+            file: default.at().file,
+            parameter: &|_| None,
+            arguments: &[],
+            type_packs: &[],
+            present: &[],
+            constants: &constants,
+        };
+        crate::constant::computed((default.owner, default.used), expected, &scope)
     }
 
     /// Why the constant read as `read` at `node` is no compile-time constant this

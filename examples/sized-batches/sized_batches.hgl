@@ -365,6 +365,15 @@ test a_batch_size_is_computed_from_the_venues {
     assert backup[3] == 1.0
 }
 
+/** One slot's readings: by default, as many as the venues send (GEN-2d). */
+struct SlotReadings<const N: i64 = readings_for(VENUES)> { values: list<f64, N> }
+const fn slot_mean(slot: SlotReadings) -> f64 => mean(slot.values)
+
+test a_slot_holds_the_readings_of_every_venue {
+    assert slot_mean(SlotReadings(values: [1.0, 2.0, 3.0, 6.0])) == 3.0
+    assert slot_mean(SlotReadings(values: flat_batch<readings_for(VENUES)>(2.5))) == 2.5
+}
+
 # GEN-14c: the first `>` closes the list, so the `<` in `VENUES<3` compares.
 /** Label a desk's report. `single` is settled as the program is compiled. */
 const fn report_label<const single: bool>() -> str =>

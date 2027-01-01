@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::values::fit::{display_sized_type, unsized_at_sized_pattern};
+use crate::values::shared_packs::{fixed_inputs, key_name};
 use crate::values::unification::whole_parameter;
 
 impl<'a> Typer<'a> {
@@ -133,22 +134,23 @@ impl<'a> Typer<'a> {
             .written_pack
             .as_ref()
             .filter(|pack| pack.parameter == index);
-        let entries: Vec<_> = arguments
+        let given: Vec<_> = arguments
             .iter()
             .filter(|argument| argument.parameter == Some(slot))
+            .collect();
+        let names: Vec<_> = given
+            .iter()
+            .map(|argument| argument.pack.as_ref().and_then(key_name))
+            .collect();
+        let inputs = fixed_inputs(&read.read.value_prefixes, index, &names);
+        let entries: Vec<_> = given
+            .into_iter()
+            .zip(inputs)
             .enumerate()
-            .map(|(position, argument)| {
+            .map(|(position, (argument, input))| {
                 // GEN-17, TYPE-9, TYPE-10, TYPE-12: a fitted
                 // expression can keep its own type at a fixed input.
-                let fixed = written
-                    .and_then(|pack| pack.types.get(position))
-                    .or_else(|| {
-                        crate::values::shared_packs::fixed_input(
-                            &read.read.value_prefixes,
-                            index,
-                            position,
-                        )
-                    });
+                let fixed = written.and_then(|pack| pack.types.get(position)).or(input);
                 let ty = if let Some(ty) = fixed {
                     ty.clone()
                 } else {
