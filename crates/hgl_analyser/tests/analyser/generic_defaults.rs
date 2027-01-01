@@ -1383,3 +1383,24 @@ fn a_struct_default_that_a_call_computes_is_its_value() {
         );
     }
 }
+
+/// GEN-2d.8, TST-1 (#5324): a struct's default has the value its declaration
+/// gives it, where a test that declares a candidate of its own names the
+/// struct bare and where it constructs one.
+#[test]
+fn a_tests_candidate_does_not_change_a_struct_default() {
+    let checked = module(concat!(
+        "operator kind<T>(value: T) -> i64\n",
+        "impl const fn kind(value: any) -> i64 => 3\n",
+        "struct G<const n: i64 = kind(7)> { v: i64 }\n",
+        "const fn bare(x: G) -> G<3> => x\n",
+        "test t {\n",
+        "    impl const fn kind(value: i64) -> i64 => 1\n",
+        "    let made = G(v: 1)\n",
+        "    let named: G = made\n",
+        "    let three: G<3> = named\n",
+        "    assert bare(three).v == 1\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}

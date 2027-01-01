@@ -114,18 +114,6 @@ impl<'a> BareReaders<'a> {
         self.start(declaration, &self.empty, test_candidates, diagnostics)
     }
 
-    /// [`Self::scoped_reader`] with the generic parameters of `signature` in
-    /// scope.
-    pub(super) fn scoped_signature_reader<'r>(
-        &'r self,
-        declaration: &'r Declaration,
-        signature: &'r Signature,
-        test_candidates: Option<crate::TestCandidateScope>,
-        diagnostics: &'r mut Diagnostics,
-    ) -> super::Typer<'r> {
-        self.start(declaration, signature, test_candidates, diagnostics)
-    }
-
     fn start<'r>(
         &'r self,
         declaration: &'r Declaration,

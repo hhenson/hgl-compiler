@@ -1471,3 +1471,17 @@ fn an_equality_of_abstract_constants_is_not_guessed_in_a_type() {
         );
     }
 }
+
+/// TYPE-6, UNIT-13 (#5324): a struct whose field applies it to ever more
+/// arguments has no last type to compare. Asking ends, and the program gets
+/// its reports.
+#[test]
+fn an_equality_of_an_endless_struct_ends() {
+    let checked = module(concat!(
+        "struct Grow<const n: i64> { children: list<atomic<Grow<n + 1>>> }\n",
+        "struct F<const b: bool> { z: i64 = 0 }\n",
+        "const A: Grow<0> = Grow<0>(children: [])\n",
+        "const fn same(x: F<(A == A)>) -> F<true> => x\n",
+    ));
+    assert!(!checked.summary().is_empty());
+}

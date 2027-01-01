@@ -47,7 +47,7 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::substitute_within;
-use crate::type_facts::{plain_value_type, symbolic, temporal_type};
+use crate::type_facts::{held_value, plain_value_type, symbolic, temporal_type};
 use crate::types::{
     Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
 };
@@ -379,13 +379,7 @@ fn names_a_local(at: At, program: &Program) -> bool {
 }
 
 fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
-    // The steps, the outermost first: the last is the first to take.
-    let mut steps = Vec::new();
-    let mut base = at;
-    while let Some((inner, step)) = step(base, scope)? {
-        steps.push(step);
-        base = inner;
-    }
+    let (base, mut steps) = read_steps(at, scope)?;
     if !matches!(base.form(), WrittenForm::Name | WrittenForm::NamedType) {
         return Err(Fault::NotConstant);
     }
@@ -393,7 +387,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let root = name(base, scope)?;
     // ERR-9: an index whose evaluation fails, `XS[XS[9]]`, fails the read.
     if steps.iter().any(Step::fails) {
-        let ty = type_of_read(declared(base, scope), &mut steps, scope).map(|(ty, _)| ty);
+        let ty = type_of_steps(base, &mut steps, scope).map(|(ty, _)| ty);
         return Ok(Typed {
             failed: true,
             ..Typed::unevaluated(ty)
@@ -405,8 +399,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .iter()
         .any(|step| matches!(step, Step::Entry(key) if key.needs_offset));
     // A part whose type is not known here cannot be held to its place's.
-    let (ty, place) =
-        type_of_read(declared(base, scope), &mut steps, scope).ok_or(Fault::NotConstant)?;
+    let (ty, place) = type_of_steps(base, &mut steps, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
         return Err(Fault::NotConstant);
     }
@@ -506,40 +499,40 @@ fn type_of_read<'s>(
 /// (TYPE-4, EXPR-7). `None` where `at` reads none of a constant or of a
 /// generic value parameter, and where the type is not told here.
 pub(super) fn type_of_part(at: At, scope: &Scope) -> Option<Type> {
-    let mut steps = Vec::new();
-    let mut base = at;
-    while let Some((inner, step)) = step(base, scope).ok()? {
-        steps.push(step);
-        base = inner;
-    }
+    let (base, mut steps) = read_steps(at, scope).ok()?;
     if steps.is_empty() || !matches!(base.form(), WrittenForm::Name | WrittenForm::NamedType) {
         return None;
     }
-    let (ty, _) = type_of_read(declared(base, scope), &mut steps, scope)?;
+    let (ty, _) = type_of_steps(base, &mut steps, scope)?;
     (!names_parameter(&ty)).then_some(ty)
 }
 
-/// TYPE-9: the type that a constant's field of the type `ty` is compared as:
-/// each `atomic<T>` in it, in a collection too, is its T.
-fn ordinary(ty: Type) -> Type {
-    let inside = |ty: Box<Type>| Box::new(ordinary(*ty));
-    match ty {
-        Type::Atomic(payload) => ordinary(*payload),
-        Type::Nullable(payload) => match ordinary(*payload) {
-            optional @ Type::Nullable(_) => optional,
-            payload => Type::Nullable(Box::new(payload)),
-        },
-        Type::List { element, size } => Type::List {
-            element: inside(element),
-            size,
-        },
-        Type::Dict { key, value } => Type::Dict {
-            key,
-            value: inside(value),
-        },
-        Type::Tuple(entries) => Type::Tuple(entries.into_iter().map(ordinary).collect()),
-        ty => ty,
+/// What the read `at` takes its part from, and the steps it takes, the
+/// outermost first: the last is the first to take. No step where `at` reads no
+/// part.
+fn read_steps<'b>(at: At<'b>, scope: &Scope) -> Result<(At<'b>, Vec<Step>), Fault> {
+    let mut steps = Vec::new();
+    let mut base = at;
+    while let Some((inner, step)) = step(base, scope)? {
+        steps.push(step);
+        base = inner;
     }
+    Ok((base, steps))
+}
+
+/// [`type_of_read`] from the type that `base`, a constant or a generic value
+/// parameter, is declared with.
+fn type_of_steps<'s>(
+    base: At<'s>,
+    steps: &mut [Step],
+    scope: &Scope<'s>,
+) -> Option<(Type, Option<Place<'s>>)> {
+    type_of_read(declared(base, scope), steps, scope)
+}
+
+/// TYPE-9: the type that a constant's field of the type `ty` is compared as.
+fn ordinary(program: &Program, ty: &Type) -> Type {
+    held_value(program, ty, true, &Type::clone)
 }
 
 /// `value` with each part it reads of a constant that is held by its name
@@ -801,7 +794,9 @@ fn read_struct(
 /// Whether [`compare`] tells how `==` has two constants of the type `ty`
 /// (OPS-2), at every depth. It compares an abstract struct by the fields of
 /// the parent alone, and the value of an `any` or of a `T?` with no `compare_`
-/// of its type, so a struct that may hold one is not told.
+/// of its type, so a struct that may hold one is not told. TYPE-6: nor is one
+/// whose fields apply it to ever more arguments, `Grow<n + 1>` in `Grow<n>`,
+/// which is only rejected later.
 pub(super) fn compares_every_part(program: &Program, ty: &Type, seen: &mut Vec<Type>) -> bool {
     match ty {
         Type::Nullable(payload) | Type::Set(payload) => plain_value_type(payload),
@@ -821,6 +816,9 @@ pub(super) fn compares_every_part(program: &Program, ty: &Type, seen: &mut Vec<T
             if seen.contains(ty) {
                 return true;
             }
+            if seen.len() == DEPTH {
+                return false;
+            }
             seen.push(ty.clone());
             let of = (*module, *declaration);
             let Detail::Struct(structure) = &program.modules[of.0].details[of.1] else {
@@ -832,8 +830,9 @@ pub(super) fn compares_every_part(program: &Program, ty: &Type, seen: &mut Vec<T
                 .is_some_and(|body| !body.declaration.abstract_struct);
             concrete
                 && structure.members.iter().all(|member| {
-                    member_type(program, of, arguments, &member.name)
-                        .is_some_and(|ty| compares_every_part(program, &ordinary(ty), seen))
+                    member_type(program, of, arguments, &member.name).is_some_and(|ty| {
+                        compares_every_part(program, &ordinary(program, &ty), seen)
+                    })
                 })
         }
         ty => plain_value_type(ty),
@@ -935,7 +934,8 @@ fn equal_fields(
     for member in &structure.members {
         let fields = pair
             .map(|value| ConstantValue::field_of(value, &member.name, ProjectionType::default()));
-        let ty = ordinary(member_type(program, of, arguments, &member.name)?);
+        let ty = member_type(program, of, arguments, &member.name)?;
+        let ty = ordinary(program, &ty);
         let result = compare_part(&ty, [&fields[0], &fields[1]])?;
         match result {
             ConstantValue::Bool(value) => equal &= value,
@@ -1559,18 +1559,11 @@ fn followed(
 /// Whether the expression `at` is a read of a part of a constant that is
 /// declared with the type `ty`.
 fn reads_a_part_of<'s>(at: At<'s>, ty: &Type, scope: &Scope<'s>) -> bool {
-    let mut steps = Vec::new();
-    let mut base = at;
-    while reads_a_part(base) {
-        let Ok(Some((inner, step))) = step(base, scope) else {
-            return false;
-        };
-        steps.push(step);
-        base = inner;
-    }
+    let Ok((base, mut steps)) = read_steps(at, scope) else {
+        return false;
+    };
     names_constant_of(base, scope).is_some()
-        && type_of_read(declared(base, scope), &mut steps, scope)
-            .is_some_and(|(read, _)| read == *ty)
+        && type_of_steps(base, &mut steps, scope).is_some_and(|(read, _)| read == *ty)
 }
 
 /// The value `given` gives the generic value parameter that `at` names.

@@ -2184,3 +2184,41 @@ struct F<const X: f64> { w: i64 }
         assert_eq!(case(&text("3.0")).summary().len(), 1, "{argument}");
     }
 }
+
+/// OPS-14, OPS-2 (#5324): an entry that a comparison of struct constants
+/// selects is taken in an instance only where their fields tell the
+/// comparison. Two that hold an abstract struct can differ in what its parent
+/// does not say, and the entry is then left unread.
+#[test]
+fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
+    for (ty, given, other, instances) in [
+        ("Point", "Point(x: 1)", "Point(x: 2)", 1),
+        (
+            "Holds",
+            "Holds(s: Round(area: 1.0, radius: 2.0))",
+            "Holds(s: Square(area: 1.0, side: 2.0))",
+            0,
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Point {{ x: i64 }}\n\
+             abstract struct Shape {{ area: f64 }}\n\
+             struct Round : Shape {{ radius: f64 }}\n\
+             struct Square : Shape {{ side: f64 }}\n\
+             struct Holds {{ s: Shape }}\n\
+             const GIVEN: {ty} = {given}\n\
+             const OTHER: {ty} = {other}\n\
+             const STEPS: dict<i64, i64> = {{1: 10, 2: 20}}\n\
+             const fn counted<const n: i64>() -> i64 => n\n\
+             const fn step<const at: {ty}>() -> i64 =>\n    \
+             counted<STEPS[(if at == OTHER {{ 1 }} else {{ 2 }})]>()\n\
+             const fn called() -> i64 => step<GIVEN>()\n"
+        ));
+        assert_eq!(
+            specializations(&checked, "counted").len(),
+            instances,
+            "{ty}\n{}",
+            checked.report
+        );
+    }
+}

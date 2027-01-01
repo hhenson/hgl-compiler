@@ -596,35 +596,117 @@ pub(crate) enum ParameterDefaultRead<'a> {
 }
 
 /// TST-1, GEN-2d: the default of the generic value parameter at `slot` of a
-/// function, with each call in it selected among the candidates of `view`.
-/// `None` where it has none, or does not read in that view.
+/// function, with the generic arguments and the type packs that a call gives
+/// the function in place, and each call in it selected among the candidates of
+/// `view`. `None` where it has none, or does not read there.
 pub(crate) fn reread_generic_default(
     program: &Program,
-    (module, declaration): (usize, usize),
+    owner: (usize, usize),
     slot: usize,
+    (arguments, type_packs): (&[Argument], &[TypePackArgument]),
     view: Option<crate::TestCandidateScope>,
 ) -> Option<DefaultExpr> {
-    let unit = &program.modules[module];
-    let declared = &unit.declarations[declaration];
-    let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
+    let unit = &program.modules[owner.0];
+    let Some(Detail::Callable(read)) = unit.details.get(owner.1) else {
         return None;
     };
-    let generic = signature.generics.get(slot)?;
-    let GenericKind::Value(ty) = &generic.kind else {
+    let written = written_generic_default(
+        program,
+        &unit.declarations[owner.1],
+        read.generics.get(slot)?,
+    )?;
+    let map: Vec<_> = (read.generics.iter().map(|generic| generic.at))
+        .zip(arguments)
+        .collect();
+    let signature = super::candidates::in_instance(read, &map);
+    let GenericKind::Value(ty) = &signature.generics[slot].kind else {
         return None;
     };
-    let written = written_generic_default(program, declared, generic)?;
     let expected = (!names_parameter(ty)).then_some(ty);
+    let packs = PackTypes::new(&read.generics, type_packs);
+    let given = Application {
+        arguments,
+        type_packs,
+        view,
+        project: &|ty| packs.project_in_instance(program, ty, &map),
+    };
     let _apart = program.read_apart();
-    let readers = tables::BareReaders::new(program, unit);
     let mut diagnostics = Diagnostics::new();
-    let default = {
-        let mut typer =
-            readers.scoped_signature_reader(declared, signature, view, &mut diagnostics);
+    let place = (owner, &signature, written);
+    let default = read_in_application(program, place, given, &mut diagnostics, |mut typer| {
         let value = typer.expression_use(written, expected);
         typer.take_default(value)
-    };
+    });
     (!diagnostics.has_errors()).then_some(default)
+}
+
+/// What the call that takes a default gives the declaration that writes it.
+struct Application<'a> {
+    arguments: &'a [Argument],
+    type_packs: &'a [TypePackArgument],
+    /// The candidates that the reading sees (TST-1).
+    view: Option<crate::TestCandidateScope>,
+    /// A written type with the arguments and the packs in place.
+    project: &'a dyn Fn(&Type) -> Type,
+}
+
+/// Runs `read` with a reader of the default `initialized` of `owner`, whose
+/// `signature` has the arguments of `given` in place: the types the default
+/// writes, the generic values it names and the packs it reads are the call's.
+fn read_in_application<R>(
+    program: &Program,
+    (owner, signature, initialized): ((usize, usize), &Signature, Written<'_>),
+    given: Application<'_>,
+    diagnostics: &mut Diagnostics,
+    read: impl FnOnce(Typer<'_>) -> R,
+) -> R {
+    let Application {
+        arguments,
+        type_packs,
+        view,
+        project,
+    } = given;
+    let unit = &program.modules[owner.0];
+    let map: Vec<_> = (signature.generics.iter().map(|generic| generic.at))
+        .zip(arguments)
+        .collect();
+    let packs = PackTypes::new(&signature.generics, type_packs);
+    let branches = if type_packs.is_empty() {
+        Vec::new()
+    } else {
+        super::selected_branches(program, initialized.owner)
+    };
+    let projected = tables::project_instance(
+        program,
+        owner.0,
+        tables::Projection::Default(initialized),
+        &map,
+        &packs,
+        &branches,
+        project,
+    );
+    let (written, calls) = projected.tables();
+    let selecting = RefCell::new(Vec::new());
+    let found = Tables {
+        annotations: &written,
+        applications: &calls,
+        selecting: &selecting,
+    };
+    let env = super::Env {
+        inputs: super::InstanceInputs {
+            arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+            guarded_pack_faults: Some(&projected.guarded_pack_faults),
+            // UNIT-7: the types and keys are visible before the values.
+            pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
+                values: &[],
+                types: &packs,
+            }),
+            ..Default::default()
+        },
+        ..super::Env::new(program, unit, &unit.declarations[owner.1], signature, found)
+            .with_test_candidates(view)
+    };
+    read(Typer::from_env(env, found.selecting, diagnostics))
 }
 
 /// UNIT-7: reuse the default's defining scope without any formal arguments.
@@ -707,46 +789,19 @@ pub(crate) fn reread_parameter_default(
         ty,
         ..read.parameters[index].clone()
     }];
-    let packs = PackTypes::new(&signature.generics, type_packs);
-    let branches = if type_packs.is_empty() {
-        Vec::new()
-    } else {
-        super::selected_branches(program, initialized.owner)
-    };
-    let projected = tables::project_instance(
-        program,
-        module,
-        tables::Projection::Default(initialized),
-        &map,
-        &packs,
-        &branches,
+    let given = Application {
+        arguments,
+        type_packs,
+        view,
         project,
-    );
-    let (written, calls) = projected.tables();
-    let selecting = RefCell::new(Vec::new());
-    let found = Tables {
-        annotations: &written,
-        applications: &calls,
-        selecting: &selecting,
     };
-    let env = super::Env {
-        inputs: super::InstanceInputs {
-            arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
-            guarded_pack_faults: Some(&projected.guarded_pack_faults),
-            // UNIT-7: the types and keys are visible before the values.
-            pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
-                values: &[],
-                types: &packs,
-            }),
-            ..Default::default()
-        },
-        ..super::Env::new(program, owner, declared, &signature, found).with_test_candidates(view)
-    };
-    let mut typer = Typer::from_env(env, found.selecting, diagnostics);
-    if lexical {
-        typer.modes.enter_lexical_defaults();
-    }
-    typer.defaults().pop().flatten()
+    let place = ((module, declaration), &signature, initialized);
+    read_in_application(program, place, given, diagnostics, |mut typer| {
+        if lexical {
+            typer.modes.enter_lexical_defaults();
+        }
+        typer.defaults().pop().flatten()
+    })
 }
 
 /// A field's default for its struct's arguments.

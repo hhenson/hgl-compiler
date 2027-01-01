@@ -2352,3 +2352,30 @@ fn a_generic_default_that_needs_itself_through_a_tests_candidate_is_reported() {
         assert!(ends.summary().is_empty(), "{declared}\n{}", ends.report);
     }
 }
+
+/// GEN-2d, GEN-7, TST-1 (#5324): what a generic default selects in the tests'
+/// view is what the types of each call say. The test's candidate takes an
+/// `i64`, so only the default that reads one needs itself.
+#[test]
+fn a_generic_default_needs_itself_for_the_types_of_its_call() {
+    let found = |asserted: &str| {
+        module(&format!(
+            "{KIND}const fn taken<T, const x: T, const k: i64 = kind(x)>() -> i64 => k\n\
+             test t {{\n    \
+             impl const fn kind(value: i64) -> i64 => taken<i64, 1>()\n{asserted}}}\n"
+        ))
+    };
+    let of_bool = "    assert taken<bool, true>() == 0\n";
+    let of_i64 = "    assert taken<i64, 1>() == 1\n";
+    let apart = found(of_bool);
+    assert!(apart.summary().is_empty(), "{}", apart.report);
+    for asserted in [format!("{of_bool}{of_i64}"), format!("{of_i64}{of_bool}")] {
+        let checked = found(&asserted);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:46 name/default.cycle UNIT-8"],
+            "{asserted}\n{}",
+            checked.report
+        );
+    }
+}
