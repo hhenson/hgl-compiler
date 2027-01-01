@@ -16,18 +16,10 @@ every() {
   echo "pr-rust-cases: every case runs: $1" >&2
   exit 0
 }
-if [ "${1:-}" = - ]; then
-  files=$(cat)
-else
-  ref=${HGL_AI_BASE_SHA:-none}
-  [ "$ref" != none ] || every "the build has no base"
-  base=$(git merge-base HEAD "$ref") || every "no merge base with $ref"
-  files=$(git diff --name-only --no-renames "$base" HEAD) || every "no comparison with $base"
-fi
-[ -n "$files" ] || every "no file is changed"
-# The loop is in a subshell: it prints the filters, or `all PATH` and ends.
-cases=$(
-  printf '%s\n' "$files" | while IFS= read -r file; do
+# Prints the filters of the paths on standard input, or `all PATH` and ends. A function, as the
+# sh of macOS (Bash 3.2) reads no `case` like this one inside `$(...)`.
+reached() {
+  while IFS= read -r file; do
     case $file in
       "$generated"/*/*) echo "all $file"; break ;;
       "$generated"/*.rs) name=${file##*/}; echo "tests::generated::${name%.rs}::" ;;
@@ -41,8 +33,18 @@ cases=$(
       runtime/rust/tests/types.rs | runtime/rust/tests/window.rs) ;;
       *) echo "all $file"; break ;;
     esac
-  done | sort -u
-)
+  done
+}
+if [ "${1:-}" = - ]; then
+  files=$(cat)
+else
+  ref=${HGL_AI_BASE_SHA:-none}
+  [ "$ref" != none ] || every "the build has no base"
+  base=$(git merge-base HEAD "$ref") || every "no merge base with $ref"
+  files=$(git diff --name-only --no-renames "$base" HEAD) || every "no comparison with $base"
+fi
+[ -n "$files" ] || every "no file is changed"
+cases=$(printf '%s\n' "$files" | reached | sort -u)
 case $cases in
   all\ * | *"
 all "*) every "$(printf '%s\n' "$cases" | sed -n 's/^all //p') is changed" ;;

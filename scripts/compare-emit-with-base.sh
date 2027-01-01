@@ -40,9 +40,9 @@ report() {
     name=${log##*/}
     name=${name%.log}
     total=$((total + 1))
+    # A program that one of the two refuses may have no directory there.
     text=$(
       diff -I "$wrote" "$log" "$out/new/logs/$name.log"
-      # A program that one of the two refuses may have no directory there.
       if [ -d "$out/base/files/$name" ] && [ -d "$out/new/files/$name" ]; then
         diff -r -I "$wrote" "$out/base/files/$name" "$out/new/files/$name"
       elif [ -d "$out/base/files/$name" ]; then
