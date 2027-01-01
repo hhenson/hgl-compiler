@@ -1610,8 +1610,8 @@ impl const fn o(x: tuple<i64, i64>) -> list<tuple<i64, str>> => []",
 #[test]
 fn a_result_only_pack_takes_what_an_input_pack_leaves() {
     admitted(
-        "operator join<...As, ...Bs>(x: tuple<...As>) -> tuple<...As, ...Bs>
-impl const fn join(x: tuple<i64>) -> tuple<i64, str> => (1, \"a\")",
+        "operator widened_row<...As, ...Bs>(x: tuple<...As>) -> tuple<...As, ...Bs>
+impl const fn widened_row(x: tuple<i64>) -> tuple<i64, str> => (1, \"a\")",
     );
     for (input, given, result) in [
         ("x: tuple<...As>", "(x: tuple<i64>)", "i64, str"),
@@ -1626,21 +1626,21 @@ impl const fn join(x: tuple<i64>) -> tuple<i64, str> => (1, \"a\")",
         ),
     ] {
         admitted(&format!(
-            "operator join<...As, ...Bs>({input}) -> list<tuple<...As, ...Bs>>
-impl const fn join{given} -> list<tuple<{result}>> => []"
+            "operator widened_row<...As, ...Bs>({input}) -> list<tuple<...As, ...Bs>>
+impl const fn widened_row{given} -> list<tuple<{result}>> => []"
         ));
     }
     // The pack that is left can stand first.
     admitted(
-        "operator join<...As, ...Bs>(x: tuple<...As>) -> list<tuple<...Bs, ...As>>
-impl const fn join(x: tuple<i64>) -> list<tuple<str, bool, i64>> => []",
+        "operator widened_row<...As, ...Bs>(x: tuple<...As>) -> list<tuple<...Bs, ...As>>
+impl const fn widened_row(x: tuple<i64>) -> list<tuple<str, bool, i64>> => []",
     );
     // The result keeps the types that the input gives, and the bounds hold.
     for (bounds, result) in [("", "str, str"), ("", ""), ("{1}", "i64, str, str")] {
         refused(
             &format!(
-                "operator join<...As, ...Bs{bounds}>(x: tuple<...As>) -> list<tuple<...As, ...Bs>>
-impl const fn join(x: tuple<i64>) -> list<tuple<{result}>> => []"
+                "operator widened_row<...As, ...Bs{bounds}>(x: tuple<...As>) -> list<tuple<...As, ...Bs>>
+impl const fn widened_row(x: tuple<i64>) -> list<tuple<{result}>> => []"
             ),
             "operator/impl.result",
         );
