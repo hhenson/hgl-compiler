@@ -809,6 +809,40 @@ channel stops<const k: i64, ...Ts{1:*}>(send: Stops<k, ...tuple<Ts, atomic<Pair>
     );
 }
 
+/// GEN-10d, GEN-17a, SVC-41: an index from one end of a pack of unknown
+/// length selects one place there. Fields that need different places have no
+/// common key, and those whose places can be as far from the end have one.
+#[test]
+fn symbolic_pack_keys_select_one_place_at_an_end() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Firsts<const k: i64, H, ...Us> {
+    a: Pick<k, H, atomic<Pair>, ...Us>
+    b: Pick<k, atomic<Pair>, H, ...Us>
+}
+struct Lasts<const k: i64, H, ...Us> {
+    a: Pick<k, ...Us, atomic<Pair>, H>
+    b: Pick<k, ...Us, H, atomic<Pair>>
+}
+struct PassedFirsts<const k: i64, H, ...Us> { inner: Firsts<k, H, ...Us, H> }
+struct PassedLasts<const k: i64, H, ...Us> { inner: Lasts<k, H, H, ...Us> }
+channel firsts<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel lasts<const k: i64, ...Ts{1:*}>(send: Lasts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed_firsts<const k: i64, ...Ts>(send: PassedFirsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel passed_lasts<const k: i64, ...Ts>(send: PassedLasts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel another_key<const j: i64, const k: i64, ...Ts{1:*}>(send: tuple<Pick<j, i64, atomic<Pair>>, Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel twice<const k: i64, ...Ts{1:*}>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>, Pick<k, i64, ...tuple<Ts, atomic<Pair>>, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel outside<const k: i64, ...Ts{1:*}>(send: tuple<Ts[k], Pick<k, ...tuple<Ts, atomic<Pair>>, i64, ...tuple<Ts, atomic<Pair>>>>?) #! local:type/channel.type SVC-41
+channel firsts_head<const k: i64, ...Ts{1:*}>(send: Firsts<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel lasts_head<const k: i64, ...Ts{1:*}>(send: Lasts<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel firsts_beyond<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>, i64>?)
+channel firsts_member<const k: i64, ...Ts{1:*}>(send: Firsts<k, atomic<Pair>, ...Ts>?)
+channel twice_empty<const k: i64, ...Ts>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>, Pick<k, i64, ...tuple<Ts, atomic<Pair>>, ...tuple<Ts, atomic<Pair>>>>?)
+channel same_length<const k: i64, ...As{1:*}, ...Bs{1:*}>(send: tuple<Pick<k, atomic<Pair>, i64, ...tuple<As, atomic<Pair>>>, Pick<k, i64, ...tuple<Bs, atomic<Pair>>>>?)
+"#,
+    );
+}
+
 /// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
 #[test]
 fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
