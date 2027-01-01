@@ -277,3 +277,43 @@ fn a_delta_of_a_nullable_is_written_at_a_part_of_out() {
         .collect();
     assert!(reported.is_empty(), "{reported:?}");
 }
+
+/// TYPE-14, TIME-7 (#5278): a null for a field whose `?` only marks omission
+/// takes the field's value, by its path from `out` or from a dictionary's
+/// entry. A nullable scalar field publishes its null.
+#[test]
+fn a_null_leaves_an_optional_atomic_field_out() {
+    for (result, place, value, from) in [
+        ("Trade", "out.tags", "v", Some("out_, {1}")),
+        ("Trade", "out.tags", "null", Some("out_, {1}")),
+        ("list<Trade>", "out[2].tags", "v", Some("out_, {2, 1}")),
+        (
+            "dict<i64, Trade>",
+            "out[7].tags",
+            "v",
+            Some("::hglrt::out_entry(out_, 7), {1}"),
+        ),
+        ("Trade", "out.note", "null", None),
+    ] {
+        let unit = unit(&format!(
+            "module m\n\
+             struct Trade {{ id: i64\n    tags: atomic<list<i64>>?\n    note: str? }}\n\
+             fn f(v: list<i64>?) -> {result} {{\n    inject out\n    \
+             when {{ {place} = {value} }}\n}}\n"
+        ));
+        assert_eq!(
+            unit.contains("::hglrt::give_or_withdraw("),
+            from.is_some(),
+            "{place} = {value}:\n{unit}"
+        );
+        if let Some(from) = from {
+            let withdrawn = format!("::hglrt::withdraw_part({from}, ");
+            assert!(unit.contains(&withdrawn), "{place} = {value}:\n{unit}");
+            // END-4: only a field with a value is reached.
+            assert!(
+                unit.contains("[&] { if (::hglrt::fn_valid("),
+                "{place} = {value}:\n{unit}"
+            );
+        }
+    }
+}
