@@ -230,12 +230,88 @@ impl<'a> Typer<'a> {
         from_place(public, Some(place), &supplied, &mut request.found);
     }
 
+    /// EXPR-5, FN-17: reads once each argument that is itself a call, where the
+    /// operator takes a function. What selects the function is learned from
+    /// readings of its siblings that are taken back, and a call among them would
+    /// be read for each, several times more at each level that such calls nest.
+    /// One that has its whole type with nothing expected of it is given that
+    /// type in every trial, as an entry of a spread is. A call of a generic
+    /// function is left out, for its place can decide its arguments (GEN-2). One
+    /// whose type stays open is read again with the others, and counted.
+    fn read_called_operands(&mut self, request: &mut PublicRequest<'_, 'a>) {
+        let public = request.call.public;
+        // GEN-8: a written pack gives its entries their types. CTRL-10: a block
+        // may assign what another argument reads, so all keep their order.
+        if request.call.replay.is_some()
+            || request.pack.is_some()
+            || !(public.parameters.iter())
+                .any(|parameter| matches!(parameter.ty, Type::Function(_)))
+            || (request.operands.iter())
+                .any(|(_, node, _)| crate::values::operands::has_ordered_block(node))
+        {
+            return;
+        }
+        for (key, node, ready) in &mut request.operands {
+            if ready.is_some()
+                || public_function(public, key).is_some()
+                || !self.calls_by_own_types(node)
+            {
+                continue;
+            }
+            let mark = self.mark();
+            let given = self.give(key.clone(), node.clone());
+            let stands = !given.by_place
+                && given.alone.is_none()
+                && whole(given.ty())
+                && !open(given.ty())
+                && !matches!(given.ty(), Type::Function(_));
+            // ERR-9: one that is rejected stands with its report, for no other
+            // reading says more, and the call around it is then not judged.
+            if stands
+                || self.results.diagnostics.len() != mark.results.diagnostics
+                || self.reported_within(node)
+            {
+                *ready = Some(given.value);
+                continue;
+            }
+            // `give` has counted one that it took back (`retried`).
+            let counted = given.retried;
+            self.take_back(mark, false);
+            if !counted && !self.may_reread() {
+                // The spent allowance is reported, and nothing reads it again.
+                let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+                *ready = Some(unread);
+            }
+        }
+    }
+
+    /// Whether `node` calls, by its name, an operator or a function with no
+    /// generic parameters: its arguments say what its result is.
+    fn calls_by_own_types(&self, node: &SourceUse) -> bool {
+        let Some(callee) = node.ungrouped().callee() else {
+            return false;
+        };
+        if !callee.is_name() || self.source_local(&callee).is_some() {
+            return false;
+        }
+        self.named_declarations(&callee)
+            .is_some_and(|(module, declarations)| {
+                let module = &self.env.program.modules[module];
+                declarations.iter().all(|&index| {
+                    module.declarations[index].kind == DeclarationKind::Operator
+                        || matches!(&module.details[index], Detail::Callable(signature)
+                            if signature.generics.is_empty())
+                })
+            })
+    }
+
     /// Reads the arguments of a named call in source order, against what
     /// the operator's public signature says of them.
     pub(super) fn read_operator_operands(
         &mut self,
         request: &mut PublicRequest<'_, 'a>,
     ) -> Vec<Given> {
+        self.read_called_operands(request);
         self.settle_atomic_place(request);
         let public = request.call.public;
         let operands: Vec<_> = request

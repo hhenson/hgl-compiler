@@ -1,6 +1,7 @@
 //! Checks of the whole analysis over the body tree (#1437), and the inputs of the
 //! analyser's other unit tests.
 
+mod nesting;
 #[path = "../../../hgl_program/src/body/tests/inputs.rs"]
 mod test_inputs;
 use crate::obligations::ObligationReads;
@@ -10,7 +11,7 @@ use test_inputs::{built, parsed};
 
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostics, Location};
+use hgl_diagnostics::{Code, Diagnostics, Location, Severity};
 use hgl_lexer::lex;
 use hgl_parser::{Entry, HasSpan, Limits, parse};
 use hgl_source::{SourceMap, Span};
@@ -968,6 +969,48 @@ fn selections_for_constants_grow_no_faster_than_the_program() {
     grows_evenly("uses", [constant_work(3, 0), once, more]);
     // More uses of the same types select nothing more.
     assert_eq!(more.selected, once.selected);
+}
+
+/// EXPR-5, EXPR-9, FN-8, FN-17 (#5298): what nests is not read again at each
+/// level, and neither is a call that is rejected. Four more levels may cost a few
+/// times what the four before them do, as the work at one level can grow with
+/// its depth. Two readings at each level would cost 16 times as much.
+#[test]
+fn readings_do_not_multiply_with_nesting() {
+    use crate::values::READS;
+
+    let dependent = nesting::dependent_calls("i64");
+    let mapped = "fn same(x: i64) -> i64 { when { return x } }\n\
+         fn nested(d: dict<str, i64>, x: i64) -> dict<str, i64> => NESTED\n";
+    let map = "map(same, HELD)";
+    for (text, level, innermost, rejected) in [
+        (dependent.as_str(), "pick(taken, 1, HELD)", "x", None),
+        (nesting::LATE_VALUE, "{1: HELD}", "late", None),
+        (mapped, map, "d", None),
+        // A name that is not defined, and a value that `map` cannot split (MAP-3).
+        (mapped, map, "missing", Some(codes::NAME_UNKNOWN)),
+        (mapped, map, "x", Some(codes::OPERATOR_NO_CANDIDATE)),
+    ] {
+        // The readings of Core are in each count.
+        let [first, second, third] = [12, 16, 20].map(|depth| {
+            let text = nesting::nested(text, (level, innermost), depth);
+            let (diagnostics, reads) = analyse_with_core(&text, || READS.set(0), || READS.get());
+            // No other error stands for the fault, a spent allowance least of all:
+            // it would end the readings early.
+            let mut errors: Vec<_> = (diagnostics.as_slice().iter())
+                .filter(|report| report.severity == Severity::Error)
+                .map(|report| report.code.as_str())
+                .collect();
+            errors.dedup();
+            assert_eq!(errors, Vec::from_iter(rejected), "{text}{diagnostics:?}");
+            reads
+        });
+        assert!(
+            second > first && third - second <= 4 * (second - first),
+            "{level} around {innermost}: {first}, {second} and {third} readings \
+             at 12, 16 and 20 levels"
+        );
+    }
 }
 
 /// OPS-12: a comparison that finds no candidate is not kept, so that a later

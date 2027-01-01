@@ -3230,7 +3230,7 @@ fn placed_tails(node: &SourceUse) -> Vec<SourceUse> {
 /// though it has one alone: the entries of an aggregate take theirs from it,
 /// a generic value function or struct its arguments through the result, and
 /// an operator's call the operands that do so themselves.
-fn reads_by_place(program: &Program, node: &SourceUse) -> bool {
+pub(super) fn reads_by_place(program: &Program, node: &SourceUse) -> bool {
     let node = node.ungrouped();
     if node.view().aggregate().is_some() {
         return true;
