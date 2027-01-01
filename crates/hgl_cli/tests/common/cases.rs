@@ -38,6 +38,7 @@ pub fn check_results(root: &Path, report: &Path, suite: Suite, only: &[&Path]) -
         integration,
     )
     .into_iter()
+    .map(|(kind, site)| (kind, site.place))
     .collect();
     if !only.is_empty() {
         let selected: HashSet<_> = only.iter().map(|path| path.to_string_lossy()).collect();
