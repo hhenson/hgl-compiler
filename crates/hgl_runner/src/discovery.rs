@@ -641,7 +641,7 @@ impl Discovery {
 /// that starts no later, and a binary search finds it.
 #[derive(Default)]
 pub(crate) struct Places {
-    /// Each file's places, ascending.
+    /// Each file's places, ascending. A file with none is not listed.
     by_file: HashMap<FileId, Vec<Span>>,
     /// The places that lookups read, on any thread.
     #[cfg(test)]
@@ -653,6 +653,9 @@ impl Places {
     fn new(files: impl IntoIterator<Item = (FileId, Vec<Span>)>) -> Places {
         let mut places = Places::default();
         for (file, mut spans) in files {
+            if spans.is_empty() {
+                continue;
+            }
             spans.sort_unstable_by_key(|span| span.start);
             debug_assert!(spans.windows(2).all(|pair| pair[0].end <= pair[1].start));
             places.by_file.insert(file, spans);
@@ -824,7 +827,8 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::on_threads;
+    use super::{Discovery, on_threads, surviving_examples};
+    use crate::test_support::Parsed;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The work of a queue of `count` items, each doubled, in order.
@@ -843,6 +847,31 @@ mod tests {
         let mut done = on_threads(threads, stack, &work);
         done.sort_unstable();
         done
+    }
+
+    /// TST-24: a file with no example of a surviving declaration is not in
+    /// the index, so the diagnostics of a case are not copied to be parted.
+    #[test]
+    fn a_file_with_no_surviving_example_is_not_indexed() {
+        let example = "/** One.\n\nExamples:\n    ```hgl\n    assert true\n    ```\n*/\n";
+        let owned = format!(
+            "module m\n# expect-error(type, \"type.mismatch\")\n\
+             {example}const fn owned() -> i64 => \"text\"\n"
+        );
+        let kept = "const fn kept() -> i64 => 1\n";
+        for (text, examples, indexed) in [
+            (format!("{owned}{kept}"), 1, 0),
+            (format!("{owned}{example}{kept}"), 2, 1),
+        ] {
+            let parsed = Parsed::of(&text);
+            assert!(parsed.front_end.is_empty(), "{:?}", parsed.front_end);
+            assert_eq!(parsed.files[0].examples.len(), examples, "{text}");
+            let discovery = Discovery::of(&parsed.sources, &parsed.files, &parsed.front_end);
+            assert_eq!(discovery.owning.len(), 1, "{text}");
+            let surviving = discovery.without(&parsed.files, None);
+            let places = surviving_examples(&surviving);
+            assert_eq!(places.by_file.len(), indexed, "{text}");
+        }
     }
 
     #[test]
