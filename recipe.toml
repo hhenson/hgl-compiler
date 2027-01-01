@@ -217,7 +217,8 @@ paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
-    "examples/order-validation/desk_cap.hgl",
+    "docs/cheat-sheet/not_yet_run.hgl", "examples/order-validation/desk_cap.hgl",
+    "examples/positions/README.md",
     "examples/pricing/opening_scale.hgl", "examples/pricing/pricing.hgl",
 ]
 # Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100

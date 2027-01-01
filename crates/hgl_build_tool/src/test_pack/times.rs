@@ -272,9 +272,15 @@ struct Found {
     timed: Vec<Timed>,
     /// The first entry after those that were found.
     next: usize,
-    /// The test whose name was printed, and the last line since then that can
-    /// be its result: the time's place and the entry.
-    open: Option<(String, Option<(Range<u64>, usize)>)>,
+    open: Option<Open>,
+}
+
+/// A test whose name was printed.
+struct Open {
+    name: String,
+    /// The last line since then that can be its result: the time's place and
+    /// the entry.
+    result: Option<(Range<u64>, usize)>,
 }
 
 impl Found {
@@ -282,7 +288,7 @@ impl Found {
     /// the next name, so the last line that fits is the result. A harness
     /// inside the test can have printed one with the same time before.
     fn close(&mut self, entries: &[Timed]) {
-        if let Some((_, Some((cut, at)))) = self.open.take() {
+        if let Some((cut, at)) = self.open.take().and_then(|open| open.result) {
             self.cuts.push(cut);
             self.timed.push(entries[at].clone());
             self.next = at + 1;
@@ -307,10 +313,13 @@ fn find(mut log: impl BufRead, entries: &[Timed]) -> io::Result<Found> {
             let name = String::from_utf8_lossy(&name[1]);
             // Another harness can print names too.
             if entries[found.next..].iter().any(|test| test.name == name)
-                && found.open.as_ref().is_none_or(|(open, _)| *open != name)
+                && found.open.as_ref().is_none_or(|open| open.name != name)
             {
                 found.close(entries);
-                found.open = Some((name.into_owned(), None));
+                found.open = Some(Open {
+                    name: name.into_owned(),
+                    result: None,
+                });
                 whole = time
                     .as_ref()
                     .is_some_and(|time| time[0].len() == text.len() - result);
@@ -324,15 +333,18 @@ fn find(mut log: impl BufRead, entries: &[Timed]) -> io::Result<Found> {
                 left.find(|(_, test)| test.time.as_bytes() == &time[2] && fits(test))
                     .map(|(at, _)| at)
             };
-            let open = found.open.as_ref().map(|(name, _)| name);
+            let open = found.open.as_ref().map(|open| &open.name);
             if let Some(at) = at(&|test| Some(&test.name) == open) {
-                if let Some((_, result)) = &mut found.open {
-                    *result = Some((cut, at));
+                if let Some(open) = &mut found.open {
+                    open.result = Some((cut, at));
                 }
             } else if let Some(at) = at(&|test| is_named(text, &test.name)) {
                 // What a child printed without an end of line stands before it.
                 found.close(entries);
-                found.open = Some((entries[at].name.clone(), Some((cut, at))));
+                found.open = Some(Open {
+                    name: entries[at].name.clone(),
+                    result: Some((cut, at)),
+                });
                 whole = true;
             }
         }
