@@ -30,7 +30,7 @@ use std::cell::RefCell;
 
 /// UNIT-8, FN-19a.3: guards run during typing, before the walk of
 /// completed instances. Use the defaults already checked at declaration.
-struct GuardCalls<'a>(&'a Program);
+pub(super) struct GuardCalls<'a>(pub(super) &'a Program);
 
 impl ValueCalls for GuardCalls<'_> {
     // TYPE-1, TYPE-4: a collection in a guard uses the same concrete
@@ -184,6 +184,12 @@ impl Typer<'_> {
         }
         let signature = self.env.signature;
         let slot = type_pack(self.parameter_pack(pack)?, &signature.generics)?;
+        self.fixed_pack_member(slot, index)
+    }
+
+    /// GEN-17: a constant index keeps its own key even in a symbolic pass.
+    pub(super) fn fixed_pack_member(&self, slot: usize, index: super::Written<'_>) -> Option<Type> {
+        let signature = self.env.signature;
         let value = self.in_this_pass(&self.read_value(index, None).ok()?);
         if !matches!(value, ConstantValue::Str(_) | ConstantValue::Int(_)) {
             return None;
@@ -495,7 +501,7 @@ impl<'a> Typer<'a> {
                 self.source_local(&spread).is_some_and(|local| {
                     matches!(
                         self.flow.bound_packs().get(&self.pack_origin(local)),
-                        Some(BoundPack::Deferred)
+                        Some(BoundPack::Deferred(_))
                     )
                 })
             }

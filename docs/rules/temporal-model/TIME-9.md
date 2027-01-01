@@ -42,7 +42,7 @@ lowering: partial
 
 - `Ask` keeps direct endpoint questions and their ordered inputs. Child paths remain typed (#3556).
 - Says what wakes a node beside its inputs, its scheduler or its alarm (`hgl_lower::nodes::Timer`), and selects a child of a connection as a step of its own (`hgl_lower::wire::children`).
-- A struct field or tuple position of a nullable connection is selected from that connection (`Selector::Payload`), and nothing is read (TYPE-9, #3935, GEN-21h).
+- A struct field, tuple or list position, or dictionary entry of a nullable connection is selected from that connection (`Selector::Payload`), and nothing is read (TYPE-9, #3935, GEN-21h).
 - `hgl_lower::endpoints` orders child selectors in hooks, follows declared types to
   distinguish endpoints from payloads, and identifies optional reads under admission
   and positions for invalidation (TYPE-9, TYPE-11, TYPE-14, END-8, END-11).
@@ -55,6 +55,7 @@ hgraph: partial
   For an alarm, `scheduled()` uses the active inputs on entry (TIME-11).
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
+- A nullable list or dictionary keeps its positions or entries. A graph selects them from the held port. A hook that reads one through null raises `value.null` (`demo.nullable_collections`, #2587, #2351).
 - A nullable struct or tuple has a child for each part. One ticks alone, a published null invalidates each valid child and wakes what reads it with `modified` false, and a value read through the null raises `value.null` (#1605, #3935). Tests: `demo.nullable_children`, `demo.nullable_ports`, `demo.graph_slices`.
 - `valid` and `all_valid` of a list ask each position by its own form: a struct that a
   write reached and that holds no value is not valid (#2081).

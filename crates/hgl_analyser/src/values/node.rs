@@ -122,7 +122,9 @@ impl<'a> Typer<'a> {
             let inputs = self.invalidation_inputs(&values);
             // TYPE-16, END-11: projected keys must share one pool across
             // invalidations, direct writes and delta updates.
-            let keys = std::cell::RefCell::new(super::collection_constants::KeyPool::default());
+            let keys = std::cell::RefCell::new(super::collection_constants::KeyPool::new(
+                super::part_equalities::compare_constants,
+            ));
             // One slot per concrete key throughout this handler analysis,
             // including both arms of a branch and repeated loop passes.
             let slots = std::cell::RefCell::new(HashMap::new());

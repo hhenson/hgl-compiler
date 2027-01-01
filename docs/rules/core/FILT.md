@@ -24,11 +24,11 @@ hgraph: done
 
 ## FILT-5
 
-hgraph: partial
+hgraph: done
 
 - `not_null` of a scalar `T?` and of a `Quote?` passes on each value.
 - A part of a struct published to a null `Quote?` makes that part alone valid (TIME-9, #1605).
-- Left: a `set<T>?`, a `dict<K, V>?` and a `list<T>?`, which the target does not write yet (#2587). Core's cases of these wait in hgl_core#785.
+- `not_null` skips null and resumes with the next set, dictionary or list (`demo.nullable_collections`, #2587).
 
 ## FILT-6
 

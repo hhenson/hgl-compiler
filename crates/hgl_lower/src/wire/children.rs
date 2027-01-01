@@ -22,7 +22,7 @@ use crate::work::{Work, note};
 /// EXPR-7, TIME-9: how a child is identified in its parent.
 #[derive(Debug, Clone)]
 pub enum Selector {
-    /// TYPE-9, TIME-9: the V of a `V?` whose V has parts, a struct or a tuple.
+    /// TYPE-9, TIME-9: the V of a `V?` whose V has parts or members.
     /// V's children are the nullable's own, so this selects them and is no
     /// evaluation: nothing is read, and a null leaves each of them invalid.
     Payload,
@@ -393,11 +393,11 @@ impl Builder<'_, '_> {
     pub(super) fn child(&mut self, value: &Expr) -> Option<Operand> {
         let mut order = Order::default();
         let (base, of, by) = if let Some((base, index, path)) = atomic_entry(value) {
-            let of = self.port(base);
-            if order.include(base) && of.is_ok() {
+            let of = self.member_parent(base);
+            if order.include(self.site, base) && of.is_ok() {
                 bind_expression(&mut self.bound, base);
             }
-            order.include(index);
+            order.include(self.site, index);
             let key_ty = if self.is_connection_expr(index) {
                 index.ty.clone()
             } else {
@@ -446,11 +446,11 @@ impl Builder<'_, '_> {
                 }
                 _ => return None,
             };
-            let of = self.port(base);
-            if order.include(base) && of.is_ok() {
+            let of = self.member_parent(base);
+            if order.include(self.site, base) && of.is_ok() {
                 bind_expression(&mut self.bound, base);
             }
-            order.include(index);
+            order.include(self.site, index);
             let by = match follow {
                 Some(by) => Selector::Followed {
                     source,
@@ -579,7 +579,7 @@ impl Builder<'_, '_> {
                     .iter()
                     .map(|(key, entry)| {
                         let from = self.ordinary(key);
-                        if order.include(key) {
+                        if order.include(self.site, key) {
                             bind_expression(&mut self.bound, key);
                         }
                         (from, self.part(entry, held, &mut order))
@@ -606,7 +606,7 @@ impl Builder<'_, '_> {
             return Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, ty, false));
         }
         let part = self.connection(value, ty);
-        if order.include(value) && part.is_ok() {
+        if order.include(self.site, value) && part.is_ok() {
             bind_expression(&mut self.bound, value);
         }
         part
@@ -631,7 +631,7 @@ impl Builder<'_, '_> {
             let default = applied_field_default(program, declared, &value.ty, ty)
                 .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_FIELD_DEFAULT))?
                 .of_field(ty);
-            order.include(&default);
+            order.include_default(&default);
             // FN-3, TYPE-9: that of an `atomic<V>?` is the constant of its
             // `atomic<V>`, which the field then takes (TYPE-14).
             let taken = match ty {
@@ -713,7 +713,11 @@ impl Builder<'_, '_> {
                         } else {
                             Ok(self.ordinary(index))
                         };
-                        if Order::default().include(index) {
+                        if crate::calls::changes_in_scope(
+                            self.site.program,
+                            self.site.locals,
+                            index,
+                        ) {
                             bind_expression(&mut self.bound, index);
                         }
                         Position::Indexed {
@@ -724,7 +728,11 @@ impl Builder<'_, '_> {
                     }
                     Level::At(index) => {
                         let ordinary = statement::ordinary(&self.here(), index);
-                        if Order::default().include(index) {
+                        if crate::calls::changes_in_scope(
+                            self.site.program,
+                            self.site.locals,
+                            index,
+                        ) {
                             bind_expression(&mut self.bound, index);
                         }
                         Position::At(Box::new(ordinary))

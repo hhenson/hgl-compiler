@@ -78,6 +78,17 @@ test count_only_connected_feeds {
     assert eval feed_count(feeds: null) == []
 }
 
+# TIME-7, TYPE-11. Only the arrivals accepted here enter the second window.
+fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
+    when all_valid(r) && valid(take) { if take { return r } }
+}
+fn accepted_mean(reading: f64, take: bool) -> f64 =>
+    mean_of(accepted_feed(feed(reading), take).kept)
+
+test a_skipped_reading_stays_out_of_the_average {
+    assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
+}
+
 /** How much warmer it is indoors, over every pair of `batches`. */
 const fn mean_gap(batches: list<list<tuple<f64, f64>>>) -> f64 {
     var sum = 0.0

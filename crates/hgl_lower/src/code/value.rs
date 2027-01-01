@@ -5,7 +5,7 @@ use super::{
     Block, Call, Calls, Collection, Compare, Element, Format, Lower, Make, Member, Part, Reads,
     Source,
 };
-use crate::copies::{call_assigns, changes_in};
+use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
@@ -443,11 +443,7 @@ impl Values<'_> {
         // EXPR-2, FN-15. A call may assign, or hold a typed leaf that does.
         let changes = match &kind {
             K::Typed(_) | K::Call(_) | K::Format(_) => {
-                let mut assigns = false;
-                expr.walk(&mut |part| {
-                    assigns |= call_assigns(self.program, self.locals, part, |_| true);
-                });
-                assigns || crate::calls::changes(expr)
+                crate::calls::changes_in_scope(self.program, self.locals, expr)
             }
             K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => false,
             K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {

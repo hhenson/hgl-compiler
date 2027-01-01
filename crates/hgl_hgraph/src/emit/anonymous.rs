@@ -2,8 +2,8 @@
 //! (FN-14, FN-17). Its identity selects code at compile time and only
 //! its ordinary arguments and captures reach the helper it calls.
 
-use hgl_analyser::Signature;
 use hgl_analyser::hir::AnonymousFunction;
+use hgl_analyser::{Signature, Type};
 use hgl_lower::body::Lowering;
 
 use super::Emitter;
@@ -80,6 +80,14 @@ impl Emitter<'_> {
         let mut text = format!("{head}\n{{\n");
         let mut scope = Scope::with_names(self.program, &function.body, local_names);
         scope.window_lists.extend(window_slots.iter().copied());
+        // FN-14, TIME-9. Captures retain their original local kind. A captured
+        // endpoint takes the read flag even when it came from a let.
+        let inputs = function.template.parameters.len();
+        for (slot, parameter) in signature.parameters.iter().enumerate().skip(inputs) {
+            if matches!(parameter.ty, Type::Endpoint(_)) {
+                scope.null_bound.insert(slot);
+            }
+        }
         self.value_body(scope, signature.result.as_ref(), function.at, &mut text)?;
         text.push_str(&self.debug_end(function.at, function.at.span.end, "}\n".to_string()));
         Some(text)

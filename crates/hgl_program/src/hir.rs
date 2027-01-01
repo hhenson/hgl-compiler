@@ -2313,7 +2313,7 @@ pub struct TypePackArgument {
     /// A complete key list supplied by the call while tuple types still
     /// contain a splice marker (GEN-32).
     pub keys_from_arguments: bool,
-    /// GEN-17a: the caller pack that supplies all keys. Its types may
+    /// GEN-17a: the caller pack supplying keys after any fixed inputs. Its types may
     /// already be known from a tuple equality even while the keys depend
     /// on the naming callback. In that case there is no remaining splice.
     pub key_source: Option<Location>,
@@ -2470,7 +2470,9 @@ impl TypePackArgument {
     pub fn known_keys(&self) -> &[PackKey] {
         if let Some(pending) = &self.pending_keys {
             &self.keys[..pending.start.min(self.keys.len())]
-        } else if self.key_source.is_some() {
+        } else if self.key_source.is_some() || self.reflected.is_some() && self.holds_its_source() {
+            // GEN-17a: the reflected prefix ends at the splice even if
+            // a different callback supplies the suffix keys.
             // A named spread may follow explicit arguments (GEN-32).
             let prefix = self
                 .types

@@ -180,7 +180,7 @@ impl Emitter<'_> {
         // modify the source.
         let in_place = matches!(sequence.ty, Type::List { .. } | Type::Dict { .. })
             && !bindings.iter().any(|&local| scope.copies.copied(local))
-            && self.refers(sequence);
+            && self.refers(scope, sequence);
         let source_value = if in_place {
             source
         } else {
@@ -502,12 +502,13 @@ impl Emitter<'_> {
         // holds, no list whose children are endpoints: an index of it
         // reads that ordinary list (`windows`, `expressions`), and is no
         // child of an input of this family's form. TYPE-9: nor is an element
-        // of the list that an atomic holds (`wholes`).
+        // of the list that an atomic holds (`wholes`), nor one of a nullable
+        // list, which a test has proved holds one (`nullables`).
         let input = base.local_read().filter(|local| {
             self.role(*local) == Role::Input
                 && !matches!(
                     scope.body.locals[*local].ty.omission_removed(),
-                    Type::RollingWindow { .. } | Type::Atomic(_)
+                    Type::RollingWindow { .. } | Type::Atomic(_) | Type::Nullable(_)
                 )
         });
         let parent = match (&base.kind, input) {
@@ -521,7 +522,7 @@ impl Emitter<'_> {
         match shape {
             // IDX-2, EXPR-2: C++ leaves argument order open. Hold the
             // selector written first whenever evaluation can be observed.
-            Shape::Growing(_) | Shape::Fixed(..) if self.held_read(base, index) => {
+            Shape::Growing(_) | Shape::Fixed(..) if self.held_read(scope, base, index) => {
                 let held = names::temporary("parent", self.temporary());
                 let at = names::temporary("index", self.temporary());
                 let key_first = key_before_parent(base, index);

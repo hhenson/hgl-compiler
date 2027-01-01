@@ -303,7 +303,7 @@ fn settled_pack_checks_a_written_dependent_list() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:10:42 type/type.mismatch TYPE-10"],
+        ["m.hgl:8:34 type/type.mismatch TYPE-10"],
         "{}",
         checked.report
     );

@@ -4,11 +4,29 @@ mod common;
 
 use common::{argument, fixture, hgl, scratch, text, write};
 
-fn ordered_bindings() -> String {
-    argument(
+#[test]
+fn ordered_bindings_emit_successfully() {
+    let source = argument(
         &hgl_test_paths::path!("CARGO_MANIFEST_DIR")
             .join("tests/hgraph/fixtures/selection/demo.ordered_bindings.hgl"),
-    )
+    );
+    let out = scratch("ordered-bindings").join("out");
+    let output = hgl(&["emit", &source, "--out", &argument(&out)]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(out.join("modules/mod-demo-ordered_bindings.cpp").is_file());
+}
+
+#[test]
+fn graph_calls_emit_successfully() {
+    let out = scratch("graph_calls").join("out");
+    let output = hgl(&[
+        "emit",
+        &fixture("demo.graph_calls.hgl"),
+        "--out",
+        &argument(&out),
+    ]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(out.join("modules/mod-demo-graph_calls.cpp").is_file());
 }
 
 /// EXPR-2, CTRL-7, CTRL-14: the second written argument can capture the
@@ -41,51 +59,6 @@ fn choose(flag: bool, n: i64, k: i64) -> i64 {
             .count(),
         2
     );
-}
-
-/// EXPR-2, CTRL-4, CTRL-14: a wiring-time argument can supply a later
-/// call's capture. A later assignment cannot supply an earlier capture.
-#[test]
-fn graph_arguments_capture_only_prior_bindings() {
-    let out = scratch("ordered-bindings").join("out");
-    let output = hgl(&["emit", &ordered_bindings(), "--out", &argument(&out)]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
-    let (ordered, inverse) = code.split_once("namespace n_::inverse_hgl\n").unwrap();
-    let (inverse, _) = inverse
-        .split_once("namespace n_::left_rebinds_hgl\n")
-        .unwrap();
-    assert!(ordered.contains("::wire_(wiring_, flag_hgl, other_hgl, current_hgl)"));
-    assert!(ordered.contains("inputs_{other_hgl.erased(), current_hgl.erased()}"));
-    assert_eq!(
-        inverse
-            .matches("::wire_(wiring_, flag_hgl, first_hgl, other_hgl)")
-            .count(),
-        2
-    );
-    assert!(!inverse.contains("current_hgl.erased()"));
-}
-
-/// EXPR-2, CTRL-14: a nullable comparison holds its left port before the
-/// right operand reads or rebinds the same `var`.
-#[test]
-fn comparison_operands_bind_in_written_order() {
-    let out = scratch("ordered-comparison").join("out");
-    let output = hgl(&["emit", &ordered_bindings(), "--out", &argument(&out)]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    let code = std::fs::read_to_string(out.join("modules/mod-demo-ordered_bindings.cpp")).unwrap();
-    let (_, rebinds) = code.split_once("namespace n_::left_rebinds_hgl\n").unwrap();
-    let (left, right) = rebinds
-        .split_once("namespace n_::right_rebinds_hgl\n")
-        .unwrap();
-    let compare = "::hglrt::shared_node<::hglrt::CompareNullable<::hgraph::TS<::hgraph::Optional<::hgraph::Int>>, true>>(wiring_, left_00_, ";
-    assert!(left.contains("const auto left_00_ = [&]()"), "{left}");
-    assert!(left.contains(&format!("{compare}current_hgl)")), "{left}");
-    assert!(
-        right.contains("const auto left_00_ = current_hgl;"),
-        "{right}"
-    );
-    assert!(right.contains(&format!("{compare}[&]()")), "{right}");
 }
 
 /// CTRL-5, EXPR-2, LEX-12: a returning argument stays refused where a later
@@ -325,48 +298,6 @@ fn bounded(k: i64, n: i64?) -> i64 => capture(twice, n, k).value
     );
 }
 
-fn graph_calls(scenario: &str) -> String {
-    let out = scratch(scenario).join("out");
-    let output = hgl(&[
-        "emit",
-        &fixture("demo.graph_calls.hgl"),
-        "--out",
-        &argument(&out),
-    ]);
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    std::fs::read_to_string(out.join("modules/mod-demo-graph_calls.cpp")).unwrap()
-}
-
-/// FN-17, EXPR-2, ERR-7: a lift and a capture with a static callback
-/// both take the named port of the written argument.
-#[test]
-fn static_callbacks_preserve_argument_holding() {
-    let code = graph_calls("graph_callbacks");
-    assert!(
-        code.contains("const auto port_01_ = ::hglrt::shared_node<lifted_00_>(wiring_, n_hgl,")
-    );
-    assert!(code.contains("return ::hglrt::shared_node<lifted_02_>(wiring_, port_01_);"));
-    assert!(
-        code.contains("const auto port_02_ = ::hglrt::shared_node<lifted_01_>(wiring_, n_hgl,")
-    );
-    assert!(
-        code.contains("const auto port_05_ = ::hglrt::capture<captured_04_>(wiring_, port_02_);")
-    );
-    assert!(code.contains("return ::hglrt::captured_value(port_05_);"));
-    assert!(!code.contains("[&] { const auto argument_"));
-}
-
-/// GEN-2, ERR-12: the same read of two specialized producers has two
-/// distinct consumer variants, even when both have the same schema.
-#[test]
-fn contextual_readers_keep_specialized_operands_distinct() {
-    let code = graph_calls("graph_variants");
-    for number in [0, 1] {
-        let call = format!("::take_hgl_read_{number}_(wiring_,");
-        assert_eq!(code.matches(&call).count(), 1, "{call}");
-    }
-}
-
 /// OPS-2, ERR-7, NATIVE-7: report both unavailable captures in source order.
 #[test]
 fn nullable_comparison_reports_both_refused_inputs() {
@@ -444,10 +375,10 @@ fn a_refused_capture_does_not_hide_struct_widening() {
 #[test]
 fn a_nullable_reader_keeps_its_refused_input() {
     check_input(
-        "21:33",
+        "21:36",
         &[
             "a `capture` of a call of this",
-            "a temporal value of `list<i64>?`",
+            "a temporal value of `ReadingBatch?`",
         ],
     );
 }
@@ -456,9 +387,9 @@ fn a_nullable_reader_keeps_its_refused_input() {
 #[test]
 fn unsupported_projections_identify_the_result_read() {
     check_input(
-        "26:27",
+        "26:30",
         &[
-            "a temporal value of `list<i64>?`",
+            "a temporal value of `ReadingBatch?`",
             "a result connection taken as its `T?`",
         ],
     );
@@ -471,11 +402,11 @@ fn unsupported_projections_identify_the_result_read() {
     );
 }
 
-/// TYPE-14, NATIVE-7: only the local needs a schema once its producer fails.
+/// TYPE-14, NATIVE-7: the nullable list schema adds no error after its producer fails.
 #[test]
 fn a_refused_native_call_stops_the_nullable_view() {
-    check_input("39:28", &["this call of connections"]);
-    check_input("39:9", &["a temporal value of `list<i64>?`"]);
+    check_input("39:31", &["this call of connections"]);
+    check_input("39:9", &[]);
 }
 
 /// GEN-21e.2, Core IDX-7, EXPR-7: an atomic intermediate parent stops

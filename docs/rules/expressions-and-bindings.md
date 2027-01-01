@@ -28,6 +28,7 @@ analyser: partial
 lowering: partial
 
 - Graph wiring holds arguments that act or can fail in evaluation order, written arguments before defaults; it names each temporary before its use and holds earlier arguments across a later rebinding, named calls included (`hgl_lower::wire`, #1656).
+- Graph calls and eval entries hold earlier arguments across a later `var` call (FN-15). Tested in `selection::wire`, `runs` and `demo.timing`.
 - Hook operands use the call ordering rule, including checked reads. Changes include blocks with statements and calls that can assign a place through a `var` argument (FN-15, #3556).
 - A value call holds its arguments in the order written and says whether each is evaluated before the next (`code::Call`, #3713). Tested in `node_calls` and `tests/check.rs`.
 - Left: the forms the `hgraph` entry lists.
@@ -38,6 +39,9 @@ hgraph: partial
   omitted defaults. Applies this to calls, constructors, lifted operands and entry
   calls. A scalar output payload read in a hook can fail when unset (TIME-7), and
   a native type's property wherever it is read (NATIVE-6).
+- Holds earlier values across a later `var` call in tuples, dictionaries,
+  field and error construction, indexing and nullable or boxed equality.
+  Tested in `demo.var_places` (FN-15).
 - Emits statement-block field defaults for concrete and specialized structs
   (UNIT-8, TYPE-5). In the emitted forms an omitted field default can propagate
   a failure. Calls with no resolved target or argument slot have defensive reports.
@@ -124,7 +128,7 @@ analyser: partial
 
 - A value fits the type its place expects, in a value function, a hook and a graph; an integer literal is an `f64` where one is expected, the `f64` of its value (UNIT-13: `let x: f64 = 1` binds `1.0`), and a result or nullable value takes the form its place expects (ERR-12, ERR-15); `null`, a tuple and a sequence take the expected type, and so does a child read checked when it runs (ERR-14)
 - A graph instance rechecks newly known values against established field, tuple, list, set and dictionary entry types (GEN-7).
-- A dictionary literal in a generic graph takes the type of its keys, and that of its values, once the entries that wait for the instance settle, a late `f64` widening the literals beside it. The key's type is checked then (EXPR-9, GEN-7, TYPE-1). A generic call among the keys or values, or a collection, `if` or block that holds one, is read again in the type they share, which decides its generic arguments also where the type it has alone fits (GEN-2, GEN-2b, EXPR-5, #2977). A late `f64` key beside `id(1)` reports only `key.unstable` (TYPE-1, ERR-9, #4707). Left: among the values, a generic call whose own arguments leave a type parameter open (#4693) and an `if` of two generic calls of different types (#4695). Tests: `late_arguments`.
+- A dictionary literal in a generic graph takes the type of its keys, and that of its values, once the entries that wait for the instance settle, a late `f64` widening the literals beside it. The key's type is checked then (EXPR-9, GEN-7, TYPE-1). A generic call among the keys or values, or a collection, `if` or block that holds one, is read again in the type they share, which decides its generic arguments also where the type it has alone fits (GEN-2, GEN-2b, EXPR-5, #2977). A late `f64` key beside `id(1)` reports only `key.unstable` (TYPE-1, ERR-9, #4707). The settled type also supplies a generic call's missing result parameter (GEN-8, #4693) and reaches both generic calls in an `if` before their results are compared (CTRL-13, #4695). An open `W?` result alone leaves `W` unresolved. Beside an `f64` in either order the column is `f64`, or `f64?` with a `null` entry (TYPE-14, EXPR-9). Tests: `late_arguments`.
 - A graph instance refits an assigned list literal's known entries against the element type established by the inferred variable's initializer (EXPR-3, GEN-7).
 - What is read again to learn its place's type is counted for each statement, so a statement is judged the same whatever comes before it; one that needs more than its bound, 10,000 and 16 for each node of its syntax, is `reading.limit`, and is not accepted
 - A reading of an argument or an anonymous function is kept for its statement by its node, the type expected of it and the state it is read in, the membership alternative being tried included (GEN-3), and is used again where the same reading recurs: a candidate's trial or the committed read. A reused reading is not counted, so callbacks nested through an operator are read once for each level (FN-17, #1039).
@@ -686,4 +690,4 @@ hgraph: partial
 - Tuple slices, slices of a fixed list as a fixed list, and slices of a pack run, in value code and in a node: they are the elements read one by one. Tests: the cheat sheet's `slices`.
 - A slice of a `str`, a `bytes`, a window or any other list, and of a type of a program, runs as the call of its candidate, in value code, in a constant and in a node (#3720). Tests: `elements::called_slices_run_on_the_sdk`, which runs core's `slices` in brackets, 9,360 of them compared with Python's, `demo.called_slices` and `examples.slices`.
 - A slice of a connection, or by one, runs (GEN-21h, #3720). A nullable tuple slice selects the tuple's own positions with no node, which are invalid while it holds null (#3771, #3935). Tests: `elements::called_slices_run_on_the_sdk`, which runs `demo.graph_slices` and `examples.composition_slices`.
-- Left: a slice of a connection of a `list<T, N>?`, a temporal value the target does not write (#2351).
+- A slice of a nullable fixed list selects the held positions (`demo.nullable_collections`, #2351, TIME-9).
