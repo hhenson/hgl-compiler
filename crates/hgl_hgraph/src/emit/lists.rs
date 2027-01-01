@@ -180,7 +180,7 @@ impl Emitter<'_> {
         // modify the source.
         let in_place = matches!(sequence.ty, Type::List { .. } | Type::Dict { .. })
             && !bindings.iter().any(|&local| scope.copies.copied(local))
-            && self.refers(sequence);
+            && self.refers(scope, sequence);
         let source_value = if in_place {
             source
         } else {
@@ -521,7 +521,7 @@ impl Emitter<'_> {
         match shape {
             // IDX-2, EXPR-2: C++ leaves argument order open. Hold the
             // selector written first whenever evaluation can be observed.
-            Shape::Growing(_) | Shape::Fixed(..) if self.held_read(base, index) => {
+            Shape::Growing(_) | Shape::Fixed(..) if self.held_read(scope, base, index) => {
                 let held = names::temporary("parent", self.temporary());
                 let at = names::temporary("index", self.temporary());
                 let key_first = key_before_parent(base, index);

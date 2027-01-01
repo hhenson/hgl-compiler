@@ -983,6 +983,7 @@ fn atomic_nullable_composite_deltas_emit_optional_wrapper() {
     }
 }
 
+/// OPS-12, OPS-14: list equality calls core's order and outcome natives.
 /// TYPE-4, TYPE-5, TYPE-6, TYPE-9: constructors and keyed literals for structs
 /// with composite `atomic<...>` fields emit their ordinary payload values;
 /// so do recursive structs through `atomic<Node?>` and `atomic<list<Tree>>`,
@@ -1015,7 +1016,7 @@ fn composite_and_recursive_atomic_field_constructors_emit() {
                 "}\n",
             ),
         )],
-        &|name| name.starts_with("eq_"),
+        &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
     let unit = &emitted
@@ -1056,7 +1057,7 @@ fn composite_and_recursive_atomic_field_constructors_emit() {
                 "}\n",
             ),
         )],
-        &|name| name.starts_with("eq_"),
+        &hgl_hgraph::runtime::provides,
     );
     assert_eq!(recursive.reported, Vec::<String>::new());
     let text: String = recursive
