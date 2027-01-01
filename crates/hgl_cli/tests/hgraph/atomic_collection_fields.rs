@@ -15,7 +15,9 @@ fn atomic_struct_collection_fields_run_on_the_sdk() {
     let file = write(
         &root,
         "demo.atomic_collection_fields.hgl",
-        include_str!("../../../hgl_hgraph/tests/fixtures/demo.atomic_collection_fields.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.atomic_collection_fields.hgl"
+        ),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);

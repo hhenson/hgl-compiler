@@ -4,6 +4,7 @@
 //! FixedMap --[Writer]--> { let member0: &[Wire<i64>; 2] = xs;
 //!                          let member1 = factor;
 //!                          wiring.each_position::<_, 2>(|wiring, position| {
+//!                              if wiring.failure().is_some() { return wiring.replay::<i64>(vec![]); }
 //!                              let member0 = member0[position];
 //!                              crate::scaled(wiring, member0, member1)
 //!                          }) }
@@ -51,8 +52,16 @@ impl Writer<'_> {
         let (tab, inner) = (indent(1), indent(2));
         let mut before = String::from("{\n");
         let mut text = String::new();
-        let mut inputs = Vec::with_capacity(map.inputs.len());
-        for (slot, input) in map.inputs.iter().enumerate() {
+        let mut inputs = vec![String::new(); map.inputs.len()];
+        // EXPR-2: the arguments are taken in the order written, and the function has its own.
+        let mut order: Vec<_> = map.inputs.iter().enumerate().collect();
+        order.sort_by_key(|(_, input)| match input.source {
+            FixedSource::Split(written)
+            | FixedSource::Whole(written)
+            | FixedSource::Configured(written) => written,
+            FixedSource::Key | FixedSource::Captured(_) => usize::MAX,
+        });
+        for (slot, input) in order {
             let name = names::member(first + slot);
             let from = match &input.source {
                 FixedSource::Key => {
@@ -61,7 +70,7 @@ impl Writer<'_> {
                         text,
                         "{inner}let {name} = wiring.replay::<i64>(vec![(0, position as i64)]);"
                     );
-                    inputs.push(name);
+                    inputs[slot] = name;
                     continue;
                 }
                 FixedSource::Split(source)
@@ -75,7 +84,7 @@ impl Writer<'_> {
                     Some(name) => name,
                     None => format!("&{}", self.operand(from, at)),
                 },
-                Ok(from) => self.operand(from, at),
+                Ok(from) => self.bound(from, &input.ty, at),
                 Err(unwritten) => {
                     self.refuse(unwritten);
                     return Some(String::new());
@@ -106,25 +115,32 @@ impl Writer<'_> {
             } else {
                 let _ = writeln!(before, "{tab}let {name} = {from};");
             }
-            // Neither a text nor a struct's connection is a `Copy`, and each position takes
-            // them.
-            let value = matches!(
-                input.source,
-                FixedSource::Configured(_) | FixedSource::Captured(_)
-            );
-            let clone =
-                struct_of(&input.ty).is_some() || (value && scalar_type(&input.ty) == Some(STR));
-            inputs.push(if clone { name + ".clone()" } else { name });
+            // Neither a text, a list nor a struct's connection is a `Copy`, and each position
+            // takes them.
+            let clone = struct_of(&input.ty).is_some()
+                || match input.source {
+                    FixedSource::Configured(_) => self.owned(&input.ty),
+                    FixedSource::Captured(_) => {
+                        let configured = &map.child.captures.configured;
+                        scalar_type(&input.ty) == Some(STR)
+                            || (configured.contains(&slot) && self.owned(&input.ty))
+                    }
+                    _ => false,
+                };
+            inputs[slot] = if clone { name + ".clone()" } else { name };
         }
         let left = match &map.gives {
             Some(ty) => format!("return {};", self.silent(ty, at)),
             None => "return;".to_owned(),
         };
+        // ERR-17: `return` leaves the closure of one position alone, and the engine calls it
+        // for each. Those after a failure wire nothing and do no ordinary work.
+        let guard = format!("{inner}if wiring.failure().is_some() {{ {left} }}\n");
         let made = self.child_call(&map.child, inputs, left, &mut text, 2);
         // FN-3: a position gives its tuple or list by value.
         let end = if map.gives.is_some() { "" } else { ";" };
         Some(format!(
-            "{before}{tab}wiring.each_position::<_, {}>(|wiring, position| {{\n{text}{inner}{made}{end}\n{tab}}})\n}}",
+            "{before}{tab}wiring.each_position::<_, {}>(|wiring, position| {{\n{guard}{text}{inner}{made}{end}\n{tab}}})\n}}",
             map.count
         ))
     }
