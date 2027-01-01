@@ -334,6 +334,7 @@ fn the_record_fixtures_are_written_whole() {
     });
     files.sort();
     assert!(!files.is_empty());
+    files.push(goldens.join("captures/captures.hgl"));
     files.push(goldens.join("temporal_records/temporal_records.hgl"));
     // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
     files.push(

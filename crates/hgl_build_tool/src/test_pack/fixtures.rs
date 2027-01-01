@@ -22,6 +22,7 @@ mod failure_places;
 const CLI: &str = "crates/hgl_cli/tests/fixtures";
 const EMIT: &str = "crates/hgl_hgraph/tests/fixtures";
 const PARTS: &str = "crates/hgl_cli/tests/hgraph/part_equality";
+const GOLDENS: &str = "crates/hgl_rust_driver/tests/goldens";
 const ANALYSER: &str = "crates/hgl_analyser/tests/analyser/fixtures";
 const LAYOUT: &str = "crates/hgl_format/tests/layout";
 const CANDIDATE: &str = "crates/hgl_parser/tests/fixtures/slices/candidate.hgl";
@@ -54,6 +55,7 @@ fn program(path: &Path) -> PathBuf {
         || folder == Path::new("crates/hgl_cli/tests/hgraph/fixtures")
         || folder == Path::new(EMIT)
         || folder == Path::new(ANALYSER)
+        || folder == Path::new(GOLDENS)
         || folder == Path::new("crates/hgl_parser/tests/fixtures/slices")
         || folder == Path::new(CLI).join("demo.native_types/alone")
     {
@@ -429,6 +431,18 @@ esac
             ])
         );
         Ok(())
+    }
+
+    /// UNIT-1: each record fixture beside the folders of the goldens is a
+    /// program, and so is each folder (#5645).
+    #[test]
+    fn a_golden_is_checked_without_the_folders_beside_it() {
+        let root = Path::new(GOLDENS);
+        assert_eq!(program(&root.join("format.hgl")), root.join("format.hgl"));
+        assert_eq!(
+            program(&root.join("callbacks/client.hgl")),
+            root.join("callbacks")
+        );
     }
 
     #[test]

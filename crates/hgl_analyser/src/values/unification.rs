@@ -118,7 +118,8 @@ fn in_key_position(program: &Program, pattern: &Type, at: Location, in_key: bool
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => false,
+        | Type::Unknown
+        | Type::Hole => false,
     }
 }
 

@@ -364,20 +364,24 @@ fn packs(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics) {
                     }));
             match (omissible_seen, omissible) {
                 (None, true) => omissible_seen = Some(name),
-                (Some(earlier), false) => diagnostics.emit(
-                    error(
-                        Category::Type,
-                        codes::DEFAULT_ORDER,
-                        at(name),
-                        format!(
-                            "parameter `{}` may not be omitted, and follows `{}`, which may",
-                            name.text, earlier.text
+                (Some(earlier), false) => {
+                    diagnostics.emit(
+                        error(
+                            Category::Type,
+                            codes::DEFAULT_ORDER,
+                            at(name),
+                            format!(
+                                "parameter `{}` may not be omitted, and follows `{}`, which may",
+                                name.text, earlier.text
+                            ),
+                            "UNIT-8",
+                        )
+                        .with_related(at(earlier), "this one may be omitted")
+                        .with_note(
+                            "a parameter with a default or a type `T?` comes after the others",
                         ),
-                        "UNIT-8",
-                    )
-                    .with_related(at(earlier), "this one may be omitted")
-                    .with_note("a parameter with a default or a type `T?` comes after the others"),
-                ),
+                    );
+                }
                 _ => {}
             }
             continue;
