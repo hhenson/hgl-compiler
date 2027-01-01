@@ -1410,15 +1410,14 @@ fn a_comparison_after_a_generic_call_keeps_its_parenthesized_operand() {
         assert!(arguments.is_empty());
     }
 
-    // GEN-8: a generic inner call stays an application. Its value is
-    // not worked out as a constant argument.
+    // GEN-8: a generic inner call stays an application, and its value is
+    // the constant argument (#4908).
     let nested = module(concat!(
         "const fn limit<const n: i64>() -> bool => n < 4\n",
         "const fn count_of<const on: bool>(value: i64) -> i64 => value\n",
         "const fn tight(other: i64) -> i64 => count_of<limit<3>() >(other)\n",
     ));
-    assert_eq!(nested.findings.len(), 1, "{}", nested.report);
-    assert_eq!(nested.findings[0].code, "type/generic.argument_constant");
+    assert_eq!(nested.summary(), NONE, "{}", nested.report);
 }
 
 /// GEN-14: attached comparisons before an attached call in one list keep
