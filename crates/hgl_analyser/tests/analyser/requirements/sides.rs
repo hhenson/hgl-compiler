@@ -526,7 +526,8 @@ fn two_passes_over_a_pack_do_not_take_the_same_entry() {
         )
     };
     let shared = [
-        "operator pair<A, B>(a: A, b: B) -> i64\n\
+        "const FIRST: i64 = 0\n\
+         operator pair<A, B>(a: A, b: B) -> i64\n\
          impl const fn pair(a: i64, b: i64) -> i64 => 1\n\
          impl const fn pair(a: str, b: str) -> i64 => 2\n"
             .to_string(),
@@ -543,7 +544,7 @@ fn two_passes_over_a_pack_do_not_take_the_same_entry() {
             "by_key",
             "each k in arg_keys(Ts) { each m in arg_keys(Ts) { pair(Ts[k], Ts[m]) -> i64 } }",
         ),
-        candidate("with_first", "each A in types(Ts) { pair(A, Ts[0]) -> i64 }"),
+        candidate("with_first", "each A in types(Ts) { pair(A, Ts[FIRST]) -> i64 }"),
         "operator zipped<T, U>(x: T, y: U) -> i64\n\
          impl const fn zipped<...Ts{2:*}, ...Vs{2:*}>(x: tuple<...Ts>, y: tuple<...Vs>) -> i64\n    \
          requires each A in types(Ts) { each B in types(Vs) { pair(A, B) -> i64 } } => 1\n"

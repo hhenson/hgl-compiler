@@ -8,6 +8,7 @@ use crate::emit::given::local_leaf;
 use crate::emit::names::temporary;
 use crate::emit::nodes::OUT;
 use crate::emit::passed::Passed;
+use crate::emit::reasons;
 use crate::emit::windows;
 use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over, Taken};
@@ -177,12 +178,12 @@ impl Emitter<'_> {
                     .filter(|_| self.publishing(scope))
                     .and_then(|c| c.result.clone())
                 else {
-                    self.unsupported(
+                    self.refuse(
                         statement.at,
                         if to.root.is_some() {
-                            "this assignment to `out`"
+                            &reasons::OUT_ASSIGNMENT
                         } else {
-                            "a `return` with a value here"
+                            &reasons::NODE_RETURN
                         },
                     );
                     return false;

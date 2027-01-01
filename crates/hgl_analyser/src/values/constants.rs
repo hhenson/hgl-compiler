@@ -914,12 +914,14 @@ impl<'a> Typer<'a> {
                     Argument::Type(_) | Argument::NoResult => None,
                 })
         });
-        crate::constant::scalars_compared(
-            placed,
-            self.env.program,
-            &self.constants,
-            super::part_equalities::compare_constants,
-        )
+        let program = self.env.program;
+        // The pipeline installs the selector, which a higher layer defines.
+        match program.comparisons.compare {
+            Some(select) => {
+                crate::constant::scalars_compared(placed, program, &self.constants, select)
+            }
+            None => placed,
+        }
     }
 
     /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
