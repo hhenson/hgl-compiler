@@ -65,15 +65,15 @@ hgl-rust: partial
 
 ## TST-4
 
-analyser: partial
+analyser: done
 
 - An `assert` takes a `bool` (`type.mismatch`) that is no connection (`connection.as_constant`)
 - `==` and `!=` with a trace are the harness's own comparison, a `bool`, selected through no operator. The other side is a trace of the same cells.
-- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and conditionals (CTRL-10) and reads the operands and option values in written order. A valid `abs` or `rel` comparison reports `trace.tolerance_unsupported` while tolerance execution is pending.
+- An option name other than `abs` or `rel` reports `argument.unknown` before candidate selection. Repeating either recognized option reports `argument.duplicate` at the repeated name (EXPR-10). The harness recognizes traces returned from blocks and conditionals (CTRL-10) and reads the operands and option values in written order. The typed comparison keeps its options in that order, each an `f64` (`type.mismatch`). Tests: `evals`.
 
 lowering: done
 
-- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality.
+- The test plan gives each boolean assertion its condition as `code::Value`. A direct comparison of trace sides keeps both sides in evaluation order and the choice of equality or inequality. Its `abs` and `rel` are `code::Value`s, evaluated between the two sides (EXPR-13).
 
 hgraph: partial
 
@@ -82,6 +82,7 @@ hgraph: partial
   deltas at the recorded instants, even when their runs start at different times
   or they hold different types (TYPE-16, TST-16).
 - Either operand can select a recording with an `if`, including in a block or through a binding (CTRL-10, #4763). The selected recording keeps its held values and published deltas for comparisons and first-mismatch reports. Tests: `demo.trace_choices`, `demo.delta_results`.
+- Compares each number of the data within `abs` and `rel`, at any depth, for written traces and for two recordings (NUM-4, NUM-5). Keys, set members, positions, sizes, times and presence are exact. The options are evaluated between the operands and checked when the traces are compared, empty ones too. A mismatch of two numbers gives both and the tolerance. Tests: `demo.trace_tolerance`, `demo.tolerance_order`, `traces_tests.cpp`.
 - Left: optional traces with different storage types and conditionals mixing recordings with written traces that require different storage types.
 
 runner: planned
@@ -91,10 +92,11 @@ runner: planned
 hgl-rust: partial
 
 - Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results.
-- Compares two recordings of scalars, enums, nullables of them or windows of any of these (TST-16) by their instants, each an `eval` or a `let` of one. Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
+- Compares two recordings with results of one type by their instants and changes, each an `eval` or a `let` of one (TST-16). Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
+- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. The left trace, the options and the right trace are evaluated in this order (EXPR-13). The options are checked next, before the times of a written trace (TST-7). An option can hold statements of the test (TST-3). Tests: `traces_compare_within_a_tolerance`, `two_evals_are_compared`, `options_are_evaluated_between_the_traces` (it runs `demo.tolerance_order`), `two_recordings_compare_by_their_instants`, `two_evals_are_compared_after_their_options`, `a_kept_trace_is_compared_after_the_options`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`.
 - A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
 - A failed comparison names the updated and the removed positions of a list's delta in the order of their numbers, in the record and in the trace written out. Tests: `listed::tests::a_written_change_names_its_positions_in_order`, `listed::tests::a_shrink_names_the_tail_that_it_drops`.
-- Left: tolerances, and two recordings of any other type.
+- Left: a trace that is chosen by a branch (#5388), and two recordings with results of different types.
 
 ## TST-5
 
@@ -378,8 +380,8 @@ hgl-rust: partial
 - A recording that a `let` keeps is compared with cells or another recording, replayed in
   another `eval` at its instants, also as a nullable (TYPE-14), or given to a `const fn`.
 - Left: a kept recording of a type that is no scalar, an enum, a nullable of one or a
-  window of any of these is only compared with cells; one of a nullable
-  is given to no `const fn` (#5467); and an `eval` written as an argument.
+  window of any of these is only compared; one of a nullable is given to no
+  `const fn` (#5467); and an `eval` written as an argument.
 
 ## TST-17
 

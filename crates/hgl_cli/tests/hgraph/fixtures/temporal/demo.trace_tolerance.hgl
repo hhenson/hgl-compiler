@@ -1,0 +1,119 @@
+module demo.trace_tolerance
+
+# eval-run: compiler, 7 tests: what each form of recorded data gives the runtime's tolerant comparison
+# TST-4, NUM-4: each number of the data is compared with the tolerance.
+# Times, presence, keys, indices and sizes are exact. The order of evaluation is in
+# `demo.tolerance_order`.
+fn pass(x: f64) -> f64 => x
+fn third(value: f64) -> f64 => value / 3.0
+fn count(x: i64) -> i64 => x
+fn maybe(x: f64?) -> f64? => x
+
+test numbers {
+    let seen = eval third(value: [1.0, _, 2.0])
+    assert seen != [0.33, _, 0.67]
+    assert seen =={abs: 0.01} [0.33, _, 0.67]
+    assert seen !={abs: 0.001} [0.33, _, 0.67]
+    assert seen !={rel: 1.0} [0.33, 0.0, 0.67]
+    assert seen !={rel: 1.0} [0.33]
+    let timed = eval third(value: [0us: 1.0, 2us: 2.0])
+    assert timed =={rel: 0.05} [0us: 0.33, 2us: 0.67]
+    assert timed !={rel: 0.05} [0us: 0.33, 3us: 0.67]
+    assert [0.33, _, 0.67, _] =={rel: 0.0, abs: 0.01} eval third(value: [1.0, _, 2.0])
+    assert eval count([100]) =={abs: 1} [101]
+    assert eval maybe([1.0, null]) =={abs: 0.5} [1.5, null]
+    assert eval maybe([1.0, null]) !={abs: 0.5} [null, 1.5]
+}
+
+test recordings {
+    let seen = eval pass([1.0, 2.0])
+    let near = eval pass([1.1, 2.1])
+    assert seen != near
+    assert seen =={abs: 0.2} near
+    assert seen !={abs: 0.01} near
+    assert eval pass([1.0]) =={abs: 0.2} eval pass([1.1])
+    # A tolerance never moves a time.
+    assert seen !={abs: 0.2} eval{start: @2026-01-01T00:00:00Z} pass([1.0, 2.0])
+}
+
+# CTRL-10: a comparison as a value, and one of a selected recording.
+test values_of_comparisons {
+    let seen = eval pass([1.0])
+    let other = eval pass([5.0])
+    let close = seen =={abs: 0.5} [1.5]
+    assert close
+    assert (seen !={abs: 0.1} [1.5]) && close
+    assert (if close { seen } else { other }) =={abs: 0.5} [1.5]
+}
+
+struct Level {
+    price: f64
+    size: i64
+}
+abstract struct Shape { name: str }
+struct Disc : Shape { area: f64 }
+struct Quote {
+    venue: str
+    best: Level
+    depth: list<f64>
+}
+fn quoted(q: Quote) -> Quote => q
+fn levelled(l: atomic<Level>) -> atomic<Level> => l
+fn pair(x: f64, y: f64) -> tuple<f64, f64> => (x, y)
+
+test structs_and_tuples {
+    let seen = eval quoted([
+        Quote(venue: "a", best: Level(price: 1.0, size: 7), depth: [1.0, 2.0]),
+        delta<Quote>(best: delta<Level>(price: 2.0)),
+    ])
+    assert seen =={abs: 0.5} [
+        Quote(venue: "a", best: Level(price: 1.5, size: 7), depth: [0.5, 2.0]),
+        delta<Quote>(best: delta<Level>(price: 2.5)),
+    ]
+    assert seen !={abs: 9.0} [
+        Quote(venue: "b", best: Level(price: 1.0, size: 7), depth: [1.0, 2.0]),
+        delta<Quote>(best: delta<Level>(price: 2.0)),
+    ]
+    assert seen !={abs: 9.0} [
+        Quote(venue: "a", best: Level(price: 1.0, size: 7), depth: [1.0, 2.0]),
+        delta<Quote>(best: delta<Level>(size: 2)),
+    ]
+    assert eval levelled([Level(price: 1.0, size: 7)]) =={abs: 0.5} [Level(price: 1.5, size: 7)]
+    assert eval pair([1.0], [2.0]) =={abs: 0.5} [(1.5, 2.5)]
+}
+
+fn listed(xs: list<f64>) -> list<f64> => xs
+fn booked(book: dict<str, f64>) -> dict<str, f64> => book
+fn numbered(ids: set<i64>) -> set<i64> => ids
+
+test collections {
+    let list_seen = eval listed([[1.0, 2.0], delta<list<f64>>(updated: {1: 3.0})])
+    assert list_seen =={abs: 0.5} [[1.5, 2.0], delta<list<f64>>(updated: {1: 3.5})]
+    assert list_seen !={abs: 9.0} [[1.0, 2.0], delta<list<f64>>(updated: {0: 3.0})]
+    assert list_seen !={abs: 9.0} [[1.0], delta<list<f64>>(updated: {1: 3.0})]
+    let book = eval booked([{"a": 1.0, "b": 2.0}, delta<dict<str, f64>>(updated: {"a": 3.0}, removed: {"b",})])
+    assert book =={abs: 0.5} [
+        {"a": 1.5, "b": 2.0}, delta<dict<str, f64>>(updated: {"a": 3.5}, removed: {"b",}),
+    ]
+    assert book !={abs: 9.0} [
+        {"a": 1.0, "c": 2.0}, delta<dict<str, f64>>(updated: {"a": 3.0}, removed: {"b",}),
+    ]
+    # A member of a set is exact, a number too.
+    assert eval numbered([{1, 2}]) !={abs: 5.0} [{1, 3}]
+}
+
+# TYPE-3: through the struct that an abstract one holds.
+fn shaped(s: atomic<Shape>) -> atomic<Shape> => s
+
+test held_values {
+    assert eval shaped([Disc(name: "d", area: 1.0)]) =={abs: 0.5} [Disc(name: "d", area: 1.5)]
+    assert eval shaped([Disc(name: "d", area: 1.0)]) !={abs: 0.5} [Disc(name: "e", area: 1.0)]
+}
+
+test bad_tolerances {
+    assert raises("numeric.invalid_tolerance") { assert eval pass([]) =={abs: -1.0} [] }
+    assert raises("numeric.invalid_tolerance") { assert eval pass([]) !={rel: -1.0} [] }
+    assert raises("numeric.invalid_tolerance") {
+        assert eval pass([]) =={abs: 1.0 /{zero: .ieee} 0.0} eval pass([])
+    }
+}
