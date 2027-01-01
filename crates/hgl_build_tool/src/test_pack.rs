@@ -24,7 +24,7 @@ use crate::{
 
 const MANIFEST: &str = "target/debug/programs.json";
 
-mod changed;
+pub(crate) mod changed;
 mod documents;
 mod fixtures;
 mod kept;
@@ -621,41 +621,27 @@ fn lanes(jobs: usize) -> impl Iterator<Item = usize> {
     (0..count).map(move |lane| jobs / count + usize::from(lane < jobs % count))
 }
 
-/// Keep the deadline checks in analyser_declarations alone, with all the
-/// step's threads (#3220, #3298).
-fn runs_alone(program: &Program) -> bool {
-    program.label == "tests/analyser/analyser_declarations.rs"
-}
-
 /// #4677: a lane that is done takes the next program, the longest first, so
-/// that no thread stands idle while programs wait. Those that run alone
-/// come last.
+/// that no thread stands idle while programs wait.
 fn queue(
-    programs: Vec<&Program>,
+    mut programs: Vec<&Program>,
     jobs: usize,
     run: impl Fn(&Program, usize) -> HarnessResult<u8> + Sync,
 ) -> HarnessResult<u8> {
-    let (exclusive, mut shared): (Vec<_>, Vec<_>) = programs
-        .into_iter()
-        .partition(|program| runs_alone(program));
     // The sort is stable: programs without a place keep the pack's order.
-    shared.sort_by_key(|program| order::place(program));
+    programs.sort_by_key(|program| order::place(program));
     // Keep the first failure reported by any lane while finishing the queue.
     let first = OnceLock::new();
-    let one = |program: &Program, threads| -> HarnessResult<()> {
-        let code = run(program, threads)?;
-        if code != 0 {
-            let _ = first.set(code);
-        }
-        Ok(())
-    };
-    let waiting = Mutex::new(shared.into_iter());
+    let waiting = Mutex::new(programs.into_iter());
     let lane = |threads| -> HarnessResult<()> {
         loop {
             // The lock ends with this statement, before the program runs.
             let next = waiting.lock().unwrap().next();
             let Some(program) = next else { return Ok(()) };
-            one(program, threads)?;
+            let code = run(program, threads)?;
+            if code != 0 {
+                let _ = first.set(code);
+            }
         }
     };
     std::thread::scope(|scope| {
@@ -668,9 +654,6 @@ fn queue(
             .into_iter()
             .try_for_each(|lane| lane.join().expect("test lane panicked"))
     })?;
-    for program in exclusive {
-        one(program, jobs)?;
-    }
     Ok(first.into_inner().unwrap_or(0))
 }
 
@@ -910,12 +893,12 @@ fn named(krate: &str, label: &str) -> Program {
 }
 
 /// #4677: every program runs even after a failure, the longest first. The
-/// lanes share all the step's threads, and the deadline checks start last.
+/// lanes share all the step's threads, and no program waits for all the others.
 #[test]
 fn the_queue_shares_the_budget_and_keeps_failures() {
-    let deadline = "tests/analyser/analyser_declarations.rs";
+    let declarations = "tests/analyser/analyser_declarations.rs";
     let programs = [
-        named("hgl_analyser", deadline),
+        named("hgl_analyser", declarations),
         named("hgl_cli", "short"),
         named("hgl_cli", "shorter"),
         named("hgl_hgraph", "tests/emit.rs"),
@@ -928,9 +911,8 @@ fn the_queue_shares_the_budget_and_keeps_failures() {
         })
         .unwrap();
         assert_eq!(code, 101);
-        let mut calls = calls.into_inner().unwrap();
-        assert_eq!(calls.pop(), Some((deadline.into(), jobs)));
-        assert_eq!(calls.len(), 3);
+        let calls = calls.into_inner().unwrap();
+        assert_eq!(calls.len(), 4);
         assert_eq!(lanes(jobs).sum::<usize>(), jobs);
         assert!(
             calls
@@ -939,7 +921,7 @@ fn the_queue_shares_the_budget_and_keeps_failures() {
         );
         if lanes(jobs).count() == 1 {
             let names: Vec<_> = calls.iter().map(|(name, _)| name.as_str()).collect();
-            assert_eq!(names, ["tests/emit.rs", "short", "shorter"]);
+            assert_eq!(names, [declarations, "tests/emit.rs", "short", "shorter"]);
         }
     }
     assert_eq!(lanes(5).collect::<Vec<_>>(), [3, 2]);
