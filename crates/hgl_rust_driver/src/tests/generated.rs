@@ -327,13 +327,14 @@ fn unwritten(root: &Path) -> Result<Vec<(String, String)>, String> {
 #[test]
 fn the_record_fixtures_are_written_whole() {
     let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens");
-    let files = fs::read_dir(goldens).unwrap();
+    let files = fs::read_dir(&goldens).unwrap();
     let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
     files.retain(|file| {
         file.extension().is_some_and(|of| of == "hgl") && file.with_extension("txt").exists()
     });
     files.sort();
     assert!(!files.is_empty());
+    files.push(goldens.join("temporal_records/temporal_records.hgl"));
     // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
     files.push(
         hgl_test_paths::path!("CARGO_MANIFEST_DIR")
@@ -349,7 +350,7 @@ fn the_record_fixtures_are_written_whole() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// Builds the seven record fixtures in one workspace, with one crate per
+/// Builds the record fixtures in one workspace, with one crate per
 /// module. Each module's complete record is checked against its own golden.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -430,6 +431,15 @@ fn record_fixtures_match_hgraph() {
             "demo.places_and_changes",
             include_str!("../../tests/goldens/places.hgl"),
             include_str!("../../tests/goldens/places.txt"),
+        ),
+        // TST-4, TYPE-2, LEX-11, LEX-12: a date, a time and a datetime is its literal in a
+        // set, a dictionary, a list, a tuple, a struct and an `atomic`. The test
+        // `temporal_records_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "temporal_records.hgl",
+            "demo.temporal_records",
+            include_str!("../../tests/goldens/temporal_records/temporal_records.hgl"),
+            include_str!("../../tests/goldens/temporal_records/hgraph.txt"),
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.

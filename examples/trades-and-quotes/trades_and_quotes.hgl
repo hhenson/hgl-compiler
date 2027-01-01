@@ -6,17 +6,17 @@ abstract struct Reading { unit: str }
 abstract struct Measurement : Reading { value: f64 }
 struct Temperature : Measurement {}
 struct Count : Reading { value: i64 }
+
 struct Scaled : Reading {
     factor: f64
     source_reading: atomic<Reading?> = null
 }
 
-# LEX-5: the declaration continues on the next line.
-dispatch
-    magnitude(sample: atomic<Reading>) -> f64
+dispatch magnitude(sample: atomic<Reading>) -> f64
 # GEN-39c. A candidate for a parent covers Temperature too.
 impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
 impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
+
 # GEN-39g. Each call strips off one scale factor.
 impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
     sample.factor * magnitude(not_null(sample.source_reading))
@@ -141,8 +141,8 @@ fn with_own_bid(own: f64, quote: VenueQuote?) -> VenueQuote? {
 # GEN-21c, GEN-21g: the venue stops quoting, and the desk's bid stays.
 test an_own_bid_outlives_the_venue_quote {
     let quote = VenueQuote(bid: 99.5, ask: 100.5)
-    assert eval with_own_bid(own: [99.75], quote: [quote, null]) ==
-        [VenueQuote(bid: 99.75, ask: 100.5), delta<VenueQuote>(removed: {"ask",})]
+    assert eval with_own_bid(own: [99.75], quote: [quote, null])
+        == [VenueQuote(bid: 99.75, ask: 100.5), delta<VenueQuote>(removed: {"ask",})]
     assert eval with_own_bid(own: [_, 99.75], quote: [null]) == [null, delta<VenueQuote>(bid: 99.75)]
 }
 
