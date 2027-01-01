@@ -9,6 +9,8 @@
 //! dict<K, V>                Vec<(K, V)>, each key once
 //! struct { a: A, b: B }     Both<A, Both<B, ()>>
 //! tuple<A, B>               the same
+//! error, and its context    CapturedError
+//! result<T, error>          Outcome<T>
 //! ```
 //!
 //! No type is generated for a struct, so any crate can name one. Each of these holds
@@ -19,7 +21,7 @@ use hgl_lower::types::fields_of;
 use hgl_lower::wire::shape::abstract_type;
 
 use crate::collections::Keyed;
-use crate::composites::PATH;
+use crate::composites::{ERROR, OUTCOME, PATH};
 use crate::graphs::{STR, scalar_type};
 
 /// The Rust type of a `bytes`.
@@ -38,8 +40,11 @@ const DEPTH: usize = 64;
 pub(super) enum Repr {
     /// A scalar, by its Rust type.
     Scalar(&'static str),
-    /// ERR-14. A checked scalar read retains its fault until unpacked.
+    /// ERR-2. A success with a scalar, or a failure as data. A checked read is one
+    /// too (ERR-14).
     Checked(&'static str),
+    /// ERR-4. An `error`, or the context of one.
+    Error,
     /// A nullable.
     Optional(Box<Repr>),
     /// A list, of a fixed length too, or a set.
@@ -70,6 +75,7 @@ impl Repr {
             Type::Result { value, error } if **error == Type::Error => {
                 Self::Checked(scalar_type(value)?)
             }
+            Type::Error | Type::ErrorContext => Self::Error,
             Type::Nullable(inner) => Self::Optional(Box::new(Self::read(program, inner, left)?)),
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
@@ -103,7 +109,9 @@ impl Repr {
 
     fn depth(&self) -> usize {
         match self {
-            Self::Scalar(_) | Self::Checked(_) | Self::Delta(_) | Self::Composite => 1,
+            Self::Scalar(_) | Self::Checked(_) | Self::Error | Self::Delta(_) | Self::Composite => {
+                1
+            }
             Self::Optional(of) | Self::Elements(of) => 1 + of.depth(),
             Self::Entries(key, value) => 1 + key.depth().max(value.depth()),
             // A part is one deeper than the part before it.
@@ -119,7 +127,8 @@ impl Repr {
     pub(super) fn text(&self) -> String {
         match self {
             Self::Scalar(ty) => (*ty).into(),
-            Self::Checked(ty) => format!("::std::result::Result<{ty}, ::hgl_engine::Fault>"),
+            Self::Checked(ty) => format!("{OUTCOME}<{ty}>"),
+            Self::Error => ERROR.into(),
             Self::Optional(of) => format!("::std::option::Option<{}>", of.text()),
             Self::Elements(of) => format!("::std::vec::Vec<{}>", of.text()),
             Self::Entries(key, value) => {
@@ -136,7 +145,7 @@ impl Repr {
     /// Whether Rust copies a local of it where that is read.
     pub(super) fn copied(&self) -> bool {
         match self {
-            Self::Scalar(ty) | Self::Checked(ty) => !matches!(*ty, STR | BYTES),
+            Self::Scalar(ty) => !matches!(*ty, STR | BYTES),
             Self::Optional(of) => of.copied(),
             _ => false,
         }

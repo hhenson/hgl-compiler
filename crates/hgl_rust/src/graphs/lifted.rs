@@ -1,5 +1,6 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
+use crate::composites::failure_type;
 use crate::nodes;
 use crate::windows::Window;
 use hgl_analyser::Type;
@@ -61,7 +62,9 @@ impl Writer<'_> {
         let Some(ports) = self.ports(lifted, name, &types) else {
             return String::new();
         };
-        let result = function.result.as_ref().map(|ty| self.scalar(ty, at));
+        let result = function.result.as_ref();
+        let result = result.map(|ty| self.carried(ty, at));
+        let result = result.as_deref();
         let key = format!(
             "{}:{}:{}",
             id.0,
@@ -201,6 +204,12 @@ impl Writer<'_> {
         self.adapt(ports, "eq_", &key, lifted.at, Some("bool"), &body)
     }
 
+    /// The Rust type of a value that a lifted function takes or gives: a scalar, an
+    /// `error` or a `result` (TYPE-13).
+    fn carried(&mut self, ty: &Type, at: hgl_diagnostics::Location) -> String {
+        failure_type(ty).unwrap_or_else(|| self.scalar(ty, at).to_owned())
+    }
+
     fn ports(
         &mut self,
         lifted: &Lifted,
@@ -260,12 +269,12 @@ impl Writer<'_> {
                     self.decline(at, format!("the window argument of `{name}`"));
                     return None;
                 }
-                ordered.push((slot, input, from, "()", Some(window.text())));
+                ordered.push((slot, input, from, "()".to_owned(), Some(window.text())));
                 continue;
             }
-            let ty = self.scalar(types[slot], at);
+            let ty = self.carried(types[slot], at);
             let wire = if let Some(admit) = admission {
-                let wire_ty = self.scalar(&admit.input, at);
+                let wire_ty = self.carried(&admit.input, at);
                 if admit.holds_back
                     || admit.entries.is_some()
                     || !input.reads.is_empty()
@@ -277,7 +286,7 @@ impl Writer<'_> {
                 let fallback = admit
                     .fallback
                     .as_ref()
-                    .map(|operand| self.fallback(operand, at, Some(ty)));
+                    .map(|operand| self.fallback(operand, at, Some(&ty)));
                 let port = format!("p{slot}");
                 let mut value = format!("{port}.value().cloned()");
                 if wire_ty != ty {
@@ -292,7 +301,10 @@ impl Writer<'_> {
                 } else {
                     ports.guards.push(format!("let Some({port}) = {value}"));
                 }
-                Some(wire_ty.to_owned())
+                Some(wire_ty)
+            } else if failure_type(types[slot]).is_some() {
+                self.decline(at, format!("a constant `{}` of `{name}`", types[slot]));
+                return None;
             } else {
                 None
             };

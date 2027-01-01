@@ -8,8 +8,8 @@ use super::{
 use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
-    UnaryOperator, Value as Literal,
+    BinaryOperator, EndpointOperation, ErrorPart, Expr, ExprKind, Local, LocalId, Node, Raise,
+    Stmt, UnaryOperator, Value as Literal,
 };
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Location;
@@ -52,15 +52,23 @@ pub struct Value {
     pub make: Option<Box<Make>>,
     /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
     pub collection: Option<Box<Collection>>,
-    /// ERR-3, ERR-14. A result test or a read of this cycle's window change.
+    /// ERR-2 to ERR-4, ERR-14. What a typed value does with a result or an error, or a
+    /// read of this cycle's window change.
     pub result_op: Option<ResultOp>,
 }
 
-/// ERR-3, END-9. A result test, or what a window published or lost.
+/// ERR-2 to ERR-4, END-9. An operation on a result or an error, or what a window
+/// published or lost.
 #[derive(Debug, Clone)]
 pub enum ResultOp {
     /// Test success when true, failure otherwise.
     Test(bool, Box<Value>),
+    /// ERR-2. `ok` of its payload when true, `err` otherwise.
+    Made(bool, Box<Value>),
+    /// ERR-4. An `error` of its message and, where one is written, its code.
+    Error(Box<Value>, Option<Box<Value>>),
+    /// ERR-4. A part of an error or of its context.
+    Part(ErrorPart, Box<Value>),
     /// END-3. The value arriving in the input window.
     Arrival(LocalId),
     /// END-9. The value leaving the input window.
@@ -398,6 +406,16 @@ impl Values<'_> {
         let read = match &expr.kind {
             ExprKind::TagTest { success, value } => {
                 return Some(ResultOp::Test(*success, Box::new(self.apart(value))));
+            }
+            ExprKind::Tagged { success, payload } => {
+                return Some(ResultOp::Made(*success, Box::new(self.apart(payload))));
+            }
+            ExprKind::Error { message, code } => {
+                let code = code.as_deref().map(|code| Box::new(self.apart(code)));
+                return Some(ResultOp::Error(Box::new(self.apart(message)), code));
+            }
+            ExprKind::ErrorPart { base, part } => {
+                return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
             }
             ExprKind::CheckedDelta(read) => read.as_ref(),
             _ => expr,

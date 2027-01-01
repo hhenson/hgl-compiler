@@ -43,6 +43,7 @@ use crate::program::place;
 use crate::{TARGET, codes};
 
 mod branches;
+mod captures;
 mod lifted;
 mod maps;
 mod structs;
@@ -242,6 +243,8 @@ pub(crate) struct Writer<'a> {
     reads: BTreeSet<usize>,
     /// What the branch at hand makes of the struct that it gives.
     apart: Option<branches::Apart>,
+    /// The locals that hold a `capture`, which has no type (ERR-7).
+    captured: BTreeSet<usize>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
     /// The types of the nodes of lifted calls so far, and how many there are.
@@ -275,6 +278,7 @@ impl<'a> Writer<'a> {
             held: BTreeSet::new(),
             reads: BTreeSet::new(),
             apart: None,
+            captured: BTreeSet::new(),
             inputs: Vec::new(),
             nodes: String::new(),
             node_count: 0,
@@ -555,6 +559,9 @@ impl<'a> Writer<'a> {
 
     /// A connection made or named, with what takes it (FN-3, CTRL-14).
     fn wire(&mut self, wire: &Wire, depth: usize, ends: bool) -> String {
+        if let Wired::Capture { capture, .. } = &wire.what {
+            return self.capture(wire, capture, depth);
+        }
         let made = match &wire.gives {
             Some(Output::Value { name, ty }) if composite_input(ty) => {
                 let value = self.composite_temp(wire, ty);
@@ -697,7 +704,16 @@ impl<'a> Writer<'a> {
             }
             Wired::Call { call, .. } => return self.call(call, wire.at),
             Wired::Lifted { lifted, .. } => return self.lifted(lifted, wire.at),
-            Wired::Capture { .. } | Wired::Captured { .. } => "a `capture`",
+            Wired::Captured { capture, error, .. } => {
+                return self.captured_field(wire, capture, *error);
+            }
+            Wired::Read {
+                of,
+                reads,
+                other: None,
+                ..
+            } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
+            Wired::Capture { .. } => "a `capture` in this place",
             structural => match self.structural(structural, wire.at) {
                 Ok(made) => return made,
                 Err(what) => what,
@@ -791,6 +807,15 @@ impl<'a> Writer<'a> {
             };
             if borrow {
                 arguments[slot].insert(0, '&');
+            }
+            // EXPR-5, NUM-1. A value held around a `capture` or a `map` has its own type.
+            if matches!(input.from, Ok(Operand::Input { .. }))
+                && let Some((given, _, _)) = input.configuration_source()
+                && let Some((wanted, _)) = &input.constant
+                && scalar_type(given) == Some("i64")
+                && scalar_type(wanted) == Some("f64")
+            {
+                arguments[slot] = format!("({} as f64)", arguments[slot]);
             }
         }
         arguments.insert(0, "wiring".to_string());
@@ -1045,6 +1070,11 @@ impl<'a> Writer<'a> {
             return format!("*{name}");
         }
         match operand {
+            // ERR-7. Only its two connections are read, and each where it is named.
+            Operand::Local { local, .. } if self.captured.contains(local) => {
+                self.decline(at, "a `capture` read in a function written in place");
+                String::new()
+            }
             // A struct's connection can be read again after this use.
             Operand::Local { local, .. } => {
                 let clone = if self.structs[*local] { ".clone()" } else { "" };

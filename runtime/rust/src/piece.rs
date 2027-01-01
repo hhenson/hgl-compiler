@@ -39,7 +39,7 @@ registered! {
 
 /// The failure of one operation in a node. The engine adds the node and what
 /// it was doing: see [`Failure`](crate::Failure).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     /// The execution code.
     pub code: &'static str,
@@ -47,6 +47,10 @@ pub struct Fault {
     pub message: Option<&'static &'static str>,
     /// The operation that failed (ERR-17).
     pub at: Place,
+    /// ERR-5. The `error` that the program raised here, where it is one that the program
+    /// made or that failed before. Then `code` does not say all of it: see
+    /// [`reported_code`](Self::reported_code).
+    pub raised: Option<Box<crate::CapturedError>>,
 }
 
 impl Fault {
@@ -56,12 +60,13 @@ impl Fault {
             code,
             at,
             message: None,
+            raised: None,
         }
     }
 
     /// FN-20. Include the condition in the failure report. A reference to
     /// the static string slice keeps the extra field to one machine word.
-    pub const fn with_message(mut self, message: &'static &'static str) -> Self {
+    pub fn with_message(mut self, message: &'static &'static str) -> Self {
         self.message = Some(message);
         self
     }

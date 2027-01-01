@@ -1,22 +1,14 @@
-//! Puts a generated `map` in a `capture`, and reads what each gives, cycle by cycle, for
-//! the test `a_captured_map_restarts_with_fresh_members`.
+//! Reads what generated graphs with a `capture` give, cycle by cycle, for the test
+//! `a_captured_error_names_the_line_of_the_source`.
 
 use std::sync::Arc;
 
 use hgl_engine::collections::{DictDelta, DictEdit};
-use hgl_engine::{CapturedError, Dict, FOREVER, NodeDesc, Phase, Place, Run, Wiring};
+use hgl_engine::{CapturedError, Dict, FOREVER, Phase, Run, Wire, Wiring};
 use hgl_test_host::START;
 
-const CAPTURE: &NodeDesc = &NodeDesc {
-    name: "capture",
-    at: Place {
-        file: "maps_capture_probe.rs",
-        line: 1,
-    },
-};
-
-/// A run of the captured `map`, which gives its value or, with `errors`, its error.
-fn run(errors: bool) -> Run {
+/// A run of the graph that `wire` makes of the entries of a dictionary.
+fn members(wire: impl FnOnce(&mut Wiring, Wire<Dict<i64, i64>>)) -> Run {
     let changed = |updated: Vec<(i64, i64)>, removed: Vec<i64>| {
         DictEdit::Delta(DictDelta { updated, removed })
     };
@@ -27,22 +19,21 @@ fn run(errors: bool) -> Run {
         (2, changed(vec![(3, 1)], vec![1])),
         (3, changed(vec![(2, 3)], vec![])),
     ]);
-    let captured = wiring.capture(CAPTURE, |child| {
-        let entries = child.outer(entries);
-        m::portions(child, entries)
-    });
-    if errors {
-        wiring.result(captured.error);
-    } else {
-        wiring.result(captured.value);
-    }
+    wire(&mut wiring, entries);
+    started(wiring)
+}
+
+fn started(wiring: Wiring) -> Run {
     Run::start(&Arc::new(wiring.plan()), START, FOREVER).unwrap()
 }
 
 fn main() {
     // Member 1 fails in the second cycle, where member 2 still publishes. The third
     // starts all again: the count of member 2 is 1, as that of the new member 3.
-    let mut values = run(false);
+    let mut values = members(|wiring, entries| {
+        let kept = m::kept(wiring, entries);
+        wiring.result(kept);
+    });
     for (offset, updated, removed) in [
         (0, vec![(1, 106), (2, 103)], vec![]),
         (1, vec![(2, 202)], vec![]),
@@ -62,7 +53,10 @@ fn main() {
     }
     values.end().unwrap();
 
-    let mut errors = run(true);
+    let mut errors = members(|wiring, entries| {
+        let caught = m::caught(wiring, entries);
+        wiring.result(caught);
+    });
     for offset in 0..4 {
         errors.cycle(START + offset).unwrap();
         let error = errors.root().result::<CapturedError>().unwrap();
@@ -80,4 +74,22 @@ fn main() {
         }
     }
     errors.end().unwrap();
+
+    // One that the program made is at the line where its value was expected, and the
+    // division in the function at its own.
+    let mut wiring = Wiring::new();
+    let x = wiring.replay::<i64>(vec![(0, -1), (1, 0)]);
+    let refused = m::refused(&mut wiring, x);
+    wiring.result(refused);
+    let mut run = started(wiring);
+    for (offset, message, line) in [(0, "below zero", 24), (1, "a division by zero", 20)] {
+        run.cycle(START + offset).unwrap();
+        let error = run.root().result::<CapturedError>().unwrap();
+        assert!(error.modified(), "cycle {offset}");
+        let error = error.value().unwrap();
+        assert_eq!(error.message().as_str(), message);
+        assert_eq!(error.failure.at.line, line, "cycle {offset}");
+        assert_eq!(error.node().as_str(), "strict");
+    }
+    run.end().unwrap();
 }

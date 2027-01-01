@@ -25,3 +25,5 @@ hgraph: partial
 hgl-rust: partial
 
 - The hand-wired dictionary retains completed writes when evaluation fails. Generated dictionary writes remain open.
+- Generated value code raises a failure as that of a function's own `result`, and a node
+  fails at the line that reads the value (`nodes::outcomes`, #5191).

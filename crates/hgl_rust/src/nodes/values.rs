@@ -9,13 +9,13 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, ResultOp,
-    Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, Source,
+    StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
 use crate::collections::PATH;
-use crate::composites::Shape;
+use crate::composites::{Shape, failure_type};
 use crate::natives::{self, Native};
 use crate::program::place;
 
@@ -31,8 +31,8 @@ impl Writer<'_> {
     pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
         let repr = Repr::of(self.lowered.program, ty)?;
         if self.node.is_none()
-            // ERR-14. The error arm is an engine fault, never an ordinary local.
-            || matches!(repr, Repr::Checked(_))
+            // ERR-2, ERR-4. A connection carries these as an ordinary value has them.
+            || matches!(repr, Repr::Checked(_) | Repr::Error)
             || matches!(&repr, Repr::Elements(of) if matches!(**of, Repr::Scalar(_)))
         {
             return Some(repr);
@@ -486,7 +486,7 @@ impl Writer<'_> {
             K::Take(Taken::Nullable, of) => {
                 // ERR-12. The operand carries the optional type, even if it folded to null.
                 let read = self.value(of, depth);
-                self.take(read, "value.null", at)
+                self.take_present(read, at)
             }
             K::TestNull(of, equal, tested) => self.test_null(of, *equal, *tested, depth),
             K::Not(of) => format!("!({})", self.value(of, depth)),
@@ -527,31 +527,14 @@ impl Writer<'_> {
             }
             K::Call(call) => self.call(call, value, depth),
             K::Format(Ok(plan)) => self.format(plan, at, depth),
-            // END-3, END-9, ERR-14. Only the plain form propagates a
-            // missing change. A result place keeps it for the caller.
-            K::Typed(_) if let Some(op) = value.result_op.as_ref() => match op {
-                // ERR-3. Inspect the tag without raising a stored failure.
-                ResultOp::Test(success, of) => {
-                    let method = if *success { "is_ok" } else { "is_err" };
-                    format!("({}).{method}()", self.value(of, depth))
-                }
-                ResultOp::Arrival(local) | ResultOp::Departure(local) => {
-                    let method = if matches!(op, ResultOp::Arrival(_)) {
-                        "delta_value"
-                    } else {
-                        "removed_value"
-                    };
-                    let checked = matches!(value.ty, Type::Result { .. });
-                    let at = place(self.lowered, self.module, at);
-                    let read = format!("{}.{method}({at}).cloned()", self.view(*local));
-                    if checked { read } else { format!("{read}?") }
-                }
-            },
-            K::Take(Taken::Success, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
-                format!("({})?", self.value(of, depth))
+            K::Typed(_) if let Some(op) = value.result_op.as_ref() => {
+                self.result_op(op, value, depth)
+            }
+            K::Take(taken, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
+                self.take_result(*taken, of, at, depth)
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
-                format!("({}).ok()", self.value(of, depth))
+                format!("({}).or_null()", self.value(of, depth))
             }
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
@@ -991,11 +974,9 @@ impl Writer<'_> {
                     return read;
                 }
                 let view = self.view(local);
-                let how = if crate::graphs::text_payload(&binding.ty) {
-                    "cloned"
-                } else {
-                    "copied"
-                };
+                let owns =
+                    crate::graphs::text_payload(&binding.ty) || failure_type(&binding.ty).is_some();
+                let how = if owns { "cloned" } else { "copied" };
                 self.take(format!("{view}.value().{how}()"), "value.unset_read", at)
             }
             Role::Setting | Role::Plain | Role::Cell => {

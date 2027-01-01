@@ -142,34 +142,6 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
     );
 }
 
-/// ERR-7, ERR-8, MAP-7: a member that fails ends the whole `map` that a `capture` holds.
-/// The error names the member and the operation, the members that were due still publish,
-/// and the next input starts every member fresh. The transpiler writes no `capture` yet,
-/// so the program puts the generated graph in one.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn a_captured_map_restarts_with_fresh_members() {
-    let source = "module m
-fn portion(x: i64) -> i64 {
-    state n: i64 = 0
-    when valid(x) {
-        n += 1
-        return n * 100 + 12 // x
-    }
-}
-fn portions(xs: dict<i64, i64>) -> dict<i64, i64> => map(portion, xs)
-test wired { assert eval portions([{1: 2}]) == [{1: 106}] }
-";
-    let directory = scratch();
-    let mut output = Checked::from_source(directory.path(), source).output;
-    publish(&mut output, "portions");
-    run_probe(
-        directory.path(),
-        &mut output,
-        include_str!("../../../tests/goldens/maps_capture_probe.rs"),
-    );
-}
-
 /// The calculation of the pricing example that its README says runs on both targets.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]

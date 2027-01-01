@@ -8,8 +8,10 @@ lowering: partial
 
 hgl-rust: partial
 
-- Scalar window changes keep their result tag across value calls. A proved
-  success gives its payload. General error payloads remain open (#4524).
+- A guard proves the side of a `result<T, error>` with a scalar T, in value code and in a
+  node, and `.value` and `.error` read it. A test of a connection is a node of its own.
+  Tests: `captures_tests`, `generated::captures` (#4524, #5191).
+- Left: a T that is no scalar, and an E that is not `error`.
 
 hgraph: done
 

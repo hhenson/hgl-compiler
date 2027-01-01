@@ -28,9 +28,13 @@ impl fmt::Display for TestFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Value(fault) => {
-                write!(f, "{}:{}: {}", fault.at.file, fault.at.line, fault.code)?;
+                let code = fault.reported_code().unwrap_or("an error with no code");
+                write!(f, "{}:{}: {code}", fault.at.file, fault.at.line)?;
                 if let Some(message) = fault.message {
                     write!(f, ": {message}")?;
+                }
+                if let Some(error) = &fault.raised {
+                    write!(f, ": {}", error.message())?;
                 }
                 Ok(())
             }
@@ -82,7 +86,7 @@ impl Running<'_> {
             Err(error @ (TestFailure::Assertion(_) | TestFailure::Difference(_))) => {
                 return Err(error);
             }
-            Err(TestFailure::Value(fault)) if fault.code == code => return Ok(()),
+            Err(TestFailure::Value(fault)) if fault.reported_code() == Some(code) => return Ok(()),
             Err(TestFailure::Value(fault)) => format!(
                 "the block raised {}, and `{code}` was expected",
                 TestFailure::Value(fault)
@@ -92,7 +96,7 @@ impl Running<'_> {
                 if first.phase == Phase::Stop || failures.stop.is_some() {
                     return Err(TestFailure::Assertion(failures.to_string()));
                 }
-                if first.code == code && first.code != Failure::PANIC {
+                if first.reported_code() == Some(code) && first.code != Failure::PANIC {
                     return Ok(());
                 }
                 format!("the block raised {first}, and `{code}` was expected")

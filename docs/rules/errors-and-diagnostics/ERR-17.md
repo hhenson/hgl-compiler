@@ -39,5 +39,7 @@ hgl-rust: partial
 - Scalar arithmetic in value functions, written nodes and lifted calls reports the failing
   operator’s line (ERR-17.3). The first lifted call in wiring can fail even when
   only a later result is read (ERR-17.5).
+- The `.error` of a generated `capture` keeps the line of the operation that failed, and
+  one raised again keeps its first line (items 3 and 7, #5191).
 - Left: locations for other native nodes and adaptors.
 - A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.

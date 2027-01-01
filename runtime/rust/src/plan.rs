@@ -195,6 +195,11 @@ impl Plan {
             .is_some_and(|link| link.is::<Link<T>>())
     }
 
+    /// Whether the graph has a result. That of a captured sink has none (ERR-7).
+    pub(crate) fn has_result(&self) -> bool {
+        self.result.is_some()
+    }
+
     /// Takes where the result of a branch lies: see `BranchResult::Links`.
     pub(crate) fn take_result<L: 'static>(&mut self) -> L {
         let links: Box<dyn Any> = self.result.take().expect("a branch has a result");

@@ -24,10 +24,12 @@ mod functions;
 mod keyed;
 mod lists;
 mod ordinary;
+mod outcomes;
 mod parts;
 mod repr;
 mod values;
 pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
+pub(crate) use outcomes::{part_method, test_method};
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {

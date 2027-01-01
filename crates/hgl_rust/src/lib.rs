@@ -15,15 +15,15 @@
 //! - `composites`: the Rust types of structs, tuples and fixed lists.
 //! - `graphs`: a graph's function, with the nodes of its lifted calls, and the call
 //!   an `eval` makes. A connection of a struct is written in `graphs::structs`, and
-//!   an `if` or a `switch` over a connection in `graphs::branches`, and a `map` over
-//!   dictionaries in `graphs::maps`.
+//!   an `if` or a `switch` over a connection in `graphs::branches`, a `map` over
+//!   dictionaries in `graphs::maps`, and a `capture` in `graphs::captures`.
 //! - `natives`: core's native candidates that are written, and the Rust of each.
 //! - `nodes`: a written node's interface, guards and hooks. A call of `format` is
 //!   written in `nodes::format`, a read of a list or a window in `nodes::lists`, and
 //!   a part of an input or a value put together in `nodes::parts`, and what is read
 //!   and published of a set or a dictionary in `nodes::keyed`. `nodes::repr` has the
 //!   Rust types of ordinary values, and `nodes::ordinary` what makes, reads and compares
-//!   those that hold others.
+//!   those that hold others. `nodes::outcomes` has an `error` and a `result`.
 //! - `program`: which pieces can be written, the crates and the `main`.
 //! - `windows`: the Rust types of rolling windows.
 //! - [`runtime`]: the sources that `hgl` carries.
@@ -32,6 +32,8 @@
 
 #[cfg(test)]
 mod branches_tests;
+#[cfg(test)]
+mod captures_tests;
 mod collections;
 #[cfg(test)]
 mod collections_tests;

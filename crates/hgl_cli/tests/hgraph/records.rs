@@ -366,6 +366,16 @@ fn maps_on_the_sdk() {
     }
 }
 
+/// ERR-2 to ERR-5, ERR-7, ERR-8, MAP-12. Same record as the generated Rust runner's
+/// `captures_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn captures_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("captures", "", 0);
+    }
+}
+
 /// TIME-7, TIME-10, END-5, TYPE-16. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]

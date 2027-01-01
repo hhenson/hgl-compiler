@@ -176,11 +176,17 @@ A failure as the graph is built keeps the order of the source (ERR-17), without 
 Of 4b, generated code has `map` over one or two dictionaries of scalars, with a scalar result (#4736): a callback
 named or written in place, scalar connections that all members share, settings, the key, and an inner or an outer
 join. A `map` can stand in a branch or in a member of another, over a dictionary made there. A cycle evaluates only
-the members with something new. A probe puts a generated `map` in a `capture`, which is written by hand until 4d:
-a failure in one member ends them all, and the next input starts them fresh. The pricing example uses `map` on both
+the members with something new. The pricing example uses `map` on both
 targets. Reported with their place: a `map` over a set or a list, a struct or a collection as
 a value, a result or a shared connection, `keys`, the join `.left`, more than two dictionaries, and a function with
 no result. The many-member workload is left too.
+
+Of 4d, generated code has `capture` of a graph, a node, a lifted call and a `map` (#5191): with a scalar, an `error`, a
+`result`, a struct, a tuple, a fixed list, a set or a dictionary of scalars, or no result, with `restart`, in a branch, in
+a member and in another. `.value` and `.error` can go to a node, to a branch and out of the graph, and a node and a value
+function make, test, take apart and raise an `error` and a `result` of a scalar. Reported with their place: a window taken
+or given, a dictionary of structs or an `atomic` as the result, an input given to a `ref` parameter, a `capture` read in a
+function written in place, and the equality of two errors or results.
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
