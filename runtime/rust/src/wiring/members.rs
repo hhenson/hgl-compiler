@@ -151,8 +151,7 @@ impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
         out: &mut Out<'_, T>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        let mut nth = nth.0;
-        let leaf = entry.value().and_then(|parts| parts.0.leaf(&mut nth));
+        let leaf = entry.value().and_then(|parts| parts.0.leaf(nth.0));
         let leaf = leaf.map(|leaf| {
             let leaf: &Stamped<T> = leaf
                 .downcast_ref()
