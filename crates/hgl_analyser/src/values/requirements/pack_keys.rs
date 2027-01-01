@@ -4,14 +4,23 @@
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
 use super::constants::one_of;
-use super::{ConstraintKey, PackScope, conjoined_terms, guaranteed_member, pack_view};
+use super::{
+    ConstraintKey, PackScope, conjoined_terms, field_types, field_view, guaranteed_member,
+    named_subject, pack_view,
+};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
-use crate::body::walk;
+use crate::body::{OriginId, walk};
+use crate::constant::{Constants, OutsideTuple, literal_tuple_reads};
 use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, PendingPackKeys, TypePackArgument};
+use crate::instance_set::bounded_instance_key;
 use crate::program::{Binding, Module, Program};
-use crate::types::{ConstantValue, Detail, Pack, Signature, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericParameter, NamedKind, Pack, Signature,
+    StructWidths, Type,
+};
+use crate::values::constants::requirement_tuple_index;
 use crate::values::dependent_packs::{names_pack, reads_names};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -19,6 +28,8 @@ use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// What a declaration says of the entries of a type pack of its own.
 #[derive(Default)]
@@ -296,6 +307,426 @@ pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
     } else {
         &[]
     }
+}
+
+/// EXPR-7: the first index in the `requires` `condition` that is outside the
+/// tuple written before it, with `given` for the generic parameters, and with
+/// each key of `packs` that a quantifier over `arg_keys` binds (GEN-10a,
+/// GEN-17a). A tuple's index selects a type, so a key counts also where an
+/// earlier one settles the quantifier, or another operand settles its pass.
+///
+/// Each read is tried with the keys that it names alone: another quantifier
+/// around it changes its index in no pass, and matters only where it has none.
+/// Whether it has one is asked only of a read that some key puts outside.
+pub(super) fn outside_tuple_index(
+    condition: &SourceUse,
+    generics: &[GenericParameter],
+    (given, packs): (&[(Location, &Argument)], &[TypePackArgument]),
+    constants: (&Program, &Constants),
+) -> Option<OutsideIndex> {
+    if let Some(found) = requirement_tuple_index(condition, generics, given, constants) {
+        return Some(OutsideIndex::Visited(found));
+    }
+    let program = constants.0;
+    // One that names nothing a quantifier binds is judged above.
+    let reads: Vec<_> = literal_tuple_reads(program, (condition.owner, condition.used))
+        .into_iter()
+        .filter_map(|read| {
+            let read = condition.to(read);
+            let names = names_bound(program, &read, generics);
+            (!names.is_empty()).then_some((read, names))
+        })
+        .collect();
+    if reads.is_empty() {
+        return None;
+    }
+    let around = enclosing(reads.iter().map(|(read, _)| read));
+    let quantifiers = Quantifiers::of(program, condition, &around, (generics, given, packs));
+    let outside: Vec<_> = reads
+        .iter()
+        .filter_map(|(read, names)| {
+            let keys = quantifiers.keys_among(names);
+            if keys.is_empty() {
+                return None;
+            }
+            let found = outside_with_keys(read, generics, (given, &keys), constants)?;
+            Some((read, found))
+        })
+        .collect();
+    if outside.is_empty() {
+        return None;
+    }
+    let around = enclosing(outside.iter().map(|(read, _)| *read));
+    Passes::of(program, &quantifiers, &around).first_of(outside)
+}
+
+/// An index in a `requires` that the arguments put outside its tuple.
+pub(super) enum OutsideIndex {
+    /// The quantifiers around it make a pass, which rejects (EXPR-7).
+    Visited(OutsideTuple),
+    /// GEN-13: whether they make one takes more applications of one struct to
+    /// tell than [`Program::most_instances`], or one past the bounds of an
+    /// instance's arguments.
+    PastLimit(OutsideTuple),
+}
+
+/// Where each name in `read` is declared that is none of `generics`: in a
+/// `requires` a quantifier binds it.
+fn names_bound(
+    program: &Program,
+    read: &SourceUse,
+    generics: &[GenericParameter],
+) -> Vec<Location> {
+    let mut names = Vec::new();
+    for name in walk::references(read.body(), read.used) {
+        if let Some(Binding::Local { at, .. }) = program.binding_of(read.owner, name)
+            && !names.contains(at)
+            && generics.iter().all(|generic| generic.at != *at)
+        {
+            names.push(*at);
+        }
+    }
+    names
+}
+
+/// The origins of `reads` and of all that they stand in. The walk up from a read
+/// ends at a term that an earlier one passed, so each term is visited once.
+fn enclosing<'r>(reads: impl Iterator<Item = &'r SourceUse>) -> HashSet<OriginId> {
+    let mut visited = HashSet::new();
+    let mut found = HashSet::new();
+    for read in reads {
+        let body = read.body();
+        let mut next = Some(read.used.term);
+        while let Some(term) = next
+            && visited.insert(term)
+        {
+            found.insert(body.term_site(term));
+            next = body.parents.parent(term).map(|(parent, _)| parent.term);
+        }
+    }
+    found
+}
+
+/// A quantifier's key, by where it is declared, and the values it takes.
+type KeyValues<'a> = (Location, &'a [Argument]);
+
+/// A declaration's generic parameters, and the argument and the types of each
+/// pack that a call or an application gives for them.
+type Supplied<'a> = (
+    &'a [GenericParameter],
+    &'a [(Location, &'a Argument)],
+    &'a [TypePackArgument],
+);
+
+/// What the name of a quantifier stands for.
+enum Domain {
+    /// The keys of `arg_keys` that are known (GEN-17a).
+    Keys(Vec<Argument>),
+    /// The types that `steps` steps from a struct to the type of one of its
+    /// fields lead to from `roots` (GEN-10): with none, `roots`. They are not
+    /// listed, as there can be exponentially many.
+    Types { roots: Rc<[Type]>, steps: usize },
+}
+
+impl Domain {
+    /// `roots` themselves.
+    fn types(roots: impl IntoIterator<Item = Type>) -> Self {
+        Self::Types {
+            roots: roots.into_iter().collect(),
+            steps: 0,
+        }
+    }
+
+    /// An empty domain, and one that is not known: the instance judges what is
+    /// in its body (GEN-7).
+    fn none() -> Self {
+        Self::types([])
+    }
+}
+
+/// The quantifiers around the reads of one condition.
+#[derive(Default)]
+struct Quantifiers {
+    /// Each with where its name is declared, an outer one first.
+    nodes: Vec<(SourceUse, Location)>,
+    /// What each name stands for, by where it is declared.
+    domains: HashMap<Location, Domain>,
+}
+
+impl Quantifiers {
+    /// Those in `condition` that are among `around`, with what a call or an
+    /// application gives its generic parameters.
+    fn of(
+        program: &Program,
+        condition: &SourceUse,
+        around: &HashSet<OriginId>,
+        given: Supplied<'_>,
+    ) -> Self {
+        let mut found = Self::default();
+        // An outer quantifier is written before one in its body, whose
+        // domain can name what the outer one binds.
+        for node in condition.operations() {
+            if node.quantifier().is_none() || !around.contains(&node.used.at) {
+                continue;
+            }
+            let Some(span) = node.quantifier_name().map(|name| name.span) else {
+                continue;
+            };
+            let at = Location::new(node.at().file, span);
+            let domain = found.domain_of(program, &node, given);
+            found.domains.insert(at, domain);
+            found.nodes.push((node, at));
+        }
+        found
+    }
+
+    /// What the quantifier `node` visits.
+    fn domain_of(
+        &self,
+        program: &Program,
+        node: &SourceUse,
+        (generics, given, packs): Supplied<'_>,
+    ) -> Domain {
+        let Some(domain) = node.iteration_domain() else {
+            return Domain::none();
+        };
+        if let Some((_, subject)) = field_view(domain.clone()) {
+            return self.fields_of(program, &subject, given);
+        }
+        let Some((view, pack)) = pack_view(domain) else {
+            return Domain::none();
+        };
+        // A program's own `arg_keys` or `types` is no pack view.
+        if program.binding_of(view.owner, view.used).is_some() {
+            return Domain::none();
+        }
+        let declared = declared_at(program, &pack);
+        let slot = (generics.iter()).position(|generic| Some(generic.at) == declared);
+        let Some(pack) = packs.iter().find(|pack| Some(pack.parameter) == slot) else {
+            return Domain::none();
+        };
+        if view.bare_name() == Some("arg_keys") {
+            return Domain::Keys(known_keys(pack));
+        }
+        // A pack of the caller's among the types may be empty.
+        let fixed = |ty: &&Type| pack.element_source(ty).0.is_none();
+        Domain::types(pack.types.iter().filter(fixed).cloned())
+    }
+
+    /// GEN-10: the types of the fields of each type that `subject` stands for:
+    /// one that an enclosing quantifier binds, a generic parameter's, or the
+    /// struct it names.
+    fn fields_of(
+        &self,
+        program: &Program,
+        subject: &SourceUse,
+        given: &[(Location, &Argument)],
+    ) -> Domain {
+        let subjects = match declared_at(program, subject) {
+            None => named_subject(program, subject),
+            Some(at) => match self.domains.get(&at) {
+                Some(Domain::Types { roots, steps }) => {
+                    return Domain::Types {
+                        roots: Rc::clone(roots),
+                        steps: steps + 1,
+                    };
+                }
+                Some(Domain::Keys(_)) => return Domain::none(),
+                None => given.iter().find_map(|(own, argument)| match argument {
+                    Argument::Type(ty) if *own == at => Some(ty.clone()),
+                    _ => None,
+                }),
+            },
+        };
+        Domain::Types {
+            roots: subjects.into_iter().collect(),
+            steps: 1,
+        }
+    }
+
+    /// The keys among `names`, each with its values. A type that a quantifier
+    /// binds is no key.
+    fn keys_among(&self, names: &[Location]) -> Vec<KeyValues<'_>> {
+        names
+            .iter()
+            .filter_map(|at| match self.domains.get(at)? {
+                Domain::Keys(values) if !values.is_empty() => Some((*at, values.as_slice())),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// The passes that quantifiers are known to make (GEN-10a).
+#[derive(Default)]
+struct Passes {
+    /// What is written in the body of one that is known to make none, or not
+    /// known to make one.
+    unvisited: HashSet<OriginId>,
+    /// What is written in the body of one that [`FieldSearch`] does not tell.
+    past_limit: HashSet<OriginId>,
+}
+
+impl Passes {
+    /// Those of the `quantifiers` among `around`. Each is judged by itself: a
+    /// type that leads through the most fields is a pass of all that are over
+    /// the fields of one name.
+    fn of(program: &Program, quantifiers: &Quantifiers, around: &HashSet<OriginId>) -> Self {
+        let mut passes = Self::default();
+        let mut search = FieldSearch::of(program);
+        for (node, name) in &quantifiers.nodes {
+            if !around.contains(&node.used.at) || passes.unvisited.contains(&node.used.at) {
+                continue;
+            }
+            let visits = match &quantifiers.domains[name] {
+                Domain::Keys(keys) => Ok(!keys.is_empty()),
+                Domain::Types { roots, steps } => search.any_leads(roots, *steps),
+            };
+            let bodies = match visits {
+                Ok(true) => continue,
+                Ok(false) => &mut passes.unvisited,
+                Err(PastLimit) => &mut passes.past_limit,
+            };
+            if let Some(body) = node.iteration_body() {
+                bodies.extend(body.operations().map(|inner| inner.used.at));
+            }
+        }
+        passes
+    }
+
+    /// The first of the reads `outside` their tuples that is in a pass, or else
+    /// the first that may be in one.
+    fn first_of(&self, outside: Vec<(&SourceUse, OutsideTuple)>) -> Option<OutsideIndex> {
+        let mut untold = None;
+        for (read, found) in outside {
+            let at = &read.used.at;
+            if self.unvisited.contains(at) {
+                continue;
+            }
+            if !self.past_limit.contains(at) {
+                return Some(OutsideIndex::Visited(found));
+            }
+            untold.get_or_insert(found);
+        }
+        untold.map(OutsideIndex::PastLimit)
+    }
+}
+
+/// A [`FieldSearch`] met a bound of GEN-13.
+struct PastLimit;
+
+/// A search for a type that a number of steps, each from a struct to the type
+/// of one of its fields, lead to. It ends at the first.
+struct FieldSearch<'p> {
+    program: &'p Program,
+    /// Each struct application visited, with the fewest steps that it is known
+    /// not to lead through: `usize::MAX` where none is known.
+    short: HashMap<(String, Option<StructWidths>), usize>,
+    /// GEN-13d: how many of them each generic struct has. Only distinct
+    /// applications of one declaration count together.
+    generic_visits: HashMap<(usize, usize), usize>,
+}
+
+impl<'p> FieldSearch<'p> {
+    fn of(program: &'p Program) -> Self {
+        Self {
+            program,
+            short: HashMap::new(),
+            generic_visits: HashMap::new(),
+        }
+    }
+
+    /// Whether `steps` steps from one of `types` lead to a type.
+    fn any_leads(&mut self, types: &[Type], steps: usize) -> Result<bool, PastLimit> {
+        for ty in types {
+            if self.leads(ty, steps)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn leads(&mut self, ty: &Type, steps: usize) -> Result<bool, PastLimit> {
+        if steps == 0 {
+            return Ok(true);
+        }
+        let Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Struct,
+            widths,
+            arguments,
+            ..
+        } = ty
+        else {
+            return Ok(false);
+        };
+        let id = (*module, *declaration);
+        let written = bounded_instance_key(&self.program.limits, id, arguments, &[], &[]);
+        let key = (written.ok_or(PastLimit)?, widths.clone());
+        match self.short.get(&key) {
+            Some(short) if *short <= steps => return Ok(false),
+            Some(_) => {}
+            None => {
+                if !arguments.is_empty() {
+                    let visits = self.generic_visits.entry(id).or_default();
+                    *visits += 1;
+                    if *visits > self.program.most_instances() {
+                        return Err(PastLimit);
+                    }
+                }
+                self.short.insert(key.clone(), usize::MAX);
+            }
+        }
+        let fields = field_types(self.program, ty).flatten().unwrap_or_default();
+        if self.any_leads(&fields, steps - 1)? {
+            return Ok(true);
+        }
+        let short = self.short.entry(key).or_insert(steps);
+        *short = steps.min(*short);
+        Ok(false)
+    }
+}
+
+/// GEN-17a: the keys of `pack` that are known at the call. One that only an
+/// instance settles is judged there (GEN-7).
+fn known_keys(pack: &TypePackArgument) -> Vec<Argument> {
+    let keys: &[PackKey] = if exact(pack) {
+        &pack.keys
+    } else {
+        reflected_prefix(pack)
+    };
+    keys.iter()
+        .filter_map(|key| {
+            let value = match key {
+                PackKey::Name(name) => ConstantValue::Str(name.clone()),
+                PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
+            };
+            // The text is for reports of a constant, and none is made of this one.
+            Some(Argument::Constant(Constant {
+                text: String::new(),
+                value,
+            }))
+        })
+        .collect()
+}
+
+/// The first index of `read` that is outside its tuple with some choice of a
+/// value for each of `keys`.
+fn outside_with_keys(
+    read: &SourceUse,
+    generics: &[GenericParameter],
+    (given, keys): (&[(Location, &Argument)], &[KeyValues<'_>]),
+    constants: (&Program, &Constants),
+) -> Option<OutsideTuple> {
+    let Some(((at, values), rest)) = keys.split_first() else {
+        return requirement_tuple_index(read, generics, given, constants);
+    };
+    values.iter().find_map(|value| {
+        let mut nested = given.to_vec();
+        nested.push((*at, value));
+        outside_with_keys(read, generics, (&nested, rest), constants)
+    })
 }
 
 /// GEN-17c: whether `pack` has `key`. An entry that is the marker of a pack

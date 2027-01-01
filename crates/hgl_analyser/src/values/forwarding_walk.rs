@@ -820,6 +820,7 @@ pub(super) fn check_instances(
                                 super::omitted_defaults::check_forwarded_default(
                                     program,
                                     value,
+                                    (at, &here),
                                     discovered,
                                     &mut default_reports,
                                 );

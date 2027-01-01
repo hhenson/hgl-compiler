@@ -43,6 +43,9 @@ pub(super) struct InstanceInputs<'a> {
     pub(super) absent_type_uses: Option<&'a HashMap<TermKey, Location>>,
     /// Written pack lookups reported only when their guard selects them (CTRL-16).
     pub(super) guarded_pack_faults: Option<&'a GuardedPackFaults>,
+    /// The written types that are read as unknown, as a size in each is at
+    /// fault, with what each is but for that (ERR-9).
+    pub(super) faulty_sizes: Option<&'a HashMap<TermKey, Type>>,
     /// Call results unavailable when reading a body for independent calls.
     pub(super) unsettled_results: Option<&'a HashSet<crate::body::Site>>,
     /// The nullable types the declared body settled for its calls' result
@@ -105,6 +108,13 @@ impl<'a> Env<'a> {
     /// The written type of `key` in this reading.
     pub(super) fn written_at(&self, key: TermKey) -> Option<&'a Type> {
         self.annotations.get(&key).copied()
+    }
+
+    /// GEN-3, ERR-9: the type written at `key`, for the structs it applies:
+    /// also one that [`Self::written_at`] gives as unknown for a faulty size.
+    pub(super) fn applied_at(&self, key: TermKey) -> Option<&'a Type> {
+        let faulty = self.inputs.faulty_sizes.and_then(|types| types.get(&key));
+        faulty.or_else(|| self.written_at(key))
     }
 
     /// GEN-8: explicit arguments in this lexical or concrete reading.
@@ -265,6 +275,7 @@ impl<'a> Env<'a> {
             && mine.partial_pack_entries == theirs.partial_pack_entries
             && same(mine.absent_type_uses, theirs.absent_type_uses)
             && same(mine.guarded_pack_faults, theirs.guarded_pack_faults)
+            && same(mine.faulty_sizes, theirs.faulty_sizes)
             && same(mine.unsettled_results, theirs.unsettled_results)
             && std::ptr::eq(mine.const_inputs, theirs.const_inputs)
             && same(

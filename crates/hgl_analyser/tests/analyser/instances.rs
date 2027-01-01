@@ -9,9 +9,10 @@ use hgl_analyser::hir::{
 };
 use hgl_analyser::limits::{Limit, Limits};
 use hgl_analyser::{
-    Argument, Constant, ConstantValue, Detail, EndpointShapes, Scalar, Signature, Type,
+    Argument, CallableLimit, CallableLimits, Constant, ConstantValue, Detail, EndpointShapes,
+    Scalar, Signature, Type,
 };
-use hgl_diagnostics::Code;
+use hgl_diagnostics::{Code, Diagnostics, Location};
 
 /// No lines.
 const NONE: [&str; 0] = [];
@@ -98,6 +99,67 @@ fn a_call_is_held_to_the_limit_by_the_instances_of_others() {
                  const fn again() -> i64 => both(\"s\")\n\
                  const fn text() -> i64 => deep(\"s\")\n";
     assert_eq!(rejected_calls(later), [0, 1]);
+}
+
+/// FN-17: a request refused on a chain that grows is a call of the instance all
+/// the same where a shorter chain makes it later. One that no chain makes stays
+/// without an instance.
+#[test]
+fn a_call_refused_for_growth_reaches_the_instance_made_later() {
+    // `turn(same, f)` asks for `turn(f, f)`, whose first function is deeper.
+    // `last` asks for the same one with no `turn` above it, and a step later.
+    let checked = module(
+        "const fn same(x: i64) -> i64 => x\n\
+         const fn keep(x: i64, y: i64) -> i64 => x\n\
+         const fn turn(f: const fn(i64) -> i64, g: const fn(i64) -> i64, again: bool) -> i64 =>\n    \
+             if again { turn(g, g, false) } else { f(1) }\n\
+         const fn last(f: const fn(i64) -> i64) -> i64 => turn(f, f, false)\n\
+         const fn late(f: const fn(i64) -> i64) -> i64 => last(f)\n\
+         const fn split(f: const fn(i64) -> i64) -> i64 => keep(turn(same, f, true), late(f))\n\
+         const fn made() -> i64 => split(fn(n) => n)\n\
+         const fn never() -> i64 => turn(same, fn(n) => n, true)\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let limits = CallableLimits {
+        size: 1_000,
+        total: 10_000,
+        depth: 100,
+        growth: 0,
+    };
+    let mut diagnostics = Diagnostics::new();
+    let pass = hgl_analyser::monomorphise(&checked.program, limits, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    // The `turn(f, f)` of each `turn(same, f)` was refused, under `made` too.
+    let declined: Vec<_> = pass.declined().into_iter().map(|(_, why)| why).collect();
+    assert_eq!(declined, [CallableLimit::Growth; 2]);
+
+    let all = pass.instances();
+    let [turn, last, split] = ["turn", "last", "split"].map(|name| position_of(&checked, name));
+    // The instances of `callee` among those that `edges` reach.
+    let reached = |edges: &[(Location, usize)], callee: (usize, usize)| -> Vec<usize> {
+        let indices = edges.iter().map(|&(_, index)| index);
+        indices
+            .filter(|&index| all[index].key.declaration == callee)
+            .collect()
+    };
+    let [split] = reached(pass.roots(), split)[..] else {
+        panic!("one call of `split`");
+    };
+    let [growing] = reached(&all[split].makes, turn)[..] else {
+        panic!("one call of `turn` in `split`");
+    };
+    let last = all.iter().find(|one| one.key.declaration == last);
+    let later = reached(&last.expect("`last` is made").makes, turn);
+    assert_eq!(later.len(), 1);
+    assert_ne!(later, [growing]);
+    assert_eq!(reached(&all[growing].makes, turn), later);
+
+    let [alone] = reached(pass.roots(), turn)[..] else {
+        panic!("one call of `turn` outside every instance");
+    };
+    assert!(reached(&all[alone].makes, turn).is_empty());
+    let turns = all.iter().filter(|one| one.key.declaration == turn);
+    assert_eq!(turns.count(), 3);
 }
 
 /// TIME-9a.3, TYPE-12, GEN-13: what a struct's fields hold does not depend on

@@ -448,6 +448,37 @@ fn formatting_checks_type_dependent_const_inputs_at_the_caller() {
     );
 }
 
+/// FMT-3, GEN-7p, condition 3 (#5809): instances that differ only in a const
+/// input have one name. A route through one of them to the other is no
+/// recursion, and the report names it beside the direct call.
+#[test]
+fn a_route_through_an_instance_with_another_const_input_is_named() {
+    let checked = with_core(concat!(
+        "const fn show<T>(const pattern: str, value: T, turns: i64) -> str {\n",
+        "    if turns > 0 { return hop(value) }\n",
+        "    return format(pattern, value)\n",
+        "}\n",
+        "const fn hop<T>(value: T) -> str => show(\"{:x}\", value, 0)\n",
+        "const fn both<T>(value: T) -> str => show(\"{}\", value, 1) + show(\"{:x}\", value, 0)\n",
+        "test outside { assert both(1.5) == \"\" }\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:8:23 type/format.specifier FMT-4"],
+        "{}",
+        checked.report,
+    );
+    for (instance, calls) in [("both<f64>", 1), ("hop<f64>", 1), ("show<f64>", 3)] {
+        let named = format!("this call makes the instance `{instance}`");
+        assert_eq!(
+            checked.report.matches(&named).count(),
+            calls,
+            "{instance}: {}",
+            checked.report,
+        );
+    }
+}
+
 /// FMT-3: an independent unread pattern does not hide a known error.
 #[test]
 fn formatting_checks_known_const_inputs_when_another_is_unread() {

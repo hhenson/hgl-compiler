@@ -22,6 +22,8 @@
     allow(dead_code, reason = "the callers move here one by one (#5617)")
 )]
 
+use std::cell::RefCell;
+
 use hgl_diagnostics::Location;
 
 use crate::declared::types_meet_with;
@@ -29,7 +31,9 @@ use crate::substitution::{
     Agreement, EqualConstants, TypePart, agree_as, for_each_part, known_apart,
 };
 use crate::type_facts::contains_part;
-use crate::types::{Argument, Constant, ConstantValue, FunctionParameter, FunctionType, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, EntryOrigin, FunctionParameter, FunctionType, Type,
+};
 
 /// The answer of [`same`] and [`same_constant`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,8 +98,8 @@ enum Reading {
 
 /// TYPE-18, GEN-13: whether two types held as values are one constant.
 fn descriptors(left: &Type, right: &Type, facts: &Facts<'_>) -> Same {
-    if !reflects(left)
-        && !reflects(right)
+    if !reflects(&packs_in(left))
+        && !reflects(&packs_in(right))
         && let (Some(one), Some(other)) = (left.identity(), right.identity())
     {
         return if one == other { Same::Yes } else { Same::No };
@@ -124,14 +128,21 @@ pub(crate) fn same_constant(left: &Constant, right: &Constant, facts: &Facts<'_>
     if let (ConstantValue::Type(left), ConstantValue::Type(right)) = (&left.value, &right.value) {
         return descriptors(left, right, facts);
     }
-    let known = known_value(&left.value) && known_value(&right.value);
-    if known && left.value.same(&right.value) == Some(true) {
+    if surely_same(&left.value, &right.value) {
         Same::Yes
     } else if constants_may_meet(left, right, facts) {
         Same::Open
     } else {
         Same::No
     }
+}
+
+/// Whether two constants are one in every instance.
+fn surely_same(left: &ConstantValue, right: &ConstantValue) -> bool {
+    known_value(left)
+        && known_value(right)
+        && left.same(right) == Some(true)
+        && packs_in_value(left) == packs_in_value(right)
 }
 
 /// The answer for two sides of which one would weigh too much with the equal
@@ -146,30 +157,70 @@ fn unsettled(written: Same) -> Same {
 }
 
 /// `constant` with the simplest equal one in the place of each in it. `None`
-/// where that would weigh too much. A window's bound stands for any place that
-/// holds a constant.
+/// where that would weigh too much.
 fn settled(equal: &EqualConstants, constant: &Constant) -> Option<Constant> {
-    let holding = Type::RollingWindow {
-        value: Box::new(Type::Signal),
-        maximum: constant.clone(),
-        minimum: None,
+    let value = equal.settled_constant(constant.value.clone()).ok()?;
+    Some(Constant {
+        text: constant.text.clone(),
+        value,
+    })
+}
+
+/// Whether `types` holds of a type at any depth in `ty`, or `leaves` of a
+/// constant there that has no parts. [`Type::any_part`] leaves out the types
+/// that its constants hold and the configuration of a function type (FN-18),
+/// which are compared here as the rest is.
+fn holds(
+    ty: &Type,
+    types: &dyn Fn(&Type) -> bool,
+    leaves: &dyn Fn(&ConstantValue) -> bool,
+) -> bool {
+    ty.any_part(
+        &|part| types(part) || configuration_holds(part, types, leaves),
+        &|constant| value_holds(&constant.value, types, leaves),
+    )
+}
+
+/// [`holds`] of a constant.
+fn value_holds(
+    value: &ConstantValue,
+    types: &dyn Fn(&Type) -> bool,
+    leaves: &dyn Fn(&ConstantValue) -> bool,
+) -> bool {
+    contains_part(
+        value,
+        &|part| types(part) || configuration_holds(part, types, leaves),
+        leaves,
+    )
+}
+
+/// [`holds`] of the configuration inputs of `ty` itself.
+fn configuration_holds(
+    ty: &Type,
+    types: &dyn Fn(&Type) -> bool,
+    leaves: &dyn Fn(&ConstantValue) -> bool,
+) -> bool {
+    let Type::Function(function) = ty else {
+        return false;
     };
-    match equal.settled(holding) {
-        Ok(Type::RollingWindow { maximum, .. }) => Some(maximum),
-        _ => None,
-    }
+    (function.parameters.iter())
+        .filter(|input| input.declared().is_some_and(|input| input.configuration))
+        .any(|input| holds(input.ty(), types, leaves))
 }
 
 /// ERR-9: whether every part of `ty` is known, if only by its name.
 fn known(ty: &Type) -> bool {
-    !ty.any_part(&unknown, &|constant| !known_value(&constant.value))
+    !holds(ty, &unknown, &unknown_leaf)
 }
 
 /// [`known`] of a constant, and of each type that it holds.
 fn known_value(value: &ConstantValue) -> bool {
-    !contains_part(value, &unknown, &|leaf| {
-        matches!(leaf, ConstantValue::Unknown)
-    })
+    !value_holds(value, &unknown, &unknown_leaf)
+}
+
+/// ERR-9: whether a constant with no parts is not known.
+fn unknown_leaf(leaf: &ConstantValue) -> bool {
+    matches!(leaf, ConstantValue::Unknown)
 }
 
 /// ERR-9: whether `ty` itself stands for a type that is not known.
@@ -177,13 +228,38 @@ fn unknown(ty: &Type) -> bool {
     matches!(ty, Type::Unknown | Type::Hole)
 }
 
-/// GEN-17: whether `ty` holds a function type with a pack still to be given,
-/// which [`Type::identity`] leaves out.
-fn reflects(ty: &Type) -> bool {
-    ty.any_part(
-        &|part| matches!(part, Type::Function(function) if function.named_pack.is_some()),
-        &|constant| matches!(&constant.value, ConstantValue::Type(ty) if reflects(ty)),
-    )
+/// GEN-17: the pack still to be given of each function type in `ty`, in the
+/// order of its parts, and `None` for one with no such pack.
+/// [`Type::identity`] leaves the packs out, so two types that it makes one are
+/// one only where these are the same too.
+fn packs_in(ty: &Type) -> Vec<Option<Location>> {
+    reflected_packs(|test| holds(ty, test, &|_| false))
+}
+
+/// [`packs_in`] of a constant.
+fn packs_in_value(value: &ConstantValue) -> Vec<Option<Location>> {
+    reflected_packs(|test| value_holds(value, test, &|_| false))
+}
+
+/// The pack of each function type that `walk` shows to the test it is given.
+fn reflected_packs(walk: impl Fn(&dyn Fn(&Type) -> bool) -> bool) -> Vec<Option<Location>> {
+    // The test cannot change what it captures, so the packs are kept in a
+    // `RefCell`, whose contents may change behind a shared reference. It is
+    // never true, so the walk reaches every part.
+    let found = RefCell::new(Vec::new());
+    walk(&|part| {
+        if let Type::Function(function) = part {
+            let pack = function.named_pack.as_ref().map(|pack| pack.at);
+            found.borrow_mut().push(pack);
+        }
+        false
+    });
+    found.into_inner()
+}
+
+/// Whether one of `packs`, as [`packs_in`] gives them, is still to be given.
+fn reflects(packs: &[Option<Location>]) -> bool {
+    packs.iter().any(Option::is_some)
 }
 
 /// Whether two types are written alike in all that `reading` compares.
@@ -192,12 +268,13 @@ fn written_alike(left: &Type, right: &Type, reading: Reading) -> bool {
         Reading::Plain => agree_as(left, right, Agreement::Known),
         Reading::Held => left == right,
     };
-    alike(left, right) || {
+    let written = alike(left, right) || {
         let (mut left, mut right, mut place) = (left.clone(), right.clone(), None);
         keep_compared(&mut left, reading, &mut place);
         keep_compared(&mut right, reading, &mut place);
         alike(&left, &right)
-    }
+    };
+    written && packs_in(left) == packs_in(right)
 }
 
 /// Takes out of `ty` what `reading` does not compare and `==` does. Each
@@ -251,14 +328,103 @@ fn may_meet(left: &Type, right: &Type, facts: &Facts<'_>, reading: Reading) -> b
 
 /// [`may_meet`] of two constants.
 fn constants_may_meet(left: &Constant, right: &Constant, facts: &Facts<'_>) -> bool {
-    match (&left.value, &right.value) {
-        (ConstantValue::Type(left), ConstantValue::Type(right)) => {
-            descriptors(left, right, facts) != Same::No
+    values_may_meet(&left.value, &right.value, facts)
+}
+
+/// [`constants_may_meet`] of their values. TYPE-18, GEN-13: a type in a
+/// constant is compared as one by itself is, so a pack that an identity leaves
+/// out (GEN-17) opens the place where it stands and no other.
+fn values_may_meet(left: &ConstantValue, right: &ConstantValue, facts: &Facts<'_>) -> bool {
+    let meet = |left: &ConstantValue, right: &ConstantValue| values_may_meet(left, right, facts);
+    let types_meet = |left: &Type, right: &Type| descriptors(left, right, facts) != Same::No;
+    match (left, right) {
+        (ConstantValue::Type(left), ConstantValue::Type(right)) => types_meet(left, right),
+        (ConstantValue::List(left), ConstantValue::List(right))
+        | (ConstantValue::Tuple(left), ConstantValue::Tuple(right)) => {
+            left.len() == right.len()
+                && (left.iter().zip(right)).all(|(left, right)| meet(left, right))
+        }
+        (ConstantValue::Struct(ty, left), ConstantValue::Struct(other, right)) => {
+            types_meet(ty, other)
+                && left.len() == right.len()
+                && (left.iter().zip(right))
+                    .all(|((name, left), (other, right))| name == other && meet(left, right))
+        }
+        (ConstantValue::Set(ones, at), ConstantValue::Set(others, other_at))
+        | (ConstantValue::Dict(ones, at), ConstantValue::Dict(others, other_at)) => {
+            // EXPR-9: members written in a body can still come to one. In any
+            // other collection that leaves no value, so it keeps its length.
+            let keeps_length = |at: &[EntryOrigin]| !at.iter().any(|origin| origin.local);
+            let entries = matches!(left, ConstantValue::Dict(..));
+            (!keeps_length(at) || ones.len() <= others.len())
+                && (!keeps_length(other_at) || others.len() <= ones.len())
+                && partnered((ones, at), (others, other_at), entries, &meet)
+                && partnered((others, other_at), (ones, at), entries, &meet)
+        }
+        // TYPE-14: what is not told of two boxes can be that both are absent.
+        (ConstantValue::Boxed(ty, one, _), ConstantValue::Boxed(other_ty, other, _))
+            if left.same(right) == Some(false) =>
+        {
+            types_meet(ty, other_ty) && meet(one, other)
         }
         (left, right) => left
             .same(right)
             .unwrap_or_else(|| !known_apart(left, right, |at| facts.fixed.contains(at))),
     }
+}
+
+/// EXPR-9: whether each of `ones` has one of `others` that it can be. Each side
+/// is the members of a set, or with `entries` those of a dictionary, and where
+/// they are written. Two that come to one still leave that one, so each counts.
+/// Only the value of an entry can be lost, to a later entry of its key where one
+/// is written in a body. So an entry that can be lost counts by its key alone,
+/// and one that surely is lost gives no other entry its value.
+fn partnered(
+    (ones, at): (&[ConstantValue], &[EntryOrigin]),
+    (others, other_at): (&[ConstantValue], &[EntryOrigin]),
+    entries: bool,
+    meet: &dyn Fn(&ConstantValue, &ConstantValue) -> bool,
+) -> bool {
+    let replaces = |at: &[EntryOrigin]| entries && at.iter().any(|origin| origin.local);
+    let start = |at: &[EntryOrigin], index: usize| at.get(index).map(|at| at.at.span.start);
+    let (can_be_lost, others_lost) = (replaces(at), replaces(other_at));
+    // The entries that stand when the last one is written.
+    let kept: Vec<&ConstantValue> = (others.iter().enumerate())
+        .filter(|&(index, one)| {
+            !(others_lost
+                && others.iter().enumerate().any(|(later, other)| {
+                    start(other_at, later) > start(other_at, index)
+                        && of_keys(one, other, &surely_same).unwrap_or(false)
+                }))
+        })
+        .map(|(_, one)| one)
+        .collect();
+    let keys_meet =
+        |one: &ConstantValue, other: &ConstantValue| of_keys(one, other, meet).unwrap_or(true);
+    ones.iter().enumerate().all(|(index, one)| {
+        let lost = can_be_lost
+            && ones.iter().enumerate().any(|(later, other)| {
+                later != index && start(at, later) >= start(at, index) && keys_meet(one, other)
+            });
+        if lost {
+            others.iter().any(|other| keys_meet(one, other))
+        } else {
+            kept.iter().any(|other| meet(one, other))
+        }
+    })
+}
+
+/// What `test` says of the keys of two entries of a dictionary, each a tuple of
+/// its key and its value. `None` where one has no key.
+fn of_keys(
+    one: &ConstantValue,
+    other: &ConstantValue,
+    test: &dyn Fn(&ConstantValue, &ConstantValue) -> bool,
+) -> Option<bool> {
+    let (ConstantValue::Tuple(one), ConstantValue::Tuple(other)) = (one, other) else {
+        return None;
+    };
+    Some(test(one.first()?, other.first()?))
 }
 
 /// What the facts say of two types, before [`types_meet_with`] compares them.
@@ -490,7 +656,9 @@ mod tests {
     use crate::hir::BinaryOperator;
     use crate::substitution::Equalities;
     use crate::tests::parts::{at, constant, input, int, parameter, value};
-    use crate::types::{NamedKind, Pack, Parameter, Scalar, StructWidths, TraceStyle};
+    use crate::types::{
+        NamedKind, Pack, Parameter, ReflectedPack, Scalar, StructWidths, TraceStyle,
+    };
 
     fn sum(left: ConstantValue, right: i64) -> ConstantValue {
         let right = Box::new(ConstantValue::Int(right));
@@ -560,6 +728,18 @@ mod tests {
         }
     }
 
+    /// `fn(...{Ps})`, of the pack declared at `pack`.
+    fn reflecting(pack: u32) -> Type {
+        Type::Function(Box::new(FunctionType {
+            named_pack: Some(ReflectedPack {
+                at: at(pack),
+                name: "Ps".to_string(),
+                bounds: (0, None),
+            }),
+            ..template(vec![], None)
+        }))
+    }
+
     fn function(inputs: Vec<Type>, result: Option<Type>) -> Type {
         Type::Function(Box::new(template(inputs, result)))
     }
@@ -569,6 +749,36 @@ mod tests {
         for (left, right, answer) in rows {
             assert_eq!(same(left, right, facts), *answer, "{left:?} and {right:?}");
             assert_eq!(same(right, left, facts), *answer, "{right:?} and {left:?}");
+        }
+    }
+
+    /// A constant that holds one type.
+    type Holding = fn(Type) -> ConstantValue;
+
+    /// `[type(ty)]`.
+    fn listed(ty: Type) -> ConstantValue {
+        ConstantValue::List(vec![held(ty)])
+    }
+
+    /// `{type(ty)}`.
+    fn braced(ty: Type) -> ConstantValue {
+        ConstantValue::Set(vec![held(ty)], Vec::new())
+    }
+
+    /// Each row of types held as `holding` has them, by themselves and as an
+    /// argument, in both orders.
+    fn check_held(rows: &[(Type, Type, Same)], holding: &[Holding], facts: &Facts<'_>) {
+        for (left, right, answer) in rows {
+            for holding in holding {
+                let (left, right) = (holding(left.clone()), holding(right.clone()));
+                let row = (tagged(left.clone()), tagged(right.clone()), *answer);
+                check(&[row], facts);
+                let (left, right) = (constant(left), constant(right));
+                for (one, other) in [(&left, &right), (&right, &left)] {
+                    let given = same_constant(one, other, facts);
+                    assert_eq!(given, *answer, "{one:?} and {other:?}");
+                }
+            }
         }
     }
 
@@ -858,6 +1068,7 @@ mod tests {
     #[test]
     fn equal_constants_decide() {
         let (n, m) = (value(2), value(3));
+        let point = |x| ConstantValue::Struct(Box::new(named(1, vec![])), vec![("x".into(), x)]);
         let mut read = Equalities::new();
         read.add(n.clone(), sum(m.clone(), 1), 10);
         read.add(m.clone(), ConstantValue::Int(3), 10);
@@ -872,6 +1083,17 @@ mod tests {
                 (sized(n.clone()), sized(ConstantValue::Int(4)), Same::Yes),
                 (sized(n.clone()), sized(ConstantValue::Int(5)), Same::No),
                 (sized(n.clone()), sized(value(1)), Same::Open),
+                // UNIT-13: in a field of a struct constant too.
+                (
+                    tagged(point(n.clone())),
+                    tagged(point(ConstantValue::Int(4))),
+                    Same::Yes,
+                ),
+                (
+                    tagged(point(n.clone())),
+                    tagged(point(ConstantValue::Int(5))),
+                    Same::No,
+                ),
             ],
             &facts,
         );
@@ -1005,5 +1227,207 @@ mod tests {
                 &Facts::default(),
             );
         }
+    }
+
+    /// ERR-9, FN-18: the configuration of a callback is a part of its type,
+    /// so one that is not known leaves the type open.
+    #[test]
+    fn a_hole_in_a_configuration_input_is_open() {
+        let taking = |ty| {
+            Type::Function(Box::new(FunctionType {
+                parameters: vec![FunctionParameter::Declared(Parameter {
+                    configuration: true,
+                    ..input(ty)
+                })],
+                ..template(vec![], None)
+            }))
+        };
+        let rows = [
+            (taking(int()), taking(int()), Same::Yes),
+            (taking(Type::Hole), taking(Type::Hole), Same::Open),
+            (taking(set(Type::Hole)), taking(set(Type::Hole)), Same::Open),
+        ];
+        check(&rows, &Facts::default());
+        check_held(&rows, &[held, listed], &Facts::default());
+    }
+
+    /// GEN-17, TYPE-18: a pack still to be given can add inputs to a function
+    /// type, wherever in a constant that type is held.
+    #[test]
+    fn a_reflected_pack_in_a_constant_is_open() {
+        check_held(
+            &[
+                (reflecting(4), reflecting(4), Same::Yes),
+                (reflecting(4), reflecting(5), Same::Open),
+                (reflecting(4), function(vec![], None), Same::Open),
+                (reflecting(4), function(vec![int()], None), Same::Open),
+                // No pack gives a function a result.
+                (reflecting(4), function(vec![], Some(int())), Same::No),
+                (
+                    tagged(held(reflecting(4))),
+                    tagged(held(function(vec![], None))),
+                    Same::Open,
+                ),
+            ],
+            &[held, listed, braced],
+            &Facts::default(),
+        );
+    }
+
+    /// GEN-17, EXPR-9: a pack still to be given opens its own place in a
+    /// constant, and hides no other difference.
+    #[test]
+    fn a_reflected_pack_hides_no_other_difference() {
+        let (pack, one) = (held(reflecting(4)), held(function(vec![int()], None)));
+        let int_of = ConstantValue::Int;
+        let set = |members: &[ConstantValue]| ConstantValue::Set(members.to_vec(), Vec::new());
+        let local = |members: &[ConstantValue]| {
+            let origin = EntryOrigin {
+                at: at(6),
+                local: true,
+            };
+            ConstantValue::Set(members.to_vec(), vec![origin; members.len()])
+        };
+        let float = Type::Scalar(Scalar::F64);
+        let pair = |key, value| ConstantValue::Tuple(vec![int_of(key), int_of(value)]);
+        // A dictionary written in a body, its entries in source order. A value
+        // of 0 stands for one that waits for a parameter.
+        let writes = |entries: &[(i64, i64)]| {
+            let origins = (0..entries.len()).map(|index| EntryOrigin {
+                at: at(u32::try_from(index).unwrap()),
+                local: true,
+            });
+            let entries = entries.iter().map(|&(key, written)| match written {
+                0 => ConstantValue::Tuple(vec![int_of(key), value(0)]),
+                _ => pair(key, written),
+            });
+            ConstantValue::Dict(entries.collect(), origins.collect())
+        };
+        let entry = |key, value: &ConstantValue| {
+            let entry = ConstantValue::Tuple(vec![int_of(key), value.clone()]);
+            ConstantValue::Dict(vec![entry], Vec::new())
+        };
+        let boxed = |ty, value: &ConstantValue| {
+            ConstantValue::Boxed(Box::new(ty), Box::new(value.clone()), false)
+        };
+        let both = [pack.clone(), one.clone()];
+        for (left, right, answer) in [
+            (set(&both[..1]), set(&[]), Same::No),
+            (set(&both), set(&both[1..]), Same::No),
+            (set(&both[..1]), int_of(1), Same::No),
+            (
+                set(&[pack.clone(), int_of(1)]),
+                set(&[one.clone(), int_of(2)]),
+                Same::No,
+            ),
+            (
+                set(&[pack.clone(), int_of(1)]),
+                set(&[one.clone(), int_of(1)]),
+                Same::Open,
+            ),
+            // Members written in a body can come to one, and none is lost.
+            (local(&both), local(&both[1..]), Same::Open),
+            (local(&both), set(&both[1..]), Same::Open),
+            (local(&both[..1]), set(&both), Same::No),
+            (local(&both), local(&[]), Same::No),
+            (
+                local(&[pack.clone(), held(int())]),
+                local(&[one.clone(), held(float)]),
+                Same::No,
+            ),
+            (
+                local(&[pack.clone(), held(int())]),
+                local(&[one.clone(), held(int()), held(int())]),
+                Same::Open,
+            ),
+            (local(&[int_of(1)]), local(&[int_of(2)]), Same::No),
+            (
+                local(&[value(1), int_of(1)]),
+                local(&[int_of(1)]),
+                Same::Open,
+            ),
+            (local(&[pair(1, 1)]), local(&[pair(1, 2)]), Same::No),
+            (
+                local(&[pair(1, 1), pair(1, 2)]),
+                local(&[pair(1, 2)]),
+                Same::No,
+            ),
+            // The last entry of a key gives its value.
+            (writes(&[(1, 1), (1, 2)]), writes(&[(1, 2)]), Same::Open),
+            (writes(&[(1, 2), (1, 1)]), writes(&[(1, 2)]), Same::No),
+            (writes(&[(1, 1), (2, 1)]), writes(&[(1, 1)]), Same::No),
+            // One that is surely replaced gives no other entry its value.
+            (
+                writes(&[(1, 0), (1, 1), (1, 2)]),
+                writes(&[(1, 0), (1, 2), (1, 1)]),
+                Same::No,
+            ),
+            (writes(&[(1, 0), (1, 1)]), writes(&[(1, 0)]), Same::Open),
+            (entry(1, &pack), entry(1, &one), Same::Open),
+            (entry(1, &pack), entry(2, &one), Same::No),
+            (
+                boxed(Type::TypeValue, &pack),
+                boxed(Type::TypeValue, &one),
+                Same::Open,
+            ),
+            (boxed(Type::TypeValue, &pack), boxed(int(), &one), Same::No),
+        ] {
+            let (left, right) = (constant(left), constant(right));
+            for (left, right) in [(&left, &right), (&right, &left)] {
+                let given = same_constant(left, right, &Facts::default());
+                assert_eq!(given, answer, "{left:?} and {right:?}");
+            }
+        }
+    }
+
+    /// ERR-9: a size that is not known is not equal to itself, and a type that
+    /// is formed again with one is compared all the same.
+    #[test]
+    fn a_held_atomic_of_an_unknown_size_is_open() {
+        let unsized_list = || sized(ConstantValue::Unknown);
+        check_held(
+            &[
+                (atomic(unsized_list()), atomic(unsized_list()), Same::Open),
+                (atomic(unsized_list()), atomic(list()), Same::Open),
+                (
+                    Type::delta(unsized_list()),
+                    Type::delta(unsized_list()),
+                    Same::Open,
+                ),
+            ],
+            &[held, listed, braced],
+            &Facts::default(),
+        );
+    }
+
+    /// TYPE-18, GEN-13: a type inside a composite constant is compared as one
+    /// by itself is.
+    #[test]
+    fn a_type_in_a_composite_constant_has_three_answers() {
+        let paired = |ty| ConstantValue::Tuple(vec![ConstantValue::Int(1), held(ty)]);
+        let field = |ty| {
+            let of = Box::new(named(1, vec![]));
+            ConstantValue::Struct(of, vec![("kind".to_string(), held(ty))])
+        };
+        let holding: &[Holding] = &[held, listed, braced, paired, field];
+        let t = parameter(0);
+        check_held(
+            &[
+                (set(t.clone()), list(), Same::No),
+                (set(t.clone()), set(int()), Same::Open),
+                (set(t.clone()), set(t.clone()), Same::Yes),
+                (t.clone(), int(), Same::Open),
+            ],
+            holding,
+            &Facts::default(),
+        );
+        let facts = Facts {
+            fixed: &[at(0)],
+            ..Facts::default()
+        };
+        check_held(&[(t, int(), Same::No)], holding, &facts);
+        let one = constant(listed(int()));
+        let two = constant(ConstantValue::List(vec![held(int()), held(int())]));
+        assert_eq!(same_constant(&one, &two, &Facts::default()), Same::No);
     }
 }
