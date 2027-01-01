@@ -45,6 +45,15 @@ fn expect(text: &str, findings: &[&str]) {
     assert_eq!(found(&checked), findings, "{}\n{text}", checked.report);
 }
 
+/// [`expect`] of `text`, which gives brackets to `len`: the warning that a set
+/// fits too is left out (GEN-5).
+fn expect_of_lengths(text: &str, findings: &[&str]) {
+    let checked = module(text);
+    let mut given = found(&checked);
+    given.retain(|finding| !finding.ends_with(" operator.sequence_reading"));
+    assert_eq!(given, findings, "{}\n{text}", checked.report);
+}
+
 /// [`expect`] of `text`, whose list has its size on `line`: `body`, what the
 /// function that gives the size is rejected for, and then that size.
 fn expect_size_rejected(text: &str, body: &[&str], line: usize) {
@@ -3703,6 +3712,311 @@ fn a_failed_field_is_a_constant_failure() {
             &["5 constant.failure"],
         );
     }
+}
+
+/// GEN-5h, NUM-2, UNIT-13: an operation inside another is asked for no type,
+/// so its integer literals stay `i64` beside an `f64`, and a generic argument
+/// has the value that the constant has when it is read.
+#[test]
+fn an_integer_operation_beside_a_float_keeps_its_integers() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const TICKS: f64 = 1e-9\n",
+            "const D: f64 = (1735689600000000001 - 1735689600000000000) * TICKS\n",
+            "const fn d(x: FBox<D>) -> FBox<1e-9> => x\n",
+            "const E: f64 = (1735689600000000001 - 1735689600000000000) // 0.5\n",
+            "const fn e(x: FBox<E>) -> FBox<2.0> => x\n",
+            "const F: f64 = 3.0 % (9007199254740993 - 9007199254740991)\n",
+            "const fn f(x: FBox<F>) -> FBox<1.0> => x\n",
+            "const G: f64 = -(9007199254740993 - 9007199254740992) + 0.5\n",
+            "const fn g(x: FBox<G>) -> FBox<-0.5> => x\n",
+            "const H: f64 = 9007199254740993 - 9007199254740992 + 1\n",
+            "const fn h(x: FBox<H>) -> FBox<2.0> => x\n",
+            "const I: f64 = 1 + (9007199254740993 - 9007199254740992)\n",
+            "const fn i(x: FBox<I>) -> FBox<2.0> => x\n",
+            "const J: f64 = 1 // 2\n",
+            "const fn j(x: FBox<J>) -> FBox<0.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// UNIT-13, ERR-9, NUM-12: two `i64` divided by zero fail beside an `f64`
+/// too.
+#[test]
+fn an_integer_division_by_zero_beside_a_float_fails() {
+    expect(
+        concat!(
+            "const TICKS: f64 = 1e-9\n",
+            "const A: f64 = (1 // 0) * TICKS\n",
+            "const B: f64 = TICKS + 1 % 0\n",
+            "const C: f64 = (1 // 0) // TICKS\n",
+            "const D: f64 = 1.0 // 0\n",
+        ),
+        &[
+            "3 constant.failure",
+            "4 constant.failure",
+            "5 constant.failure",
+        ],
+    );
+}
+
+/// UNIT-13, ERR-9, EXPR-2: the whole operand of a read of a part, and of
+/// `len`, is evaluated, so an entry that is not read can fail the constant.
+#[test]
+fn an_unread_part_that_fails_is_a_constant_failure() {
+    let shared = concat!(
+        "struct P {\n    a: i64\n    b: i64\n    c: i64 = 3\n}\n",
+        "struct Box<T> { value: T }\n",
+        "struct Pair<T> {\n    a: T\n    b: T\n}\n",
+    );
+    for failing in [
+        "[1 // 0, 7][-1]",
+        "(1 // 0, 7)[1]",
+        "P(a: 1 // 0, b: 7, c: 1).b",
+        "P(a: 1 // 0, b: 7).b",
+        "{1: 1 // 0, 2: 7}[2]",
+        "[[1 // 0], [7]][1][0]",
+        "[7, 8][1 // 0]",
+        "len([1, 1 // 0])",
+        "1 + len([[1], [1 // 0]])",
+        // A `len` is not worked out here. What stands beside it still fails.
+        "len([len([1, 2]) + (1 // 0)])",
+        "len([1 // 0 + len([1, 2])])",
+        "len([2 * len([1]) + 1 + (1 // 0)])",
+        "[1 // 0, 7][len([7])]",
+        "[7, 8][len([7]) + 1 // 0]",
+        "len<list<i64>>([1, 1 // 0])",
+        "Box(value: 1 // 0).value",
+        "Box(value: [1 // 0, 7]).value[1]",
+        "Pair(a: 1 // 0, b: 7).b",
+        "len((1 // 0, [7])[1:][0])",
+    ] {
+        expect_of_lengths(
+            &format!("{shared}const X: i64 = {failing}\n"),
+            &["12 constant.failure"],
+        );
+    }
+    for sound in [
+        "[1 // 1, 7][-1]",
+        "P(a: 1, b: 7).b",
+        "{1: 1, 2: 7}[2]",
+        "len([1, 2])",
+        "len([len([1, 2]) + 1 // 1])",
+        "[3, 7][len([7])]",
+        "len<list<i64>>([1, 2])",
+        "Box(value: 1 // 1).value",
+    ] {
+        expect_of_lengths(&format!("{shared}const X: i64 = {sound}\n"), &[]);
+    }
+    // EXPR-35: a slice evaluates its whole operand, and its ends.
+    for (ty, failing) in [
+        ("tuple<i64>", "(1 // 0, 7)[1:]"),
+        ("tuple<i64>", "(7, 8)[1:(2 + 1 // 0)]"),
+        ("tuple<i64>", "slice((1 // 0, 7), 1)"),
+        ("list<i64>", "slice([1 // 0, 7], 1)"),
+        ("list<i64>", "slice(begin: 1, sequence: [1 // 0, 7])"),
+    ] {
+        let checked = module(&format!("const X: {ty} = {failing}\n"));
+        let given = found(&checked);
+        assert!(
+            given.contains(&"2 constant.failure".to_string()),
+            "{}",
+            checked.report
+        );
+    }
+    // GEN-8, EXPR-5: `f64` elements divide by zero under `.ieee` (NUM-12), by
+    // the type that the call or the constructor writes.
+    expect_of_lengths(
+        "struct Pair<T> {\n    a: T\n    b: T\n}\n\
+         const X: i64 = len<list<f64>>([1.0, 1 // 0])\n\
+         const Y: f64 = Pair<f64>(a: 1.0, b: 1 // 0).a\n",
+        &[],
+    );
+    // EXPR-6: what a connective skips is not evaluated.
+    expect_of_lengths(
+        "const X: bool = false && [1 // 0, 7][1] == 7\n\
+         const Y: bool = true || len([1 // 0]) == 1\n\
+         const Z: i64 = len([len([7]) == 1 || 1 // 0 == 1])\n",
+        &[],
+    );
+}
+
+/// UNIT-13, ERR-9, EXPR-2: a function that an operand calls is followed, and
+/// what its body reads is judged there, however deep the calls nest.
+#[test]
+fn an_unread_part_in_a_called_function_is_a_constant_failure() {
+    expect_of_lengths(
+        "const fn bad() -> i64 => [1 // 0, 7][1]\n\
+         const X: i64 = len([bad()])\n",
+        &["3 constant.failure"],
+    );
+    let deep = |last: &str| {
+        format!(
+            "const fn deep(n: i64) -> i64 => if n == 0 {{ [{last}, 7][1] }} \
+             else {{ len([deep(n - 1)]) }}\n\
+             const X: i64 = len([deep(3)])\n"
+        )
+    };
+    expect_of_lengths(&deep("1 // 0"), &["3 constant.failure"]);
+    expect_of_lengths(&deep("1 // 1"), &[]);
+    // Following a function ends at a limit, and then nothing is said.
+    expect_of_lengths(
+        "const fn far(n: i64) -> i64 => if n > 1000000 { 0 } else { len([far(n + 1)]) }\n\
+         const X: i64 = len([far(0)])\n",
+        &[],
+    );
+}
+
+/// EXPR-6, EXPR-20, ERR-9: after an operand that is not worked out, each that
+/// a chain must evaluate is judged. Only a plain connective skips one.
+#[test]
+fn a_chain_judges_each_mandatory_operand() {
+    let shared = "impl const fn or_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs\n";
+    let long = format!("len([len([7]){} + 1 // 0])", " + 1".repeat(100));
+    for failing in [
+        "len([true ||{strict: true} (len([7]) + 1 // 0 > 0)])",
+        "len([(len([7]) == 1 || true) == (1 // 0 == 1)])",
+        "len([(true || len([7]) == 1) && 1 // 0 == 1])",
+        long.as_str(),
+    ] {
+        expect_of_lengths(
+            &format!("{shared}const X: i64 = {failing}\n"),
+            &["3 constant.failure"],
+        );
+    }
+    for sound in [
+        "len([true || (len([7]) + 1 // 0 > 0)])",
+        "len([(false && len([7]) == 1) && 1 // 0 == 1])",
+    ] {
+        expect_of_lengths(&format!("{shared}const X: i64 = {sound}\n"), &[]);
+    }
+}
+
+/// GEN-2, EXPR-5, NUM-12: only a field of the same type parameter can make an
+/// integer literal an `f64`, and a type that is open in a size alone says what
+/// its elements are.
+#[test]
+fn a_field_fails_as_the_type_its_own_parameter_takes() {
+    let shared = concat!(
+        "struct Two<T, U> {\n    a: T\n    b: U\n}\n",
+        "struct Sized<const N: i64> { v: list<f64, N> }\n",
+    );
+    expect(
+        &format!("{shared}const X: f64 = Two(a: 1 // 0, b: 1.0).b\n"),
+        &["7 constant.failure"],
+    );
+    expect(
+        &format!("{shared}const X: f64 = Sized(v: [1.0, 1 // 0]).v[0]\n"),
+        &[],
+    );
+    // TYPE-4: a parent's parameter is what the struct below gives it.
+    let shared = concat!(
+        "abstract struct Parent { id: i64 }\n",
+        "struct Child<T, U>: Parent {\n    a: T\n    b: U\n}\n",
+        "abstract struct Base<V> { a: list<V> }\n",
+        "struct Kid<T, U>: Base<T> { b: U }\n",
+    );
+    for failing in [
+        "Child(id: 0, a: 1 // 0, b: 1.0).b",
+        "Kid(a: [1 // 0], b: 1.0).b",
+    ] {
+        expect(
+            &format!("{shared}const X: f64 = {failing}\n"),
+            &["9 constant.failure"],
+        );
+    }
+    // Each part of a type that is open in part is judged as its own type.
+    let shared = "struct Hold<T> {\n    v: tuple<T, f64>\n    keep: i64\n}\n";
+    for (given, findings) in [
+        ("(7, (1 // 0) * 0.5)", &["6 constant.failure"][..]),
+        ("(1 // 0, 0.5)", &["6 constant.failure"][..]),
+        ("(7, 1 // 0)", &[][..]),
+        // CTRL-10: the arm that is taken is given the type of the place.
+        (
+            "if true { (7, (1 // 0) * 0.5) } else { (7, 0.5) }",
+            &["6 constant.failure"][..],
+        ),
+        (
+            "if false { (7, 0.5) } else if true { (7, (1 // 0) * 0.5) } else { (7, 0.5) }",
+            &["6 constant.failure"][..],
+        ),
+        (
+            "if 1 // 0 == 1 { (7, 0.5) } else { (7, 1.5) }",
+            &["6 constant.failure"][..],
+        ),
+        ("if true { (7, 1 // 0) } else { (7, 0.5) }", &[][..]),
+        ("if true { (7, 0.5) } else { (7, (1 // 0) * 0.5) }", &[][..]),
+    ] {
+        expect(
+            &format!("{shared}const X: i64 = Hold(v: {given}, keep: 1).keep\n"),
+            findings,
+        );
+    }
+}
+
+/// CTRL-10, ERR-9: a guard that fails is evaluated once. `d` makes 2801 calls,
+/// which fit in the limit of 4096 once and not twice.
+#[test]
+fn a_costly_guard_that_fails_is_not_evaluated_again() {
+    let seven = |name: &str| vec![format!("{name}()"); 7].join(" + ");
+    let shared = format!(
+        "struct Hold<T> {{\n    v: tuple<T, f64>\n    keep: i64\n}}\n\
+         const fn z() -> i64 => 0\n\
+         const fn a() -> i64 => {}\n\
+         const fn b() -> i64 => {}\n\
+         const fn c() -> i64 => {}\n\
+         const fn d() -> i64 => {}\n",
+        seven("z"),
+        seven("a"),
+        seven("b"),
+        seven("c"),
+    );
+    for (guard, findings) in [
+        ("d() + (1 // 0) == 0", &["11 constant.failure"][..]),
+        ("d() == 0", &[][..]),
+    ] {
+        expect(
+            &format!(
+                "{shared}const X: i64 = \
+                 Hold(v: if {guard} {{ (7, 0.5) }} else {{ (7, 1.5) }}, keep: 1).keep\n"
+            ),
+            findings,
+        );
+    }
+}
+
+/// TYPE-4, UNIT-13: what a parent's parameters are given is read once for each
+/// parent, though each argument names what the next gives.
+#[test]
+fn a_chain_of_generic_parents_keeps_the_work_linear() {
+    let mut source = String::from(
+        "abstract struct P0<T, U> {\n    id: i64\n    t: T? = null\n    u: U? = null\n}\n",
+    );
+    for i in 1..=24 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "abstract struct P{i}<T, U>: P{prior}<list<T>, list<U>> {{ n{i}: i64 }}\n"
+        ));
+    }
+    let fields: String = (1..=24).map(|i| format!("n{i}: 1, ")).collect();
+    source.push_str(&format!(
+        "struct Last<T, U>: P24<T, U> {{\n    a: T\n    b: U\n}}\n\
+         const X: f64 = Last(id: 0, {fields}a: 1 // 0, b: 1.0).b\n"
+    ));
+    expect(&source, &["35 constant.failure"]);
+}
+
+/// GEN-8, ERR-9: a call that writes its generic arguments is followed, and
+/// what its body reads is judged as in any other.
+#[test]
+fn an_unread_part_in_a_generic_function_is_a_constant_failure() {
+    expect_of_lengths(
+        "const fn pick<T>(x: T) -> i64 => [1 // 0, 7][1]\n\
+         const X: i64 = len([pick<i64>(3)])\n",
+        &["3 constant.failure"],
+    );
 }
 
 /// UNIT-13: retaining the shared name keeps the constant graph linear.
