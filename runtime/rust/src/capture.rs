@@ -9,7 +9,8 @@ use crate::branch::{BranchResult, Told};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
-use crate::memory::{Called, Frame, Lower, Node, Off, Stamped};
+use crate::keep::Kept;
+use crate::memory::{Called, Frame, FrameMut, Lower, Node, Off, Stamped};
 use crate::outer::{Source, Tell};
 use crate::publications::Publications;
 use crate::stored::registered;
@@ -214,6 +215,7 @@ impl<V: BranchResult> Host<V> {
         node: &mut Node<V, Node<CapturedError, State>>,
         cx: &mut Cx<'_>,
         readers: &'p [u32],
+        kept: Option<&Kept>,
     ) -> Flow<'p> {
         let now = cx.now();
         let Node {
@@ -234,8 +236,8 @@ impl<V: BranchResult> Host<V> {
         }
         let mut told = Told::touching(cx.report().is_some());
         let walked = {
-            let mut out = Evaluation::new(&mut node.out, now);
-            out.mesh_result(&host, self.at.link());
+            let after = kept.and_then(|kept| kept.after(self.at.link()));
+            let mut out = Evaluation::with(&mut node.out, now, after.as_ref());
             self.turn(host, state, cx, &mut out, &mut told)
         };
         let news = told.news;
@@ -262,9 +264,8 @@ impl<V: BranchResult> Host<V> {
                 if let Err(failure) = self.stop(host, state, cx) {
                     return Flow::Fail(failure);
                 }
-                let mut error = Out::new(error, now);
-                error.mesh_result(&host, self.at.second());
-                error.write(CapturedError::caught(failure, now));
+                let after = kept.and_then(|kept| kept.after(self.at.second()));
+                Out::with(error, now, after.as_ref()).write(CapturedError::caught(failure, now));
                 cx.record(self.at.second(), News::Value);
                 failed = true;
             }
@@ -274,6 +275,23 @@ impl<V: BranchResult> Host<V> {
             [] => Flow::Idle,
             heard => Flow::Ran(heard),
         }
+    }
+
+    /// One entry of the host in the walk of the graph around.
+    fn enter<'p>(
+        &self,
+        mut frame: FrameMut<'_>,
+        readers: &'p [u32],
+        cx: &mut Cx<'_>,
+        kept: Option<&Kept>,
+    ) -> Flow<'p> {
+        let (host, node) = frame.again().split(self.at);
+        let flow = self.run(host, node, cx, readers, kept);
+        let State { live, held, .. } = &node.own.own;
+        if !self.restart && live.is_none() && held.is_none() {
+            cx.retire(frame.due());
+        }
+        flow
     }
 
     /// ERR-8, TIME-3. The readers of the value that hear such news, and those of the
@@ -339,25 +357,18 @@ impl<V: BranchResult> Called for Host<V> {
                     state.wakes.after(now, cx);
                 }
             }
-            Job::Run(mut frame, cx) => {
-                let (host, node) = frame.again().split(self.at);
-                let flow = self.run(host, node, cx, readers);
-                let State { live, held, .. } = &node.own.own;
-                if !self.restart && live.is_none() && held.is_none() {
-                    cx.retire(frame.due());
-                }
-                return flow;
-            }
+            Job::Run(frame, cx) => return self.enter(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => return self.enter(frame, readers, cx, Some(kept)),
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 if let Err(failure) = self.stop(host, &mut node.own.own, cx) {
                     return Flow::Fail(failure);
                 }
             }
-            Job::Mesh(frame, path) => {
+            Job::Mesh(frame, way) => {
                 let state = &mut frame.split(self.at).1.own.own;
                 let part = state.live.as_mut().expect("a live selection");
-                crate::mesh::wake(&self.plan, part.frame.write(), &path[1..]);
+                way.down(&self.plan, part.frame.write());
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.own.wakes.find(hint)
