@@ -3,10 +3,10 @@
 
 use super::*;
 
-/// SOURCE-1 to SOURCE-4, CTRL-2, CTRL-17, MAP-7, TIME-7, GEN-2: state and locals from one
-/// `yield` to the next, loops, a time that has passed, two values at one time, an end, a
-/// failure inside, `start` and `stop`, each type of result, and a source in a branch and
-/// in a member of a `map`. The test `sources_on_the_sdk` of `hgl_cli` holds hgraph to the
+/// SOURCE-1 to SOURCE-4, CAP-2, CAP-3, CAP-6, CTRL-2, CTRL-17, MAP-7, TIME-7, GEN-2: state
+/// and locals from one `yield` to the next, loops, a time that has passed, two values at one time, an end, a
+/// failure inside, `start` and `stop`, each type of result, a source in a branch and in a
+/// member of a `map`, and the clock, the log and the store in one. The test `sources_on_the_sdk` of `hgl_cli` holds hgraph to the
 /// same file.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]

@@ -138,7 +138,7 @@ integration_test configured {
     );
 }
 
-/// CAP-2, CAP-4, TIME-8: what a program logs, and each node's dropped wakes, go to the error
+/// CAP-2, CAP-4, TIME-8, SOURCE-1: what a program logs, and each node's dropped wakes, go to the error
 /// stream of the executable and not into its results.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -157,8 +157,18 @@ fn logs(x: i64) -> i64 {
         return x
     }
 }
+fn tells() -> i64 {
+    inject logger
+    start { log_warning(logger, \"starts\") }
+    {
+        log_warning(logger, \"before\")
+        yield 1us: 1
+        log_warning(logger, \"after\")
+    }
+}
 test dropped { eval drops(x: [1, 0, 2]) }
 test logged { eval logs(x: [1]) }
+test told { eval tells() }
 ";
     let directory = scratch();
     let checked = Checked::from_source(directory.path(), source);
@@ -170,7 +180,7 @@ test logged { eval logs(x: [1]) }
     let results = directory.path().join("results.txt");
     let ran = std::process::Command::new(built.executable)
         .arg(&results)
-        .args(["m::dropped", "m::logged"])
+        .args(["m::dropped", "m::logged", "m::told"])
         .output()
         .unwrap();
     assert!(ran.status.success());
@@ -178,10 +188,16 @@ test logged { eval logs(x: [1]) }
         String::from_utf8_lossy(&ran.stderr),
         "1us warning drops: dropped a wake asked for at 0us\n\
          3us info drops: dropped 2 more wakes\n\
-         1us warning logs: a warning record\n"
+         1us warning logs: a warning record\n\
+         1us warning tells: starts\n\
+         1us warning tells: before\n\
+         2us warning tells: after\n"
     );
     let results = fs::read_to_string(results).unwrap();
-    assert_eq!(results, "start 0\npassed 0\nstart 1\npassed 1\n");
+    assert_eq!(
+        results,
+        "start 0\npassed 0\nstart 1\npassed 1\nstart 2\npassed 2\n"
+    );
 }
 
 /// FN-9, CAP-6: the part of the pricing example that seeds a setting from the store.
@@ -220,6 +236,14 @@ fn guarded(x: i64) -> i64 {
     inject clock
     when { return checked(clock, x) }
 }
+fn stamped() -> datetime {
+    inject clock
+    { yield 1us: clock.evaluation_time }
+}
+fn sampled() -> i64 {
+    inject clock
+    { yield 1us: checked(clock, 1) }
+}
 ";
     let output = Checked::from_source(directory.path(), source).output;
     let text = &output.files[0].text;
@@ -239,5 +263,8 @@ fn guarded(x: i64) -> i64 {
     // FN-20: the check of a helper reads the clock, and its body does not.
     let clocked = [false, true, false, false, false];
     assert_eq!(marks("guarded"), clocked, "{text}");
+    // SOURCE-1: and so for a source.
+    assert_eq!(marks("stamped"), [false; 5], "{text}");
+    assert_eq!(marks("sampled"), clocked, "{text}");
     assert_eq!(marks("once"), [false, false, true, false, true], "{text}");
 }
