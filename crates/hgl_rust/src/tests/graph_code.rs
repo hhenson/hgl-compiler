@@ -249,7 +249,7 @@ fn typed(x: i64) -> i64 {
 }
 ",
     );
-    assert_eq!(said, ["3: an `if` in a graph", "7: the local type `any`"]);
+    assert_eq!(said, ["3: an `if` in a graph", "7: the local type `any`",]);
 }
 
 /// EXPR-2, ERR-17: an ordinary argument is worked out before the producers of a connection that

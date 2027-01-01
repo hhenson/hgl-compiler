@@ -1587,6 +1587,28 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
     });
 }
 
+/// UNIT-13, UNIT-14, TST-1: a module's test that reads a constant is
+/// written once, with the value it has without the application (#5296).
+#[test]
+fn a_modules_test_reads_its_constant_without_an_application() {
+    let lib = "module z\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\ntest alone { assert base == 3 }\n";
+    let p = "application p\nuse z::{o}\nimpl const fn o(x: i64) -> i64 => x * 2\ntest own { assert o(3) == 6 }\nfn g() -> i64 => 1\neval g()\n";
+    let (output, _) = written(&[("z.hgl", lib), ("p.hgl", p)]);
+    let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
+    assert_eq!(tests, ["p::own", "z::alone"]);
+    // The first program is the modules alone, and the second the application's.
+    let files = output.files.iter();
+    let with_tests: Vec<_> = files
+        .filter(|file| file.text.contains("pub mod tests"))
+        .map(|file| file.path.as_str())
+        .collect();
+    let [alone, own] = with_tests.as_slice() else {
+        panic!("{with_tests:?}");
+    };
+    assert!(alone.contains("view0_z"), "{alone}");
+    assert!(own.contains("view1_p"), "{own}");
+}
+
 /// Two applications `p` and `q` in which a constant of the module `z` differs, so that
 /// each has a view of its own (UNIT-13, UNIT-14). The texts of `z`, `p` and `q`.
 fn two_applications() -> [String; 3] {

@@ -83,7 +83,9 @@ impl Writer<'_> {
                 keyed.made("Edit::Whole")
             ));
         }
-        if let Some(entries) = Entries::of(program, ty) {
+        // TYPE-12. What holds a window is no ordinary value, and has no whole to publish.
+        let whole = |entries: &Entries| !entries.shape.holds_window();
+        if let Some(entries) = Entries::of(program, ty).filter(whole) {
             return Some(format!(
                 "wiring.replay_entries::<{}, {}>(vec![(0, {COLLECTIONS}::EntriesEdit::Whole({}))])",
                 entries.key,
@@ -97,10 +99,10 @@ impl Writer<'_> {
             ));
         }
         let Some(of) = struct_of(held) else {
-            let wires = constant_wires(&Shape::of(program, ty)?);
+            let wires = constant_wires(&Shape::whole(program, ty)?);
             return Some(format!("{{ let held = &value; {wires} }}"));
         };
-        let wires = constant_wires(&Shape::of(program, of)?);
+        let wires = constant_wires(&Shape::whole(program, of)?);
         let whole = self.joined("parts", of, at);
         let made = format!("{{ let held = &value; let parts = {wires}; {whole} }}");
         // TIME-9a.1. The connection of a null offers no struct.
@@ -122,7 +124,7 @@ pub(super) fn own_type(value: &Operand) -> Option<&Type> {
 }
 
 /// TYPE-5. The wires of the parts of `held`, a reference to an ordinary value of this shape:
-/// each publishes its own part.
+/// each publishes its own part. The shape is a [whole](Shape::whole) one.
 fn constant_wires(shape: &Shape) -> String {
     match shape {
         Shape::Leaf(_) | Shape::Nullable(_) => {
@@ -142,5 +144,6 @@ fn constant_wires(shape: &Shape) -> String {
             "::std::array::from_fn::<_, {length}, _>(|place| {{ let held = &held[place]; {} }})",
             constant_wires(element)
         ),
+        Shape::Rolling(..) => unreachable!("`Shape::whole` holds no window"),
     }
 }

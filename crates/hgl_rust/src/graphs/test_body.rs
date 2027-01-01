@@ -13,7 +13,7 @@ use hgl_lower::simple::{self, Simple};
 use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
-use super::structs::struct_of;
+use super::structs::{holds_window, struct_of};
 use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed, listed};
 use crate::composites::{PATH, Shape, atomic_type, nullable_scalar};
@@ -419,7 +419,11 @@ impl Writer<'_> {
             Some(Type::Atomic(whole)) => self.expected_atomic(cells, whole, start),
             _ => {
                 let rust = recorded.and_then(scalar_recording).unwrap_or_default();
-                let nullable = matches!(recorded, Some(Type::Nullable(_)));
+                // TYPE-14, TST-16. What arrives in a window can be a null too.
+                let nullable = match recorded {
+                    Some(Type::RollingWindow { value, .. }) => nullable_scalar(value).is_some(),
+                    recorded => matches!(recorded, Some(Type::Nullable(_))),
+                };
                 self.cells(cells, start, nullable, &rust)
             }
         };
@@ -820,6 +824,12 @@ impl Writer<'_> {
     /// is not needed for it.
     fn replay(&mut self, test: Test<'_>, replayed: &Replayed, start: i64) -> String {
         let program = self.lowered.program;
+        // TST-5. A cell would give a window in a part what arrives.
+        if holds_window(program, &replayed.ty) {
+            let what = format!("a trace of the type `{}`", replayed.ty);
+            self.decline(replayed.at, what);
+            return String::new();
+        }
         if struct_of(&replayed.ty).is_some() || Shape::of(program, &replayed.ty).is_some() {
             return self.parts_replay(replayed, start);
         }
@@ -1189,6 +1199,10 @@ impl Writer<'_> {
         if let Some(optional) = nullable_scalar(ty) {
             return optional;
         }
+        if holds_window(self.lowered.program, ty) {
+            self.decline(at, format!("the record of a result of type `{ty}`"));
+            return "()".to_owned();
+        }
         if let Some(shape) = Shape::of(self.lowered.program, ty).filter(Shape::is_kept) {
             let name = self.describe(ty);
             return format!("{PATH}::PartsRecord<{}, {name}>", shape.places());
@@ -1207,10 +1221,10 @@ impl Writer<'_> {
         if let Some(entries) = Entries::of(self.lowered.program, ty) {
             return self.entries_record(&entries, ty);
         }
-        if let Type::RollingWindow { value, .. } = ty
-            && let Some(scalar) = super::scalar_type(value)
+        if Window::of(self.lowered.program, ty).is_some()
+            && let Some(arrival) = scalar_recording(ty)
         {
-            return scalar.to_owned();
+            return arrival;
         }
         let scalar = super::single_type(ty).unwrap_or_else(|| {
             self.decline(at, format!("the record of a result of type `{ty}`"));

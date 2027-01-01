@@ -141,7 +141,9 @@ pub struct Lowered<'a> {
     /// UNIT-14: the caller's inventory, before selecting the first view.
     inventory: &'a Program,
     /// UNIT-14: the remaining applications when module values differ.
-    /// The first application uses the ordinary fields of this record.
+    /// The first view uses the ordinary fields of this record: the first
+    /// application's, or the modules' own where their tests need one
+    /// (`Program::application_views`).
     pub other_applications: Vec<Lowered<'a>>,
     /// The analysed program, as the analyser handed it over.
     pub program: &'a Program,
