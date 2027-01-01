@@ -313,31 +313,6 @@ TEST_CASE("keyed evaluation keeps earlier nullable struct writes in the same cyc
         t::Tagged{20, 42, hglrt::str{"hi"}}, t::Tagged{40, 7, hglrt::str{"hi"}}});
 }
 
-/// Records each wake that a dictionary of the schema `S` gives its reader.
-template <class S>
-struct WatchBook {
-    static constexpr auto name = "test::watch_book";
-    using Record =
-        hglrt_keyed_test::Seen<typename hglrt::keyed_form<S>::type, typename hglrt::endpoint_read<S>::delta_type>;
-    static inline std::vector<Record> seen;
-
-    static void eval(hgraph::In<"book", S, hgraph::InputValidity::Unchecked> book, hgraph::DateTime now) {
-        seen.push_back(hglrt_keyed_test::seen_of(now, book));
-    }
-};
-
-/// What a reader of `Writer`'s dictionary, of the schema `S`, sees over `steps`.
-/// `Writer::evaluations` counts the evaluations, which need not wake the reader.
-template <class S, class Writer>
-auto watched_book(const Dense<i64>& steps) {
-    Writer::evaluations = 0;
-    WatchBook<S>::seen.clear();
-    (void)hglrt::testing::run([&steps](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<WatchBook<S>>(wiring, hgraph::wire<Writer>(wiring, replayed(wiring, steps)));
-    });
-    return WatchBook<S>::seen;
-}
-
 struct ClearTaggedEvaluation {
     static constexpr auto name = "test::clear_tagged_evaluation";
     static inline int evaluations = 0;
@@ -365,7 +340,7 @@ struct ClearTaggedEvaluation {
 };
 
 TEST_CASE("a dictionary of nullable structs is invalidated once its handlers have ended (END-4, END-5)") {
-    const auto seen = watched_book<TaggedBook, ClearTaggedEvaluation>(Dense<i64>{1, 2});
+    const auto seen = hglrt_keyed_test::watched<TaggedBook, ClearTaggedEvaluation>(Dense<i64>{1, 2});
     CHECK(ClearTaggedEvaluation::evaluations == 2);
     REQUIRE(seen.size() == 2);
     CHECK(seen[0].valid);
@@ -432,8 +407,8 @@ TEST_CASE_TEMPLATE("a delta that sets no part adds no key, and makes an unset di
                    Writer, WriteNoPart<false>, WriteNoPart<true>) {
     using Book = hglrt::keyed_form<TaggedBook>;
     using Delta = Book::delta_type;
-    using Seen = WatchBook<TaggedBook>::Record;
-    const auto seen = watched_book<TaggedBook, Writer>(Dense<i64>{0, 1, 2, 3, 4});
+    using Seen = hglrt_keyed_test::KeyedWatcher<TaggedBook>::Record;
+    const auto seen = hglrt_keyed_test::watched<TaggedBook, Writer>(Dense<i64>{0, 1, 2, 3, 4});
     CHECK(Writer::evaluations == 5);
     // Steps 1 and 4 change nothing: no tick.
     REQUIRE(seen.size() == 3);
@@ -473,8 +448,8 @@ struct RestoreEmptyEntry {
 TEST_CASE("an empty inner dictionary removed and restored in one evaluation is no change (TIME-7, END-5)") {
     using Nested = hglrt::keyed_form<NestedTaggedBook>;
     using Inner = hglrt::keyed_form<TaggedBook>;
-    using Seen = WatchBook<NestedTaggedBook>::Record;
-    const auto seen = watched_book<NestedTaggedBook, RestoreEmptyEntry>(Dense<i64>{0, 1, 2});
+    using Seen = hglrt_keyed_test::KeyedWatcher<NestedTaggedBook>::Record;
+    const auto seen = hglrt_keyed_test::watched<NestedTaggedBook, RestoreEmptyEntry>(Dense<i64>{0, 1, 2});
     CHECK(RestoreEmptyEntry::evaluations == 3);
     REQUIRE(seen.size() == 2);
     CHECK(seen[0] == Seen{hglrt_test::start, true, true, Nested::type{{1, Inner::type{}}},

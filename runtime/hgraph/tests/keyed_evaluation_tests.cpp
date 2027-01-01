@@ -192,28 +192,6 @@ using NestedSetBook = hglrt::dict<i64, hglrt::dict<i64, Members>>;
 using NestedSetBookDelta = hglrt::dict_delta<i64, hglrt::dict<i64, Members>>;
 using NestedSetBookSchema = hgraph::TSD<i64, hgraph::TSD<i64, MembersSchema>>;
 
-/// Records each wake that a keyed result of the schema `S` gives its reader.
-template <class S>
-struct KeyedWatcher {
-    static constexpr auto name = "test::keyed_watcher";
-    using Record = Seen<typename hglrt::keyed_form<S>::type, typename hglrt::endpoint_read<S>::delta_type>;
-    static inline std::vector<Record> seen;
-
-    static void eval(hgraph::In<"book", S, hgraph::InputValidity::Unchecked> book, hgraph::DateTime now) {
-        seen.push_back(seen_of(now, book));
-    }
-};
-
-/// What a reader of `Writer`'s result, of the schema `S`, sees over `steps`.
-template <class S, class Writer>
-auto watched(const Dense<i64>& steps) {
-    KeyedWatcher<S>::seen.clear();
-    (void)hglrt::testing::run([&steps](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<KeyedWatcher<S>>(wiring, hgraph::wire<Writer>(wiring, replayed(wiring, steps)));
-    });
-    return KeyedWatcher<S>::seen;
-}
-
 struct NestedRestoreWriter {
     static constexpr auto name = "test::nested_restore_writer";
 

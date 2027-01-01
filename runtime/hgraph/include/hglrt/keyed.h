@@ -843,7 +843,8 @@ bool entry_given(const KeyedWrites<V>& writes, const hgraph::TSDataView& held) {
     // A part given again what it held is no update, and has a value.
     const StagedPart<detail::DataPart<V>, const KeyedWrites<V>> now{
         &writes, detail::DataPart<V>{detail::same_data(held)}};
-    return now.staged_valid() || now.keeps_positions();
+    // The length is asked first: it says so with no look at each position.
+    return now.keeps_positions() || now.staged_valid();
 }
 
 /// Whether the delta `change` gives an entry to a key that a dictionary of entries of
