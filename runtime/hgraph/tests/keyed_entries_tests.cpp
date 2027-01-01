@@ -119,6 +119,8 @@ static_assert(std::is_same_v<hglrt::endpoint_read<OpaqueBook>::delta_type, hglrt
 /// Each entry publishes as a list does (TYPE-16), not as hgraph's delta of one.
 struct WriteRows {
     static constexpr auto name = "test::write_rows";
+    static inline int evaluations = 0;
+    static inline int refused = 0;
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<RowsSchema> out) {
         const auto change = [&](RowDelta delta) { hglrt::publish(out, RowsDelta{{{"a", std::move(delta)}}, {}}); };
@@ -154,8 +156,10 @@ struct WriteRows {
                 FAIL("expected a failed write");
             } catch (const hglrt::Failure& failure) {
                 CHECK(failure.error().code == "value.index_out_of_range");
+                ++refused;
             }
         }
+        ++evaluations;
     }
 };
 
@@ -201,9 +205,15 @@ TEST_CASE("a dictionary of lists publishes each entry as a list does (TIME-7, TY
 }
 
 TEST_CASE("a delta outside a list entry fails the write that publishes it (TYPE-16, EXPR-3)") {
+    WriteRows::evaluations = 0;
+    WriteRows::refused = 0;
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<WriteRows>(wiring, replayed(wiring, Dense<i64>{1, 7}));
+        const auto step = replayed(wiring, Dense<i64>{1, 7});
+        // The graph leaves out a writer that nothing reads.
+        hgraph::wire<ReadRows>(wiring, step, hgraph::wire<WriteRows>(wiring, step));
     });
+    CHECK(WriteRows::evaluations == 2);
+    CHECK(WriteRows::refused == 1);
 }
 
 // ---- The work of a read of entries with parts (#5348) -----------------------

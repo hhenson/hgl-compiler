@@ -1,6 +1,7 @@
 // Unit tests of the temporal forms of a nullable scalar, tuple and struct (structs.h,
 // nullables.h): published whole, as a null and by a delta, on nodes written by hand as
 // the compiler writes them, in simulation.
+#include "keyed_seen.h"
 #include "structs_quote.h"
 
 #include <hglrt/made.h>
@@ -312,14 +313,41 @@ TEST_CASE("keyed evaluation keeps earlier nullable struct writes in the same cyc
         t::Tagged{20, 42, hglrt::str{"hi"}}, t::Tagged{40, 7, hglrt::str{"hi"}}});
 }
 
+/// Records each wake that a dictionary of the schema `S` gives its reader.
+template <class S>
+struct WatchBook {
+    static constexpr auto name = "test::watch_book";
+    using Record =
+        hglrt_keyed_test::Seen<typename hglrt::keyed_form<S>::type, typename hglrt::endpoint_read<S>::delta_type>;
+    static inline std::vector<Record> seen;
+
+    static void eval(hgraph::In<"book", S, hgraph::InputValidity::Unchecked> book, hgraph::DateTime now) {
+        seen.push_back(hglrt_keyed_test::seen_of(now, book));
+    }
+};
+
+/// What a reader of `Writer`'s dictionary, of the schema `S`, sees over `steps`.
+/// `Writer::evaluations` counts the evaluations, which need not wake the reader.
+template <class S, class Writer>
+auto watched_book(const Dense<i64>& steps) {
+    Writer::evaluations = 0;
+    WatchBook<S>::seen.clear();
+    (void)hglrt::testing::run([&steps](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<WatchBook<S>>(wiring, hgraph::wire<Writer>(wiring, replayed(wiring, steps)));
+    });
+    return WatchBook<S>::seen;
+}
+
 struct ClearTaggedEvaluation {
     static constexpr auto name = "test::clear_tagged_evaluation";
+    static inline int evaluations = 0;
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
         using Book = hglrt::keyed_form<TaggedBook>;
         const t::Tagged held{10, 42, hglrt::str{"hi"}};
         if (step.value() == 1) {
             hglrt::publish(out, Book::type{{1, held}});
+            ++evaluations;
             return;
         }
         hglrt::KeyedEvaluation<decltype(out)>{out}.run([&](auto& evaluation) {
@@ -332,13 +360,127 @@ struct ClearTaggedEvaluation {
             CHECK(hglrt::fn_valid(out));
         });
         CHECK_FALSE(hglrt::fn_valid(out));
+        ++evaluations;
     }
 };
 
 TEST_CASE("a dictionary of nullable structs is invalidated once its handlers have ended (END-4, END-5)") {
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        hgraph::wire<ClearTaggedEvaluation>(wiring, replayed(wiring, Dense<i64>{1, 2}));
-    });
+    const auto seen = watched_book<TaggedBook, ClearTaggedEvaluation>(Dense<i64>{1, 2});
+    CHECK(ClearTaggedEvaluation::evaluations == 2);
+    REQUIRE(seen.size() == 2);
+    CHECK(seen[0].valid);
+    CHECK_FALSE(seen[1].valid);
+}
+
+/// `delta<Tagged>()` and its like to a key that the dictionary does not hold, written
+/// to the output itself or, where `Staged`, to an evaluation that holds the writes.
+template <bool Staged>
+struct WriteNoPart {
+    static constexpr auto name = "test::write_no_part";
+    static inline int evaluations = 0;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<TaggedBook> out) {
+        using Book = hglrt::keyed_form<TaggedBook>;
+        using Delta = Book::delta_type;
+        const TaggedChange none{t::d_::Tagged{}};
+        const auto write = [&](auto& to) {
+            switch (step.value()) {
+            case 0:
+            case 1:
+                hglrt::publish(to, Delta{{{1, none}}, {}});
+                CHECK(hglrt::fn_valid(to));
+                CHECK(hglrt::checked_whole(to) == Book::type{});
+                break;
+            case 2: {
+                // The removal of a field that holds no value sets nothing either.
+                const TaggedChange removes{t::d_::Tagged{.removed_ = {hglrt::str{"tag"}}}};
+                hglrt::publish(to, Delta{{{1, removes}, {2, given()}}, {}});
+                break;
+            }
+            case 3:
+                // Removed, and given nothing: the key does not come back.
+                hglrt::publish(to, Delta{{}, {2}});
+                hglrt::publish(to, Delta{{{2, none}}, {}});
+                break;
+            default: {
+                // TYPE-16i: a field that the struct has not is a failure still.
+                const TaggedChange missing{t::d_::Tagged{.removed_ = {hglrt::str{"missing"}}}};
+                CHECK(hglrt_test::code_raised([&] { hglrt::publish(to, Delta{{{1, missing}}, {}}); }) ==
+                      hglrt::codes::no_field);
+            }
+            }
+        };
+        if constexpr (Staged) {
+            hglrt::KeyedEvaluation<decltype(out)>{out}.run(write);
+        } else {
+            write(out);
+        }
+        CHECK(out.valid());
+        CHECK_FALSE(out.contains(i64{1}));
+        CHECK(out.contains(i64{2}) == (step.value() == 2));
+        ++evaluations;
+    }
+
+    static TaggedChange given() {
+        return TaggedChange{t::d_::Tagged{.bid = 20,
+                                          .tag = hglrt::nullable_delta<i64, i64>{7},
+                                          .label = hglrt::nullable_delta<hglrt::str, hglrt::str>{hglrt::str{"hi"}}}};
+    }
+};
+
+TEST_CASE_TEMPLATE("a delta that sets no part adds no key, and makes an unset dictionary empty (TIME-7, TIME-9)",
+                   Writer, WriteNoPart<false>, WriteNoPart<true>) {
+    using Book = hglrt::keyed_form<TaggedBook>;
+    using Delta = Book::delta_type;
+    using Seen = WatchBook<TaggedBook>::Record;
+    const auto seen = watched_book<TaggedBook, Writer>(Dense<i64>{0, 1, 2, 3, 4});
+    CHECK(Writer::evaluations == 5);
+    // Steps 1 and 4 change nothing: no tick.
+    REQUIRE(seen.size() == 3);
+    CHECK(seen[0] == Seen{hglrt_test::start, true, true, Book::type{}, Delta{}});
+    CHECK(seen[1] == Seen{hglrt_test::start + 2us, true, true, Book::type{{2, t::Tagged{20, 7, hglrt::str{"hi"}}}},
+                          Delta{{{2, Writer::given()}}, {}}});
+    CHECK(seen[2] == Seen{hglrt_test::start + 3us, true, true, Book::type{}, Delta{{}, {2}}});
+}
+
+/// Step 1 removes the empty dictionary at key 1 and gives it again. Step 2 gives the
+/// dictionary at a new key a delta that sets no part of an entry.
+struct RestoreEmptyEntry {
+    static constexpr auto name = "test::restore_empty_entry";
+    static inline int evaluations = 0;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<NestedTaggedBook> out) {
+        using Nested = hglrt::keyed_form<NestedTaggedBook>;
+        using Inner = hglrt::keyed_form<TaggedBook>;
+        if (step.value() == 0) {
+            hglrt::publish(out, Nested::type{{1, Inner::type{}}});
+        } else if (step.value() == 1) {
+            hglrt::KeyedEvaluation<decltype(out)>{out}.run([](auto& evaluation) {
+                hglrt::publish(evaluation, Nested::delta_type{{}, {1}});
+                CHECK(hglrt::checked_whole(evaluation) == Nested::type{});
+                hglrt::publish(evaluation, Nested::delta_type{{{1, Inner::delta_type{}}}, {}});
+                CHECK(hglrt::checked_whole(evaluation) == Nested::type{{1, Inner::type{}}});
+            });
+            CHECK_FALSE(hglrt::fn_modified(out));
+        } else {
+            const TaggedChange none{t::d_::Tagged{}};
+            hglrt::publish(out, Nested::delta_type{{{5, Inner::delta_type{{{1, none}}, {}}}}, {}});
+        }
+        ++evaluations;
+    }
+};
+
+TEST_CASE("an empty inner dictionary removed and restored in one evaluation is no change (TIME-7, END-5)") {
+    using Nested = hglrt::keyed_form<NestedTaggedBook>;
+    using Inner = hglrt::keyed_form<TaggedBook>;
+    using Seen = WatchBook<NestedTaggedBook>::Record;
+    const auto seen = watched_book<NestedTaggedBook, RestoreEmptyEntry>(Dense<i64>{0, 1, 2});
+    CHECK(RestoreEmptyEntry::evaluations == 3);
+    REQUIRE(seen.size() == 2);
+    CHECK(seen[0] == Seen{hglrt_test::start, true, true, Nested::type{{1, Inner::type{}}},
+                          Nested::delta_type{{{1, Inner::delta_type{}}}, {}}});
+    CHECK(seen[1] == Seen{hglrt_test::start + 2us, true, true, Nested::type{{1, Inner::type{}}, {5, Inner::type{}}},
+                          Nested::delta_type{{{5, Inner::delta_type{}}}, {}}});
 }
 
 TEST_CASE("a keyed nullable struct preserves omitted fields and publishes null (TYPE-14, TYPE-15, TYPE-16)") {
