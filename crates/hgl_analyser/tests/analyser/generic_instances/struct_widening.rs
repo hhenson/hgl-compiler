@@ -2,7 +2,8 @@
 //! of a constructor decided, where one of them settles in the graph
 //! instance (GEN-1c, GEN-2e, GEN-7, #2384).
 
-use super::{NONE, body, called, instance_called_by, module};
+use super::{NONE, body, called, instance_called_by, module, walk_statements};
+use hgl_analyser::hir::ExprKind;
 
 /// GEN-1c, GEN-2e: a later field of an abstract parent widens what an
 /// earlier one decided, also where that one settles in the graph instance.
@@ -405,6 +406,89 @@ fn widened(const outcome: result<i64, error>, const flag: bool) -> i64 => wide(1
         let written = found("as_base()", &format!("Three<Base>{given}"));
         assert!(written.starts_with("type/"), "{block}: {written}");
         assert_eq!(inferred, written, "{block}");
+    }
+}
+
+/// GEN-2e, EXPR-5, CTRL-10: once a late field has widened the struct, a
+/// constructor at the tail of a block with statements takes the generic
+/// arguments that the same constructor written directly takes (#5202). What
+/// its branch proves still holds there (ERR-12).
+#[test]
+fn a_block_tail_takes_its_arguments_from_the_widened_field() {
+    // The type of each `Box` constructed in the instance, and of its `value`.
+    let boxes = |first: &str, chosen: &str, field: &str| {
+        let checked = module(&format!(
+            r#"operator predicate<T>(input: T) -> bool
+impl const fn predicate<T>(input: T) -> bool => false
+impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
+abstract struct Base {{ count: i64 }}
+struct Child : Base {{}}
+struct Box<V> : Base {{ value: V }}
+struct Three<U> {{
+    a: U
+    b: U
+    c: U
+}}
+const fn as_base() -> Base => Child(count: 2)
+const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
+const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
+
+fn wide<T>(const input: T, const held: i64?, const flag: bool) -> i64 {{
+    let chosen = if predicate(input) {{ {chosen} }}
+    let made = Three(a: {first}, b: {field}, c: chosen)
+    return 0
+}}
+
+fn widened(const held: i64?, const flag: bool) -> i64 => wide(1, held, flag)"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{field}: {}", checked.report);
+        let instance = instance_called_by(&checked, body(&checked, "widened"));
+        let mut found = Vec::new();
+        walk_statements(&instance.statements, &mut |value| {
+            if let ExprKind::Construct { arguments, .. } = &value.kind
+                && value.ty.to_string().starts_with("Box<")
+            {
+                // A value placed as a `T?` can keep the type `T`.
+                let given = arguments[1].value.ty.to_string();
+                found.push(format!("{} {}", value.ty, given.trim_end_matches('?')));
+            }
+        });
+        found
+    };
+    for (first, direct, block, widened, kept) in [
+        (
+            "as_box()",
+            "Box(count: 1, value: 1)",
+            "{ let n = 3\n Box(count: n, value: 1) }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "as_box()",
+            "(Box(count: 1, value: 1))",
+            "{ let n = 3\n { let m = n\n Box(count: m, value: 1) } }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "as_box()",
+            "if flag { as_box() } else { Box(count: 1, value: 1) }",
+            "{ let n = 3\n if flag { as_box() } else { Box(count: n, value: 1) } }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "no_box()",
+            "if held != null { Box(count: 1, value: held) } else { Box(count: 1, value: 1) }",
+            "{ let n = 3\n if held != null { Box(count: n, value: held) } else { Box(count: n, value: 1) } }",
+            &["Box<i64> i64", "Box<i64> i64"][..],
+            &["Box<i64?> i64", "Box<i64?> i64"][..],
+        ),
+    ] {
+        for field in [direct, block] {
+            assert_eq!(boxes(first, "as_base()", field), widened, "{field}");
+            assert_eq!(boxes(first, first, field), kept, "{field}");
+        }
     }
 }
 

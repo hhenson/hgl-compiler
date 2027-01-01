@@ -4,11 +4,12 @@
 
 use super::*;
 use crate::values::Fact;
+use crate::values::fit::{field_value_type, not_null, nullable};
 use crate::values::inference::{
     counted, infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
-use crate::values::lifting::{fill_type, settle_type, waiting_entry};
-use crate::values::operands::{generic_default, has_ordered_block};
+use crate::values::lifting::{contextual_tail_use, fill_type, settle_type, waiting_entry};
+use crate::values::operands::{generic_default, has_ordered_block, ungrouped};
 use crate::values::shared_packs::{
     bind_packs, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
 };
@@ -695,8 +696,101 @@ impl<'a> Typer<'a> {
                 self.replay_argument(argument, own, &slot, Takes::Fields);
             }
         }
+        for (position, argument) in arguments.iter_mut().enumerate() {
+            let replayed = (pending.contextual.iter()).any(|source| source.position == position);
+            if !replayed
+                && let Some(index) = argument.parameter
+                && matches!(
+                    argument.value.kind,
+                    ExprKind::Block { .. } | ExprKind::If { .. }
+                )
+            {
+                let place = field_value_type(&types[index]);
+                self.replay_widened_tails(&mut argument.value, &place);
+            }
+        }
         pending.contextual.clear();
         true
+    }
+
+    /// GEN-2e, EXPR-5, CTRL-10: a field's block with statements is not read
+    /// again, for they keep their scope. Each tail of `value` that took its
+    /// generic arguments from the struct the field had before it was widened is
+    /// read again in the settled `place`, with what its block and branches prove
+    /// (ERR-3, ERR-12), as a constructor written directly is. True where one was.
+    fn replay_widened_tails(&mut self, value: &mut Expr, place: &Type) -> bool {
+        match &mut value.kind {
+            ExprKind::Block {
+                value: Some(tail),
+                returns: false,
+                ..
+            } => {
+                let replayed = self.replay_widened_tails(tail, place);
+                if replayed {
+                    value.ty.clone_from(&tail.ty);
+                }
+                replayed
+            }
+            ExprKind::If {
+                then,
+                otherwise,
+                inference,
+                ..
+            } => {
+                // CTRL-5: a branch that returns gives the field no value.
+                let first = *inference != hir::IfInference::Otherwise
+                    && self.replay_widened_tails(then, place);
+                let second = *inference != hir::IfInference::Then
+                    && (otherwise.as_mut())
+                        .is_some_and(|branch| self.replay_widened_tails(branch, place));
+                if !first && !second {
+                    return false;
+                }
+                // The type of a branch that `place` still has to fit, if any.
+                let branch = match otherwise {
+                    Some(otherwise)
+                        if *inference == hir::IfInference::Otherwise
+                            || *inference != hir::IfInference::Then && then.ty == *place =>
+                    {
+                        otherwise
+                    }
+                    _ => then,
+                };
+                // CTRL-13: an `if` keeps the `?` it has of its own.
+                value.ty = match &value.ty {
+                    Type::Nullable(_) => nullable(branch.ty.clone()),
+                    _ => branch.ty.clone(),
+                };
+                // The settled place gives the type now, not the branches.
+                if *inference == hir::IfInference::Both {
+                    *inference = hir::IfInference::None;
+                }
+                true
+            }
+            _ => {
+                let schema = not_null(Some(place)).unwrap_or(place);
+                let own = not_null(Some(&value.ty)).unwrap_or(&value.ty);
+                if !self.widens(own, schema) {
+                    return false;
+                }
+                let key = (self.env.read_root().owner, value.at);
+                let kept = self.sources.entries.as_ref();
+                let Some(facts) = kept.and_then(|kept| kept.get(&key)).cloned() else {
+                    return false;
+                };
+                let Some(node) = contextual_tail_use(self, value).map(ungrouped) else {
+                    return false;
+                };
+                if !self.may_reread() {
+                    return false;
+                }
+                let at = value.at;
+                *value = self
+                    .replay_in_place(&facts, place, |typer| typer.expression(&node, Some(schema)));
+                value.at = at;
+                true
+            }
+        }
     }
 
     /// EXPR-9: the expression kept for an argument that waits for its place.

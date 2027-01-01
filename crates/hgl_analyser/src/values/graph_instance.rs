@@ -20,7 +20,7 @@ use super::control::{
     comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
     selector_type_error,
 };
-use super::fit::{field_value_type, lacks_place, not_null, open, whole};
+use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{
     atomic_payload, index_collection, indexed_payload, iterates, read_source, tagged_side,
 };
@@ -1411,8 +1411,8 @@ fn report_unfit_branch(typer: &mut Typer<'_>, value: &Expr, expected: &Type, apa
 /// GEN-1c, CTRL-10: a widened field supplies the schema of keyed literals
 /// at its value tails. Their operands have already been checked with the
 /// facts established by the block statements and branch conditions (ERR-3).
-/// GEN-2e: a tail that took its generic arguments from the struct the field
-/// had before it was widened reports what it lacks in the settled one.
+/// A constructor that names its struct was read again before this, where
+/// the fields settled ([`Typer::replay_widened_tails`], GEN-2e).
 fn check_widened_tails(typer: &mut Typer<'_>, value: &Expr, expected: &Type) {
     match &value.kind {
         ExprKind::Block {
@@ -1447,23 +1447,10 @@ fn check_widened_tails(typer: &mut Typer<'_>, value: &Expr, expected: &Type) {
             } = schema
                 && typer.widens(provisional, schema)
                 && let Some(node) = contextual_tail_use(typer, value).map(ungrouped)
+                && node.view().keyed()
             {
-                if node.view().keyed() {
-                    let declared = &typer.env.program.modules[*module].declarations[*declaration];
-                    typer.report_abstract_construction(declared, node.list_at());
-                } else {
-                    // The names it reads are found among the graph's locals.
-                    typer.index_instance_locals();
-                    let from = typer.results.diagnostics.len();
-                    typer.report_alone(
-                        &node,
-                        from,
-                        |typer| {
-                            typer.expression(&node, Some(schema));
-                        },
-                        lacks_place,
-                    );
-                }
+                let declared = &typer.env.program.modules[*module].declarations[*declaration];
+                typer.report_abstract_construction(declared, node.list_at());
             }
         }
         _ => {}
