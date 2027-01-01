@@ -113,22 +113,15 @@ impl Pack {
     /// Reads the files that `layout` names, whose text `file` gives.
     pub(crate) fn read(layout: &Layout, file: impl Fn(&Path) -> Read<String>) -> Read<Self> {
         let at = |path: &Path, error: String| format!("{}: {error}", path.display());
-        let mut expected = BTreeMap::new();
-        let mut known = BTreeSet::new();
+        let mut records = Vec::new();
         for folder in &layout.folder {
-            let path = &folder.expected;
-            let text = file(path)?;
-            for name in expected_tests(&text)
-                .map_err(|error| at(path, error))?
-                .keys()
-            {
-                // A pending list names a case without its folder.
-                if !known.insert((*name).to_owned()) {
-                    return Err(at(path, format!("another folder has the case {name} too")));
-                }
-            }
-            expected.insert(folder.name.clone(), text);
+            records.push((folder, file(&folder.expected)?));
         }
+        let known = known_cases(&records)?;
+        let expected = records
+            .into_iter()
+            .map(|(folder, text)| (folder.name.clone(), text))
+            .collect();
         let mut pending = BTreeMap::new();
         for (target, path) in &layout.pending {
             let cases = pending_cases(&file(path)?).map_err(|error| at(path, error))?;
@@ -139,6 +132,21 @@ impl Pack {
         }
         Ok(Self { expected, pending })
     }
+}
+
+/// The cases of the expected records of several folders. No two have a case of
+/// one name: a pending list names a case without its folder.
+fn known_cases(records: &[(&Folder, String)]) -> Read<BTreeSet<String>> {
+    let mut known = BTreeSet::new();
+    for (folder, text) in records {
+        let at = |error: String| format!("{}: {error}", folder.expected.display());
+        for name in expected_tests(text).map_err(at)?.keys() {
+            if !known.insert((*name).to_owned()) {
+                return Err(at(format!("another folder has the case {name} too")));
+            }
+        }
+    }
+    Ok(known)
 }
 
 /// Reads an expected record: the cases by name, each of which passed.

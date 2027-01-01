@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use super::publish::{distinct, publish, rename};
-use super::{Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge};
+use super::publish::{Lock, distinct, publish, rename};
+use super::{Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases};
 use crate::Result;
 use crate::core_gate::{exit_code, inventory_problems, run_tests};
 use crate::records::Unreadable;
@@ -17,8 +17,9 @@ use crate::records::Unreadable;
 const PACK: &str = "conformance/pack.toml";
 
 /// The lock of those who write expected records, from the workspace's root. It
-/// has no content, and Git ignores its directory.
-const LOCK: &str = "target/judge.lock";
+/// has no content, and Git ignores it. It is not in `target`, as `cargo clean`
+/// would take it from a writer that holds it.
+const LOCK: &str = "conformance/.judge.lock";
 
 /// Arguments of `hgl_build_tool judge`.
 #[derive(Args)]
@@ -68,7 +69,7 @@ impl Options {
                 ))
                 .into());
             }
-            return self.write(&folders);
+            return self.write(&layout, &folders);
         }
         // Read before anything runs: a wrong list is known at once.
         let pack = Pack::read(&layout, read).map_err(Unreadable)?;
@@ -102,13 +103,13 @@ impl Options {
 
     /// Writes the expected records, and none unless every folder gives one and
     /// every file can be written. [`publish`] says what a failure leaves.
-    fn write(&self, folders: &[&Folder]) -> Result<bool> {
+    fn write(&self, layout: &Layout, folders: &[&Folder]) -> Result<bool> {
         let mut made = Vec::new();
         let mut clean = true;
         for folder in folders {
             let (ran, mut problems) = self.run(folder)?;
             match expected_of(&ran) {
-                Ok(text) => made.push((self.root.join(&folder.expected), text)),
+                Ok(text) => made.push((*folder, text)),
                 Err(problem) => problems.push(problem),
             }
             for problem in &problems {
@@ -117,12 +118,46 @@ impl Options {
             clean &= problems.is_empty();
         }
         if clean {
-            publish(&self.root.join(LOCK), &made, rename)?;
-            for (path, _) in &made {
+            let held = Lock::of(&self.root.join(LOCK))?;
+            // The other records are read under the lock too: a writer of
+            // another folder may have just written one.
+            let others = self.others(layout, folders)?;
+            let whole = [made.as_slice(), &others].concat();
+            known_cases(&whole).map_err(Unreadable)?;
+            let files: Vec<_> = made
+                .into_iter()
+                .map(|(folder, text)| (self.root.join(&folder.expected), text))
+                .collect();
+            publish(&held, &files, rename)?;
+            for (path, _) in &files {
                 println!("wrote {}", path.display());
             }
         }
         Ok(clean)
+    }
+
+    /// The expected records of the folders that are not in `folders`, where
+    /// there is one: a pack can be written folder by folder.
+    fn others<'a>(
+        &self,
+        layout: &'a Layout,
+        folders: &[&Folder],
+    ) -> Result<Vec<(&'a Folder, String)>> {
+        let mut found = Vec::new();
+        for folder in &layout.folder {
+            if folders.iter().any(|one| one.name == folder.name) {
+                continue;
+            }
+            let path = self.root.join(&folder.expected);
+            match fs::read_to_string(&path) {
+                Ok(text) => found.push((folder, text)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(Unreadable(format!("{}: {error}", path.display())).into());
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// Runs one folder. Gives what the run wrote, and where that does not

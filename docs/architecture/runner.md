@@ -453,7 +453,9 @@ replaced, the command puts those before it back. For one that it cannot put
 back, it names the copy of the old file, which it keeps. So each file is whole
 at any time, but the files together are not one step: a command that is killed
 between two renames leaves some old and some new. Run it again. Writers of one
-pack wait for each other by a lock on `target/judge.lock`, which stays.
+pack wait for each other by a lock on `conformance/.judge.lock`, which stays.
+No two folders may have a case of one name, and nothing is written that would
+give a pack with two.
 
 Each folder is one `hgl test`. The judge reads its results and its record, and
 ignores which target the record names. Each of these is a fault:

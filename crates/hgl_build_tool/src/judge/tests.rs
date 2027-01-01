@@ -391,7 +391,7 @@ fn todays_hgraph_list_excuses_no_case_that_fails() {
 /// line is changed, and the engine's list is a pending list of it.
 #[test]
 fn todays_baseline_record_and_rust_list_are_a_pack() {
-    let record = include_str!("../../../../runtime/rust/tests/baseline/hgraph.txt");
+    let record = hgl_test_paths::fixture!("runtime/rust/tests/baseline/hgraph.txt");
     let list = CoreTarget::HglRust.unsupported_cases();
     let list = std::fs::read_to_string(list).unwrap();
     let expected = record.replacen("target hgraph\n", "expected\n", 1);
@@ -480,7 +480,7 @@ fn the_command_writes_the_record_and_judges_by_it() -> crate::Result<()> {
     assert!(unreadable(&["--target", "hgraph"]));
     assert_eq!(run(&["--target", "hgraph", "--write-expected"])?, 0);
     // The lock is a file of its own, and stays.
-    assert!(root.join("target/judge.lock").exists());
+    assert!(root.join("conformance/.judge.lock").exists());
     assert_eq!(
         fs::read_to_string(root.join("demo.txt"))?,
         record.replace("target hgraph", "expected")
@@ -490,6 +490,19 @@ fn the_command_writes_the_record_and_judges_by_it() -> crate::Result<()> {
     assert!(unreadable(&["--target", "elsewhere"]));
     // No other target writes what it is then held to.
     assert!(unreadable(&["--target", "hgl-rust", "--write-expected"]));
+
+    // Two folders with one case are no pack, so neither record is written:
+    // not both at once, and not one beside that of the other.
+    let more = "[[folder]]\nname = \"more\"\nroot = \"demo\"\nexpected = \"more.txt\"\n";
+    fs::write(root.join("conformance/pack.toml"), format!("{more}{PACK}"))?;
+    let write = ["--target", "hgraph", "--write-expected"];
+    assert!(unreadable(&[&write[..], &["--folder", "more"]].concat()));
+    fs::remove_file(root.join("demo.txt"))?;
+    assert!(unreadable(&write));
+    assert!(!root.join("more.txt").exists() && !root.join("demo.txt").exists());
+    // With no record of the other, one can be written.
+    assert_eq!(run(&[&write[..], &["--folder", "demo"]].concat())?, 0);
+    fs::write(root.join("conformance/pack.toml"), PACK)?;
 
     fs::write(root.join("status"), "1")?;
     assert_eq!(run(&["--target", "hgraph"])?, 1);
@@ -550,7 +563,8 @@ fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> 
         .collect();
     // The second time that a file is put, it is put back.
     let mut put = BTreeSet::new();
-    let done = publish::publish(&lock, &files, |file, path| {
+    let held = publish::Lock::of(&lock).unwrap();
+    let done = publish::publish(&held, &files, |file, path| {
         // No other writer gets in while files are replaced or put back.
         let other = std::fs::File::open(&lock).unwrap();
         let held = other.try_lock();
@@ -572,6 +586,7 @@ fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> 
         publish::rename(file, path)
     });
     // The next writer does.
+    drop(held);
     std::fs::File::open(&lock).unwrap().try_lock().unwrap();
     done.err().map(|error| error.to_string())
 }
