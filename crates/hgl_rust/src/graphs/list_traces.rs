@@ -60,7 +60,7 @@ impl Writer<'_> {
             .collect();
         let removed = self.literals(removed);
         let size = match size {
-            Some(size) => format!("Some({})", self.held_literal(size)),
+            Some(size) => format!("Some({})", self.held_literal(&size)),
             None => "None".to_owned(),
         };
         format!(

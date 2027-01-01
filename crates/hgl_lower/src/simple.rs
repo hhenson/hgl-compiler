@@ -238,7 +238,7 @@ pub enum Positions<'a> {
         /// Those that lose their value.
         removed: Vec<&'a Expr>,
         /// The new size, or below zero a count to reduce the list by.
-        size: Option<&'a Expr>,
+        size: Option<Expr>,
     },
 }
 
@@ -258,7 +258,15 @@ pub fn positions(value: &Expr) -> Option<Positions<'_>> {
                 updated = entries.iter().map(|(at, element)| (at, element)).collect();
             }
             (1, ExprKind::Sequence(positions)) => removed = positions.iter().collect(),
-            (2, _) => size = Some(&argument.value),
+            // A null says that the size stays. The property is an `i64?`, and the count that
+            // is written for it an `i64` (TYPE-14).
+            (2, ExprKind::Literal(Value::Null)) => {}
+            (2, _) => {
+                size = Some(Expr {
+                    widened: false,
+                    ..argument.value.clone()
+                });
+            }
             _ => return None,
         }
     }

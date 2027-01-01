@@ -189,6 +189,31 @@ fn longest(xs: list<i64>, ys: list<i64>) -> list<i64> => map{join: .outer}(both,
     );
 }
 
+/// TST-5, TYPE-16e: the trace of a list gives a new size or a count to reduce it by, and a
+/// result is held to the size that a change names.
+#[test]
+fn a_trace_gives_the_size_of_a_list() {
+    let (text, said) = written(
+        "fn same(x: i64) -> i64 => x
+fn listed(xs: list<i64>) -> list<i64> => map(same, xs)
+test sized {
+    assert eval listed([[1, 2], delta<list<i64>>(updated: {2: 5}), delta<list<i64>>(size_modified: -2)])
+        == [[1, 2], [1, 2, 5], delta<list<i64>>(removed: {1, 2}, size_modified: 1)]
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "ListEdit::Whole(vec![1, 2])",
+            "updated: vec![(2, 5)], removed: vec![], size_modified: None }",
+            "updated: vec![], removed: vec![], size_modified: Some(-2) }",
+            "updated: vec![], removed: vec![1, 2], size_modified: Some(1) }",
+        ],
+    );
+}
+
 /// MAP-7: over a fixed list it is wiring, a pass for each position, with its element, the
 /// position, what all share and what the function captures (MAP-2, MAP-9, FN-14).
 #[test]

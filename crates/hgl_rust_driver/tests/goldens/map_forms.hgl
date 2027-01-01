@@ -80,7 +80,7 @@ fn ends(x: f64) -> list<f64, 2> { when { return [x, x * 3.0] } }
 fn span(xs: list<f64, 2>) -> f64 { when all_valid(xs) { return xs[1] - xs[0] } }
 fn spans(xs: dict<str, f64>) -> dict<str, f64> => map(span, map(ends, xs))
 fn marked(x: f64) -> tuple<f64, bool> { when { return (x, x > 2.0) } }
-fn large(p: tuple<f64, bool>) -> f64 { when valid(p[1]) { if p[1] { return p[0] } } }
+fn large(p: tuple<f64, bool>) -> f64 { when valid(p[0]) && valid(p[1]) { if p[1] { return p[0] } } }
 fn larges(xs: dict<str, f64>) -> dict<str, f64> => map(large, map(marked, xs))
 test lists_and_tuples {
     assert eval spans([{"a": 1.0}, {"a": 4.0}]) == [{"a": 2.0}, {"a": 8.0}]
@@ -107,7 +107,7 @@ fn seen(x: i64) -> set<i64> {
 fn size(xs: set<i64>) -> i64 { when { return len(xs) } }
 fn sizes(xs: dict<str, i64>) -> dict<str, i64> => map(size, map(seen, xs))
 fn weighted(key: str, x: f64, weights: dict<str, f64>) -> f64 {
-    when valid(x) && valid(weights[key]) { return x * weights[key] }
+    when valid(key) && valid(x) && valid(weights[key]) { return x * weights[key] }
 }
 fn weigh(xs: dict<str, f64>, weights: dict<str, f64>) -> dict<str, f64> => map(weighted, xs, weights)
 test collections {
