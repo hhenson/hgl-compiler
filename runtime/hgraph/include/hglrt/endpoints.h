@@ -345,7 +345,8 @@ namespace detail {
 
 /// How a value is published to the output `O` of the schema `S`: as `publisher`
 /// says of the schema, or as the output says itself, which holds the write until
-/// its evaluation ends (`KeyedEvaluation` or `WholeEvaluation`).
+/// its evaluation ends (`KeyedEvaluation`, `WholeEvaluation` or a part of a
+/// `PartsEvaluation`).
 template <class O, class S>
 struct publisher_of {
     using type = publisher<S>;
@@ -419,7 +420,11 @@ struct not_held {};
 /// publication and after an invalidation (END-4).
 template <class E>
 bool fn_valid(const E& endpoint) {
-    if constexpr (requires { endpoint_read<schema_of<E>>::valid(endpoint); }) {
+    if constexpr (requires { endpoint.staged_valid(); }) {
+        // TIME-7: a part of a result whose evaluation holds its writes
+        // (part_writes.h) answers for every part below it.
+        return endpoint.staged_valid();
+    } else if constexpr (requires { endpoint_read<schema_of<E>>::valid(endpoint); }) {
         return endpoint_read<schema_of<E>>::valid(endpoint);
     } else {
         return endpoint.valid();
@@ -530,6 +535,23 @@ decltype(auto) viewed(const E& endpoint) {
     }
 }
 
+/// Whether `E` is a place of an evaluation that holds its writes, a part of
+/// what it holds and no view of hgraph's (TIME-7, part_writes.h).
+template <class E>
+concept staged_place = requires { typename std::remove_cvref_t<E>::staged_place; };
+
+/// The endpoint `endpoint` read whole (TIME-1, TIME-7): what the writes of its
+/// evaluation have made of it where it holds them, and what hgraph holds
+/// otherwise.
+template <class E>
+std::optional<schema_value_t<schema_of<E>>> read_whole(const E& endpoint) {
+    if constexpr (requires { endpoint.staged_whole(); }) {
+        return endpoint.staged_whole();
+    } else {
+        return ::hglrt::whole<schema_of<E>>::read(endpoint);
+    }
+}
+
 /// The view of an endpoint `E`, unwrapped from a `Child`.
 template <class E>
 using viewed_t = std::remove_cvref_t<decltype(viewed(std::declval<const E&>()))>;
@@ -548,15 +570,7 @@ template <read_as As = read_as::value, class E>
 auto checked_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
     using S = schema_of<E>;
     using T = schema_value_t<S>;
-    auto read = [&endpoint] {
-        // TIME-7: an evaluation that holds its writes, or an entry in one,
-        // gives what they have made (keyed.h).
-        if constexpr (requires { endpoint.staged_whole(); }) {
-            return endpoint.staged_whole();
-        } else {
-            return whole<S>::read(endpoint);
-        }
-    }();
+    auto read = detail::read_whole(endpoint);
     if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
         // TIME-9: a field or position the parent holds reads as null when
         // invalid. A missing position or an invalid dictionary entry fails.
@@ -1005,37 +1019,42 @@ Before child_before_cycle(const E& parent, std::size_t index) {
     }
 }
 
-/// Whether hgraph tells that `child`, which has no value now, was cleared in the
-/// cycle: a scalar, and a form that says so of its parts
-/// (`endpoint_read::invalidated`). Other forms do not tell (#2026).
+/// Whether `part`, of any form, which has no value now, held one before the cycle
+/// and lost it in the cycle (END-3, TYPE-16i). The data of the output that `part`
+/// reads says so: hgraph stamps what it clears with the cycle, and the library
+/// keeps which parts held nothing before their first write. So each reader gets
+/// the same answer, a passive one too, however often it asks
+/// (docs/design/delta-builder.md).
+[[nodiscard]] bool lost_its_value(const hgraph::TSInputView& part);
+[[nodiscard]] bool lost_its_value(const hgraph::TSOutputView& part);
+
+/// The same of a child, a view or a `Child`. One that is not there lost none.
 template <class E>
-    requires(requires(const E& child) { child.invalidated(); } ||
-             requires(const E& child) { endpoint_read<schema_of<E>>::invalidated(child); })
-bool invalidated_in_cycle(const E& child) {
-    if constexpr (requires { endpoint_read<schema_of<E>>::invalidated(child); }) {
-        return endpoint_read<schema_of<E>>::invalidated(child);
+bool child_lost_its_value(const E& child) {
+    if (!present(child)) {
+        return false;
+    }
+    const auto& view = viewed(child);
+    if constexpr (requires { lost_its_value(view.base()); }) {
+        return lost_its_value(view.base());
     } else {
-        return child.invalidated();
+        return lost_its_value(view);
     }
 }
 
 /// Whether the delta of `parent` names its child `child`, at `index`, in
 /// `removed` (TYPE-16i): it has no value, and the reader held one before the
 /// cycle (END-3). A reader that moved lost what the source it left held there,
-/// whatever the new source did (CTRL-13.2). For one that did not move, hgraph
-/// tells of a clear, of a scalar alone, and also of one that had no value before
-/// a write that the same evaluation cleared (#2026).
+/// whatever the new source did (CTRL-13.2). One that did not move lost what the
+/// child's own source lost, which a parent assembled from connections asks of
+/// each child's.
 template <class P, class E>
 bool lost(const P& parent, const E& child, std::size_t index) {
-    if constexpr (requires { invalidated_in_cycle(child); }) {
-        if (fn_valid(child)) {
-            return false;
-        }
-        const Before before = child_before_cycle(parent, index);
-        return before == Before::Held || (before == Before::Unmoved && invalidated_in_cycle(child));
-    } else {
+    if (fn_valid(child)) {
         return false;
     }
+    const Before before = child_before_cycle(parent, index);
+    return before == Before::Held || (before == Before::Unmoved && child_lost_its_value(child));
 }
 
 } // namespace detail

@@ -101,10 +101,15 @@ auto child(const E& values, i64 index, std::source_location where = std::source_
     const auto position = !Shape::growing || index < 0
                               ? detail::list_position(index, Shape::growing ? held : Shape::size, where)
                               : static_cast<std::uint64_t>(index);
-    if (position >= held) {
-        return Child<View>{};
+    if constexpr (detail::staged_place<detail::viewed_t<E>>) {
+        // TIME-7: what an evaluation holds of a fixed list has every position.
+        return detail::viewed(values)[static_cast<std::size_t>(position)];
+    } else {
+        if (position >= held) {
+            return Child<View>{};
+        }
+        return Child<View>{detail::viewed(values)[static_cast<std::size_t>(position)]};
     }
-    return Child<View>{detail::viewed(values)[static_cast<std::size_t>(position)]};
 }
 
 // ---- Reading whole (TIME-1, FN-12) -----------------------------------------
@@ -135,7 +140,7 @@ std::optional<schema_value_t<C>> part(const V& child) {
             return schema_value_t<C>{};
         }
     }
-    return whole<C>::read(child);
+    return read_whole(child);
 }
 
 } // namespace detail
@@ -716,7 +721,8 @@ void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64
                 if (part.present()) {
                     // END-11, END-5: a later clear or shrink must see the
                     // value before this invalidation, even several levels up.
-                    if constexpr (list_schema<S>::value) {
+                    // What an evaluation holds is settled when it ends.
+                    if constexpr (list_schema<S>::value && !staged_place<E>) {
                         if constexpr (list_schema<S>::growing) {
                             remember_list_value(endpoint.base());
                         }
@@ -784,12 +790,27 @@ void resized(const O& out, std::size_t size) {
 template <class O>
 auto written_position(const O& out, std::size_t index) {
     using C = typename list_schema<schema_of<O>>::element;
-    if constexpr (tracked_position<C>) {
+    if constexpr (staged_place<O>) {
+        // What an evaluation holds is settled when it ends.
+    } else if constexpr (tracked_position<C>) {
         writing_position(out.base(), index, PositionWrite::Supply);
     } else if (!out.base().indexed_child_at(index).valid()) {
         writing_position(out.base(), index, PositionWrite::Supply);
     }
     return out[index];
+}
+
+/// TIME-7: makes `out`, a struct, a tuple or a fixed list with no part, valid
+/// where it is not, which ticks. Given to a valid one it is no tick.
+template <class O>
+void give_empty(const O& out) {
+    if (!out.valid()) {
+        if constexpr (staged_place<O>) {
+            out.hold_empty();
+        } else {
+            out.begin_mutation(out.evaluation_time()).mark_empty_delta();
+        }
+    }
 }
 
 /// Fails publication when a delta tries to resize a fixed list (TYPE-16).
@@ -907,7 +928,7 @@ struct publisher<hgraph::TSL<C, N>> {
                 if (!fn_valid(part)) {
                     continue;
                 }
-                if constexpr (detail::tracked_position<C>) {
+                if constexpr (detail::tracked_position<C> && !detail::staged_place<O>) {
                     if (detail::removing_position(out.base(), static_cast<std::size_t>(index))) {
                         continue;
                     }
@@ -925,18 +946,17 @@ struct publisher<hgraph::TSL<C, N>> {
     // value or a checked delta makes it valid once, also after invalidation.
     template <class O>
     static void publish_empty(const O& out) {
-        if (!out.valid()) {
-            out.begin_mutation(out.evaluation_time()).mark_empty_delta();
-        }
+        detail::give_empty(out);
     }
 
+    // A position that an evaluation holds publishes into the evaluation.
     template <class P, class V>
     static void publish_part(const P& part, const V& value, std::source_location where) {
-        publisher<C>::whole(part, value, where);
+        detail::publisher_of<P, C>::type::whole(part, value, where);
     }
     template <class P, class D>
     static void change_part(const P& part, const D& delta, std::source_location where) {
-        publisher<C>::change(part, delta, where);
+        detail::publisher_of<P, C>::type::change(part, delta, where);
     }
 };
 
