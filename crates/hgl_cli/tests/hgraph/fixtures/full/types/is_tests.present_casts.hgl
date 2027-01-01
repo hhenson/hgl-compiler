@@ -1,0 +1,26 @@
+module is_tests.present_casts
+
+# EXPR-34.8, EXPR-34.9: a present cast is a connection of the struct cast to,
+# so a further struct is asked of it (#4170).
+abstract struct Flat { area: f64 }
+abstract struct Angular : Flat { corners: i64 }
+struct Tile : Angular { side: f64 }
+struct Plate : Angular { depth: f64 }
+
+fn further(flat: Flat) -> f64 {
+    let angular = flat as Angular
+    if angular != null {
+        if angular is Tile { return flat.area }
+    }
+    return -flat.area
+}
+
+fn by_tile(a: Tile) -> f64 => further(a)
+fn by_plate(a: Plate) -> f64 => further(a)
+
+test a_present_cast_is_tested_again {
+    assert eval by_tile(a: [Tile(area: 9.0, corners: 4, side: 3.0)]) == [9.0]
+    assert eval by_plate(a: [Plate(area: 6.0, corners: 4, depth: 1.0)]) == [-6.0]
+}
+
+# eval-run: compiler, 1 test: a cast proved present, tested for a further struct as the graph is built #4170

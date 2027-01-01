@@ -1100,6 +1100,33 @@ TEST_CASE_TEMPLATE("restoring the only empty row ticks the list alone (TIME-7, E
     CHECK_FALSE(changes.back().size_modified.has_value());
 }
 
+/// Two empty tuples, both removed in one evaluation that gives the first back.
+struct RestoreOneOfTwo {
+    static constexpr auto name = "test::restore_one_of_two";
+    using Value = hglrt::schema_value_t<EmptyTuples>;
+    using Delta = typename hglrt::endpoint_read<EmptyTuples>::delta_type;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<EmptyTuples> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, Value(2));
+            return;
+        }
+        hglrt::publish(out, Delta{.removed = {0, 1}});
+        CHECK_FALSE(hglrt::fn_valid(out[0]));
+        CHECK_FALSE(hglrt::fn_valid(out[1]));
+        Delta restored;
+        restored.updated.try_emplace(0);
+        hglrt::publish(out, restored);
+        CHECK(hglrt::fn_valid(out[0]));
+    }
+};
+
+TEST_CASE("a removed position with no part is settled when its writer ends (TIME-7, END-5, #4170)") {
+    const auto& changes = changes_of<EmptyTuples, RestoreOneOfTwo>(Dense<i64>{0, 1});
+    REQUIRE(changes.size() == 2);
+    CHECK(changes.back() == RestoreOneOfTwo::Delta{.removed = {1}});
+}
+
 std::vector<std::pair<datetime, EmptyRowsDelta>> empty_rows_deltas;
 std::vector<std::pair<datetime, bool>> empty_row0_direct;
 std::vector<std::pair<datetime, bool>> empty_row0_saved;

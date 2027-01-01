@@ -29,7 +29,7 @@ use super::lifting::{
     while_connection,
 };
 use super::modes::{ArmAdmission, CapturePlace, Modes};
-use super::operands::{branch_is_null, branch_needs_context};
+use super::operands::{branch_is_null, branch_is_tagged, branch_needs_context};
 use super::read_flow::LoopMark;
 use super::read_results::Reports;
 
@@ -837,10 +837,11 @@ impl<'a> Typer<'a> {
         // type from the other branch, which is then read first.
         let told = expected.is_some_and(|expected| !no_context(expected));
         // A place of `any` says nothing of the other branch, but a `null`
-        // is no value of it (TYPE-8, TYPE-14), whatever that branch is.
+        // is no value of it (TYPE-8, TYPE-14), whatever that branch is. It is
+        // no complete result type for an `ok(...)` or `err(...)` (ERR-2).
         let any = expected.is_some_and(|expected| *expected == Type::Scalar(Scalar::Any));
         let from_other = |first: &Outcome, second: &SourceUse| match first {
-            _ if any && branch_is_null(second) => None,
+            _ if any && (branch_is_null(second) || branch_is_tagged(second)) => None,
             // TYPE-14: a null beside an `any` is an `any?`'s.
             Outcome::Value(ty) if !ty.is_untold() && branch_is_null(second) => {
                 Some(nullable(ty.clone()))

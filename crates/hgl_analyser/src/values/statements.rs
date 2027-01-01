@@ -1837,8 +1837,12 @@ impl<'a> Typer<'a> {
                             super::expressions::ExpressionFit::Publication,
                         )
                     };
-                    if self
-                        .reject_window_publication(&value, declared.as_ref().unwrap_or(&target.ty))
+                    // TIME-9a.3, TYPE-9: an atomic place takes a whole value.
+                    let place = declared.as_ref().unwrap_or(&target.ty);
+                    let whole = matches!(place.omission_removed(), Type::Atomic(_))
+                        || self.inside_atomic_output(&target);
+                    if self.reject_window_publication(&value, place)
+                        || whole && self.reject_abstract_read(&value)
                     {
                         value
                     } else {
