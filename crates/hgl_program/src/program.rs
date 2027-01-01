@@ -1245,6 +1245,7 @@ const _: fn(&Program, &Module) = |program, module| {
         body_tree: _,
         has_dependent_type_queries: _,
         struct_constants: _,
+        constant_values: _,
         rejected_recursive_fields: _,
         argument_typed: _,
         // Declared: summaries of the struct fields, made when first asked for.
