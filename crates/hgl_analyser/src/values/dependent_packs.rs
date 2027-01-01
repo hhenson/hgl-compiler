@@ -133,6 +133,9 @@ pub(super) struct OperatorPacks {
     pub(super) inferred: Option<Box<InferredInputs>>,
 }
 
+/// Readings of a call's arguments, each with the argument's position.
+type ReadEntries = Vec<(usize, Expr)>;
+
 /// The argument types that selected this trial's callback (GEN-5m, GEN-17).
 pub(super) struct InferredInputs {
     /// The receiving callback parameter.
@@ -659,7 +662,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (slot, places): (usize, &Places),
         assigned: &[Assigned],
-    ) -> (Vec<(usize, Expr)>, Vec<(usize, Expr)>) {
+    ) -> (ReadEntries, ReadEntries) {
         // The pack takes each entry's own type, unless the call writes the
         // types or another argument says what they are.
         let before = hgl_program::BEFORE_5298.get(); // TEMPORARY (#5298)
