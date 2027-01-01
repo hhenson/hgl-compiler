@@ -891,7 +891,9 @@ them. A tuple, a list, a dictionary or a nullable that holds quotes
 uses that comparison ([OPS-12][core-scalar], [OPS-14][core-scalar],
 [TYPE-14][types]).
 The equality in `no_quote` fixes its result to `Quote?`, so the body
-can return `null` ([GEN-7d][generics]).
+can return `null` ([GEN-7d][generics]). `lots_between` takes a comparison of
+two constants as a generic argument, which `Quote`'s `<=>` decides before the
+program runs ([GEN-8c][generics]).
 
 ```hgl
 /** Two quotes match on their price, whichever venue sent them. */
@@ -900,6 +902,14 @@ impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => lhs.price <=> rhs
 const fn no_quote<Q>() -> Q
     requires Q == Quote?
     => null
+
+/** The quotes that two venues open with. */
+const NORTH_OPEN: Quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+
+const SOUTH_OPEN: Quote = Quote(venue: "south", price: Money(currency: "GBP", minor: 150))
+
+/** Lots to trade between two venues: none where their prices agree. */
+const fn lots_between<const agree: bool>(lots: i64) -> i64 => if agree { 0 } else { lots }
 
 test quotes_compare_by_their_own_equality_inside_values {
     let price = Money(currency: "GBP", minor: 150)
@@ -912,6 +922,8 @@ test quotes_compare_by_their_own_equality_inside_values {
     let held: Quote? = first
     assert held == second
     assert no_quote() == null
+    assert lots_between<(NORTH_OPEN == SOUTH_OPEN)>(10) == 0
+    assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
 }
 ```
 

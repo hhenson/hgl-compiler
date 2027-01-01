@@ -90,6 +90,8 @@ pub enum Operand {
         parameter: usize,
         /// The checked default with this call's generic arguments in place (GEN-2).
         value: Box<DefaultExpr>,
+        /// EXPR-2: as [`Ordinary::after`].
+        after: usize,
     },
     /// An omitted nullable ordinary parameter (UNIT-8).
     #[non_exhaustive]
@@ -714,7 +716,10 @@ impl<'a, 'p> Builder<'a, 'p> {
     /// The operand that is the ordinary value `value`.
     fn ordinary(&self, value: &Expr) -> Operand {
         Operand::Value {
-            value: Box::new(statement::ordinary(&self.here(), value)),
+            value: Box::new(Ordinary {
+                after: self.steps.len(),
+                ..statement::ordinary(&self.here(), value)
+            }),
         }
     }
 
@@ -772,12 +777,17 @@ impl<'a, 'p> Builder<'a, 'p> {
     }
 
     /// True where `from` is a connection of `atomic<Child>` given where
-    /// `atomic<Parent>` is expected, with distinct struct types (TYPE-3, TYPE-9).
+    /// `atomic<Parent>` is expected, with distinct struct types (TYPE-3,
+    /// TYPE-9), or of `atomic<Child?>` where `atomic<Parent?>` is (TYPE-14).
     pub(super) fn widens_atomic_struct(from: &Type, expected: &Type) -> bool {
         let (Type::Atomic(child), Type::Atomic(parent)) =
             (from.omission_removed(), expected.omission_removed())
         else {
             return false;
+        };
+        let (child, parent) = match (&**child, &**parent) {
+            (Type::Nullable(child), Type::Nullable(parent)) => (child, parent),
+            _ => (child, parent),
         };
         matches!(
             (&**child, &**parent),

@@ -46,7 +46,7 @@ impl Writer<'_> {
         if let Some(local) = self.window(value) {
             return Some(self.view(local).to_owned());
         }
-        let of = value.part.as_deref().filter(|of| of.asks.is_none())?;
+        let of = value.part().filter(|of| of.asks.is_none())?;
         if !matches!(self.part_shape(of), Some(Shape::Rolling(..))) {
             return None;
         }
@@ -55,7 +55,7 @@ impl Writer<'_> {
 
     /// Whether `value` names the result or a part of it.
     fn names_out(&self, value: &Value) -> bool {
-        let part = value.part.as_deref().map(|of| of.root);
+        let part = value.part().map(|of| of.root);
         let root = part.or_else(|| self.window(value));
         root.is_some_and(|root| self.bindings[root].role == Role::Out)
     }
