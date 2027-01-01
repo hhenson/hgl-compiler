@@ -159,17 +159,32 @@ const fn calls() -> bool => only<\"b\">()
 }
 
 /// GEN-3, GEN-5: a candidate whose own `requires` compares two values of its
-/// type does not select itself without end.
+/// type, or two collections of them, does not select itself without end. Nothing
+/// tells whether it is selected, so the argument has no value (GEN-8c).
 #[test]
 fn a_candidate_that_compares_its_own_type_in_a_requirement_ends() {
-    let checked = case(
-        "const KEY: str = \"a\"
+    for (required, compared) in [
+        ("K == \"a\"", "\"a\" == \"b\""),
+        ("[K] == [\"a\"]", "[\"a\"] == [\"b\"]"),
+        ("(K, null) == (\"a\", null)", "[\"a\"] == [\"b\"]"),
+    ] {
+        let checked = case(&format!(
+            "const KEY: str = \"a\"
 impl const fn compare_<const K: str = KEY>(lhs: str, rhs: str) -> CmpResult
-    requires K == \"a\" => .equivalent
-const fn calls() -> Truth<true> => flag<(\"a\" == \"b\")>()
-",
-    );
-    assert!(!checked.report.contains("panicked"), "{}", checked.report);
+    requires {required} => .equivalent
+const fn calls() -> Truth<true> => flag<({compared})>()
+"
+        ));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(
+            codes,
+            ["type/generic.argument_constant"],
+            "{required}{}",
+            checked.report
+        );
+    }
 }
 
 /// GEN-2a, TYPE-10: a type compares by the candidate that is selected, once an
@@ -503,22 +518,6 @@ const fn calls() -> bool => only<{given}>()
             "{compared}{}",
             checked.report
         );
-    }
-}
-
-/// GEN-3, GEN-5: a candidate whose own `requires` compares collections of its
-/// type does not select itself without end.
-#[test]
-fn a_candidate_that_compares_a_collection_of_its_type_in_a_requirement_ends() {
-    for compared in ["[K] == [\"a\"]", "(K, null) == (\"a\", null)"] {
-        let checked = case(&format!(
-            "const KEY: str = \"a\"
-impl const fn compare_<const K: str = KEY>(lhs: str, rhs: str) -> CmpResult
-    requires {compared} => .equivalent
-const fn calls() -> Truth<true> => flag<([\"a\"] == [\"b\"])>()
-"
-        ));
-        assert!(!checked.report.contains("panicked"), "{}", checked.report);
     }
 }
 

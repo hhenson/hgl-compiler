@@ -77,6 +77,9 @@ hgraph: partial
   equality. Two required `any` are compared as `any`, and any other two as `any?`.
   Declines it for each test or application that sees a declared equality for `any`, or
   for `any?` where that is the type compared (TYPE-8, GEN-8, TST-1, UNIT-14, #4510, #4580).
+- Two required `any` beside an `eq_` or `ne_` of two `any?`: the analyser holds such an
+  argument, and the program compares the two by core's equality when it runs (TYPE-8,
+  GEN-5l, #5766).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 

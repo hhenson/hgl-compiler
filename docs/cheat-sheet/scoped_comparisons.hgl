@@ -3,6 +3,17 @@ module sheet.scoped_comparisons
 enum Marker { ready }
 const fn flag<const enabled: bool>() -> bool => enabled
 
+enum Pool { north, south }
+impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
+
+# GEN-3, OPS-2: a `requires` compares each element by its own equality too.
+const fn pooled<const P: Pool>() -> bool requires [P] == [Pool.north] => true
+
+test a_requirement_compares_elements {
+    assert pooled<(Pool.north)>()
+    assert pooled<(Pool.south)>()
+}
+
 # OPS-12, TST-1: a comparison of constants uses the test's own candidate.
 # Core's `==` of two numbers is more specific than one that reads `compare_`.
 test scoped_constant_comparison {

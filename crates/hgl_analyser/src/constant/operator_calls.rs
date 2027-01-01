@@ -44,6 +44,9 @@ type ReadType<'r> = dyn Fn((OwnerId, &OwnerBody, Use), FileId) -> Option<Type> +
 /// whose type is written at a use of the candidate's body.
 type TakesOperand<'t> = dyn Fn(usize, (OwnerId, &OwnerBody), Use) -> bool + 't;
 
+/// Whether a candidate counts, by the operator it implements and its body.
+type Counts<'c> = dyn Fn(Id, &OwnerBody) -> bool + 'c;
+
 /// The value candidates of the operators followed so far that a reader of
 /// one view sees, each operator's listed once.
 #[derive(Default)]
@@ -240,18 +243,51 @@ pub(super) fn may_compare(
     operands: [&Type; 2],
     candidates: &Candidates,
 ) -> bool {
-    candidate_takes(program, equality, candidates, &|side, of, used| {
+    may_compare_by(program, equality, operands, candidates, &|_, _| true)
+}
+
+/// TYPE-8, OPS-2, GEN-5l: whether `==` or `!=` of two required boxes, `any`,
+/// may select a candidate that a program declares, where `operands` are the
+/// types of the boxes or of what they hold. An `eq_` or a `ne_` of two `any?`
+/// widens both boxes, and core's takes them as they are, so it is not selected.
+/// A `compare_` of two `any?` counts: it may give `any` an order, which core's
+/// `==` then reads (OPS-12).
+pub(super) fn may_compare_required_boxes(
+    program: &Program,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    let order = compare_operator(program);
+    // A part that is an `any?` itself is taken as it is.
+    let optional_part = |part: &Type| matches!(part, Type::Nullable(_)) && part.is_any_box();
+    let holds_optional = (operands.iter()).any(|ty| ty.any_part(&optional_part, &|_| false));
+    may_compare_by(program, true, operands, candidates, &|operator, body| {
+        holds_optional || Some(operator) == order || !takes_optional_boxes(body)
+    })
+}
+
+/// [`may_compare`] with the candidates that `counts` keeps.
+fn may_compare_by(
+    program: &Program,
+    equality: bool,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+    counts: &Counts<'_>,
+) -> bool {
+    candidate_takes(program, equality, candidates, counts, &|side, of, used| {
         written_type(program, of, used).is_none_or(|taken| may_take(taken.shape, operands[side]))
     })
 }
 
 /// Whether one of the `candidates` declared outside core that a plain `a <=> b`
 /// may call, or a plain `a == b` for an `equality`, takes the two operands.
-/// `takes` says it of one of them, by its side and the type written for it.
+/// `counts` keeps some of them, each given with the operator it implements.
+/// `takes` says it of one operand, by its side and the type written for it.
 fn candidate_takes(
     program: &Program,
     equality: bool,
     candidates: &Candidates,
+    counts: &Counts<'_>,
     takes: &TakesOperand<'_>,
 ) -> bool {
     let name = match equality {
@@ -271,6 +307,7 @@ fn candidate_takes(
                 let body = program.body_tree.owner(of);
                 let parameters = body.declaration.parameters.iter().take(2);
                 takes_operands_alone(program, operator, (of, body))
+                    && counts(operator, body)
                     && parameters.enumerate().all(|(side, parameter)| {
                         (parameter.annotation).is_none_or(|used| takes(side, (of, body), used))
                     })
@@ -286,9 +323,13 @@ pub(super) fn may_take_whole(
     operands: [&ConstantValue; 2],
     candidates: &Candidates,
 ) -> bool {
-    candidate_takes(program, true, candidates, &|side, of, used| {
-        may_hold(program, of, used, operands[side])
-    })
+    candidate_takes(
+        program,
+        true,
+        candidates,
+        &|_, _| true,
+        &|side, of, used| may_hold(program, of, used, operands[side]),
+    )
 }
 
 /// Whether a parameter of the written type `used` may take the constant
@@ -372,15 +413,32 @@ fn takes_operands_alone(
 /// GEN-6g.4, UNIT-8: whether `binder` is written `T?`, which has the `null` of
 /// its own where a call leaves it out.
 fn null_of_its_own(body: &OwnerBody, binder: &Binder) -> bool {
-    binder.annotation.is_some_and(|ty| {
-        matches!(
-            body.term(walk::own(body, ty).term),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
-                ..
-            }
-        )
-    })
+    nullable_payload(body, binder).is_some()
+}
+
+/// The `T` of a `binder` written `T?`.
+fn nullable_payload(body: &OwnerBody, binder: &Binder) -> Option<Use> {
+    match body.term(walk::own(body, binder.annotation?).term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+            inputs,
+        } => Some(inputs.first()?.value),
+        _ => None,
+    }
+}
+
+/// TYPE-8: whether both operands of `candidate` are written `any?`.
+fn takes_optional_boxes(candidate: &OwnerBody) -> bool {
+    let optional_box = |binder: &Binder| {
+        nullable_payload(candidate, binder).is_some_and(|payload| {
+            matches!(
+                candidate.term(walk::own(candidate, payload).term),
+                Term::Ref(NameKey::Builtin(word)) if Scalar::from_word(word) == Some(Scalar::Any)
+            )
+        })
+    };
+    matches!(candidate.declaration.parameters.as_slice(),
+        [left, right, ..] if optional_box(left) && optional_box(right))
 }
 
 /// Whether a parameter written with the shape `taken` may take a value of `ty`.

@@ -14,8 +14,9 @@ use std::any::TypeId;
 
 use super::{Connection, Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, Link, Node, Off, Records, Stamped, Stored};
-use crate::piece::{NodeDesc, Place, Reader};
+use crate::keep::After;
+use crate::memory::{Called, FrameMut, Link, Node, Off, Records, Stamped, Stored};
+use crate::piece::{Cx, NodeDesc, Place, Reader};
 use crate::stored::registered;
 use crate::views::{Evaluation, News};
 
@@ -141,6 +142,38 @@ const SIGNAL: &NodeDesc = &NodeDesc {
     },
 };
 
+impl Host {
+    fn run<'p>(
+        &self,
+        frame: FrameMut<'_>,
+        readers: &'p [u32],
+        cx: &mut Cx<'_>,
+        after: Option<&After<'_, Signal>>,
+    ) -> Flow<'p> {
+        let (lower, Node { out, .. }) = frame.split(self.at);
+        let reader = Reader::new(&lower, cx);
+        let (mut ticked, mut valid) = (false, false);
+        for part in &self.parts {
+            let seen = part.seen(reader);
+            ticked |= seen.0;
+            valid |= seen.1;
+        }
+        let mut out = Evaluation::with(out, cx.now(), after);
+        // END-4. A loss is no tick. One part that loses its value leaves the whole
+        // valid while another has one.
+        if ticked {
+            out.write(Signal);
+        } else if !valid {
+            out.invalidate();
+        }
+        if !out.changed() {
+            return Flow::Idle;
+        }
+        cx.record(self.at.link(), News::Value);
+        Flow::Ran(readers)
+    }
+}
+
 impl Called for Host {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
@@ -151,28 +184,10 @@ impl Called for Host {
                     own: (),
                 },
             ),
-            Job::Run(frame, cx) => {
-                let (lower, Node { out, .. }) = frame.split(self.at);
-                let reader = Reader::new(&lower, cx);
-                let (mut ticked, mut valid) = (false, false);
-                for part in &self.parts {
-                    let seen = part.seen(reader);
-                    ticked |= seen.0;
-                    valid |= seen.1;
-                }
-                let mut out = Evaluation::new(out, cx.now());
-                out.mesh_result(&lower, self.at.link());
-                // END-4. A loss is no tick. One part that loses its value leaves the whole
-                // valid while another has one.
-                if ticked {
-                    out.write(Signal);
-                } else if !valid {
-                    out.invalidate();
-                }
-                if out.changed() {
-                    cx.record(self.at.link(), News::Value);
-                    return Flow::Ran(readers);
-                }
+            Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => {
+                let after = kept.after(self.at.link());
+                return self.run(frame, readers, cx, after.as_ref());
             }
             // It has no hook and no timer.
             Job::Start(..) | Job::Stop(..) | Job::Find(..) => {}
