@@ -18,12 +18,6 @@ use tempfile::{NamedTempFile, TempPath};
 use super::{Group, Pack, PlannedCase, Program, Result};
 use crate::test_pack::HarnessResult;
 
-/// The deadline checks of the analyser count seconds, so no other case may
-/// take the processor from them (#3220).
-fn runs_alone(program: &Program, name: &str) -> bool {
-    program.label == "tests/analyser/analyser_declarations.rs" && name.starts_with("total::")
-}
-
 /// What the workers share.
 struct Schedule<'a, L> {
     plan: &'a [PlannedCase],
@@ -274,16 +268,9 @@ where
         .map(|case| pack.programs.get(case.program))
         .collect::<Option<Vec<_>>>()
         .ok_or("changed-test plan refers to a missing harness")?;
-    // Edited cases start before the others, also where a case runs alone.
-    let (alone, shared): (Vec<_>, Vec<_>) =
-        (0..plan.len()).partition(|&index| runs_alone(programs[index], &plan[index].name));
-    let (first, last): (Vec<_>, Vec<_>) = alone
-        .into_iter()
-        .partition(|&index| plan[index].group == Group::Edited);
     // The third group waits until every case of the others has ended.
-    let (shared, of_crates): (Vec<_>, Vec<_>) = shared
-        .into_iter()
-        .partition(|&index| plan[index].group <= Group::File);
+    let (shared, of_crates): (Vec<_>, Vec<_>) =
+        (0..plan.len()).partition(|&index| plan[index].group <= Group::File);
     let mut printer = Printer {
         plan,
         programs: &programs,
@@ -406,7 +393,6 @@ where
     // It owns the sender, so the records end when the last case has.
     let run = || {
         let sender = sender;
-        let singles = |cases: Vec<_>| cases.into_iter().map(|index| vec![index]).collect();
         let mut shared = batches(shared, plan, &programs, jobs);
         // An edited batch can still have retries after its process ends.
         // Finish that phase before allowing an unedited case to start.
@@ -419,14 +405,9 @@ where
         } else {
             Vec::new()
         };
-        for (cases, workers) in [
-            (singles(first), 1),
-            (edited, jobs),
-            (shared, jobs),
-            (singles(last), 1),
-            (batches(of_crates, plan, &programs, jobs), jobs),
-        ] {
-            let workers = workers.min(cases.len());
+        let of_crates = batches(of_crates, plan, &programs, jobs);
+        for cases in [edited, shared, of_crates] {
+            let workers = jobs.min(cases.len());
             if workers == 0 {
                 continue;
             }
@@ -508,7 +489,7 @@ mod tests {
     const PAUSE: Duration = Duration::from_millis(100);
     const LIMIT: Duration = Duration::from_secs(60);
 
-    /// A pack of an ordinary program and the one with the deadline checks.
+    /// A pack of two programs.
     fn two_programs() -> Pack {
         let program = |label: &str| Program {
             crate_dir: PathBuf::from("crates/example"),
@@ -534,7 +515,7 @@ mod tests {
     }
 
     #[test]
-    fn analyser_batches_keep_edit_priority_and_deadline_checks_stay_alone() -> Result<()> {
+    fn analyser_batches_keep_edit_priority() -> Result<()> {
         let mut pack = two_programs();
         for program in &mut pack.programs {
             program.crate_dir = "crates/hgl_analyser".into();
@@ -557,11 +538,7 @@ mod tests {
             2,
             scratch.path(),
             io::sink(),
-            |_, names, threads, _| {
-                if names[0].starts_with("total::") {
-                    assert_eq!(threads, 2);
-                    assert_eq!(names.len(), 1);
-                }
+            |_, names, _, _| {
                 let count = names.len();
                 launched.push(names);
                 Ok(Some(move || {
@@ -1178,44 +1155,35 @@ mod tests {
         Ok(())
     }
 
-    /// #3220: a deadline check has the step to itself.
+    /// #5637: no case has the step to itself. The checks of `total` counted seconds once.
     #[test]
-    fn deadline_checks_run_alone() -> Result<()> {
+    fn a_check_of_total_runs_beside_another_case() -> Result<()> {
         let pack = two_programs();
         let scratch = tempfile::tempdir()?;
-        let plan = [
-            planned(0, "a", true),
-            planned(1, "total::edited", true),
-            planned(1, "total::kept", false),
-            planned(1, "declared::b", false),
-            planned(0, "c", false),
-        ];
-        let running = AtomicUsize::new(0);
-        let running = &running;
-        let mut started = Vec::new();
-        run_cases(
-            &plan,
-            &pack,
-            3,
-            scratch.path(),
-            io::sink(),
-            |_, name, threads| {
-                let others = running.fetch_add(1, Ordering::SeqCst);
-                if name.starts_with("total::") {
-                    assert_eq!((others, threads), (0, 3));
-                }
-                started.push(name);
-                Ok(Some(move || {
-                    sleep(Duration::from_millis(5));
-                    running.fetch_sub(1, Ordering::SeqCst);
-                    (Ok(()), |_: &mut File| Ok(Some(0)))
-                }))
-            },
-        )?;
-        assert_eq!(
-            started,
-            ["total::edited", "a", "declared::b", "c", "total::kept"]
-        );
+        for edited in [false, true] {
+            let plan = [planned(1, "total::a", edited), planned(0, "b", edited)];
+            let running = AtomicUsize::new(0);
+            let running = &running;
+            run_cases(
+                &plan,
+                &pack,
+                2,
+                scratch.path(),
+                io::sink(),
+                |_, _, threads| {
+                    assert_eq!(threads, 1);
+                    Ok(Some(move || {
+                        running.fetch_add(1, Ordering::SeqCst);
+                        let start = Instant::now();
+                        while running.load(Ordering::SeqCst) < 2 {
+                            assert!(start.elapsed() < LIMIT, "the other case waits");
+                            sleep(Duration::from_millis(5));
+                        }
+                        (Ok(()), |_: &mut File| Ok(Some(0)))
+                    }))
+                },
+            )?;
+        }
         Ok(())
     }
 }
