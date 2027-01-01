@@ -11,7 +11,7 @@ use crate::hir::{PackKey, TypePackArgument, resolve_index};
 use crate::program::Program;
 use crate::substitution::{
     EqualConstants, Specialization, TypePart, WEIGHT, expand_argument_pattern, for_each_part,
-    place_pack_keys, substituted_constant_weight,
+    least_weight, place_pack_keys, substituted_constant_weight,
 };
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
@@ -254,9 +254,9 @@ impl<'p> PackTypes<'p> {
 
     /// GEN-10, GEN-13d, TYPE-18: `ty` as [`PackTypes::project_equal`] gives
     /// it, but with an unknown type for each member looked up in a pack, and
-    /// how much more those members weigh than the unknown types. No member is
-    /// copied, so a caller can refuse the whole first. The count stops once it
-    /// is past the bound.
+    /// how much more those members weigh at least ([`least_weight`]) than the
+    /// unknown types. No member is copied, so a caller can refuse the whole
+    /// first. The count stops once it is past the bound.
     pub(crate) fn project_apart(
         &self,
         ty: &Type,
@@ -407,7 +407,7 @@ impl<'p> PackTypes<'p> {
                     if let Some(ty) = found {
                         if let Some(members) = apart {
                             if members.get() <= WEIGHT {
-                                let more = weight(ty).saturating_sub(1);
+                                let more = least_weight(ty).saturating_sub(1);
                                 members.set(members.get().saturating_add(more));
                             }
                             return Some(Type::Unknown);

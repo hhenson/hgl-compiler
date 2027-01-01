@@ -24,8 +24,8 @@ use hgl_diagnostics::Location;
 use crate::pack_types::{PackTypes, project_signature};
 use crate::program::Program;
 use crate::substitution::{
-    EqualConstants, Specialization, WEIGHT, bind_result, constant_weight, note_size_failure,
-    size_failures,
+    EqualConstants, Specialization, WEIGHT, bind_result, constant_weight, least_constant_weight,
+    note_size_failure, size_failures,
 };
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 
@@ -172,8 +172,10 @@ impl<'a> Bindings<'a> {
     /// [`Bindings::place`] of a constant. A window's bound stands for any
     /// place in a type that holds one. Its weight is no part of the type's, so
     /// it is taken here (GEN-13d): before the constant is made, first as
-    /// written and then with the member that each key of a pack gives, and
-    /// again after, when each `type(e)` is answered.
+    /// written and then with the member that each key of a pack gives. Those
+    /// counts are the least that it can weigh, as a `?` of a `?` is one. The
+    /// one that decides comes after, when the types have their form and each
+    /// `type(e)` is answered.
     fn place_constant(&self, constant: Constant, packs: &PackTypes<'_>) -> Constant {
         let refused = |text| {
             note_size_failure();
@@ -194,7 +196,7 @@ impl<'a> Bindings<'a> {
         if !packs.bindings().is_empty()
             && let (Type::RollingWindow { maximum, .. }, members) =
                 packs.project_apart(&holding, self.arguments, self.equal)
-            && constant_weight(&maximum.value).saturating_add(members) > WEIGHT
+            && least_constant_weight(&maximum.value).saturating_add(members) > WEIGHT
         {
             return refused(text);
         }
@@ -376,6 +378,55 @@ mod tests {
             let listed = times(member(value(2)), count);
             assert_eq!(bindings.apply_constant(&listed).is_ok(), fits);
             assert!(fits || MEMBER_COPIES.get() == 0);
+        }
+    }
+
+    /// GEN-13d, TYPE-9, TYPE-14, TYPE-16: a wrapper that comes to nothing does
+    /// not count, whether an argument or a pack's member brings what it holds.
+    #[test]
+    fn a_constant_counts_in_the_form_it_takes() {
+        let tuple = |count| Type::Tuple(vec![int(); count]);
+        let nullable = |ty| Type::Nullable(Box::new(ty));
+        let atomic = |ty| Type::Atomic(Box::new(ty));
+        let delta = |ty| Type::Delta(Box::new(ty));
+        let held = |ty: Type| ConstantValue::Type(Box::new(ty));
+        let first = || member(ConstantValue::Int(0));
+        let generics = [pack_parameter()];
+        // What is given, what is written of it, and the weight of the result.
+        for (given, of_argument, of_member, weighs) in [
+            (
+                nullable(tuple(4_000)),
+                nullable(parameter(0)),
+                nullable(first()),
+                4_002,
+            ),
+            (
+                atomic(tuple(4_000)),
+                atomic(parameter(0)),
+                atomic(first()),
+                4_002,
+            ),
+            (
+                atomic(tuple(4_000)),
+                delta(parameter(0)),
+                delta(first()),
+                4_001,
+            ),
+        ] {
+            let packs = [TypePackArgument::positional(0, vec![given.clone()])];
+            let packs = PackTypes::new(&generics, &packs);
+            let given = Argument::Type(given);
+            let arguments = [(at(0), &given)];
+            let bindings = Bindings::of(&arguments).with_packs(&packs);
+            for written in [of_argument, of_member] {
+                // The list, two held types and the other tuple weigh four more.
+                let room = WEIGHT - weighs - 4;
+                for (count, fits) in [(room, true), (room + 1, false)] {
+                    let listed =
+                        ConstantValue::List(vec![held(written.clone()), held(tuple(count))]);
+                    assert_eq!(bindings.apply_constant(&listed).is_ok(), fits);
+                }
+            }
         }
     }
 

@@ -925,7 +925,8 @@ fn projected_constant_weight(
 
 /// GEN-10, GEN-13d: how much `value` weighs with `map` and `pack` in place,
 /// without making it. Each part counts where it stands, before an operation on
-/// it is worked out. The type that a pack's member stands for counts only as
+/// it is worked out, and each type that it holds as [`least_weight`] has it.
+/// The type that a pack's member stands for counts only as
 /// [`substituted_weight`] has it, so the constant made is to be weighed too.
 pub(crate) fn substituted_constant_weight(
     value: &ConstantValue,
@@ -933,6 +934,20 @@ pub(crate) fn substituted_constant_weight(
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
 ) -> usize {
     constant_weight_in_place(value, map, pack, None)
+}
+
+/// TYPE-9, TYPE-14, TYPE-16, TYPE-25.7: the least that `ty` can weigh where it
+/// is put into another type. An outer `?`, `atomic`, `delta` or key can come to
+/// nothing there, as in `T?` with `i64?` for T, and so can one in `ty`. A count
+/// before a type is made uses this, so that it refuses no type that fits.
+pub(crate) fn least_weight(ty: &Type) -> usize {
+    substituted_weight(ty, &[], &|_| None, None, true)
+}
+
+/// A constant's weight, with each type that it holds as [`least_weight`] has
+/// it.
+pub(crate) fn least_constant_weight(value: &ConstantValue) -> usize {
+    substituted_constant_weight(value, &[], &|_| None)
 }
 
 /// [`substituted_constant_weight`], with `single` as [`substituted_weight`]
@@ -946,7 +961,10 @@ fn constant_weight_in_place(
     let of_type = |ty: &Type| substituted_weight(ty, map, pack, single, true);
     constant_weight_by(value, false, &of_type, &|at| {
         let given = map.iter().find(|(declared, _)| *declared == at);
-        given.map(|(_, argument)| argument_weight(argument))
+        given.map(|(_, argument)| match argument {
+            Argument::Constant(constant) => least_constant_weight(&constant.value),
+            other => argument_weight(other),
+        })
     })
 }
 
@@ -1461,17 +1479,20 @@ pub(crate) fn size_failures() -> u64 {
 /// `tuple<...tuple<As, ...Bs>>` counts every `Bs` once for each `As`.
 /// `single` is a pack written for one of its types, with that type's
 /// weight. The count stops a little past [`WEIGHT`], so that a type far
-/// past the bound costs no more to weigh than one at it. With `constants` the
-/// arguments count in the constants of `ty` too, which a caller that leaves
-/// them out bounds by the heaviest argument.
+/// past the bound costs no more to weigh than one at it. With `least` it
+/// is no more than what is made weighs: a wrapper that can come to nothing when
+/// the type is formed again counts nothing ([`least_weight`]). The arguments
+/// then count in the constants of `ty` too, which a caller without it bounds by
+/// the heaviest argument.
 fn substituted_weight(
     ty: &Type,
     map: &[(Location, &Argument)],
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     single: Option<(Location, usize)>,
-    constants: bool,
+    least: bool,
 ) -> usize {
-    let own = |ty: &Type| substituted_weight(ty, map, pack, single, constants);
+    let own = |ty: &Type| substituted_weight(ty, map, pack, single, least);
+    let weight = |ty: &Type| if least { least_weight(ty) } else { weight(ty) };
     // Each sum stops once it is past the bound.
     let sum = |parts: &mut dyn Iterator<Item = usize>| {
         let mut total = 1usize;
@@ -1494,7 +1515,7 @@ fn substituted_weight(
                 spread_of(*at, &weight)
             }
             Type::Expansion { pack: at, pattern } => spread_of(*at, &|each: &Type| {
-                substituted_weight(pattern, map, pack, Some((*at, weight(each))), constants)
+                substituted_weight(pattern, map, pack, Some((*at, weight(each))), least)
             }),
             _ => None,
         };
@@ -1506,12 +1527,17 @@ fn substituted_weight(
             _ => map
                 .iter()
                 .find(|(declared, _)| declared == at)
-                .map_or(1, |(_, argument)| argument_weight(argument)),
+                .map_or(1, |(_, argument)| match argument {
+                    Argument::Type(ty) => weight(ty),
+                    // GEN-1: a function type then has no result.
+                    Argument::NoResult if least => 0,
+                    other => argument_weight(other),
+                }),
         },
         Type::Named { arguments, .. } => {
             sum(&mut arguments.iter().map(|argument| match argument {
                 Argument::Type(ty) => spread(ty),
-                Argument::Constant(constant) if constants => {
+                Argument::Constant(constant) if least => {
                     constant_weight_in_place(&constant.value, map, pack, single)
                 }
                 other => argument_weight(other),
@@ -1522,6 +1548,18 @@ fn substituted_weight(
             sequence: Some(elements),
             ..
         } => sum(&mut elements.iter().map(spread)),
+        // TYPE-9, TYPE-14, TYPE-16, TYPE-25.7: each of these can come to what
+        // it holds, or to less of it.
+        Type::Atomic(inner)
+        | Type::Delta(inner)
+        | Type::Nullable(inner)
+        | Type::Keyed(inner, _)
+        | Type::StripNull(inner)
+        | Type::RollingWindow { value: inner, .. }
+            if least =>
+        {
+            own(inner)
+        }
         Type::List { element, .. } => sum(&mut std::iter::once(own(element))),
         Type::Set(inner)
         | Type::Endpoint(inner)
@@ -1568,6 +1606,8 @@ fn substituted_weight(
                 });
                 match position {
                     Some(position) => types.get(position).map_or(1, weight),
+                    // It stays as written, or the caller knows its key.
+                    None if least => 1,
                     None => types.iter().map(weight).max().unwrap_or(1),
                 }
             })

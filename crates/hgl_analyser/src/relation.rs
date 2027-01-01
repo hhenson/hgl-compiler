@@ -128,17 +128,21 @@ pub(crate) fn same_constant(left: &Constant, right: &Constant, facts: &Facts<'_>
     if let (ConstantValue::Type(left), ConstantValue::Type(right)) = (&left.value, &right.value) {
         return descriptors(left, right, facts);
     }
-    let known = known_value(&left.value) && known_value(&right.value);
-    if known
-        && left.value.same(&right.value) == Some(true)
-        && packs_in_value(&left.value) == packs_in_value(&right.value)
-    {
+    if surely_same(&left.value, &right.value) {
         Same::Yes
     } else if constants_may_meet(left, right, facts) {
         Same::Open
     } else {
         Same::No
     }
+}
+
+/// Whether two constants are one in every instance.
+fn surely_same(left: &ConstantValue, right: &ConstantValue) -> bool {
+    known_value(left)
+        && known_value(right)
+        && left.same(right) == Some(true)
+        && packs_in_value(left) == packs_in_value(right)
 }
 
 /// The answer for two sides of which one would weigh too much with the equal
@@ -352,11 +356,10 @@ fn values_may_meet(left: &ConstantValue, right: &ConstantValue, facts: &Facts<'_
             // other collection that leaves no value, so it keeps its length.
             let keeps_length = |at: &[EntryOrigin]| !at.iter().any(|origin| origin.local);
             let entries = matches!(left, ConstantValue::Dict(..));
-            let partnered = |ones, at, others| partnered(ones, at, others, entries, &meet);
             (!keeps_length(at) || ones.len() <= others.len())
                 && (!keeps_length(other_at) || others.len() <= ones.len())
-                && partnered(ones, at, others)
-                && partnered(others, other_at, ones)
+                && partnered((ones, at), (others, other_at), entries, &meet)
+                && partnered((others, other_at), (ones, at), entries, &meet)
         }
         // TYPE-14: what is not told of two boxes can be that both are absent.
         (ConstantValue::Boxed(ty, one, _), ConstantValue::Boxed(other_ty, other, _))
@@ -370,40 +373,58 @@ fn values_may_meet(left: &ConstantValue, right: &ConstantValue, facts: &Facts<'_
     }
 }
 
-/// EXPR-9: whether each of `ones`, which are written at `origins`, has one of
-/// `others` that it can be. They are the members of a set, or with `entries`
-/// those of a dictionary. Two that come to one still leave that one, so each
-/// counts. Only the value of an entry can be lost, to a later entry of its key
-/// where one is written in a body, and then the key alone counts.
+/// EXPR-9: whether each of `ones` has one of `others` that it can be. Each side
+/// is the members of a set, or with `entries` those of a dictionary, and where
+/// they are written. Two that come to one still leave that one, so each counts.
+/// Only the value of an entry can be lost, to a later entry of its key where one
+/// is written in a body. So an entry that can be lost counts by its key alone,
+/// and one that surely is lost gives no other entry its value.
 fn partnered(
-    ones: &[ConstantValue],
-    origins: &[EntryOrigin],
-    others: &[ConstantValue],
+    (ones, at): (&[ConstantValue], &[EntryOrigin]),
+    (others, other_at): (&[ConstantValue], &[EntryOrigin]),
     entries: bool,
     meet: &dyn Fn(&ConstantValue, &ConstantValue) -> bool,
 ) -> bool {
-    // An entry is a tuple of its key and its value.
-    let keys_meet = |one: &ConstantValue, other: &ConstantValue| match (one, other) {
-        (ConstantValue::Tuple(one), ConstantValue::Tuple(other)) => {
-            (one.first().zip(other.first())).is_none_or(|(one, other)| meet(one, other))
-        }
-        _ => true,
-    };
-    let replaces = entries && origins.iter().any(|origin| origin.local);
-    let start = |index: usize| origins.get(index).map(|origin| origin.at.span.start);
-    ones.iter().enumerate().all(|(index, one)| {
-        let replaced = replaces
-            && ones.iter().enumerate().any(|(other_index, other)| {
-                other_index != index && start(other_index) >= start(index) && keys_meet(one, other)
-            });
-        others.iter().any(|other| {
-            if replaced {
-                keys_meet(one, other)
-            } else {
-                meet(one, other)
-            }
+    let replaces = |at: &[EntryOrigin]| entries && at.iter().any(|origin| origin.local);
+    let start = |at: &[EntryOrigin], index: usize| at.get(index).map(|at| at.at.span.start);
+    let (can_be_lost, others_lost) = (replaces(at), replaces(other_at));
+    // The entries that stand when the last one is written.
+    let kept: Vec<&ConstantValue> = (others.iter().enumerate())
+        .filter(|&(index, one)| {
+            !(others_lost
+                && others.iter().enumerate().any(|(later, other)| {
+                    start(other_at, later) > start(other_at, index)
+                        && of_keys(one, other, &surely_same).unwrap_or(false)
+                }))
         })
+        .map(|(_, one)| one)
+        .collect();
+    let keys_meet =
+        |one: &ConstantValue, other: &ConstantValue| of_keys(one, other, meet).unwrap_or(true);
+    ones.iter().enumerate().all(|(index, one)| {
+        let lost = can_be_lost
+            && ones.iter().enumerate().any(|(later, other)| {
+                later != index && start(at, later) >= start(at, index) && keys_meet(one, other)
+            });
+        if lost {
+            others.iter().any(|other| keys_meet(one, other))
+        } else {
+            kept.iter().any(|other| meet(one, other))
+        }
     })
+}
+
+/// What `test` says of the keys of two entries of a dictionary, each a tuple of
+/// its key and its value. `None` where one has no key.
+fn of_keys(
+    one: &ConstantValue,
+    other: &ConstantValue,
+    test: &dyn Fn(&ConstantValue, &ConstantValue) -> bool,
+) -> Option<bool> {
+    let (ConstantValue::Tuple(one), ConstantValue::Tuple(other)) = (one, other) else {
+        return None;
+    };
+    Some(test(one.first()?, other.first()?))
 }
 
 /// What the facts say of two types, before [`types_meet_with`] compares them.
@@ -1269,13 +1290,17 @@ mod tests {
         };
         let float = Type::Scalar(Scalar::F64);
         let pair = |key, value| ConstantValue::Tuple(vec![int_of(key), int_of(value)]);
-        // A dictionary written in a body, its entries in source order.
+        // A dictionary written in a body, its entries in source order. A value
+        // of 0 stands for one that waits for a parameter.
         let writes = |entries: &[(i64, i64)]| {
             let origins = (0..entries.len()).map(|index| EntryOrigin {
                 at: at(u32::try_from(index).unwrap()),
                 local: true,
             });
-            let entries = entries.iter().map(|&(key, value)| pair(key, value));
+            let entries = entries.iter().map(|&(key, written)| match written {
+                0 => ConstantValue::Tuple(vec![int_of(key), value(0)]),
+                _ => pair(key, written),
+            });
             ConstantValue::Dict(entries.collect(), origins.collect())
         };
         let entry = |key, value: &ConstantValue| {
@@ -1331,6 +1356,13 @@ mod tests {
             (writes(&[(1, 1), (1, 2)]), writes(&[(1, 2)]), Same::Open),
             (writes(&[(1, 2), (1, 1)]), writes(&[(1, 2)]), Same::No),
             (writes(&[(1, 1), (2, 1)]), writes(&[(1, 1)]), Same::No),
+            // One that is surely replaced gives no other entry its value.
+            (
+                writes(&[(1, 0), (1, 1), (1, 2)]),
+                writes(&[(1, 0), (1, 2), (1, 1)]),
+                Same::No,
+            ),
+            (writes(&[(1, 0), (1, 1)]), writes(&[(1, 0)]), Same::Open),
             (entry(1, &pack), entry(1, &one), Same::Open),
             (entry(1, &pack), entry(2, &one), Same::No),
             (
