@@ -1,0 +1,60 @@
+module demo.missing_quote
+
+# eval-run: compiler, 5 tests: the reader of a whole entry with parts wakes when the key selects no entry (TIME-3, TIME-10, #5356)
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn rest<T>(q: T) -> str {
+    inject out
+    when valid([]) {
+        if !valid(q) {
+            invalidate(out)
+            return
+        }
+        return "has"
+    }
+}
+
+fn held(s: str, n: i64) -> str {
+    when valid([]) { return if valid(s) { s } else { "none" } }
+}
+
+fn entry_state<T>(book: dict<i64, T>, y: i64) -> str => held(rest(book[y]), y)
+
+fn quotes(k: i64, x: i64) -> dict<i64, Quote> {
+    when { return {k: Quote(bid: x, ask: 1)} }
+}
+fn pairs(k: i64, x: i64) -> dict<i64, tuple<i64, i64>> {
+    when { return {k: (x, 1)} }
+}
+fn deals(k: i64, x: i64) -> dict<i64, tuple<Quote, i64>> {
+    when { return {k: (Quote(bid: x, ask: 1), 2)} }
+}
+fn rows(k: i64, x: i64) -> dict<i64, list<i64, 2>> {
+    when { return {k: [x, 1]} }
+}
+
+fn e_quote(k: i64, x: i64, y: i64) -> str => entry_state(quotes(k, x), y)
+fn e_pair(k: i64, x: i64, y: i64) -> str => entry_state(pairs(k, x), y)
+fn e_deal(k: i64, x: i64, y: i64) -> str => entry_state(deals(k, x), y)
+fn e_row(k: i64, x: i64, y: i64) -> str => entry_state(rows(k, x), y)
+
+test whole_struct { assert eval e_quote([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
+test whole_tuple { assert eval e_pair([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
+test nested_struct { assert eval e_deal([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
+test fixed_list { assert eval e_row([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
+
+# TIME-3, TIME-9: the loss is one wake. The alarm that comes due while the
+# key still selects nothing is no second one.
+fn alarmed(q: Quote) -> str {
+    inject alarm
+    start { schedule(alarm, 2us) }
+    when valid([]) { return if valid(q) { "has" } else { "none" } }
+    when scheduled() { return "alarm" }
+}
+fn e_alarm(k: i64, x: i64, y: i64) -> str => alarmed(quotes(k, x)[y])
+
+test lost_once { assert eval e_alarm([1], [5], [1, 2, _]) == ["has", "none", "alarm"] }

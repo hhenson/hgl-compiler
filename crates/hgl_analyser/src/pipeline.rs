@@ -696,8 +696,7 @@ impl Apart<'_> {
     /// A constant can decide the type of a key (UNIT-13). So the two are
     /// compared with one value of each constant: each application is read once
     /// more with the tests, for its keys alone. What else that reading reports
-    /// is of no program. A test's call can be in error there, as where its list
-    /// has the size of another value: its keys are not compared.
+    /// is of no program.
     fn keys_of_tests(
         &self,
         tests: &ModuleTests,
@@ -720,10 +719,9 @@ impl Apart<'_> {
                 for_keys: true,
                 ..self.asked
             };
-            let mut local = Diagnostics::new();
-            let (_, its_keys) = (self.analyse)(single, asked, &mut local);
+            let (_, its_keys) = (self.analyse)(single, asked, &mut Diagnostics::new());
             for (_, together) in its_keys {
-                together.check_tests(&is_test, &local, diagnostics);
+                together.check_tests(&is_test, diagnostics);
                 *read = together;
             }
         }

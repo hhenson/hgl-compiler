@@ -17,7 +17,7 @@ use crate::values::SelectingTerms;
 use easy_ext::ext;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location, Severity};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use crate::body::OwnerId;
 use crate::declared::substitute_within;
@@ -208,37 +208,18 @@ impl ReadKeys {
 
     /// TIME-12, UNIT-14: reports each use of a key that has another type on
     /// the other side before it, where the modules' tests are one side and the
-    /// rest of the program the other. `is_test` tells where a test is. A
-    /// test's use in a call that `reading`, the reports of this reading, has
-    /// an error in gives no type to compare. What `diagnostics` has of a use
-    /// and its key is not told again.
+    /// rest of the program the other. `is_test` tells where a test is. What
+    /// `diagnostics` has of a use and its key is not told again.
     pub(crate) fn check_tests(
         &self,
         is_test: &dyn Fn(Location) -> bool,
-        reading: &Diagnostics,
         diagnostics: &mut Diagnostics,
     ) {
-        // The reading reports the conflicts sought here too: those are no reason
-        // to leave a use out.
-        let of_keys = |report: &Diagnostic| report.code == Code::Catalogued(codes::STORE_KEY_TYPE);
-        let in_error = |at: Location| {
-            reading.as_slice().iter().any(|report| {
-                let error = report.primary;
-                report.severity == Severity::Error
-                    && !of_keys(report)
-                    && error.file == at.file
-                    && error.span.start < at.span.end
-                    && at.span.start < error.span.end
-            })
-        };
         // The first use of each key on each side, and the first one of another
         // type: where an earlier use differs from one, so does one of the two.
         let mut first: HashMap<(&str, bool), Vec<&SeenUse>> = HashMap::new();
         for found in &self.seen {
             let in_test = is_test(found.outermost);
-            if in_test && in_error(found.outermost) {
-                continue;
-            }
             let key = found.key.as_str();
             let others = first.get(&(key, !in_test)).into_iter().flatten();
             let earlier = others.copied().find(|other| other.ty != found.ty);
@@ -248,7 +229,9 @@ impl ReadKeys {
             }
             let at = found.rejected_at();
             let told = |report: &Diagnostic| {
-                of_keys(report) && report.primary == at && report.message.starts_with(&named(key))
+                report.code == Code::Catalogued(codes::STORE_KEY_TYPE)
+                    && report.primary == at
+                    && report.message.starts_with(&named(key))
             };
             if let Some(earlier) = earlier
                 && !diagnostics.as_slice().iter().any(told)
