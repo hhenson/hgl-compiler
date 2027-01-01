@@ -91,12 +91,12 @@ pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
 
 /// What Cargo said of a build.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Said {
+pub(crate) struct Said {
     /// The executable of [`PROGRAM`].
     executable: Option<PathBuf>,
     /// The crates compiled, and those found up to date.
-    compiled: usize,
-    fresh: usize,
+    pub(crate) compiled: usize,
+    pub(crate) fresh: usize,
     /// The compiler's errors, as it prints them.
     errors: String,
     /// Whether one of them is the linker's, which is no fault of the code.
@@ -105,12 +105,12 @@ struct Said {
     printed: String,
     /// Output that should fail a successful generated-code test build.
     #[cfg(test)]
-    problems: Vec<String>,
+    pub(crate) problems: Vec<String>,
 }
 
 impl Said {
     /// Reads Cargo's standard output, a message a line, and its standard error.
-    fn read(messages: &[u8], printed: &[u8]) -> Self {
+    pub(crate) fn read(messages: &[u8], printed: &[u8]) -> Self {
         let messages = String::from_utf8_lossy(messages);
         let printed = String::from_utf8_lossy(printed);
         let mut said = Self {

@@ -22,7 +22,7 @@ use hgl_lower::types::fields_of;
 use hgl_lower::wire::shape::abstract_type;
 
 use crate::collections::{Entries, Keyed};
-use crate::composites::{ERROR, OUTCOME, PATH, Shape};
+use crate::composites::{ERROR, OUTCOME, PATH, Shape, nullable_scalar};
 use crate::graphs::{STR, single_type};
 
 /// The Rust type of a `bytes`.
@@ -40,7 +40,7 @@ pub(super) enum Repr {
     /// A scalar, by its Rust type.
     Scalar(&'static str),
     /// ERR-2. A success with such a value, or a failure as data. A checked read is one
-    /// too (ERR-14).
+    /// too, also of the change of an input (ERR-14).
     Checked(Box<Repr>),
     /// ERR-4. An `error`, or the context of one.
     Error,
@@ -92,6 +92,9 @@ impl Repr {
             ),
             Type::Delta(of) => match Keyed::of(of) {
                 Some(keyed) => Self::Delta(keyed),
+                // TYPE-16g. What was published, a null among them. A place that can be
+                // without a change has a nullable around it.
+                None if nullable_scalar(of).is_some() => Self::read(program, of, left)?,
                 None => Self::moved(program, of, left)?,
             },
             Type::Tuple(positions) => Self::Parts(

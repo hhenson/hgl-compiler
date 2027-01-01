@@ -11,9 +11,11 @@
 //! use them.
 //!
 //! Where [`KEPT`] names a directory, the crates are kept there for the next run
-//! (#5596). That run takes them if their files are the same and Cargo, asked
-//! both ways, compiles none of them again. Otherwise it builds them anew.
+//! (#5596). That run has Cargo bring a copy up to date, both ways, if the carried
+//! files are the same, and otherwise builds them anew. The build step
+//! `kept-engine` of `recipe.toml` packs such a directory for `hgl-rust-cargo`.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write as _};
 use std::sync::OnceLock;
@@ -31,8 +33,11 @@ struct Built {
 }
 
 /// The variable that names the directory of the crates kept between runs. The
-/// step `hgl-rust-cargo` of `recipe.toml` sets it.
+/// steps `kept-engine` and `hgl-rust-cargo` of `recipe.toml` set it.
 const KEPT: &str = "HGL_KEPT_ENGINE";
+
+/// The file that marks such a directory. No other directory is ever replaced.
+const MARKER: &str = ".hgl-kept-engine";
 
 /// What is kept of a workspace: its manifest, the carried crates and Cargo's
 /// directory. The first two say which crates they are.
@@ -49,22 +54,52 @@ pub(super) fn write_to(directory: &Path) {
     }
 }
 
-/// The crates that an earlier run kept, or else new ones, kept for the next.
+/// The crates for this run, from the directory that [`KEPT`] names if it does.
 fn built() -> Vec<Built> {
     let kept = std::env::var_os(KEPT).filter(|named| !named.is_empty());
-    let Some(kept) = kept.map(PathBuf::from) else {
-        return read(build().path()).unwrap();
-    };
-    if let Some(files) = take(&kept) {
-        say("taken from an earlier run");
-        return files;
+    let (files, from) = obtain(kept.as_ref().map(Path::new), compile);
+    if kept.is_some() {
+        say(&from);
     }
-    let directory = build();
-    match keep(directory.path(), &kept) {
-        Ok(()) => say("built, and kept for the next run"),
-        Err(error) => say(&format!("built, and not kept: {error}")),
+    files
+}
+
+/// The crates and where they are from: taken from `kept`, or built by `compile`
+/// and then kept there. `compile` has the workspace of its argument built, and
+/// gives the number of crates that were compiled for it.
+fn obtain(
+    kept: Option<&Path>,
+    compile: impl Fn(&Path) -> Result<usize, String>,
+) -> (Vec<Built>, String) {
+    let mut from = "built".to_string();
+    let mut done = None;
+    if let Some(copy) = kept.and_then(copy_of) {
+        match compile(copy.path()) {
+            Ok(0) => {
+                let files = read(copy.path()).unwrap();
+                return (files, "taken from an earlier run".to_string());
+            }
+            // Another compiler or other flags. What Cargo made of it is as good
+            // as a new build. The old files go when the sources next change.
+            Ok(_) => {
+                from = "brought up to date".to_string();
+                done = Some(copy);
+            }
+            Err(error) => from = format!("built, as the kept ones failed ({error})"),
+        }
     }
-    read(directory.path()).unwrap()
+    let directory = done.unwrap_or_else(|| {
+        let directory = unbuilt();
+        compile(directory.path()).unwrap_or_else(|error| panic!("{error}"));
+        directory
+    });
+    if let Some(kept) = kept {
+        from += &match keep(directory.path(), kept) {
+            Ok(()) => ", and kept for the next run".to_string(),
+            Err(error) => format!(", and not kept: {error}"),
+        };
+    }
+    (read(directory.path()).unwrap(), from)
 }
 
 /// Says in the log of the run where the crates are from. The test harness
@@ -87,65 +122,52 @@ fn unbuilt() -> tempfile::TempDir {
     directory
 }
 
-/// The driver's build and one by hand, which have directories of their own. Each
+/// Has Cargo build the workspace `root` as the driver does and as one does by
+/// hand, which have directories of their own: how many crates it compiled. Each
 /// has the jobs of one test's Cargo: a test that needs no copy can run beside it.
-fn commands(root: &Path) -> [std::process::Command; 2] {
-    [cargo::command(root, None), by_hand(root, "build")]
-}
-
-/// Builds the carried crates in a new workspace.
-fn build() -> tempfile::TempDir {
-    let directory = unbuilt();
-    for command in commands(directory.path()) {
-        assert_eq!(said_by(command), "");
+fn compile(root: &Path) -> Result<usize, String> {
+    let mut hand = by_hand(root, "build");
+    // The driver asks for JSON itself, and Cargo takes the option only once.
+    hand.args(["--message-format", "json"]);
+    let mut compiled = 0;
+    for mut command in [cargo::command(root, None), hand] {
+        let output = command.output().map_err(|error| error.to_string())?;
+        let said = cargo::Said::read(&output.stdout, &output.stderr);
+        let all = said.compiled + said.fresh == hgl_rust::runtime::CRATES.len();
+        if !output.status.success() || !all || !said.problems.is_empty() {
+            return Err(format!("{}: {said:?}", output.status));
+        }
+        compiled += said.compiled;
     }
-    directory
+    Ok(compiled)
 }
 
-/// The crates in `kept`, where they are those that this driver carries and Cargo
-/// finds them fresh. Cargo compares the compiler, the profile and the flags.
-fn take(kept: &Path) -> Option<Vec<Built>> {
-    // Compared first: Cargo would compile other sources here and then again.
+/// A copy of `kept`, where its crates are those that this driver carries. Cargo
+/// works on the copy, so `kept` stays as it was written.
+fn copy_of(kept: &Path) -> Option<tempfile::TempDir> {
     if sources(kept).ok()? != sources(unbuilt().path()).unwrap() {
         return None;
     }
-    // Cargo looks at a copy, so `kept` stays as it was written.
     let directory = tempfile::tempdir().unwrap();
     copy_parts(kept, directory.path()).ok()?;
-    let [driver, mut hand] = commands(directory.path());
-    // The driver asks for JSON itself, and Cargo takes the option only once.
-    hand.args(["--message-format", "json"]);
-    for mut command in [driver, hand] {
-        let output = command.output().unwrap();
-        let fresh = output.status.success() && all_fresh(&output.stdout);
-        if !fresh || !output.stderr.is_empty() {
-            return None;
-        }
-    }
-    read(directory.path()).ok()
-}
-
-/// Whether Cargo's `messages` name each carried crate, and none as compiled.
-fn all_fresh(messages: &[u8]) -> bool {
-    let messages = String::from_utf8_lossy(messages);
-    let fresh: Vec<_> = messages
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|message| message["reason"] == "compiler-artifact")
-        .map(|message| message["fresh"] == true)
-        .collect();
-    fresh.len() == hgl_rust::runtime::CRATES.len() && fresh.iter().all(|fresh| *fresh)
+    Some(directory)
 }
 
 /// Puts the built workspace `root` in the place of `kept`. It is copied beside it
 /// first, so that a run that is stopped leaves no half of one there.
 fn keep(root: &Path, kept: &Path) -> io::Result<()> {
+    // The caller names the directory, and may name a wrong one.
+    if fs::symlink_metadata(kept).is_ok() && !kept.join(MARKER).is_file() {
+        let why = format!("{} holds something else", kept.display());
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, why));
+    }
     let parent = kept.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let new = tempfile::tempdir_in(parent)?;
     let whole = new.path().join("whole");
     fs::create_dir(&whole)?;
     copy_parts(root, &whole)?;
+    fs::write(whole.join(MARKER), "")?;
     match fs::remove_dir_all(kept) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
@@ -208,48 +230,121 @@ fn visit_files(
     Ok(())
 }
 
-/// #5596: what a run keeps, the next one takes with nothing compiled, unless the
-/// carried sources are others.
+/// #5596: with a stand-in for Cargo, whose one product holds the flags that it was
+/// made with: what is taken, what is compiled again, and what is replaced.
 #[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn kept_engine_crates_are_taken_while_their_sources_are_the_same() {
+fn kept_engine_crates_are_compiled_again_only_where_something_changed() {
     let directory = scratch();
     let kept = directory.path().join("target/kept");
-    assert!(take(&kept).is_none());
+    let (flags, calls, breaks) = (Cell::new("one"), Cell::new(0), Cell::new(false));
+    let compile = |root: &Path| {
+        calls.set(calls.get() + 1);
+        let product = root.join("target/engine");
+        if product.exists() && breaks.get() {
+            return Err("damaged".to_string());
+        }
+        if fs::read_to_string(&product).is_ok_and(|held| held == flags.get()) {
+            return Ok(0);
+        }
+        fs::create_dir_all(product.parent().unwrap()).unwrap();
+        fs::write(&product, flags.get()).unwrap();
+        Ok(1)
+    };
+    // What one run says, how often it asked Cargo, and the product that it got.
+    let run = || {
+        calls.set(0);
+        let (files, from) = obtain(Some(&kept), compile);
+        let product = files
+            .into_iter()
+            .find(|file| file.path == Path::new("target/engine"))
+            .unwrap();
+        (from, calls.get(), String::from_utf8(product.bytes).unwrap())
+    };
+    let is = |from: &str, calls: i32, product: &str| (from.to_string(), calls, product.to_string());
+    let taken = "taken from an earlier run";
 
-    let root = unbuilt();
-    write_to(root.path());
-    keep(root.path(), &kept).unwrap();
-    let paths =
-        |files: Vec<Built>| -> BTreeSet<_> { files.into_iter().map(|file| file.path).collect() };
-    let taken = take(&kept).expect("Cargo finds the kept crates fresh");
-    assert!(paths(taken).is_superset(&paths(read(root.path()).unwrap())));
-
-    // A later run replaces what is there, and leaves nothing else beside it.
-    fs::write(kept.join("runtime/old.rs"), "").unwrap();
-    assert!(take(&kept).is_none());
-    keep(root.path(), &kept).unwrap();
-    assert!(!kept.join("runtime/old.rs").exists());
+    assert_eq!(run(), is("built, and kept for the next run", 1, "one"));
+    assert_eq!(run(), is(taken, 1, "one"));
+    // Nothing is left beside what is kept.
     assert_eq!(fs::read_dir(kept.parent().unwrap()).unwrap().count(), 1);
 
+    // Other flags: the work of the one call to Cargo is used and kept.
+    flags.set("two");
+    let updated = "brought up to date, and kept for the next run";
+    assert_eq!(run(), is(updated, 1, "two"));
+    assert_eq!(run(), is(taken, 1, "two"));
+
+    // Other sources: nothing of the old crates stays.
     let engine = kept.join("runtime/engine/src/lib.rs");
     let text = fs::read_to_string(&engine).unwrap();
     fs::write(&engine, format!("{text}\n")).unwrap();
-    assert!(take(&kept).is_none());
+    fs::write(kept.join("target/old"), "").unwrap();
+    assert_eq!(run(), is("built, and kept for the next run", 1, "two"));
+    assert_eq!(fs::read_to_string(&engine).unwrap(), text);
+    assert!(!kept.join("target/old").exists());
+
+    // Kept files that Cargo cannot use are built anew.
+    breaks.set(true);
+    let damaged = "built, as the kept ones failed (damaged), and kept for the next run";
+    assert_eq!(run(), is(damaged, 2, "two"));
 }
 
-/// Crates count as kept only where Cargo names all of them and compiled none.
+/// A directory that the variable names by mistake keeps its files.
 #[test]
-fn kept_engine_crates_are_fresh_only_if_cargo_says_so_of_each() {
-    let said = |fresh: &[bool]| {
-        let mut lines = String::new();
-        for fresh in fresh {
-            lines += &format!("{{\"reason\":\"compiler-artifact\",\"fresh\":{fresh}}}\n");
-        }
-        lines + "{\"reason\":\"build-finished\",\"success\":true}\n"
+fn a_directory_of_something_else_is_not_replaced_by_engine_crates() {
+    let directory = scratch();
+    let other = directory.path().join("checkout");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("notes.txt"), "mine").unwrap();
+    let compile = |root: &Path| {
+        fs::create_dir(root.join("target")).unwrap();
+        Ok(1)
     };
-    assert!(all_fresh(said(&[true, true, true]).as_bytes()));
-    assert!(!all_fresh(said(&[true, false, true]).as_bytes()));
-    assert!(!all_fresh(said(&[true, true]).as_bytes()));
-    assert!(!all_fresh(b""));
+    let (_, from) = obtain(Some(&other), compile);
+    assert!(from.starts_with("built, and not kept: "), "{from}");
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(other.join("notes.txt")).unwrap(), "mine");
+}
+
+/// What a run keeps, Cargo itself finds fresh in the next one. The step
+/// `kept-engine` runs this test alone to have the crates in [`KEPT`] to pack.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn kept_engine_crates_are_fresh_to_cargo() {
+    let directory = scratch();
+    let root = unbuilt();
+    write_to(root.path());
+    if let Some(named) = std::env::var_os(KEPT).filter(|named| !named.is_empty()) {
+        assert!(Path::new(&named).join(MARKER).is_file(), "nothing was kept");
+    }
+    let kept = directory.path().join("kept");
+    keep(root.path(), &kept).unwrap();
+    let (files, from) = obtain(Some(&kept), compile);
+    assert_eq!(from, "taken from an earlier run");
+    let paths =
+        |files: Vec<Built>| -> BTreeSet<_> { files.into_iter().map(|file| file.path).collect() };
+    assert!(paths(files).is_superset(&paths(read(root.path()).unwrap())));
+}
+
+/// Cargo takes the packed crates only with the settings they were built with, and
+/// the pack is there whenever `hgl-rust-cargo` runs.
+#[test]
+fn the_engine_pack_is_made_as_the_rust_driver_step_needs_it() {
+    let recipe: toml::Table = include_str!("../../../../recipe.toml").parse().unwrap();
+    let steps = recipe["step"].as_array().unwrap();
+    let step = |name: &str| {
+        let mut steps = steps.iter();
+        let step = steps.find(|step| step["name"].as_str() == Some(name));
+        step.unwrap_or_else(|| panic!("the step {name}"))
+    };
+    let (made, used) = (step("kept-engine"), step("hgl-rust-cargo"));
+    for field in ["on", "paths", "env", "cargo_group"] {
+        assert_eq!(made.get(field), used.get(field), "{field}");
+    }
+    assert_eq!(made.get("platforms"), used.get("platforms"));
+    let needs = used["needs"].as_array().unwrap();
+    assert!(needs.contains(&toml::Value::from("step:kept-engine")));
+    // libtest passes with a name that no test has.
+    let test = "tests::shared_runtime::kept_engine_crates_are_fresh_to_cargo";
+    assert!(made["run"].as_str().unwrap().contains(test));
 }
