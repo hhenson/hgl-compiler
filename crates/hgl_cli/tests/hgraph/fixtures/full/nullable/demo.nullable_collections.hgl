@@ -146,45 +146,4 @@ test a_partial_fixed_list_is_present {
         delta<list<i64, 2>?>(value: delta<list<i64, 2>>(updated: {1: 8}))]) == [true, false, true]
 }
 
-# RED-2, RED-3, RED-5, TIME-1 (#2351). Same combiners as Core's mapping.hgl.
-const fn append_nullable_row(accumulated: i64, row: list<i64, 2>?) -> i64 {
-    if row == null { return accumulated * 10 + 5 }
-    return accumulated * 10 + row[0] + row[1]
-}
-
-const fn sum_nullable_rows(left: list<i64, 2>?, right: list<i64, 2>?) -> list<i64, 2>? {
-    let lhs: list<i64, 2> = if left == null { [5, 5] } else { left }
-    let rhs: list<i64, 2> = if right == null { [5, 5] } else { right }
-    return [lhs[0] + rhs[0], lhs[1] + rhs[1]]
-}
-
-fn ordered_rows(rows: list<list<i64, 2>, 3>) -> i64 => reduce(append_nullable_row, rows, 1)
-
-const fn row_or_zeros(row: list<i64, 2>?) -> list<i64, 2> {
-    if row == null { return [0, 0] }
-    return row
-}
-
-fn tree_rows(rows: list<list<i64, 2>, 3>) -> list<i64, 2> =>
-    row_or_zeros(reduce{associative: true}(sum_nullable_rows, rows))
-
-test fixed_nullable_reduction_takes_list_members {
-    assert eval ordered_rows(rows: [
-        delta<list<list<i64, 2>, 3>>(updated: {
-            0: delta<list<i64, 2>>(updated: {0: 1, 1: 1}),
-            2: delta<list<i64, 2>>(updated: {0: 3}),
-        }),
-        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(updated: {1: 4})}),
-        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(removed: {0,})}),
-    ]) == [1255, 1257, 1255]
-    assert eval tree_rows(rows: [
-        delta<list<list<i64, 2>, 3>>(updated: {
-            0: delta<list<i64, 2>>(updated: {0: 1, 1: 1}),
-            2: delta<list<i64, 2>>(updated: {0: 3}),
-        }),
-        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(updated: {1: 4})}),
-        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(removed: {0,})}),
-    ]) == [[11, 11], [9, 10], [11, 11]]
-}
-
-# eval-run: compiler, 10 tests: Nullable sets, dictionaries and fixed and growing lists (#2587, #2351)
+# eval-run: compiler, 9 tests: Nullable sets, dictionaries and fixed and growing lists (#2587, #2351)

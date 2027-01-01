@@ -430,6 +430,15 @@ test hidden_window {
     assert b.n == 7
 }
 
+# TYPE-9, TIME-9: a null withdraws each child until it publishes again.
+fn optional_first(rows: list<i64>?) -> i64 => rows[0]
+fn optional_entry(book: dict<str, i64>?) -> i64 => book["bid"]
+
+test nullable_collection_children {
+    assert eval optional_first(rows: [[3], null, [7]]) == [3, _, 7]
+    assert eval optional_entry(book: [{"bid": 4}, null, {"bid": 9}]) == [4, _, 9]
+}
+
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
 fn optional_ask(q: Quote?) -> i64 {
@@ -705,6 +714,8 @@ fn rest_or_none(entry: atomic<tuple<i64, str>?>) -> str {
     }
 }
 fn later_of(row: tuple<i64, str, f64>) -> tuple<str, f64> => row[1:]
+# GEN-21h, TIME-9: the selected position has no value during null.
+fn optional_tail(pair: list<i64, 2>?) -> list<i64, 1> => pair[1:]
 fn newest_pair(prices: list<f64, 3>) -> list<f64, 2> => prices[-2:]
 fn first_few(sizes: list<i64>, count: i64) -> list<i64> => sizes[:count]
 fn top_of(levels: list<i64, 3>, const depth: i64) -> list<i64> => levels[:depth]
@@ -725,6 +736,7 @@ test slices {
     assert eval name_of(row: [(1, "a"), (2, "b")]) == ["a", "b"]
     assert eval rest_or_none(entry: [(1, "a"), null]) == ["a", "none"]
     assert eval later_of(row: [(1, "a", 2.0)]) == [("a", 2.0)]
+    assert eval optional_tail(pair: [[1, 2], null, [3, 4]]) == [[2], _, [4]]
     assert eval newest_pair(prices: [[1.0, 2.0, 3.0]]) == [[2.0, 3.0]]
     assert eval first_few(sizes: [[1, 2, 3], _], count: [_, 2]) == [_, [1, 2]]
     # The third level is not taken, so its tick is none of the slice's.

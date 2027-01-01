@@ -1017,17 +1017,22 @@ pub(super) fn branch_needs_context(branch: &SourceUse) -> bool {
 /// Looks through grouping, blocks and conditional branches to their values.
 pub(super) fn branch_has_tail(
     branch: &SourceUse,
-    test: impl Fn(&SourceUse) -> bool + Copy,
+    mut test: impl FnMut(&SourceUse) -> bool,
 ) -> bool {
+    visit_tails(branch, &mut test)
+}
+
+/// CTRL-10: share the visitor across both arms and stop on the first match.
+fn visit_tails(branch: &SourceUse, test: &mut impl FnMut(&SourceUse) -> bool) -> bool {
     let branch = &ungrouped(branch.clone());
     match branch.term() {
-        Term::Region { .. } if branch.block() => branch
-            .tail()
-            .is_some_and(|value| branch_has_tail(&value, test)),
+        Term::Region { .. } if branch.block() => {
+            branch.tail().is_some_and(|value| visit_tails(&value, test))
+        }
         Term::Select { .. } if branch.conditional() => [true, false]
             .into_iter()
             .filter_map(|yes| branch.branch(yes))
-            .any(|inner| branch_has_tail(&inner, test)),
+            .any(|inner| visit_tails(&inner, test)),
         _ => test(branch),
     }
 }

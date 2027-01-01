@@ -1145,12 +1145,19 @@ The generated code compiles with `-Wall -Wextra -Werror`.
 On a pull request, `run-changed-fixtures` (`macos-run-changed-fixtures` on
 macOS) runs the cases of each `.hgl` file under `hgraph/fixtures/` whose
 content the change adds or edits, once `check-changed-fixtures` has passed.
-It starts the file's suite with `HGL_FIXTURE_FILE` naming the file. The
-suite's folder is still the program, so companion modules resolve, and only
-that file's cases are built and run. A file with cases in a folder that no
-suite runs fails the step. The step's log names as "not run here" a file with
-no case of its own, and one that does not fit in ten minutes. It also gives
-the time of each file and the number of runtime libraries built. The report,
+It batches eligible changed files from the same folder with
+`HGL_FIXTURE_FILES` and selects the union of their test names. The suite's
+folder is still the program, so companion modules resolve, and each file's
+cases are checked against its own inventory. Single fixtures use
+`HGL_FIXTURE_FILE`. Ambiguous fixtures split the batch. The eligible
+prefix runs first, the ambiguous fixture runs in its own harness, and the
+remaining files run afterwards in their original order. Declaration
+rejections also run in separate harnesses with individual results. A file
+with cases in a folder that no suite runs fails the step. The log marks
+proposed batch members as selected and reports elapsed time for the files
+that completed. It names a file with no case of its own, or one that does
+not fit in ten minutes, as "not run here". It also reports the number of
+runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
@@ -1384,7 +1391,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `given_children.h` | `Around`, a connection of the graph around the child of a map, `given_member`, the child's entry of it with the struct that every entry has, and `given_whole`, an argument given whole or captured | TIME-9a.1, CTRL-7 |
 | `ordered_reduce.h` | An ordered growing-list fold built from a required seed, a compiled combiner and a member-validity guard | RED-2, RED-5 |
 | `collections.h` | `set<K>`, `dict<K, V>`; `key_hash`, alike for keys that are `==` through `hash_of`; `entry_at`, `entry`, core's `get`; `set_delta`, `dict_delta`, a list's delta's properties as HGL's; `fields<S>`, `held_value`, `held_as`, `shared_held`, `parents<S>`, `inherits`; `enum_member`; the name, hash and text of sets, dictionaries, their deltas and structs (`value_form`) | TYPE-3, TYPE-5, TYPE-7, TYPE-8, TYPE-14, TYPE-16, EXPR-3, ERR-6, OPS-2 |
-| `nullable_collections.h` | `as_nullable` pairs a list, set or dictionary port with an unsourced null mark. A trace writer keeps the collection between cells and resets it on null | TYPE-9, TYPE-14, TST-9 |
+| `nullable_collections.h` | `as_nullable` pairs a list, set or dictionary port with an unsourced null mark and preserves the list extent. A trace writer keeps the collection between cells and resets it on null | TYPE-9, TYPE-14, TST-9 |
 | `nullables.h` | A nullable scalar's temporal form, `TS<Optional<T>>`: its payload read checked, `nullable_payload`; a `std::optional<T>` registered with hgraph as an atomic, the form of an atomic of a nullable composite, read and published whole; a graph's null test and comparison | TYPE-14, TYPE-15, TIME-1, TIME-7 |
 | `structs.h` | A struct's (`NativeTSB`, `NominalTSB`), a tuple's (`UnNamedTSB`) and an atomic struct's temporal forms: `child`, `field_port`, their `endpoint_read` (delta, with what it removed, `all_valid` one level deep with an optional child aside, the value held), `atomic_field`, a trace's cell of a struct published as its change from what each field held (`testing::detail::Publisher`, tracking a field only when its delta matches `delta_t<member_t<I>>`, leaving fields whose HGL delta differs from both their held C++ member and `delta_t<member_t<I>>`—such as `rolling_window` fields—verbatim on delta cells and failing loudly on whole cells), an atomic struct's whole (`whole_publication`), and `value_form<atomic_trace<S>>`; a struct and a tuple as a part of another form, read whole and published (`whole`, `publisher`), and each part of one through its own form; `list_value`, the value schema a struct's nominal bundle holds a list field as; `atomic_trace<S>`, what a trace of an atomic struct is of, whose cell, the whole struct, is its delta, and its recording compared with a trace of the struct's whole values (`difference`); `whole_parts`, the node that makes one endpoint of a connection's parts, once each has a value | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 |
 | `keyed.h` | The temporal form of a set and of a dictionary, hgraph's `TSS` and `TSD`: `map_members`, the dictionary of its members that a set split by a map reads as; `keyed_form`, an HGL value of a form to and from hgraph's; `endpoint_read` of each, its delta as `set_delta` or `dict_delta` and a dictionary's `all_valid`; `whole`, a whole read checked when it runs; `keyed_child`, `keyed_entry_valid` and the like, an entry of a dictionary as an endpoint whether or not it is held; `publisher`, of a whole value through hgraph's `apply_current_value` and of a delta through its `apply_delta`, or of each entry through its form's `publisher` where the entry is a struct, a tuple or a list (`published_by_parts`), as hgraph's delta of a list does not hold all that HGL's says (TYPE-16); `fn_invalidate` of each; a trace's whole cell of each published as its change (`testing::detail::Publisher`) | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, END-1 to END-4, END-6, TST-9 |

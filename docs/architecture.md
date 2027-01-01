@@ -242,6 +242,29 @@ refuses dangling output links. Exit 1 indicates a validation failure and
 2 an input or output error. To compare with the pinned script, run
 `CONFORMANCE_ROOT="$PWD/spec/hgl_core" cargo test -p hgl_build_tool --test scripts conformance_matches_python_on_pin_and_unknown_rule -- --ignored`.
 
+`hgl_build_tool check-spec-accepted CHAPTERS MANIFEST --core-dir SOURCES [--hgl HGL]`
+reads Markdown pages directly in CHAPTERS. JSON `fragments` keys use the
+directory name, page and one-based selected fence number, as in
+`pages/example.md#2`. A scope supplies prefix and suffix lines and a body
+of declarations, statements or expressions. Each example goes through
+`hgl check --json`. Unsupported examples must still fail with exactly
+the listed codes and fragment lines. When `supported_excludes` lists
+lines, a second check must pass without them. Exit 1 reports a mismatch
+and 2 an input or compiler invocation error. From the workspace root,
+compare with the pinned script using `CONFORMANCE_ROOT="$PWD/spec/hgl_core" HGL_BIN="$PWD/target/release/hgl" cargo test -p hgl_build_tool --test scripts accepted_matches_python_on_pin_and_rejected_module -- --ignored`.
+
+On Linux and macOS, `hgl_build_tool check-run-output EXPECTATIONS DIR... --core-dir SOURCES [--hgl HGL] [--keep BUILD]`
+reads the test declarations directly in each directory. It gives the owning
+files and selected names to `hgl test --target hgraph`, then runs each kept
+case alone with a 120-second limit. It uses `hgl_hgraph::test_stem` to find
+the executable even on case-insensitive filesystems.
+Use `--no-build --keep BUILD` to replay without source directories.
+The JSON object maps `module::test` to `stdout`
+and `stderr` lists. Each line ends in LF. A two-line array allows either
+order at that position. Exit 1 reports a build, case or byte mismatch and
+2 invalid expectations or options. With the SDK environment set, compare
+from the workspace root using `CONFORMANCE_ROOT="$PWD/spec/hgl_core" HGL_BIN="$PWD/target/release/hgl" cargo test -p hgl_build_tool --test scripts run_output_matches_python_on_pin_and_wrong_line -- --ignored`.
+
 ## Dependencies
 
 An established tool is preferred to hand-written code. A tool that cannot do

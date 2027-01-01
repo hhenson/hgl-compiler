@@ -162,8 +162,8 @@ pub(super) struct TrialFacts<'a> {
     /// GEN-45: the part is from the independent order condition.
     pub(super) order_condition: bool,
     /// GEN-10, GEN-16: a named requirement that spells a type pack is
-    /// supplied with the trial's types for it. Set for the conditions of
-    /// an operator candidate at a call.
+    /// supplied with the trial's types for it at a call, including
+    /// when the callee is an operator candidate.
     pub(super) supplied_packs: bool,
     /// GEN-10, GEN-16: where given, each named requirement over a type
     /// pack's members that holds, with the constraint call that states

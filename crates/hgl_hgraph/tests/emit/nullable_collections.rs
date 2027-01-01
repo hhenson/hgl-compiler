@@ -70,6 +70,24 @@ fn a_nullable_collection_is_refined_and_widened_with_no_node() {
     }
 }
 
+/// TYPE-10, TYPE-14: adding a null mark cannot change a connected list's extent.
+#[test]
+fn a_fixed_list_given_to_a_nullable_growing_input_is_reported_at_the_argument() {
+    let emitted = emit(
+        "module m
+fn seen(row: list<i64>?) -> i64 { when { return 1 } }
+fn forward(row: list<i64, 2>) -> i64 => seen(row)
+",
+    );
+    assert_eq!(
+        emitted.reported,
+        [
+            "m.hgl:3:46 the hgraph target does not write a connection of a fixed-size list given to an unsized `list<T>` input yet"
+        ]
+    );
+    assert!(!emitted.module_cpp("m").contains("::hglrt::as_nullable<"));
+}
+
 /// TIME-9: a child of the connection in a graph is one of the collection's.
 #[test]
 fn a_child_of_a_nullable_collection_is_the_collections() {
