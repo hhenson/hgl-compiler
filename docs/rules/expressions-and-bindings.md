@@ -84,6 +84,7 @@ lowering: partial
 - A value `let` of a hook (#3296) or a value function (#3782) records `Own` or `Refer` in `hgl_lower::code`.
 - A value function records `Var` with its type in the local table and `Set` for whole-local assignments (#4426).
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
+- A hook's assignment to a part of a `var`, a `state` or a `cache` has a `SetPart` beside the typed statement (#5200).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -108,9 +109,9 @@ hgl-rust: partial
 - A `var` of a node's hook and what assigns it (#4543).
 - An assignment, plain or compound, to an element of a list or an entry of a
   dictionary, in a local of a value function or a test (#4682).
-- The same of a field, a tuple position and a nested place (#5199).
-- Left: a place of a node's local, one that goes through a nullable, and other value
-  types.
+- The same of a field, a tuple position and a nested place (#5199), and in a hook and in a
+  source, of a `var`, a `state` or a `cache` (#5200).
+- Left: a place that goes through a nullable, and other value types.
 
 ## EXPR-4
 
@@ -655,7 +656,7 @@ analyser: partial
 
 - Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
 - In a hook or node condition, a struct bound distinguishes omission from payload nullability on `atomic<T>?` and `atomic<T?>?` (TYPE-9, TYPE-14, GEN-7d, FN-12, FN-20, #4196). To prove a concrete struct in the hook, bind the payload to the stated parent type, such as `let shape: Shape? = x`, and test `shape is Round` (condition 5, `atomic_null_tests`).
-- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868).
+- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868). Where a null test proves a cast present, it is a plain connection of S: a struct that inherits from S is tested and cast in it, and a second null test is a `bool` (conditions 8 and 9, `is_tests`, #4170).
 
 lowering: partial
 

@@ -1290,6 +1290,17 @@ impl Reader<'_> {
         entries
     }
 
+    /// Whether the arguments of a `<...>` are a callable's: of a call, which
+    /// has no target, or of an `instantiate` (GEN-8).
+    fn has_signature(&self, target: Option<Id>) -> bool {
+        target.is_none_or(|(module, index)| {
+            !matches!(
+                self.program.modules[module].declarations[index].kind,
+                DeclarationKind::Struct | DeclarationKind::NativeType
+            )
+        })
+    }
+
     /// The place of the parameter at `slot` for a report: `` `N` of `S` ``.
     fn parameter_place(
         &self,
@@ -1560,7 +1571,7 @@ impl Reader<'_> {
                     let read = self.typed_constant(argument, expected.as_ref());
                     // GEN-13a, EXPR-5: a bare callable value slot may get
                     // its type from a struct in the completed signature.
-                    let awaits_signature = target.is_none()
+                    let awaits_signature = self.has_signature(target)
                         && raw_expected.is_none()
                         && known_at.is_some_and(|slot| given.parameters[slot].1 == Kind::Value)
                         && read.as_ref().is_ok_and(Typed::evaluation_failed);

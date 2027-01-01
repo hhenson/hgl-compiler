@@ -424,7 +424,7 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
         .filter_map(|argument| argument.text())
         .collect();
     if let Some(scope) = key.scope {
-        parts.push(scope.text());
+        parts.push(scope.text(program));
     }
     if signature
         .parameters
@@ -439,7 +439,7 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
             };
             // FN-17: a function given whole is named by what it is.
             let function = match ty {
-                TypeKey::Function(_, function) => function.text(),
+                TypeKey::Function(_, function) => function.text(program),
                 _ => None,
             };
             parts.push(match function {
@@ -457,7 +457,7 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
             .functions
             .iter()
             .find(|(given, _)| *given == slot)
-            .and_then(|(_, target)| target.text())
+            .and_then(|(_, target)| target.text(program))
         else {
             continue;
         };
@@ -473,7 +473,7 @@ fn plain_name(program: &Program, key: &InstanceKey, requirements: &[Answer]) -> 
         .any(|answer| uses_test_candidate(program, answer))
     {
         parts.push("test requirements".to_string());
-        parts.extend(key.answers.iter().filter_map(|answer| answer.text()));
+        parts.extend(key.answers.iter().filter_map(|answer| answer.text(program)));
     }
     let mut plain: String = parts
         .join("_")

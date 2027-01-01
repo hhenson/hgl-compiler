@@ -19,10 +19,11 @@ use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity};
 
-use crate::body::Site;
-use crate::declared::substitute_within;
+use crate::body::{Site, Use};
+use crate::declared::{names_parameter, substitute_within};
 use crate::hir;
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
+use crate::services::callable_value_patterns;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
     Scalar, Signature, Type,
@@ -179,11 +180,23 @@ fn trial_request(
     };
     let entries = crate::read::generic_entries(body, check.request);
     let written = |index| crate::read::entry_location(body, &entries, index, check.at);
-    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments, &written);
-    if typer.results.diagnostics.as_slice()[before..]
-        .iter()
-        .any(|report| report.severity == Severity::Error)
-    {
+    let failed = |typer: &Typer<'_>| {
+        typer.results.diagnostics.as_slice()[before..]
+            .iter()
+            .any(|report| report.severity == Severity::Error)
+    };
+    let mut arguments = resolve_arguments(typer, check.at, signature, &check.arguments, &written);
+    if failed(typer) {
+        return Vec::new();
+    }
+    place_values(
+        typer,
+        check,
+        (&callee_decl.name, signature),
+        &entries,
+        &mut arguments,
+    );
+    if failed(typer) {
         return Vec::new();
     }
     // GEN-8, TYPE-3: check inheritance and applied structs
@@ -333,6 +346,58 @@ fn resolve_arguments(
             Argument::Constant(_) | Argument::NoResult => argument.clone(),
         })
         .collect()
+}
+
+/// GEN-13a, EXPR-5: reads each value given to a plain parameter of `callee`
+/// in the type of its places in the signature, as a call does, and holds it
+/// to every one of them. One whose places wait for an open `_` has its own
+/// type.
+fn place_values(
+    typer: &mut Typer<'_>,
+    check: &crate::types::InstantiationCheck,
+    (callee, signature): (&str, &Signature),
+    entries: &[Use],
+    arguments: &mut [Argument],
+) {
+    let program = typer.env.program;
+    let body = program.body_tree.owner(check.owner);
+    let slots = signature.written_generics();
+    let given = arguments.to_vec();
+    let map: Vec<_> = (slots.iter())
+        .map(|&slot| signature.generics[slot].at)
+        .zip(&given)
+        .collect();
+    for (index, (&slot, argument)) in slots.iter().zip(arguments).enumerate() {
+        let generic = &signature.generics[slot];
+        let (GenericKind::Value(Type::Unknown), Argument::Constant(constant), Some(&entry)) =
+            (&generic.kind, argument, entries.get(index))
+        else {
+            continue;
+        };
+        let types: Vec<_> = callable_value_patterns(program, signature, slot)
+            .iter()
+            .map(|ty| substitute_within(ty, &map))
+            .filter(|ty| whole(ty) && !names_parameter(ty))
+            .collect();
+        if types.is_empty() && crate::constant::worked_out(&constant.value) {
+            continue;
+        }
+        let at = crate::read::entry_location(body, entries, index, check.at);
+        let node = program.operand_use(check.owner, entry);
+        let place = format!("`{}` of `{callee}`", generic.name);
+        constant.value =
+            typer.resolve_deferred_constant(at, Some(node), types.first(), Some(&place));
+        if matches!(constant.value, ConstantValue::Unknown) {
+            continue;
+        }
+        for ty in types.iter().skip(1) {
+            if let Err(fault) = typer.read_value(node, Some(ty))
+                && let Some(report) = fault.report(at, &place, ty)
+            {
+                typer.results.diagnostics.emit(report);
+            }
+        }
+    }
 }
 
 /// True when `ty` is fully concrete and can identify a lowered instance:

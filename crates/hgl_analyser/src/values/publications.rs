@@ -51,6 +51,10 @@ impl Typer<'_> {
         } = result
         {
             let value = self.expression(node, Some(arriving));
+            // TIME-9a.3: an arrival is a whole value.
+            if self.reject_abstract_read(&value) {
+                return (value, Publication::Whole);
+            }
             // TIME-7: "One of a nullable V takes its delta as well,
             // `delta<f64?>(value: 1.0)` or `delta<f64?>()`, as the arrival
             // it holds"; a generic `rolling_window<T, ...>` takes its

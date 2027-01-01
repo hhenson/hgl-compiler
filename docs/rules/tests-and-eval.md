@@ -256,6 +256,7 @@ runner: planned
 hgl-rust: partial
 
 - Runs a block once and accepts only a matching execution code after successful cleanup. A fault inside an ordinary statement or assertion of the block can match.
+- A `stop` that fails where nothing failed before is the run's own failure and can match, as on hgraph (CRUN-6, CEVAL-6, #5224). One that fails after another failure, of a `stop` too, fails the test.
 - Left: the statements and types that TST-3 names.
 
 ## TST-11

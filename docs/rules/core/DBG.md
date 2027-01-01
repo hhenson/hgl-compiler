@@ -7,6 +7,10 @@ hgraph: partial
   bytes are checked against Core's record of each case (`hgl_cli`'s `hgraph/formatting.rs`).
 - Left: a graph call that lifts the value candidate (#1570, DBG-2).
 
+hgl-rust: partial
+
+- A line is written and flushed where value code or a node calls it, and by a node where a graph calls it.
+
 ## DBG-2
 
 hgraph: partial
@@ -16,6 +20,15 @@ hgraph: partial
   the graph or child. With neither, the value candidate writes while the graph is wired.
 - Left: an argument that is no `i64`, `f64`, `bool` or `str` selects the value candidate,
   lifted, which is not written (#1570).
+
+hgl-rust: partial
+
+- Writes a line in each cycle an argument ticks, over scalars, and over an enum, a set, a
+  dictionary of scalars or of tuples, a tuple or a fixed list.
+- Left: a call with no arguments, as the graph is built and with an option; an argument whose
+  text needs a `convert` of the program's, such as a struct or a dictionary of structs, since
+  Core's specialization cannot call back into the program (DBG-3 too); and a dictionary whose
+  entries are or hold a fixed list.
 
 ## DBG-3
 
@@ -27,6 +40,12 @@ analyser: done
 hgraph: done
 
 - Value functions and handlers execute Core's line write at the call.
+
+hgl-rust: partial
+
+- Value functions and handlers write at the call, with the mark of a `Marked`.
+- Left: an argument whose text needs a `convert` of the program's (DBG-2). `write` of its
+  `format` is written.
 
 ## DBG-4
 

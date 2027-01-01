@@ -60,8 +60,7 @@ hgraph: partial
   child has `holds_sink` receives one passive no-output reader (`hglrt::keep`) in its
   enclosing graph so its sinks and kept child results run even when nothing reads the host's
   result; a host whose children hold no sink gets nothing (hgl_spec#643, #3016).
-- Left: `atomic<V>?` is not written as a temporal value, constant or not, and a tuple's
-  connection is not widened to a `T?` parameter (#2501).
+- Left: `atomic<V>?` is not written as a temporal value, constant or not.
 
 hgl-rust: partial
 

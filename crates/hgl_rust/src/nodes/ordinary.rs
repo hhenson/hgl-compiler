@@ -15,9 +15,9 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::{TestCandidateScope, Type};
+use hgl_analyser::{Scalar, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Compare, Make, Member, Step, Value, ValueKind};
+use hgl_lower::code::{Call, Compare, Instance, Make, Member, Step, Value, ValueKind};
 use hgl_lower::equality::{self, Declared, Equality};
 use hgl_lower::nodes::Role;
 use hgl_lower::types::unwidened;
@@ -25,7 +25,7 @@ use hgl_lower::types::unwidened;
 use super::Writer;
 use super::repr::Repr;
 use crate::collections::PATH as COLLECTIONS;
-use crate::composites::{member, together};
+use crate::composites::{Shape, member, together};
 use crate::graphs::CMP;
 
 impl Writer<'_> {
@@ -54,6 +54,7 @@ impl Writer<'_> {
                 let assemble = |parts: Vec<String>| together(parts.into_iter());
                 self.assembled(make, &forms, assemble, depth)
             }
+            Some(Repr::Moved(shape)) => self.make_change(make, &shape, depth),
             _ => {
                 let what = format!("a value of the type `{}` outside a result", value.ty);
                 self.missing(value.at, what)
@@ -73,6 +74,9 @@ impl Writer<'_> {
                     self.held_value(&of.of, depth),
                     member(*place)
                 );
+            }
+            (Step::Member(place), Some(Repr::Moved(Shape::Members(_)))) => {
+                return self.moved_field(&of.of, *place, depth);
             }
             (Step::Key(key), Some(Repr::Entries(held, _))) => (key, held),
             _ => {
@@ -108,7 +112,7 @@ impl Writer<'_> {
 
     /// The Rust place of a value whose part is read: a local by its name, and a part of
     /// one by the way to it, so that nothing else is copied.
-    fn held_value(&mut self, value: &Value, depth: usize) -> String {
+    pub(super) fn held_value(&mut self, value: &Value, depth: usize) -> String {
         if let Some(of) = &value.member
             && let Step::Member(place) = of.step
             && matches!(self.repr(&of.of.ty), Some(Repr::Parts(parts)) if place < parts.len())
@@ -133,12 +137,56 @@ impl Writer<'_> {
     pub(super) fn entries_of_local(&self, value: &Value) -> bool {
         let endpoint = value
             .local()
-            .is_some_and(|local| !matches!(self.bindings[local].role, Role::Plain | Role::Setting));
+            .is_some_and(|local| !self.plain(local) && self.bindings[local].role != Role::Setting);
         !endpoint && matches!(self.repr(&value.ty), Some(Repr::Elements(_)))
     }
 
     /// OPS-2. A call of core's structural `==` for two values of `ty`.
     pub(super) fn structural(&mut self, call: &Call, ty: &Type, depth: usize) -> String {
+        self.compared(call, ty, None, depth)
+    }
+
+    /// OPS-12, OPS-14, COLL-11. The plan of a call of core's default `==` for two
+    /// collections `ty`: what it reads of their `<=>` is found without that, whose body
+    /// looks keys up as results. `None` for any other call, and where a `compare_` of the
+    /// program's decides.
+    pub(super) fn collection_plan(&self, call: &Call, ty: &Type) -> Option<Equality> {
+        if !matches!(
+            ty,
+            Type::List { .. } | Type::Tuple(_) | Type::Set(_) | Type::Dict { .. }
+        ) {
+            return None;
+        }
+        let Instance::Made(position) = call.instance else {
+            return None;
+        };
+        let lowered = self.lowered;
+        let instance = lowered.instances.at(position)?;
+        let [order] = instance.key().answers.as_slice() else {
+            return None;
+        };
+        let scope = (call.tests, call.site);
+        let plan = equality::ordered(lowered.program, &lowered.instances, (ty, order), scope)?;
+        // The call of `<=>` is declined where it stands.
+        (!self.unhashed(ty, &plan)).then_some(plan)
+    }
+
+    /// COLL-11. Whether `plan` finds a member or a key that is an `f64`, also in a field
+    /// of a struct. The engine finds them by their hash, and an `f64` has none.
+    fn unhashed(&self, ty: &Type, plan: &Equality) -> bool {
+        let float = |ty: &Type| *ty == Type::Scalar(Scalar::F64);
+        equality::finds_by(self.lowered.program, ty, plan, &float)
+    }
+
+    /// A call of an `==` of core's for two values of `ty`, by `plan` or else by what the
+    /// parts of the type select.
+    pub(super) fn compared(
+        &mut self,
+        call: &Call,
+        ty: &Type,
+        plan: Option<&Equality>,
+        depth: usize,
+    ) -> String {
         let at = call.site;
         let [first, second] = call.arguments.as_slice() else {
             return self.missing(at, "this call of `eq_`");
@@ -157,7 +205,10 @@ impl Writer<'_> {
                 repr.text()
             );
         }
-        let equal = self.equal_values(ty, (call.tests, at));
+        let equal = match plan {
+            Some(plan) => self.equal(plan, ("temp3", "temp4"), at),
+            None => self.equal_values(ty, (call.tests, at)),
+        };
         format!("{text}{equal} }}")
     }
 
@@ -198,6 +249,9 @@ impl Writer<'_> {
     ) -> String {
         let lowered = self.lowered;
         match equality::structural(lowered.program, &lowered.instances, ty, (tests, at)) {
+            Ok(plan) if self.unhashed(ty, &plan) => {
+                self.missing(at, format!("the `==` of an `f64` key or member in `{ty}`"))
+            }
             Ok(plan) => self.equal(&plan, ("temp3", "temp4"), at),
             Err(part) => self.missing(at, format!("the `==` of a part of the type `{part}`")),
         }
@@ -244,13 +298,14 @@ impl Writer<'_> {
             }
             Equality::Dict(value) => {
                 let equal = self.equal(value, ("(*temp5)", "(*temp6)"), at);
-                each_pair(
-                    &format!(
-                        "let Some(temp5) = {COLLECTIONS}::by_key(&{left}, &{right}) \
-                         else {{ return Ok(false); }};"
-                    ),
-                    "temp5",
-                    &equal,
+                // OPS-14. A key is looked up after the values of the key before it are
+                // compared, as in core: a failure of theirs is not passed over.
+                format!(
+                    "(|| -> ::std::result::Result<bool, ::hgl_engine::Fault> {{ \
+                     if {left}.len() != {right}.len() {{ return Ok(false); }} \
+                     for pair in {COLLECTIONS}::by_key(&{left}, &{right}) {{ \
+                     let Some((temp5, temp6)) = pair else {{ return Ok(false); }}; \
+                     if !{equal} {{ return Ok(false); }} }} Ok(true) }})()?"
                 )
             }
             Equality::Declared(declared) => self.declared(declared, (left, right), at),

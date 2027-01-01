@@ -452,8 +452,8 @@ fn empty_row(step: i64) -> list<Empty> {
         out = [Empty()]
     }
 }
-fn part_changed<T>(step: i64, part: T) -> bool {
-    when valid([]) && modified(step) { return modified(part) }
+fn part_changed<T>(step: i64, held: T) -> bool {
+    when valid([]) && modified(step) { return modified(held) }
 }
 fn unit_changed(step: i64) -> bool => part_changed(step, unit_row(step)[0])
 fn rows_changed(step: i64) -> bool => part_changed(step, no_rows(step)[0])

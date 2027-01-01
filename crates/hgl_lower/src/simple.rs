@@ -281,6 +281,19 @@ impl Operand {
         }
     }
 
+    /// TYPE-14: the `T` itself, where this ordinary `T` is taken as a `T?`. `None` for
+    /// any other operand.
+    pub fn payload(&self) -> Option<Operand> {
+        let mut payload = self.clone();
+        let value = match &mut payload {
+            Operand::Value { value } => &mut value.value,
+            Operand::Default { value, .. } => &mut value.value,
+            _ => return None,
+        };
+        // `take` leaves `false` and gives what the flag was.
+        std::mem::take(&mut value.widened).then_some(payload)
+    }
+
     /// A literal option after numeric fitting (EXPR-5).
     pub fn fitted_literal(&self) -> Option<Simple> {
         match self {
@@ -412,5 +425,24 @@ impl Operand {
             false,
         );
         Some((crate::code::locals(&body), value))
+    }
+}
+
+impl crate::statement::Ordinary {
+    /// FN-3. The value as value code of its own, which reads the ordinary `locals` of
+    /// the graph around it. `None` where a part of it wires.
+    pub fn lowered(
+        &self,
+        lowered: &crate::Lowered,
+        locals: &[hgl_analyser::hir::Local],
+    ) -> Option<(Vec<crate::nodes::Local>, crate::code::Value)> {
+        if !self.inside.is_empty() {
+            return None;
+        }
+        let body = hgl_analyser::hir::Body {
+            locals: locals.to_vec(),
+            statements: Vec::new(),
+        };
+        Some(crate::code::isolated(lowered, &body, &self.value))
     }
 }

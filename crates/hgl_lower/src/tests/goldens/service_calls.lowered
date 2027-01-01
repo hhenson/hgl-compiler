@@ -401,7 +401,7 @@
     (false, None)
 --- m instance 7 `once` @0:293..297 line 10
   suffix:
-    "function_0___1__2________options_None_true"
+    "function_0__m__doubled_request_doubled___timeout___duration___1s_____value___i64______response___i64___i64___0_______options_None_true"
   key:
     InstanceKey {
       declaration: (1, 3),
@@ -486,7 +486,7 @@
   client of #3 @0:594..608
   reaches #3
 --- body m::handed
-  composes m::once `function_0___1__2________options_None_true` @0:656..689
+  composes m::once `function_0__m__doubled_request_doubled___timeout___duration___1s_____value___i64______response___i64___i64___0_______options_None_true` @0:656..689
   reaches #3
 --- body m::desk
   reads m::scaled.keys @0:770..781
@@ -495,11 +495,11 @@
   assigns Service m::scaled statement 1 @0:754..782
   assigns Service m::doubled statement 2 @0:787..820
   reaches nothing
---- body m::once `function_0___1__2________options_None_true`
+--- body m::once `function_0__m__doubled_request_doubled___timeout___duration___1s_____value___i64______response___i64___i64___0_______options_None_true`
   client of #3 timeout @0:678..680 @0:369..377
   reaches #3
 === graphs 7
---- m graph of `function_0___1__2________options_None_true` `once` @0:293..297 line 10
+--- m graph of `function_0__m__doubled_request_doubled___timeout___duration___1s_____value___i64______response___i64___i64___0_______options_None_true` `once` @0:293..297 line 10
   graph inputs [value#0] configured [fn_capture_0_0#1, f#2] stores [] gives [return: core::response<i64, i64>]
     steps
       return: core::response<i64, i64> = call m.doubled [0] (p0@1 value [1] const duration @0:231..238, p1@0 value#0) @0:369..377
@@ -708,7 +708,7 @@
 --- m graph `handed` @0:612..618 line 16
   graph inputs [value#0] configured [] stores [] gives [return: core::response<i64, i64>]
     steps
-      return: core::response<i64, i64> = call m.once [0] instance `function_0___1__2________options_None_true` (p0@2 value#0, p1@1 value [1] const duration @0:678..680) @0:656..689
+      return: core::response<i64, i64> = call m.once [0] instance `function_0__m__doubled_request_doubled___timeout___duration___1s_____value___i64______response___i64___i64___0_______options_None_true` (p0@2 value#0, p1@1 value [1] const duration @0:678..680) @0:656..689
           [0] callee:
             Function {
               module: 1,

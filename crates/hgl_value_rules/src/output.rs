@@ -2,6 +2,10 @@
 //! OUT-2).
 
 use std::io::Write;
+use std::time::SystemTime;
+
+use crate::Fault;
+use crate::temporal::{DateTime, utc_micros};
 
 /// The stream that `write` writes to: core's enum `Stream`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +28,17 @@ pub fn write(text: &str, stream: Stream, flush: bool) {
         Stream::Out => put(&mut std::io::stdout().lock(), text, flush),
         Stream::Err => put(&mut std::io::stderr().lock(), text, flush),
     }
+}
+
+/// The time on the clock of the process, for the place `{wall_time}` of a text (FMT-9):
+/// down to the microsecond. One outside the years 1 to 9999 is no datetime (TYPE-2).
+pub fn wall_time() -> Result<DateTime, Fault> {
+    time_of(SystemTime::now())
+}
+
+/// The datetime of `clock`.
+pub(crate) fn time_of(clock: SystemTime) -> Result<DateTime, Fault> {
+    DateTime::from_micros(utc_micros(clock)).ok_or(Fault::OutOfRange)
 }
 
 /// [`write`] to any stream: a test gives one it can read.

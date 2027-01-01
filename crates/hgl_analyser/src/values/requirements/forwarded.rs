@@ -127,12 +127,15 @@ impl Typer<'_> {
         given: impl IntoIterator<Item = (usize, &'g Argument, F)>,
     ) -> bool {
         let mut found = false;
+        let size = Type::Scalar(Scalar::I64);
         for (slot, argument, at) in given {
             let slot = &generics[slot];
             let (GenericKind::Value(ty), Argument::Constant(value)) = (&slot.kind, argument) else {
                 continue;
             };
-            let expected = substitute_within(ty, map);
+            // TYPE-10: a plain parameter that is the size of a list is an `i64`.
+            let sizes = slot.inferred_list_size && *ty == Type::Unknown;
+            let expected = substitute_within(if sizes { &size } else { ty }, map);
             let refused = match &value.value {
                 ConstantValue::Parameter { at: own, .. } => {
                     // The callee's parameters the call has still to infer.

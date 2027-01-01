@@ -2,7 +2,7 @@
 
 analyser: partial
 
-- A plain struct test in a graph composes a branch. A node rejects tests, casts, ordinary local bindings and atomic publications that need the whole value of a plain abstract input, including a pack entry or the result of a block or conditional (TIME-9a, EXPR-34, #3868).
+- A plain struct test in a graph composes a branch. A node rejects tests, casts, ordinary local bindings and atomic publications that need the whole value of a plain abstract input, including a pack entry or the result of a block or conditional (TIME-9a, EXPR-34, #3868). An arrival in a window and a value given to an atomic place in `out` need it too (TIME-7, TYPE-11, #4170).
 - Lowering keeps the source of a graph call, joins temporal alternatives per part, and checks the parts supplied to lifted calls. A live index or a negative offset into a growing list can select or replace any position (TIME-9a.1, GEN-21a, #3868).
 - In `examples.shape_held`, `moved_end` can select either struct, so the cast requires `struct.unknown` at graph construction. In `fixed_end`, the same offset selects the square alone, so the cast to a round gives null and the expected trace is `[0.0]`. The declared list type decides this even when the supplied list has a fixed size.
 - On hgraph a connection declared as a plain abstract struct keeps what it was given through graph calls, bindings, parts and a selection, and a node has the declared fields. A test, a cast or a lifted call that the graph cannot answer fails with `struct.unknown` as it is built (`<hglrt/given.h>`, #3967). A rebound field leaves the struct, and a part that stands for none does not count (TIME-9a.1). What a graph knows of a connection goes with it into a parent's type, a part and a branch. What follows a returning `if` or `switch` knows of a binding only what all the branches that reach it give (CTRL-14, `Shared::settles`, #2429). A binding of a type that only holds a plain abstract struct is reported there. Tests: `fixtures/struct_connections`.
@@ -56,6 +56,7 @@ hgraph: partial
 - Reads an optional child that is not valid as null under `all_valid` of its parent, and
   `valid` tells it from a published null (`hglrt::admitted_value`, #2065).
 - A nullable list or dictionary keeps its positions or entries. A graph selects them from the held port. A hook that reads one through null raises `value.null` (`demo.nullable_collections`, #2587, #2351).
+- A position of a list that is a nullable struct or tuple keeps its own null and children, and a list with another valid position stays `all_valid` without it (`demo.nullable_list_rows`, #1604).
 - A nullable struct or tuple has a child for each part. One ticks alone, a published null invalidates each valid child and wakes what reads it with `modified` false, and a value read through the null raises `value.null` (#1605, #3935). Tests: `demo.nullable_children`, `demo.nullable_ports`, `demo.graph_slices`.
 - `valid` and `all_valid` of a list ask each position by its own form: a struct that a
   write reached and that holds no value is not valid (#2081).

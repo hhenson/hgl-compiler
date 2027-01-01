@@ -63,7 +63,6 @@ fn a_nullable_struct_keeps_its_fields_and_one_with_a_list_field_is_reported() {
             "m.hgl:34:11 the hgraph target does not write a temporal value of `Listed?` yet",
             "m.hgl:35:18 the hgraph target does not write a temporal value of `NestedListed?` yet",
             "m.hgl:36:18 the hgraph target does not write a temporal value of `AtomicListed?` yet",
-            "m.hgl:40:40 the hgraph target does not write a connection of `Quote` where `Quote?` is expected yet",
         ],
     );
     let unit = &emitted
@@ -73,6 +72,8 @@ fn a_nullable_struct_keeps_its_fields_and_one_with_a_list_field_is_reported() {
         .find(|file| file.path == "modules/mod-m.cpp")
         .unwrap()
         .text;
+    // TYPE-14: a `Quote` given as a `Quote?` is the same connection beside a mark.
+    assert!(unit.contains("::hglrt::as_nullable<::hgraph::"), "{unit}");
     // A struct with a field that the plain bundle cannot hold names its fields.
     for name in ["Quote", "Tagged", "Nested", "Wrapped"] {
         let written = ["NativeTSB", "NominalTSB"].iter().any(|form| {
@@ -81,6 +82,59 @@ fn a_nullable_struct_keeps_its_fields_and_one_with_a_list_field_is_reported() {
             ))
         });
         assert!(written, "missing the form of `{name}?` in:\n{unit}");
+    }
+}
+
+/// TYPE-9, TYPE-14 (#1604): a list of a nullable struct or tuple is a list of its
+/// `null_or` form. A field of a position is selected in a graph with no node, and
+/// a null test in a hook asks the position's mark.
+#[test]
+fn a_list_of_nullable_structs_keeps_the_children_of_each_position() {
+    for (size, extent) in [("", ""), (", 2", ", 2")] {
+        let source = format!(
+            r#"module m
+struct Quote {{
+    bid: i64
+    ask: i64
+}}
+export fn ask(rows: list<Quote?{size}>) -> i64 => rows[0].ask
+export fn absent(rows: list<Quote?{size}>) -> bool {{ when valid(rows[0]) {{ return rows[0] == null }} }}
+export fn pairs(rows: list<tuple<i64, i64>?{size}>) -> i64 {{ when {{ return 1 }} }}
+"#
+        );
+        let emitted = emit_with(&[("m.hgl", &source)], &hgl_hgraph::runtime::provides);
+        assert_eq!(emitted.reported, [] as [&str; 0]);
+        let unit = emitted.module_cpp("m");
+        for written in [
+            format!(
+                "::hgraph::TSL<::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Quote_hgl>>{extent}>"
+            ),
+            "::hgraph::TSL<::hglrt::null_or<::hgraph::UnNamedTSB<".to_string(),
+            "::hglrt::element_port(rows_hgl, 0".to_string(),
+            "::hglrt::held_port(".to_string(),
+            "::hglrt::fn_is_null(::hglrt::child(rows_hgl, 0".to_string(),
+        ] {
+            assert!(unit.contains(&written), "{written} in\n{unit}");
+        }
+        assert!(!unit.contains("ProjectNullablePayload"), "{unit}");
+    }
+}
+
+/// TYPE-9, TYPE-14: a list of a nullable that has no form alone, one of a struct
+/// with a list field among them, is reported, as is one of a nullable list.
+#[test]
+fn a_list_of_an_unwritten_nullable_is_reported() {
+    for ty in ["list<Listed?>", "list<Listed?, 2>", "list<list<i64>?>"] {
+        let source = format!(
+            "module m\nstruct Listed {{\n    items: list<i64>\n}}\nfn seen(rows: {ty}) -> i64 {{ when {{ return 1 }} }}\n"
+        );
+        let emitted = emit(&[("m.hgl", &source)]);
+        let reason = format!("a temporal value of `{ty}`");
+        assert!(
+            emitted.reported.iter().any(|line| line.contains(&reason)),
+            "{ty}: {:?}",
+            emitted.reported
+        );
     }
 }
 
@@ -208,9 +262,9 @@ fn a_nullable_tuple_connection_is_tested_and_compared_in_a_graph() {
 }
 
 /// TYPE-14, TYPE-16 (#1777): a nullable tuple with a collection position,
-/// one with a
-/// `timezone?` or `zoned_time?` position, a connection of a tuple given where
-/// its `T?` is expected (hgraph widens a `TS` alone) are reported, not written. A
+/// and one with a
+/// `timezone?` or `zoned_time?` position are reported, not written. A connection
+/// of a tuple given where its `T?` is expected is written (#2501). A
 /// delta of a nullable tuple is written where it is `yield`ed, returned, a trace
 /// cell, or returned by an instance of a user's generic function (TIME-7,
 /// #1605). In `wrapped`, the atomic position makes the tuple non-ordinary. Its
@@ -270,7 +324,6 @@ fn a_nullable_tuple_the_target_cannot_hold_is_reported() {
     assert_eq!(
         reported,
         vec![
-            "m.hgl:10:53 the hgraph target does not write a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected yet",
             "m.hgl:38:10 the hgraph target does not write a temporal value of `tuple<timezone?, i64>?` yet",
             "m.hgl:39:10 the hgraph target does not write a temporal value of `tuple<zoned_time?, i64>?` yet",
             "m.hgl:6:11 the hgraph target does not write a temporal value of `tuple<list<i64>, i64>?` yet",
@@ -408,6 +461,47 @@ fn a_nullable_tuple_compares_by_its_positions_selected_equality_in_a_graph() {
     ] {
         assert!(unit.contains(&written), "{written} in\n{unit}");
     }
+}
+
+/// TYPE-14, TYPE-9, TIME-9a (#2501): a connection of a struct or a tuple given where
+/// its nullable is taken, by a node, a graph, a return or a branch, is the same
+/// connection beside a null mark. One given for the nullable of an abstract
+/// struct is held whole, as a cast is.
+#[test]
+fn a_composite_connection_is_widened_to_its_nullable() {
+    let unit = super::module(concat!(
+        "module m\n",
+        "struct Quote {\n",
+        "    bid: i64\n",
+        "    ask: i64\n",
+        "}\n",
+        "abstract struct Shape {\n",
+        "    name: str\n",
+        "}\n",
+        "struct Round : Shape {\n",
+        "    radius: f64\n",
+        "}\n",
+        "fn seen(quote: Quote?) -> i64 { when { return 1 } }\n",
+        "fn paired(pair: tuple<i64, str>?) -> i64 { when { return 1 } }\n",
+        "fn shaped(shape: Shape?) -> i64 { when { return 1 } }\n",
+        "fn wide(quote: Quote) -> Quote? => quote\n",
+        "fn given(quote: Quote) -> i64 => seen(quote)\n",
+        "fn given_pair(pair: tuple<i64, str>) -> i64 => paired(pair)\n",
+        "fn picked(on: bool, quote: Quote, other: Quote?) -> Quote? =>\n",
+        "    if on { wide(quote) } else { other }\n",
+        "fn given_round(round: Round) -> i64 => shaped(round)\n",
+        "fn given_shape(shape: Shape) -> i64 => shaped(shape)\n",
+    ));
+    for written in [
+        "return ::hglrt::as_nullable<::hgraph::NativeTSB<::hgl::m_hgl::m_::Quote_hgl>>(wiring_, quote_hgl)",
+        "::hglrt::as_nullable<::hgraph::UnNamedTSB<",
+        ">>(wiring_, pair_hgl)",
+        "(round_hgl, true)",
+        "(shape_hgl, true)",
+    ] {
+        assert!(unit.contains(written), "{written} in\n{unit}");
+    }
+    assert_eq!(unit.matches("::hglrt::cast_port<").count(), 2, "{unit}");
 }
 
 /// TYPE-14: a connection of T is one of `T?` where one is taken, through
