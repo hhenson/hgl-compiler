@@ -533,6 +533,12 @@ impl<'a> Typer<'a> {
         // read as every constant's is (`crate::constant::literal`).
         let read = match atom {
             Literal::Null => {
+                // TYPE-14: withhold the inferred place only at the
+                // literal, so its sibling arm keeps its own context.
+                let expected = match self.modes.inferred_list_hole(node.at()) {
+                    Some(unknown) => unknown.then_some(&Type::Unknown),
+                    None => expected,
+                };
                 return match expected {
                     // Keep the declared type so a sibling expression of
                     // type P still agrees with the literal (GEN-7d).
@@ -1745,10 +1751,10 @@ impl<'a> Typer<'a> {
             .map(|(index, item)| match expected {
                 Some(expected) => {
                     let ty = &expected[index];
-                    // TYPE-14: keep the inferred context of the other
-                    // positions while reading this null without it.
-                    if let Some(probing) = self.modes.unplaced_list_null(item.at()) {
-                        return self.expression(item, probing.then_some(&Type::Unknown));
+                    // EXPR-9: an inferred hole preserves the absence
+                    // of a place, including for a list at this position.
+                    if open(ty) && self.modes.inferred_list_hole(item.at()) == Some(false) {
+                        return self.expression(item, None);
                     }
                     // EXPR-9, TYPE-14: a hole in an inferred dictionary
                     // column supplies no place for this tuple entry.
@@ -2107,17 +2113,17 @@ impl<'a> Typer<'a> {
                     // context to the original place during replay.
                     _ if open(&of) => self.read_entry(item, of_entry),
                     _ => {
-                        let mut unplaced = Vec::new();
+                        let mut holes = Vec::new();
                         if !pending {
-                            self.unplaced_tuple_nulls(&item.tail, &of, &mut unplaced);
+                            missing_null_place |=
+                                self.inferred_tuple_holes(&item.tail, &of, &mut holes);
                         }
-                        if unplaced.is_empty() {
+                        if holes.is_empty() {
                             self.read_entry(item, Some(&of))
                         } else {
-                            missing_null_place = true;
                             self.with_position(
-                                Modes::UNPLACED_LIST_NULLS,
-                                Some((unplaced.into(), matches!(of_entry, Some(Type::Unknown)))),
+                                Modes::INFERRED_LIST_HOLES,
+                                Some((holes.into(), matches!(of_entry, Some(Type::Unknown)))),
                                 |typer| typer.read_entry(item, Some(&of)),
                             )
                         }
@@ -2155,12 +2161,14 @@ impl<'a> Typer<'a> {
         (ExprKind::Sequence(elements), ty)
     }
 
-    /// TYPE-14: finds a null-only tuple position without a nullable
-    /// place, looking through blocks and conditional arms (CTRL-10).
-    fn unplaced_tuple_nulls(&self, node: &SourceUse, ty: &Type, positions: &mut Vec<Location>) {
+    /// EXPR-9, TYPE-14: marks tuple positions with an unknown type and
+    /// the written null leaves that need a nullable type. Returns whether
+    /// any null lacks a place. Blocks and arms pass context to their tails.
+    fn inferred_tuple_holes(&self, node: &SourceUse, ty: &Type, holes: &mut Vec<Location>) -> bool {
         let Some(Type::Tuple(types)) = not_null(Some(ty)) else {
-            return;
+            return false;
         };
+        let mut missing_null = false;
         branch_has_tail(node, |tail| {
             if tail.view().aggregate() != Some(Aggregate::Product) {
                 return false;
@@ -2168,18 +2176,24 @@ impl<'a> Typer<'a> {
             let parts = tail.entries();
             if parts.len() == types.len() {
                 for (part, ty) in parts.iter().zip(types) {
-                    if branch_has_tail(part, written_null)
-                        && branch_needs_context(part)
-                        && !(whole(ty) && self.admits_null_literal(ty))
-                    {
-                        positions.push(part.at());
-                    } else {
-                        self.unplaced_tuple_nulls(part, ty, positions);
+                    if open(ty) {
+                        holes.push(part.at());
                     }
+                    if !(whole(ty) && self.admits_null_literal(ty)) && branch_needs_context(part) {
+                        branch_has_tail(part, |leaf| {
+                            if written_null(leaf) {
+                                holes.push(leaf.at());
+                                missing_null = true;
+                            }
+                            false
+                        });
+                    }
+                    missing_null |= self.inferred_tuple_holes(part, ty, holes);
                 }
             }
             false
         });
+        missing_null
     }
 
     /// Reads one entry with `expected` of it, in its own pass where it has one.

@@ -235,6 +235,18 @@ fn replay_keeps_the_other_tuple_contexts() {
     ));
     assert!(checked.summary().is_empty(), "{}", checked.report);
 
+    let binding = "    let rows = [(1, (1, r)), (1, if c { null } else { (1, ok(2)) })]\n";
+    let checked = module(&format!(
+        "const fn arms(c: bool, r: result<i64, str>) {{\n{binding}}}\n"
+    ));
+    let column = binding.find("null").expect("the null literal") + 1;
+    assert_eq!(
+        checked.summary(),
+        [format!("m.hgl:3:{column} type/null.context_type TYPE-14")],
+        "{}",
+        checked.report
+    );
+
     let binding = "    let rows = [(1, 1), if c { (\"s\", { null }) } else { (\"s\", n) }]\n";
     let checked = module(&format!(
         "const fn mixed(c: bool, n: i64?) {{\n{binding}}}\n"
@@ -255,15 +267,20 @@ fn replay_keeps_the_other_tuple_contexts() {
 /// after taking back its ordered probe (CTRL-10).
 #[test]
 fn replay_reports_an_untyped_null_in_a_nested_list() {
-    let binding = "    let rows = [[(1, { null }), (1, 1)], [(1, 1)]]\n";
-    let checked = module(&format!("const fn nested() {{\n{binding}}}\n"));
-    let column = binding.find("null").expect("the null literal") + 1;
-    assert_eq!(
-        checked.summary(),
-        [format!("m.hgl:3:{column} type/null.context_type TYPE-14")],
-        "{}",
-        checked.report
-    );
+    for list in [
+        "[[(1, { null }), (1, 1)], [(1, 1)]]",
+        "[(0, [(1, { null }), (1, 1)]), (0, [(1, 1)])]",
+    ] {
+        let binding = format!("    let rows = {list}\n");
+        let checked = module(&format!("const fn nested() {{\n{binding}}}\n"));
+        let column = binding.find("null").expect("the null literal") + 1;
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:3:{column} type/null.context_type TYPE-14")],
+            "{}",
+            checked.report
+        );
+    }
 }
 
 // ---- What is not read yet ----
