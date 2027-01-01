@@ -327,6 +327,8 @@ pub(crate) struct Writer<'a> {
     anonymous_count: usize,
     /// The types of a test that stand for the names of a dictionary's entries.
     described: String,
+    /// The Rust type that a result of each type is recorded as in a test.
+    records: Vec<(Type, String)>,
     /// Return immediately on construction failure. A failed plan never runs.
     abort: String,
     piece: Piece,
@@ -362,6 +364,7 @@ impl<'a> Writer<'a> {
             member_count: 0,
             anonymous_count: 0,
             described: String::new(),
+            records: Vec::new(),
             abort: "return;".into(),
             piece: Piece::default(),
         }
