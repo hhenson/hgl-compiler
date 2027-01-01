@@ -1265,7 +1265,7 @@ impl<'a> Typer<'a> {
             }
             let mismatch = match (&generic.kind, argument) {
                 // Reported where it is written.
-                (_, Argument::Type(Type::Unknown)) => {
+                (_, Argument::Type(Type::Unknown | Type::Hole)) => {
                     faulty = true;
                     None
                 }
@@ -4484,7 +4484,11 @@ fn count_written(pattern: &Type, value: &Expr, actual: &mut Type) {
             }
         }
         // Entries that give no one type of their own still give a count.
-        (Type::List { size: Some(_), .. }, ExprKind::Sequence(entries), actual @ Type::Unknown) => {
+        (
+            Type::List { size: Some(_), .. },
+            ExprKind::Sequence(entries),
+            actual @ (Type::Unknown | Type::Hole),
+        ) => {
             *actual = Type::list(Type::Unknown, entry_count(entries.len()));
         }
         (Type::Tuple(patterns), ExprKind::Tuple(entries), Type::Tuple(actuals))

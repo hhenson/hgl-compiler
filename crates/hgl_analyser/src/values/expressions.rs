@@ -1424,7 +1424,7 @@ impl<'a> Typer<'a> {
                             .then(|| pair.operand(operand))
                             .flatten();
                         part.is_some_and(|part| match columns[side] {
-                            None | Some(Type::Unknown) => {
+                            None | Some(Type::Unknown | Type::Hole) => {
                                 !(waits[side]
                                     && generic
                                     && super::inference::contextual_result(self.env.program, &part))

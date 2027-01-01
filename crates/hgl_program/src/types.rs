@@ -448,6 +448,10 @@ pub enum Type {
     /// Not known. The name is left for the prelude, or the type has been
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
+    /// To be inferred, which is not [`Type::Unknown`]: nothing has been
+    /// reported of it. Nothing makes one yet, and each `match` arm that
+    /// names `Unknown` takes it the same way.
+    Hole,
 }
 
 /// GEN-13: each requirement can wrap the previous instance's type in
@@ -556,6 +560,7 @@ impl Clone for Type {
             Self::Keyed(inner, parts) => Self::Keyed(inner.clone(), parts.clone()),
             Self::StripNull(inner) => Self::StripNull(inner.clone()),
             Self::Unknown => Self::Unknown,
+            Self::Hole => Self::Hole,
         }
     }
 }
@@ -788,7 +793,8 @@ impl Type {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => false,
+            | Type::Unknown
+            | Type::Hole => false,
         }
     }
 
@@ -912,7 +918,8 @@ impl Type {
                 Type::Nullable(_)
                 | Type::Parameter { .. }
                 | Type::PackMember { .. }
-                | Type::Unknown => Type::Delta(Box::new(Type::Atomic(value))),
+                | Type::Unknown
+                | Type::Hole => Type::Delta(Box::new(Type::Atomic(value))),
                 _ => *value,
             },
             // "`rolling_window<V, Max, Min>`: V: the value that arrived;
@@ -959,7 +966,8 @@ impl Type {
             | Type::Keyed(_, _)
             | Type::StripNull(_)
             | Type::Expansion { .. }
-            | Type::Unknown => Type::Delta(Box::new(of)),
+            | Type::Unknown
+            | Type::Hole => Type::Delta(Box::new(of)),
         }
     }
 
@@ -984,7 +992,7 @@ impl Type {
 /// whether it normalizes to another type.
 fn is_settled_own_delta(of: &Type) -> bool {
     match of {
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => false,
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole => false,
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
         // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
         // whose delta is its payload. Keep outer delta and atomic until then.
@@ -1540,7 +1548,7 @@ impl Type {
             ),
             Type::StripNull(inner) => write!(f, "strip_null({})", inner.with_aliases(alias)),
             Type::Expansion { pattern, .. } => write!(f, "...{}", pattern.with_aliases(alias)),
-            Type::Unknown => f.write_str("_"),
+            Type::Unknown | Type::Hole => f.write_str("_"),
         }
     }
     pub(crate) fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
@@ -2393,7 +2401,7 @@ impl fmt::Display for GenericParameter {
                     (minimum, Some(maximum)) => write!(f, "{{{minimum}:{maximum}}}"),
                 }
             }
-            GenericKind::Value(Type::Unknown) => write!(f, "const {}", self.name),
+            GenericKind::Value(Type::Unknown | Type::Hole) => write!(f, "const {}", self.name),
             GenericKind::Value(ty) => write!(f, "const {}: {ty}", self.name),
         }
     }

@@ -99,7 +99,8 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => {}
+            | Type::Unknown
+            | Type::Hole => {}
         }
     }
     deepest

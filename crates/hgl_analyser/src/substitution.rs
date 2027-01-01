@@ -446,7 +446,7 @@ fn substitute_in(
                 Some(Type::Parameter { at, .. }) => !map.iter().any(|(parameter, argument)| {
                     parameter == at && !matches!(argument, Argument::Type(Type::Unknown))
                 }),
-                Some(Type::Unknown) => true,
+                Some(Type::Unknown | Type::Hole) => true,
                 _ => false,
             };
             function.result = bind_result(function.result.as_ref(), map)
@@ -486,7 +486,8 @@ fn substitute_in(
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => ty.clone(),
+        | Type::Unknown
+        | Type::Hole => ty.clone(),
     }
 }
 
@@ -841,7 +842,8 @@ fn weight_with(ty: &Type, sizes: bool, replacements: &[(Location, usize)]) -> us
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => own,
+        | Type::Unknown
+        | Type::Hole => own,
     }
 }
 
@@ -1409,7 +1411,8 @@ fn substituted_weight(
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => 1,
+        | Type::Unknown
+        | Type::Hole => 1,
     }
 }
 
@@ -2312,7 +2315,8 @@ pub(crate) fn for_each_part(ty: &mut Type, visit: &mut dyn FnMut(TypePart<'_>)) 
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => {}
+        | Type::Unknown
+        | Type::Hole => {}
     }
 }
 
@@ -2507,7 +2511,7 @@ fn infer_noting(
     notes: &mut InferenceNotes<'_>,
 ) {
     match (pattern, actual) {
-        (_, Type::Unknown) => {}
+        (_, Type::Unknown | Type::Hole) => {}
         (Type::Parameter { at, .. }, actual) => {
             // GEN-2: a pack is a sequence. Its tuple capture is bound by
             // infer_tuple; one ordinary type is never its whole binding.
@@ -3141,7 +3145,7 @@ pub(crate) fn agree_as(left: &Type, right: &Type, agreement: Agreement<'_>) -> b
                 .all(|(left, right)| agree(left, right))
     };
     match (left, right) {
-        (Type::Unknown, _) | (_, Type::Unknown) => true,
+        (Type::Unknown | Type::Hole, _) | (_, Type::Unknown | Type::Hole) => true,
         (Type::PackMember { sequence: Some(_), .. }, _)
         | (_, Type::PackMember { sequence: Some(_), .. })
             if matches!(agreement, Agreement::Possible | Agreement::FixedParameters) => true,

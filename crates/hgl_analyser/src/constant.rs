@@ -816,7 +816,7 @@ pub(crate) fn kind_of(value: &ConstantValue, ty: &Type) -> String {
 /// True for a type with a part not known: `list<_>`, `(i64, _)`.
 fn partly_unknown(ty: &Type) -> bool {
     match ty {
-        Type::Unknown => true,
+        Type::Unknown | Type::Hole => true,
         Type::List { element, .. } => partly_unknown(element),
         Type::Tuple(elements) => elements.iter().any(partly_unknown),
         _ => false,
