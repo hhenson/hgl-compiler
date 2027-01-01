@@ -582,7 +582,10 @@ fn whole(xs: ...i64) -> bool {
     when { return valid(xs[1:]) } #! phase/endpoint.argument TIME-9
 }
 fn started(xs: ...i64) -> i64 {
-    start { let one = xs[1:][0] } #! phase/input.lifecycle TIME-5
+    start {
+        let one = xs[1:][0]
+        let two: i64 = one #! phase/input.lifecycle TIME-5
+    }
     when { return 1 }
 }
 fn loops(xs: ...i64) -> i64 {
