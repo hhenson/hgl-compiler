@@ -17,7 +17,7 @@ impl Typer<'_> {
     /// hold, without those that leave nothing (GEN-3b.5). Nothing is known
     /// in the one way there is where it has none.
     pub(in crate::values) fn requirement_facts(&self) -> Vec<ArmFacts> {
-        let Some(condition) = self.env.declaration.written_condition(self.env.program) else {
+        let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
             return vec![ArmFacts::default()];
         };
         condition_arms(&condition)
