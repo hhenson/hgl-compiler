@@ -25,6 +25,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- A comparison of constants in a generic argument, a size or a guard compares a nullable part's payload, and a dictionary's values, by the `compare_` selected for the type (GEN-8c, `constant_comparisons`, #5275). Left: a set, an `any` or a result that holds a struct, where the program declares a comparison. It has no value there, and an argument reports `generic.argument_constant`. Nor have two dictionaries where one entry differs and the comparison of another fails, as a dictionary has no order (CTRL-12).
 - Constant arguments order dates by calendar fields, times by clock fields and datetimes by UTC instant (GEN-8c).
 - Structural equality requests core's default `eq_` for an abstract struct part, so its instance selects the held fields' candidates in the comparison's view (OPS-12, OPS-14, #4630).
 - Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
@@ -101,6 +102,7 @@ hgl-rust: partial
 analyser: done
 
 - `a <=> b` and `compare_(a, b)` give the selected candidate's `CmpResult` in value functions, node hooks and graph composition.
+- The constant reader gives `<=>` and `compare_` of two known scalars their outcome, a NaN's `unordered` included (NUM-5, GEN-8c, `constant_comparisons`, #5275).
 
 hgl-rust: partial
 
@@ -270,7 +272,7 @@ analyser: partial
 - Requirement tests keep every supplied result or nullable operand whole across concrete and generic candidates; required calls cannot materialize implicit reads. Ordinary comparisons still select payload reads, and an integer literal compared with a result stays `i64` before widening (ERR-12, ERR-15, GEN-5). Core's nullable mixed-tuple guard is tracked separately as hgl_core#212.
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
-- A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_` that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, the argument is `generic.argument_constant` (GEN-8c). Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons` (#5429).
+- A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_`, or for `==` and `!=` an `eq_` or a `ne_`, that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, or a program’s `eq_` or `ne_` is selected, the argument is `generic.argument_constant` (GEN-8c). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5429).
 - Left: two cases where a test or an application declares the `compare_` (TST-1, UNIT-14). A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates. So is one of two known values in the body of a function that the test calls, `flag<(1 < 2)>()`.
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
@@ -311,6 +313,11 @@ hgl-rust: partial
   zero-divisor error from a raised one. Tagged result emission remains open.
 
 ## OPS-14
+
+analyser: partial
+
+- `==` and `!=` of two constants typed as one abstract struct compare the concrete structs they hold, at any depth (GEN-8c, `constant_comparisons`, SDK `demo.constant_comparisons`, #5275).
+- Left: their `<=>` and order as a generic argument, which report `generic.argument_constant` where the compiler does not work them out.
 
 hgraph: partial
 

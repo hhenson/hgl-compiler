@@ -138,10 +138,11 @@ pub(super) fn header(
         // key can refer to a local despite the following colon.
         // LEX-10: a contextual word the builder read as a keyword, the
         // `expect` that opens an FN-20 line, refers to nothing: it stays
-        // plain, as a name kept to this header is.
+        // plain, as a name kept to this header is. So does a modifier,
+        // the `const` of `requires bump(const T)` (GEN-16g).
         let class = if first.span == binding
             || bindings.sites.contains(&first.span)
-            || *role == TokenRole::Keyword
+            || matches!(role, TokenRole::Keyword | TokenRole::Modifier)
         {
             NameClass::Binder
         } else if index > 0 && tokens[index - 1].0 == TokenRole::Dot {
