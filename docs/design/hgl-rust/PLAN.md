@@ -145,8 +145,9 @@ The generated program still has to match hgraph.
 
 The first part of 3c (#4543) writes structs, tuples and lists of a fixed length: a node reads their parts
 and gives one whole, a graph reads the parts of that, and an `atomic` struct is one value. Lowering gives
-`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var` and loop beside its typed
-statement. A node now writes and invalidates one part, reads back its result and passes on an input.
+`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var`, loop, call
+and block beside its typed statement (#5247). A node now writes and invalidates one part, reads back its
+result and passes on an input.
 Each part has its own readers (#4547). Left are general composite deltas, field defaults, write facts,
 the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
@@ -154,9 +155,11 @@ Generated code uses the table of 3b for sets and dictionaries of scalars (#4599)
 one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
 lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). A node reads
 the properties of a change, a call lifts over a set or a dictionary, and value code changes a local in place and has
-keys with parts (#5199). Left of slice 3b on generated code: a connection of a list that grows or of a dictionary of
-sets, of dictionaries or of such lists, a key of a connection that has parts or is an enum, a key that has chosen
-fields (TYPE-25, #3966), and the `updated` of a dictionary of structs.
+keys with parts (#5199). A place inside a local is changed in place, and the `updated` of a dictionary of structs,
+tuples or fixed lists of scalars is read (#5212). Left of slice 3b on generated code: a connection of a list that
+grows or of a dictionary of sets, of dictionaries or of such lists, a key of a connection that has parts or is an
+enum, a key that has chosen fields (TYPE-25, #3966), and the `updated` of a dictionary whose entries hold structs,
+tuples or lists.
 
 Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
 and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a

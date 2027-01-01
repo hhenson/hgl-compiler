@@ -260,6 +260,13 @@ impl Writer<'_> {
                     let set = self.set_part(to, value, statement.at, depth);
                     text.push_str(&set);
                 }
+                // CTRL-5. A block that stands as a statement keeps its own scope.
+                StatementKind::Do { value, .. }
+                    if let ValueKind::Do(block, None, _) = &value.kind =>
+                {
+                    let inside = self.statements(block, depth + 1, appended);
+                    let _ = writeln!(text, "{tab}{{\n{inside}{tab}}}");
+                }
                 StatementKind::Do { value, .. } => {
                     let _ = writeln!(text, "{tab}let _ = {};", self.value(value, depth));
                 }
@@ -1153,8 +1160,8 @@ pub(super) fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower
 }
 
 /// Visits each lowered statement of `block` once, and of the blocks in it: those of loops,
-/// branches and switches. Where a statement has a plan, it is the plan that is visited. A
-/// block inside a value is not.
+/// branches, switches and blocks that stand as statements. Where a statement has a plan, it
+/// is the plan that is visited. A block inside another value is not.
 fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
     for statement in &block.statements {
         let kind = statement.plan.as_deref().unwrap_or(&statement.kind);
@@ -1162,6 +1169,11 @@ fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
         match kind {
             StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
                 each_statement(body, visit);
+            }
+            StatementKind::Do { value, .. } => {
+                if let ValueKind::Do(inside, None, _) = &value.kind {
+                    each_statement(inside, visit);
+                }
             }
             StatementKind::If(choice) => {
                 each_statement(&choice.then, visit);

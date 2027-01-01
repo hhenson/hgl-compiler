@@ -25,6 +25,8 @@ kinds that are safe as keys.
 - A list of optional quotes, `list<VenueQuote?, 2>`, one for each venue. A
   venue that stops quoting is null, and the others keep their quotes
   ([TYPE-9][types], [TIME-9][temporal]).
+- A plain `VenueQuote` connection given where a `VenueQuote?` is expected
+  ([TYPE-14][types]).
 - A member of an enum value from the program's own `getattr_`,
   `side.is_buy` ([GEN-19][generics]).
 - A native signature whose `requires` is written in two equal ways
@@ -125,6 +127,25 @@ test a_venue_stops_quoting {
     let stopped: list<VenueQuote?, 2> = [null, far]
     assert eval venues_quoting(venues: [quotes, stopped, quotes]) == [2, 1, 2]
     assert eval first_venue_ask(venues: [quotes, stopped, quotes]) == [100.5, _, 100.5]
+}
+```
+
+A function can take an optional quote, and a venue that always quotes can
+still be given to it. The bid and the ask keep their own ticks, so an ask
+that moves alone gives no new bid ([TYPE-14][types], [TYPE-9][types]).
+
+```hgl
+/** The bid of a quote that can be null. */
+fn offered_bid(quote: VenueQuote?) -> f64 => quote.bid
+
+/** The bid of a venue that always quotes. Its quote is taken as an optional one. */
+fn steady_bid(quote: VenueQuote) -> f64 => offered_bid(quote)
+
+# TYPE-14, TYPE-9: an ask that moves alone gives no bid.
+test a_steady_quote_is_taken_as_an_optional_one {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    let moved = delta<VenueQuote>(ask: 100.75)
+    assert eval steady_bid(quote: [quote, moved]) == [99.5, _]
 }
 ```
 

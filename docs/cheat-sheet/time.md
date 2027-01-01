@@ -35,12 +35,13 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `operator sum_prices_in(prices: list<f64>) -> f64`, `impl const fn sum_prices_in(prices: list<f64>) -> f64 => total(prices)`, `sum_prices_in(recent(price))` | The value candidate receives the list once the window holds three prices. For `[1.0, 2.0, 3.0, 4.0]` it gives `[_, _, 6.0, 9.0]` | [GEN-5c][gen], [FN-12][fn] |
 | `from_two(price)[-1]` | The newest value of a window, in a graph too; `[0]` the oldest. Waits for its minimum. Read the same way of a `rolling_window<...>?` parameter, `prices[-1]`: never, if it is left out | [TYPE-11][types], [GEN-21][gen] |
 | `fn previous(price: f64) -> f64 {`<br>&nbsp;&nbsp;`state held: f64? = null`<br>&nbsp;&nbsp;`when { let before = held`<br>&nbsp;&nbsp;&nbsp;&nbsp;`held = price`<br>&nbsp;&nbsp;&nbsp;&nbsp;`if before != null { return before } } }` | A node and its `state`, kept between ticks.<br>It gives the value before: there is no `lag` ([std 1][s1]) | [TIME-6][time] |
+| `fn passed_on(held: dict<str, rolling_window<f64, 2, 1>>)`<br>`when { return held }` | An input passed on. The result gets what `held` received in this cycle, here the price that arrived in a window. On hgraph, any other struct, tuple, list or dictionary that holds a window is refused when published whole, and passing an input on after `invalidate(out)` fails ([2417][i2417]). Publish what changed with `delta_value(held)` | [TIME-7][time] |
 | `inject out`<br>`when modified(price) { out[name] = price }` | One entry of the result, and the others stay; `out[0] = price` a position of a list, `out.bid = price` a field, `out[name].bid = price` a field of an entry. On both targets for fixed positions, fields, dictionary entries and fields of entries | [TIME-7][time] |
 | `delta<list<i64, 2>>(size_modified: n)` | The size stays 2 by default. A constant change reports `delta.size_mismatch`. Publishing a computed change raises `value.size_mismatch` | [TYPE-16e][types] |
 | `out[0] = delta<list<i64>>(size_modified: 2)` | In a `dict<i64, list<i64>>` result, the list at key 0 shrinks from `[1, 2, 3]` to `[1, 2]`. Other entries stay unchanged. Omitting `size_modified` here leaves the size unchanged | [TIME-7][time], [TYPE-16e][types] |
 | `out = delta<set<str>>(added: {name,})`<br>`if valid(out) && len(out) > 2 { out = delta<set<str>>(removed: {name,}) }` | A result read between its writes: `len(out)` counts the name just added | [TIME-1][time], [TIME-7][time], [END-5][end] |
 | `out[name] = price`<br>`out["double"] = out[name] * 2.0` | One entry of a dictionary read after its write: `out[name]` is `price` | [TIME-1][time], [TIME-7][time] |
-| `out[name] = Sides(bid: bid, ask: ask)`<br>`if all_valid(out[name]) { let sides = out[name] }` | On hgraph, a whole struct entry read after its write. A read of one of its fields, `out[name].bid`, is not yet written | [TIME-1][time], [TIME-7][time] |
+| `out[name] = Sides(bid: bid, ask: ask)`<br>`if all_valid(out[name]) {`<br>`let sides = out[name]` | On hgraph, a whole struct entry read after its write. A read of one of its fields there, `out[name].bid`, is refused | [TIME-1][time], [TIME-7][time] |
 | `out = price`<br>`if price < 0.0 { invalidate(out) }` | A negative price clears the result. On hgraph a reader wakes only if the result held a price on entry.<br>A write after `invalidate(out)` in one evaluation is an error | [TIME-7][time], [END-4][end] |
 | `out = price`<br>`if out == null { invalidate(out) }` | On hgraph the test sees the price just written. A null normally publishes a value. This handler clears it instead. | [TIME-1][time], [TIME-7][time], [END-4][end], [TYPE-15][types] |
 | `invalidate(out[0])`<br>`out[0] = price` | Writing the same constant dictionary key after clearing it in one handler is an error, including through a delta update | [TIME-7][time] |
@@ -56,12 +57,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `business_day(Weekdays(), day)` | Whether it is one; your own calendar has a candidate of this | none | [TEN-5][ten] |
 | `roll(Rolling.following, Weekdays(), @2026-07-25)` | The day moved to a business day | none | [TEN-7][ten] |
 | `earliest_start`, `latest_end`, `smallest_step` | A run's bounds, and the least time between two cycles; `never` and `forever` are just outside | `MIN_ST`, `MAX_ET`, `MIN_TD`; `MIN_DT`, `MAX_DT` | [CRUN-2][crun], [CRUN-3][crun] |
-
-## Also not yet
-
-| Write | What is missing | Rule |
-| --- | --- | --- |
-| `when { return held }` | Returning a whole struct, tuple, list or dictionary that holds a window is **not yet** supported ([2417][i2417]). Use `return delta_value(held)` to publish what changed | [TIME-7][time] |
 
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md
