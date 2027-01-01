@@ -414,7 +414,7 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
     let (mut heading, mut paragraph) = ("", String::new());
     let (mut ended, mut fenced) = (false, false);
     // The columns of the table that the line is in, with the kind of its rows
-    // that have no category: `None` outside a table, `Some(None)` in one
+    // that have no source category: `None` outside a table, `Some(None)` in one
     // without codes.
     let mut table: Option<Option<(Columns, Kind)>> = None;
     for line in text.lines() {
@@ -450,7 +450,7 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
             paragraph.clear();
             continue;
         };
-        let (Some((columns, without_category)), Some(cells)) = (columns, cells(line)) else {
+        let (Some((columns, without_source_category)), Some(cells)) = (columns, cells(line)) else {
             continue;
         };
         let cell = |at: Option<usize>| cells.get(at?).filter(|cell| !cell.is_empty()).cloned();
@@ -460,13 +460,15 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
         else {
             continue;
         };
+        // A cell without a letter, such as a dash, marks that there is none.
         let category = cell(columns.category)
             .map(|name| name.trim_matches('`').to_owned())
-            .filter(|name| Category::from_name(name).is_some());
-        let kind = columns.kind.unwrap_or(if category.is_some() {
+            .filter(|name| name.contains(char::is_alphabetic));
+        let of_source = category.as_deref().and_then(Category::from_name).is_some();
+        let kind = columns.kind.unwrap_or(if of_source {
             Kind::Rejection
         } else {
-            *without_category
+            *without_source_category
         });
         let condition = cell(columns.condition);
         // Without a column for the rules the condition names them.

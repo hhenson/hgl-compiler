@@ -118,6 +118,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "body::tests::every_node_kind_has_one_tag",
             "body::tests::every_tag_has_a_golden",
+            "limits::tests::the_documented_table_is_this_one",
         ],
     },
     Check {
@@ -595,7 +596,8 @@ test shared_more ... ok
     assert_eq!(passes, ["shared", "shared_more"]);
 }
 
-fn passed_name(line: &str) -> Option<&str> {
+/// The test that a line of libtest reports as passed.
+pub(crate) fn passed_name(line: &str) -> Option<&str> {
     line.trim_end()
         .strip_prefix("test ")?
         .strip_suffix(" ... ok")

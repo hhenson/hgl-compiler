@@ -201,7 +201,8 @@ fn a_catalogue_of_another_form_is_read_by_its_headings() {
         &format!(
             "## Diagnostic catalog\n\nSource categories: `type`.\n\n\
              {form}| `type.mismatch` | type | [EXPR-5](x.md), TYPE-16e | agreed |\n\n\
-             {form}| `key.unstable` | | TYPE-1 | agreed |\n\n\
+             {form}| `key.unstable` | | TYPE-1 | agreed |\n\
+             | `tool.failed` | build | TYPE-1 | agreed |\n\n\
              The execution\ncodes are:\n\n\
              {form}| `new.code` | — | TYPE-1 | agreed |\n\n\
              ### Warning codes\n\nEach is at a place.\n\n\
@@ -218,6 +219,8 @@ fn a_catalogue_of_another_form_is_read_by_its_headings() {
         [
             ("type/type.mismatch".to_owned(), Kind::Rejection),
             ("key.unstable".to_owned(), Kind::Failure),
+            // Not a source category, and still the row's own.
+            ("build/tool.failed".to_owned(), Kind::Failure),
             ("new.code".to_owned(), Kind::Failure),
             ("new.code".to_owned(), Kind::Warning),
             ("type/new.code".to_owned(), Kind::Rejection),
@@ -227,6 +230,11 @@ fn a_catalogue_of_another_form_is_read_by_its_headings() {
     assert_eq!(rows[0].condition, None);
     assert_eq!(rows[0].rules, ["EXPR-5", "TYPE-16e"]);
     assert_eq!(rows[1].rules, ["TYPE-1"]);
+    let categories: Vec<_> = rows.iter().map(|row| row.category.as_deref()).collect();
+    assert_eq!(
+        categories,
+        [Some("type"), None, Some("build"), None, None, Some("type")]
+    );
 
     // The present form's headings say it alone.
     let named = rows_in(

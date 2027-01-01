@@ -46,40 +46,40 @@ passed
 test desk.text::text_is_read_as_a_number
 passed
 test desk.text::a_line_is_no_part_of_a_trace
-eval 152
+eval 156
 cell 0 3
 cell 2 4
 ended
 passed
 test desk.text::a_graph_makes_a_text_of_its_inputs
-eval 166
+eval 170
 cell 0 "00.000001 *1.50 missing"
 cell 1 "00.000002 1.50 3.5"
 cell 2 "00.000003 *2.50 3.5"
 ended
-eval 168
+eval 172
 cell 1 "00.000002 1.50 3.5"
 cell 2 "00.000003 *2.50 3.5"
 ended
-eval 170
+eval 174
 cell 1 "2"
 cell 3 "4"
 ended
-eval 171
+eval 175
 broke numeric.out_of_range
-eval 172
+eval 176
 cell 0 1
 cell 2 2
 ended
 passed
 test desk.text::a_graph_makes_a_text_of_a_value_of_parts
-eval 188
+eval 192
 cell 1 "2026-05-02 {\\"a\\",}"
 ended
-eval 189
+eval 193
 cell 0 "1.0/2.0"
 ended
-eval 190
+eval 194
 cell 0 "(1, true)"
 cell 2 "(2, false)"
 ended
