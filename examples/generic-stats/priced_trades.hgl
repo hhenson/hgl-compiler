@@ -92,6 +92,20 @@ test wrapped_lots_compare_by_quote_and_quantity {
     assert !same_fill(first, dearer, 0.5, 0.5)
 }
 
+# GEN-10, GEN-16: the tags are a pack, and only the lot needs `==`.
+/** Whether two tagged lots match, whatever their tags say. */
+const fn same_tagged_lot<U, ...Tags>(a: tuple<U, ...Tags>, b: tuple<U, ...Tags>) -> bool
+    requires eq_(U, U) -> bool => a[0] == b[0]
+
+test tagged_lots_compare_without_their_tags {
+    let price = Money(currency: "GBP", minor: 150)
+    let first = Quote(venue: "north", price: price)
+    let second = Quote(venue: "south", price: price)
+    assert same_tagged_lot(((first, 10), "hedge", 1), ((second, 10), "client", 2))
+    assert !same_tagged_lot(((first, 10), "hedge", 1), ((second, 20), "hedge", 1))
+    assert same_tagged_lot((first, "hedge"), (second, "client"))
+}
+
 /** What every trade has, whatever was traded. */
 export abstract struct Trade {
     book: str

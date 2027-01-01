@@ -70,6 +70,12 @@ fn omitted_fallible_field_defaults_run_in_wiring() {
     );
     let output = hgl_in(&["test", &zoned, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     let row = format!(
         "FAILED   executable  audit.unselected_zone_default::unselected_bad_zone\n    {zoned}:"
     );
