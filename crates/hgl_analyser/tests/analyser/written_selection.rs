@@ -258,7 +258,7 @@ fn a_written_null_excludes_an_incompatible_candidate() {
             "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: i64?) -> i64 => 1\n",
             "const fn rejected() -> i64 => mk<str>(null)",
         ),
-        ["operator.no_candidate"],
+        ["operator/operator.no_candidate"],
     );
 }
 
@@ -271,7 +271,7 @@ fn a_written_null_keeps_its_unsized_list_type() {
             "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: list<i64, 2>?) -> i64 => 1\n",
             "const fn rejected() -> i64 => mk<list<i64>>(null)",
         ),
-        ["operator.no_candidate"],
+        ["operator/operator.no_candidate"],
     );
 }
 
