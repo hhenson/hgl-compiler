@@ -47,7 +47,7 @@ The same contents on both targets, `hglrt::description` in C++ and `hgl_engine::
 
 ## What is refused, and where
 
-Two questions, each answered where the call is compiled.
+Two questions, each answered where the call is compiled, and each refusal with the path of the field. The analyser asks the second one, before the target asks the first. So a field that fails both, such as a `timezone` given to `from_csv`, is reported by its `requires`.
 
 1. **Can the type be described?** The target walks `R` as it writes the description. Any other type at any depth is reported at the call, with the path of the field: `` `Fill.legs[].zone` is a `timezone`, which has no description for a native function ``. This covers `any`, an abstract struct, a window, a delta, a set, a native type and the zoned types.
 2. **Does this native take it?** The declaration says so in `requires`, which needs no new syntax. A line of CSV takes flat fields:
@@ -58,9 +58,11 @@ Two questions, each answered where the call is compiled.
    }
    ```
 
-   GEN-10f and GEN-3d have these forms. It was not run here, and slice 4 begins with it. A call that it refuses is `requires.unmet`, which need not name the field.
+   GEN-10f and GEN-3d have these forms. It was not run here, and slice 1 tests it.
 
-A limit at any depth, such as "a key is a `str`", can be a requirement on a private operator that recurses over `field_types`, as the example of GEN-10g does. A native that leaves a limit out of `requires` gives an `err` or fails when it meets the type.
+   **The path.** A call that it refuses is `requires.unmet`, whose message names the function alone today (`unmet_at`, `hgl_analyser/src/values/requirements.rs`). Slice 1 adds the field: `` the `requires` of `from_csv` does not hold for this call: `Fill.legs` is a `list<Leg>` ``. Where a false conjunct is an `each` over `field_types`, the report names the first field, in the view's order, whose body is false, with its type. It is found again only as the report is written, so a call that is accepted pays nothing. The code and its place stay as they are.
+
+A limit at any depth, such as "a key is a `str`", can be a requirement on a private operator that recurses over `field_types`, as the example of GEN-10g does. The path then goes on through the one candidate whose parameter takes the field's type, `Fill.legs[].zone`, and ends at a field that none or several take. A native that leaves a limit out of `requires` gives an `err` or fails when it meets the type.
 
 ## A provider
 
@@ -97,12 +99,14 @@ A view is a description and a borrowed value, valid during the call.
 void write(std::string& out, const hglrt::view& value) {
     switch (value.type().kind) {
     case hglrt::kind::structure:
+        out += "{";
         for (std::size_t i = 0; const auto& field : value.type().fields) {
-            out += i == 0 ? "{" : ",";
+            out += i == 0 ? "" : ",";
             quoted(out, field.name);
             out += ":";
             write(out, value.part(i++));
         }
+        out += "}";
         ...
 ```
 
@@ -131,7 +135,8 @@ A slot allocates once for each struct, list and dictionary that is open, and nev
 
 The library gives a provider the text that core writes (FMT-5) and a reader of it, so that no provider has a second form.
 
-- `text(view)` of a scalar is what `convert<str>` gives. An enum's own name comes from `members`.
+- `text(view)` gives the text that FMT-5 writes with no specifier, of an `i64`, an `f64`, a `bool`, a `str`, a `date`, a `time`, a `datetime` or a `duration`. For the last four core has no `convert<str>`, so FMT-5 is the rule. It is not the text of a failure, which has a literal's `@`. An enum's own name comes from `members`.
+- `bytes` has no text here, and `text` of it is a wrong call. `utf8(view)` gives a `result<str>`, whose `err` for octets that are not UTF-8 is that of `convert<str>` (OPS-7). A provider with a form of its own, such as base64, reads `as_bytes()` and fills a slot with `give`.
 - `read(slot, text)` reads an `i64`, an `f64` or a `bool` as `convert` does (OPS-7), and a `date`, a `time`, a `datetime` or a `duration` in exactly the form that FMT-5 writes. Anything else is an `err` with the text and the type.
 - One table of cases, in `runtime/hgraph/tests` beside `temporal_cases.inc`, holds both targets to one reading.
 
@@ -144,13 +149,13 @@ Reading back a date is not a rule of core yet. The reader takes only the written
 
 ## Slices
 
-Each lands alone, with its rows in `docs/rules`, the cheat sheet and `docs/hgraph-target.md`. The issue says that Rust comes first where the two cannot go together. They cannot until slice 0, so slice 0 is first.
+Slices 1 to 4 are #5765. Each lands alone, with its rows in `docs/rules`, the cheat sheet and `docs/hgraph-target.md`. The issue says that Rust comes first where the two cannot go together. They cannot until slice 0, so slice 0 is first.
 
 | Slice | Delivers | Shown by |
 | --- | --- | --- |
 | 0 (#5756) | Rust: `hgl prepare` and the providers of native value functions. This is the part of plan slice 7c that needs no adaptor and not 7a | The fixtures of a provider that hgraph has, for scalars, nullables and lists. A missing function fails by its name |
-| 1 | The description and its making at the call, format 7 with generic type parameters, the refusal with a path | A native `outline<R>() -> str` in a fixture, whose one provider writes all of a description. Both targets give one text for an inherited field, a default, an enum, a nested list and a nullable. In C++ a struct that holds itself too |
-| 2 | Views, and the text of a scalar | `to_json` in a fixture |
+| 1 | The description and its making at the call, format 7 with generic type parameters, both refusals with a path | A native `outline<R>() -> str` in a fixture, whose one provider writes all of a description. Both targets give one text for an inherited field, a default, an enum, a nested list and a nullable. In C++ a struct that holds itself too. Refused, each with its path: a `timezone` at depth under `R in struct` alone, by the target; a `list<Leg>` and a `timezone` under the CSV `requires`, and one at depth under a recursing `requires`, by the analyser |
+| 2 | Views, and the text of a scalar | `to_json` in a fixture, with a struct that has no field, and `bytes` that are not UTF-8 |
 | 3 | Slots, defaults, and the reader of a scalar. A `result` that names a generic | `from_json` in a fixture, both ways with slice 2: the struct of the issue's "Done when". A failure at each depth gives no value |
 | 4 | Settings in braces, and a `result` that names no generic | `from_csv` as the issue declares it, with `7,X,hold,` an `err` that names `side` and `hold` |
 
