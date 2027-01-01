@@ -488,6 +488,10 @@ pub struct Program {
     /// rejection case that cannot change what they say (TST-13). Each has no
     /// typed body. Empty for every other program.
     pub left_out: HashSet<OwnerId>,
+    /// The generic parameters written with no type of which nothing was
+    /// reported where they are declared, by that place. A call's argument can
+    /// say what such a value is of (GEN-13b), unless a struct placement does.
+    pub argument_typed: HashSet<Location>,
 }
 
 /// How the types of a test `x is S` name a generic parameter where it is
@@ -1238,6 +1242,7 @@ const _: fn(&Program, &Module) = |program, module| {
         has_dependent_type_queries: _,
         struct_constants: _,
         rejected_recursive_fields: _,
+        argument_typed: _,
         // Declared: summaries of the struct fields, made when first asked for.
         type_value_storage: _,
         float_key_storage: _,
@@ -1359,6 +1364,21 @@ const _: fn(&Program, &Module) = |program, module| {
 /// The typing, read. A field that only this crate sees is read by a method for its
 /// question, such as [`Program::declared_test`] or [`Program::retained_operand`].
 impl Program {
+    /// True where an adaptor that serves the interface `declaration` of `module`
+    /// assigns an output for it: a channel with no result type has none (SVC-9
+    /// item 6), and neither has a `publish` (SVC-50 item 3).
+    pub fn has_output(&self, (module, declaration): (usize, usize)) -> bool {
+        let module = &self.modules[module];
+        match module.declarations[declaration].kind.interface() {
+            Some(InterfaceKind::Channel) => matches!(
+                module.details.get(declaration),
+                Some(Detail::Callable(signature)) if signature.result.is_some()
+            ),
+            Some(InterfaceKind::Publish) => false,
+            _ => true,
+        }
+    }
+
     /// UNIT-14: the program as each application reads it, where they differ.
     pub fn application_views(&self) -> &[Program] {
         &self.application_views

@@ -670,6 +670,28 @@ fn json_preserves_diagnostic_identity_and_editor_ranges() {
     );
 }
 
+/// UNIT-10: the name that was probably meant is a note of the one report.
+#[test]
+fn json_carries_the_note_of_a_near_name() {
+    let root = scratch("json-near-name");
+    write(
+        &root,
+        "m.hgl",
+        "module m\nconst fn total(a: i64) -> i64 => totl(a)\n",
+    );
+    let output = hgl(&["check", "--json", &argument(&root)]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let items = report["diagnostics"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{report}");
+    assert_eq!(items[0]["code"], "name.unknown");
+    assert_eq!(items[0]["rule"], "UNIT-10");
+    assert_eq!(
+        items[0]["notes"],
+        serde_json::json!(["`total` is declared in this module, at line 2"])
+    );
+}
+
 /// ERR-1: clean and warning-only sources both succeed. I/O failures are distinct.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
@@ -957,9 +979,17 @@ fn deny_debug_print_on_the_documents_sources() {
         .position(|line| line.contains("`hgl check --deny debug-print` rejects this call"))
         .expect("the source says what the check does") as u64
         + 1;
+    // So are those with no connection, each on a line of its own (DBG-2).
+    let calls = source.lines().zip(0_u64..);
+    let calls: Vec<_> = calls
+        .filter(|(text, _)| text.starts_with("    debug_print"))
+        .map(|(_, line)| (line, 4))
+        .collect();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], (line, 4));
     let (status, report) = json_check(&[&argument(&options), "--deny", "debug-print"]);
     assert_eq!(status, Some(1), "{report}");
-    assert_eq!(denied_at(&report), [(line, 4)], "{report}");
+    assert_eq!(denied_at(&report), calls, "{report}");
 
     let example = argument(&root.join("examples/backtest-and-live"));
     let (status, report) = json_check(&[&example, "--deny", "debug-print"]);

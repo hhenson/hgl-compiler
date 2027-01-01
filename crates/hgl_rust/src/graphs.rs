@@ -70,8 +70,8 @@ pub(crate) struct Piece {
     pub(crate) text: String,
     /// The first form in it that is not written, and the functions it calls.
     pub(crate) reach: Reach,
-    /// UNIT-11. The first call of each core dependency, for a refusal there.
-    pub(crate) core_calls: Vec<(Used, Location)>,
+    /// The first call of each function that it calls, for a refusal there (UNIT-11).
+    pub(crate) calls: Vec<(Used, Location)>,
     /// UNIT-11. Whether it is a function of core, and not one that a test of core declares.
     /// What is not written of it is reported only where a program or a test calls it.
     pub(crate) of_core: bool,
@@ -81,48 +81,14 @@ pub(crate) struct Piece {
     pub(crate) rules: bool,
     /// Whether it calls the crate's `failed`, which names that crate too.
     pub(crate) fails: bool,
-    /// The modules that its calls of selected functions are of and its own does not import,
-    /// each with the place of the call.
-    pub(crate) unimported: Vec<(usize, Location)>,
 }
 
 impl Piece {
-    /// Record a dependency and keep the user location for core calls.
-    pub(crate) fn uses(&mut self, used: Used, at: Location, core: Option<usize>) {
-        if Some(used.0) == core {
-            if self.reach.uses.insert(used.clone()) {
-                self.core_calls.push((used, at));
-            }
-        } else {
-            self.reach.uses.insert(used);
+    /// Records that it calls `used`, first at `at`.
+    pub(crate) fn uses(&mut self, used: Used, at: Location) {
+        if self.reach.uses.insert(used.clone()) {
+            self.calls.push((used, at));
         }
-    }
-
-    /// Notes a call at `at` of a function of `module` from the crate of `own`. It can stand
-    /// in a crate that uses this one: an instance of a generic function stands in the crate
-    /// of its own module and can call a candidate of a module that it does not import (GEN-2,
-    /// GEN-16). Whether the crates would then use each other is known once all are written
-    /// (`program::decline_cycles`). Gives what is not written where core would call the
-    /// program: nearly every crate uses that of core.
-    pub(crate) fn calls(
-        &mut self,
-        lowered: &Lowered,
-        core: Option<usize>,
-        own: usize,
-        (module, at): (usize, Location),
-    ) -> Result<(), &'static Reason> {
-        if module == own || core == Some(module) {
-            return Ok(());
-        }
-        if core == Some(own) {
-            return Err(&reasons::CORE_CALLS_BACK);
-        }
-        let mut files = lowered.program.modules[own].files.iter();
-        let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
-        if !imported {
-            self.unimported.push((module, at));
-        }
-        Ok(())
     }
 
     /// Include a lowered expression, keeping the earliest refusal.
@@ -131,8 +97,7 @@ impl Piece {
         self.rules |= value.rules;
         self.fails |= value.fails;
         self.reach.uses.extend(value.reach.uses);
-        self.core_calls.extend(value.core_calls);
-        self.unimported.extend(value.unimported);
+        self.calls.extend(value.calls);
         if self.reach.broken.is_none() {
             self.reach.broken = value.reach.broken;
         }
@@ -274,10 +239,12 @@ fn composite_result(output: Option<&Output>) -> Option<u32> {
     }
 }
 
-/// Writes one piece of module `module`.
+/// Writes one piece.
 pub(crate) struct Writer<'a> {
     lowered: &'a Lowered<'a>,
     names: &'a ProgramNames,
+    /// The module in whose crate the text stands. An instance can be of another
+    /// ([`crate::homes`]).
     module: usize,
     /// The Rust name of each local of the body, by its place there.
     locals: Vec<String>,
@@ -327,6 +294,8 @@ pub(crate) struct Writer<'a> {
     anonymous_count: usize,
     /// The types of a test that stand for the names of a dictionary's entries.
     described: String,
+    /// The Rust type that a result of each type is recorded as in a test.
+    records: Vec<(Type, String)>,
     /// Return immediately on construction failure. A failed plan never runs.
     abort: String,
     piece: Piece,
@@ -362,20 +331,21 @@ impl<'a> Writer<'a> {
             member_count: 0,
             anonymous_count: 0,
             described: String::new(),
+            records: Vec::new(),
             abort: "return;".into(),
             piece: Piece::default(),
         }
     }
 
-    /// The function of the graph at `declaration` of the module, whose body
-    /// lowering gives as `graph` (FN-3).
+    /// The function of the graph at `declaration` of `module`, or of its `instance`, whose
+    /// body lowering gives as `graph` (FN-3).
     pub(crate) fn graph(
         mut self,
-        declaration: usize,
+        (module, declaration): (usize, usize),
         instance: Option<&Instance>,
         graph: &GraphBody,
     ) -> Piece {
-        let unit = &self.lowered.program.modules[self.module];
+        let unit = &self.lowered.program.modules[module];
         let declared = &unit.declarations[declaration];
         // FN-20: they are checked where the graph is built.
         if let Some(line) = unit.expectations[declaration].lines.first() {
@@ -391,8 +361,10 @@ impl<'a> Writer<'a> {
         if let Some(written) = written {
             self.name_locals(&graph.body(written).locals);
         }
-        let name = self.names.function((self.module, declaration), instance);
-        let public = names::is_public(self.lowered.program, (self.module, declaration));
+        let id = (module, declaration);
+        let name = self.names.function(id, instance);
+        let public =
+            names::is_public(self.lowered.program, id) || self.names.is_opened(id, instance);
         let name = format!("{}fn {name}", if public { "pub " } else { "" });
         self.function(&name, signature, declared.at, graph)
     }
@@ -857,11 +829,7 @@ impl<'a> Writer<'a> {
         }
         // The piece of any other declaration says what is not written.
         if !names::is_called(program, (module, declaration)) {
-            self.piece
-                .uses((module, declaration, None), at, self.names.core);
-            return String::new();
-        }
-        if !self.may_call(module, at) {
+            self.piece.uses((module, declaration, None), at);
             return String::new();
         }
         // GEN-2: the call and emitted body share the same lowered instance.
@@ -878,7 +846,6 @@ impl<'a> Writer<'a> {
                 instance.map(|instance| instance.suffix.clone()),
             ),
             at,
-            self.names.core,
         );
         let path = self
             .names
@@ -896,16 +863,6 @@ impl<'a> Writer<'a> {
         let written = self.lowered.nodes.declared((module, declaration), suffix);
         let placed = written.first().is_some_and(crate::nodes::takes_its_call);
         self.invoked(&path, call, at, graph, placed)
-    }
-
-    /// GEN-16: see [`Piece::calls`]. `false` where the call is declined here.
-    fn may_call(&mut self, module: usize, at: Location) -> bool {
-        let noted = self
-            .piece
-            .calls(self.lowered, self.names.core, self.module, (module, at));
-        noted
-            .map_err(|reason| self.decline_for(at, reason, None))
-            .is_ok()
     }
 
     /// SET-1, MAP-10: the connection of the keys that the one dictionary of `call` has.
