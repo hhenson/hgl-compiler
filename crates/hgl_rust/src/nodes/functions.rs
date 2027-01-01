@@ -48,6 +48,7 @@ impl<'a> Writer<'a> {
             leaves: "Ok(())",
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
+            followed: Vec::new(),
         }
     }
 }

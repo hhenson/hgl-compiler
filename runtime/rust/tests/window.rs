@@ -1,7 +1,8 @@
-//! Allocation checks for the engine's rolling window storage.
+//! Allocation checks for the engine's rolling window storage, and for making
+//! a graph.
 
 use counting::allocations;
-use hgl_engine::{types::Str, window::Window};
+use hgl_engine::{Settings, StackStart, Wiring, types::Str, window::Window};
 
 // Use the engine's existing test allocator, as in benches/table.rs.
 #[path = "../alloc_count/src/lib.rs"]
@@ -58,4 +59,13 @@ fn growth_is_bounded_and_the_peak_is_reusable() {
         assert!(w.is_empty());
     });
     assert_eq!(calls, 0);
+}
+
+/// FN-3. A graph with the host's mark makes one depth counter, as one without.
+#[test]
+fn a_marked_graph_asks_for_no_more_than_another() {
+    let start = StackStart::here();
+    let (_plain, plain) = allocations(|| Wiring::with(Settings::default()));
+    let (_marked, marked) = allocations(|| Wiring::on_stack(Settings::default(), start));
+    assert_eq!(marked, plain);
 }

@@ -12,8 +12,8 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 use hgl_lower::types::{
-    ancestors, argument_marks_omission, holds_atomic, holds_itself, holds_window, is_nullable_any,
-    property_type, structs_in, visit_structs, walk_types,
+    ancestors, argument_marks_omission, holds_atomic, holds_itself, holds_window, is_nullable,
+    is_nullable_any, property_type, structs_in, visit_structs, walk_types,
 };
 
 use crate::emit::Emitter;
@@ -899,8 +899,8 @@ fn constant_argument(
             value_tag(program, value)
         }
         ConstantValue::Null
-            if matches!(kind, GenericKind::Value(ty @ Type::Nullable(_))
-                if is_nullable_any(ty) || is_struct(ty)) =>
+            if matches!(kind, GenericKind::Value(ty)
+                if is_nullable(ty) && (is_nullable_any(ty) || is_struct(ty))) =>
         {
             value_tag(program, value)
         }
@@ -953,7 +953,7 @@ fn dependent_argument(
                 _ => Some(parameter),
             }
         }
-        ConstantValue::Null if matches!(ty, Type::Nullable(_)) => value_tag(program, value),
+        ConstantValue::Null if is_nullable(&ty) => value_tag(program, value),
         _ if open => None,
         ConstantValue::Int(number) if real => Some(format!("({:?})", *number as f64)),
         ConstantValue::Int(number) => Some(format!(
