@@ -19,7 +19,7 @@ use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role a
 use crate::body::walk::Edge;
 use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
 use crate::hir;
-use crate::program::{Program, WarningRead};
+use crate::program::{Program, Typed, WarningRead};
 use crate::resolve::{suppresses_warning, visit_anonymous, warn_hidden_callables, warning_strings};
 use crate::{codes, error, warning};
 
@@ -216,26 +216,16 @@ fn void_functions(program: &Program) -> HashMap<Location, bool> {
             *void.entry(function.at).or_insert(true) &= function.template.result.is_none();
         });
     };
-    for module in &program.modules {
-        for body in module
-            .bodies
-            .iter()
-            .flatten()
-            .chain(module.statement_bodies())
-        {
-            hir::walk_statements(&body.statements, &mut read);
-        }
-        for expected in &module.expectations {
-            for line in &expected.lines {
-                line.condition.walk(&mut read);
+    for (_, typed) in program.modules.iter().flat_map(|module| module.typed()) {
+        match typed {
+            Typed::Body(body) => hir::walk_statements(&body.statements, &mut read),
+            Typed::Value(written) => written.value.walk(&mut read),
+            Typed::Expectations(expected) => {
+                for line in &expected.lines {
+                    line.condition.walk(&mut read);
+                }
             }
-        }
-        let defaults = module.defaults.iter().flatten().flatten();
-        for written in defaults.chain(module.constants.iter().flatten()) {
-            written.value.walk(&mut read);
-        }
-        if let Some(run) = &module.run_body {
-            run.call.walk(&mut read);
+            Typed::Run(run) => run.call.walk(&mut read),
         }
     }
     // GEN-7: a selected branch can be typed only in a concrete instance.

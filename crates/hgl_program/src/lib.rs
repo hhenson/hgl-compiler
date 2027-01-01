@@ -15,7 +15,8 @@
 //! * body tree: [`body`], what was written and where;
 //! * model: [`types`], the typed tree [`hir`], [`Program`] and its tables
 //!   ([`program_tables`]), what undoes a tentative reading ([`apart`]), and
-//!   instance identity ([`instance_set`]);
+//!   instance identity ([`instance_set`]), and the table of the capabilities
+//!   ([`capability`]);
 //! * names: [`assemble`] groups files into modules (UNIT-1), [`declare`] lists what
 //!   each declares (UNIT-5, UNIT-12), [`imports`] finds what each `use` names
 //!   (UNIT-2, UNIT-3), and [`resolve`] the one binding of each name (UNIT-10).
@@ -27,6 +28,7 @@ pub mod apart;
 pub mod assemble;
 pub mod body;
 pub mod canonical;
+pub mod capability;
 pub mod declare;
 pub mod error_codes;
 pub mod hir;
@@ -47,11 +49,12 @@ pub mod types;
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 
 pub use body::input::*;
+pub use capability::Injectable;
 pub use instance_set::{ConstInput, Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,
-    INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
-    NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
+    INTERFACE_PATH, Import, ImportKind, InterfaceKind, LocalKind, Module, ModuleFile, NameUse,
+    OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
 };
 pub use program_tables::ConstInputFault;
 pub use test_candidates::TestCandidateScope;
@@ -1018,6 +1021,56 @@ pub const CORE_FILES: [(&str, &str); 27] = [
 /// takes one of them".
 pub const RESULT_FORMS: [&str; 5] = ["ok", "err", "is_ok", "is_err", "capture"];
 
+/// A name that no declaration of some kinds takes, as a form of the language
+/// has it ([`RESERVED_NAMES`]).
+pub(crate) struct ReservedName {
+    /// The name.
+    pub(crate) name: &'static str,
+    /// True for the kinds of declaration that may not take it.
+    pub(crate) refuses: fn(DeclarationKind) -> bool,
+    /// What the rejection says.
+    pub(crate) message: &'static str,
+    /// The rule that reserves it.
+    pub(crate) rule: &'static str,
+}
+
+/// The names reserved on declarations of some kinds (`name.reserved`). Those
+/// of [`RESULT_FORMS`] are refused to every declaration, with a code of their
+/// own.
+pub(crate) const RESERVED_NAMES: [ReservedName; 3] = [
+    ReservedName {
+        name: "Type",
+        refuses: |kind| {
+            matches!(
+                kind,
+                DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
+            )
+        },
+        message: "the type name `Type` is reserved for the descriptor type",
+        rule: "TYPE-18",
+    },
+    // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
+    ReservedName {
+        name: "type",
+        refuses: |kind| {
+            matches!(
+                kind,
+                DeclarationKind::Function(_)
+                    | DeclarationKind::NativeFunction(_)
+                    | DeclarationKind::Operator
+            )
+        },
+        message: "the name `type` is reserved for the type query `type(x)`",
+        rule: "UNIT-10",
+    },
+    ReservedName {
+        name: "scheduled",
+        refuses: |kind| kind.binding_role().is_some(),
+        message: "the function name `scheduled` is reserved for the activation form `scheduled()`",
+        rule: "UNIT-10",
+    },
+];
+
 /// The name of the view of a struct's field types, a form of the
 /// language (GEN-10).
 pub const FIELD_TYPES: &str = "field_types";
@@ -1025,16 +1078,18 @@ pub const FIELD_TYPES: &str = "field_types";
 /// The names `inject` may name (TIME-8): "The injectables are `out`,
 /// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
 /// `run_config`, and `buffer_pool`; `inject` names no other."
-pub const INJECTABLES: [&str; 8] = [
-    "out",
-    "logger",
-    "clock",
-    "scheduler",
-    "alarm",
-    "global_state",
-    RUN_CONFIG,
-    BUFFER_POOL,
-];
+///
+/// A view of [`Injectable::ALL`].
+pub const INJECTABLES: [&str; Injectable::ALL.len()] = {
+    let mut names = [""; Injectable::ALL.len()];
+    let mut index = 0;
+    // A constant is worked out by the compiler, which runs no `for` there.
+    while index < names.len() {
+        names[index] = Injectable::ALL[index].name();
+        index += 1;
+    }
+    names
+};
 
 /// The capability that is a run's own buffer pool (TIME-13).
 pub const BUFFER_POOL: &str = "buffer_pool";

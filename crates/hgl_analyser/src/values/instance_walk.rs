@@ -51,7 +51,7 @@ use crate::instance_set::{
     InstanceKey, bounded_instance_key, called_or_referenced, visit_anonymous_bodies,
     walk_nested_calls,
 };
-use crate::program::{DeclarationKind, LocalKind, Phase, Program};
+use crate::program::{DeclarationKind, Home, LocalKind, Phase, Program, Typed};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Signature, Type,
 };
@@ -67,8 +67,10 @@ use crate::INSTANCES;
 /// Collects top-level instance roots from `module`'s statements, tests, run
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
-    for body in module.statement_bodies() {
-        made_in(program, module, None, body, given);
+    for (home, typed) in module.typed() {
+        if let (Home::Test(_) | Home::Store | Home::Bind(_), Typed::Body(body)) = (home, typed) {
+            made_in(program, module, None, body, given);
+        }
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a

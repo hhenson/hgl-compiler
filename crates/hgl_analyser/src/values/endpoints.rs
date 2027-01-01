@@ -147,13 +147,7 @@ impl<'a> Typer<'a> {
             "a test"
         } else if self.modes.graph() {
             "a graph"
-        } else if matches!(
-            self.env.declaration.kind,
-            DeclarationKind::Function(Role::Temporal)
-                | DeclarationKind::Mesh
-                | DeclarationKind::Dispatch
-                | DeclarationKind::Implementation(Role::Temporal, _)
-        ) {
+        } else if self.env.declaration.kind.body_role() == Some(Role::Temporal) {
             // A node or a source, outside its hooks.
             if !self.injects_a_wake() {
                 self.no_scheduler(selector);
