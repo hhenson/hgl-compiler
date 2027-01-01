@@ -191,7 +191,51 @@ test nested_sets {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn natives_of_core_compile_and_run() {
-    let source = r#"module m
+    let expected = r#"target hgl-rust
+test m::enums
+passed
+test m::dictionaries
+passed
+test m::tenors
+passed
+test m::slices
+passed
+test m::cells
+eval 62
+cell 0 2026-03-01
+cell 2 2026-03-02
+ended
+passed
+test m::numbers
+eval 63
+cell 0 -4
+cell 1 7
+ended
+passed
+test m::names
+eval 64
+cell 0 "sell"
+ended
+passed
+test m::members
+eval 65
+cell 0 Side.last
+ended
+passed
+test m::heads
+eval 66
+cell 0 "n"
+cell 1 "x"
+cell 2 ""
+ended
+passed
+"#;
+    let directory = scratch();
+    assert_eq!(record(directory.path(), &[("m.hgl", NATIVES)]), expected);
+}
+
+/// What `natives_of_core_compile_and_run` runs.
+pub(super) const NATIVES: &str = r#"module m
 enum Side { buy = -4, sell, last = 7 }
 const fn read(n: i64) -> result<Side, error> => convert<Side>(n)
 const fn code_of(n: i64) -> str? {
@@ -258,45 +302,3 @@ test names { assert eval name([Side.sell]) == ["sell"] }
 test members { assert eval forced([7]) == [Side.last] }
 test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
 "#;
-    let expected = r#"target hgl-rust
-test m::enums
-passed
-test m::dictionaries
-passed
-test m::tenors
-passed
-test m::slices
-passed
-test m::cells
-eval 62
-cell 0 2026-03-01
-cell 2 2026-03-02
-ended
-passed
-test m::numbers
-eval 63
-cell 0 -4
-cell 1 7
-ended
-passed
-test m::names
-eval 64
-cell 0 "sell"
-ended
-passed
-test m::members
-eval 65
-cell 0 Side.last
-ended
-passed
-test m::heads
-eval 66
-cell 0 "n"
-cell 1 "x"
-cell 2 ""
-ended
-passed
-"#;
-    let directory = scratch();
-    assert_eq!(record(directory.path(), &[("m.hgl", source)]), expected);
-}

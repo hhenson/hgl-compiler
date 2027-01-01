@@ -14,9 +14,8 @@ use crate::numbers::ByNumber;
 /// Writes a struct and its [`Stored`](crate::memory::Stored), and refuses
 /// one with a field that is not `Stored`.
 ///
-/// Generated code forbids `unsafe`, so it cannot write the `impl` itself.
-/// The compiler does not apply that lint to what another crate's macro
-/// writes.
+/// Generated code forbids `unsafe`, so it cannot write the `impl` itself. The
+/// compiler does not apply that lint to what another crate's macro writes.
 ///
 /// ```no_run,standalone_crate
 /// #![forbid(unsafe_code)]
@@ -78,9 +77,8 @@ macro_rules! given {
     )*};
 }
 
-// TYPE-2. Calendar values contain only an integer. Like the other scalars,
-// they can move between frames without retaining a reference to either.
-// TYPE-17. A tenor has two integers. No connection carries one: a node keeps it.
+// TYPE-2, TYPE-17. A calendar value is one integer and a tenor two. Like the other scalars,
+// they move between frames and keep no reference to either. Only a node keeps a tenor.
 given!(scalars: (), CmpResult, bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration, Tenor);
 given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
     std::sync::Arc<dyn crate::refs::AnyKey>, std::collections::BTreeSet<(i64, u32)>);
@@ -110,10 +108,9 @@ unsafe impl<T: 'static> Part for Link<T> {}
 
 /// Checks every field of an engine type before implementing [`Stored`].
 /// For example, `registered! { [] Alarm { Self { wakes, drops } } }`.
-/// The brackets hold the generic parameters. The exhaustive match requires
-/// every variant and field, and each field must be a [`Part`].
-/// The usual form registers a whole value for moving mesh readers.
-/// In-place collections use `@checked` and supply their own snapshot.
+/// The brackets hold the generic parameters. The exhaustive match requires every
+/// variant and field, and each field must be a [`Part`]. The usual form registers a whole
+/// value for moving mesh readers. In-place collections use `@checked` and their own snapshot.
 macro_rules! registered {
     ([$($of:tt)*] $name:ty { $($fields:tt)* }) => {
         $crate::stored::registered! { @checked [$($of)*] $name { $($fields)* } }

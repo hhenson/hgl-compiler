@@ -145,7 +145,8 @@ test arrivals {
 }
 ";
 
-const PARTS: &str = "module parts
+/// What `a_window_in_a_part_takes_and_gives_arrivals` runs.
+pub(super) const PARTS: &str = "module parts
 struct Recent { prices: rolling_window<i64, 3, 1> }
 struct Kept { recent: Recent }
 fn collect(price: i64) -> rolling_window<i64, 3, 1> { when { return price } }

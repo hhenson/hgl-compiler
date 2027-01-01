@@ -174,6 +174,8 @@ fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
 fn grown(xs: list<i64>) -> list<i64> => xs
 fn quoted(quote: Quote) -> Quote { when { return quote } }
 fn pair(xs: list<i64, 2>) -> list<i64, 2> { when { return xs } }
+fn booked(book: dict<str, f64>) -> dict<str, f64> { when { return book } }
+fn priced(quotes: dict<i64, Quote>) -> i64 { when { return len(quotes) } }
 test wholes {
     let ids = {1, 2}
     assert eval kept(ids: [ids]) == [{twice(1), 1}]
@@ -182,13 +184,17 @@ test wholes {
     let quote = Quote(bid: 1.0, ask: 2.0)
     assert eval quoted(quote: [quote]) == [quote]
     eval pair(xs: [[twice(2), 7]])
+    let book: dict<str, f64> = {\"a\": 1.0}
+    assert eval booked(book: [book]) == [book]
+    let quotes: dict<i64, Quote> = {1: quote}
+    eval priced(quotes: [quotes])
 }
 ",
     );
     in_order(
         &text,
         &[
-            "SetEdit::Whole(cell0)",
+            "SetEdit::Whole(cell0.into_vec())",
             "let cell1: i64 = (||",
             "SetEdit::Whole(vec![cell1, 1])",
             "ListEdit::Whole(cell2)",
@@ -197,6 +203,9 @@ test wholes {
             "first: cell4.first.clone()",
             "(0, cell5)",
             "(0, 7)",
+            "DictEdit::Whole(cell6.into_vec())",
+            "DictEdit::Whole(cell7.into_vec())",
+            "EntriesEdit::Whole(cell8.into_",
         ],
     );
 }

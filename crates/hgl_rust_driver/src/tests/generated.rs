@@ -205,6 +205,41 @@ fn passed((status, record): (ExitCode, String)) -> String {
     record
 }
 
+/// What stops a test of the program `source` before Cargo starts: each error of the checker,
+/// or each form that the target does not write. Empty where every test can run.
+fn refused(source: &str) -> Vec<String> {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (sources, prepared) = Checked::prepare(&arguments(&file, &directory.path().join("w")));
+    let said = |found: &hgl_diagnostics::Diagnostic| {
+        format!("{}: {}", place(&sources, found.primary), found.message)
+    };
+    let report = &prepared.report;
+    let mut refused: Vec<_> = report.problems.iter().map(|p| p.message.clone()).collect();
+    let errors = report.surviving.as_slice().iter();
+    refused.extend(errors.filter(|it| it.severity == Severity::Error).map(said));
+    if let Some(program) = &prepared.program {
+        let tests = transpiled(program, &mut Diagnostics::new()).tests;
+        assert!(!tests.is_empty(), "the program has no test");
+        refused.extend(
+            tests
+                .iter()
+                .filter_map(|test| test.blocked.as_ref())
+                .map(said),
+        );
+    }
+    refused
+}
+
+/// The programs of two tests that need Cargo are in the language and have every form
+/// written. A build without Cargo's tests then says so too.
+#[test]
+fn the_programs_for_cargo_are_accepted() {
+    let said = [ordinary::NATIVES, windows::PARTS].map(refused);
+    assert!(said.iter().all(Vec::is_empty), "{said:#?}");
+}
+
 /// Holds the program `source` to `expected`, hgraph's record of it. Nor does
 /// Cargo or the compiler warn of anything.
 fn one_record_on_both_targets(source: &str, expected: &str) {
