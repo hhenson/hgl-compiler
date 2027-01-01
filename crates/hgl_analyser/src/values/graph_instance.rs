@@ -1161,6 +1161,12 @@ impl GraphDestinations {
             {
                 let fitted = typer.fit(read, &field_expected, &place);
                 resolve_contextual_tail(value, (fitted.kind, fitted.ty));
+            } else if completed
+                && infer_types
+                && report_unfit_branch(typer, value, &field_expected, false)
+            {
+                // ERR-9: the branch is reported, and the field as a whole is not.
+                value.ty = field_expected;
             } else if completed && whole(&value.ty) && value.ty != field_expected {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
@@ -1363,6 +1369,42 @@ impl GraphReturnCheck {
             }
         });
         !pending.is_empty()
+    }
+}
+
+/// GEN-1c, CTRL-10: two branches of a field can have kept structs of their own
+/// until the field settled, and its type is then that of one of them. Judges
+/// each such branch in the settled field, since the type of the whole says
+/// nothing of the others. True where one does not fit, which it reports.
+/// `apart` says that a branch beside this value has another type.
+fn report_unfit_branch(typer: &mut Typer<'_>, value: &Expr, expected: &Type, apart: bool) -> bool {
+    match &value.kind {
+        ExprKind::Block {
+            value: Some(tail),
+            returns: false,
+            ..
+        } => report_unfit_branch(typer, tail, expected, apart),
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference,
+            ..
+        } => match inference {
+            // CTRL-5: a branch that returns gives the field no value.
+            IfInference::Then => report_unfit_branch(typer, then, expected, apart),
+            IfInference::Otherwise => report_unfit_branch(typer, otherwise, expected, apart),
+            IfInference::None | IfInference::Both => {
+                let apart = apart || then.ty != otherwise.ty;
+                report_unfit_branch(typer, then, expected, apart)
+                    || report_unfit_branch(typer, otherwise, expected, apart)
+            }
+        },
+        _ if apart && whole(&value.ty) && typer.may_widen(&value.ty) => {
+            let before = typer.results.diagnostics.len();
+            typer.fit_input(value.clone(), expected, "the value of this branch");
+            typer.results.diagnostics.len() != before
+        }
+        _ => false,
     }
 }
 

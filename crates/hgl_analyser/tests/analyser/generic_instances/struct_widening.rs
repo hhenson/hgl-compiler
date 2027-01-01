@@ -133,6 +133,10 @@ impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
 abstract struct Base {{ count: i64 }}
 struct Child : Base {{}}
 struct Other : Base {{}}
+abstract struct Wide : Base {{}}
+struct Leaf : Wide {{}}
+abstract struct Unrelated {{ count: i64 }}
+struct Foreign : Unrelated {{}}
 struct Box<V> : Base {{ value: V }}
 struct Three<U> {{
     a: U
@@ -145,6 +149,7 @@ struct NullableThree<U> {{
     c: U
 }}
 const fn as_base() -> Base => Child(count: 2)
+const fn as_wide() -> Wide => Leaf(count: 2)
 const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
 const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
 
@@ -286,6 +291,43 @@ fn widened(const outcome: result<i64, error>, const flag: bool) -> i64 => wide(1
         (
             "as_base()",
             "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { n } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        // Each branch is judged in the settled field: one that fits does not
+        // hide one that has another parent.
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Other(count: n) } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { Other(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { Child(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { if n > 2 { Other(count: n) } else { Foreign(count: n) } } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_wide()",
+            "Three(a: Leaf(count: 1), b: { let n = 3\n if flag { as_wide() } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_wide()",
+            "Three(a: Leaf(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { as_wide() } }, c: chosen)",
             "type/type.mismatch",
         ),
         // GEN-2e, TYPE-14: the struct found first gives the tail its generic
