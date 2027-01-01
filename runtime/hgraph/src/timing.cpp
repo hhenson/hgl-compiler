@@ -530,10 +530,10 @@ detail::ListGrowth::Positions* detail::ListGrowth::positions(const hgraph::TSDat
     }
     if (create) {
         list_growth->begin_cycle(now);
-        return &list_growth->positions_[list.data()];
+        return &list_growth->positions_[&list.tracking()];
     }
     auto& entries = list_growth->positions_;
-    const auto found = entries.find(list.data());
+    const auto found = entries.find(&list.tracking());
     return list_growth->time_ == now && found != entries.end() ? &found->second : nullptr;
 }
 
@@ -569,11 +569,12 @@ void detail::ListGrowth::record_vacant(const hgraph::TSDataView& part, hgraph::D
         return;
     }
     list_growth->begin_cycle(now);
-    list_growth->vacant_.insert(part.data());
+    list_growth->vacant_.insert(&part.tracking());
 }
 
 bool detail::ListGrowth::was_vacant(const hgraph::TSDataView& part, hgraph::DateTime now) {
-    return list_growth != nullptr && list_growth->time_ == now && list_growth->vacant_.contains(part.data());
+    return list_growth != nullptr && list_growth->time_ == now &&
+           list_growth->vacant_.contains(&part.tracking());
 }
 
 void detail::remember_vacant(const hgraph::TSOutputView& part) {
