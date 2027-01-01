@@ -755,6 +755,10 @@ mod sealed {
 /// Writes [`Inputs`] for this tuple and every shorter one. Each pair
 /// names the type (also the view binding) and the corresponding link.
 macro_rules! inputs {
+    (@longest $($first:ident:$link:ident)*) => {
+        const _: () = assert!([$(stringify!($first)),*].len() == crate::roles::MOST_INPUTS);
+        inputs! { $($first:$link)* }
+    };
     (@mask $first:ident $($rest:ident)*) => {
         (<($($rest,)*) as Inputs>::MASK << 1) | 1
     };
@@ -812,4 +816,4 @@ macro_rules! inputs {
         $(inputs! { $($rest:$other)* })?
     };
 }
-inputs! { A:a B:b C:c D:d E:e F:f G:g H:h I:i J:j K:k L:l }
+inputs! { @longest A:a B:b C:c D:d E:e F:f G:g H:h I:i J:j K:k L:l }
