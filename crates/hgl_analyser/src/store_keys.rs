@@ -286,7 +286,7 @@ pub(crate) fn key_types(
     }: KeyUses,
     diagnostics: &mut Diagnostics,
 ) -> ReadKeys {
-    let mut uses = Vec::new();
+    let mut key_uses = Vec::new();
     for module in &program.modules {
         let bodies = module
             .declarations
@@ -311,7 +311,7 @@ pub(crate) fn key_types(
         // TIME-12 includes anonymous bodies in both statements and entry arguments.
         let mut read = |owner: Option<OwnerId>, body: &Body| {
             walk_body_calls(body, &mut |expression| {
-                uses.extend(key_use(program, owner, expression, &[]));
+                key_uses.extend(key_use(program, owner, expression, &[]));
             });
         };
         for (owner, body) in bodies {
@@ -327,24 +327,24 @@ pub(crate) fn key_types(
         // hold the body, which is kept beside the module's own.
         for direct in &module.direct_anonymous {
             walk_nested_calls(&direct.statements, &mut |expression| {
-                uses.extend(key_use(program, None, expression, &[]));
+                key_uses.extend(key_use(program, None, expression, &[]));
             });
         }
         if let Some(run) = &module.run_body {
             run.call.walk(&mut |value| {
                 visit_anonymous_bodies(value, &mut |expression| {
-                    uses.extend(key_use(program, None, expression, &[]));
+                    key_uses.extend(key_use(program, None, expression, &[]));
                 });
             });
         }
     }
     let position = positions(program);
-    uses.extend(instances);
-    uses.sort_by_cached_key(|used| {
+    key_uses.extend(instances);
+    key_uses.sort_by_cached_key(|used| {
         let made_by = used.made_by.iter().rev().map(MakingCall::at);
         written_order(&position, used.at, made_by)
     });
-    let seen: Vec<_> = (uses.iter())
+    let seen: Vec<_> = (key_uses.iter())
         .map(|used| SeenUse::of(program, used))
         .collect();
     let mut types = KeyTypes::new();
@@ -357,9 +357,9 @@ pub(crate) fn key_types(
     let mut reported = HashSet::new();
     // The uses rejected where they are declared, which no instance repeats.
     let mut declared: Vec<&KeyUse> = Vec::new();
-    for (index, found) in uses.iter().enumerate() {
+    for (index, found) in key_uses.iter().enumerate() {
         let earlier = *first.entry(found.key.as_str()).or_insert(index);
-        if uses[earlier].ty == found.ty
+        if key_uses[earlier].ty == found.ty
             || declared
                 .iter()
                 .any(|told| told.at == found.at && told.key == found.key && told.ty == found.ty)
