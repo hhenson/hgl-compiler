@@ -226,3 +226,22 @@ test missing_currency_keeps_the_amount {
     assert checked[0] == ["missing currency"]
     assert checked[1] == 250
 }
+
+# GEN-7b, GEN-16. Each side of a condition makes the use in the body known.
+/** Whether a cell went up: a count, or a value of any type that has `<`. */
+const fn went_up<T>(before: T, after: T) -> bool
+    requires T in {i64} || lt_(T, T) -> bool
+    => before < after
+
+/** The cells of an audit row as one text. */
+const fn cells_text<...Ts{2:*}>(cells: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T in {str} || convert(T) -> str }
+    => convert<str>(cells)
+
+test a_change_is_told_as_text {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert went_up(before.minor, after.minor) && went_up(before, after)
+    assert !went_up(2.5, 1.5)
+    assert cells_text(audit_cells(audit_row(before, after).cells)) == "(\"GBP\", 250)"
+}

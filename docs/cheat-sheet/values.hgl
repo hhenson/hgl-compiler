@@ -492,6 +492,38 @@ test a_computed_position {
     assert raises("value.index_out_of_range") { eval side_size(side: [2], size: [7]) }
 }
 
+# SOURCE-3, TYPE-16f: for a `yield` the position is looked up at its time, or never.
+fn later_size(const side: i64) -> list<i64, 2> {
+    yield 2us: delta<list<i64, 2>>(updated: {side: 7})
+}
+
+test a_computed_position_that_waits {
+    assert eval{length: 1us} later_size(side: 2) == []
+    assert raises("value.index_out_of_range") { eval later_size(side: 2) }
+}
+
+# TYPE-14, TYPE-16g: the null of an `i64?` is no change, and a null that was published is one.
+struct Tally {
+    count: i64?
+    seen: i64
+}
+const fn count_change(count: i64?) -> delta<i64?>? => count
+const fn published_count(count: i64?) -> delta<i64?> => delta<i64?>(value: count)
+const fn published_change(count: i64?) -> delta<i64?>? => published_count(count)
+const fn same_count(change: delta<i64?>?, count: i64?) -> bool => change == count
+fn tally(seen: i64, count: i64?) -> Tally {
+    when { return delta<Tally>(count: count, seen: seen) }
+}
+
+test a_null_and_no_change {
+    assert count_change(null) == null
+    assert count_change(4) != null
+    assert published_change(null) != null
+    assert same_count(null, null)
+    assert !same_count(delta<i64?>(), null)
+    assert eval tally(seen: [1, 2], count: [3, null]) == [Tally(count: 3, seen: 1), delta<Tally>(seen: 2)]
+}
+
 fn by_field(quote: Quote) -> i64 => quote.bid
 fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
 
@@ -1881,6 +1913,14 @@ const ROUND_LOT: LotSize = LotSize(size: 100)
 const ODD_LOT: LotSize = LotSize(size: 7)
 const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x
 
+# GEN-8, UNIT-13: a struct constant and its fields written out name one type.
+struct SizedLots<const size: LotSize> { v: i64 }
+const fn round_lots(x: SizedLots<ROUND_LOT>) -> SizedLots<LotSize(size: 100)> => x
+
+# GEN-2, GEN-13a: the rate has the type that T is given.
+struct RatedLots<T, const rate: T> { lots: T }
+const fn rated_lots(x: RatedLots<f64, 1>) -> RatedLots<f64, 1.0> => x
+
 # GEN-8c, UNIT-13: once Lot is given, the comparison says which key to take.
 const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
 const fn lot_step<const Lot: LotSize>() -> i64 =>
@@ -1892,6 +1932,8 @@ test constants_in_types {
     assert weighted_lots<true, 0.5>() == 2.0
     assert weighted_lots<false, 0.5>() == 1.0
     assert same_lots(SameLots<false>(v: 7)).v == 7
+    assert round_lots(SizedLots<ROUND_LOT>(v: 3)).v == 3
+    assert rated_lots(RatedLots<f64, 1>(lots: 2.5)).lots == 2.5
     assert lot_step<ROUND_LOT>() == 10
     assert lot_step<ODD_LOT>() == 1
 }
