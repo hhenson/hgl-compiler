@@ -72,21 +72,21 @@ fn ended(root: &SyntaxNode, name: Span, label: &GreenNode) -> Option<(SyntaxNode
 
     // `return` alone stays in its arm. The space after it goes between the
     // two arms, and the kept label runs from the name to the colon.
-    let parts = returned.green().into_owned();
+    let parts = returned.green().to_owned();
     let mut parts = parts.children().map(|part| part.to_owned());
     let keyword = parts.next()?;
     let space = parts.take_while(|part| part.as_token().is_some());
     let bare = GreenNode::new(returned.green().kind(), [keyword]);
     let arm_green = arm.green().replace_child(returned.index(), bare.into());
     let label = label.children().find_map(|part| part.into_node())?;
-    let next_green = next.green().into_owned();
+    let next_green = next.green().to_owned();
     let next_children: Vec<_> = label
         .children()
         .chain(next_green.children().skip(colon + 1))
         .map(|part| part.to_owned())
         .collect();
 
-    let switch_green = switch.green().into_owned();
+    let switch_green = switch.green().to_owned();
     let before = switch_green.children().take(arm.index());
     let after = switch_green.children().skip(next.index() + 1);
     let mut children: Vec<_> = before.map(|part| part.to_owned()).collect();
@@ -120,7 +120,7 @@ fn rebuilt(node: &SyntaxNode, edits: &[(SyntaxNode, GreenNode)]) -> GreenNode {
         rest = later;
         children.push(match child {
             NodeOrToken::Node(child) if !edits.is_empty() => rebuilt(&child, edits).into(),
-            NodeOrToken::Node(child) => child.green().into_owned().into(),
+            NodeOrToken::Node(child) => child.green().to_owned().into(),
             NodeOrToken::Token(token) => token.green().to_owned().into(),
         });
     }
