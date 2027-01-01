@@ -237,26 +237,9 @@ fn a_type_of_more_alignment_than_a_frame_fails() {
     );
 }
 
-/// Whether `$type` is `Stored`. The inherent constant is there only where it
-/// is, and hides the trait's.
-macro_rules! is_stored {
-    ($type:ty) => {{
-        trait Otherwise {
-            const STORED: bool = false;
-        }
-        impl<T> Otherwise for Is<T> {}
-        struct Is<T>(std::marker::PhantomData<T>);
-        #[expect(dead_code, reason = "used only for a type that is stored")]
-        impl<T: Stored> Is<T> {
-            const STORED: bool = true;
-        }
-        <Is<$type>>::STORED
-    }};
-}
-
 #[test]
 fn an_offset_is_not_stored() {
-    assert!(!is_stored!(Off<i64>));
+    assert!(!crate::implements!(Off<i64>: Stored));
 }
 
 // --- An offset of another layout ---
