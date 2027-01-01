@@ -44,6 +44,7 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Context, Kind, OUT, STATE};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -321,10 +322,7 @@ impl Emitter<'_> {
                 self.temporal_schema(&body.locals[item.local].ty, item.at)?;
             }
             if mixed(item, &found) {
-                self.unsupported(
-                    item.at,
-                    "an input designated whole and by a position in one node",
-                );
+                self.refuse(item.at, &reasons::MIXED_DESIGNATION);
                 return None;
             }
         }
@@ -350,7 +348,7 @@ impl Emitter<'_> {
                 ),
                 (Projection::Field(path), ty) => {
                     let Some(field) = follow::field_path_type(self.program, ty, path) else {
-                        self.unsupported(declared.at, "a designation of this child");
+                        self.refuse(declared.at, &reasons::CHILD_DESIGNATION);
                         return None;
                     };
                     let suffix: Vec<String> = path.iter().map(usize::to_string).collect();
@@ -595,7 +593,7 @@ impl Emitter<'_> {
         let namespace = runtime::NAMESPACE;
         let admitted = self.admitted_designation(&indent);
         let Some(Designation { local, path, .. }) = follow::write(signature, body, value) else {
-            self.unsupported(value.at, "a designation of this child");
+            self.refuse(value.at, &reasons::CHILD_DESIGNATION);
             return None;
         };
         match path {
@@ -620,7 +618,7 @@ impl Emitter<'_> {
                     },
                 };
                 let Some(place) = following.get(&endpoint) else {
-                    self.unsupported(value.at, "this designation");
+                    self.refuse(value.at, &reasons::UNFOLLOWED_DESIGNATION);
                     return None;
                 };
                 Some(format!(
@@ -631,7 +629,7 @@ impl Emitter<'_> {
             }
             Path::Position { extent, index } => {
                 let Some(size) = extent else {
-                    self.unsupported(value.at, "a designation of a position of a list");
+                    self.refuse(value.at, &reasons::POSITION_DESIGNATION);
                     return None;
                 };
                 let first = Place {
@@ -639,7 +637,7 @@ impl Emitter<'_> {
                     projection: Projection::Position(0),
                 };
                 let Some(base) = following.get(&first).copied() else {
-                    self.unsupported(value.at, "this designation");
+                    self.refuse(value.at, &reasons::UNFOLLOWED_DESIGNATION);
                     return None;
                 };
                 let views: Vec<String> = (0..size)
