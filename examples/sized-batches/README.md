@@ -378,6 +378,21 @@ fn weighted(values: list<f64, 2>) -> list<f64, 2> =>
     [for i in 0..<2: if i == 0 { reading_at<i>(values) * 0.5 } else { reading_at<i>(values) }]
 ```
 
+The name can size a written list too ([TYPE-10][types]). `growing_score`
+makes a `list<f64, 1>` in its first pass and a `list<f64, 2>` in its second.
+
+```hgl
+/** Score a pair: the first reading, with the mean of the first one and of both. */
+fn growing_score(values: list<f64, 2>) -> f64 {
+    var score = values[0]
+    for i in 1..<3 {
+        let batch: list<f64, i> = [for j in 0..<i: values[j]]
+        score = score + mean(batch)
+    }
+    return score
+}
+```
+
 The `reading` helper uses one module constant for the conversion policy
 in both the requirement and the call ([GEN-16][generics]).
 

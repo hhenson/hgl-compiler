@@ -801,7 +801,7 @@ fn empty_and_invalid_test_paths_are_reported_before_building() {
 
 /// TST-13, TST-14: `hgl check` leaves each rejection owner out of the
 /// program and checks its case as `hgl test` does (owner report on
-/// #1940; hgl_spec#504 asks TST-14 to say so). A case whose annotations
+/// #1940). A case whose annotations
 /// are met rejects nothing, and its errors are counted as expected;
 /// invalid metadata rejects.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]

@@ -9,11 +9,14 @@
 //! projects one (ERR-7; #2105).
 
 use hgl_analyser::core_base::supply_core;
-use hgl_analyser::{ParsedFile, analyse};
+use hgl_analyser::{Kept, ParsedFile, analyse_with};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
 use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
+
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
 
 /// Lexes, parses, analyses, lowers, and emits `files` (plus core), returning
 /// every generated module source concatenated for inspection.
@@ -38,7 +41,7 @@ fn emit_checked(files: &[(&str, &str)], check: impl FnOnce(&hgl_lower::Lowered))
         parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
     }
     parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),
         "program rejected:\n{}",
