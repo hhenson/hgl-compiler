@@ -1249,6 +1249,7 @@ const _: fn(&Program, &Module) = |program, module| {
         instance_set: _,
         deferred_uses: _,
         given_entries: _,
+        requirement_side: _,
         requirement_uses: _,
         cold_pool_reads: _,
         rejected_instances: _,
