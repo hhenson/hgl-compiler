@@ -80,7 +80,6 @@ macro_rules! given {
 // TYPE-2. Calendar values contain only an integer. Like the other scalars,
 // they can move between frames without retaining a reference to either.
 given!(scalars: (), CmpResult, bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration);
-impl<T: 'static + Send + Sync + ?Sized> crate::mesh::Moving for Box<T> {}
 given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
     std::sync::Arc<dyn crate::refs::AnyKey>);
 
@@ -98,7 +97,6 @@ unsafe impl<K: 'static + Send + Sync, V: 'static + Send + Sync> Part for ByNumbe
 unsafe impl<T: Part> Stored for Option<T> {
     const OPTIONAL: bool = true;
 }
-impl<T: Stored> crate::mesh::Moving for Option<T> {}
 // SAFETY: both fields are `Part`.
 unsafe impl<A: Part, B: Part> Part for (A, B) {}
 // SAFETY: all elements are `Part`.
