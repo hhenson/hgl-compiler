@@ -33,7 +33,7 @@ pub(super) enum Uncalled {
     Declined,
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
     /// The form of an ordinary value of `ty`, where it has one. In a node, a composite and
     /// a dictionary of some have the engine's form instead where that is another: they hold
     /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
@@ -815,7 +815,7 @@ impl Writer<'_> {
     }
 
     /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a
-    /// call of it at `at`: its path, and what `placed_call` puts after the call. `instance` is its position in the instances, and
+    /// call of it at `at`: its path, and the function as lowered. `instance` is its position in the instances, and
     /// `fits` says whether the function takes what the call gives it. The use is noted
     /// only where there is a call.
     pub(super) fn selected(
@@ -824,7 +824,7 @@ impl Writer<'_> {
         instance: Option<usize>,
         at: Location,
         fits: impl FnOnce(&Self, &Function) -> bool,
-    ) -> Result<(String, String), Uncalled> {
+    ) -> Result<(String, &'a Function), Uncalled> {
         let lowered = self.lowered;
         let instance = instance.and_then(|made| lowered.instances.at(made));
         let suffix = instance.map(|made| made.suffix.as_str());
@@ -843,7 +843,7 @@ impl Writer<'_> {
             self.names.core,
         );
         let path = self.names.path(self.module, id, instance);
-        Ok((path, self.placed_call(function, at)))
+        Ok((path, function))
     }
 
     /// EXPR-2. Bind in evaluation order and invoke in parameter order.

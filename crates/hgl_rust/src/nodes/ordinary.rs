@@ -324,7 +324,7 @@ impl Writer<'_> {
             let mut parameters = function.locals.iter().take(function.parameters);
             function.parameters == 2 && parameters.all(|given| writer.repr(&given.ty) == part)
         });
-        let (path, placed) = match selected {
+        let (path, function) = match selected {
             Ok(selected) => selected,
             Err(Uncalled::Declined) => return String::new(),
             Err(Uncalled::Unlowered) => {
@@ -337,6 +337,7 @@ impl Writer<'_> {
                 );
             }
         };
+        let placed = self.placed_call(function, at);
         let called = format!("{path}({left}.clone(), {right}.clone()){placed}?");
         if of.outcome {
             format!("({called} == {CMP}::Equivalent)")
