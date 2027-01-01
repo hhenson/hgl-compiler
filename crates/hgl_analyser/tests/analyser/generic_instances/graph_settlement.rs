@@ -1090,6 +1090,7 @@ fn invalid() -> i64 => bad(3)"#,
     );
     assert_eq!(
         checked.summary(),
+        // Only the instance knows the enum, and no list lacks a context (#5218).
         ["m.hgl:24:24 name/member.unknown TYPE-7"],
         "{}",
         checked.report
