@@ -545,11 +545,7 @@ fn settled_served(
         };
         settled.arguments[place].1 = next;
     }
-    for report in found.as_slice() {
-        if !diagnostics.as_slice().contains(report) {
-            diagnostics.emit(report.clone());
-        }
-    }
+    diagnostics.extend(found.as_slice().iter().cloned());
     (settled != *served).then_some(settled)
 }
 
@@ -1558,14 +1554,7 @@ impl<'a> Typer<'a> {
                 .and_then(|(place, ty)| fault.report(expr_at, place, ty)),
         };
         // A loop name can fail at the same source in several passes.
-        if let Some(report) = report
-            && (self.flow.pack_passes().is_empty()
-                && !self
-                    .env
-                    .program
-                    .is_field_name_argument(node.owner, node.used)
-                || !self.results.diagnostics.as_slice().contains(&report))
-        {
+        if let Some(report) = report {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown

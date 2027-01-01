@@ -217,9 +217,7 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected)
-            && !self.results.diagnostics.as_slice().contains(&report)
-        {
+        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected) {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown

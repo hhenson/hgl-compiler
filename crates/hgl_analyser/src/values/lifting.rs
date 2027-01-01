@@ -755,9 +755,7 @@ pub(super) fn report_instance_checks(
             }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
-            if !diagnostics.as_slice().contains(&here) {
-                diagnostics.emit(here);
-            }
+            diagnostics.emit(here);
         }
     }
 }
