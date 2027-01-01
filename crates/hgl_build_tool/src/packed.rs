@@ -146,6 +146,10 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         store: share.then(tempfile::tempdir).transpose()?,
         survey: survey.then(tempfile::NamedTempFile::new).transpose()?,
     };
+    #[cfg(unix)]
+    if share {
+        objects::reuse::announce(io::stdout().lock())?;
+    }
     let clock = Instant::now();
     let start = timing::now();
     let step = Step {
@@ -202,6 +206,17 @@ pub(crate) fn shares_objects() -> bool {
         && env::var_os("HGL_SDK_OBJECTS").is_none_or(|value| value != "0")
 }
 
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, at)
+}
+
+/// No test packs on Windows, as for [`children`].
+#[cfg(not(unix))]
+fn link(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 fn first_failure(first: u8, next: u8) -> u8 {
     if first == 0 { next } else { first }
 }
@@ -230,8 +245,14 @@ impl Step<'_> {
             files,
         } = *self;
         let hgl = root.join("target/debug/hgl");
-        let core = root.join("spec/hgl_core");
         let work = tempfile::tempdir()?;
+        // The generated C++ names its sources as the command line does. So
+        // Core is given by a relative path, which is the same in each run
+        // (#5595), and the command keeps a working directory of its own.
+        let core = Path::new("hgl_core");
+        if !matches!(job, Job::Harness(_)) {
+            link(&root.join("spec/hgl_core"), &work.path().join(core))?;
+        }
         let cases = work.path().join("cases.json");
         let mut command = match job {
             Job::Harness(mode) => {
@@ -260,7 +281,7 @@ impl Step<'_> {
                     .current_dir(work.path())
                     .arg("check-core")
                     .arg(&hgl)
-                    .arg(&core);
+                    .arg(core);
                 if let Some(module) = module {
                     command.args(["--only-suite", module]);
                 }
@@ -284,6 +305,8 @@ impl Step<'_> {
             .env_remove("HGL_PACKED_CXX")
             .env_remove("HGL_PACKED_OBJECTS")
             .env_remove("HGL_PACKED_OBJECT_SURVEY");
+        #[cfg(unix)]
+        objects::reuse::offer(&mut command, files.store.is_some(), root, work.path())?;
         if let Some(survey) = &files.survey {
             command.env("HGL_PACKED_OBJECT_SURVEY", survey.path());
         }
@@ -321,9 +344,17 @@ impl Step<'_> {
         if matches!(job, Job::Docs) {
             // A failed command may leave no usable report. It still finished,
             // so allow the tester to retry just the documentation.
-            let docs =
-                || -> Result<Vec<CaseResult>> { Ok(serde_json::from_slice(&fs::read(cases)?)?) };
-            match docs().and_then(|results| report_docs(&core.join("hgl"), &results, &mut out)) {
+            let docs = || -> Result<Vec<CaseResult>> {
+                let mut results: Vec<CaseResult> = serde_json::from_slice(&fs::read(cases)?)?;
+                // The command's own directory is not that of this process.
+                for result in &mut results {
+                    let file = &mut result.site.place.file;
+                    *file = work.path().join(&*file).to_string_lossy().into_owned();
+                }
+                Ok(results)
+            };
+            let directory = work.path().join(core).join("hgl");
+            match docs().and_then(|results| report_docs(&directory, &results, &mut out)) {
                 Ok(ok) => passed &= ok,
                 Err(error) => {
                     writeln!(out, "error: Core documentation: {error}")?;

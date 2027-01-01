@@ -937,7 +937,8 @@ from PCH and link steps, including across the full SDK gate.
 
 The [gate result survey](gate-results.md) covers possible reuse across landings.
 The packed SDK gate shares generated objects across programs for one
-invocation (#4228). Full nightly runs leave sharing off. Set
+invocation (#4228), and takes those of earlier runs where the tester offers
+them ([pull request checks](#pull-request-checks)). Full nightly runs leave sharing off. Set
 `HGL_SDK_OBJECTS=0` for a gate without sharing. The packed build tool
 locks each key until it can publish the object and Ninja dependency file
 together. The key covers the compiler, arguments, Apple SDK settings,
@@ -1217,6 +1218,28 @@ could omit private stores or cover only a retry.
 
 These are run-local keys. They assume fixed SDK and system headers within
 the step. No log authorizes reuse across runs. Full runs bypass the launcher.
+
+Objects of earlier runs (#5595) have a key of their own, in
+`packed/objects/reuse.rs`. On Linux a gate looks for them where
+`HGL_AI_REUSE_DIR` names a directory. The tester owns that directory and
+decides whose entries a later step sees. Without it each unit is compiled.
+
+- The key covers the command, the generated text, the compiler with `cc1plus`
+  and the assembler, and the contents of every directory the compiler
+  searches. The step's folders have fixed names in it. The precompiled
+  header is covered by what it is made of.
+- Both gates give their sources by relative paths, as `#line` repeats them in
+  the generated text. Programs that a test writes to a scratch folder have
+  another path in each run, and are compiled.
+- An object with a piece of a step folder's path in it is not kept. The
+  dependency file is kept with the fixed names and gets the folders of the
+  step that takes it. A damaged entry is a miss.
+- A test with an `HGL_NATIVE_CACHE` of its own neither takes nor keeps.
+
+The line `SDK objects of earlier runs` at the start of the log says how many
+entries were offered. `SDK units compiled: N, restored: M` counts the hits of
+both kinds, and the line after it those of earlier runs and the objects that
+were not kept.
 
 The target's progress is counted in cases: core's runtime cases, and
 later the fixture programs' tests. Each case the target does not run is
