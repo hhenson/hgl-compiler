@@ -640,9 +640,9 @@ fn language_members(ty: &Type) -> bool {
 }
 
 /// GEN-6c: a candidate keeps each modifier its operator states, a `const`
-/// and a `var` (FN-15), and may state one that its operator does not. With an
-/// endpoint it may not state `var` so: a `var` `endpoint<L>` stands only for a
-/// parameter that the operator marks (condition 5), and for another it would
+/// and a `var` (FN-15), and may state one that its operator does not. An
+/// endpoint stands only for a parameter that the operator marks `var`, as a
+/// `var` `endpoint<L>` (condition 5). For another, marked or plain, it would
 /// bind a generic parameter of the operator to the endpoint.
 fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
@@ -655,8 +655,12 @@ fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnos
                 "must keep the operator's `const` modifier"
             } else if parameter.var && !given.var {
                 "must keep the operator's `var` modifier"
-            } else if !parameter.var && given.var && matches!(given.ty, Type::Endpoint(_)) {
-                "takes an output, and the operator does not mark it `var`"
+            } else if !parameter.var && matches!(given.ty, Type::Endpoint(_)) {
+                if given.var {
+                    "takes an output, and the operator does not mark it `var`"
+                } else {
+                    "takes an endpoint, and the operator gives it a value"
+                }
             } else if matches!(
                 (&parameter.ty, &given.ty),
                 (Type::Function(expected), Type::Function(given)) if expected.value && !given.value

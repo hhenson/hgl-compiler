@@ -95,7 +95,7 @@ pub(super) struct Scope<'b> {
     pub(super) captured_fields: std::collections::BTreeMap<(usize, bool), super::graphs::Ports>,
     /// Uses of branch locals, including through wiring-time choices and
     /// every branch output (CTRL-1, CTRL-4, EXPR-7, TIME-10).
-    pub(super) demands: hgl_lower::references::RouteDemands,
+    pub(super) demands: hgl_hgraph_plan::references::RouteDemands,
     /// The names a loop binds to an entry or an element that has no whole
     /// value: each is the child's own view (TIME-9a.3).
     pub(super) shown: Vec<LocalId>,

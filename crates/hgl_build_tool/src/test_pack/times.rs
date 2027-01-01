@@ -59,7 +59,8 @@ static NAME: LazyLock<bytes::Regex> =
 
 /// The line with which a harness ends.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^test result: (?:ok|FAILED)\. ([0-9]+) passed; ([0-9]+) failed;").unwrap()
+    Regex::new(r"^test result: (?:ok|FAILED)\. ([0-9]+) passed; ([0-9]+) failed; ([0-9]+) ignored;")
+        .unwrap()
 });
 
 /// The line with which a harness begins.
@@ -185,8 +186,8 @@ struct Tests {
 struct Written {
     /// What can be a test that ran, in the order in which they ended.
     tests: Vec<Timed>,
-    /// How many lines begin as the entry of a test that passed, that failed and
-    /// that was ignored. A line of a failure message can look the same.
+    /// The most tests that can have passed, failed and been ignored. A line of a
+    /// message can look like an entry, so there can have been fewer.
     counts: [usize; 3],
 }
 
@@ -325,18 +326,20 @@ fn read(
 fn total(log: impl BufRead) -> io::Result<Option<usize>> {
     let mut total = None;
     for line in log.split(b'\n') {
-        if let Some([passed, failed]) = summary(&line?) {
+        if let Some([passed, failed, _]) = summary(&line?) {
             total = Some(passed + failed);
         }
     }
     Ok(total)
 }
 
-/// How many tests passed and failed, where the line is a harness's summary.
-fn summary(line: &[u8]) -> Option<[usize; 2]> {
+/// How many tests passed, failed and were ignored, where the line is a harness's
+/// summary.
+fn summary(line: &[u8]) -> Option<[usize; 3]> {
     let line = String::from_utf8_lossy(line);
     let found = SUMMARY.captures(&line)?;
-    Some([found[1].parse().ok()?, found[2].parse().ok()?])
+    let count = |group: usize| found[group].parse::<usize>().ok();
+    Some([count(1)?, count(2)?, count(3)?])
 }
 
 /// How many tests a harness runs, where the line is its first.
@@ -348,12 +351,19 @@ fn banner(line: &[u8]) -> Option<usize> {
 /// Read libtest's file. An ignored test has no time.
 fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Written> {
     let mut written = Written::default();
+    // Whether the lines are of a failure's message, which goes on at least to a
+    // line that can end the entry.
+    let mut message = false;
     for line in lines {
         let line = line?;
-        for (count, begin) in written.counts.iter_mut().zip(["ok ", "failed", "ignored"]) {
-            *count += usize::from(line.starts_with(begin.as_bytes()));
+        if !message {
+            for (count, begin) in written.counts.iter_mut().zip(["ok ", "failed", "ignored"]) {
+                *count += usize::from(line.starts_with(begin.as_bytes()));
+            }
+            message = line.starts_with(b"failed: ");
         }
         if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line)) {
+            message = false;
             written.tests.push(Timed {
                 name: entry[1].to_owned(),
                 time: entry[2].to_owned(),
@@ -385,7 +395,7 @@ struct Places<'a> {
     /// How many tests the first harness in it runs: the program's own.
     running: Option<usize>,
     /// The counts of its last line with text, where that is a harness's summary.
-    summary: Option<[usize; 2]>,
+    summary: Option<[usize; 3]>,
     /// Whether it begins with [`DEPRECATED`].
     warned: bool,
 }
@@ -446,11 +456,15 @@ impl<'a> Places<'a> {
         Ok(places)
     }
 
-    /// Whether the program ran all its tests to the end. A harness in a cut test
-    /// can print the last summary, also with the counts of the tests that ended
-    /// before. But then libtest's file has fewer tests than the program runs.
-    fn whole(&self, [passed, failed, ignored]: [usize; 3]) -> bool {
-        self.summary == Some([passed, failed]) && self.running == Some(passed + failed + ignored)
+    /// Whether the program ran all its tests to the end, where its file has at
+    /// most `counts`. Its summary then has as many tests as it runs, and the file
+    /// has them all. A harness in a cut test can print the last summary, also
+    /// with that number. But then the file has fewer.
+    fn whole(&self, counts: [usize; 3]) -> bool {
+        self.summary.is_some_and(|summary| {
+            self.running == Some(summary.iter().sum::<usize>())
+                && summary.iter().zip(counts).all(|(ran, most)| *ran <= most)
+        })
     }
 
     /// Where the output of tests at the end of the transcript begins, if it has
@@ -798,14 +812,16 @@ ok same <6.000s>
     #[test]
     fn a_cut_test_gives_no_result_to_the_one_before() {
         let inner = "test inner ... ok <0.001s>\n";
-        let summary = "test result: ok. 1 passed; 0 failed; finished in 0.00s\n";
+        let summary = "test result: ok. 1 passed; 0 failed; 0 ignored; finished in 0.00s\n";
         let died = format!("running 2 tests\n{inner}");
         let ended = format!("running 1 test\n{inner}{summary}");
+        // As many tests as the program itself runs.
+        let as_many = ended.replace("1 passed", "3 passed");
         // A part of the log of a harness, without its first line.
         let part = format!("child output\n{inner}");
         let split = format!("{inner}test other ... child output\nok <0.001s>\n");
         let untimed = format!("test other ... ok\n{inner}");
-        let inside = [&died, &ended, &part, &split, &untimed];
+        let inside = [&died, &ended, &as_many, &part, &split, &untimed];
         // A harness that died after the name of a test, so the result of `a`
         // stands behind that name.
         let named_last = "running 1 test\ntest inner ... ";
@@ -829,7 +845,8 @@ ok same <6.000s>
 
     /// The last test of a whole program has no cut test after it, also where its
     /// result stands behind the name of a test inside it. A test that ends the
-    /// program with libtest's code leaves no summary.
+    /// program with libtest's code leaves no summary. Lines of a failure message
+    /// that look like entries do not make the program a cut one.
     #[test]
     fn a_whole_program_has_no_cut_test() {
         let first = |time: &str| format!("running 3 tests\ntest x ... FAILED{time}\n");
@@ -838,18 +855,32 @@ ok same <6.000s>
         let time = " <0.001s>";
         let summary =
             "\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored; finished in 0.00s\n\n";
-        let results = "failed x <0.002s>\nignored y\nok a <0.001s>\n";
-        for (end, expected) in [
-            (summary, format!("{begin}{time}{middle}{summary}")),
-            ("\n", format!("{begin}{middle}{time}\n")),
+        for failed in [
+            "failed x <0.002s>",
+            "failed: first line\nignored by the fixture\nlast line x <0.002s>",
+            "failed: first line x <0.002s>\nignored by the fixture\nlast line x <0.002s>",
         ] {
-            let first_timed = first(" <0.002s>");
-            let log = format!("{first_timed}{begin}{time}{middle}{time}{end}");
-            let (plain, tests) = printed_after(true, log.as_bytes(), results);
-            assert_eq!(tests, named(&[("x", "0.002"), ("a", "0.001")]));
-            let expected = first("") + &expected;
-            assert_eq!(str::from_utf8(&plain).unwrap(), expected);
+            let results = format!("{failed}\nignored y\nok a <0.001s>\n");
+            for (end, expected) in [
+                (summary, format!("{begin}{time}{middle}{summary}")),
+                ("\n", format!("{begin}{middle}{time}\n")),
+            ] {
+                let first_timed = first(" <0.002s>");
+                let log = format!("{first_timed}{begin}{time}{middle}{time}{end}");
+                let (plain, tests) = printed_after(true, log.as_bytes(), &results);
+                assert_eq!(tests, named(&[("x", "0.002"), ("a", "0.001")]));
+                let expected = first("") + &expected;
+                assert_eq!(str::from_utf8(&plain).unwrap(), expected);
+            }
         }
+    }
+
+    /// The lines of a failure's message are no entries of their own.
+    #[test]
+    fn a_failure_message_counts_once() {
+        let results = b"failed: first line\nok b <soon>\nignored\nlast x <0.002s>\nok a <0.001s>\n";
+        let written = entries(BufRead::split(&results[..], b'\n')).unwrap();
+        assert_eq!(written.counts, [1, 1, 0]);
     }
 
     /// With several threads a child prints at any place. A test of its harness
