@@ -63,6 +63,10 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- An opening count written before a pack of fill counts that is given on,
+  `first_two_counts(10, ...counts)`. An `each` over the caller's own pack
+  states what the called function requires ([GEN-7][generics],
+  [FN-19][functions]).
 - An operator whose type pack only its result names, `opening_rows`. Its
   candidate's result gives the cells of an audit row their types
   ([GEN-6][generics], [GEN-31][generics]).

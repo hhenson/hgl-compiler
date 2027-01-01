@@ -248,6 +248,38 @@ test sink_retention {
     }
 }
 
+# FN-3, IDX-8. Equal calls of a sink in one graph are one node. The store
+# counts its runs, read a tick later.
+fn month_noted(month: i64) {
+    inject global_state
+    start {
+        if !has(global_state, "months") { put(global_state, "months", 0) }
+    }
+    when { put(global_state, "months", get<i64>(global_state, "months") + 1) }
+}
+fn months_noted(ask: bool) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "months") }
+}
+fn month_twice(day: date, ask: bool) -> i64 {
+    month_noted(day.month)
+    month_noted(day.month)
+    return months_noted(ask)
+}
+fn month_in_branch(day: date, on: bool, ask: bool) -> i64 {
+    month_noted(day.month)
+    if on { month_noted(day.month) }
+    return months_noted(ask)
+}
+
+test equal_sinks_run_once {
+    assert eval month_twice(day: [@2024-02-28, _], ask: [_, true]) == [_, 1]
+}
+
+test a_branch_has_its_own_sink {
+    assert eval month_in_branch(day: [@2024-02-28, _], on: [true, _], ask: [_, true]) == [_, 2]
+}
+
 /** The longest list so far: a `cache` is worked out again on a restart. */
 fn gathered(price: i64) -> list<i64> {
     cache seen: list<i64> = []

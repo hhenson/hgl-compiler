@@ -17,17 +17,17 @@ A group without a front-end change gains most. An analyser change still runs hal
 
 ## The key
 
-`pack-tests` makes the key after the compile, with a digest of each file's content and each path written from the workspace's root.
+`pack-tests` makes the key after the compile, with a digest of each file's content, whether the file is executable, and each path written from the workspace's root.
 
 | Part | Taken from |
 | --- | --- |
 | Sources | The dep-info that `rustc` writes for each workspace crate the program is built from. `cargo metadata` names the crates. Dep-info lists modules, `include_str!` files, what a build script generated, and the values that `env!` read |
 | Build | `Cargo.lock`, the workspace's manifest, the manifests of those crates, and the features, profile, build-script output, compiler flags, target and `rustc -vV` of the build |
-| Run-time files | The paths that the program declares (next section), and the sources and build of each program it starts, such as `hgl` |
+| Run-time files | The paths that the program declares (next section), and the sources and build of each program it starts, such as `hgl`. The execute bit counts here: `packed.rs` starts `scripts/check-hgraph-sdk.sh` directly, and the trace of an old run cannot show that the bit has gone |
 | Cases | The sorted cases of the row (below). For a test program these are the names that libtest lists. For a `core:*` job, `core:docs` included, they are the kind and place of each case that `hgl_runner::inventory` finds in the job's folder, as `inventory_problems` of `core_gate.rs` reads them |
 | The key itself | The source of the module that makes keys, so a change of the rule makes every key new |
 
-An edit of `tests/a.rs` leaves the key of `tests/b.rs` as it was. The executable's own digest is not used, because `hgl_test_paths::path!` compiles the checkout's path into it. The pack's list, `keys.json`, is an artifact beside the archive, with one **row** `{id, tier, key}` for each program and tier. The `core:*` jobs of `packed.rs` and the SDK harness have rows too. A documentation test has the sources of its library. The tester adds the **place**: the platform, the system and tool versions, the SDK, and the step's `env` from `tests.toml` without job counts. The launcher adds the **mode**, which is what it chooses itself and no `env` shows: whether the programs share compiled objects (`HGL_PACKED_CXX`, today in the gates only, `packed.rs:142`), and whether they take the packed runtime library. A pass counts only for the same key, place and mode. So a sanitized run and a plain one never share a record, nor do a gate and a full run that compiles everything. The recipe step `hgraph-sdk` writes a digest of the SDK's sorted paths and contents, since the archive's own digest changes with file times.
+An edit of `tests/a.rs` leaves the key of `tests/b.rs` as it was. The executable's own digest is not used, because `hgl_test_paths::path!` compiles the checkout's path into it. The pack's list, `keys.json`, is an artifact beside the archive, with one **row** `{id, tier, key}` for each program and tier. The `core:*` jobs of `packed.rs` and the SDK harness have rows too. A documentation test has the sources of its library. The tester adds the **place**: the platform, the system and tool versions, the SDK, and the step's `env` from `tests.toml` without job counts. The launcher adds the **mode**, which is what it chooses itself and no `env` shows: whether the programs share compiled objects (`HGL_PACKED_CXX`, today set by the gates, `packed.rs:142`, and by each changed-fixture step, that of a pull request too, for fixtures and documents, `sdk_fixtures.rs:260`; custom C++ flags or `HGL_SDK_OBJECTS=0` turn it off in both), and whether they take the packed runtime library. A pass counts only for the same key, place and mode. So a sanitized run and a plain one never share a record, nor do a gate and a full run that compiles everything. The recipe step `hgraph-sdk` writes a digest of the SDK's sorted paths and contents, since the archive's own digest changes with file times.
 
 **Whole rows.** A pass is of a whole row. The launcher reports a row as passed only if one run started it without a filter or a skip and each case of the key has exactly one result. For a `core:*` job `inventory_problems` compares the two, as it does today: no case may be missing, unexpected or there twice. Each case has passed, or in the suites fails as `unsupported_cases.toml` says, a file the job declares. A job or program whose cases cannot be listed or compared keeps its row, with `key: null`. Such a row never has a pass, so it always runs, and so does its step. `keys.json` has a row for each program and job that a step can plan: `pack-tests` fails where one is missing. Exact cases of `changed.rs`, a run with `--lists-passed` and an SDK retry of one batch report no pass, but a failure in such a part counts for the row. The SDK harness may run a row in batches: the row passes when all of them have passed in that run.
 
@@ -93,11 +93,18 @@ A step of `tests.toml` names tiers and no paths. The step that runs a test today
 | The engine files in `inert`, which become `runtime/rust/tests/**`; the other 4 runtime copies become one named list of the recipe, and a runtime test step starts when its build step made an archive | H4, C5 |
 | `GATE_CONSUMERS` and the path copies of `pr_steps.rs`; the gate half of `step_inputs.rs` | C5 |
 | `LONGEST_FIRST` (`order.rs`) | H3 |
-| The three name lists, the two names in the script, the feature `nightly` | C4 |
+| The three name lists, once each reader below takes the tiers; the two names in the script, the feature `nightly` | C4 |
 | `STATIC`, `PINS`, `--lists-passed`, `static_tests` | #5594, then C5 |
 | `selection.rs`, and the third group of `changed.rs` (unit tests of changed crates) | C6 |
 
-`changed.rs` stays for the edited tests and their files. They run first in a single change, as a front-end change makes half of the keys new. The changed-fixture steps stay too: to the key, the SDK harness is one program. Reuse of a single C++ case is a matter of [gate results](../architecture/gate-results.md) and #5595.
+`changed.rs` stays for the edited tests and their files. They run first in a single change, as a front-end change makes half of the keys new. The changed-fixture steps stay too: to the key, the SDK harness is one program. Two of their parts read `gate.txt` and `integration.txt`, so C4 moves both to the tiers before it deletes the lists:
+
+- `selected` in `sdk_fixtures.rs`. With `--landing` it leaves out the fixtures and documents that the gate runs, and so decides, also for a change of a document alone, whether the step has anything to run. It does this before the SDK is unpacked, so it needs the tiers without the SDK.
+- `every_checked_document_has_an_ignored_test` in `documents.rs`, which embeds both lists.
+
+The other readers are `check-hgraph-sdk.sh`, `pool.rs` and the check of the lists in `list_checks.rs`.
+
+Reuse of a single C++ case is a matter of [gate results](../architecture/gate-results.md) and #5595.
 
 ## Slices
 
@@ -105,10 +112,10 @@ The Ready of each slice compares the list of test names before and after, for ea
 
 | Slice | Change | Done when |
 | --- | --- | --- |
-| C1 | `keys.json`, `[package.metadata.reads]`, and the command `hgl-tests packed keys` | Tests show that an edit of a module, an embedded file, a declared file, a test's name, a feature and the lock file each change the right keys and no others; two checkouts give the same keys |
+| C1 | `keys.json`, `[package.metadata.reads]`, and the command `hgl-tests packed keys` | Tests show that an edit of a module, an embedded file, a declared file, a test's name, a feature, the lock file and a script's execute bit each change the right keys and no others; two checkouts give the same keys |
 | C2 | The trace on Linux, and no pass from a part of a row | Tests show no pass after an undeclared read, a failed probe, a child's read, a filter or a skip. The report lists the programs without a record and the time that the trace costs. The test hosts need `strace` |
 | H1 | hgl-ai: the tester stores row, place, mode, result, time and run, with the rules for a failure, and reports each row that it would have left out. It leaves none out | A pass, then a failure, then a passing retry leaves no pass, in a test |
-| C4 | Tiers, one crate at a time, `hgl_cli` last. Main and nightly run the same pack, and nightly runs each row of main as that row, with the same `env` and mode. The plain full run without shared objects stays beside it, so a night costs one more gate | The names with and without the feature are all there, on each platform, with one new name. `packed_objects_match_uncached_builds` leaves only the steps where it checked nothing. The sample and the corpus test together compare each program that the nightly run compares today |
+| C4 | Tiers, one crate at a time, `hgl_cli` last. Main and nightly run the same pack, and nightly runs each row of main as that row, with the same `env` and mode. The plain full run without shared objects stays beside it, so a night costs one more gate | The names with and without the feature are all there, on each platform, with one new name. `packed_objects_match_uncached_builds` leaves only the steps where it checked nothing. The sample and the corpus test together compare each program that the nightly run compares today. With `--landing`, the changed-fixture steps choose the same fixtures and documents as with the lists, for a change of a fixture, of a document alone and of both |
 | C3 | The launcher leaves out the rows in the tester's file `HGL_AI_PASSED_PROGRAMS` and prints `hgl-test-program-kept [id, tier, mode, key, run]` for each | A kept row counts as passed and names the run that passed it |
 | H2 | hgl-ai: the tester writes that file, checks the kept rows against it, and leaves out a whole step only if each row that the step plans has a pass it may offer, for the key, place and mode of now. One row with `key: null`, or one that is not in `keys.json`, starts the step. It offers a row only after the overlap below | Four tests. A row that has its overlap and a pass is left out of the second of two equal builds. A new row, with a pass and no overlap, runs in both and is counted. A row with its overlap and a new key runs. A `gate-core` step in which every module may be left out and `core:docs` has `key: null` starts, and runs `core:docs` alone |
 | H3 | hgl-ai: times for the order, the second run after a nightly failure, and withdrawal | A key with an input left out is withdrawn in a test |

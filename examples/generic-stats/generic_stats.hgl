@@ -264,6 +264,19 @@ test combine_two_fill_counts {
     assert combine_once(add_<i64>, 2, 3) == 5
 }
 
+# GEN-7c, FN-19. The caller states that its counts are `i64`, and the opening
+# count written before them is one too.
+const fn first_two_counts<...Cs>(counts: ...Cs) -> i64
+    requires each C in types(Cs) { C == i64 } => counts[0] + counts[1]
+
+const fn after_opening<...Cs{1:*}>(counts: ...Cs) -> i64
+    requires each C in types(Cs) { C == i64 } => first_two_counts(10, ...counts)
+
+test an_opening_count_goes_before_the_fills {
+    assert after_opening(2) == 12
+    assert after_opening(2, 3) == 12
+}
+
 # GEN-44, GEN-45, OPS-12: source identifiers have equality without an order.
 struct SourceId { label: str }
 
