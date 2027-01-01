@@ -542,9 +542,10 @@ fn the_document_steps_start_for_each_file_a_case_reads() {
 /// library's own list and not by what its script names.
 fn packed_into_libraries() -> BTreeMap<&'static str, BTreeSet<String>> {
     let hgraph = hgl_hgraph::runtime::FILES.iter();
-    // A generated workspace has two of the folders under another name.
+    // A generated workspace has three of the folders under another name.
     let rust = hgl_rust::runtime::FILES.iter().map(|(path, _)| {
         path.replacen("runtime/engine/", "runtime/rust/", 1)
+            .replacen("runtime/test_host/", "runtime/rust/test_host/", 1)
             .replacen("runtime/value_rules/", "crates/hgl_value_rules/", 1)
     });
     BTreeMap::from([

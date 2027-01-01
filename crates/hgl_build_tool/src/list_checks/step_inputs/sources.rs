@@ -84,6 +84,12 @@ const ACCOUNTED: &[(&str, &str)] = &[
 /// One without an ending only names the folder, in a message say.
 const SIFTED: &[(&str, &str, &[&str])] = &[
     (
+        // Its tests are written to a repository of their own.
+        "crates/hgl_build_tool/tests/scripts.rs",
+        "runtime/hgraph/tests",
+        &[],
+    ),
+    (
         "crates/hgl_cli/tests/rule_table.rs",
         "runtime/hgraph",
         &[".cpp", ".h"],
