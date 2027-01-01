@@ -459,7 +459,7 @@ impl<'a> Writer<'a> {
                 .raises
                 .filter(|read| read.unsettled(self.gives_result))
             {
-                return self.missing(read.at, crate::graphs::RAISING_DEFAULT);
+                return self.missing(read.at, crate::reasons::RAISING_DEFAULT.text);
             }
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
@@ -474,7 +474,9 @@ impl<'a> Writer<'a> {
         let noted = self
             .piece
             .calls(self.lowered, self.names.core, self.module, (module, at));
-        noted.map_err(|what| self.decline(at, what)).is_ok()
+        noted
+            .map_err(|reason| self.decline(at, reason.text))
+            .is_ok()
     }
 
     /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a

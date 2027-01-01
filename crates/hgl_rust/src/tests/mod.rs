@@ -707,6 +707,37 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
     );
 }
 
+/// A refusal of `graphs.rs` carries its name in the catalogue, and the text is that of the
+/// name with its detail in place. One in free text has no name yet.
+#[test]
+fn graph_refusals_carry_the_name_of_their_reason() {
+    let source = "module m
+fn apply(callback: fn(i64) -> i64, x: i64) -> i64 => callback(x)
+fn wait(x: i64, const again: bool) -> i64 {
+    while again { }
+    return x
+}
+fn implicit(x: i64, const opt: i64?) -> i64 => x
+";
+    let named = lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect::<Vec<_>>()
+    });
+    let named: Vec<_> = named.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(
+        named,
+        [
+            (None, "2: the callable parameter `callback` of `apply`"),
+            (Some("WHILE_LOOP"), "4: a `while` loop in a graph"),
+            (Some("VALUE_TYPE"), "7: the type `i64?`"),
+        ]
+    );
+}
+
 /// TST-3, TST-4 and TST-10: tests name the first unsupported statement.
 #[test]
 fn test_refusals_name_the_statement() {

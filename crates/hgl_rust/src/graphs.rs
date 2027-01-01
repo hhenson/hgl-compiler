@@ -42,7 +42,7 @@ use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
 use crate::nodes::Cycle;
 use crate::program::place;
-use crate::{TARGET, codes};
+use crate::{TARGET, codes, reasons};
 
 mod branches;
 mod captures;
@@ -108,12 +108,12 @@ impl Piece {
         core: Option<usize>,
         own: usize,
         (module, at): (usize, Location),
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), &'static Reason> {
         if module == own || core == Some(module) {
             return Ok(());
         }
         if core == Some(own) {
-            return Err("a core specialization that calls back into the program");
+            return Err(&reasons::CORE_CALLS_BACK);
         }
         let mut files = lowered.program.modules[own].files.iter();
         let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
@@ -168,14 +168,10 @@ pub(crate) fn unsupported(at: Location, what: impl Display) -> Diagnostic {
     diagnostic
 }
 
-/// The report of what lowering does not express, with the issue it names.
+/// The report of a named refusal, of lowering or of this target, with the issue it names.
 pub(crate) fn refused(at: Location, reason: &Reason, detail: Option<&str>) -> Diagnostic {
     reason.report(TARGET, codes::UNSUPPORTED, at, reason.form(detail))
 }
-
-/// ERR-5. What is said of a default that [`hgl_lower::code::DefaultRead`] does not settle.
-pub(crate) const RAISING_DEFAULT: &str =
-    "a default that can raise a failure, where a function that gives a `result` is called or calls";
 
 /// The engine’s shared string representation (TYPE-1).
 pub(crate) const STR: &str = "::hgl_engine::types::Str";
@@ -373,7 +369,7 @@ impl<'a> Writer<'a> {
         let declared = &unit.declarations[declaration];
         // FN-20: they are checked where the graph is built.
         if let Some(line) = unit.expectations[declaration].lines.first() {
-            self.decline(line.at, "an `expect` line");
+            self.decline_for(line.at, &reasons::EXPECT_LINE, None);
         }
         let Detail::Callable(signature) = &unit.details[declaration] else {
             unreachable!("a graph has a callable signature");
@@ -461,6 +457,13 @@ impl<'a> Writer<'a> {
         broken.get_or_insert_with(|| unsupported(at, what));
     }
 
+    /// The same for a refusal of the catalogue ([`crate::reasons`]), with `detail` where
+    /// its text has a place for it.
+    fn decline_for(&mut self, at: Location, reason: &'static Reason, detail: Option<&str>) {
+        let broken = &mut self.piece.reach.broken;
+        broken.get_or_insert_with(|| refused(at, reason, detail));
+    }
+
     /// Declines what lowering does not express.
     fn refuse(&mut self, unwritten: &Unwritten) {
         let detail = unwritten.parameter.as_deref();
@@ -475,7 +478,7 @@ impl<'a> Writer<'a> {
     /// The Rust of a value's type.
     fn scalar(&mut self, ty: &Type, at: Location) -> &'static str {
         scalar_type(ty).unwrap_or_else(|| {
-            self.decline(at, format!("the type `{ty}`"));
+            self.decline_for(at, &reasons::VALUE_TYPE, Some(&ty.to_string()));
             "()"
         })
     }
@@ -577,7 +580,7 @@ impl<'a> Writer<'a> {
     /// One step of a statement at `at`.
     fn step(&mut self, step: &Step, at: Location, depth: usize, ends: bool) -> String {
         if let Some(site) = self.mesh_ask(step) {
-            self.piece.reach.broken = Some(unsupported(site, "a mesh ask"));
+            self.piece.reach.broken = Some(refused(site, &reasons::MESH_ASK, None));
             return String::new();
         }
         if let Some(temp) = step.temp() {
@@ -793,7 +796,10 @@ impl<'a> Writer<'a> {
                 other: None,
                 ..
             } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
-            Wired::Capture { .. } => "a `capture` in this place",
+            Wired::Capture { .. } => {
+                self.decline_for(wire.at, &reasons::CAPTURE_PLACE, None);
+                return String::new();
+            }
             structural => match self.structural(structural, wire.at) {
                 Ok(made) => return made,
                 Err(what) => what,
@@ -882,17 +888,19 @@ impl<'a> Writer<'a> {
         let noted = self
             .piece
             .calls(self.lowered, self.names.core, self.module, (module, at));
-        noted.map_err(|what| self.decline(at, what)).is_ok()
+        noted
+            .map_err(|reason| self.decline_for(at, reason, None))
+            .is_ok()
     }
 
     /// SET-1, MAP-10: the connection of the keys that the one dictionary of `call` has.
     fn key_set(&mut self, call: &Call, at: Location) -> String {
         let [input] = call.inputs.as_slice() else {
-            self.decline(at, "this call of `keys`");
+            self.decline_for(at, &reasons::KEYS_CALL, None);
             return String::new();
         };
         if !input.reads.is_empty() || !call.publishes.is_empty() {
-            self.decline(at, "a call of `keys` that reads what its connection holds");
+            self.decline_for(at, &reasons::KEYS_READ, None);
             return String::new();
         }
         match &input.from {
@@ -916,7 +924,7 @@ impl<'a> Writer<'a> {
     ) -> String {
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
-            self.decline(at, "a call that reads what its connections hold");
+            self.decline_for(at, &reasons::CALL_READ, None);
         }
         let mut before = String::new();
         let mut arguments = vec![String::new(); call.inputs.len()];
@@ -993,7 +1001,7 @@ impl<'a> Writer<'a> {
     fn lifted(&mut self, lifted: &Lifted, at: Location) -> String {
         let call = &lifted.call;
         let Some((module, declaration)) = call.callee.declaration() else {
-            self.decline(at, "an anonymous function over connections");
+            self.decline_for(at, &reasons::LIFTED_ANONYMOUS, None);
             return String::new();
         };
         let program = self.lowered.program;
@@ -1058,7 +1066,8 @@ impl<'a> Writer<'a> {
                 Err(option) => {
                     let suffix =
                         option.map_or_else(String::new, |option| format!(" with {option}"));
-                    self.decline(at, format_args!("the lifted call of `{name}`{suffix}"));
+                    let called = format!("`{name}`{suffix}");
+                    self.decline_for(at, &reasons::LIFTED_CALL, Some(&called));
                     return String::new();
                 }
             },
@@ -1085,10 +1094,7 @@ impl<'a> Writer<'a> {
         let result = self.scalar(signature.result.as_ref().unwrap(), at);
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
-            self.decline(
-                at,
-                format!("the lifted call of `{name}`, which reads what its connections hold"),
-            );
+            self.decline_for(at, &reasons::LIFTED_READ, Some(name));
         }
         // EXPR-2, ERR-9: the first refusal follows the written arguments.
         // Keep the connections in parameter order for the native body.
@@ -1096,7 +1102,7 @@ impl<'a> Writer<'a> {
         let mut connections = Vec::with_capacity(call.inputs.len());
         for (slot, input) in order {
             let Some(parameter) = signature.parameters.get(slot) else {
-                self.decline(at, format!("the lifted call of `{name}`"));
+                self.decline_for(at, &reasons::LIFTED_CALL, Some(&format!("`{name}`")));
                 return String::new();
             };
             let from = match &input.from {
@@ -1119,26 +1125,17 @@ impl<'a> Writer<'a> {
             };
             // The entries of `admits` are in the order of the arguments written.
             let admits = input.written.and_then(|written| lifted.admits.get(written));
+            let input = format!("`{}` of the lifted call of `{name}`", parameter.name);
             match admits {
                 Some(Some(admits)) => {
                     // FN-11: these nodes take required scalar inputs directly.
-                    let reason = if admits.fallback.is_some() {
-                        Some("with a fallback value".to_string())
+                    if admits.fallback.is_some() {
+                        self.decline_for(at, &reasons::INPUT_FALLBACK, Some(&input));
                     } else if admits.holds_back {
-                        Some("that can hold back the call".to_string())
+                        self.decline_for(at, &reasons::INPUT_HOLDS_BACK, Some(&input));
                     } else if scalar_type(&admits.input) != Some(ty) {
-                        Some(format!("with connection type `{}`", admits.input))
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = reason {
-                        self.decline(
-                            at,
-                            format!(
-                                "the input `{}` of the lifted call of `{name}` {reason}",
-                                parameter.name
-                            ),
-                        );
+                        let input = format!("{input} with connection type `{}`", admits.input);
+                        self.decline_for(at, &reasons::INPUT_TYPE, Some(&input));
                     }
                     connections.push((
                         slot,
@@ -1157,20 +1154,12 @@ impl<'a> Writer<'a> {
                         from,
                     });
                 }
-                Some(None) => self.decline(
-                    at,
-                    format!(
-                        "the additional constant argument `{}` of the lifted call of `{name}`",
-                        parameter.name
-                    ),
-                ),
-                None => self.decline(
-                    at,
-                    format!(
-                        "the implicit argument `{}` of the lifted call of `{name}`",
-                        parameter.name
-                    ),
-                ),
+                Some(None) => {
+                    self.decline_for(at, &reasons::SECOND_CONSTANT, Some(&input));
+                }
+                None => {
+                    self.decline_for(at, &reasons::IMPLICIT_ARGUMENT, Some(&input));
+                }
             }
         }
         connections.sort_by_key(|(slot, _)| *slot);
@@ -1191,7 +1180,7 @@ impl<'a> Writer<'a> {
     fn fallback(&mut self, operand: &Operand, at: Location, expected: Option<&str>) -> String {
         if let Some((locals, value)) = operand.lowered_default(self.lowered) {
             if let Some(read) = operand.default_read().filter(|read| read.unsettled(false)) {
-                self.decline(read.at, RAISING_DEFAULT);
+                self.decline_for(read.at, &reasons::RAISING_DEFAULT, None);
                 return String::new();
             }
             let piece = crate::nodes::expression(
@@ -1245,7 +1234,7 @@ impl<'a> Writer<'a> {
         match operand {
             // ERR-7. Only its two connections are read, and each where it is named.
             Operand::Local { local, .. } if self.captured.contains(local) => {
-                self.decline(at, "a `capture` read in a function written in place");
+                self.decline_for(at, &reasons::CAPTURE_READ, None);
                 String::new()
             }
             // A struct's connection can be read again after this use.
@@ -1295,11 +1284,11 @@ impl<'a> Writer<'a> {
             }
             Operand::Null { .. } => {
                 // UNIT-8: lowering supplies null for an omitted nullable argument.
-                self.decline(at, "an omitted nullable argument supplied as `null`");
+                self.decline_for(at, &reasons::NULL_ARGUMENT, None);
                 String::new()
             }
             Operand::Input { .. } => {
-                self.decline(at, "a run input without a supplied argument");
+                self.decline_for(at, &reasons::RUN_INPUT, None);
                 String::new()
             }
         }
@@ -1318,11 +1307,11 @@ impl<'a> Writer<'a> {
             }
             Some(Simple::Local(local)) => self.locals[local].clone(),
             Some(Simple::Null) => {
-                self.decline(at, "a `null` value");
+                self.decline_for(at, &reasons::NULL_VALUE, None);
                 String::new()
             }
             None => {
-                self.decline(at, "an ordinary value that is no literal and no local");
+                self.decline_for(at, &reasons::ORDINARY_VALUE, None);
                 String::new()
             }
         }
@@ -1333,23 +1322,21 @@ impl<'a> Writer<'a> {
     /// loop ends a value-returning function's body (FN-3, CTRL-5), so a
     /// trailing `;` keeps Rust from taking the loop's `()` as the result.
     fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
-        let what = match (&each.over, each.names.as_slice(), &each.entry) {
+        let reason = match (&each.over, each.names.as_slice(), &each.entry) {
             // EXPR-17: a comprehension collects connections even over a range.
             (Over::Range { lower, upper }, [name], Some(entry)) => {
                 return self.comprehension(each, (lower, upper), *name, entry, depth);
             }
-            (_, _, Some(_)) => "a list comprehension over a collection in a graph",
-            (Over::While(_), _, _) => "a `while` loop in a graph",
-            (Over::Positions { .. } | Over::Children { .. }, _, _) => {
-                "a `for` loop over a list connection in a graph"
-            }
-            (Over::Values(_), _, _) => "a `for` loop over an ordinary collection in a graph",
+            (_, _, Some(_)) => &reasons::COMPREHENSION_COLLECTION,
+            (Over::While(_), _, _) => &reasons::WHILE_LOOP,
+            (Over::Positions { .. } | Over::Children { .. }, _, _) => &reasons::FOR_CONNECTION,
+            (Over::Values(_), _, _) => &reasons::FOR_COLLECTION,
             (Over::Range { lower, upper }, [name], _) => {
                 return self.range((lower, upper), *name, &each.pass, depth, ends);
             }
-            (Over::Range { .. }, _, _) => "a range `for` loop without a single binding",
+            (Over::Range { .. }, _, _) => &reasons::RANGE_BINDING,
         };
-        self.decline(each.at, what);
+        self.decline_for(each.at, reason, None);
         String::new()
     }
 

@@ -193,6 +193,9 @@ pub struct Diagnostic {
     /// The unwritten form for a local target.unsupported diagnostic, before
     /// it is formatted for display.
     pub unsupported_form: Option<Box<str>>,
+    /// The name of that refusal in its catalogue, for example `MESH_ASK`.
+    /// `None` where the writer still refuses in free text.
+    pub unsupported_reason: Option<&'static str>,
     /// Whether the manifest that lacks an entry for a library is the project's
     /// own (LIB-12). Advice for the project then applies. It is false where a
     /// library's manifest lacks one.
@@ -224,6 +227,7 @@ impl Diagnostic {
             primary,
             message: message.into(),
             unsupported_form: None,
+            unsupported_reason: None,
             project_lacks_entry: false,
             rule: None,
             notes: Vec::new(),

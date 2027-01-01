@@ -54,6 +54,7 @@ impl Reason {
         let message = format!("the {target} target does not write {form} yet");
         let mut diagnostic = local(unsupported, message);
         diagnostic.unsupported_form = Some(form.into());
+        diagnostic.unsupported_reason = Some(self.name);
         match self.issue {
             Some(issue) => diagnostic.with_note(format!("tracked by {ISSUES}/{issue}")),
             None => diagnostic,
