@@ -132,7 +132,6 @@ test handlers_use_them {
 # GEN-3, GEN-8c, OPS-12, UNIT-8: what is compared while the program is compiled has the
 # answer of the `compare_` that it selects: in a generic argument with the default of an
 # option that is left out, and in a `requires` (#5750).
-# `assert ONE == FIRST` belongs here too, once hgl-rust writes it (#5308, #5914).
 struct Ranked {
     label: str
     rank: i64

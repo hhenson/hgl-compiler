@@ -138,6 +138,38 @@ impl Drop for WitnessAllowance<'_> {
 }
 
 impl Program {
+    /// GEN-7b, condition 2, GEN-7c, condition 2: reads `side` in place of the
+    /// `requires` of its owner, or the whole `requires` again for `None`. The
+    /// caller puts that back when the side has been judged.
+    pub fn assume_side(&self, side: Option<crate::program_tables::SourceUse>) {
+        self.requirement_side.replace(side);
+    }
+
+    /// The side by which the body of `owner` is judged, where one is
+    /// ([`Program::assume_side`]).
+    pub fn assumed_side(
+        &self,
+        owner: crate::body::OwnerId,
+    ) -> Option<crate::program_tables::SourceUse> {
+        let side = self.requirement_side.borrow();
+        side.as_ref().filter(|side| side.owner == owner).cloned()
+    }
+
+    /// GEN-10: has the entries of `given` there while a requirement of them is
+    /// read, each by its pack and its key. Gives what
+    /// [`Self::take_entries_back`] takes.
+    pub fn give_entries(&self, given: Vec<(Location, crate::types::ConstantValue)>) -> usize {
+        let mut entries = self.given_entries.borrow_mut();
+        let outer = entries.len();
+        entries.extend(given);
+        outer
+    }
+
+    /// Takes back what [`Self::give_entries`] gave.
+    pub fn take_entries_back(&self, outer: usize) {
+        self.given_entries.borrow_mut().truncate(outer);
+    }
+
     /// GEN-17: whether the operator being read is given the entry of `pack` at
     /// `key` ([`Program::given_entries`]).
     pub fn gives_entry(&self, pack: Location, key: &crate::types::ConstantValue) -> bool {
@@ -396,6 +428,10 @@ pub struct Program {
     /// being read is given. An instance that reads the operator has them, so
     /// what an `each` over the pack states holds of them in that reading.
     pub given_entries: std::cell::RefCell<Vec<(Location, crate::types::ConstantValue)>>,
+    /// GEN-7b, GEN-7c: the one side of an `||` by which the body being read is
+    /// judged, as a `requires` of its declaration that states that side alone
+    /// ([`Program::assume_side`]). `None` where the whole `requires` is read.
+    pub(crate) requirement_side: std::cell::RefCell<Option<crate::program_tables::SourceUse>>,
     /// What the reading of each body says of the requirements its
     /// declaration states (GEN-16i).
     pub requirement_uses: Table<HashMap<OwnerId, crate::program_tables::RequirementUses>>,
@@ -1240,6 +1276,7 @@ const _: fn(&Program, &Module) = |program, module| {
         instance_set: _,
         deferred_uses: _,
         given_entries: _,
+        requirement_side: _,
         requirement_uses: _,
         cold_pool_reads: _,
         rejected_instances: _,
