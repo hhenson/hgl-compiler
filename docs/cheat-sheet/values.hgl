@@ -448,13 +448,13 @@ test nullable_collection_children {
 # TYPE-9, TIME-9: each position of a list of optional quotes has its own null.
 fn first_ask(quotes: list<Quote?>) -> i64 => quotes[0].ask
 fn first_of_two(quotes: list<Quote?, 2>) -> i64 => quotes[0].ask
-fn quotes_complete(quotes: list<Quote?, 2>) -> bool { when { return all_valid(quotes) } }
+fn quotes_complete(quotes: list<Quote?>) -> bool { when { return all_valid(quotes) } }
 
 test optional_quotes_in_a_list {
     let quote = Quote(bid: 1, ask: 3)
     assert eval first_ask(quotes: [[quote, null], [null, quote], [quote]]) == [3, _, 3]
     assert eval first_of_two(quotes: [[quote, null], [null, quote], [quote, quote]]) == [3, _, 3]
-    assert eval quotes_complete(quotes: [[quote, null]]) == [true]
+    assert eval quotes_complete(quotes: [[], [null], [quote, null]]) == [true, true, true]
 }
 
 # TIME-9: a published null leaves the field connection invalid.

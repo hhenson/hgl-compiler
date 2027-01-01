@@ -101,8 +101,8 @@ pub(super) fn fixed_list(ty: &Type) -> bool {
 /// list through the part's own form (TYPE-9; endpoints.h, `whole` and
 /// `publisher`): a scalar or an enum, which publishes whole, a nullable
 /// one, a window, a list of such parts, and a struct or a tuple whose form the
-/// `structs` family writes, a bundle (structs.h), or a nullable of one
-/// ([`super::nullables::with_parts`]). The part's form is the
+/// `structs` family writes, a bundle (structs.h), or a nullable of one that
+/// the `nullables` family writes as `null_or`. The part's form is the
 /// dispatch point's to give, asked of its own family.
 fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
     match ty {
@@ -129,8 +129,12 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
                 kind: NamedKind::Struct,
                 ..
             } => {
-                super::nullables::with_parts(emitter, ty)
-                    && emitter.temporal_schema_of(ty).is_some()
+                // TIME-9a: that of an abstract struct is one endpoint held
+                // whole, `TS`, which no list position is written as yet.
+                let mark = format!("::{}::null_or<", runtime::NAMESPACE);
+                emitter
+                    .temporal_schema_of(ty)
+                    .is_some_and(|schema| schema.starts_with(&mark))
             }
             _ => false,
         },

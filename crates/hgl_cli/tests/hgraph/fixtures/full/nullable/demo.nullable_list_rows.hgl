@@ -47,7 +47,9 @@ fn growing_ask(rows: list<Quote?>) -> i64 => rows[0].ask
 fn fixed_absent(rows: list<Quote?, 2>) -> bool { when valid(rows[0]) { return rows[0] == null } }
 fn growing_absent(rows: list<Quote?>) -> bool { when valid(rows[0]) { return rows[0] == null } }
 
-test fixed_rows {
+# The two shapes differ in the type of a delta and in their sizes, and every reader
+# gives the same of both.
+test fixed_and_growing_rows {
     let rows = eval fixed(rows: [
         [Quote(bid: 1, ask: 3), Quote(bid: 10, ask: 30)],
         delta<list<Quote?, 2>>(updated: {0: delta<Quote?>()}),
@@ -70,24 +72,8 @@ test fixed_rows {
         [Quote(bid: 2, ask: 4), Quote(bid: 10, ask: 30)],
     ]
     assert eval fixed_again(rows: rows) == rows
-    assert eval fixed_state(rows: rows) == [
-        (true, true, true, true, true),
-        (true, true, false, false, true),
-        (false, false, false, false, true),
-        (true, false, false, true, true),
-        (true, true, true, true, true),
-        (false, false, false, false, true),
-        (true, false, true, false, true),
-        (true, true, true, true, true),
-    ]
-    assert eval fixed_lifted(rows: rows) == [3, -1, -1, _, 4, -1, _, 4]
-    assert eval fixed_hook(rows: rows) == [3, _, _, 4, 4, _, _, 4]
-    assert eval fixed_ask(rows: rows) == [3, _, _, 4, _, _, _, 4]
-    assert eval fixed_absent(rows: rows) == [false, true, _, false, false, _, false, false]
-}
 
-test growing_rows {
-    let rows = eval growing(rows: [
+    let grown = eval growing(rows: [
         [Quote(bid: 1, ask: 3), Quote(bid: 10, ask: 30)],
         delta<list<Quote?>>(updated: {0: delta<Quote?>()}),
         delta<list<Quote?>>(removed: {0,}),
@@ -97,7 +83,7 @@ test growing_rows {
         delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
         delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(ask: 4))}),
     ])
-    assert rows == [
+    assert grown == [
         [Quote(bid: 1, ask: 3), Quote(bid: 10, ask: 30)],
         delta<list<Quote?>>(updated: {0: delta<Quote?>()}),
         delta<list<Quote?>>(removed: {0,}),
@@ -107,8 +93,10 @@ test growing_rows {
         delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
         [Quote(bid: 2, ask: 4), Quote(bid: 10, ask: 30)],
     ]
-    assert eval growing_again(rows: rows) == rows
-    assert eval growing_state(rows: rows) == [
+    assert eval growing_again(rows: grown) == grown
+
+    let states = eval fixed_state(rows: rows)
+    assert states == [
         (true, true, true, true, true),
         (true, true, false, false, true),
         (false, false, false, false, true),
@@ -118,10 +106,19 @@ test growing_rows {
         (true, false, true, false, true),
         (true, true, true, true, true),
     ]
-    assert eval growing_lifted(rows: rows) == [3, -1, -1, _, 4, -1, _, 4]
-    assert eval growing_hook(rows: rows) == [3, _, _, 4, 4, _, _, 4]
-    assert eval growing_ask(rows: rows) == [3, _, _, 4, _, _, _, 4]
-    assert eval growing_absent(rows: rows) == [false, true, _, false, false, _, false, false]
+    assert eval growing_state(rows: grown) == states
+    let lifted = eval fixed_lifted(rows: rows)
+    assert lifted == [3, -1, -1, _, 4, -1, _, 4]
+    assert eval growing_lifted(rows: grown) == lifted
+    let hooked = eval fixed_hook(rows: rows)
+    assert hooked == [3, _, _, 4, 4, _, _, 4]
+    assert eval growing_hook(rows: grown) == hooked
+    let asks = eval fixed_ask(rows: rows)
+    assert asks == [3, _, _, 4, _, _, _, 4]
+    assert eval growing_ask(rows: grown) == asks
+    let absent = eval fixed_absent(rows: rows)
+    assert absent == [false, true, _, false, false, _, false, false]
+    assert eval growing_absent(rows: grown) == absent
 }
 
 # TIME-1, TIME-9: a null and a position with no value read the same in the whole list.
@@ -207,4 +204,4 @@ test nullable_parts_of_other_values {
     ]) == [[(1, 2), null], [null, null]]
 }
 
-# eval-run: compiler, 6 tests: A nullable struct or tuple as a position of a fixed or growing list (#1604)
+# eval-run: compiler, 5 tests: A nullable struct or tuple as a position of a fixed or growing list (#1604)
