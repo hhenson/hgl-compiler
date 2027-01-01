@@ -1746,7 +1746,14 @@ mod tests {
             let cut = format!("@@ -{} +{line},0 @@\n", line + 1);
             for (hunk, writes) in [(edit, true), (cut, false)] {
                 let files = changed_files(path.as_bytes(), &source, |_| Ok(hunk.clone().into()))?;
-                pack_cases_for_diff(&tree, &source, &pack, &written(path.as_bytes()), &files, 0)?;
+                pack_cases_for_diff(
+                    &tree,
+                    &source,
+                    &pack,
+                    &surviving(path.as_bytes()),
+                    &files,
+                    0,
+                )?;
                 let Plan::Compared {
                     cases,
                     ignored_edits,
