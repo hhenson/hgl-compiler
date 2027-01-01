@@ -32,8 +32,9 @@ use hgl_lower::wire::{
     Capture, CaptureInput, CaptureSource, Operand, Read, ReadKind, Unwritten, Wire,
 };
 
+use super::ordinary::BOOL;
 use super::structs::{Projection, holds_window, struct_of};
-use super::{STR, Writer, indent, scalar_type, single_type};
+use super::{Writer, indent, single_type};
 use crate::collections::Keyed;
 use crate::composites::{Shape, failure_type, nullable_scalar, port_type};
 use crate::names;
@@ -91,7 +92,7 @@ impl Writer<'_> {
         let restart = match &capture.restart {
             None => "true".to_owned(),
             Some(option) => {
-                let from = self.operand(option, at);
+                let from = self.bound(option, &BOOL, at);
                 let option = name(capture.inputs.len());
                 let _ = writeln!(text, "{tab}let {option} = {from};");
                 option
@@ -100,7 +101,7 @@ impl Writer<'_> {
         // EXPR-2. Each argument is taken once, in the order written.
         for (slot, input) in capture.inputs.iter().enumerate() {
             let from = match &input.from {
-                Ok(from) => self.operand(from, input.at),
+                Ok(from) => self.bound(from, &input.ty, input.at),
                 Err(unwritten) => {
                     self.refuse(unwritten);
                     return String::new();
@@ -109,7 +110,7 @@ impl Writer<'_> {
             // A literal alone would be of Rust's `i32`.
             let ty = match input.source {
                 CaptureSource::Configuration(_) => {
-                    format!(": {}", self.scalar(&input.ty, input.at))
+                    format!(": {}", self.setting_type(&input.ty, input.at))
                 }
                 CaptureSource::Constant | CaptureSource::Connection => String::new(),
             };
@@ -165,7 +166,7 @@ impl Writer<'_> {
             let owned = if connection {
                 struct_of(&input.ty).is_some()
             } else {
-                scalar_type(&input.ty) == Some(STR)
+                self.owned(&input.ty)
             };
             inputs.push(if owned { name + ".clone()" } else { name });
         }
