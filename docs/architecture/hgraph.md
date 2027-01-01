@@ -1541,6 +1541,13 @@ of it in real time (`hglrt_integration_tests`), apart from the unit tests. It
 marks `output_flush` too, a process for each stream that `write` flushes
 (OUT-2).
 
+On a pull request, `runtime-changed` (`macos-runtime-changed` on macOS) builds
+the library with the files `runtime/hgraph/tests/*_tests.cpp` that the change
+adds or edits, and `runtime-changed-test` runs their cases. CMake takes the files
+as `HGLRT_TEST_FILES` and refuses one that no test program has. Without a base to
+compare with, or where the change only removes such files, every test is built.
+A change to the library or to a test header alone is first built on main.
+
 The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest
 established framework, one header. An installed doctest is used, or its
