@@ -433,13 +433,13 @@ const fn as_base() -> Base => Child(count: 2)
 const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
 const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
 
-fn wide<T>(const input: T, const held: i64?, const flag: bool) -> i64 {{
+fn wide<T>(const input: T, const flag: bool, const held: i64?) -> i64 {{
     let chosen = if predicate(input) {{ {chosen} }}
     let made = Three(a: {first}, b: {field}, c: chosen)
     return 0
 }}
 
-fn widened(const held: i64?, const flag: bool) -> i64 => wide(1, held, flag)"#
+fn widened(const flag: bool, const held: i64?) -> i64 => wide(1, flag, held)"#
         ));
         assert_eq!(checked.summary(), NONE, "{field}: {}", checked.report);
         let instance = instance_called_by(&checked, body(&checked, "widened"));
