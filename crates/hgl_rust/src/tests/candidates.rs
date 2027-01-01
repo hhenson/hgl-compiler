@@ -23,11 +23,14 @@ fn uses(output: &Output, name: &str, used: &str) -> bool {
     made.unwrap().uses.iter().any(|name| name == used)
 }
 
-/// What each test is blocked by.
-fn blocked(output: &Output) -> Vec<Option<&str>> {
+/// The tests that are blocked, each by its name and the form that is not written.
+fn blocked(output: &Output) -> Vec<(&str, Option<&str>)> {
     let tests = output.tests.iter();
     tests
-        .map(|test| test.blocked.as_ref()?.unsupported_form.as_deref())
+        .filter_map(|test| {
+            let report = test.blocked.as_ref()?;
+            Some((&*test.name, report.unsupported_form.as_deref()))
+        })
         .collect()
 }
 
@@ -76,7 +79,8 @@ fn a_candidate_of_a_module_that_is_not_imported() {
     ];
     let (output, said) = written(&files);
     assert_eq!(said, [""; 0]);
-    assert_eq!(blocked(&output), [None; 4]);
+    assert_eq!(output.tests.len(), 4);
+    assert_eq!(blocked(&output), [("", None); 0]);
     assert!(uses(&output, "lower", "grades") && !uses(&output, "grades", "lower"));
     holds(krate(&output, "lower"), &["::grades::score(wiring, x"]);
 
@@ -87,7 +91,8 @@ test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }
 ";
     let (output, _) = written(&[("lower.hgl", LOWER), ("grades.hgl", &more)]);
     let back = "a specialization that calls back into a crate that uses its own";
-    assert_eq!(blocked(&output), [None, None, None, Some(back)]);
+    assert_eq!(output.tests.len(), 4);
+    assert_eq!(blocked(&output), [("near", Some(back))]);
 }
 
 /// FN-17: a candidate that is given a function is refused by its own name.

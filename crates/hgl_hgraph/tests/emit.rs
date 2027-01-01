@@ -65,6 +65,8 @@ mod dictionaries;
 mod dispatch;
 #[path = "emit/elements.rs"]
 mod elements;
+#[path = "emit/enum_names.rs"]
+mod enum_names;
 #[path = "emit/expectations.rs"]
 mod expectations;
 // `macro_use` lets the modules below call the macro that this one defines.
