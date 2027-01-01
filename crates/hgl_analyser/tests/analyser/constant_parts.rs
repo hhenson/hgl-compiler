@@ -2049,6 +2049,12 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
         .replace("wide<chosen(X)>", "wide<{chosen(X): 1, -1: 2}>");
     assert_eq!(found(&keys), ["30 type/dict.duplicate_key"]);
     assert_eq!(found(&keys.replace("x == x", "x != x")), [""; 0]);
+    // EXPR-9, ERR-1: so can it repeat a set's member, which is one fault too.
+    let members = keys
+        .replace("dict<i64, i64>", "set<i64>")
+        .replace("{chosen(X): 1, -1: 2}", "{chosen(X), -1}");
+    assert_eq!(found(&members), ["30 type/set.duplicate_member"]);
+    assert_eq!(found(&members.replace("x == x", "x != x")), [""; 0]);
     let boxes = "impl const fn compare_(lhs: Box<str>, rhs: Box<str>) -> CmpResult => .equivalent";
     // GEN-2, GEN-6: a mismatched constructor supplies no applicable candidate.
     let lists = "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .unordered";

@@ -1339,6 +1339,7 @@ impl<'a> Typer<'a> {
                             value,
                         }));
                     } else {
+                        let mut reported = false;
                         if let Argument::Constant(constant) = argument
                             && let Some(node) = sources[position]
                         {
@@ -1348,6 +1349,7 @@ impl<'a> Typer<'a> {
                             if self.computed_argument_fits(node, constant, slot) {
                                 self.report_unvalued_argument(node, constant, slot, *at);
                             } else {
+                                reported = true;
                                 faulty = true;
                             }
                         }
@@ -1364,7 +1366,9 @@ impl<'a> Typer<'a> {
                                     &self.constants,
                                     super::part_equalities::compare_constants,
                                 );
-                                if read.evaluation_failed() {
+                                // EXPR-9, ERR-1: a key that the selected value
+                                // repeats was reported above, and also fails here.
+                                if read.evaluation_failed() && !reported {
                                     faulty = true;
                                     let place = format!("`{}`", generic.name);
                                     self.results
