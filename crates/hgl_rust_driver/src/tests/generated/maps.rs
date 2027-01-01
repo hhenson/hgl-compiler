@@ -267,6 +267,29 @@ fn a_branch_takes_a_captured_let() {
     record(directory.path(), &[("review.branch_lets.hgl", source)]);
 }
 
+/// The tests of the pricing example that its README says run on both targets.
+const PRICED: [&str; 4] = [
+    "one_skew_moves_every_instrument",
+    "an_instrument_without_a_skew_keeps_its_mid",
+    "each_request_has_the_next_number",
+    "a_zero_price_gives_no_count",
+];
+
+/// The pricing example checks, and the target writes those tests. This needs no Cargo, so it
+/// runs with a change that breaks the example (#5400).
+#[test]
+fn the_pricing_example_is_written_as_its_readme_says() {
+    let example = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/pricing");
+    let waiting = unwritten(&example.join("pricing.hgl"));
+    let mut waiting = waiting.unwrap_or_else(|text| panic!("{text}"));
+    // Other tests of the file may still wait for this target.
+    waiting.retain(|(test, _)| {
+        let name = test.strip_prefix("examples.pricing::");
+        name.is_some_and(|name| PRICED.contains(&name))
+    });
+    assert_eq!(waiting, Vec::new());
+}
+
 /// What its README says of the pricing example runs on both targets: the prices of `map`,
 /// a source that counts (SOURCE-1) and a division that `capture` takes (ERR-7).
 #[test]
@@ -277,12 +300,7 @@ fn the_pricing_example_runs_what_its_readme_says() {
     let directory = scratch();
     // Other tests of the file may still wait for this target.
     let (_, record) = ran(directory.path(), &[("pricing.hgl", &source)]);
-    for name in [
-        "one_skew_moves_every_instrument",
-        "an_instrument_without_a_skew_keeps_its_mid",
-        "each_request_has_the_next_number",
-        "a_zero_price_gives_no_count",
-    ] {
+    for name in PRICED {
         let test = format!("test examples.pricing::{name}\n");
         let (_, ours) = record.split_once(&test).unwrap();
         let ours = ours.split("test ").next().unwrap();

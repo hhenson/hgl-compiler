@@ -220,6 +220,51 @@ fn ends_uncaught(
     assert_eq!(record, expected);
 }
 
+/// What keeps the tests of the program at `root` from being built: the error is what its
+/// check reports, and else there is the name of each test that the target does not write,
+/// with the reason. It needs no Cargo.
+fn unwritten(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let (sources, prepared) = Checked::prepare(&arguments(root, root));
+    let Some(program) = prepared.program else {
+        let problems = prepared.report.problems.iter();
+        let mut text: String = problems
+            .map(|problem| format!("{}\n", problem.message))
+            .collect();
+        let surviving = &prepared.report.surviving;
+        text.push_str(&hgl_diagnostics::render::to_string(&sources, surviving));
+        return Err(text);
+    };
+    let output = transpiled(&program, &mut Diagnostics::new());
+    let blocked = output.tests.iter().filter_map(|test| {
+        let outcome = CaseOutcome::blocked(test.blocked.as_ref()?, &sources);
+        Some((test.identity(), said(&outcome).to_owned()))
+    });
+    Ok(blocked.collect())
+}
+
+/// The fixtures with a record of hgraph check, and the target writes each of their tests.
+/// The tests that build them need Cargo and run on main alone (#5400). This one runs with
+/// a change that breaks a fixture.
+#[test]
+fn the_record_fixtures_are_written_whole() {
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens");
+    let files = fs::read_dir(goldens).unwrap();
+    let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
+    files.retain(|file| {
+        file.extension().is_some_and(|of| of == "hgl") && file.with_extension("txt").exists()
+    });
+    files.sort();
+    assert!(!files.is_empty());
+    let mut problems = Vec::new();
+    for file in files {
+        match unwritten(&file) {
+            Ok(tests) => problems.extend(tests.into_iter().map(|(_, reason)| reason)),
+            Err(text) => problems.push(text),
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// Builds the seven record fixtures in one workspace, with one crate per
 /// module. Each module's complete record is checked against its own golden.
 #[test]
@@ -924,12 +969,9 @@ test siblings { assert eval many([7]) == [7] }
     assert_eq!(outcomes[1], CaseOutcome::Passed);
 }
 
-/// FN-20, ERR-17.3. A lifted value function fails at its call, and the report names the
-/// condition and its line. So does the conversion of a part of a text (FMT-5).
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn a_lifted_expect_reports_the_condition() {
-    let source = r#"module m
+/// A lifted value function with a condition of its own, and one that makes text of a part
+/// that has one.
+const LIFTED_EXPECT: &str = r#"module m
 const fn positive(x: i64) -> i64
     expect x > 0 raises "numeric.out_of_range"
 { return x }
@@ -944,9 +986,24 @@ const fn listed(x: Lot) -> str =>
 fn h(x: Lot) -> str => listed(x)
 test bad_part { eval h([Lot(size: 0)]) }
 "#;
+
+/// FN-12, FN-20. The target writes both calls.
+#[test]
+fn a_lifted_expect_is_written() {
     let directory = scratch();
     let file = directory.path().join("m.hgl");
-    fs::write(&file, source).unwrap();
+    fs::write(&file, LIFTED_EXPECT).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// FN-20, ERR-17.3. A lifted value function fails at its call, and the report names the
+/// condition and its line. So does the conversion of a part of a text (FMT-5).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_lifted_expect_reports_the_condition() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, LIFTED_EXPECT).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
     assert_eq!(outcomes.len(), 2);
     for (outcome, [call, written, declared]) in outcomes.iter().zip([

@@ -203,24 +203,37 @@ fn reasons_group_names_and_types() {
     );
 }
 
-/// Read the expected passes and reject duplicate case identities.
-fn passing_cases() -> BTreeSet<String> {
+/// Read the expected passes and, apart, the cases whose trace core has to correct. Reject
+/// duplicate case identities, also between the two.
+fn listed_cases() -> (BTreeSet<String>, BTreeSet<String>) {
     let list: toml::Table = LIST.parse().unwrap();
-    let mut expected = BTreeSet::new();
-    for case in list["passing"].as_array().unwrap() {
-        let name = case.as_str().unwrap();
-        assert!(expected.insert(name.to_owned()), "duplicate entry: {name}");
+    let mut seen = BTreeSet::new();
+    let mut names = |cases: &toml::Value| {
+        let mut listed = BTreeSet::new();
+        for case in cases.as_array().unwrap() {
+            let name = case.as_str().unwrap();
+            assert!(seen.insert(name.to_owned()), "duplicate entry: {name}");
+            listed.insert(name.to_owned());
+        }
+        listed
+    };
+    let passing = names(&list["passing"]);
+    let mut different = BTreeSet::new();
+    for cases in list["differences"].as_table().unwrap().values() {
+        different.extend(names(cases));
     }
-    expected
+    (passing, different)
 }
 
 #[test]
 fn the_passing_cases_list_has_unique_names() {
-    assert!(!passing_cases().is_empty(), "passing_cases.toml is empty");
+    let (passing, _) = listed_cases();
+    assert!(!passing.is_empty(), "passing_cases.toml is empty");
 }
 
-/// TST-15: a failed case always fails the check. For cases not run, only
-/// the loss of a previous pass fails it. Reasons can change with a core pin.
+/// TST-15: a failed case fails the check, but for one listed with the issue that corrects
+/// its trace in core. For cases not run, only the loss of a previous pass fails it. Reasons
+/// can change with a core pin.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn core_cases_that_pass() {
@@ -263,7 +276,9 @@ fn core_cases_that_pass() {
 
 /// Holds the outcomes of each pack to the list of the cases that pass.
 fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
+    let (expected, different) = listed_cases();
     let mut passed = BTreeSet::new();
+    let mut differed = BTreeSet::new();
     let mut problems = Vec::new();
     let mut reasons = BTreeMap::<String, usize>::new();
     // Why each case was not run, for the report of one that is lost.
@@ -280,6 +295,10 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
                 CaseOutcome::Passed => {
                     passes += 1;
                     assert!(passed.insert(name.clone()), "duplicate pass: {name}");
+                }
+                CaseOutcome::Difference(_) if different.contains(&name) => {
+                    failed += 1;
+                    differed.insert(name);
                 }
                 CaseOutcome::Failed(detail)
                 | CaseOutcome::Missing(detail)
@@ -315,7 +334,11 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
         fs::write(path, &table).unwrap();
     }
 
-    let expected = passing_cases();
+    for name in different.difference(&differed) {
+        problems.push(format!(
+            "its trace no longer differs, take off passing_cases.toml: {name}"
+        ));
+    }
     for name in expected.difference(&passed) {
         let why = skips
             .get(name)
