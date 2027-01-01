@@ -858,6 +858,7 @@ impl<'a> Printer<'a> {
 
     fn selector(&self, line: &mut Line, selector: &Selector) -> String {
         match selector {
+            Selector::Payload => "payload".to_string(),
             Selector::Member {
                 save_parent,
                 index,

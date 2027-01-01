@@ -834,7 +834,8 @@ impl Emitter<'_> {
     ) -> String {
         // TYPE-14, CTRL-2: a widened port can still have a non-nullable
         // producer. Give the switch a terminal of its own type (hgraph#2189).
-        let port = if result.is_some_and(|ty| matches!(ty.omission_removed(), Type::Nullable(_))) {
+        // A nullable with parts is never widened (`struct_widening`).
+        let port = if result.is_some_and(super::nullables::entry) {
             format!("::hglrt::selected_child_result({wiring}, {port})")
         } else if result.is_some_and(|ty| holds_dictionary(self.program, ty)) {
             // SET-1, CTRL-2: the branch before it may have left keys.
@@ -1256,14 +1257,7 @@ impl<'a> Printer<'a> {
             Wired::Made { ty, parts, .. } => Some(self.made(emitter, scope, at, ty, parts)),
             Wired::Read {
                 of, reads, other, ..
-            } => match super::given::held_cast(scope, of) {
-                // EXPR-34.9: a `let` that holds a cast is the connection
-                // itself where a null test proves it.
-                Some(cast) if matches!(reads.as_slice(), [read] if read.kind == wire::ReadKind::Present) => {
-                    Some(format!("{cast}.value()"))
-                }
-                _ => emitter.read_step(scope, self, of, reads, other.as_ref()),
-            },
+            } => emitter.read_step(scope, self, of, reads, other.as_ref()),
             Wired::Lifted { lifted, .. } => {
                 emitter.lifted_step(scope, self, at, lifted, wire.sequenced)
             }

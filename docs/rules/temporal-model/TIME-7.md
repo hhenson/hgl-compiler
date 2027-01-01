@@ -2,6 +2,8 @@
 
 analyser: partial
 
+- Left for #2417: a direct return of a compound input forwards its delta under TIME-1 and TIME-7. The pinned Core case `quote_without_admission` still expects a whole-read diagnostic and moves with the coordinated Core change (hgl_core#726). The nodes cheat sheet uses explicit `delta_value`.
+
 - After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
   A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.
 - For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).
@@ -26,8 +28,9 @@ lowering: partial
 
 hgraph: partial
 
+- A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
-- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole, `return book`, is refused, as hgraph would give no arrival. Its change, `return delta_value(book)`, is published (#2417).
+- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. A direct input of the result type, `return book` or `out = book`, passes on its delta (#5171). Other forwarding cases remain under #2417.
 - Left: compute one net change for the remaining output shapes (END-5, #2026: A3 a struct, a tuple, a fixed list and a dictionary's entry that is one; A4 an unsized list, a window and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).

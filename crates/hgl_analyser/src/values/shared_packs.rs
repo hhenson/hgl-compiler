@@ -3808,11 +3808,17 @@ impl Typer<'_> {
                 }
             }
             (Type::Dict { key, value }, Some(_)) => {
+                let before = self.results.diagnostics.len();
                 for entry in &entries {
                     if let [k, v] = written_entries(entry).as_slice() {
                         self.report_missing_context(k, key, given, (from, inside));
                         self.report_missing_context(v, value, given, (from, inside));
                     }
+                }
+                // EXPR-9, GEN-7a: a sibling may supply context while
+                // ruling out an entry even before the pack settles.
+                if undecided && !inside && self.results.diagnostics.len() == before {
+                    self.report_two_types(&node, place, given, from);
                 }
             }
             (Type::Result { value, error }, _) => {
@@ -4114,7 +4120,12 @@ impl Typer<'_> {
         let own = self.own_parts_of(node, place, given);
         self.report_without_context(node, from, |report| {
             let parts = own.structs.iter().chain(&own.entries).chain(&own.conflicts);
-            is_two_types(report) && parts.clone().any(within(report))
+            // TYPE-14: a null given a non-nullable sibling's place
+            // reports at the literal, before EXPR-5 fits the tuple.
+            (is_two_types(report)
+                || report.rule == Some("TYPE-14")
+                    && report.code == Code::Catalogued(codes::TYPE_MISMATCH))
+                && parts.clone().any(within(report))
         });
     }
 

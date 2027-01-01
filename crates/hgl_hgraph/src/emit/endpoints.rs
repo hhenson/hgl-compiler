@@ -25,8 +25,8 @@
 //! `windows` family's. Any other `all_valid`, and `modified([])` read as a
 //! value elsewhere, are not written yet, and are reported.
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Local, Stmt};
-use hgl_analyser::{DeclarationKind, Detail, Injectable, Program, Type};
+use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Hook, Local, LocalId, Raise, Stmt};
+use hgl_analyser::{DeclarationKind, Detail, Injectable, LocalKind, Program, Type};
 use hgl_lower::endpoints::{self, Declared, Read, Root, Selector, bound_local};
 pub(super) use hgl_lower::endpoints::{constant_path, key_before_parent};
 use hgl_lower::types::is_nullable;
@@ -101,6 +101,21 @@ pub(super) fn pool(program: &Program, ty: &Type) -> bool {
 /// The endpoints' family.
 pub(super) struct Endpoints;
 
+/// What a path to a child does with a null held by a nullable on the way
+/// (TIME-9).
+#[derive(Clone, Copy)]
+enum Nulls {
+    /// The child's value is read, which the null fails (`value.null`).
+    Fail,
+    /// The child is an endpoint, and is not valid.
+    Pass,
+    /// A binding of the child, whose use says which (END-8, ERR-14).
+    AsUsed,
+}
+
+/// The parameter of a bound child's selector that says a value is read.
+const READS: &str = "reads_";
+
 impl Emitter<'_> {
     /// The typed locator passed to a value helper that captures a
     /// bound child (ERR-14, FN-14). A copy still refers to the same endpoint.
@@ -114,19 +129,30 @@ impl Emitter<'_> {
         Some(format!("::{}::BoundChild<{schema}>", runtime::NAMESPACE))
     }
 
-    /// The view chosen by an ERR-14 read or metadata operation. At a
-    /// bound endpoint the arguments have already been captured.
+    /// The view of a child whose value is read (ERR-14). At a bound endpoint
+    /// the arguments have already been captured. A null held by a nullable on
+    /// the way to it fails the read (TIME-9, ERR-12).
     pub(super) fn read_endpoint_view(
         &mut self,
         scope: &mut Scope,
         endpoint: &Expr,
     ) -> Option<String> {
         let at = self.source_location(endpoint.at);
-        self.endpoint_view(scope, endpoint, &mut None, &at)
+        self.endpoint_view(scope, endpoint, Nulls::Fail, &mut None, &at)
+    }
+
+    /// The view of a child that an endpoint operation asks, which reads no
+    /// value: a null held on the way leaves the child invalid (TIME-9).
+    pub(super) fn asked_endpoint_view(
+        &mut self,
+        scope: &mut Scope,
+        endpoint: &Expr,
+    ) -> Option<String> {
+        let at = self.source_location(endpoint.at);
+        self.endpoint_view(scope, endpoint, Nulls::Pass, &mut None, &at)
     }
 
     /// `invalidate` of `place`, a part of the node's `out` (END-11).
-    /// Nullable composite places need the child-bearing representation in #1605.
     pub(super) fn invalidated_part(&mut self, scope: &mut Scope, place: &Expr) -> String {
         let Some(path) = self.part_path(scope, place) else {
             return self.missing(place.at, "`invalidate` of a dictionary's entry");
@@ -146,11 +172,11 @@ impl Emitter<'_> {
         if self.role(root) != Role::Out {
             return None;
         }
-        path.steps
-            .into_iter()
+        path.places()
             .map(|step| match step.part()? {
                 Selector::Field(member) => Some(member.to_string()),
                 Selector::Index(index) => Some(self.expression(scope, index)),
+                Selector::Payload(_) => None,
             })
             .collect()
     }
@@ -162,11 +188,16 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         endpoint: &Expr,
+        nulls: Nulls,
         captures: &mut Option<Vec<String>>,
         where_: &str,
     ) -> Option<String> {
         let path = endpoints::read_path(endpoint)?;
-        self.endpoint_steps(scope, path, captures, where_)
+        // TYPE-9, TIME-9a: what is held whole has no endpoint of a part.
+        if path.through_nullable() && part_of_payload(self, scope, endpoint) {
+            return None;
+        }
+        self.endpoint_steps(scope, path, nulls, captures, where_)
     }
 
     /// EXPR-2, IDX-2: write the last selection around its parent. A named
@@ -175,24 +206,50 @@ impl Emitter<'_> {
         &mut self,
         scope: &mut Scope,
         mut path: endpoints::Path<'_>,
+        nulls: Nulls,
         captures: &mut Option<Vec<String>>,
         where_: &str,
     ) -> Option<String> {
         let Some(step) = path.steps.pop() else {
             return match path.root {
                 Root::Local(local) => self.view(&scope.body.locals, local),
+                // TIME-9: a null on the way to it fails a read of its value.
+                Root::Bound(local) if matches!(nulls, Nulls::Fail) && takes_reads(scope, local) => {
+                    Some(format!("{}({where_}, true)", scope.local(local)))
+                }
+                Root::Bound(local)
+                    if matches!(nulls, Nulls::AsUsed) && takes_reads(scope, local) =>
+                {
+                    Some(format!("{}({where_}, {READS})", scope.local(local)))
+                }
                 Root::Bound(local) => Some(format!("{}({where_})", scope.local(local))),
             };
         };
         let lib = runtime::NAMESPACE;
         let read = step.read()?;
         match read {
+            Read::Payload(raise) => {
+                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
+                Some(match (nulls, raise) {
+                    (Nulls::Pass, _) | (_, None) => format!("::{lib}::held_view({parent})"),
+                    (Nulls::AsUsed, Some(raise)) => {
+                        let returns = raise == Raise::Return;
+                        format!("::{lib}::used_view<{returns}>({parent}, {READS}, {where_})")
+                    }
+                    (Nulls::Fail, Some(Raise::Return)) => {
+                        format!("::{lib}::propagate_non_null_view({parent})")
+                    }
+                    (Nulls::Fail, Some(_)) => {
+                        format!("::{lib}::non_null_view({parent}, {where_})")
+                    }
+                })
+            }
             Read::Field(member) => {
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                 Some(format!("::{lib}::child<{member}>({parent})"))
             }
             Read::Tuple(position) => {
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                 Some(format!("::{lib}::child<{position}>({parent})"))
             }
             Read::Position(index) | Read::Key(index) => {
@@ -213,14 +270,14 @@ impl Emitter<'_> {
                     if let Some(names) = captures {
                         scope.before.push(declaration);
                         names.push(selected.clone());
-                        let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                        let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                         return Some(select(&parent, &selected));
                     }
-                    let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                    let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                     let view = select(&parent, &selected);
                     return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
                 }
-                let parent = self.endpoint_steps(scope, path, captures, where_)?;
+                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                 let index_code = self.expression(scope, index);
                 if let Some(captures) = captures {
                     let held = temporary("selector", self.temporary());
@@ -231,7 +288,7 @@ impl Emitter<'_> {
                     return Some(select(&parent, &held));
                 }
                 // EXPR-2: the parent is written first here.
-                if self.held_read(step.base, index) {
+                if self.held_read(scope, step.base, index) {
                     let held = temporary("parent", self.temporary());
                     let selected = temporary("selector", self.temporary());
                     let view = select(&held, &selected);
@@ -252,6 +309,14 @@ fn bound_root(scope: &Scope, local: usize) -> Option<usize> {
         .into_iter()
         .find(|&(held, _)| held == local)
         .map(|(_, root)| root)
+}
+
+/// Whether the selector of the bound child `local` is told that a value is read
+/// (TIME-9): one bound through a nullable, and each that a value helper
+/// captured, which cannot say how its caller bound it (FN-14, `BoundChild`).
+fn takes_reads(scope: &Scope, local: LocalId) -> bool {
+    scope.null_bound.contains(&local)
+        || matches!(scope.body.locals[local].kind, LocalKind::Parameter)
 }
 
 /// Resolve an input or `out` by role before following the declared path (TIME-9).
@@ -293,7 +358,7 @@ impl Family for Endpoints {
                 ))
             }
             ExprKind::ChildEndpointOf(child) if bound_local(child).is_some() => {
-                let view = emitter.read_endpoint_view(scope, child)?;
+                let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 Some(view)
             }
@@ -317,7 +382,7 @@ impl Family for Endpoints {
                 }
             }
             ExprKind::ChildEndpoint { operation, child } => {
-                let view = emitter.read_endpoint_view(scope, child)?;
+                let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 let native = operation.name();
                 if *operation == EndpointOperation::DeltaValue {
@@ -462,7 +527,7 @@ impl Family for Endpoints {
             // `delta_value` takes a `result`.
             ExprKind::CheckedDelta(read) => match &read.kind {
                 ExprKind::ChildEndpoint { child, .. } => {
-                    let view = emitter.read_endpoint_view(scope, child)?;
+                    let view = emitter.asked_endpoint_view(scope, child)?;
                     scope.acted = true;
                     Some(emitter.checked_delta(scope, child, &view))
                 }
@@ -532,7 +597,19 @@ impl Family for Endpoints {
             let name = scope.local(*local);
             let mut captures = Some(Vec::new());
             let at = temporary("read_at", emitter.temporary());
-            if let Some(view) = emitter.endpoint_view(scope, child, &mut captures, &at) {
+            // TIME-9: one of a nullable is asked, or read, where it is used.
+            let nullable = endpoints::path(child).is_some_and(|path| {
+                path.through_nullable()
+                    || matches!(path.root, Root::Bound(of) if takes_reads(scope, of))
+            });
+            let reads = if nullable {
+                scope.null_bound.insert(*local);
+                format!(", [[maybe_unused]] bool {READS} = false")
+            } else {
+                String::new()
+            };
+            let view = emitter.endpoint_view(scope, child, Nulls::AsUsed, &mut captures, &at);
+            if let Some(view) = view {
                 let captured = captures.expect("a binding records its selectors");
                 let captures = if captured.is_empty() {
                     "&".to_string()
@@ -541,7 +618,7 @@ impl Family for Endpoints {
                 };
                 let indent = INDENT.repeat(depth);
                 text.push_str(&format!(
-                    "{indent}const auto {name} = [{captures}]([[maybe_unused]] ::std::source_location {at}) {{ return {view}; }};\n"
+                    "{indent}const auto {name} = [{captures}]([[maybe_unused]] ::std::source_location {at}{reads}) {{ return {view}; }};\n"
                 ));
             } else {
                 emitter.unsupported(child.at, "this child endpoint binding");

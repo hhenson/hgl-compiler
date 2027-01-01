@@ -21,8 +21,9 @@ env = { CARGO_TERM_COLOR = "never", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native
 [release]
 paths = ["docs/releases"]
 steps = [
-    "test-full", "sdk-full", "sdk-sanitize-full",
-    "macos-sdk-full", "macos-sdk-sanitize-full", "macos-core-cases-sanitize",
+    "test-full", "sdk-full", "sdk-integration-full", "sdk-sanitize-full",
+    "macos-sdk-full", "macos-sdk-integration-full", "macos-sdk-sanitize-full", "macos-core-cases-sanitize",
+    "sdk-release-runtime", "macos-sdk-release-runtime",
 ]
 
 # --- The checks of hand-kept counts and lists ---
@@ -96,7 +97,8 @@ parallel_safe = true
 memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
-# The launcher runs a case per job (#4635), and the analyser's deadline checks alone.
+# The launcher batches exact analyser cases by harness (#5143).
+# The analyser's deadline checks run alone.
 # It budgets three minutes from relocation. Leave time to unpack
 # and stop a case at the deadline.
 time = "10m"
@@ -329,10 +331,11 @@ time = "210m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
+# The serial integration step proves the other half of the nightly and release SDK lists.
 [[step]]
 name = "sdk-full"
 on = ["nightly", "release"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full-parallel"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
 cargo_group = "sdk"
@@ -341,6 +344,22 @@ memory_per_job_mib = 1280
 job_budget_mib = 15360
 memcap_gb = 20 # #2975
 time = "210m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
+
+# Exercise the ordinary runtime install with a poisoned header path in isolation.
+[[step]]
+name = "sdk-release-runtime"
+on = ["nightly", "release"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk release-runtime"
+platforms = ["linux"]
+env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20 # #2975
+time = "30m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
@@ -360,8 +379,8 @@ parser = "cargo"
 needs = ["step:check-lists", "step:gate-core", "sdk:hgraph-deps", "tool:g++-15", "tool:tar"]
 
 [[step]]
-name = "sdk-integration-nightly"
-on = ["nightly"]
+name = "sdk-integration-full"
+on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
 platforms = ["linux"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib", HGL_CPP_FLAGS = "" }
@@ -472,10 +491,11 @@ time = "150m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
+# The serial integration step proves the other half of the nightly and release SDK lists.
 [[step]]
 name = "macos-sdk-full"
 on = ["nightly", "release"]
-run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full"
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed run target/debug/hgl_build_tool packed-sdk full-parallel"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
 cargo_group = "sdk"
@@ -484,6 +504,22 @@ memory_per_job_mib = 1280
 job_budget_mib = 15360
 memcap_gb = 20
 time = "150m"
+parser = "cargo"
+needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
+
+# Exercise the ordinary runtime install with a poisoned header path in isolation.
+[[step]]
+name = "macos-sdk-release-runtime"
+on = ["nightly", "release"]
+run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk release-runtime"
+platforms = ["macos"]
+env = { CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }
+cargo_group = "sdk"
+parallel_safe = true
+memory_per_job_mib = 1280
+job_budget_mib = 15360
+memcap_gb = 20
+time = "30m"
 parser = "cargo"
 needs = ["step:check-lists", "sdk:hgraph-deps", "tool:tar"]
 
@@ -503,8 +539,8 @@ parser = "cargo"
 needs = ["step:check-lists", "step:macos-gate-core", "sdk:hgraph-deps", "tool:tar"]
 
 [[step]]
-name = "macos-sdk-integration-nightly"
-on = ["nightly"]
+name = "macos-sdk-integration-full"
+on = ["nightly", "release"]
 run = "tar -xf artifacts/hgraph-sdk/hgraph-sdk.tar && tar -xf artifacts/test-programs/test-programs.tar.gz && ./with-sdk ./hgl-tests packed sdk integration"
 platforms = ["macos"]
 env = { HGL_AI_RETRY_PROGRAMS = "1", CC = "clang", CXX = "clang++", MACOSX_DEPLOYMENT_TARGET = "26.0", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", HGL_CPP_FLAGS = "", HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-sdk" }

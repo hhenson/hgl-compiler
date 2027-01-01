@@ -33,6 +33,17 @@ fn node(result: &str, body: &str) -> String {
     )
 }
 
+/// TIME-7. Read the bid before the ask has ever been written.
+#[test]
+fn a_read_between_field_writes_uses_the_output_child() {
+    let cpp = unit(&node("Quote", "out.bid = 1.0\nout.ask = out.bid + 1.0"));
+    assert!(
+        cpp.contains("::hglrt::checked_whole(::hglrt::child<0>(out_))"),
+        "{cpp}"
+    );
+    assert!(!cpp.contains("checked_whole(out_)"), "{cpp}");
+}
+
 /// TIME-7, END-11: a write is held against what was invalidated by its own
 /// path, a fixed-list position known here among it: one written out, by a
 /// constant's name, or from the end (EXPR-7).
@@ -176,15 +187,15 @@ fn a_node_that_invalidates_nothing_asks_nothing() {
     }
 }
 
-/// TIME-7, TYPE-16i, TYPE-16c: a delta that takes a field from a nullable
-/// struct, or gives some positions of a nullable tuple, is reported where a part
-/// of `out` is given it, as where all of `out` is (`losses`).
+/// TIME-7, TYPE-16i, TYPE-16c (#1605): a delta that takes a field from a nullable
+/// struct, or gives some positions of a nullable tuple, is written where a part
+/// of `out` is given it, as where all of `out` is.
 ///
 /// The analyser takes no delta at such a place yet (EXPR-5), so the program
 /// gives each place a whole value, and the test exchanges it for the delta that
 /// the node before it returns.
 #[test]
-fn a_delta_that_the_target_does_not_write_is_reported_at_a_part_of_out() {
+fn a_delta_of_a_nullable_is_written_at_a_part_of_out() {
     let source = "module m\n\
         struct Pair { a: i64 = 1\n    b: i64 = 2 }\n\
         struct Own { note: Pair?\n    plain: Pair }\n\
@@ -244,13 +255,5 @@ fn a_delta_that_the_target_does_not_write_is_reported_at_a_part_of_out() {
             format!("{line} {}", diagnostic.message)
         })
         .collect();
-    assert_eq!(
-        reported,
-        [
-            "6 the hgraph target does not write a delta that removes a field, inside `Pair?` yet",
-            "9 the hgraph target does not write a delta that removes a field, inside `Own` yet",
-            "12 the hgraph target does not write a delta that removes a field, inside `Own` yet",
-            "15 the hgraph target does not write a delta published to `tuple<i64, i64>?` yet",
-        ]
-    );
+    assert!(reported.is_empty(), "{reported:?}");
 }

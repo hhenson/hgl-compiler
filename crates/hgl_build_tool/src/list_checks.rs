@@ -128,6 +128,7 @@ const STATIC: &[Check] = &[
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
             "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
             "packed::integration_waits_for_the_core_half_alone",
+            "packed::full_sdk_requires_the_serial_integration_list",
             "packed::split_steps_cover_the_packed_gate",
             "packed::the_workspace_tests_and_the_pins_have_cargo_groups_of_their_own",
             "records::tests::a_list_of_accepted_differences_gives_each_a_reason_and_an_issue",
@@ -291,7 +292,10 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_rust_driver",
         program: Program::Lib,
-        tests: &["tests::the_manifests_name_every_package_and_its_place"],
+        tests: &[
+            "tests::the_manifests_name_every_package_and_its_place",
+            "tests::packs::the_passing_cases_list_has_unique_names",
+        ],
     },
     Check {
         krate: "hgl_targets",

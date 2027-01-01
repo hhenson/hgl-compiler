@@ -18,6 +18,7 @@ elements::called_slices_run_on_the_sdk
 expect_guards::a_false_line_is_reported_with_its_condition_on_the_sdk
 expect_guards::error_codes_keep_every_byte_on_the_sdk
 first_failure_places_on_the_sdk
+fixtures::batched_fixtures_match_their_single_runs
 fixtures::branches
 fixtures::calls
 fixtures::calls_and_types

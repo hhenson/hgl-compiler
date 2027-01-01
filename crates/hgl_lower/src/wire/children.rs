@@ -9,19 +9,23 @@ use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 
 use super::calls::{Order, default_operand};
-use super::reads::{Read, ReadKind, property};
+use super::reads::property;
 use super::shape::IndexSource;
 use super::{Builder, Operand, Unwritten, Wired};
 use crate::calls::{applied_field_default, field_default, fields_of};
 use crate::reasons;
 use crate::selection::bind_expression;
 use crate::statement::{self, Ordinary};
-use crate::types::fixed_list_size;
+use crate::types::{fixed_list_size, has_members};
 use crate::work::{Work, note};
 
 /// EXPR-7, TIME-9: how a child is identified in its parent.
 #[derive(Debug, Clone)]
 pub enum Selector {
+    /// TYPE-9, TIME-9: the V of a `V?` whose V has parts, a struct or a tuple.
+    /// V's children are the nullable's own, so this selects them and is no
+    /// evaluation: nothing is read, and a null leaves each of them invalid.
+    Payload,
     /// TYPE-9: a struct field or tuple position. An atomic parent publishes
     /// the whole value, so the selected type determines the field's output.
     Member {
@@ -393,10 +397,10 @@ impl Builder<'_, '_> {
         let mut order = Order::default();
         let (base, of, by) = if let Some((base, index, path)) = atomic_entry(value) {
             let of = self.port(base);
-            if order.include(base) && of.is_ok() {
+            if order.include(self.site, base) && of.is_ok() {
                 bind_expression(&mut self.bound, base);
             }
-            order.include(index);
+            order.include(self.site, index);
             let key_ty = if self.is_connection_expr(index) {
                 index.ty.clone()
             } else {
@@ -446,10 +450,10 @@ impl Builder<'_, '_> {
                 _ => return None,
             };
             let of = self.port(base);
-            if order.include(base) && of.is_ok() {
+            if order.include(self.site, base) && of.is_ok() {
                 bind_expression(&mut self.bound, base);
             }
-            order.include(index);
+            order.include(self.site, index);
             let by = match follow {
                 Some(by) => Selector::Followed {
                     source,
@@ -478,8 +482,9 @@ impl Builder<'_, '_> {
         ))
     }
 
-    /// TIME-9: forwarding a child of a nullable connection projects the
-    /// present payload. A null clears the children instead of raising.
+    /// TIME-9: a child of a nullable connection is an endpoint of that
+    /// connection. The null read the analyser records around the parent is of a
+    /// value, and makes no step here.
     fn member_parent(&mut self, base: &Expr) -> Result<Operand, Unwritten> {
         if let ExprKind::NullRead {
             value,
@@ -487,19 +492,33 @@ impl Builder<'_, '_> {
             ..
         } = &base.kind
             && value.is_connection()
-            && matches!(
-                base.ty,
-                Type::Tuple(_)
-                    | Type::Named {
-                        kind: NamedKind::Struct,
-                        ..
-                    }
-            )
+            && has_members(&base.ty)
         {
-            let read = Read::new(base, value, ReadKind::Present);
-            return Ok(self.read_step(base, value, vec![read], None));
+            let of = self.port(value);
+            return Ok(self.payload(base.at, of, &value.ty, &base.ty));
         }
         self.port(base)
+    }
+
+    /// The V, of type `ty`, of the connection `of` of the type `parent`, a `V?`
+    /// whose V has parts ([`Selector::Payload`]).
+    pub(super) fn payload(
+        &mut self,
+        at: Location,
+        of: Result<Operand, Unwritten>,
+        parent: &Type,
+        ty: &Type,
+    ) -> Operand {
+        self.push(
+            at,
+            Wired::Child {
+                parent: parent.clone(),
+                of,
+                by: Box::new(Selector::Payload),
+            },
+            ty,
+            false,
+        )
     }
 
     /// TYPE-5, EXPR-8, EXPR-9: a struct, a tuple, a list or a dictionary
@@ -563,7 +582,7 @@ impl Builder<'_, '_> {
                     .iter()
                     .map(|(key, entry)| {
                         let from = self.ordinary(key);
-                        if order.include(key) {
+                        if order.include(self.site, key) {
                             bind_expression(&mut self.bound, key);
                         }
                         (from, self.part(entry, held, &mut order))
@@ -590,7 +609,7 @@ impl Builder<'_, '_> {
             return Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, ty, false));
         }
         let part = self.connection(value, ty);
-        if order.include(value) && part.is_ok() {
+        if order.include(self.site, value) && part.is_ok() {
             bind_expression(&mut self.bound, value);
         }
         part
@@ -615,7 +634,7 @@ impl Builder<'_, '_> {
             let default = applied_field_default(program, declared, &value.ty, ty)
                 .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_FIELD_DEFAULT))?
                 .of_field(ty);
-            order.include(&default);
+            order.include_default(&default);
             // FN-3, TYPE-9: that of an `atomic<V>?` is the constant of its
             // `atomic<V>`, which the field then takes (TYPE-14).
             let taken = match ty {
@@ -697,7 +716,11 @@ impl Builder<'_, '_> {
                         } else {
                             Ok(self.ordinary(index))
                         };
-                        if Order::default().include(index) {
+                        if crate::calls::changes_in_scope(
+                            self.site.program,
+                            self.site.locals,
+                            index,
+                        ) {
                             bind_expression(&mut self.bound, index);
                         }
                         Position::Indexed {
@@ -709,7 +732,11 @@ impl Builder<'_, '_> {
                     }
                     Level::At(index) => {
                         let ordinary = statement::ordinary(&self.here(), index);
-                        if Order::default().include(index) {
+                        if crate::calls::changes_in_scope(
+                            self.site.program,
+                            self.site.locals,
+                            index,
+                        ) {
                             bind_expression(&mut self.bound, index);
                         }
                         Position::At(Box::new(ordinary))

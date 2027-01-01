@@ -2,7 +2,7 @@
 //! `nodes::keyed`). The driver's `generated::keyed` compiles and runs a program of
 //! them.
 
-use crate::tests::module;
+use crate::tests::{module, written};
 
 /// Asserts that `text` has each of `parts`.
 fn holds(text: &str, parts: &[&str]) {
@@ -44,6 +44,37 @@ fn known(ids: set<str>, id: str) -> bool { when { return has(ids, id) } }
             "temp3.has(&temp4)",
         ],
     );
+}
+
+/// COLL-3, COLL-11, CORE-11: the private lookup reads an input in place and
+/// searches a local set by key, just as the public candidate does.
+#[test]
+fn private_set_lookup_uses_the_input_and_value_paths() {
+    let (output, said) = written(&[
+        (
+            "private.hgl",
+            r#"module core part private_checks
+native const fn _set_has<T>(store: set<T>, key: T) -> bool
+export fn probe(ids: set<str>, id: str) -> bool {
+    when {
+        let snapshot: set<str> = ids
+        return _set_has(ids, id) && _set_has(snapshot, id)
+    }
+}
+"#,
+        ),
+        (
+            "m.hgl",
+            "module m\nfn known(ids: set<str>, id: str) -> bool => probe(ids, id)\n",
+        ),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    let core = output
+        .files
+        .iter()
+        .find(|file| file.path == "crates/core_/src/lib.rs")
+        .unwrap();
+    holds(&core.text, &["temp3.has(&temp4)", "temp3.contains(&temp4)"]);
 }
 
 /// TIME-7, TYPE-16, END-11: an entry, a whole value, a change and an `invalidate`. An
@@ -121,6 +152,7 @@ test t {
 
 /// TYPE-9, TIME-1, TIME-9, CTRL-12, COLL-1, COLL-2: an entry that is a struct lies in
 /// the dictionary with a view of each part. A loop reads each entry whole.
+/// TIME-7: returning the entry forwards its change through those views.
 #[test]
 fn a_node_reads_the_parts_of_an_entry() {
     let (text, said) = module(
@@ -142,6 +174,9 @@ fn total(book: dict<str, Quote>) -> f64 {
         return sum
     }
 }
+fn entry(book: dict<str, Quote>, id: str) -> Quote {
+    when all_valid(book[id]) { return book[id] }
+}
 fn second(rows: dict<i64, list<f64, 2>>, i: i64) -> f64 {
     when all_valid(rows[1]) { return rows[1][i] }
 }
@@ -161,6 +196,7 @@ fn second(rows: dict<i64, list<f64, 2>>, i: i64) -> f64 {
             "::hgl_engine::composite::modified(&book.parts(",
             ").first.value().cloned())",
             "::hgl_engine::composite::all_valid(&book.parts(",
+            "::forwarded(&book.parts(",
             "book.child((id.value().cloned())",
             "temp3.has(&temp4)",
             "?.size()).unwrap_or(i64::MAX)",
@@ -349,21 +385,14 @@ test t {
     );
 }
 
-/// What is left is named where it stands: a dictionary of lists that grow, an entry as
-/// the result of a node, and a call that is lifted over a set.
+/// TYPE-10, FN-6. A dictionary of growing lists and a lifted set call
+/// are still declined at their respective sites.
 #[test]
 fn every_other_form_of_a_collection_is_named() {
     let (_, said) = module(
         "module m
-struct Quote {
-    bid: f64
-    ask: f64
-}
 fn first(rows: dict<str, list<f64>>, id: str) -> f64 {
     when valid(rows[id][0]) { return rows[id][0] }
-}
-fn entry(book: dict<str, Quote>, id: str) -> Quote {
-    when all_valid(book[id]) { return book[id] }
 }
 fn counted(ids: set<str>) -> i64 => len(ids)
 ",
@@ -371,9 +400,8 @@ fn counted(ids: set<str>) -> i64 => len(ids)
     assert_eq!(
         said,
         [
-            "6: the type `dict<str, list<f64>>` of the input `rows`",
-            "10: a part of an input as the result",
-            "12: the lifted call of `len`",
+            "2: the type `dict<str, list<f64>>` of the input `rows`",
+            "5: the lifted call of `len`",
         ]
     );
 }
@@ -435,4 +463,50 @@ test insertion {
         "{}",
         core
     );
+}
+
+/// COLL-1, CORE-11: private length calls read the ordinary collection values.
+#[test]
+fn private_lengths_read_collection_sizes() {
+    let (output, said) = crate::tests::written(&[
+        (
+            "lengths.hgl",
+            r#"module core part length_check
+native const fn _list_len<T>(values: list<T>) -> i64
+native const fn _set_len<T>(values: set<T>) -> i64
+native const fn _dict_len<K, V>(values: dict<K, V>) -> i64
+
+export const fn sizes(xs: list<i64>, ys: set<i64>, zs: dict<str, i64>) -> i64 =>
+    _list_len(xs) + _set_len(ys) + _dict_len(zs)
+"#,
+        ),
+        (
+            "m.hgl",
+            r#"module m
+test lengths {
+    let members: set<i64> = {1,}
+    assert sizes([1, 2], members, {"a": 1}) == 4
+}
+"#,
+        ),
+    ]);
+    assert!(said.is_empty(), "{said:?}");
+    let text = output
+        .files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<String>();
+    holds(&text, &["(&xs).len()", "ys.len()", "zs.len()"]);
+}
+
+/// TST-7, ERR-19: checking an early edit still validates its members.
+#[test]
+fn early_input_cannot_hide_a_computed_set_member() {
+    let (_, said) = module(
+        "module m
+fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
+test t { eval kept([@1970-01-01T00:00Z: {1 // 0,}]) }
+",
+    );
+    assert_eq!(said, ["3: a cell of a trace that is no literal"]);
 }

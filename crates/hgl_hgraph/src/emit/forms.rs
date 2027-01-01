@@ -447,18 +447,6 @@ impl Emitter<'_> {
         value: &Expr,
         publication: Publication,
     ) -> String {
-        // TYPE-16: a nullable tuple, alone or inside another value, takes a
-        // whole value or a null alone (`nullables::tuple_delta`); a null
-        // cell is the null it publishes.
-        if super::nullables::published_tuple_delta(self.program, ty, publication) {
-            return self.missing_reason(
-                value.at,
-                reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),
-            );
-        }
-        if super::losses::refuses_lost_field(self, ty, value) {
-            return "0".to_string();
-        }
         match FAMILIES
             .iter()
             .find_map(|family| family.cell(self, scope, ty, value, publication))

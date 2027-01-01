@@ -81,9 +81,9 @@ struct keyed_form;
 
 namespace keyed_detail {
 /// Whether `S` is the form of a struct, a tuple or a list, whose parts have
-/// forms of their own.
+/// forms of their own, or of a nullable of one.
 template <class S>
-concept composite = detail::bundle<S> || detail::list_schema<S>::value;
+concept composite = detail::bundle<S> || detail::list_schema<S>::value || detail::null_or_schema<S>::value;
 
 /// Whether a dictionary's entry of the form `S` is published through its own
 /// form's `publisher`: a struct, a tuple or a list, and a dictionary of such
@@ -95,10 +95,6 @@ struct published_by_parts : std::bool_constant<composite<S>> {};
 // A MapBuilder with the parent's exact binding loses the leaf's fields.
 template <abstract_value A>
 struct published_by_parts<hgraph::TS<A>> : std::true_type {};
-// TYPE-16: a nullable struct's partial delta needs the held fields. Its
-// publisher also distinguishes a null from a delta that sets no part.
-template <detail::nullable_whole T>
-struct published_by_parts<hgraph::TS<hgraph::Optional<T>>> : std::true_type {};
 template <class K, class V>
 struct published_by_parts<hgraph::TSD<K, V>> : published_by_parts<V> {};
 
@@ -182,9 +178,7 @@ struct keyed_form<hgraph::TS<std::optional<T>>> {
 
 /// A nullable's form, `TS<Optional<T>>` (nullables.h), as a dictionary's
 /// entry: the value it holds, which holds nothing for a published null
-/// (TYPE-14, TYPE-15). Its `nullable_delta` holds no payload for null,
-/// the scalar itself for a scalar, or the field or position delta for a
-/// struct or tuple (TYPE-16).
+/// (TYPE-14, TYPE-15). Its delta holds the same (TYPE-16).
 template <class T>
 struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
     using type = std::optional<T>;
@@ -196,33 +190,13 @@ struct keyed_form<hgraph::TS<hgraph::Optional<T>>> {
         hgraph::Value built{keyed_detail::binding_of(schema->value_schema)};
         if (value.has_value()) {
             const hgraph::MutableOptionalView optional = built.view().as_optional().begin_mutation();
-            // TYPE-14: hgraph packs bundle fields and tuple positions in its own layout.
             const hgraph::Value payload{*value};
             optional.emplace(payload.view());
         }
         return built;
     }
 
-    /// TYPE-16: a standalone change can encode a null or a complete payload.
-    /// The entry publisher applies partial struct deltas to held fields.
-    /// A tuple delta must give all positions or none (TIME-7).
-    static hgraph::Value change(const nullable_delta<T, delta_t<T>>& delta) {
-        if constexpr (detail::nullable_whole<T>) {
-            if (!delta.value) {
-                return whole(std::nullopt);
-            }
-            const auto where = std::source_location::current();
-            detail::check_every_removed<T>(*delta.value, where);
-            if (detail::extent_of<T>(*delta.value) != detail::delta_extent::whole) {
-                fail_uncoded("a standalone nullable entry change needs a complete payload", where);
-            }
-            T made{};
-            detail::apply_whole_delta(made, *delta.value, false, where);
-            return whole(made);
-        } else {
-            return whole(delta.value);
-        }
-    }
+    static hgraph::Value change(const nullable_delta<T, delta_t<T>>& delta) { return whole(delta.value); }
 };
 
 /// A set's form, `TSS<K>` (TYPE-9: "sets to membership").
@@ -568,12 +542,12 @@ struct endpoint_read<hgraph::TSD<K, V>> {
 namespace keyed_detail {
 
 /// TIME-7, TYPE-16: a nullable composite at any dictionary depth needs
-/// each write in order. A partial struct delta reads the preceding fields.
+/// each write in order. A null clears the parts that the writes before it set.
 /// An abstract atomic entry still replaces its whole value on each write.
 template <class S>
 struct needs_ordered_writes : std::false_type {};
-template <detail::nullable_whole T>
-struct needs_ordered_writes<hgraph::TS<hgraph::Optional<T>>> : std::true_type {};
+template <class S>
+struct needs_ordered_writes<null_or<S>> : std::true_type {};
 template <class K, class V>
 struct needs_ordered_writes<hgraph::TSD<K, V>> : needs_ordered_writes<V> {};
 
@@ -582,7 +556,7 @@ struct needs_ordered_writes<hgraph::TSD<K, V>> : needs_ordered_writes<V> {};
 template <class S>
 struct is_staged_keyed_value : std::false_type {};
 template <class T>
-struct is_staged_keyed_value<hgraph::TS<T>> : std::bool_constant<!needs_ordered_writes<hgraph::TS<T>>::value> {};
+struct is_staged_keyed_value<hgraph::TS<T>> : std::true_type {};
 template <class K>
 struct is_staged_keyed_value<hgraph::TSS<K>> : std::true_type {};
 template <class K, class V>

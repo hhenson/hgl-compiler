@@ -162,8 +162,8 @@ pub(super) struct TrialFacts<'a> {
     /// GEN-45: the part is from the independent order condition.
     pub(super) order_condition: bool,
     /// GEN-10, GEN-16: a named requirement that spells a type pack is
-    /// supplied with the trial's types for it. Set for the conditions of
-    /// an operator candidate at a call.
+    /// supplied with the trial's types for it at a call, including
+    /// when the callee is an operator candidate.
     pub(super) supplied_packs: bool,
     /// GEN-10, GEN-16: where given, each named requirement over a type
     /// pack's members that holds, with the constraint call that states
@@ -1401,6 +1401,11 @@ impl<'a> Typer<'a> {
         if requested.is_some() && without.is_some_and(|test| test.same_requirement(&testing)) {
             return (testing, Step::Done(None));
         }
+        if matches!(requested, Some(Some(Type::Scalar(crate::Scalar::Bool))))
+            && self.positive_order_repeat(&testing)
+        {
+            return (testing, Step::Done(Some(true)));
+        }
         // A mismatched arrow cannot hold through a cycle (GEN-16).
         if requested.is_some()
             && let Some((step, report_at)) = self.solver.repeat(&testing)
@@ -1428,6 +1433,39 @@ impl<'a> Typer<'a> {
             });
         }
         (testing, Step::Test)
+    }
+
+    /// GEN-47.1: count a repeat through order conditions before GEN-16d
+    /// can exclude the ordering candidate that started the query.
+    fn positive_order_repeat(&self, testing: &Testing) -> bool {
+        let program = self.env.program;
+        let plain_order = |step: &Testing| {
+            !step.negated
+                && !step.asking.callback
+                && step.asking.options.is_empty()
+                && Some(step.operator.module) == program.core()
+                && matches!(
+                    program.modules[step.operator.module].declarations[step.operator.declaration]
+                        .name
+                        .as_str(),
+                    "lt_" | "le_" | "gt_" | "ge_"
+                )
+        };
+        if !plain_order(testing) {
+            return false;
+        }
+        let active = &self.order_tests.active;
+        let Some(repeat) = active
+            .iter()
+            .position(|order| order.operands.as_slice() == testing.operands.as_slice())
+        else {
+            return false;
+        };
+        active[repeat..].iter().all(|order| order.guard.is_none())
+            && self
+                .solver
+                .requirements_since(active[repeat].requirement_mark)
+                .all(plain_order)
     }
 
     /// The step a call adds to the tests underway: its own test of its
@@ -1654,6 +1692,17 @@ impl<'a> Typer<'a> {
         ty: &Type,
         expected: (usize, usize),
     ) -> bool {
+        self.selects_comparison(ty, expected, "ne_")
+    }
+
+    /// GEN-44, OPS-12: check a closed comparison's ordinary admission,
+    /// including the order predicate where the symbol asks for it.
+    pub(in crate::values) fn selects_comparison(
+        &mut self,
+        ty: &Type,
+        expected: (usize, usize),
+        name: &str,
+    ) -> bool {
         let program = self.env.program;
         let unit = &program.modules[expected.0];
         let Some(condition) = unit.declarations[expected.1].written_condition(program) else {
@@ -1664,7 +1713,7 @@ impl<'a> Typer<'a> {
         let [call] = calls.as_slice() else {
             return false;
         };
-        let Some(declaration) = unit.scope.get("ne_").and_then(|indices| {
+        let Some(declaration) = unit.scope.get(name).and_then(|indices| {
             indices
                 .iter()
                 .copied()

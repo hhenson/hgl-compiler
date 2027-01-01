@@ -400,6 +400,15 @@ impl Typer<'_> {
     /// GEN-7 D1, TIME-1: require whole admission in the declaration
     /// where every type the requirement permits needs it.
     pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
+        // GEN-7q: the `T?` of a type parameter has the children of T (TYPE-9).
+        let ty: &Type = match ty {
+            Type::Nullable(payload)
+                if matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. }) =>
+            {
+                payload
+            }
+            _ => ty,
+        };
         super::children::read_whole_all_valid(ty)
             || (matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
                 && (self.requires_struct(ty)
@@ -1677,6 +1686,15 @@ impl<'a> Typer<'a> {
         // EXPR-34, condition 5: whatever its key, the entry's type is a
         // member of the pack where the declaration names its tests.
         if self.modes.naming_tests() {
+            // GEN-7c, FN-19a: xs[0] selects the same member in every
+            // pass. Only xs[k] should expand with the loop's key.
+            let signature = self.env.signature;
+            if self.flow.symbolic_key_names().next().is_some()
+                && let Some(slot) = type_pack(&signature.parameters[pack], &signature.generics)
+                && let Some(member) = self.fixed_pack_member(slot, index)
+            {
+                return (ExprKind::DeferredPackRead, member);
+            }
             return self.pack_member(pack, index);
         }
         let (wanted, key) = match self.pack_entry_key(index) {
