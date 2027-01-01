@@ -92,7 +92,7 @@ analyser: partial
 
 lowering: partial
 
-- Identifies declared abstract structs even without known descendants (TYPE-3, GEN-39f, tests in `tests/types.rs`) and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
+- Identifies declared abstract structs even without known descendants (TYPE-3, GEN-39f, tests in `tests/lower/types.rs`) and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
 - Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
 - The same view converts an `atomic<Child?>` connection to `atomic<Parent?>`, a null staying one (TYPE-14, #5275, SDK `demo.atomic_abstract`).
 - Left: the forms the `hgraph` entry lists.

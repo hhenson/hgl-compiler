@@ -3,14 +3,14 @@
 use hgl_analyser::hir::Publication;
 use hgl_diagnostics::Diagnostics;
 
-use super::{LIMITS, PASSES, program};
-use crate::code::Over;
-use crate::nodes::{Moment, Next, Node, Stages, Work};
+use crate::{LIMITS, PASSES, program};
+use hgl_lower::code::Over;
+use hgl_lower::nodes::{Moment, Next, Node, Stages, Work};
 
 /// Gives `look` the source `name` of the module `m` of `text`, with its body.
 fn source<T>(text: &str, name: &str, look: impl FnOnce(&Node, &Stages) -> T) -> T {
     let program = program(&[("m.hgl", text)]);
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
     let module = program.module_index("m").unwrap();
     let declarations = &program.modules[module].declarations;
     let index = declarations.iter().position(|of| of.name == name).unwrap();
