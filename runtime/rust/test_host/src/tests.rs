@@ -10,8 +10,6 @@ use hgl_value_rules::tenors::Tenor;
 
 use super::*;
 
-// It is compared with what the transpiler writes, so it is not formatted.
-#[rustfmt::skip]
 mod nested;
 
 const FILE: &str = "demo.hgl";

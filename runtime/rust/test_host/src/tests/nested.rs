@@ -1,5 +1,5 @@
-//! Graphs nested 100 deep, as the transpiler writes them but for the `crate::` before a
-//! name (FN-3). Line `N + 2` of their HGL is `fn nN(x: i64) -> i64 => nM(x)`, M one less
+//! Graphs nested 100 deep, as the transpiler writes them but for the format and the
+//! `crate::` before a name (FN-3). Line `N + 2` of their HGL is `fn nN(x: i64) -> i64 => nM(x)`, M one less
 //! than N, and `n0` gives `x`. The test `graphs_nested_100_deep_are_what_the_host_runs` of
 //! `crates/hgl_rust` compares them.
 

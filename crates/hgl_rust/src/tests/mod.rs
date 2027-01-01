@@ -24,10 +24,9 @@ use std::fs;
 use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
 use hgl_parser::documentation::parse_examples;
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 use crate::names::{Names, ProgramNames, crates, locals, type_name};
@@ -41,7 +40,7 @@ pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> 
     seen
 }
 
-/// Lexes, validates, parses and analyses `files` with bundled core. Returns
+/// Parses and analyses `files` with bundled core. Returns
 /// the rendered diagnostics when the front end reports an error.
 pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
     analysed_with(files, true)
@@ -55,11 +54,9 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
     let mut parsed = Vec::new();
     for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let limits = Limits::default();
         let entry = Entry::SourceFile;
-        let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
+        let tree = parse_file(&sources, file, entry, limits, &mut diagnostics);
         let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
         read.examples = parse_examples(&sources, file, &read.root, limits, &mut diagnostics);
         parsed.push(read);
@@ -770,7 +767,8 @@ test ordinary {
 }
 
 /// FN-3, RUN-4. The test host runs 100 graphs nested one in another, in a test that needs
-/// no Cargo. They are what is written for their HGL, but for the `crate::` before a name.
+/// no Cargo. They are what is written for their HGL, but for the format and the `crate::`
+/// before a name.
 #[test]
 fn graphs_nested_100_deep_are_what_the_host_runs() {
     let mut source = String::from("module m\nfn n0(x: i64) -> i64 => x\n");
@@ -788,7 +786,9 @@ fn graphs_nested_100_deep_are_what_the_host_runs() {
         .iter()
         .find(|(carried, _)| *carried == path)
         .unwrap();
-    let run = run.replace("\r\n", "\n");
+    // The carried file is formatted, and what is written is not.
+    let dense = |text: &str| text.split_whitespace().collect::<String>();
+    let run = dense(run);
     let text = text.replace("crate::", "");
     let graphs: Vec<_> = text
         .split("\n\n")
@@ -796,7 +796,7 @@ fn graphs_nested_100_deep_are_what_the_host_runs() {
         .collect();
     assert_eq!(graphs.len(), 100, "{text}");
     for graph in graphs {
-        assert!(run.contains(graph.trim_end()), "{graph}");
+        assert!(run.contains(&dense(graph)), "{graph}");
     }
 }
 

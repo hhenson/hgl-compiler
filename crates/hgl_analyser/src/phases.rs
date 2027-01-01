@@ -1333,16 +1333,18 @@ fn node_body(
             if let Construct::Lifecycle(marker) = kind {
                 // TIME-5: "At most one start and one stop are admitted."
                 match lifecycle.iter().find(|(earlier, _)| *earlier == marker) {
-                    Some((_, first)) => diagnostics.emit(
-                        error(
-                            Category::Phase,
-                            codes::NODE_DUPLICATE_HOOK,
-                            at,
-                            format!("a node has one `{}`, and this is a second", word.text),
-                            "TIME-5",
-                        )
-                        .with_related(*first, "the first"),
-                    ),
+                    Some((_, first)) => {
+                        diagnostics.emit(
+                            error(
+                                Category::Phase,
+                                codes::NODE_DUPLICATE_HOOK,
+                                at,
+                                format!("a node has one `{}`, and this is a second", word.text),
+                                "TIME-5",
+                            )
+                            .with_related(*first, "the first"),
+                        );
+                    }
                     None => lifecycle.push((marker, at)),
                 }
             }

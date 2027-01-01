@@ -949,13 +949,15 @@ impl<'a> Typer<'a> {
                     });
                 }
                 Ok(None) | Err((_, Fault::Reported)) => {}
-                Err((condition, _)) => self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    condition.at(),
-                    "a pack loop condition must be a constant bool".to_string(),
-                    "FN-19",
-                )),
+                Err((condition, _)) => {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        condition.at(),
+                        "a pack loop condition must be a constant bool".to_string(),
+                        "FN-19",
+                    ));
+                }
             }
             // TYPE-18: even an omitted entry can have queried this key.
             self.flow.leave_pack_pass(outer);
