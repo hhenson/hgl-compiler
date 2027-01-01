@@ -213,6 +213,20 @@ fn the_analyser_matches_its_layer_table() {
     );
 }
 
+/// Each upward use left is one that a recursion of the language needs (#1951).
+#[test]
+fn every_upward_use_is_the_call_of_a_door() {
+    let (report, text) = real();
+    let doors = Table::parse(&text).expect("the table").doors;
+    // The test above holds each door to its exact number of calls.
+    assert_eq!(
+        report.found.exceptions.values().sum::<u64>(),
+        doors.iter().map(|door| door.uses).sum::<u64>(),
+        "a use of a higher layer is no door's call: {:?}",
+        report.found.exceptions
+    );
+}
+
 /// Prints what the guard found, for writing `layers.toml` after a change.
 #[test]
 #[ignore = "prints the table's sections; run it by name"]

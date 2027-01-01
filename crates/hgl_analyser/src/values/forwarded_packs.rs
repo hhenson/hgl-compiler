@@ -12,9 +12,7 @@ use crate::body::{
     terms::{CoreName, Head, Operand, Policy, Predicate, Primitive},
 };
 pub(crate) use crate::instance_set::has_forwarded_calls;
-pub(super) use crate::instance_set::{
-    statements_need_pack_inputs, visit_anonymous_bodies, walk_nested_calls,
-};
+pub(super) use crate::instance_set::{statements_need_pack_inputs, walk_nested_calls};
 use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, operands::ungrouped};
 use easy_ext::ext;
