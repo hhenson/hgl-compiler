@@ -131,7 +131,7 @@ The generated program still has to match hgraph.
 | Slice | Size | Delivers, can be run | Tests against hgraph | Budgets | Needs |
 | --- | --- | --- | --- | --- | --- |
 | 5 | M | Windows: ring, the value that left, an exit cycle only where read | Pack windows (END-9); with 4d: a window in the `.value` of a `capture` that empties while the part is ended | no cycle for an unread exit | 3a for the ring alone (#3571), 3b and 4d for the full slice |
-| 6a (#3858) | M | Hand-wired `feed` and `subscribe` in graphs and `map` members, direct and feedback key books (`i64` keys) | Simulated SVC and CSVC traces, hgraph activity records for shared and keyed reads | 10,000 members make one keys tick, one changed entry wakes one of 10,000 distinct readers. Times in the graph bench | R1b.2 by hand, 4f for generation |
+| 6a (#3858) | M | Hand-wired `feed` and `subscribe` in graphs and `map` members, direct and feedback key books (keys of any `Key` type) | Simulated SVC and CSVC traces, hgraph activity records for shared and keyed reads | 10,000 members make one keys tick, one changed entry wakes one of 10,000 distinct readers. Times in the graph bench | R1b.2 by hand, 4f for generation |
 | 6b | M | `request`, `publish`, clients in members, ids, time-outs | Pack; late client, removed client | post O(answers) by counter; a feed read by every member reported | 6a |
 | 6c | M | Channels and `Connector`; HGL adaptors; the connector pack (scripted offers and cycles) | The connector pack on both targets | offer at the bound refused; nothing allocated a tick | 6b |
 | T | M | Tenors as HGL over four primitives; the remaining value natives. **Every case of core and std passes** | The whole pack on both; nightly random programs | all gates | 5, 6c, V3b |
