@@ -205,6 +205,8 @@ pub(crate) use crate::program_tables::ReadSources;
 use operands::{Read, SourceUse};
 use written::Written;
 mod modes;
+// Where the code being read stands, by the flags of its modes.
+mod place;
 pub(crate) use expectations::has_dependent_failure;
 #[cfg(test)]
 pub(crate) use members::INDEX_VISITS;

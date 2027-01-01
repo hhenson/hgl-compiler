@@ -4,6 +4,7 @@ use crate::body::Site;
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
+use super::place::{Flags, Place};
 use crate::hir::Hook;
 use crate::types::Type;
 
@@ -157,6 +158,7 @@ impl<T> Position<T> {
     /// Exchange this position with its saved value on entry and exit.
     pub(super) fn swap(&self, modes: &mut Modes, saved: &mut T) {
         std::mem::swap((self.0)(modes), saved);
+        modes.check_place();
     }
 }
 
@@ -450,6 +452,33 @@ impl Modes {
     }
 }
 
+/// Where the code stands, by the flags that say it.
+impl Modes {
+    /// The place the flags mean; `None` for a combination [`Place::of`]
+    /// does not list.
+    fn place(&self) -> Option<Place> {
+        Place::of(Flags {
+            graph: self.graph,
+            value_code: self.value_code,
+            hook: self.hook,
+            header: self.header,
+            initializer: self.initializer,
+            generating: self.generating,
+            expecting: self.expecting,
+        })
+    }
+
+    /// Refuses, in a debug build, flags that mean no place. Each setter of
+    /// one of them ends with it. A position is also put back while a panic
+    /// unwinds, where a second panic would abort: nothing is refused then.
+    fn check_place(&self) {
+        debug_assert!(
+            self.place().is_some() || std::thread::panicking(),
+            "no place has these flags: {self:?}"
+        );
+    }
+}
+
 /// What a read sets and leaves, one method for each kind of read, and what
 /// it takes.
 impl Modes {
@@ -463,11 +492,13 @@ impl Modes {
     pub(super) fn enter_value_code(&mut self) {
         self.graph = false;
         self.value_code = true;
+        self.check_place();
     }
 
     /// Reads what follows as composition: a graph's body (FN-3).
     pub(super) fn enter_graph(&mut self) {
         self.graph = true;
+        self.check_place();
     }
 
     /// Reads the conditions of a declaration's `expect` lines (FN-20), a
@@ -475,6 +506,7 @@ impl Modes {
     pub(super) fn enter_condition(&mut self, graph: bool) {
         self.graph = graph;
         self.expecting = true;
+        self.check_place();
     }
 
     /// Reads the defaults of a declaration's parameters (GEN-7).
@@ -496,21 +528,51 @@ impl Modes {
     /// as other code does (GEN-5).
     pub(super) fn select_in_composition(&mut self, composition: bool) {
         self.graph = composition;
+        self.check_place();
     }
 
     /// Reads a format pattern in the phase its call was read in (FMT-9, TST-3).
     pub(super) fn enter_pattern(&mut self, graph: bool, value_code: bool) {
         self.graph = graph;
         self.value_code = value_code;
+        self.check_place();
     }
 
     /// Begins a statement of a source that can yield (SOURCE-1).
     pub(super) fn enter_pass(&mut self) {
         self.generating = true;
+        self.check_place();
     }
 
     /// Ends what [`Modes::enter_pass`] began.
     pub(super) fn leave_pass(&mut self) {
         self.generating = false;
+        self.check_place();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setters_follow_the_place() {
+        let mut modes = Modes::default();
+        modes.enter_value_code();
+        assert_eq!(modes.place(), Some(Place::Code { graph: false }));
+        let mut saved = Some(Hook::Start);
+        Modes::HOOK.swap(&mut modes, &mut saved);
+        assert_eq!(modes.place(), Some(Place::Store { graph: false }));
+        Modes::HOOK.swap(&mut modes, &mut saved);
+        assert_eq!(modes.place(), Some(Place::Code { graph: false }));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "no place has these flags")]
+    fn a_setter_refuses_flags_that_mean_no_place() {
+        let mut modes = Modes::default();
+        modes.enter_pass();
+        Modes::HOOK.swap(&mut modes, &mut Some(Hook::Start));
     }
 }
