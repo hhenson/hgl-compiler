@@ -72,7 +72,8 @@ pub struct Name {
 pub enum NameClass {
     /// A possible link in the source scope.
     Reference,
-    /// The documented binding or a name kept local to this header.
+    /// The documented binding, a name kept local to this header, or a
+    /// contextual word that names nothing (LEX-10).
     Binder,
     /// A name before a labelling colon.
     Label,

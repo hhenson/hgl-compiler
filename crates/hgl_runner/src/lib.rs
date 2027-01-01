@@ -48,7 +48,7 @@ pub use site::{CaseSite, Place};
 use std::collections::{HashMap, HashSet};
 
 use hgl_analyser::denied::{self, Denied};
-use hgl_analyser::{ParsedFile, Program, analyse_for_rejections};
+use hgl_analyser::{Kept, ParsedFile, Program, analyse_for_rejections};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_parser::SyntaxNode;
 use hgl_source::{FileId, SourceFile, SourceMap};
@@ -59,6 +59,7 @@ use annotation::{MatchRegion, match_line};
 pub use checked::{Analysis, Checked, check_program, open_calls, surviving_program};
 use discovery::Discovery;
 use owner::file_owner;
+pub use owner::unit_path;
 
 /// Why no executable case is run when the run is given no
 /// [`Executor`].
@@ -305,11 +306,12 @@ pub fn file_owns_case(source: &SourceFile, file: FileId, root: &SyntaxNode) -> b
 ///
 /// `files` are the program's parsed files, with nothing left out, and
 /// `front_end` holds what the lexer and parser reported for them.
-/// `executor` runs the executable cases; with none, they are listed
-/// and not run.
+/// `kept` is the core that the analyses share (UNIT-11). `executor` runs
+/// the executable cases; with none, they are listed and not run.
 pub fn run(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     selection: &Selection,
     executor: Option<&mut dyn Executor>,
@@ -318,7 +320,7 @@ pub fn run(
         mut report,
         program,
         ..
-    } = prepare(sources, files, front_end, selection, &[]);
+    } = prepare(sources, files, kept, front_end, selection, &[]);
     if let (Some(executor), Some(program)) = (executor, program) {
         let chosen: Vec<_> = report
             .cases
@@ -381,11 +383,20 @@ pub struct PreparedRun {
 pub fn prepare(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     selection: &Selection,
     denied: &[Denied],
 ) -> PreparedRun {
-    let mut prepared = prepare_cases(sources, files, front_end, Some(selection), denied, false);
+    let mut prepared = prepare_cases(
+        sources,
+        files,
+        kept,
+        front_end,
+        Some(selection),
+        denied,
+        false,
+    );
     for warning in prepared.rejection_warnings.as_slice() {
         prepared.report.surviving.emit(warning.clone());
     }
@@ -398,26 +409,37 @@ pub fn prepare(
 pub fn prepare_all(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     selection: &Selection,
     denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, Some(selection), denied, true)
+    prepare_cases(
+        sources,
+        files,
+        kept,
+        front_end,
+        Some(selection),
+        denied,
+        true,
+    )
 }
 
 /// Checks every rejection owner for a build with tests and lists all executables.
 pub fn prepare_build(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     denied: &[Denied],
 ) -> PreparedRun {
-    prepare_cases(sources, files, front_end, None, denied, true)
+    prepare_cases(sources, files, kept, front_end, None, denied, true)
 }
 
 fn prepare_cases(
     sources: &SourceMap,
     files: &[ParsedFile],
+    kept: &Kept,
     front_end: &Diagnostics,
     selection: Option<&Selection>,
     denied: &[Denied],
@@ -436,10 +458,10 @@ fn prepare_cases(
     // 3. The surviving source: every owner left out (TST-13, TST-18).
     let mut surviving = Diagnostics::new();
     let surviving_files = discovery.without(files, None);
-    let (program, checks) = analyse_for_rejections(&surviving_files, &mut surviving);
+    let (program, checks) = analyse_for_rejections(&surviving_files, kept, &mut surviving);
     report
         .problems
-        .extend(discovery.unaccepted_codes(files, &program));
+        .extend(discovery.unaccepted_codes(files, kept, &program));
     // Asked whatever else is wrong, so that every call is reported.
     denied::check(&program, denied, &mut surviving);
     for diagnostic in surviving.as_slice() {
@@ -674,6 +696,7 @@ integration_test live {{
             prepare_all(
                 &parsed.sources,
                 &parsed.files,
+                &Kept::new(),
                 &parsed.front_end,
                 selection,
                 &[],

@@ -231,9 +231,15 @@ or its instances', to functions and nodes alike.
 
 What has not moved is `Typed`: `var`, assignments, loops, `switch`, bare
 blocks and dropped values, as in a hook. `hgl dump-lowered` counts these
-statements and values after `=== functions`. The body of a function
-written in place stays typed in its call. The C++ writer prints both with
-the block writer of the hooks (#3782).
+statements and values after `=== functions`, and those of hooks after
+`=== nodes`. It then counts the `planned` ones: a plan beside the typed
+tree says the same again (#5559). Those inside a plan count too, though
+the dump does not show them. A target that reads no typed tree asks
+`Statement::action` and the accessors of `code::Value` (`part`,
+`member`, `compare`, `make`, `collection`, `result_op`, `waking`), and
+not where the plan is kept. The body of a function written in place
+stays typed in its call. The C++ writer prints both with the block
+writer of the hooks (#3782).
 
 ## Admission of a run's services
 

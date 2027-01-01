@@ -22,7 +22,7 @@ mod windows;
 use std::fs;
 
 use hgl_analyser::core_base::supply_core;
-use hgl_analyser::{ParsedFile, Program, analyse};
+use hgl_analyser::{Kept, ParsedFile, Program, analyse_with};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lower::Lowered;
 use hgl_parser::documentation::parse_examples;
@@ -46,6 +46,9 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
     analysed_with(files, true)
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 /// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
 /// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
 fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, SourceMap), String> {
@@ -64,7 +67,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
     if supplied {
         parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     }
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
     }
@@ -724,69 +727,20 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
     );
 }
 
-/// TST-5, TST-16, CAP-6, TIME-5 and TIME-9: the refusals of a test body, of a capability
-/// and of a part carry their names in the catalogue too.
+/// TIME-9: the refusal of a question of a part carries its name in the catalogue too. Those
+/// of a test body are in `traces::what_no_trace_takes_is_named`, and those of a capability
+/// in `sources::the_other_sources_are_named`.
 #[test]
-fn body_refusals_carry_their_names() {
+fn a_part_refusal_carries_its_name() {
     let said = named(
         "module m
-fn stored(const key: str) -> i64 {
-    inject global_state
-    { yield 1us: if has(global_state, key) { 1 } else { 0 } }
-}
-fn opened() -> datetime {
-    inject clock
-    cache at: datetime = clock.evaluation_time
-    { yield 1us: at }
-}
 fn asked(poke: i64, xs: list<i64, 2>) -> bool {
     when modified(poke) { return valid(xs[poke]) }
 }
-fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
-test changed {
-    let change = delta<set<i64>>(added: {1,})
-    eval kept(ids: [change])
-}
-test replayed {
-    let seen = eval kept(ids: [{1,}])
-    eval kept(ids: seen)
-}
-test compared {
-    let seen = eval kept(ids: [{1,}])
-    assert seen == eval kept(ids: [{1,}])
-}
 ",
     );
-    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
-    assert_eq!(
-        said,
-        [
-            (
-                Some("STORE_KEY"),
-                "3: a store key that the node's settings give"
-            ),
-            (
-                Some("CELL_CAPABILITY"),
-                "8: a capability in the first value of a cell"
-            ),
-            (
-                Some("PART_INDEX_QUESTION"),
-                "12: a question of a part at a computed index"
-            ),
-            (
-                Some("TRACE_CHANGE"),
-                "17: a change in a trace that is not written out"
-            ),
-            (
-                Some("TRACE_UNWRITTEN"),
-                "21: a trace that is not written out"
-            ),
-            (
-                Some("COMPARED_RECORDINGS"),
-                "25: a comparison of two recordings that are not of one scalar"
-            ),
-        ]
-    );
+    let text = "3: a question of a part at a computed index";
+    assert_eq!(said, [(Some("PART_INDEX_QUESTION"), text.to_owned())]);
 }
 
 /// TST-3, TST-4 and TST-10: tests name the first unsupported statement.
@@ -1636,6 +1590,39 @@ fn a_failed_default_returns_from_construction() {
     assert!(said.is_empty(), "{said:?}");
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
+}
+
+/// GEN-2, FN-3: a generic sink has an instance for a set and for a struct, as the
+/// cheat sheet's row says. The code is that of the row's tested source.
+#[test]
+fn the_cheat_sheets_generic_sink_keeps_a_set_and_a_struct() {
+    let page = include_str!("../../../../docs/cheat-sheet/nodes.md");
+    let source = include_str!("../../../../docs/cheat-sheet/nodes.hgl").replace("\r\n", "\n");
+    let row = page
+        .lines()
+        .find(|line| line.starts_with("| `fn retain<T>"))
+        .expect("the row of the sink");
+    for call in ["`retain(ids)`", "`retain(quote)`"] {
+        assert!(row.contains(call), "no {call} in\n{row}");
+    }
+
+    // Each declaration, from its first words to the `}` that ends it.
+    let declaration = |start: &str, end: &str| {
+        let (_, rest) = source.split_once(start).expect(start);
+        let (body, _) = rest.split_once(end).expect(start);
+        format!("{start}{body}{end}")
+    };
+    let (text, said) = module(&format!(
+        "module m\n{}{}{}",
+        declaration("struct Level {", "\n}\n"),
+        declaration(
+            "@suppress_warning(\"node.no_activation\")\nfn retain<T>",
+            "}\n"
+        ),
+        declaration("fn kept_inputs(", "\n}\n"),
+    ));
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("struct Node_retain_").count(), 2, "{text}");
 }
 
 /// FN-3, UNIT-11. A refused core instance must explain the omission at its
