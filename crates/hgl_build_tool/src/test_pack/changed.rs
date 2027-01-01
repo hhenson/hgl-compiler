@@ -1269,7 +1269,8 @@ mod tests {
         assert!(base.is_none());
         pack_cases(&tree, root.path(), &pack, base.as_deref())?;
         assert_eq!(Plan::read(&tree)?, Plan::NoBase);
-        assert_eq!(super::super::fixtures::run(&tree)?, 0);
+        let error = super::super::fixtures::run(&tree).unwrap_err().to_string();
+        assert!(error.contains("no base given"), "{error}");
         let error = run(root.path(), &pack).unwrap_err().to_string();
         assert!(error.starts_with("no base given"), "{error}");
         Ok(())
