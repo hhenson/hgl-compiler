@@ -176,7 +176,7 @@ function that is lent one, in a branch and in a member of a `map`, and they swit
 woke a node and what it uses (`hgl_lower::capabilities`), and the marks `DROPS`, `CLOCKED` and `SWITCHED` come from
 that. A graph puts values in the store and reads it as it is built. A bound of an `eval` is any ordinary value, and an
 integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a store
-key that a setting gives, `buffer_pool`, a `let` of a trace, a switched `ref` input, a capability
+key that a setting gives, `buffer_pool`, a switched `ref` input, a capability
 of a source, and `scheduled()` in the first value of a cell.
 
 Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,

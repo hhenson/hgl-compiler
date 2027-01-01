@@ -240,6 +240,7 @@ mod tests {
     use super::*;
     use crate::composite::{Both, Leaf, all_valid};
     use crate::piece::{Cx, Fault, Place};
+    use crate::table::endpoint::Exits;
     use crate::views::{Evaluation, Out};
     use crate::wakes::Wakes;
     use crate::window::{CountWindow, TimeWindow};
@@ -360,19 +361,19 @@ mod tests {
     #[test]
     fn an_entry_takes_arrivals() {
         let mut place = Stamped::never(Windows::default());
-        let mut wakes = Wakes::new();
+        let mut exits = Exits::new();
         let mut cycle = |now, given: Option<(i64, Moved<i64>)>| -> Result<_, Fault> {
             let mut out = Evaluation::new(&mut place, now);
-            out.expire(&mut wakes);
+            out.expire(&mut exits);
             if let Some((key, change)) = given {
-                out.change_timed_entry(key, change, &mut wakes, AT)?;
+                out.change_timed_entry(key, change, AT, &mut exits)?;
             }
             drop(out);
             let view = In::new(&place, now);
             let changes = view.changes().map(|changes| changes.updated);
             let mut held = view.wholes().unwrap_or_default();
             held.sort();
-            Ok((changes, held, wakes.pending))
+            Ok((changes, held, exits.wakes.pending))
         };
         let given = |key, value| Some((key, Moved::Given(value)));
         // An input with no arrival makes no entry.

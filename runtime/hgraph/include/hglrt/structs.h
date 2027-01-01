@@ -2569,25 +2569,34 @@ template <class V, class D>
 struct hgraph::native_bundle<hglrt::applied<V, D>> : hgraph::native_bundle<V> {};
 
 namespace hglrt::detail {
-/// The name of `parted`'s bundle: the struct's own in hgraph. A generic struct
-/// applied to an atomic shares its ordinary bundle, and has other forms.
+/// The name of `parted`'s bundle: the struct's own in hgraph, in a namespace
+/// apart. A generic struct applied to an atomic shares its ordinary bundle, and
+/// has other forms.
 template <class T>
 struct parted_name {
-    static std::string of() { return "hgl.parted." + std::string{hgraph::scalar_descriptor<T>::value_meta()->name()}; }
+    static constexpr std::string_view suffix{};
 };
 template <class V, class D>
 struct parted_name<applied<V, D>> {
-    static std::string of() { return parted_name<V>::of() + ".applied"; }
+    static constexpr std::string_view suffix{".applied"};
 };
 } // namespace hglrt::detail
 
-template <class T, class... F>
-struct hgraph::value_schema_descriptor<hglrt::parted<T, F...>> {
-    [[nodiscard]] static constexpr bool is_concrete() noexcept { return (ts_field_descriptor<F>::is_concrete() && ...); }
+/// TYPE-3, TIME-9a: it inherits from the bundles of its parents' connections, and
+/// is abstract where its struct is, as the ordinary bundle does and is.
+template <class T, class Parents, class... F>
+struct hgraph::value_schema_descriptor<hglrt::parted<T, Parents, F...>> {
+    using parents = static_schema_detail::held_nominal_parents<Parents>;
+    [[nodiscard]] static constexpr bool is_concrete() noexcept {
+        return parents::is_concrete() && (ts_field_descriptor<F>::is_concrete() && ...);
+    }
     [[nodiscard]] static const ValueTypeMetaData* value_meta() {
+        const ValueTypeMetaData* own = scalar_descriptor<T>::value_meta();
         return TypeRegistry::instance().bundle(
-            hglrt::detail::parted_name<T>::of(),
-            {{ts_field_descriptor<F>::field_name(), ts_field_descriptor<F>::ts_meta()->value_schema}...});
+            "hgl.parted." + std::string{own->bundle_namespace()},
+            std::string{own->bundle_local_name()} + std::string{hglrt::detail::parted_name<T>::suffix},
+            {{ts_field_descriptor<F>::field_name(), ts_field_descriptor<F>::ts_meta()->value_schema}...},
+            parents::meta(), own->is_abstract_bundle());
     }
 };
 

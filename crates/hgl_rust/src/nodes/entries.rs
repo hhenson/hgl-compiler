@@ -22,10 +22,13 @@ use hgl_lower::code::{Changes, Collection, Constant, Make, Place as To, Step, Va
 use hgl_lower::nodes::Role;
 
 use super::repr::Repr;
-use super::{EXITS, Writer, indent};
+use super::{Writer, indent};
 use crate::collections::{Entries, PATH as COLLECTIONS};
 use crate::composites::{PATH, Shape, member, together};
 use crate::program::place;
+
+/// END-9. What a write of entries with windows of a duration is given besides: the exits.
+const TIMED: &str = ", &mut self.temp6";
 
 impl Writer<'_> {
     /// The dictionary that `ty` is, where its entries have parts.
@@ -75,13 +78,14 @@ impl Writer<'_> {
         }
         let same = |writer: &Self, local| writer.entries_of(local).as_ref() == Some(entries);
         // END-9. What is written can be the next to leave a window.
-        let exits = if entries.shape.timed() {
-            format!("{tab}{EXITS}\n")
+        let (change, exits) = if entries.shape.timed() {
+            ("change_timed", TIMED)
         } else {
-            String::new()
+            ("change", "")
         };
-        if let Some(passed) = self.passed_on((to, value), same, ["changes", "change"], at, depth) {
-            return passed + &exits;
+        let methods = ["changes", change, exits];
+        if let Some(passed) = self.passed_on((to, value), same, methods, at, depth) {
+            return passed;
         }
         let of = match &value.ty {
             Type::Delta(of) => &**of,
@@ -91,15 +95,15 @@ impl Writer<'_> {
             return self.unheld_entry(value);
         }
         let (ty, method) = if matches!(value.ty, Type::Delta(_)) {
-            (entries.delta(), "change")
+            (entries.delta(), change)
         } else if entries.shape.holds_window() {
             return self.unarrived(value);
         } else {
-            (entries.value(), "replace_wholes")
+            (entries.wholes(), "replace_wholes")
         };
         let from = self.value(value, depth);
         let from = self.to_engine(&value.ty, from);
-        format!("{tab}let temp2: {ty} = {from};\n{tab}temp0.{method}(temp2, {site})?;\n{exits}")
+        format!("{tab}let temp2: {ty} = {from};\n{tab}temp0.{method}(temp2, {site}{exits})?;\n")
     }
 
     /// TIME-7, EXPR-2. The entry of `key`, or what `parts` lead to in it: the key, each
@@ -123,7 +127,7 @@ impl Writer<'_> {
         };
         let outer = indent(depth);
         let call = if entries.shape.timed() {
-            format!("change_timed_entry(temp2, {change}, &mut self.temp6, {site})")
+            format!("change_timed_entry(temp2, {change}, {site}{TIMED})")
         } else {
             format!("change_entry(temp2, {change}, {site})")
         };
@@ -396,13 +400,16 @@ impl Writer<'_> {
                 Changes::Removed => {
                     let from = self.fitted(
                         from,
-                        Some(&Repr::Elements(Box::new(Repr::Scalar(key_ty)))),
+                        Some(&Repr::Members(Box::new(Repr::Scalar(key_ty)))),
                         depth,
                     );
                     (1, "temp4", key_ty.to_owned(), from)
                 }
             };
-            let _ = write!(text, "let {name}: ::std::vec::Vec<{ty}> = {from}; ");
+            let _ = write!(
+                text,
+                "let {name}: ::std::vec::Vec<{ty}> = ({from}).into_vec(); "
+            );
             parts[nth] = name;
         }
         let [updated, removed] = parts;

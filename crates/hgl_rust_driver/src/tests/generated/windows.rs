@@ -197,6 +197,18 @@ test a_null_that_arrived {
     assert eval through_maybe([4, null, 5]) == [4, null, 5]
 }
 
+enum Side { buy, sell }
+struct Sides { sides: rolling_window<Side?, 3, 1> }
+fn into_sides(side: Side?) -> Sides {
+    inject out
+    when { out.sides = side }
+}
+fn from_sides(s: Sides) -> rolling_window<Side?, 3, 1> { when { return s.sides } }
+fn through_sides(side: Side?) -> rolling_window<Side?, 3, 1> => from_sides(into_sides(side))
+test a_member_that_arrived {
+    assert eval through_sides([Side.buy, null, Side.sell]) == [Side.buy, null, Side.sell]
+}
+
 struct Aged { prices: rolling_window<i64, 2us, 0us> }
 fn age(price: i64) -> Aged {
     inject out

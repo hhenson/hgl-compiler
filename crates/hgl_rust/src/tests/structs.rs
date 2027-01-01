@@ -224,7 +224,7 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
             "19: the field `notes: list<str>` of the struct `Row`",
             "20: the field `last: rolling_window<list<i64>, 2>` of the struct `Prices`",
             "21: the record of a result of type `Shape`",
-            "22: a cell of a trace that is no literal",
+            "22: the record of a result of type `Shape`",
         ]
     );
 }

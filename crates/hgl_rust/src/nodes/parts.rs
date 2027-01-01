@@ -503,11 +503,19 @@ impl Writer<'_> {
         if !self.converts(ty) {
             return None;
         }
-        let engine = match self.entries(ty) {
-            Some(entries) => entries.value(),
-            None => self.shape(ty)?.value(),
-        };
-        Some([engine, ordinary_type(self.lowered.program, ty)?])
+        let program = self.lowered.program;
+        // TYPE-10. Convert the values in the endpoint sequence before building an
+        // index on read, and after dropping it on publication.
+        if let Type::Dict { value, .. } = ty {
+            let entries = self.entries(ty)?;
+            let key = entries.key;
+            let value = ordinary_type(program, value)?;
+            return Some([
+                entries.wholes(),
+                format!("::std::vec::Vec<({key}, {value})>"),
+            ]);
+        }
+        Some([self.shape(ty)?.value(), ordinary_type(program, ty)?])
     }
 
     /// `value`, of the type `ty` and in the form of an endpoint, as value code has it.
@@ -520,6 +528,11 @@ impl Writer<'_> {
 
     /// The other way.
     pub(super) fn to_engine(&self, ty: &Type, value: String) -> String {
+        let value = if matches!(ty, Type::Dict { .. }) {
+            format!("({value}).into_vec()")
+        } else {
+            value
+        };
         match self.forms(ty) {
             Some([engine, plain]) => format!("{PATH}::engine::<{engine}, {plain}>({value})"),
             None => value,

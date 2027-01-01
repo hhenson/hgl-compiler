@@ -468,7 +468,7 @@ impl Writer<'_> {
             let ty = match of.over {
                 Over::Range { .. } => "i64".to_owned(),
                 Over::Values { value, .. } => match self.repr(&value.ty) {
-                    Some(repr @ (Repr::Elements(_) | Repr::Entries(..))) => {
+                    Some(repr @ (Repr::Elements(_) | Repr::Members(_) | Repr::Entries(..))) => {
                         format!("::std::boxed::Box<{}>", repr.text())
                     }
                     _ => {
@@ -644,7 +644,9 @@ impl Writer<'_> {
                 );
                 let entry = format!("{held}[self.{second} as usize]");
                 let taken = match self.repr(&value.ty) {
-                    Some(Repr::Elements(of)) => vec![(format!("{entry}.clone()"), *of)],
+                    Some(Repr::Elements(of) | Repr::Members(of)) => {
+                        vec![(format!("{entry}.clone()"), *of)]
+                    }
                     Some(Repr::Entries(key, held)) => vec![
                         (format!("{entry}.0.clone()"), *key),
                         (format!("{entry}.1.clone()"), *held),
@@ -694,10 +696,15 @@ impl Writer<'_> {
                 let held = |ty| Box::new(Repr::Scalar(ty));
                 let (form, repr) = match *keyed {
                     _ if delta => ("Delta", Repr::Delta(*keyed)),
-                    Keyed::Set(member) => ("Whole", Repr::Elements(held(member))),
+                    Keyed::Set(member) => ("Whole", Repr::Members(held(member))),
                     Keyed::Dict(key, of) => ("Whole", Repr::Entries(held(key), held(of))),
                 };
                 let from = self.fitted(value, Some(&repr), DEPTH);
+                let from = if delta {
+                    from
+                } else {
+                    format!("({from}).into_vec()")
+                };
                 format!("{}::{form}({from})", keyed.made("Edit"))
             }
             Publishes::Entries(entries) => {

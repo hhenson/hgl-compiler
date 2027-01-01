@@ -187,7 +187,7 @@ pub(crate) struct Touched {
 }
 
 impl Touched {
-    fn set(&mut self, index: usize, changed: bool) {
+    pub(crate) fn set(&mut self, index: usize, changed: bool) {
         let bit = 1 << (index % 64);
         let at = index / 64;
         let word = if at < self.first.len() {

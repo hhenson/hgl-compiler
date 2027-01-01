@@ -2,7 +2,7 @@
 //! COLL-1 to COLL-3), what it publishes (TIME-7), and an `invalidate` (END-11).
 //!
 //! An input is read in place, through the engine's view: a loop, a size, a key and
-//! an entry copy nothing else. A whole one in a local is a list of its own. The
+//! an entry copy nothing else. A whole one in a local owns an indexed snapshot. The
 //! engine finds the net change of an evaluation, and refuses a write after an
 //! `invalidate` (END-4, END-5). What a dictionary needs whose entries have parts is in
 //! `entries`.
@@ -46,16 +46,25 @@ impl Writer<'_> {
         Some(self.held_whole(local, value.at))
     }
 
+    /// TIME-1. Even a size or key lookup reads the dictionary whole. Entries
+    /// with parts need the same check as a loop. The TIME-9a exception for
+    /// plain abstract structs lies outside the shapes that `entries_of` accepts.
     fn held_whole(&self, local: LocalId, at: Location) -> String {
         let view = self.view(local);
-        self.take(format!("{view}.value()"), "value.unset_read", at)
+        let read = if self.entries_of(local).is_some() {
+            "whole_value"
+        } else {
+            "value"
+        };
+        self.take(format!("{view}.{read}()"), "value.unset_read", at)
     }
 
-    /// TIME-1. `local` read whole, as a list of its own. `None` where it is no
+    /// TIME-1. `local` read whole, as an indexed snapshot. `None` where it is no
     /// endpoint that is a set or a dictionary.
     pub(super) fn read_keyed(&self, local: LocalId, at: Location) -> Option<String> {
         let each = self.each_of(local, at)?;
-        Some(format!("{each}.collect::<::std::vec::Vec<_>>()"))
+        let ty = self.repr(&self.bindings[local].ty)?.text();
+        Some(format!("{each}.collect::<{ty}>()"))
     }
 
     /// An iterator over the members or the entries of the endpoint `local`.
@@ -93,12 +102,17 @@ impl Writer<'_> {
         let entries = self.entries(&held.value.ty);
         let (ty, listed) = match self.repr(&held.value.ty) {
             _ if let Some(entries) = &entries => (Box::new(Repr::Scalar(entries.key)), LISTED),
-            Some(Repr::Elements(ty)) => (ty, "temp3.contains(&temp4)"),
+            Some(Repr::Members(ty)) => (ty, "temp3.contains(&temp4)"),
             Some(Repr::Entries(ty, _)) => (ty, LISTED),
             _ => {
                 let what = format!("the argument type `{}` of `has`", held.value.ty);
                 return self.missing(call.site, what);
             }
+        };
+        let listed = if self.property_place(&held.value).is_some() {
+            listed
+        } else {
+            "temp3.has(&temp4)"
         };
         let (from, test) = match self.keyed_view(&held.value) {
             Some(view) => (view, "temp3.has(&temp4)"),
@@ -168,7 +182,7 @@ impl Writer<'_> {
         match of {
             Collection::Set(members) => {
                 let members_of = self.repr(&value.ty).filter(|_| hashed(&value.ty));
-                let Some(Repr::Elements(ty)) = members_of else {
+                let Some(Repr::Members(ty)) = members_of else {
                     return self.unheld(value);
                 };
                 let members: Vec<_> = members
@@ -215,7 +229,11 @@ impl Writer<'_> {
                         return self.unheld(from);
                     };
                     let from = self.fitted(from, Some(&repr), depth);
-                    let _ = write!(text, "let {name}: {} = {from}; ", repr.text());
+                    let _ = write!(
+                        text,
+                        "let {name}: {} = {from}; let {name} = {name}.into_vec(); ",
+                        repr.text()
+                    );
                     parts[nth] = name;
                 }
                 let [given, removed] = parts;
@@ -271,13 +289,14 @@ impl Writer<'_> {
 
     /// TIME-7. An input passed on is published as the change it received, and where it
     /// received none nothing is written. `same` says whether an input has the type of
-    /// the result. The two methods give its change and publish that. `None` where
+    /// the result. The two methods give its change and publish
+    /// that, the second with the arguments `with` after its own. `None` where
     /// `value` is another one, which is to be written to the whole.
     pub(super) fn passed_on(
         &mut self,
         (to, value): (&To, &Value),
         same: impl Fn(&Self, LocalId) -> bool,
-        [received, publish]: [&str; 2],
+        [received, publish, with]: [&str; 3],
         at: Location,
         depth: usize,
     ) -> Option<String> {
@@ -294,7 +313,7 @@ impl Writer<'_> {
         let place = place(self.lowered, self.module, at);
         Some(format!(
             "{tab}if let Some(temp2) = {view}.{received}() {{\n{tab}    \
-             temp0.{publish}(temp2, {place})?;\n{tab}}}\n"
+             temp0.{publish}(temp2, {place}{with})?;\n{tab}}}\n"
         ))
     }
 
@@ -320,18 +339,23 @@ impl Writer<'_> {
             );
         }
         let same = |writer: &Self, local| writer.keyed(local) == Some(keyed);
-        if let Some(passed) = self.passed_on((to, value), same, ["delta", "apply"], at, depth) {
+        if let Some(passed) = self.passed_on((to, value), same, ["delta", "apply", ""], at, depth) {
             return passed;
         }
         let held = |ty| Box::new(Repr::Scalar(ty));
         let (repr, method) = match (&value.ty, keyed) {
             (Type::Delta(_), _) => (Repr::Delta(keyed), "apply"),
-            (_, Keyed::Set(member)) => (Repr::Elements(held(member)), "replace"),
+            (_, Keyed::Set(member)) => (Repr::Members(held(member)), "replace"),
             (_, Keyed::Dict(key, value)) => (Repr::Entries(held(key), held(value)), "replace"),
         };
         let from = self.fitted(value, Some(&repr), depth);
+        let drop_index = if method == "replace" {
+            ".into_vec()"
+        } else {
+            ""
+        };
         format!(
-            "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2, {place})?;\n",
+            "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2{drop_index}, {place})?;\n",
             repr.text()
         )
     }

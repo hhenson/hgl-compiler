@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! type              a connection          a plain value       a change
-//! set<str>          Wire<Set<Str>>        Vec<Str>            SetDelta<Str>
-//! dict<str, f64>    Wire<Dict<Str, f64>>  Vec<(Str, f64)>     DictDelta<Str, f64>
+//! set<str>          Wire<Set<Str>>        Members<Str>        SetDelta<Str>
+//! dict<str, f64>    Wire<Dict<Str, f64>>  Entries<Str, f64>   DictDelta<Str, f64>
 //! ```
 //!
 //! A dictionary is one output, whose entries are read and written by key. One whose
@@ -15,7 +15,7 @@
 //!
 //! ```text
 //! dict<str, Quote>  Wire<Dict<Str, InPlace<P>>>, where P is the `places` of the shape
-//! a plain value     Vec<(Str, Both<f64, Both<f64, ()>>)>
+//! a plain value     Entries<Str, Both<f64, Both<f64, ()>>>
 //! a change          DictDelta<Str, Both<Moved<f64>, Both<Moved<f64>, ()>>>
 //! ```
 //!
@@ -169,6 +169,11 @@ impl Entries {
 
     /// The Rust type of a plain value of it.
     pub(crate) fn value(&self) -> String {
+        format!("{PATH}::Entries<{}, {}>", self.key, self.shape.value())
+    }
+
+    /// The sequence read from or published to the endpoint, without a position index.
+    pub(crate) fn wholes(&self) -> String {
         format!("::std::vec::Vec<({}, {})>", self.key, self.shape.value())
     }
 

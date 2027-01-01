@@ -107,8 +107,6 @@ pub(crate) fn write(
         names,
         bindings: &node.locals,
         buffers: Default::default(),
-        dictionaries: Default::default(),
-        indexed: Default::default(),
         result: None,
         propagates: Default::default(),
         gives_result: false,
@@ -249,12 +247,20 @@ pub(crate) fn write(
     writer.run_fields(node, &mut cells);
     let marks = writer.run_marks(node);
     let entry = writer.run_entry(node, edited.is_some());
-    let mut wakes = "";
+    let mut wakes = String::new();
     let mut expire = String::new();
     if inline_time || writer.exits {
-        cells.fields.push_str(" temp6: ::hgl_engine::Wakes,");
-        cells.names.push_str(" temp6: ::hgl_engine::Wakes::new(),");
-        wakes = "        fn wakes(&mut self) -> Option<&mut ::hgl_engine::Wakes> { Some(&mut self.temp6) }\n";
+        // The entries of a dictionary have an exit each, and share the wake.
+        let (kind, lent) = if writer.exits && edited.is_none() {
+            ("Exits", "self.temp6.wakes()")
+        } else {
+            ("Wakes", "&mut self.temp6")
+        };
+        let _ = write!(cells.fields, " temp6: ::hgl_engine::{kind},");
+        let _ = write!(cells.names, " temp6: ::hgl_engine::{kind}::new(),");
+        wakes = format!(
+            "        fn wakes(&mut self) -> Option<&mut ::hgl_engine::Wakes> {{ Some({lent}) }}\n"
+        );
         // TIME-3, END-9. An exit alone skips the handlers. A simultaneous loss
         // wakes them even though the withdrawn input no longer reports modified.
         let active = writer.input_woke(node);
@@ -469,10 +475,6 @@ struct Writer<'a> {
     locals: Vec<String>,
     /// Mutable text locals held as growable strings until read.
     buffers: std::collections::HashSet<LocalId>,
-    /// Ordinary dictionary parameters that cannot change (FN-15).
-    dictionaries: std::collections::HashSet<LocalId>,
-    /// Those for which the body requests an index, in declaration order.
-    indexed: std::collections::BTreeSet<LocalId>,
     piece: Piece,
 }
 

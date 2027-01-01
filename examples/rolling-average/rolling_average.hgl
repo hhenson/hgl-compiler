@@ -249,6 +249,21 @@ fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> 
 export fn sensor_average(name: str, reading: f64) -> f64 =>
     latest_average(name, by_sensor(name, reading))
 
+/** TIME-7, ERR-14. The hall's window alone: what arrives for it arrives here. */
+fn hall_window(readings: dict<str, rolling_window<f64, 3, 2>>) -> rolling_window<f64, 3, 2> {
+    when valid(readings["hall"]) {
+        let hall = readings["hall"]
+        return hall
+    }
+}
+
+fn hall_readings(name: str, reading: f64) -> rolling_window<f64, 3, 2> =>
+    hall_window(by_sensor(name, reading))
+
+test another_sensor_adds_no_reading_to_the_hall {
+    assert eval hall_readings(name: ["hall", "lab", "hall"], reading: [1.0, 9.0, 3.0]) == [1.0, _, 3.0]
+}
+
 /** FN-12, TYPE-11. The hall average once every sensor has warmed up. */
 const fn hall_mean(samples: dict<str, list<f64>>) -> f64 => mean_of(samples["hall"])
 

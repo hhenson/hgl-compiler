@@ -11,8 +11,7 @@ use crate::composite::{EntryParts, InPlace, Seen, Taken};
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
-use crate::views::{In, NEVER, News, Out, Time};
-use crate::wakes::Wakes;
+use crate::views::{In, News, Out};
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
@@ -36,12 +35,6 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
             walked();
             P::views(Some(&entry.0), view).complete()
         })
-    }
-
-    /// END-9. Each of its entries that has a value, with the time at which the next value
-    /// leaves a window in it.
-    fn exits(&self) -> impl Iterator<Item = (u32, Time)> {
-        (0..self.slots().count()).filter_map(|at| Some((at, self.value(at)?.0.next_exit()?)))
     }
 }
 
@@ -81,48 +74,6 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         Ok(())
     }
 
-    /// [`change_entry`](Self::change_entry) where a window of a duration is in each entry.
-    /// What arrives there can be the next to leave (END-9).
-    pub fn change_timed_entry(
-        &mut self,
-        key: K,
-        change: P::Change,
-        wakes: &mut Wakes,
-        at: Place,
-    ) -> Result<(), Fault> {
-        self.change_entry(key.clone(), change, at)?;
-        // An arrival takes no other entry's exit away, so nothing else is looked at.
-        let next = self.entry(&key).and_then(|entry| entry.0.next_exit());
-        if let Some(next) = next
-            && (wakes.pending == NEVER || next < wakes.pending)
-        {
-            wakes.at(next);
-        }
-        Ok(())
-    }
-
-    /// END-9. Takes what is too old out of the windows in its entries, before the body
-    /// reads or writes them, and asks for the next wake. An entry that a value left ticks.
-    pub fn expire(&mut self, wakes: &mut Wakes) {
-        let now = self.now();
-        let dict = self.stored();
-        let due = dict.exits().filter(|(_, exit)| *exit <= now);
-        let due: Vec<K> = due.map(|(at, _)| dict.key(at)).collect();
-        if !due.is_empty() {
-            let dict = self.edit();
-            for key in due {
-                dict.change_parts(key, P::Change::default());
-            }
-            self.settle();
-        }
-        self.exits(wakes);
-    }
-
-    /// END-9. Asks for a wake when the next value leaves a window in an entry.
-    pub fn exits(&self, wakes: &mut Wakes) {
-        wakes.exit_at(self.stored().exits().map(|(_, exit)| exit).min());
-    }
-
     /// Publishes a change of the dictionary, in which each entry is a change itself
     /// (TYPE-16c), as [`apply`](Out::apply) does one whose entries are whole.
     pub fn change(&mut self, delta: DictDelta<K, P::Change>, at: Place) -> Result<(), Fault> {
@@ -136,6 +87,13 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         let entries = entries.into_iter();
         let entries = entries.map(|(key, whole)| (key, InPlace::of(whole)));
         self.replace(entries.collect(), at)
+    }
+
+    /// TIME-1. Borrow the dictionary after the writes so far if every held entry
+    /// is whole. This lets a reader count or find keys without copying entries.
+    pub fn whole_value(&self) -> Option<&Dict<K, InPlace<P>>> {
+        self.value()
+            .filter(|dict| dict.all_whole(In::<()>::gone(self.now())))
     }
 
     /// Its entries after the writes so far, as [`In::wholes`] gives those of an input.
@@ -167,9 +125,14 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         self.value()?.wholes(self)
     }
 
+    /// TIME-1. Borrow the dictionary if [`wholes`](Self::wholes) would give a value.
+    pub fn whole_value(self) -> Option<&'c Dict<K, InPlace<P>>> {
+        self.value().filter(|dict| dict.all_whole(self))
+    }
+
     /// Whether it has a value and [`wholes`](Self::wholes) would give one (FN-11, LIFT-11).
     pub fn all_whole(self) -> bool {
-        self.value().is_some_and(|dict| dict.all_whole(self))
+        self.whole_value().is_some()
     }
 
     /// What it published in this cycle, with what each entry did (END-3, TYPE-16c), or
@@ -279,6 +242,7 @@ mod tests {
         let mut place = Stamped::never(Book::default());
         let seen = cycle(&mut place, 1, |out| {
             out.change_entry(7, bid(1), AT)?;
+            assert!(out.whole_value().is_none());
             assert_eq!(out.parts(&7).first.value(), Some(&1));
             assert_eq!(out.parts(&7).rest.first.value(), None);
             Ok(())
@@ -288,6 +252,7 @@ mod tests {
         assert!(view.child(7).valid());
         assert!(view.all_valid());
         assert_eq!(view.wholes(), None);
+        assert!(view.whole_value().is_none());
         assert!(!view.all_whole());
     }
 

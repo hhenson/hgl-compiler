@@ -36,10 +36,13 @@ macro_rules! each {
     };
 }
 
+mod exits;
 mod members;
 mod parts;
 mod positions;
 mod writes;
+
+pub use exits::Exits;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
 /// with Rust's own equality and hash. That [`Value::KEY`] holds too is checked

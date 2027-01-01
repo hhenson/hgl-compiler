@@ -340,6 +340,9 @@ const fn readings_for(venues: i64) -> i64 => venues * 2
 
 const VENUES: i64 = 2
 
+/** The size of a batch of `T` readings that has room for one more. */
+const fn with_reserve<T>(readings: i64) -> i64 => readings + 1
+
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
 
@@ -355,6 +358,9 @@ test a_batch_size_is_computed_from_the_venues {
     assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+    # GEN-8c: a generic function computes the size too.
+    let reserved: list<f64, 5> = flat_batch<with_reserve<f64>(readings_for(VENUES))>(2.5)
+    assert mean(reserved) == 2.5
     let backup = backup_batch(quiet, 1.0)
     assert backup[3] == 1.0
 }
@@ -436,6 +442,14 @@ fn reading_changes(previous: list<i64>, current: list<i64>) -> list<i64> =>
 
 test compares_matching_readings {
     assert eval reading_changes(previous: [[4, 2, 9]], current: [[5, 7]]) == [[1, 5]]
+}
+
+/** TYPE-10, GEN-5d. A graph's growing batch takes the connection of a pair. */
+fn changes_from_pair(opening: list<i64, 2>, current: list<i64>) -> list<i64> =>
+    reading_changes(opening, current)
+
+test a_pair_is_compared_with_a_longer_batch {
+    assert eval changes_from_pair(opening: [[4, 7]], current: [[5, 9, 1]]) == [[1, 2]]
 }
 
 /** TYPE-9, TIME-9. Follow the first reading while a pair is available. */

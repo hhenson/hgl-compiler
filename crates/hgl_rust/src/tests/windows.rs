@@ -145,7 +145,8 @@ fn quotes(x: i64) -> rolling_window<Quote, 2us, 0us> { when { return Quote(price
     for part in [
         "Option<i64>",
         "Vec<i64>",
-        "Vec<(i64, i64)>",
+        "Entries<i64, i64>",
+        "Members<i64>",
         "Both<i64,",
         "update_window(Some(temp2)",
     ] {
@@ -270,7 +271,9 @@ fn entry(id: i64, price: i64) -> dict<i64, rolling_window<i64, 2us, 0us>> {
     assert_eq!(said, [""; 0]);
     for part in [
         "{ temp0.expire(&mut self.temp6); if !(",
-        "temp0.change_timed_entry(temp2, temp3, &mut self.temp6, crate::at(4))?;",
+        "temp6: ::hgl_engine::Exits,",
+        "{ Some(self.temp6.wakes()) }",
+        "temp0.change_timed_entry(temp2, temp3, crate::at(4), &mut self.temp6)?;",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }
@@ -303,4 +306,42 @@ test records { eval recorded([1]) }
             "12: the record of a result of type `Recent`",
         ]
     );
+}
+
+/// TYPE-7, TYPE-11, TYPE-14, TST-16. A window holds the members of an enum, and nulls among
+/// them, by itself and as a part. What a test records of one of nullable values can be null.
+#[test]
+fn a_window_holds_members_and_nulls() {
+    let (text, said) = module(
+        "module m
+enum Side { buy, sell }
+struct Sides {
+    known: rolling_window<Side, 3, 1>
+    told: rolling_window<Side?, 3, 1>
+}
+fn kept(side: Side) -> rolling_window<Side, 3, 1> { when { return side } }
+fn sides(side: Side, told: Side?) -> Sides {
+    inject out
+    when {
+        out.known = side
+        out.told = told
+    }
+}
+fn told(s: Sides) -> rolling_window<Side?, 3, 1> { when valid(s.told) { return s.told } }
+fn through(side: Side, maybe: Side?) -> rolling_window<Side?, 3, 1> => told(sides(side, maybe))
+fn prices(price: i64?) -> rolling_window<i64?, 3, 1> { when { return price } }
+test nulls { assert eval prices([4, null]) == [4, null] }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "CountWindow<::hgl_engine::types::Member, 3, 1>",
+        "CountWindow<::std::option::Option<::hgl_engine::types::Member>, 3, 1>",
+        "::hgl_engine::composite::Moved::<::hgl_engine::types::Member>::Given(",
+        "test.evaluate::<::std::option::Option<i64>>(",
+        "(0, Some(4",
+        "(1, None)",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }

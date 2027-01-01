@@ -29,8 +29,6 @@ impl<'a> Writer<'a> {
             module,
             bindings,
             buffers: Default::default(),
-            dictionaries: Default::default(),
-            indexed: Default::default(),
             result: None,
             propagates: Default::default(),
             gives_result: false,
@@ -158,29 +156,7 @@ pub(crate) fn function(
         writer.locals = names::locals(function.locals.iter().map(|l| l.name.as_str()));
     }
     writer.buffers.clear();
-    // FN-15. An index may borrow keys for the entire function only if
-    // the dictionary cannot be replaced or edited.
-    if let hgl_analyser::Detail::Callable(signature) = &lowered.program.modules[id.0].details[id.1]
-    {
-        let signature = instance.map_or(signature, |instance| &instance.signature);
-        for (local, (parameter, binding)) in signature
-            .parameters
-            .iter()
-            .zip(&function.locals)
-            .enumerate()
-        {
-            if !parameter.var && matches!(binding.ty, hgl_analyser::Type::Dict { .. }) {
-                writer.dictionaries.insert(local);
-            }
-        }
-    }
     let body = writer.block(&function.body, 1);
-    for local in &writer.indexed {
-        let _ = writeln!(
-            text,
-            "    let positions_{local} = ::std::cell::OnceCell::new();"
-        );
-    }
     text.push_str(&body);
     if function.result.is_none() {
         text.push_str("    Ok(())\n");

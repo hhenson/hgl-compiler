@@ -12,6 +12,8 @@ use std::process::{Command, Output};
 
 #[path = "../../hgl_driver/tests/support/executable.rs"]
 mod executable;
+#[path = "support/repository.rs"]
+mod repository;
 #[path = "support/shell.rs"]
 mod shell;
 
@@ -140,6 +142,51 @@ printf '%s' "$HGL_HGRAPH_SDK" > "$HGL_NATIVE_LIBRARIES/key/digest"
 
     assert!(!run("yes").status.success());
     assert!(!at("build/kept-runtime.tar").exists());
+}
+
+/// #5317: a pull request builds the C++ test files that it adds or edits, and
+/// every one where there is no base or it only removes some.
+#[test]
+fn changed_runtime_tests_are_those_added_or_edited() {
+    let root = repository::repository().unwrap();
+    let root = root.path();
+    let tests = root.join("runtime/hgraph/tests");
+    std::fs::create_dir_all(&tests).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(tests.join(name), text).unwrap();
+    let commit = |branch: &str| {
+        repository::git(root, &["add", "-A"]);
+        repository::git(root, &["commit", "-q", "-m", "change"]);
+        repository::git(root, &["branch", branch]);
+    };
+    let listed = |base: Option<&str>| {
+        let mut command = shell();
+        command
+            .arg(workspace().join("scripts/pack/changed-runtime-tests"))
+            .current_dir(root)
+            .env_remove("HGL_AI_BASE_SHA");
+        if let Some(base) = base {
+            command.env("HGL_AI_BASE_SHA", base);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for name in ["edited_tests.cpp", "kept_tests.cpp", "removed_tests.cpp"] {
+        write(name, name);
+    }
+    commit("base");
+    write("edited_tests.cpp", "edited");
+    write("new_tests.cpp", "new");
+    write("helper.h", "no test file");
+    std::fs::write(root.join("other_tests.cpp"), "elsewhere").unwrap();
+    commit("edits");
+    std::fs::remove_file(tests.join("removed_tests.cpp")).unwrap();
+    commit("removes");
+
+    assert_eq!(listed(Some("base")), "edited_tests.cpp;new_tests.cpp\n");
+    for base in [None, Some("none"), Some("unknown"), Some("edits")] {
+        assert_eq!(listed(base), "", "{base:?}");
+    }
 }
 
 /// #4676: `with-sdk` puts the packed linker first on the `PATH`, and adds

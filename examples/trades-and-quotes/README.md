@@ -30,8 +30,12 @@ kinds that are safe as keys.
   ([TYPE-9][types], [TIME-9][temporal]).
 - A plain `VenueQuote` connection given where a `VenueQuote?` is expected
   ([TYPE-14][types]).
+- A field of an optional quote replaced in a graph, `next.bid = own`, which a
+  null does not stop ([GEN-21c][generics], [GEN-21g][generics]).
 - A member of an enum value from the program's own `getattr_`,
   `side.is_buy` ([GEN-19][generics]).
+- Brackets on a struct from the program's own `getitem_`, `prices[side]`
+  ([GEN-19][generics]).
 - A native signature whose `requires` is written in two equal ways
   ([NATIVE-2][natives], [GEN-3][generics]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
@@ -174,6 +178,28 @@ test a_steady_quote_is_taken_as_an_optional_one {
 }
 ```
 
+The desk can put its own bid into a venue's quote. The assignment reads no
+quote, so a venue that stops quoting fails nothing. The ask goes and the
+desk's bid stays. Until the desk has a bid, the quote stays null
+([GEN-21c][generics], [GEN-21g][generics]).
+
+```hgl
+/** The quote of a venue with the desk's own bid in place of the venue's. */
+fn with_own_bid(own: f64, quote: VenueQuote?) -> VenueQuote? {
+    var next = quote
+    next.bid = own
+    return next
+}
+
+# GEN-21c, GEN-21g: the venue stops quoting, and the desk's bid stays.
+test an_own_bid_outlives_the_venue_quote {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    assert eval with_own_bid(own: [99.75], quote: [quote, null]) ==
+        [VenueQuote(bid: 99.75, ask: 100.5), delta<VenueQuote>(removed: {"ask",})]
+    assert eval with_own_bid(own: [_, 99.75], quote: [null]) == [null, delta<VenueQuote>(bid: 99.75)]
+}
+```
+
 A fill side can expose `is_buy` through a program-defined member
 candidate. Dot syntax and the constant-name call select the same
 candidate ([GEN-19][generics]).
@@ -189,6 +215,32 @@ test reads_a_fill_side_member {
     let side = FillSide.buy
     assert side.is_buy
     assert getattr_(side, "is_buy")
+}
+```
+
+`FillPrices` has no brackets of the language's. The program's candidate of
+`getitem_` gives it some, with a side as the key. In value code they call it
+at once. Of a connection, as in `filled_at`, the call is lifted and ticks
+with the prices and with the side ([GEN-19][generics], [FN-6][functions]).
+
+```hgl
+# GEN-19: brackets select the program's candidate, by the type of the key.
+struct FillPrices {
+    bought: f64
+    sold: f64
+}
+
+impl const fn getitem_(container: FillPrices, key: FillSide) -> f64 =>
+    if key == FillSide.buy { container.bought } else { container.sold }
+
+/** The price of the side that filled, each time the prices or the side tick. */
+fn filled_at(prices: atomic<FillPrices>, side: FillSide) -> f64 => prices[side]
+
+test reads_a_fill_price_by_side {
+    let prices = FillPrices(bought: 100.5, sold: 99.5)
+    assert prices[.buy] == 100.5
+    assert getitem_(prices, .sell) == 99.5
+    assert eval filled_at(prices: [prices, _], side: [FillSide.buy, FillSide.sell]) == [100.5, 99.5]
 }
 ```
 
@@ -246,6 +298,7 @@ no lock file.
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
