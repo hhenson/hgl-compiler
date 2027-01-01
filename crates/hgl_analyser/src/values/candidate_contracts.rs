@@ -95,12 +95,14 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
             if parents.is_some() {
                 key_structs.record(program, operator, candidate.at);
             }
-            if let Some(problem) = missing_modifier(public, signature)
+            if let Some(problem) = modifier_problem(public, signature)
                 .or_else(|| core_read(program, (index, candidate, signature), operator, declared))
             {
                 diagnostics.emit(problem);
                 continue;
             }
+            let payloads = output_payloads(public, signature);
+            let signature = payloads.as_ref().unwrap_or(signature);
             let stated = stated_signature(choice, program, readers(index), (candidate, signature));
             let signature = stated.as_ref().unwrap_or(signature);
             let bound = bound_parameters(
@@ -120,7 +122,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 }
             };
             settle_absent_result(public, signature, &mut parameters.arguments);
-            settle_output(public, signature, &mut parameters.arguments);
+            settle_output(program, public, signature, &mut parameters);
             let bindings = parameters.bindings(public);
             if let Some(choice) = choice
                 && let Some(problem) = dispatch::bound_inputs(
@@ -258,11 +260,19 @@ fn defer_nullable_outputs(ty: &mut Type) {
 
 /// GEN-1.2, GEN-6d.1: infer each output slot once before projecting
 /// the result. Every occurrence and the public condition use that binding.
-fn settle_output(public: &Signature, signature: &Signature, arguments: &mut [Argument]) {
+///
+/// GEN-6d.5, GEN-31: a pack that no input names has the types that the
+/// result gives where the operator spreads it, if its bounds admit as many.
+fn settle_output(
+    program: &Program,
+    public: &Signature,
+    signature: &Signature,
+    parameters: &mut ParameterTypes<'_>,
+) {
     // GEN-6b: the implementation also supplies output-only parameters.
     // Never use its result to overwrite a binding established by an input.
     if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
-        let mut found = vec![None; public.generics.len()];
+        let mut found = parameters.resolved_packs(public, signature, result);
         let pattern = super::candidates::success_pattern(pattern, result);
         // GEN-6d.1: prefer a bare occurrence even when its agreement
         // with the nullable payload depends on candidate equalities.
@@ -273,12 +283,41 @@ fn settle_output(public: &Signature, signature: &Signature, arguments: &mut [Arg
             super::unification::infer(&bare, result, &public.generics, &mut found);
         }
         super::unification::infer(pattern, result, &public.generics, &mut found);
-        for ((generic, argument), inferred) in public.generics.iter().zip(arguments).zip(found) {
+        let only_output = |generic: &GenericParameter| {
+            !public
+                .parameters
+                .iter()
+                .any(|input| mentions(&input.ty, &[generic.at]))
+        };
+        let reflected = |generic: &GenericParameter| {
+            public.parameters.iter().any(|input| {
+                matches!(&input.ty, Type::Function(template)
+                    if template.named_pack.as_ref().is_some_and(|pack| pack.at == generic.at))
+            })
+        };
+        let packs = super::unification::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &signature.generics,
+        );
+        for pack in packs {
+            let generic = &public.generics[pack.parameter];
+            if only_output(generic)
+                && !reflected(generic)
+                && !parameters.captures(pack.parameter)
+                && super::unification::tuple_pack_fits(&pack, generic, &signature.generics, program)
+            {
+                parameters.captured.push(pack);
+            }
+        }
+        for ((generic, argument), inferred) in public
+            .generics
+            .iter()
+            .zip(&mut parameters.arguments)
+            .zip(found)
+        {
             if !matches!(generic.kind, GenericKind::Pack { .. })
-                && !public
-                    .parameters
-                    .iter()
-                    .any(|input| mentions(&input.ty, &[generic.at]))
+                && only_output(generic)
                 && matches!(argument, Argument::Type(Type::Unknown))
                 && let Some(inferred) = inferred
             {
@@ -597,22 +636,29 @@ fn language_members(ty: &Type) -> bool {
     }
 }
 
-/// GEN-6 and FN-15: a candidate preserves const. Only the candidate
-/// can mark a parameter var, so a public var has its own declaration error.
-fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
+/// GEN-6c: a candidate keeps each modifier its operator states, a `const`
+/// and a `var` (FN-15), and may state one that its operator does not. With an
+/// endpoint it may not state `var` so: a `var` `endpoint<L>` stands only for a
+/// parameter that the operator marks (condition 5), and for another it would
+/// bind a generic parameter of the operator to the endpoint.
+fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
         .parameters
         .iter()
         .zip(public.candidate_parameters(candidate))
         .find_map(|(parameter, slot)| {
             let given = &candidate.parameters[slot?];
-            let mode = if parameter.constant && !given.constant {
-                "`const` modifier"
+            let problem = if parameter.constant && !given.constant {
+                "must keep the operator's `const` modifier"
+            } else if parameter.var && !given.var {
+                "must keep the operator's `var` modifier"
+            } else if !parameter.var && given.var && matches!(given.ty, Type::Endpoint(_)) {
+                "takes an output, and the operator does not mark it `var`"
             } else if matches!(
                 (&parameter.ty, &given.ty),
                 (Type::Function(expected), Type::Function(given)) if expected.value && !given.value
             ) {
-                "`const fn` parameter mode"
+                "must keep the operator's `const fn` parameter mode"
             } else {
                 return None;
             };
@@ -622,12 +668,42 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
                     Category::Operator,
                     codes::IMPL_PARAMETER,
                     given.at,
-                    format!("parameter `{}` must keep the operator's {mode}", given.name),
+                    format!("parameter `{}` {problem}", given.name),
                     "GEN-6",
                 )
                 .with_related(parameter.at, "the operator's parameter"),
             )
         })
+}
+
+/// GEN-6c.5: "A native candidate may take a parameter its operator declares
+/// `var` of a type L as a `var` `endpoint<L>` ... L is then the payload's
+/// type, and no generic parameter is bound to an endpoint." The signature of
+/// such a candidate with each L in place of its endpoint. `None` where it
+/// takes none so. That it is native, `endpoint.position` says (TYPE-12).
+fn output_payloads(public: &Signature, candidate: &Signature) -> Option<Signature> {
+    let outputs: Vec<(usize, Type)> = public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(candidate))
+        .filter_map(|(parameter, slot)| {
+            let given = &candidate.parameters[slot?];
+            match &given.ty {
+                Type::Endpoint(payload) if parameter.var && given.var => {
+                    Some((slot?, payload.as_ref().clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if outputs.is_empty() {
+        return None;
+    }
+    let mut payloads = candidate.clone();
+    for (slot, payload) in outputs {
+        payloads.parameters[slot].ty = payload;
+    }
+    Some(payloads)
 }
 
 /// What the inputs of a candidate bind of its operator's generic parameters.

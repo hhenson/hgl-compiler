@@ -1,4 +1,4 @@
-// What one evaluation holds of a struct, a tuple, a fixed list or a nullable with
+// What one evaluation holds of a struct, a tuple, a list, a window or a nullable with
 // parts (TIME-7, END-5): the writes of each part, over what the output held as the
 // evaluation began. Included by keyed.h, whose `KeyedWrites` a part that is a set or
 // a dictionary keeps, and which holds an entry with parts by what is here.
@@ -10,18 +10,24 @@
 // part that was set once, and then invalidates each that was lost once. A part that
 // had no value and is written and cleared reaches hgraph in no form.
 //
-// A result with a growing list or a window in it, and a `ref` result, are not held
-// (`can_stage`): each write of them is hgraph's at once (#2026, A4). The design is in
-// docs/design/delta-builder.md.
+// A list that grows also has the length that the writes so far give it, which is given
+// to hgraph once, also where the list ends with no value (TYPE-16e). A window holds the
+// last value that arrives (TYPE-11), and starts again where the evaluation dropped it.
+// The design is in docs/design/delta-builder.md.
 #pragma once
 
 #include <hglrt/endpoints.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/structs.h>
+#include <hglrt/windows.h>
 
 #include <hgraph/types/generated.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <map>
 #include <optional>
 #include <source_location>
 #include <tuple>
@@ -49,7 +55,11 @@ inline constexpr bool can_stage<hgraph::TSS<K>> = true;
 template <class K, class V>
 inline constexpr bool can_stage<hgraph::TSD<K, V>> = can_stage<V>;
 template <class C, auto N>
-inline constexpr bool can_stage<hgraph::TSL<C, N>> = !list_schema<hgraph::TSL<C, N>>::growing && can_stage<C>;
+inline constexpr bool can_stage<hgraph::TSL<C, N>> = can_stage<C>;
+template <class V, std::size_t Max, std::size_t Min>
+inline constexpr bool can_stage<hgraph::TSW<V, Max, Min>> = true;
+template <class V, std::int64_t Max, std::int64_t Min>
+inline constexpr bool can_stage<hgraph::TSWDuration<V, Max, Min>> = true;
 template <class T, class... F>
 inline constexpr bool can_stage<hgraph::NominalTSB<T, F...>> = (can_stage<typename F::schema> && ...);
 template <class... F>
@@ -64,13 +74,18 @@ concept with_fields = bundle<S> || null_or_schema<S>::value;
 template <class S>
 concept staged_parts = (with_fields<S> || list_schema<S>::value) && can_stage<S>;
 
-/// Whether `S` is such a form, or a dictionary with one in its entries at any depth.
+/// The form of a list that grows, whose length an evaluation holds too.
 template <class S>
-inline constexpr bool parts_within = staged_parts<S>;
+concept growing_list = list_schema<S>::value && list_schema<S>::growing;
+
+/// Whether `S` is a form with parts or a window's, which starts again where its entry
+/// does, or a dictionary with one in its entries at any depth.
+template <class S>
+inline constexpr bool parts_within = staged_parts<S> || is_window<S>::value;
 template <class K, class V>
 inline constexpr bool parts_within<hgraph::TSD<K, V>> = parts_within<V>;
 
-/// How many parts the form `S` has.
+/// How many parts the form `S` has, which is no list that grows.
 template <class S>
 inline constexpr std::size_t part_total = [] {
     if constexpr (with_fields<S>) {
@@ -204,7 +219,7 @@ struct field_writes<std::tuple<F...>> {
     using type = std::tuple<part_writes_t<typename F::schema>...>;
 };
 
-/// The records of the parts of the form `S`. A list's are made when one is first
+/// The records of the parts of the form `S`. A fixed list's are made when one is first
 /// asked for.
 template <class S>
 struct part_records {
@@ -250,6 +265,8 @@ struct DataPart {
     {
         return DataPart<typename list_schema<S>::element>{part_data(data, index)};
     }
+    /// The positions of a list, which one with no value can have too (TYPE-16).
+    [[nodiscard]] std::size_t size() const { return data.valid() ? data.indexed_child_count() : 0; }
 
     hgraph::TSDataView data{};
 };
@@ -268,6 +285,74 @@ hgraph::TSDataView data_of(const E& endpoint) {
     }
 }
 
+/// The same of one that may not be there, or none. It may have no value.
+template <class E>
+hgraph::TSDataView data_if_present(const E& endpoint) {
+    if (present(endpoint)) {
+        return data_of(endpoint);
+    }
+    return {};
+}
+
+/// The samples of a window, oldest first, and whether it holds its minimum.
+template <class S>
+struct WindowNow {
+    list<typename S::value_type> samples{};
+    bool all_valid{};
+};
+
+/// END-9: what a window of the form `S` holds once a value arrives: whether one that
+/// arrived `age` ago stays, with `newer` values after it, and whether `count` values
+/// over `span` are its minimum.
+template <class S>
+struct window_bounds;
+template <class V, std::size_t Max, std::size_t Min>
+struct window_bounds<hgraph::TSW<V, Max, Min>> {
+    static bool keeps(std::size_t newer, auto) { return newer < Max; }
+    static bool full(std::size_t count, auto) { return count >= std::max(Min, std::size_t{1}); }
+};
+template <class V, std::int64_t Max, std::int64_t Min>
+struct window_bounds<hgraph::TSWDuration<V, Max, Min>> {
+    static bool keeps(std::size_t, auto age) { return age <= std::chrono::microseconds{Max}; }
+    static bool full(std::size_t count, auto span) { return count != 0 && span >= std::chrono::microseconds{Min}; }
+};
+
+/// TIME-7, TYPE-11: the window `began` as the evaluation began, with what `writes` hold
+/// over it. Asked only where there is a write.
+template <class S, class E>
+WindowNow<S> window_after(const keyed_detail::KeyedWrites<S>& writes, const E& began) {
+    using V = typename S::value_type;
+    using Bounds = window_bounds<S>;
+    using Age = decltype(hgraph::DateTime{} - hgraph::DateTime{});
+    WindowNow<S> now;
+    if (writes.samples.has_value()) {
+        // Samples given whole are all of the present time.
+        now.samples = *writes.samples;
+        now.all_valid = Bounds::full(now.samples.size(), Age{});
+        return now;
+    }
+    Age span{};
+    if (!writes.restart && present(began)) {
+        const auto& view = viewed(began);
+        const hgraph::TSWDataView data = view.data_view();
+        const auto time = view.evaluation_time();
+        for (std::size_t index = 0; index < data.size(); ++index) {
+            const Age age = time - data.time_at(index);
+            if (Bounds::keeps(data.size() - index, age)) {
+                if (now.samples.empty()) {
+                    span = age;
+                }
+                now.samples.push_back(data.at(index).template checked_as<V>());
+            }
+        }
+    }
+    if (writes.arrival.has_value()) {
+        now.samples.push_back(window_arrival<V>::value(*writes.arrival));
+    }
+    now.all_valid = Bounds::full(now.samples.size(), span);
+    return now;
+}
+
 /// TIME-1, TIME-7: the whole value that `writes` make of `began`, the endpoint as
 /// the evaluation began, which has no parts: a dictionary of entries with parts read
 /// entry by entry, a set's or another dictionary's changes over what it held, or the
@@ -276,7 +361,10 @@ hgraph::TSDataView data_of(const E& endpoint) {
 template <class S, class E>
 std::optional<schema_value_t<S>> whole_after(const keyed_detail::KeyedWrites<S>& writes, const E& began) {
     using Value = schema_value_t<S>;
-    if constexpr (parts_within<S>) {
+    if constexpr (is_window<S>::value) {
+        auto now = window_after(writes, began);
+        return now.all_valid ? std::optional<Value>{std::move(now.samples)} : std::nullopt;
+    } else if constexpr (parts_within<S>) {
         return read_over(writes, began);
     } else if constexpr (requires(Value& now) { writes.apply(now); }) {
         std::optional<Value> now{std::in_place};
@@ -292,10 +380,20 @@ std::optional<schema_value_t<S>> whole_after(const keyed_detail::KeyedWrites<S>&
     }
 }
 
-/// The position `index` of the fixed list `values`, a view, a `Child` or a `DataPart`.
+/// How many positions the list `values`, a view, a `Child` or a `DataPart`, has.
+template <class E>
+std::size_t length_of(const E& values) {
+    return present(values) ? viewed(values).size() : 0;
+}
+
+/// The position `index` of the list `values`, a view, a `Child` or a `DataPart`. One
+/// that a list that grows has not is a `Child` that is not present, or has no data.
 template <class E>
 auto position_of(const E& values, std::size_t index) {
-    if constexpr (is_child<E>::value) {
+    if constexpr (growing_list<schema_of<E>> && !requires { values.data; }) {
+        using V = std::remove_cvref_t<decltype(viewed(values)[index])>;
+        return index < length_of(values) ? Child<V>{viewed(values)[index]} : Child<V>{};
+    } else if constexpr (is_child<E>::value) {
         using V = std::remove_cvref_t<decltype(values.view()[index])>;
         return values.present() ? Child<V>{values.view()[index]} : Child<V>{};
     } else {
@@ -317,10 +415,11 @@ class StagedPart {
     using staged_place = void;
     using Value = schema_value_t<schema>;
 
-    /// `gone`: the evaluation has taken what `original` holds, with the entry or the
-    /// dictionary that it is in, and has written nothing of it since.
-    StagedPart(W* writes, E original, bool entry = false, bool gone = false)
-        : writes_(writes), original_(std::forward<E>(original)), entry_(entry), gone_(gone) {}
+    /// `gone`: the evaluation has taken what `original` holds, with the entry, the
+    /// dictionary or the list that it is in, and has written nothing of it since.
+    /// `there`: false of a position past the end of a list that grows.
+    StagedPart(W* writes, E original, bool entry = false, bool gone = false, bool there = true)
+        : writes_(writes), original_(std::forward<E>(original)), entry_(entry), gone_(gone), there_(there) {}
 
     /// END-7, TIME-9: whether it is valid after the actions so far. What has parts is
     /// where a part is.
@@ -329,7 +428,26 @@ class StagedPart {
             return !gone_ && fn_valid(original_);
         }
         if constexpr (!detail::staged_parts<schema>) {
+            if constexpr (detail::is_dict<Value>::value && detail::can_resize<schema>) {
+                // END-7: its entries can have a length and no value.
+                if (writes_->state.action == Action::Written) {
+                    return dictionary_holds(writes_->writes, data());
+                }
+            }
             return valid_after(writes_->state);
+        } else if constexpr (detail::growing_list<schema>) {
+            if (!writes_->touched) {
+                return fn_valid(original_);
+            }
+            if (writes_->size == 0) {
+                return !writes_->cleared;
+            }
+            for (std::size_t index = 0; index < writes_->size; ++index) {
+                if (fn_valid((*this)[index])) {
+                    return true;
+                }
+            }
+            return false;
         } else if constexpr (detail::part_total<schema> == 0) {
             return valid_after(writes_->whole);
         } else {
@@ -338,8 +456,8 @@ class StagedPart {
     }
     [[nodiscard]] bool valid() const { return staged_valid(); }
 
-    /// What `detail::parts` asks of a list's position: it is always there.
-    [[nodiscard]] bool present() const noexcept { return true; }
+    /// What `detail::parts` asks of a list's position: whether the list has it.
+    [[nodiscard]] bool present() const noexcept { return there_; }
     [[nodiscard]] const StagedPart& view() const noexcept { return *this; }
 
     /// Whether it is a dictionary's own entry, which is never null for want of a
@@ -361,9 +479,49 @@ class StagedPart {
                                                     std::move(began), false, writes_ == nullptr && gone_};
     }
 
-    /// The position `index` of a list.
+    /// The position `index` of a list that grows, to read: one that the evaluation has
+    /// not written has no record, and none is made of it.
     auto operator[](std::size_t index) const
-        requires detail::list_schema<schema>::value
+        requires detail::growing_list<schema>
+    {
+        auto began = detail::position_of(original_, index);
+        using Part = const detail::part_writes_t<typename detail::list_schema<schema>::element>;
+        const bool there = index < size();
+        Part* part = nullptr;
+        bool gone = gone_ || !there;
+        if (there && writes_ != nullptr && writes_->touched) {
+            part = writes_->find(index);
+            gone = part == nullptr && writes_->dropped(index);
+        }
+        return StagedPart<decltype(began), Part>{part, std::move(began), false, gone, there};
+    }
+
+    /// The same position, to change. One past the end is not there, and has no record.
+    auto written(std::size_t index) const
+        requires(detail::growing_list<schema> && !std::is_const_v<W>)
+    {
+        auto began = detail::position_of(original_, index);
+        using Part = detail::part_writes_t<typename detail::list_schema<schema>::element>;
+        if (index >= size()) {
+            // END-11: a position that is not there is no write of the list.
+            return StagedPart<decltype(began), Part>{nullptr, std::move(began), false, true, false};
+        }
+        touch();
+        return StagedPart<decltype(began), Part>{&writes_->at(index, detail::part_data(data(), index)),
+                                                 std::move(began)};
+    }
+
+    /// TYPE-16e: the list has `size` positions from here on. Those dropped are forgotten.
+    void resize(std::size_t size) const
+        requires(detail::growing_list<schema> && !std::is_const_v<W>)
+    {
+        touch();
+        writes_->resize(size);
+    }
+
+    /// The position `index` of a fixed list.
+    auto operator[](std::size_t index) const
+        requires(detail::list_schema<schema>::value && !detail::growing_list<schema>)
     {
         auto began = detail::position_of(original_, index);
         using Part = std::remove_pointer_t<decltype(writes_->position(index))>;
@@ -373,7 +531,26 @@ class StagedPart {
     [[nodiscard]] std::size_t size() const
         requires detail::list_schema<schema>::value
     {
-        return detail::list_schema<schema>::size;
+        if constexpr (detail::growing_list<schema>) {
+            if (writes_ != nullptr && writes_->touched) {
+                return writes_->size;
+            }
+            return gone_ ? 0 : detail::length_of(original_);
+        } else {
+            return detail::list_schema<schema>::size;
+        }
+    }
+
+    /// Whether a list that grows has positions here, which outlive its last value
+    /// (TYPE-16h): what holds the list is then not invalidated whole.
+    [[nodiscard]] bool keeps_positions() const {
+        if constexpr (!detail::can_resize<schema> || !detail::staged_parts<schema>) {
+            return false;
+        } else if constexpr (detail::growing_list<schema>) {
+            return size() != 0;
+        } else {
+            return any_part([](const auto& part) { return part.keeps_positions(); });
+        }
     }
 
     /// TIME-1: the value now of a part that has no parts, or nothing where it is not
@@ -388,6 +565,19 @@ class StagedPart {
             return detail::read_whole(original_);
         }
         return detail::whole_after(writes_->writes, original_);
+    }
+
+    /// END-9: whether a window holds its minimum.
+    [[nodiscard]] bool staged_all_valid() const
+        requires detail::is_window<schema>::value
+    {
+        if (cleared()) {
+            return false;
+        }
+        if (writes_ == nullptr || writes_->state.action == Action::None) {
+            return fn_all_valid(original_);
+        }
+        return detail::window_after(writes_->writes, original_).all_valid;
     }
 
     /// TIME-9: whether every entry of a dictionary is valid.
@@ -447,6 +637,19 @@ class StagedPart {
         change(*writes_, data());
     }
 
+    /// Gives `look` the record, or null, the data as the evaluation began, and whether
+    /// that is gone.
+    template <class F>
+    void peek(F&& look) const {
+        look(static_cast<const W*>(writes_), data(), gone_);
+    }
+
+    /// Gives `look` this place, to read.
+    template <class F>
+    void state(F&& look) const {
+        look(*this);
+    }
+
     /// What has no part is given its one value.
     void hold_empty() const
         requires detail::staged_parts<schema>
@@ -458,6 +661,9 @@ class StagedPart {
     void invalidate() const {
         if constexpr (!detail::staged_parts<schema>) {
             writes_->clear(fn_valid(original_));
+        } else if constexpr (detail::growing_list<schema>) {
+            touch();
+            writes_->clear();
         } else if constexpr (detail::part_total<schema> == 0) {
             writes_->whole.clear(fn_valid(original_));
         } else {
@@ -496,16 +702,28 @@ class StagedPart {
     }
 
     [[nodiscard]] hgraph::TSDataView data() const {
-        if (fn_valid(original_)) {
+        if constexpr (detail::can_resize<schema>) {
+            // TYPE-16: a list with no value can have positions.
+            return detail::data_if_present(original_);
+        } else if (fn_valid(original_)) {
             return detail::data_of(original_);
         }
         return {};
+    }
+
+    void touch() const
+        requires detail::growing_list<schema>
+    {
+        if (!writes_->touched) {
+            writes_->touch(detail::length_of(original_), fn_valid(original_));
+        }
     }
 
     W* writes_;
     E original_;
     bool entry_;
     bool gone_;
+    bool there_;
 };
 
 /// END-4: `invalidate` of what an evaluation holds.
@@ -533,6 +751,12 @@ struct StagedLeaf {
                        std::source_location where) {
         out.record(delta, where);
     }
+    /// TIME-7, TYPE-11: a V written to a window, where its delta is another type.
+    template <class P>
+        requires is_window<schema_of<P>>::value
+    static void arrival(const P& out, const typename schema_of<P>::value_type& value) {
+        out.record(window_arrival<typename schema_of<P>::value_type>::of(value), std::source_location::current());
+    }
 };
 
 /// One with parts has its form's own publisher, which writes to each of them.
@@ -550,6 +774,8 @@ class EntryPart;
 /// The step from what is held of an entry to its field `I`, or to its position.
 template <std::size_t I>
 struct FieldStep {
+    auto of(const auto& whole) const { return whole.template own_child<I>(); }
+
     template <class W, class F>
     void operator()(W& writes, const hgraph::TSDataView& held, F&& change) const {
         change(*writes.template field<I>(), part_data(held, I));
@@ -558,9 +784,29 @@ struct FieldStep {
 struct PositionStep {
     std::size_t index;
 
+    auto of(const auto& whole) const { return whole[index]; }
+
     template <class W, class F>
     void operator()(W& writes, const hgraph::TSDataView& held, F&& change) const {
         change(*writes.position(index), part_data(held, index));
+    }
+};
+
+/// The same to a position of a list of the form `S` that grows, which the write
+/// extends to hold it (TYPE-16).
+template <class S>
+struct GrowingStep {
+    std::size_t index;
+
+    auto of(const auto& whole) const { return whole[index]; }
+
+    template <class W, class F>
+    void operator()(W& writes, const hgraph::TSDataView& held, F&& change) const {
+        const StagedPart<DataPart<S>, W> whole{&writes, DataPart<S>{same_data(held)}};
+        if (index >= whole.size()) {
+            whole.resize(index + 1);
+        }
+        whole.written(index).edit(std::forward<F>(change), std::source_location::current());
     }
 };
 
@@ -581,12 +827,29 @@ class PlaceParts {
     auto operator[](std::size_t index) const
         requires list_schema<S>::value
     {
-        return EntryPart<typename list_schema<S>::element, Place, PositionStep>{self(), {index}};
+        using Step = std::conditional_t<growing_list<S>, GrowingStep<S>, PositionStep>;
+        return EntryPart<typename list_schema<S>::element, Place, Step>{self(), {index}};
     }
     [[nodiscard]] std::size_t size() const
         requires list_schema<S>::value
     {
-        return list_schema<S>::size;
+        if constexpr (growing_list<S>) {
+            std::size_t held = 0;
+            state([&held](const auto& now) { held = now.size(); });
+            return held;
+        } else {
+            return list_schema<S>::size;
+        }
+    }
+
+    /// Gives `look` what the writes so far have made of the place, to read. It writes
+    /// nothing, so no key and no position is added.
+    template <class F>
+    void state(F&& look) const {
+        self().peek([&look](const auto* writes, const hgraph::TSDataView& held, bool gone) {
+            using W = std::remove_pointer_t<decltype(writes)>;
+            look(StagedPart<DataPart<S>, W>{writes, DataPart<S>{same_data(held)}, false, gone});
+        });
     }
 
     /// Gives `act` the place as a `StagedPart`, whose writes the entry then has.
@@ -629,6 +892,11 @@ class EntryPart : public PlaceParts<EntryPart<S, Parent, Step>, S> {
         static void change(const EntryPart& out, const D& delta, std::source_location where) {
             out.publish(delta, where);
         }
+        template <class V>
+            requires is_window<S>::value
+        static void arrival(const EntryPart& out, const V& value) {
+            out.publish(value, std::source_location::current());
+        }
     };
 
     EntryPart(Parent parent, Step step) : parent_(std::move(parent)), step_(step) {}
@@ -637,6 +905,17 @@ class EntryPart : public PlaceParts<EntryPart<S, Parent, Step>, S> {
     template <class F>
     void edit(F&& change, std::source_location where) const {
         parent_.edit([&](auto& writes, const hgraph::TSDataView& held) { step_(writes, held, change); }, where);
+    }
+
+    /// Gives `look` what the writes so far are of this part, as `StagedPart::peek` does.
+    template <class F>
+    void peek(F&& look) const {
+        using Whole = typename Parent::schema;
+        parent_.peek([&](const auto* writes, const hgraph::TSDataView& held, bool gone) {
+            using W = std::remove_pointer_t<decltype(writes)>;
+            step_.of(StagedPart<DataPart<Whole>, W>{writes, DataPart<Whole>{same_data(held)}, false, gone})
+                .peek(look);
+        });
     }
 
   private:
@@ -650,6 +929,31 @@ class EntryPart : public PlaceParts<EntryPart<S, Parent, Step>, S> {
     Step step_;
 };
 
+} // namespace detail
+
+/// `out[index]` of a list that grows, in an evaluation that holds its writes, as the
+/// place that an assignment writes (TIME-7, GEN-20). One at or past the end extends the
+/// list, by the write and not by making the place: a write that fails for what its delta
+/// names leaves the length as it was (ERR-8).
+template <class O>
+    requires(detail::staged_place<O> && detail::growing_list<schema_of<O>>)
+auto out_position(const O& out, i64 index, std::source_location where = std::source_location::current()) {
+    const std::size_t held = out.size();
+    const std::size_t position = index >= 0 && static_cast<std::uint64_t>(index) >= held
+                                     ? static_cast<std::size_t>(index)
+                                     : detail::list_position(index, held, where);
+    if constexpr (requires { out.writer(); }) {
+        using S = schema_of<O>;
+        using Writer = decltype(out.writer());
+        return detail::EntryPart<typename detail::list_schema<S>::element, Writer, detail::GrowingStep<S>>{
+            out.writer(), {position}};
+    } else {
+        return out[position];
+    }
+}
+
+namespace detail {
+
 // ---- The end of the evaluation ---------------------------------------------
 
 /// Gives `out`, hgraph's, each part that `writes` sets, once. Asked where there is one.
@@ -659,7 +963,26 @@ void give_updates(const LeafWrites<S>& writes, const O& out) {
 }
 template <class S, class O>
 void give_updates(const keyed_detail::KeyedWrites<S>& writes, const O& out) {
-    if constexpr (part_total<S> == 0) {
+    if constexpr (growing_list<S>) {
+        // TYPE-16e: the length moves once, whatever it was on the way.
+        const std::size_t before = out.size();
+        if (writes.moves_size()) {
+            resized(out, writes.size);
+        } else {
+            remember_list_value(out.base());
+        }
+        for (std::size_t index = before; index < writes.size; ++index) {
+            const auto* part = writes.find(index);
+            if ((part == nullptr || !part->updates()) && out[index].valid()) {
+                invalidated(out[index]);
+            }
+        }
+        for (const auto& [index, part] : writes.positions) {
+            if (part.updates()) {
+                give_updates(part, written_position(out, index));
+            }
+        }
+    } else if constexpr (part_total<S> == 0) {
         give_empty(out);
     } else if constexpr (with_fields<S>) {
         const auto give = [](const auto& part, const auto& to) {
@@ -686,6 +1009,39 @@ bool all_lost(const W& writes, const O& out) {
     return !StagedPart<const O&, const W>{&writes, out}.staged_valid();
 }
 
+template <class S, class O>
+void give_losses(const LeafWrites<S>& writes, const O& out);
+template <class S, class O>
+void give_losses(const keyed_detail::KeyedWrites<S>& writes, const O& out);
+
+/// Invalidates the position `index` of the list `out`, which loses what `part` says.
+template <class W, class O>
+void give_lost_position(const W& part, const O& out, std::size_t index) {
+    const auto to = out[index];
+    if constexpr (tracked_position<schema_of<decltype(to)>>) {
+        // END-5: the list keeps what the position held for its readers.
+        if (!all_lost(part, to)) {
+            writing_position(out.base(), index, PositionWrite::Invalidate);
+        } else if (fn_valid(to) && removing_position(out.base(), index)) {
+            return;
+        }
+    }
+    give_losses(part, to);
+}
+
+/// Clears the position `index` of the list `out` that grows, which the evaluation
+/// dropped and gave again with nothing in it (TYPE-16).
+template <class O>
+void give_dropped_position(const O& out, std::size_t index) {
+    const auto to = out[index];
+    if constexpr (tracked_position<schema_of<decltype(to)>>) {
+        if (fn_valid(to) && removing_position(out.base(), index)) {
+            return;
+        }
+    }
+    cleared_child(to);
+}
+
 /// Invalidates each part of `out` that `writes` lose, once (TYPE-16i): what has no
 /// valid part left is invalidated whole, in the place of its parts (END-4). Asked
 /// where there is a loss.
@@ -697,8 +1053,30 @@ void give_losses(const LeafWrites<S>&, const O& out) {
 }
 template <class S, class O>
 void give_losses(const keyed_detail::KeyedWrites<S>& writes, const O& out) {
-    if (all_lost(writes, out)) {
-        if (fn_valid(out)) {
+    if constexpr (growing_list<S>) {
+        if (writes.cleared) {
+            // END-4: its length goes too, also where it held no value.
+            cleared_child(out);
+            return;
+        }
+        // TYPE-16h: one that lost every value keeps its positions.
+        remember_list_value(out.base());
+        for (std::size_t index = writes.kept; index < std::min(writes.size, writes.began); ++index) {
+            if (writes.find(index) == nullptr) {
+                give_dropped_position(out, index);
+            }
+        }
+        for (const auto& [index, part] : writes.positions) {
+            if (part.losses()) {
+                give_lost_position(part, out, index);
+            }
+        }
+    } else if (all_lost(writes, out) && !StagedPart<const O&, const keyed_detail::KeyedWrites<S>>{&writes, out}
+                                             .keeps_positions()) {
+        if constexpr (can_resize<S>) {
+            // The lengths in it go too, also where it held no value.
+            cleared_child(out);
+        } else if (fn_valid(out)) {
             invalidated(out);
         }
     } else if constexpr (part_total<S> != 0 && with_fields<S>) {
@@ -712,20 +1090,9 @@ void give_losses(const keyed_detail::KeyedWrites<S>& writes, const O& out) {
         }(std::make_index_sequence<part_total<S>>{});
     } else if constexpr (part_total<S> != 0) {
         for (std::size_t index = 0; index < writes.parts.size(); ++index) {
-            const auto& part = writes.parts[index];
-            if (!part.losses()) {
-                continue;
+            if (writes.parts[index].losses()) {
+                give_lost_position(writes.parts[index], out, index);
             }
-            const auto to = out[index];
-            if constexpr (tracked_position<typename list_schema<S>::element>) {
-                // END-5: the list keeps what the position held for its readers.
-                if (!all_lost(part, to)) {
-                    writing_position(out.base(), index, PositionWrite::Invalidate);
-                } else if (fn_valid(to) && removing_position(out.base(), index)) {
-                    continue;
-                }
-            }
-            give_losses(part, to);
         }
     }
 }
@@ -734,12 +1101,35 @@ void give_losses(const keyed_detail::KeyedWrites<S>& writes, const O& out) {
 
 namespace keyed_detail {
 
+/// The end of an evaluation for the record `Writes` of a form with parts, which says
+/// what it `updates` and what it `losses`. A base that is given the class it is a base
+/// of, so that both records share it with no virtual call.
+template <class Writes>
+struct SettledParts {
+    [[nodiscard]] bool has_change() const { return self().updates() || self().losses(); }
+
+    /// The one write of hgraph's `out`. What is set comes first, so that what keeps a
+    /// valid part stays valid throughout (TYPE-16i).
+    template <class O>
+    void publish_to(const O& out) const {
+        if (self().updates()) {
+            detail::give_updates(self(), out);
+        }
+        if (self().losses()) {
+            detail::give_losses(self(), out);
+        }
+    }
+
+  private:
+    const Writes& self() const { return static_cast<const Writes&>(*this); }
+};
+
 /// What an evaluation holds of a struct, a tuple, a fixed list or a nullable with
 /// parts: the record of each part (TIME-7). Nothing is held of the whole but where it
 /// has no part.
 template <class S>
-    requires detail::staged_parts<S>
-struct KeyedWrites<S> {
+    requires(detail::staged_parts<S> && !detail::growing_list<S>)
+struct KeyedWrites<S> : SettledParts<KeyedWrites<S>> {
     /// Adds the change `delta` to what is held, over `original`, the data as the
     /// evaluation began, or none.
     template <class D>
@@ -789,20 +1179,6 @@ struct KeyedWrites<S> {
             return any([](const auto& part) { return part.losses(); });
         }
     }
-    [[nodiscard]] bool has_change() const { return updates() || losses(); }
-
-    /// The one write of hgraph's `out`. What is set comes first, so that what keeps a
-    /// valid part stays valid throughout (TYPE-16i).
-    template <class O>
-    void publish_to(const O& out) const {
-        if (updates()) {
-            detail::give_updates(*this, out);
-        }
-        if (losses()) {
-            detail::give_losses(*this, out);
-        }
-    }
-
     typename detail::part_records<S>::type parts{};
     /// Of a form with no part.
     detail::PartState whole{};
@@ -827,10 +1203,158 @@ struct KeyedWrites<S> {
     }
 };
 
+/// What an evaluation holds of a list that grows: the length so far, and the record of
+/// each position written. The positions that it held as the evaluation began are its
+/// own up to `kept`, the least length so far, and were dropped from there on. So what
+/// is held follows the positions written, and not the list's length (TYPE-16e, TIME-7).
+template <class S>
+    requires(detail::staged_parts<S> && detail::growing_list<S>)
+struct KeyedWrites<S> : SettledParts<KeyedWrites<S>> {
+    using Part = detail::part_writes_t<typename detail::list_schema<S>::element>;
+
+    template <class D>
+    void record(const hgraph::TSDataView& original, const D& delta,
+                std::source_location where = std::source_location::current()) {
+        hglrt::publish(place(original), delta, where);
+    }
+
+    /// `value`, given whole, gives every position and the length.
+    template <class V>
+    void replace(const hgraph::TSDataView& original, const V& value, std::source_location where) {
+        hglrt::publish(place(original), value, where);
+    }
+
+    void withdraw(const hgraph::TSDataView& original) { place(original).invalidate(); }
+
+    /// The first change: the list had `length` positions, and `valid` says whether it
+    /// was valid.
+    void touch(std::size_t length, bool valid) {
+        touched = true;
+        held = valid;
+        began = kept = size = length;
+    }
+
+    /// The list has `length` positions from here on. A write gives an empty one a value.
+    void resize(std::size_t length) {
+        positions.erase(positions.lower_bound(length), positions.end());
+        kept = std::min(kept, length);
+        size = length;
+        cleared = false;
+    }
+
+    /// END-4: it loses its value, and its length.
+    void clear() {
+        resize(0);
+        cleared = true;
+    }
+
+    /// Whether the evaluation has dropped what the position `index` held.
+    [[nodiscard]] bool dropped(std::size_t index) const { return index >= kept; }
+
+    /// What is written of the position `index`, or null.
+    [[nodiscard]] const Part* find(std::size_t index) const {
+        const auto found = positions.find(index);
+        return found == positions.end() ? nullptr : &found->second;
+    }
+
+    /// The record of the position `index`, whose data was `original` as the evaluation
+    /// began, or none. One that was dropped starts from nothing.
+    Part& at(std::size_t index, const hgraph::TSDataView& original) {
+        const auto [found, added] = positions.try_emplace(index);
+        if (added && dropped(index) && index < began) {
+            using C = typename detail::list_schema<S>::element;
+            StagedPart<detail::DataPart<C>, Part>{&found->second, detail::DataPart<C>{detail::same_data(original)}}
+                .invalidate();
+        }
+        return found->second;
+    }
+
+    /// Whether hgraph is given a length: another one, or none for a list with no value,
+    /// which is then valid and empty (TIME-7).
+    [[nodiscard]] bool moves_size() const { return size != began || (size == 0 && !held); }
+
+    [[nodiscard]] bool updates() const {
+        return touched && !cleared && (moves_size() || any([](const auto& part) { return part.updates(); }));
+    }
+    [[nodiscard]] bool losses() const {
+        if (!touched) {
+            return false;
+        }
+        if (cleared) {
+            return held || began != 0;
+        }
+        return kept < std::min(size, began) || any([](const auto& part) { return part.losses(); });
+    }
+    std::map<std::size_t, Part> positions{};
+    std::size_t began{};
+    std::size_t kept{};
+    std::size_t size{};
+    bool touched{};
+    bool held{};
+    /// It was invalidated whole, and not written since.
+    bool cleared{};
+
+  private:
+    auto place(const hgraph::TSDataView& original) {
+        return StagedPart<detail::DataPart<S>, KeyedWrites>{this, detail::DataPart<S>{detail::same_data(original)}};
+    }
+
+    template <class F>
+    bool any(const F& ask) const {
+        return std::any_of(positions.begin(), positions.end(),
+                           [&ask](const auto& position) { return ask(position.second); });
+    }
+};
+
+/// What an evaluation holds of a window: the value that arrives, the last one written
+/// (TYPE-11: "A window takes at most one value a cycle"), or the samples that a parent
+/// given whole gives it. `restart`: the evaluation dropped what the window held, so
+/// that goes, and every exit to come of it, before the value arrives.
+template <class S>
+    requires detail::is_window<S>::value
+struct KeyedWrites<S> {
+    using Delta = typename endpoint_read<S>::delta_type;
+    using Samples = schema_value_t<S>;
+
+    void record(const hgraph::TSDataView&, const Delta& value,
+                std::source_location = std::source_location::current()) {
+        arrival = value;
+        samples.reset();
+    }
+
+    void replace(const hgraph::TSDataView&, const Samples& value, std::source_location) {
+        samples = value;
+        arrival.reset();
+    }
+
+    void withdraw(const hgraph::TSDataView&) {
+        arrival.reset();
+        samples.reset();
+        restart = true;
+    }
+
+    [[nodiscard]] bool has_change() const { return arrival.has_value() || samples.has_value(); }
+
+    template <class O>
+    void publish_to(const O& out) const {
+        if (samples.has_value()) {
+            publisher<S>::whole(out, *samples, std::source_location::current());
+        } else if (arrival.has_value() && restart) {
+            detail::window_refill(out, detail::window_arrival<typename S::value_type>::value(*arrival));
+        } else if (arrival.has_value()) {
+            publisher<S>::change(out, *arrival, std::source_location::current());
+        }
+    }
+
+    std::optional<Delta> arrival{};
+    std::optional<Samples> samples{};
+    bool restart{};
+};
+
 } // namespace keyed_detail
 
 /// The one write of a result with parts that its evaluation can write more than once
-/// (TIME-7, END-5): a struct, a tuple, a fixed list, or a nullable with parts. The
+/// (TIME-7, END-5): a struct, a tuple, a list, or a nullable with parts. The
 /// handlers write and read the place that `run` gives them in the stead of `out`.
 template <class O>
 class PartsEvaluation {

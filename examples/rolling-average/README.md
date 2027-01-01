@@ -24,8 +24,12 @@ reader may also want to know which reading left.
   readings ([TYPE-9][types], [TYPE-11][types]).
 - A generic struct that stores one arrival of a window it is given
   ([GEN-1][generics], [TYPE-16][types]).
+- A dispatch that calls itself on a part of its value and returns a
+  struct with a window ([GEN-39][generics], [TYPE-11][types]).
 - A dictionary with a separate rolling window for each sensor
   ([TYPE-11][types], [TYPE-12][types]).
+- Two writes to one window in a step, of which the last arrives
+  ([TIME-7][time], [TYPE-11][types]).
 - A value function over a window's values, lifted, and given them only
   once the window holds its minimum ([FN-12][functions]).
 - A value function given an operator's window directly or in a dictionary
@@ -281,6 +285,38 @@ test a_skipped_reading_stays_out_of_its_window {
 }
 ```
 
+A display follows one place at a time. A relay stands for another place, so
+its implementation calls `feed_of` again on its source
+([GEN-39][generics]). When the relay turns from the hall to the garden, the
+average is at once of the readings that the garden window already holds, 10
+and 20, and the next reading joins them ([TYPE-11][types]):
+
+```hgl
+abstract struct Place { name: str }
+struct Hall : Place {}
+struct Garden : Place {}
+struct Relay : Place { source: atomic<Place?> = null }
+
+/** The feed of `place`. A relay gives the feed of its source (GEN-39g, TYPE-11). */
+dispatch feed_of(place: atomic<Place>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> => hall
+impl fn feed_of(place: atomic<Garden>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> => garden
+impl fn feed_of(place: atomic<Relay>, hall: Recent<f64>, garden: Recent<f64>) -> Recent<f64> =>
+    feed_of(not_null(place.source), hall, garden)
+
+fn followed_mean(place: atomic<Place>, hall: f64, garden: f64) -> f64 =>
+    mean_of(feed_of(place, feed(hall), feed(garden)).kept)
+
+test a_relay_gives_the_readings_its_source_already_has {
+    let to_hall = Relay(name: "desk", source: Hall(name: "hall"))
+    let to_garden = Relay(name: "desk", source: Garden(name: "garden"))
+    assert eval followed_mean(
+        place: [to_hall, _, to_garden, _],
+        hall: [2.0, 4.0, _, 6.0],
+        garden: [10.0, 20.0, _, 30.0],
+    ) == [2.0, 3.0, 15.0, 20.0]
+}
+```
+
 A batch counts once, however many pairs it has. `mean_gap` averages the
 pairs of the batches held, and the fourth batch pushes out the first:
 
@@ -425,6 +461,32 @@ fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> 
         let windows = readings
         if all_valid(windows[name]) { return mean_of(windows[name]) }
     }
+}
+```
+
+A feed can send a correction in the same step as the reading it corrects.
+Both handlers write the sensor's window, and the window takes one value in
+a step: the last one written ([TIME-7][time], [TYPE-11][types]). The wrong
+30 never enters the average.
+
+```hgl
+/** A reading and its correction in one step are one reading, the correction (TIME-7, TYPE-11). */
+fn corrected_by_sensor(
+    name: str, reading: f64, correction: f64,
+) -> dict<str, rolling_window<f64, 3, 2>> {
+    inject out
+    when modified(reading) && valid(name) && valid(reading) { out[name] = reading }
+    when modified(correction) && valid(name) && valid(correction) { out[name] = correction }
+}
+
+/** The average for the sensor, with each reading corrected before it counts. */
+fn corrected_average(name: str, reading: f64, correction: f64) -> f64 =>
+    latest_average(name, corrected_by_sensor(name, reading, correction))
+
+test a_correction_takes_the_place_of_its_reading {
+    assert eval corrected_average(
+        name: ["hall", "hall", "hall"], reading: [2.0, 30.0, 6.0], correction: [_, 4.0, _],
+    ) == [_, 3.0, 4.0]
 }
 ```
 

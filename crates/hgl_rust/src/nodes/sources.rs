@@ -20,6 +20,10 @@
 //! and ends with it (SOURCE-4): each `state` and `cache`, each local that two stages
 //! share, and where each loop is. A value that holds a list has a box of its own, which
 //! is made once. No HGL name begins as these fields do (`names`).
+//!
+//! A source that injects `clock`, `logger` or `global_state` asks them of its run, as any
+//! node does (`capabilities`). It has no timer of its own: `scheduler` and `alarm` are not
+//! a source's (SOURCE-1).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -46,6 +50,8 @@ use crate::windows::Window;
 const SOURCE: &str = "temp6";
 /// The one that says at which stage the body goes on.
 const STAGE: &str = "temp7";
+/// The run's `Cx` in each hook.
+const CONTEXT: &str = "temp4";
 /// The number of the first field of a loop. Each loop has two.
 const LOOPS: usize = 8;
 /// How deep the statements of a stage stand.
@@ -167,7 +173,7 @@ pub(super) fn source(
     }
     let wired = writer.publishes(output, node.at);
     writer.refuse_interface();
-    writer.refuse_injected(node);
+    writer.refuse_capabilities(node, instance);
     if let Some(refusal) = source.refusal {
         let what = match refusal.why {
             Why::Within => "a `yield` in this statement",
@@ -248,6 +254,9 @@ pub(super) fn source(
         ),
         _ => String::new(),
     };
+    // CAP-1. The edit borrows the run, so a stage asks another view of it.
+    let marks = writer.run_marks(node);
+    let entry = writer.run_entry(node, CONTEXT, !edit.is_empty());
     let publish = wired.publishes.publish();
     let wires = match key {
         // FN-3. The bits of a text do not fit the key of a written node.
@@ -278,7 +287,7 @@ pub(super) fn source(
 {text}    impl Piece for {piece_type} {{
         const DESC: &'static NodeDesc = &NodeDesc {{ name: {name:?}, at: {desc} }};
         const STARTS: bool = true;
-{stops}        type In = ();
+{stops}{marks}        type In = ();
         type Out = {out};
         type Consts = {const_type};
 
@@ -295,7 +304,7 @@ pub(super) fn source(
             temp0: &mut Out<'_, Self::Out>,
             temp4: &mut Cx<'_>,
         ) -> Result<(), Fault> {{
-{given}            let temp5 = temp4.now();
+{entry}{given}            let temp5 = temp4.now();
 {edit}            self.{SOURCE}.resume(
                 temp5,
                 || loop {{ match self.{STAGE} {{
@@ -409,9 +418,10 @@ impl Writer<'_> {
         });
         // FN-20. The checks come before the hook's own statements.
         let checks = self.start_checks(3);
+        let entry = self.run_entry(node, CONTEXT, false);
         let start = match start {
             None if checks.is_empty() => String::new(),
-            start => format!("{given}{checks}{}", start.unwrap_or_default()),
+            start => format!("{entry}{given}{checks}{}", start.unwrap_or_default()),
         };
         let mut text = format!(
             "        fn start(&mut self, temp1: &Self::Consts, temp4: &mut Cx<'_>) -> Result<(), Fault> {{
@@ -422,10 +432,11 @@ impl Writer<'_> {
 "
         );
         if let Some(body) = stop {
+            let context = if entry.is_empty() { "_" } else { CONTEXT };
             let _ = write!(
                 text,
-                "        fn stop(&mut self, temp1: &Self::Consts, (): (), _: ::hgl_engine::In<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
-{given}{body}            Ok(())
+                "        fn stop(&mut self, temp1: &Self::Consts, (): (), _: ::hgl_engine::In<'_, Self::Out>, {context}: &mut Cx<'_>) -> Result<(), Fault> {{
+{entry}{given}{body}            Ok(())
         }}
 
 "
@@ -463,7 +474,7 @@ impl Writer<'_> {
             let ty = match of.over {
                 Over::Range { .. } => "i64".to_owned(),
                 Over::Values { value, .. } => match self.repr(&value.ty) {
-                    Some(repr @ (Repr::Elements(_) | Repr::Entries(..))) => {
+                    Some(repr @ (Repr::Elements(_) | Repr::Members(_) | Repr::Entries(..))) => {
                         format!("::std::boxed::Box<{}>", repr.text())
                     }
                     _ => {
@@ -639,7 +650,9 @@ impl Writer<'_> {
                 );
                 let entry = format!("{held}[self.{second} as usize]");
                 let taken = match self.repr(&value.ty) {
-                    Some(Repr::Elements(of)) => vec![(format!("{entry}.clone()"), *of)],
+                    Some(Repr::Elements(of) | Repr::Members(of)) => {
+                        vec![(format!("{entry}.clone()"), *of)]
+                    }
                     Some(Repr::Entries(key, held)) => vec![
                         (format!("{entry}.0.clone()"), *key),
                         (format!("{entry}.1.clone()"), *held),
@@ -689,10 +702,15 @@ impl Writer<'_> {
                 let held = |ty| Box::new(Repr::Scalar(ty));
                 let (form, repr) = match *keyed {
                     _ if delta => ("Delta", Repr::Delta(*keyed)),
-                    Keyed::Set(member) => ("Whole", Repr::Elements(held(member))),
+                    Keyed::Set(member) => ("Whole", Repr::Members(held(member))),
                     Keyed::Dict(key, of) => ("Whole", Repr::Entries(held(key), held(of))),
                 };
                 let from = self.fitted(value, Some(&repr), DEPTH);
+                let from = if delta {
+                    from
+                } else {
+                    format!("({from}).into_vec()")
+                };
                 format!("{}::{form}({from})", keyed.made("Edit"))
             }
             Publishes::Entries(entries) => {

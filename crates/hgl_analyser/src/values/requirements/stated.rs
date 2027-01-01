@@ -8,15 +8,15 @@
 
 use super::equated::unwritten;
 use super::fields::FieldCondition;
-use super::options::written_options;
+use super::options::{written_marks, written_options};
 use super::pack_predicates::quantified_type;
 use super::{
-    Categories, FiniteDomains, StatedPack, Told, category_holds, conjoined_terms, field_view,
-    forwarded_parameter, guaranteed_member, identity, named_operator, pack_view, required,
-    requires_holds, strip_null_where_resolved,
+    Categories, FiniteDomains, StatedPack, StatedPart, Told, category_holds, conjoined_terms,
+    field_view, forwarded_parameter, guaranteed_member, identity, named_operator, pack_view,
+    required, requires_holds, strip_null_where_resolved,
 };
+use crate::body::TokenSite;
 use crate::body::terms::{CollectionMode, Operand, Predicate};
-use crate::body::{Site, TokenSite};
 use crate::constant::ConstantSubstitution;
 use crate::constant::Scope;
 use crate::declared::MemberTypes;
@@ -94,17 +94,24 @@ pub(in crate::values) fn matching_condition(
         Some(Predicate::And | Predicate::Or) => sides(Operand::Left) && sides(Operand::Right),
         None | Some(Predicate::Call) => leaf(&left, &right),
         Some(relation) => {
-            let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair())
-            else {
-                return false;
-            };
-            let same = |left: &SourceUse, right: &SourceUse| matching_term(left, right, term);
-            same(&a, &c) && same(&b, &d)
-                || matches!(relation, Predicate::Equal | Predicate::NotEqual)
-                    && same(&a, &d)
-                    && same(&b, &c)
+            let either_order = matches!(relation, Predicate::Equal | Predicate::NotEqual);
+            matching_sides(&left, &right, either_order, term)
         }
     }
+}
+
+/// Whether two relations have the same operands, an equality in either order.
+fn matching_sides(
+    left: &SourceUse,
+    right: &SourceUse,
+    either_order: bool,
+    term: &dyn Fn(&SourceUse, &SourceUse) -> bool,
+) -> bool {
+    let (Some((a, b)), Some((c, d))) = (left.predicate_pair(), right.predicate_pair()) else {
+        return false;
+    };
+    let same = |left: &SourceUse, right: &SourceUse| matching_term(left, right, term);
+    same(&a, &c) && same(&b, &d) || either_order && same(&a, &d) && same(&b, &c)
 }
 
 /// GEN-16, GEN-40: two requirements of one operator as they are written, with
@@ -122,6 +129,11 @@ pub(in crate::values) fn matching_requirement(
         options.sort_by(|(a, _), (b, _)| a.text.cmp(&b.text));
         options
     };
+    let marks = |call: &SourceUse| {
+        written_marks(call)
+            .map(|mark| mark.map(|(mark, _)| mark))
+            .collect::<Vec<_>>()
+    };
     let named = named_operator(program, left);
     let (left_inputs, right_inputs) = (inputs(left), inputs(right));
     let (left_options, right_options) = (options(left), options(right));
@@ -132,6 +144,8 @@ pub(in crate::values) fn matching_requirement(
             .iter()
             .zip(&right_inputs)
             .all(|(a, b)| matching_term(a, b, term))
+        // GEN-16g: and the same modifiers before them.
+        && marks(left) == marks(right)
         && left_options.len() == right_options.len()
         && left_options
             .iter()
@@ -641,14 +655,15 @@ impl Typer<'_> {
     }
 
     /// The parts of `condition`, the `requires` of `callee`, that the body's
-    /// own `requires` states as a conjunct, with `generics` in place.
-    /// GEN-7c: each holds for everything the body admits.
+    /// own `requires` settles, with `generics` in place. GEN-7c: one that it
+    /// states as a conjunct holds for everything the body admits, and one
+    /// whose opposite it states fails for everything.
     pub(in crate::values) fn stated_parts(
         &self,
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[TypePackArgument]),
         condition: &SourceUse,
-    ) -> Vec<Site> {
+    ) -> Vec<StatedPart> {
         let program = self.env.program;
         let mut stated = Vec::new();
         let slots = super::arguments_by_slot(program, callee, (generics, type_packs));
@@ -691,7 +706,9 @@ impl Typer<'_> {
                     || self.stated_for_field(&part, &own, &given)
                     || self.stated_by_projection(&part, &given))
             {
-                stated.push(part.site());
+                stated.push((part.site(), true));
+            } else if !of_a_value && self.stated_to_fail(&part, &own, &given) {
+                stated.push((part.site(), false));
             } else if matches!(
                 part.predicate(),
                 Some(Predicate::Not | Predicate::And | Predicate::Or)
@@ -702,9 +719,42 @@ impl Typer<'_> {
         stated
     }
 
+    /// GEN-7b, GEN-7c: whether `own`, the body's condition, states the
+    /// opposite of `part`, a relation of the callee's: `N != 0` or
+    /// `!(N == 0)` of `N == 0`. Each side of an `||` has to state it.
+    fn stated_to_fail(&self, part: &SourceUse, own: &SourceUse, given: &Given<'_>) -> bool {
+        if !part.relation() {
+            return false;
+        }
+        // What only follows from the body's condition is not its opposite.
+        let given = Given {
+            follows: false,
+            ..given.clone()
+        };
+        let opposite = |term: &SourceUse| {
+            matches!(
+                (part.predicate(), term.predicate()),
+                (Some(Predicate::Equal), Some(Predicate::NotEqual))
+                    | (Some(Predicate::NotEqual), Some(Predicate::Equal))
+            ) && matching_sides(part, term, true, &|a, b| self.same_term(a, b, &given))
+        };
+        let said = said_by_sides(own, true, &|term, positive| {
+            if self.same_condition(part, term, &given) {
+                Some(positive)
+            } else {
+                opposite(term).then_some(!positive)
+            }
+        });
+        said == Some(false)
+    }
+
     /// GEN-7a, GEN-7c: the equality used during inference must also hold at
     /// admission. For V == list<W>, list<V> and list<list<W>> coincide.
+    /// An `any` holds where its body does so for one element (GEN-10a).
     fn stated_by_projection(&self, part: &SourceUse, given: &Given<'_>) -> bool {
+        if part.quantifier() == Some(CollectionMode::Any) {
+            return self.any_by_projection(part, given) == Some(true);
+        }
         if !matches!(
             part.predicate(),
             Some(Predicate::Equal | Predicate::Membership)
@@ -728,6 +778,60 @@ impl Typer<'_> {
                 })
         };
         identity::one_type(part, placed, same) == Some(true)
+    }
+
+    /// [`Self::stated_by_projection`] of an `any` over one relation, whose
+    /// elements are what the call gives. One that is not known proves nothing,
+    /// and hides no other. A nested `any` is left to the ordinary passes: to
+    /// walk every combination here would have no limit.
+    fn any_by_projection(&self, any: &SourceUse, given: &Given<'_>) -> Option<bool> {
+        let (name, body) = (any.quantifier_name()?, any.iteration_body()?);
+        let body = body.condition_term();
+        if !matches!(
+            body.predicate(),
+            Some(Predicate::Equal | Predicate::Membership)
+        ) {
+            return None;
+        }
+        let domain = any.iteration_domain()?;
+        let pack = pack_view(domain.clone()).and_then(|(_, pack)| {
+            let Binding::Local { at, .. } = given.program.binding_of(pack.owner, pack.used)? else {
+                return None;
+            };
+            let slot = given.parameters.iter().position(|slot| slot.at == *at)?;
+            let pack = (given.type_packs.iter()).find(|pack| pack.parameter == slot)?;
+            Some((*at, pack))
+        });
+        // GEN-10a: a pack of the body's own that is passed on may be empty,
+        // and then gives no element that could hold.
+        let present = |ty: &Type| match ty {
+            Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => {
+                pack_lengths(given.program, *at).is_none() || self.given_pack(*at).fewest > 0
+            }
+            _ => true,
+        };
+        let guaranteed = |element: &Argument| match (element, pack) {
+            (Argument::Type(ty), Some(_)) => present(ty),
+            // A key may be that of an entry which only some instances have.
+            (Argument::Constant(key), Some(pack)) => self.always_has_key(pack, &key.value),
+            (Argument::NoResult, Some(_)) => false,
+            (_, None) => true,
+        };
+        let found: Vec<_> = given.generics.iter().cloned().map(Some).collect();
+        let (elements, _) = crate::values::quantifiers::view_elements_with_completeness(
+            given.program,
+            domain,
+            &name.text,
+            given.parameters,
+            given.type_packs,
+            &found,
+        )?;
+        let at = Location::new(any.view().at().file, name.span);
+        Some(elements.into_iter().filter(guaranteed).any(|element| {
+            let mut given = given.clone();
+            given.names.push((at, element));
+            self.stated_by_projection(&body, &given)
+        }))
     }
 
     /// GEN-7c, GEN-10h: a directly stated predicate needs no finite
@@ -1043,6 +1147,7 @@ impl Typer<'_> {
             |(ty, own): (&Type, &Type)| whole(ty) && whole(own) && same_type(ty, own) == Some(true);
         operator == stated
             && asking == own_asking
+            && asking.marks == own_asking.marks
             && operands.len() == own_operands.len()
             && operands.iter().zip(&own_operands).all(same)
             && match (&result, &own_result) {

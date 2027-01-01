@@ -45,6 +45,7 @@ impl<'a> Writer<'a> {
         if self.node.is_none()
             // ERR-2, ERR-4. A connection carries these as an ordinary value has them.
             || matches!(repr, Repr::Checked(_) | Repr::Error)
+            || matches!(&repr, Repr::Members(of) if matches!(**of, Repr::Scalar(_)))
             || repr.is_leaf_list()
             || self.converts(ty)
         {
@@ -432,8 +433,7 @@ impl<'a> Writer<'a> {
         depth: usize,
     ) -> String {
         if let Source::Default(scope) = &argument.source {
-            let locals = scope.locals();
-            let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
+            let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &scope.locals);
             nested.testing = self.testing;
             nested.gives_result = self.gives_result;
             // ERR-5. hgraph has no catch in the caller for such a failure, so the two
@@ -451,27 +451,13 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Notes a call at `at` of a function of `module`, which can stand in a crate that uses
-    /// this one: an instance of a generic function stands in the crate of its own module and
-    /// can call a candidate of a module that it does not import (GEN-2, GEN-16). Whether the
-    /// crates would then use each other is known once all are written
-    /// (`program::decline_cycles`). `false` where the call is declined here: nearly every
-    /// crate uses that of core.
+    /// GEN-16: see [`Piece::calls`](crate::graphs::Piece::calls). `false` where the call is
+    /// declined here.
     pub(super) fn may_call(&mut self, module: usize, at: Location) -> bool {
-        let program = self.lowered.program;
-        if module == self.module || self.names.core == Some(module) {
-            return true;
-        }
-        if self.names.core == Some(self.module) {
-            self.decline(at, "a core specialization that calls back into the program");
-            return false;
-        }
-        let mut files = program.modules[self.module].files.iter();
-        let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
-        if !imported {
-            self.piece.unimported.push((module, at));
-        }
-        true
+        let noted = self
+            .piece
+            .calls(self.lowered, self.names.core, self.module, (module, at));
+        noted.map_err(|what| self.decline(at, what)).is_ok()
     }
 
     /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a
@@ -541,6 +527,7 @@ impl<'a> Writer<'a> {
         let mut before = String::new();
         let mut lent = Vec::new();
         let mut lends_timer = false;
+        let get = self.gets(id) && call.order.len() == 3;
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
                 return self.missing(call.site, "an incomplete value call");
@@ -558,6 +545,26 @@ impl<'a> Writer<'a> {
                 let what = format!("a function argument of the type `{}`", parameter.ty);
                 return self.missing(call.site, what);
             };
+            // IDX-4, EXPR-2. Borrow unless another argument can change the dictionary.
+            if get && argument.parameter == 0 {
+                let operand = if let ValueKind::Read(local) = argument.value.kind
+                    && !matches!(argument.source, Source::Default(_))
+                    && self.plain(local)
+                    && self.bindings[local].ty == parameter.ty
+                    && !call.arguments.iter().any(|arg| arg.value.changes)
+                {
+                    self.name(local)
+                } else {
+                    self.argument(argument, &ty, depth)
+                };
+                let _ = write!(
+                    before,
+                    "let temp{}: &{} = &{operand}; ",
+                    index + 3,
+                    ty.text()
+                );
+                continue;
+            }
             let operand = self.argument(argument, &ty, depth);
             let _ = write!(before, "let temp{}: {} = {operand}; ", index + 3, ty.text());
         }
@@ -580,7 +587,7 @@ impl<'a> Writer<'a> {
             let result = self.piece.expression(body);
             return format!("{{ {before}{result} }}");
         }
-        if self.gets(id) && call.order.len() == 3 {
+        if get {
             return format!("{{ {before}{PATH}::get({args}) }}");
         }
         let path = self.names.path(self.module, id, instance);
@@ -747,7 +754,7 @@ impl<'a> Writer<'a> {
                     return read;
                 }
                 if let Some(read) = self.whole_entries(local, at) {
-                    return read;
+                    return format!("{PATH}::dict({read})");
                 }
                 let binding = &self.bindings[local];
                 if let Some(read) = self.read_composite(local, at) {

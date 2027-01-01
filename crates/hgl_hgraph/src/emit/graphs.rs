@@ -1030,8 +1030,7 @@ impl<'a> Printer<'a> {
                 if [&fold.member, fold.gives.ty(&scope.body.locals)]
                     .iter()
                     .any(|ty| {
-                        emitter.keeps_given(ty)
-                            && (!emitter.plain_abstract(ty) || fold.gaps_as_null)
+                        emitter.keeps_given(ty) && (!emitter.crosses_given(ty) || fold.gaps_as_null)
                     }) =>
             {
                 Ports::single(emitter.missing_reason(fold.at, &reasons::PLAIN_ABSTRACT))
@@ -1261,6 +1260,21 @@ impl<'a> Printer<'a> {
                 } else {
                     Some(emitter.widened_port(ty.omission_removed(), &port, &schema, at))
                 }
+            }
+            Wired::Unsized { of, from, ty, .. } => {
+                let port = match of {
+                    Ok(from) => {
+                        self.operand_with_demand(emitter, scope, from, Demand::Projected)?
+                            .value
+                    }
+                    Err(error) => emitter.unwritten_wire(error),
+                };
+                let held = emitter.temporal_schema(from, at)?;
+                let schema = emitter.temporal_schema(ty, at)?;
+                Some(format!(
+                    "::{}::unsized_list<{schema}, {held}>({WIRING}, {port})",
+                    runtime::NAMESPACE
+                ))
             }
             Wired::Child { parent, of, by, .. } => {
                 Some(self.child(emitter, scope, wire, parent, of, by))

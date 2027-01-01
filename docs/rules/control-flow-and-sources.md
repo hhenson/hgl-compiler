@@ -270,7 +270,7 @@ analyser: partial
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
-- The `switch.return_value` warning for a same-line return and label with two valid readings remains pending (#3882).
+- `return case` before a label on its line takes the value, and is warned of at `case` (`switch.return_value`) where the program would be accepted too with the `return` ended before that name. The parser keeps the label that `case` then begins, the builder makes the store of that reading, and the whole program is analysed in it (`return_labels`), so the names must exist and the labels be distinct. Each `return` is judged with the others as they stand. None is judged together with another, since a conflict of one can go away with any of the others. The bodies that its function cannot change are left unread, as in a rejection case (TST-13). An alternate label deeper than a syntax tree may be is not read. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10). Left: each such `return` has its whole file built again, and the names and signatures of the program read again (#5500).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
@@ -494,6 +494,9 @@ hgraph: partial
   producer. A publication in that cycle is the same tick. A repeated condition,
   and a result that holds no value, give no sample. A sample passes through an
   outer `if` once. A `ref` reader follows the designation alone (TIME-10).
+- Selecting an inner `if` that holds nothing wakes active readers of the old
+  value without a tick, including a dictionary of lists (TIME-3, #5358).
+  Test: `demo.branch_samples`.
 - A branch may give a part of what an inner selection gives, at any depth of
   structs, tuples and fixed lists, with the same sample (EXPR-7, #2631).
 - A result made in the branch passes its own first tick. The first arrival of
@@ -506,6 +509,13 @@ hgraph: partial
   #4161; CTRL-13.2, CTRL-13.4, CTRL-13.6, END-3, TYPE-16i). Tests: `examples.changed_endpoint`, run from the
   specification by `hgraph/changed_endpoint.rs`, `review.moved_readers`, `review.moved_collections`,
   `review.first_written_fields`, `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
+- After a selected set or dictionary loses its value, a branch that makes its own
+  collection gives no removals. A dictionary containing windows keeps the branch's
+  own arrivals, including those of a fresh `map` child. In the restart cycle
+  its reader takes updates from the branch
+  terminal's input before the switch samples the windows (CTRL-13.5, CTRL-13.6,
+  `SelectedResult` in `control.cpp`, `restarted_dictionary` in `map_entries.cpp`, #5357).
+  Tests: `review.moved_collections`, `demo.mapped_windows`.
 - A reader that moves to another set gets in `added` the members it did not hold and in `removed` those it holds no
   more, also where the set it left is cleared in that cycle. Between two sets with the same members it ticks with no
   change, and an entry, a field or a position that is such a set, or holds nothing else that changed, has no update.
@@ -571,6 +581,8 @@ hgl-rust: partial
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
+- Selecting a map with neither keys nor a value leaves the result invalid.
+  A second map waits for the first publication (`demo.map_before_publication`, MAP-10, #5361).
 - Left: a result that is a nullable composite, a growing list, a window or a reference.
 
 ## CTRL-14
@@ -767,8 +779,8 @@ hgraph: done
 
 hgl-rust: partial
 
-- A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`.
-- Left: `clock`, `logger` and `global_state` in a source, a setting that is no scalar, an `expect` line, and a result that is a window of a duration over lists, sets or dictionaries.
+- A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`. Its body and its hooks can use `clock`, `logger` and `global_state`.
+- Left: a capability in the first value of a `state` or a `cache`, a store key that a setting gives, a setting that is no scalar, and a result that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 

@@ -169,6 +169,21 @@ impl Holds {
         )
     }
 
+    /// The statement that has `branches_`, a `GivenBranches` of `schema`, name the
+    /// node of its switch before the samples of its outputs hide it. `silent` is a
+    /// switch with no result of its own. Empty where no branch holds a client.
+    pub(super) fn on_selection(&self, silent: bool, schema: &str, indent: &str) -> String {
+        if !self.any() {
+            return String::new();
+        }
+        let hold = if silent {
+            self.sink("result_", schema)
+        } else {
+            self.named("result_".into())
+        };
+        format!("{indent}branches_.on_selection = [&](const auto& result_) {{ {hold}; }};\n")
+    }
+
     /// The graph `graph` of a child with no result, as one with a result.
     pub(super) fn sink_graph(&self, graph: &str) -> String {
         match self.any() {
@@ -448,7 +463,7 @@ impl<'a> Emitter<'a> {
     ) -> Option<RunServices> {
         let Some(plan) = plan else {
             // RUN-2, SVC-11: one that fails admission is not run. Lowering
-            // reports it, and one that it does not time yet (#2601).
+            // reports it.
             if let Some(report) = self.services.refused(at) {
                 self.piece.reach.broken.get_or_insert(report.clone());
                 return None;

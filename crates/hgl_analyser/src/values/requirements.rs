@@ -91,6 +91,7 @@ pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
 use finite::FiniteDomains;
+pub(in crate::values) use finite::admitted_identities;
 pub(in crate::values) use instances::unmet_reported;
 pub(in crate::values) use instances::{
     Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
@@ -156,13 +157,14 @@ use facts::{
     CategorySubject, category_facts, conjoined_relations, guaranteed_member, implied_terms,
 };
 pub(super) use facts::{EachMemberSet, category_holds, each_member_sets, result_sets};
-pub(super) use holds::{
-    CandidateOption, Condition, GuardFacts, LawAnswer, given_law_unmet, holds, required,
-};
 use holds::{
-    ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered, constraint_constant,
-    constraint_key, declared_value_type, holds_with_packs, law_unknown, queried_parameter,
-    requires_holds,
+    AskedArguments, ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered,
+    constraint_constant, constraint_key, holds_with_packs, law_unknown, queried_parameter,
+    requires_holds, with_open_values,
+};
+pub(super) use holds::{
+    CandidateOption, Condition, GuardFacts, LawAnswer, declared_value_type, given_law_unmet, holds,
+    queried_values, required,
 };
 use named_operators::{
     Read, Requirement, RequirementType, Stating, names_operator, read_requirement, required_calls,
@@ -174,6 +176,26 @@ use stated_types::{MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMe
 
 /// GEN-3: a predicate site and its trial answer, if known.
 type PredicateAnswer = (crate::body::Site, Option<bool>);
+
+/// GEN-7c: a part of a callee's condition that the caller's `requires`
+/// settles, and whether it holds or fails for everything the caller admits.
+pub(super) type StatedPart = (crate::body::Site, bool);
+
+/// What `stated` says of the part at `site`. A part left to the instance
+/// counts as holding here, also where the caller states the opposite: the
+/// instance judges it.
+fn stated_answer(stated: &[StatedPart], site: crate::body::Site) -> Option<bool> {
+    let answers = stated.iter().filter(|(at, _)| *at == site);
+    // `true` is the greater of the two.
+    answers.map(|(_, held)| *held).max()
+}
+
+/// The parts at `sites` as ones that hold.
+fn stated_to_hold(
+    sites: impl IntoIterator<Item = crate::body::Site>,
+) -> impl Iterator<Item = StatedPart> {
+    sites.into_iter().map(|site| (site, true))
+}
 
 /// GEN-3, GEN-7c: occurrences under opposite negations need a single
 /// consistent answer for each binding of the caller.
@@ -1082,7 +1104,10 @@ impl<'a> Typer<'a> {
         // GEN-7c: one entry stands for a pack passed on, which cannot refute
         // what the body states of two, `!(each T { each X { X == T } })`.
         let given = (generics, type_packs);
-        let states = || !(self.stated_parts(callee, given, &condition)).is_empty();
+        let states = || {
+            let stated = self.stated_parts(callee, given, &condition);
+            stated.iter().any(|(_, held)| *held)
+        };
         let held = held.filter(|held| *held || !packs_pass_on(type_packs, &own) || !states());
         let report = match held {
             Some(true) => {
@@ -1473,7 +1498,7 @@ impl<'a> Typer<'a> {
         }
         let given = (generics, placed.as_slice());
         let mut stated = self.stated_parts(callee, given, &condition);
-        stated.extend(&self.left_to_instance);
+        stated.extend(stated_to_hold(self.left_to_instance.iter().copied()));
         let mut parts = Vec::new();
         conjoined_terms(
             &condition,
@@ -1614,6 +1639,21 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             }
             for call in clause.operations().filter(|node| node.constraint_call()) {
                 if named_operator(program, &call).is_none() {
+                    // GEN-25: a modifier asks how a candidate takes an
+                    // argument, and a law has no candidate.
+                    if crate::laws::requirement(module, (call.owner, call.body()), call.used)
+                        .is_some()
+                    {
+                        for (_, word) in options::written_marks(&call).flatten() {
+                            diagnostics.emit(crate::local_error(
+                                Category::Constraint,
+                                codes::local::REQUIREMENT_CALLEE,
+                                Location::new(file, word.span),
+                                format!("a law predicate takes no `{}`", word.text),
+                                "GEN-25",
+                            ));
+                        }
+                    }
                     // GEN-16a, GEN-18: a law takes no options, even empty
                     // braces. Keep its argument in the law's value scope.
                     if call.configured()

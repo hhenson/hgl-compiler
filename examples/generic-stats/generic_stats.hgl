@@ -38,6 +38,22 @@ const fn new_amount_batch(sample: Money) -> list<Money> {
     return batch
 }
 
+# GEN-3, GEN-6d, GEN-31. Only the result names the types of the cells, so the
+# candidate's result gives them.
+operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
+    requires tuple<...Cells> == tuple<str, i64>
+impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
+    [("opening", amount.currency, amount.minor)]
+
+const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
+    let rows = opening_rows(amount)
+    return rows
+}
+
+test audit_batch_starts_with_the_opening_amount {
+    assert audit_batch(Money(currency: "GBP", minor: 150)) == [("opening", "GBP", 150)]
+}
+
 /** What a running summary has seen so far. */
 export struct Summary<T> {
     count: i64
@@ -73,6 +89,23 @@ const fn empty_total<T, const initial: T = starting_total()>() -> T => initial
 test totals_start_at_zero {
     assert empty_total<i64>() == 0
     assert empty_total<Money>() == Money(currency: "GBP", minor: 0)
+}
+
+# FN-15, GEN-6c, GEN-16g. Every candidate updates the total it is given, and
+# the generic loop asks for a candidate that does.
+operator absorb<T>(var total: T, next: T)
+impl const fn absorb(var total: i64, next: i64) { total += next }
+impl const fn absorb(var total: Money, next: Money) { total = total + next }
+const fn total_of<T>(entries: list<T>, opening: T) -> T requires absorb(var T, T) {
+    var total = opening
+    for entry in entries { absorb(total, entry) }
+    return total
+}
+
+test totals_absorb_each_entry {
+    let fees = [Money(currency: "GBP", minor: 150), Money(currency: "GBP", minor: 250)]
+    assert total_of([1, 2, 3], 0) == 6
+    assert total_of(fees, empty_total<Money>()) == Money(currency: "GBP", minor: 400)
 }
 
 # GEN-5b, FN-15. Advance a local counter in place. A graph can only

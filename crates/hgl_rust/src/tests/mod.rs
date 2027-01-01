@@ -3,9 +3,11 @@
 //! of them with Cargo.
 
 mod branches;
+mod candidates;
 mod captures;
 mod collections;
 mod composites;
+mod core_examples;
 mod format;
 mod hooks;
 mod maps;
@@ -13,6 +15,7 @@ mod ordinary;
 mod reductions;
 mod sources;
 mod structs;
+mod traces;
 mod windows;
 
 use std::fs;
@@ -22,6 +25,7 @@ use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
+use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
@@ -39,6 +43,12 @@ pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> 
 /// Lexes, validates, parses and analyses `files` with bundled core. Returns
 /// the rendered diagnostics when the front end reports an error.
 pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
+    analysed_with(files, true)
+}
+
+/// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
+/// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
+fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, SourceMap), String> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -49,9 +59,13 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
         let limits = Limits::default();
         let entry = Entry::SourceFile;
         let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
-        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+        let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
+        read.examples = parse_examples(&sources, file, &read.root, limits, &mut diagnostics);
+        parsed.push(read);
     }
-    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
+    if supplied {
+        parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
+    }
     let program = analyse(&parsed, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
@@ -1067,39 +1081,16 @@ test t {
 fn a_trace_of_another_form_is_named() {
     let forms = [
         (
-            "eval passed(x: [1us + 1us: 5])",
-            "a nonliteral time of a trace",
-        ),
-        (
             "eval passed(x: [253402300799999999us: 5])",
             "a time of a trace past the year 9999",
-        ),
-        (
-            // TST-7, ERR-19: an early key cannot hide an unsupported value.
-            "eval passed(x: [@1970-01-01T00:00Z: 1 // 0])",
-            "a cell of a trace that is no literal",
-        ),
-        (
-            "eval passed(x: [1, 1 + 1])",
-            "a cell of a trace that is no literal",
-        ),
-        (
-            "eval passed(x: [N])",
-            "a cell of a trace that is no literal",
         ),
         (
             "eval passed(x: eval passed(x: [1]))",
             "a trace that is not written out",
         ),
-        ("eval price(x: [1])", "a cell of a trace that is no literal"),
-        ("let seen = eval passed([1])", "a `let` of a trace"),
-        (
-            "assert eval passed([1]) == [N]",
-            "a cell of a trace that is no literal",
-        ),
     ];
     let mut source = String::from(
-        "module m\nconst N: i64 = 1\nfn passed(x: i64) -> i64 => x\nfn price(x: f64) -> f64 => x\n\
+        "module m\nfn passed(x: i64) -> i64 => x\n\
          fn maybe(x: i64?) -> i64? => x\ntest good { eval maybe(x: [null]) }\n",
     );
     for (index, (eval, _)) in forms.iter().enumerate() {
@@ -1107,15 +1098,11 @@ fn a_trace_of_another_form_is_named() {
     }
     let (written, said) = evals(&source);
     assert_eq!(written.len(), 1);
-    let said: Vec<_> = said
-        .iter()
-        .filter(|said| !["2: ", "5: "].contains(&&said[..3]))
-        .collect();
-    let expected = forms.iter().zip(7..);
+    let expected = forms.iter().zip(5..);
     let expected: Vec<_> = expected
         .map(|((_, what), line)| format!("{line}: {what}"))
         .collect();
-    assert_eq!(said, expected.iter().collect::<Vec<_>>());
+    assert_eq!(said, expected);
 }
 
 /// CAP-6, ERR-15. A read of the store can start a block, where Rust takes a bare block for a
@@ -1175,7 +1162,7 @@ fn recent(x: i64) -> rolling_window<i64, 2us, 0us> {
 }
 
 /// RUN-6, CRUN-3, TST-7. A bound is any ordinary value of the test. An instant in a trace
-/// is counted from a start that is written out.
+/// is counted from the start that the run then has.
 #[test]
 fn a_bound_of_a_run_is_worked_out_in_the_test() {
     let (tests, said) = evals(
@@ -1190,9 +1177,11 @@ test instant { let begins = @2026-01-05T09:30:00Z
     eval{start: begins} passed(x: [@2026-01-05T09:30:00Z: 1]) }
 ",
     );
-    assert_eq!(
-        said,
-        ["9: an instant in a trace of a run with a computed start"]
+    assert_eq!(said, [""; 0]);
+    assert!(
+        tests[2].contains("vec![((1767605400000000 - _started), 1)]"),
+        "{}",
+        tests[2]
     );
     assert!(tests[0].starts_with("test.reach(1);\n"), "{}", tests[0]);
     assert!(
@@ -1574,15 +1563,12 @@ fn a_reached_core_refusal_is_reported() {
     let (out, said) = written(&[(
         "m.hgl",
         "module m
-export fn keep(xs: set<i64>) { null_sink(xs) }
-fn again(xs: set<i64>) { keep(xs) }
-test t { eval again([{1,}]) }
+export fn keep(xs: list<i64>) { null_sink(xs) }
+fn again(xs: list<i64>) { keep(xs) }
+test t { eval again([[1]]) }
 ",
     )]);
-    assert_eq!(
-        said,
-        ["2: the type `set<i64>` in an instance of `null_sink`"]
-    );
+    assert_eq!(said, ["2: the type `list<i64>` of the input `value`"]);
     assert!(out.tests[0].blocked.is_some());
 }
 
@@ -1607,18 +1593,24 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
     });
 }
 
-/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
-/// its run diagnostic. The module's own test is registered once.
-#[test]
-fn tests_of_applications_with_distinct_constants() {
+/// Two applications `p` and `q` in which a constant of the module `z` differs, so that
+/// each has a view of its own (UNIT-13, UNIT-14). The texts of `z`, `p` and `q`.
+fn two_applications() -> [String; 3] {
     let lib = "module z\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
     let app = |name: &str, by: i64| {
         format!(
             "application {name}\nuse z::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
         )
     };
-    let (p, q) = (app("p", 1), app("q", 7));
-    let (output, reports) = written(&[("z.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    [lib.to_owned(), app("p", 1), app("q", 7)]
+}
+
+/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
+/// its run diagnostic. The module's own test is registered once.
+#[test]
+fn tests_of_applications_with_distinct_constants() {
+    let [z, p, q] = two_applications();
+    let (output, reports) = written(&[("z.hgl", &z), ("p.hgl", &p), ("q.hgl", &q)]);
     let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
     assert_eq!(tests, ["p::own", "q::own", "z::shared"]);
     assert_eq!(

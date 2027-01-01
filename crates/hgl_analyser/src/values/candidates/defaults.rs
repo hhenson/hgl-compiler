@@ -1427,7 +1427,7 @@ impl Typer<'_> {
                             generics,
                             facts,
                             node,
-                            Some(&trace),
+                            (Some(&trace), &[]),
                         );
                         self.take_back(mark, false);
                         read.extend(self.quantified_reads(node, &given, trace));

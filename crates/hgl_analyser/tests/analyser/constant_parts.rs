@@ -934,6 +934,102 @@ fn a_generic_argument_may_be_computed() {
     );
 }
 
+/// GEN-8c, UNIT-13: a call of a generic function computes a generic value
+/// argument too, where it writes what each generic parameter is (#4908).
+#[test]
+fn a_generic_call_computes_a_generic_argument() {
+    let shared = format!(
+        "{COMPUTED}struct On<const on: bool> {{ v: i64 }}\n\
+         const fn count<T>(n: i64) -> i64 => n\n\
+         const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
+         const fn last<T>(xs: list<T>) -> T => xs[1]\n\
+         const fn nested<T>(n: i64) -> i64 => count<T>(n) + call<3>(0)\n\
+         const fn cut<T>(n: i64) -> i64 => 1 // n\n\
+         const fn fall<T>(n: i64) -> i64 => if n <= 0 {{ 0 }} else {{ fall<T>(n - 1) }}\n"
+    );
+    // The cases start on line 43.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a(x: On<(K < count<i64>(3))>) -> On<true> => x\n\
+             const fn b(x: On<(count<i64>(3) + K < 3)>) -> On<false> => x\n\
+             const fn c() -> list<f64, 5> => wide<f64, call<2>(3)>(1.0)\n\
+             const fn d() -> list<f64, 5> => wide<f64, call(3, k: K)>(1.0)\n\
+             const fn e() -> list<f64, 5> => wide<f64, last<i64>([4, 5])>(1.0)\n\
+             const fn f() -> list<f64, 6> => wide<f64, nested<str>(3)>(1.0)\n\
+             const fn g<const m: i64>() -> i64 => sized<f64, call<m>(1)>(1.0)\n\
+             const fn h() -> list<f64, 3> => wide(1.0, n: count<str>(3))\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> list<f64, 4> => wide<f64, call<2>(3)>(1.0)\n\
+             const fn b(x: i64) -> i64 => sized<f64, count<i64>(x)>(1.0)\n\
+             const fn c() -> i64 => sized<f64, cut<i64>(0)>(1.0)\n\
+             const fn d() -> i64 => sized<f64, fall<i64>(100000)>(1.0)\n"
+        )),
+        [
+            "43 type/type.mismatch",
+            "44 type/generic.argument_constant",
+            "45 type/constant.failure",
+            "46 type/generic.argument_constant",
+        ]
+    );
+}
+
+/// GEN-8c: in a followed call too, a generic value is given in braces or by
+/// name before an ordinary parameter of that name, and may have a type that a
+/// later one completes. GEN-14: the call may be all that a body gives (#4908).
+#[test]
+fn a_followed_generic_call_binds_as_an_ordinary_one() {
+    let shared = format!(
+        "{COMPUTED}const fn count<T>(n: i64) -> i64 => n\n\
+         const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
+         const fn width<const xs: list<i64, N>, const N: i64>() -> i64 => N\n\
+         const fn tail<T>(n: i64) -> i64 => count<T>(n)\n\
+         const fn block<T>(n: i64) -> i64 {{\n    let m = n + 1\n    return tail<T>(m)\n}}\n\
+         const fn fall<T>(n: i64) -> i64 => if n <= 0 {{ 1 }} else {{ fall<T>(n - 1) }}\n"
+    );
+    // The cases start on line 45.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> list<f64, 5> => wide<f64, call{{k: 2}}(3)>(1.0)\n\
+             const fn b() -> list<f64, 2> => wide<f64, width<[1, 7], 2>()>(1.0)\n\
+             const fn c() -> list<f64, 3> => wide<f64, tail<i64>(3)>(1.0)\n\
+             const fn d() -> list<f64, 4> => wide<f64, block<i64>(3)>(1.0)\n\
+             const fn e() -> list<f64, 1> => wide<f64, fall<i64>(3)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> list<f64, 4> => wide<f64, call{{k: 2}}(3)>(1.0)\n\
+             const fn b() -> list<f64, 3> => wide<f64, width<[1, 7], 2>()>(1.0)\n\
+             const fn c() -> list<f64, 4> => wide<f64, tail<i64>(3)>(1.0)\n"
+        )),
+        [
+            "45 type/type.mismatch",
+            "46 type/type.mismatch",
+            "47 type/type.mismatch",
+        ]
+    );
+}
+
+/// GEN-8c, TYPE-10: a signature whose list size calls its own function is
+/// reported, and following it ends, however many such calls it writes (#4908).
+#[test]
+fn a_signature_that_calls_its_own_function_ends() {
+    for size in ["f<[1]>()", "f<[1]>() + f<[1]>()"] {
+        for declared in [
+            format!("const fn f<const xs: list<i64, {size}>>() -> i64 => 1\n"),
+            format!("const fn f<const xs: list<i64>>(ys: list<i64, {size}> = [1]) -> i64 => 1\n"),
+        ] {
+            let source = format!("{declared}const fn a() -> i64 => sized<f64, f<[1]>()>(1.0)\n");
+            assert!(!found(&source).is_empty(), "{source}");
+        }
+    }
+}
+
 /// TYPE-10, GEN-13, GEN-8c: only the parameter itself can accept
 /// any list size. A computed argument must respect the size inside Box.
 #[test]
@@ -2086,4 +2182,128 @@ test projected {
 }
 "#,
     )]);
+}
+
+/// GEN-8c.3, GEN-13, UNIT-13: an operation on a part of what an instance is
+/// given is the constant its value is, also inside a tuple, a list or an
+/// index. It names the instance that the value written out does.
+#[test]
+fn an_operation_within_a_constant_is_its_value_in_the_instance() {
+    let mut wrong = Vec::new();
+    for (ty, given, value) in [
+        ("i64", "H.xs[1] + 1", "6"),
+        ("tuple<i64, i64>", "(H.xs[1] + 1, 0)", "(6, 0)"),
+        ("list<i64>", "[H.xs[1] + 1]", "[6]"),
+        ("i64", "LONG[H.xs[1] - 4]", "20"),
+        ("tuple<i64, i64>", "(LONG[H.xs[1] - 4], 0)", "(20, 0)"),
+        (
+            "Settings",
+            "Settings(width: H.xs[1] + 1, name: \"z\")",
+            "Settings(width: 6, name: \"z\")",
+        ),
+    ] {
+        let checked = case(&format!(
+            "const LONG: list<i64> = [10, 20, 30]\n\
+             const fn of<const P: {ty}>() -> i64 => 1\n\
+             const fn via<const H: Outer>() -> i64 => of<({given})>()\n\
+             const fn uses() -> i64 => via<outer>() + of<({value})>()\n"
+        ));
+        if !checked.summary().is_empty() {
+            wrong.push(format!("{given}: {}", checked.report));
+            continue;
+        }
+        let made = specializations(&checked, "of").len();
+        if made != 1 {
+            wrong.push(format!("{given}: {made} instances"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// GEN-7l.2, GEN-8c.3, ERR-9: a constant that fails for what the instance is
+/// given rejects, in a type that an operator's call writes and beside an
+/// empty list that takes its type from the place.
+#[test]
+fn a_failure_within_an_operators_generic_argument_is_judged_in_the_instance() {
+    let mut wrong = Vec::new();
+    for call in [
+        "by_type<list<i64, 10 // I>, i64>(1, of: null)",
+        "by_pair(1, pair: ([1], 10 // I))",
+        "by_pair(1, pair: ([], 10 // I))",
+        "by_pair<([], 10 // I)>(1)",
+    ] {
+        let uses = |at: i64| {
+            found(&format!(
+                "operator by_type<L, T>(v: T, of: L?) -> i64\n\
+                 impl const fn by_type<L, T>(v: T, of: L?) -> i64 => 1\n\
+                 operator by_pair<const pair: tuple<list<i64>, i64>>(v: i64) -> i64\n\
+                 impl const fn by_pair<const pair: tuple<list<i64>, i64>>(v: i64) -> i64 => 1\n\
+                 const fn via<const I: i64>() -> i64 => {call}\n\
+                 const fn uses() -> i64 => via<{at}>()\n"
+            ))
+        };
+        let (good, bad) = (uses(2), uses(0));
+        if !good.is_empty() || bad != ["29 type/constant.failure"] {
+            wrong.push(format!("{call}: at 2 {good:?}, at 0 {bad:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// GEN-2d.2 to GEN-2d.4, GEN-3c, GEN-8c: a default reads a part of the
+/// parameter it names, as it does one of a bare scalar type.
+#[test]
+fn a_default_reads_a_part_of_the_parameter_it_names() {
+    let mut wrong = Vec::new();
+    for (ty, default, given, value) in [
+        ("i64", "LONG[P + 1]", "1", "30"),
+        (
+            "Settings",
+            "LONG[P.width + 1]",
+            "Settings(width: 1, name: \"z\")",
+            "30",
+        ),
+        ("tuple<i64, i64>", "LONG[P[0] + 1]", "(1, 0)", "30"),
+        ("list<i64>", "LONG[P[0] + 1]", "[1]", "30"),
+        (
+            "Settings",
+            "P.width + 1",
+            "Settings(width: 1, name: \"z\")",
+            "2",
+        ),
+    ] {
+        let checked = case(&format!(
+            "const LONG: list<i64> = [10, 20, 30]\n\
+             const fn read<const P: {ty}, const n: i64 = {default}>() -> i64 => n\n\
+             const fn uses() -> i64 => read<{given}>()\n"
+        ));
+        let generics = common::call_generics(&checked, "uses", "read");
+        let one = matches!(generics.as_slice(), [all] if all.get(1).is_some_and(|n| n == value));
+        if !checked.summary().is_empty() || !one {
+            wrong.push(format!("{ty} {default}: {generics:?} {}", checked.report));
+        }
+    }
+    for (ty, default, given) in [
+        ("bool", "if P { true } else { false }", "true"),
+        ("bool", "if P { (true) } else { false }", "true"),
+        ("bool", "if (P) { true } else { (false) }", "true"),
+        ("Flag", "if P.on { true } else { false }", "Flag(on: true)"),
+        ("Flag", "P.on", "Flag(on: true)"),
+        (
+            "tuple<bool, i64>",
+            "if P[0] { true } else { false }",
+            "(true, 1)",
+        ),
+    ] {
+        let checked = case(&format!(
+            "struct Flag {{ on: bool }}\n\
+             const fn tied<const P: {ty}, const j: bool, const k: bool = {default}>() -> bool requires j == k => j\n\
+             const fn passed<const Q: {ty}>() -> bool => tied(P: Q)\n\
+             const fn uses() -> bool => tied(P: {given}) && passed<{given}>()\n"
+        ));
+        if !checked.summary().is_empty() {
+            wrong.push(format!("{ty} {default}: {}", checked.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

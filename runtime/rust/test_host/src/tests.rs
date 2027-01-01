@@ -465,6 +465,28 @@ fn nullable_and_fixed_results_keep_their_publications() {
     assert!(text.contains("passed 0\n"), "{text}");
 }
 
+/// TST-4, TYPE-14. A date, a time and an instant are recorded as their literals, as hgraph
+/// records them: no seconds where they are zero, no zeros at the end of a fraction.
+#[test]
+fn temporal_values_are_recorded_as_literals() {
+    const DAY: i64 = 86_400_000_000;
+    let morning = 34_200_000_000; // 09:30
+    let date = Date::from_days(1).unwrap();
+    let time = |micros| ClockTime::from_micros(micros).unwrap();
+    let at = |micros| DateTime::from_micros(DAY + micros).unwrap();
+    assert_eq!(Recorded::text(&date), "@1970-01-02");
+    assert_eq!(Recorded::text(&time(morning)), "@09:30");
+    assert_eq!(Recorded::text(&time(morning + 250_000)), "@09:30:00.25");
+    assert_eq!(Recorded::text(&at(morning)), "@1970-01-02T09:30Z");
+    assert_eq!(
+        Recorded::text(&at(morning + 1)),
+        "@1970-01-02T09:30:00.000001Z"
+    );
+    assert_eq!(Recorded::text(&Some(at(morning))), "@1970-01-02T09:30Z");
+    assert_eq!(Recorded::text(&None::<DateTime>), "null");
+    assert_eq!(at(morning).cell_text(), "@1970-01-02T09:30Z");
+}
+
 /// RUN-3, CRUN-2, CRUN-5: a run in real time waits for each wake, which then has its own
 /// time, and ends at its bound by the clock.
 #[test]
@@ -517,4 +539,88 @@ fn a_log_record_is_one_line() {
     assert_eq!(first, "7us warning asks: dropped a wake asked for at 3us");
     let more = line(Level::Info, Said::MoreDropped(2));
     assert_eq!(more, "7us info asks: dropped 2 more wakes");
+}
+
+/// TST-4, TST-16, CEVAL-2: a recording keeps its instants, by which another is compared and
+/// an input replayed. Cells written out are held to the start of its own run.
+#[test]
+fn a_recording_keeps_its_instants() {
+    let recording = |start, cells: &[(Time, i64)]| Recording {
+        start,
+        cells: cells.to_vec(),
+    };
+    let seen = recording(10, &[(0, 7), (2, 8)]);
+    let expect = |cells: &[(Time, i64)], negated| {
+        seen.expect(Expected {
+            cells,
+            negated,
+            left: false,
+        })
+    };
+    assert!(expect(&[(0, 7), (2, 8)], false).is_ok());
+    assert!(expect(&[(0, 7)], false).is_err());
+    assert!(expect(&[(0, 7)], true).is_ok());
+
+    assert!(
+        seen.compare(&recording(8, &[(2, 7), (4, 8)]), false)
+            .is_ok()
+    );
+    let later = recording(11, &[(0, 7), (2, 8)]);
+    assert!(seen.compare(&later, true).is_ok());
+    let Err(TestFailure::Difference(said)) = seen.compare(&later, false) else {
+        panic!("another start gives other instants");
+    };
+    assert!(
+        said.ends_with("the left one has 7, and the right one has nothing"),
+        "{said}"
+    );
+    assert!(seen.compare(&seen.clone(), true).is_err());
+
+    assert_eq!(seen.replayed(9, at(1)), Ok(vec![(1, 7), (3, 8)]));
+    let early = seen.replayed(11, at(1)).unwrap_err();
+    assert_eq!((early.code, early.at), ("trace.before_start", at(1)));
+    let listed = seen.publications();
+    assert_eq!(listed[1].first.micros(), 12);
+    assert_eq!(listed[1].rest.first, 8);
+}
+
+/// TST-7, ERR-19, TYPE-2: times that only the test knows rise, and those of an input are
+/// neither before the start nor past the last `datetime`.
+#[test]
+fn computed_times_are_checked_as_the_test_runs() {
+    let code = |times: &[(Time, Place)]| {
+        let fault = input_times(times, START).err()?;
+        Some((fault.reported_code().map(str::to_owned), fault.at))
+    };
+    assert_eq!(code(&[(0, at(1)), (3, at(2))]), None);
+    assert_eq!(code(&[(3, at(1)), (3, at(2))]), Some((None, at(2))));
+    let early = Some("trace.before_start".to_owned());
+    assert_eq!(code(&[(-1, at(1)), (3, at(2))]), Some((early, at(1))));
+    let late = Some("numeric.out_of_range".to_owned());
+    assert_eq!(code(&[(i64::MAX, at(1))]), Some((late, at(1))));
+    assert!(ordered_times(&[(-2, at(1)), (-1, at(2))]).is_ok());
+}
+
+/// CEVAL-4, CEVAL-5: a kept run writes the record of any other, and a failure in it escapes.
+#[test]
+fn a_kept_run_has_its_record() {
+    let tests = [Test {
+        name: "kept",
+        body: |test| {
+            let seen = test.keep::<i64>(1, None, |wiring, started| {
+                assert_eq!(started, START);
+                let input = wiring.replay(vec![(0, 1_i64), (2, 2)]);
+                wiring.result(input);
+            })?;
+            assert_eq!(seen.cells, [(0, 1), (2, 2)]);
+            test.keep::<i64>(2, None, |wiring, _| {
+                wiring.fail(Fault::new("demo.cell", at(5)));
+            })?;
+            Ok(())
+        },
+    }];
+    let text = results_of("kept", Some("--record"), &["kept"], &tests);
+    let record = "eval 0 1\ncell 0 0 1\ncell 0 2 2\nended 0\neval 0 2\nbroke 0 demo.cell\n";
+    assert!(text.contains(record), "{text}");
+    assert!(text.contains("failed 0 2 "), "{text}");
 }

@@ -11,6 +11,7 @@ use super::*;
 
 mod arithmetic;
 mod branches;
+mod candidates;
 mod capabilities;
 mod captures;
 mod composites;
@@ -170,6 +171,22 @@ fn ran_selected(
         Some(RecordFile::create(&record, TARGET).unwrap()),
     );
     (status.unwrap(), fs::read_to_string(&record).unwrap())
+}
+
+/// Builds `made` in `workspace` and runs its test `name` alone, which passes. Gives what the
+/// process wrote to its streams. Its results lie beside the workspace.
+fn streams_of(made: &Checked, workspace: &Path, name: &str) -> std::process::Output {
+    let built = Workspace::open(Some(workspace), &[])
+        .unwrap()
+        .build(&made.output, None, Optimisation::None)
+        .unwrap();
+    let output = std::process::Command::new(built.executable)
+        .arg(workspace.with_file_name("results"))
+        .arg(name)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output
 }
 
 /// The record of `files`, whose tests all pass: see [`ran`].
@@ -574,6 +591,107 @@ test wrong_code {
         record,
         "target hgl-rust\ntest m::wrong_code\neval 4\nbroke run.bounds\nfailed 4\n"
     );
+}
+
+/// TST-4, TST-5, TST-7, TST-16, CEVAL-2, EXPR-2, RUN-4: what a test works out for a trace,
+/// when that fails, and a recording that is compared, replayed and given to a value
+/// function. The test `recordings_on_the_sdk` of `hgl_cli` holds hgraph to the same record.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn recordings_match_the_sdk() {
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/recordings");
+    let read = |name: &str| fs::read_to_string(goldens.join(name)).unwrap();
+    one_record_on_both_targets(&read("recordings.hgl"), &read("hgraph.txt"));
+}
+
+/// TST-3, TST-5, TST-7, RUN-6, ERR-17: a whole value that a test works out is given to each
+/// part of its type. A failure of a cell, a time or a bound is reported in its statement,
+/// with the place of what failed.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn computed_traces_run_and_fail_in_place() {
+    let directory = scratch();
+    let file = directory.path().join("computed.hgl");
+    let source = r#"module m
+const fn per_lot(lots: i64) -> i64 => 14 // lots
+const fn over(n: i64) -> i64 => 9223372036854775807 + n
+const fn lasting(lots: i64) -> duration => if 14 // lots > 1 { 2us } else { 1us }
+struct Quote {
+    bid: f64
+    ask: f64
+}
+fn passed(x: i64) -> i64 => x
+fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
+fn booked(book: dict<str, i64>) -> dict<str, i64> { when { return book } }
+fn quoted(quote: Quote) -> Quote { when { return quote } }
+fn pair(xs: list<i64, 2>) -> list<i64, 2> { when { return xs } }
+fn rows(book: dict<str, list<i64, 2>>) -> dict<str, list<i64, 2>> { when { return book } }
+fn scaled(x: i64, const scale: i64, const by: i64) -> i64 => x * scale + by
+test wholes {
+    let ids = {1, 2}
+    assert eval kept(ids: [ids]) == [{per_lot(7), 1}]
+    let book = {"a": 1}
+    assert eval booked(book: [book]) == [{"a": per_lot(14)}]
+    let quote = Quote(bid: 1.0, ask: 2.0)
+    assert eval quoted(quote: [quote]) == [Quote(bid: 1.0, ask: 2.0)]
+    assert eval pair(xs: [[per_lot(14), 2]]) == [[1, per_lot(7)]]
+    let sides: dict<str, list<i64, 2>> = {"a": [1, 2]}
+    assert eval rows(book: [sides]) == [sides]
+}
+test sets {
+    let seen = eval kept(ids: [{1,}, {1, 2}])
+    assert seen == [{1,}, {1, 2}]
+}
+test written_order {
+    var n = 2
+    n += 1
+    assert eval scaled(scale: n, by: per_lot(14), x: [per_lot(7), n]) == [7, 10]
+    assert raises("numeric.division_by_zero") {
+        eval kept(ids: [delta<set<i64>>(removed: {per_lot(0),}, added: {over(1),})])
+    }
+    assert raises("numeric.out_of_range") {
+        eval kept(ids: [delta<set<i64>>(removed: {over(1),}, added: {per_lot(0),})])
+    }
+    let opening = @2026-01-05T09:30:00Z
+    assert raises("numeric.out_of_range") {
+        eval{start: opening} passed(x: [253402300799999998us: 1])
+    }
+}
+test input { eval passed(x: [per_lot(0)]) }
+test expectation { assert eval passed(x: [1]) == [per_lot(0)] }
+test key {
+    var lots = 0
+    eval passed(x: [lasting(lots): 1])
+}
+test bound { eval{length: lasting(0)} passed(x: [1]) }
+test order {
+    var lots = 1
+    eval passed(x: [lasting(lots): 1, lasting(lots + 1): 2])
+}
+"#;
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes[..3], [const { CaseOutcome::Passed }; 3]);
+    let zero = "numeric.division_by_zero";
+    let failures = [
+        (46, 2, zero),
+        (47, 2, zero),
+        (50, 4, zero),
+        (52, 4, zero),
+        (55, 55, "an error with no code"),
+    ];
+    assert_eq!(outcomes.len(), 3 + failures.len());
+    for (outcome, (statement, place, what)) in outcomes[3..].iter().zip(failures) {
+        let said = said(outcome);
+        assert!(
+            said.contains(&format!("computed.hgl:{statement}:")),
+            "{said}"
+        );
+        assert!(
+            said.contains(&format!("computed.hgl:{place}: {what}")),
+            "{said}"
+        );
+    }
 }
 
 /// TST-3, TST-4, TST-10: the same program and record as the SDK test.
