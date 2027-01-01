@@ -551,8 +551,17 @@ impl<'a> Flows<'a> {
             | ExprKind::Range {
                 lower: left,
                 upper: right,
+            } => self.node([&**left, right], path),
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                let options = within.iter().map(|entry| &entry.value);
+                let parts = std::iter::once(&**left).chain(options).chain([&**right]);
+                self.node(parts, path)
             }
-            | ExprKind::TraceCompare { left, right, .. } => self.node([&**left, right], path),
             ExprKind::Delta { arguments } => {
                 self.node(arguments.iter().map(|argument| &argument.value), path)
             }

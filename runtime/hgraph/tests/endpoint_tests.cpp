@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -309,6 +310,59 @@ TEST_CASE("a call that takes an invalidated result fails where it wrote it (TIME
         // The evaluation has not ended, so the result is as it was.
         CHECK(held);
     }
+}
+
+TEST_CASE("a lent call that writes an invalidated result and fails leaves it not valid (TIME-7, FN-15, ERR-8)") {
+    bool held = false;
+    const OutputDouble out{&held};
+    hglrt::Invalidation invalidated;
+    const auto write_and_fail = [&] {
+        out.set(8);
+        throw std::runtime_error("the native failed");
+    };
+    // Before an invalidate the write stays, as any before a failure does.
+    CHECK_THROWS_AS(invalidated.lend(out, write_and_fail), std::runtime_error);
+    CHECK(held);
+    invalidated.mark();
+    hglrt::fn_invalidate(out);
+    // After it the call's own failure is passed on, and its write is not kept.
+    CHECK_THROWS_AS(invalidated.lend(out, write_and_fail), std::runtime_error);
+    CHECK_FALSE(held);
+}
+
+/// A valid output that fails where it is invalidated, and counts how often it was asked.
+struct StuckOutput {
+    using schema = hgraph::TS<i64>;
+
+    struct Mutation {
+        int* asked;
+        bool invalidate() const {
+            ++*asked;
+            throw std::logic_error("the clearing failed");
+        }
+    };
+
+    int* asked;
+
+    [[nodiscard]] bool valid() const { return true; }
+    [[nodiscard]] datetime evaluation_time() const { return start; }
+    [[nodiscard]] Mutation begin_mutation(datetime) const { return Mutation{asked}; }
+};
+
+TEST_CASE("a failure to clear a lent result does not replace the call's own (FN-15, ERR-8)") {
+    int asked = 0;
+    const StuckOutput out{&asked};
+    hglrt::Invalidation invalidated;
+    invalidated.mark();
+    SUBCASE("the call fails") {
+        CHECK_THROWS_AS(invalidated.lend(out, [] { throw std::runtime_error("the native failed"); }),
+                        std::runtime_error);
+    }
+    SUBCASE("the call returns") {
+        CHECK_THROWS_AS(invalidated.lend(out, [] {}), std::logic_error);
+    }
+    // Either way the result is cleared in one place alone.
+    CHECK(asked == 1);
 }
 
 TEST_CASE("any designation counts as a value of an invalidated ref result (TIME-7, FN-16)") {

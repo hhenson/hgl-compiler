@@ -6,8 +6,9 @@
 use super::Written;
 use crate::body::terms::Aggregate;
 use crate::declared::MemberTypes;
+use crate::near_names::{among_members, among_names};
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Among, Category, Location};
 
 use super::Typer;
 use super::collection_constants::KeyPool;
@@ -44,7 +45,7 @@ impl Program {
         // delta has. A written generic parameter still has a symbolic delta.
         let property_delta = |ty: &Type| {
             if ty.is_untold() {
-                Type::Unknown
+                ty.clone()
             } else {
                 Type::delta(ty.clone())
             }
@@ -174,7 +175,8 @@ impl<'a> Typer<'a> {
                     format!("`{}` has no property `{}`", base.ty, name),
                     "TYPE-16",
                 )
-                .with_note(format!("it has {}", listed(&properties))),
+                .with_note(format!("it has {}", listed(&properties)))
+                .seeking(name, among_properties(&base.ty, &properties)),
             );
             return (ExprKind::Unread, Type::Unknown);
         };
@@ -562,13 +564,16 @@ impl Typer<'_> {
                 continue;
             };
             let Some(field) = fields.iter().position(|(field, _)| *field == name) else {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    gone,
-                    format!("`{of}` has no field `{name}`"),
-                    "TYPE-16",
-                ));
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::MEMBER_UNKNOWN,
+                        gone,
+                        format!("`{of}` has no field `{name}`"),
+                        "TYPE-16",
+                    )
+                    .seeking(&name, among_members(of)),
+                );
                 continue;
             };
             let given = arguments
@@ -718,6 +723,12 @@ fn fixed_bounds(size: Option<i64>) -> String {
     }
 }
 
+/// What an unknown property of a delta, `ty`, may be: one of `properties`.
+pub(super) fn among_properties(ty: &Type, properties: &[(String, Type)]) -> Among {
+    let names = properties.iter().map(|(name, _)| name);
+    among_names(format!("`{ty}`"), "a property", names)
+}
+
 /// The names of a delta's properties, for a message: `` `added` and
 /// `removed` ``.
 pub(super) fn listed(properties: &[(String, Type)]) -> String {
@@ -729,5 +740,22 @@ pub(super) fn listed(properties: &[(String, Type)]) -> String {
         [] => "no property".to_string(),
         [only] => only.clone(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// TYPE-16, ERR-9: a delta's property keeps a hole apart from a type that was
+/// reported, and so does a delta whose form is still open.
+#[test]
+fn a_delta_of_a_hole_is_a_hole() {
+    let program = Program::default();
+    for open in [Type::Hole, Type::Unknown] {
+        let list = Type::list(open.clone(), None);
+        let properties = program.delta_properties(&list).unwrap();
+        let Type::Dict { value, .. } = &properties[0].1 else {
+            panic!("`updated` is a dictionary")
+        };
+        assert_eq!(**value, open);
+        let delta = Type::Delta(Box::new(open.clone()));
+        assert_eq!(crate::declared::with_open_deltas(delta), open);
     }
 }

@@ -255,6 +255,17 @@ impl Declaration {
         self.requirement(program)
             .filter(|node| node.store.origin(node.site()).is_written())
     }
+
+    /// GEN-7b, GEN-7c: what the body of this declaration is judged by: its
+    /// `requires`, or the one side of an `||` in it that is being tried
+    /// ([`Program::assume_side`]). A call of the declaration is held to
+    /// [`Self::written_condition`].
+    pub(crate) fn stated_condition(&self, program: &Program) -> Option<SourceUse> {
+        self.owner?;
+        program
+            .assumed_side(self.typing_owner())
+            .or_else(|| self.written_condition(program))
+    }
 }
 
 /// NATIVE-2, GEN-3c: expose the plain conjuncts of a requirement.
