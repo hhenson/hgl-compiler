@@ -38,8 +38,8 @@ hgraph: partial
   (CTRL-13, `review.capture_results`).
 - A switch whose selector then matches no case leaves what its last branch gave:
   an outside endpoint goes on, and a value of the part's own stays (CTRL-6, #5887).
-  The designation that a selection in the part gives names the endpoint outside
-  itself once the part has ended, also where another node of the part failed.
+  The designation of a whole result that a selection in the part gives names the
+  endpoint outside itself once the part has ended, also where another node failed.
   An ordinary argument that the part returns with no selection and no `ref` is not
   observed through a reference, so `.value` keeps its last value (#4492).
 - On restart, the captured part samples its ordinary input bindings with
@@ -74,6 +74,8 @@ hgraph: partial
   under ERR-17 (#5032).
 - A writer's completed shrink clears dropped empty children before a capture
   resumes its parent. Pending tail state ends with the cycle (END-10, #3196).
+- Left: a position of a tuple, struct or fixed list that came through a selection in the
+  part may keep its last value after the part has ended (ERR-8.5, TYPE-5, #5936).
 - Left: Capture support follows the unsupported callable and instance limits
   listed under ERR-7. Publication forms follow TYPE-9.
 

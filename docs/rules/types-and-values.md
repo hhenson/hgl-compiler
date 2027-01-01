@@ -572,7 +572,7 @@ hgraph: partial
   tuples (including fixed lists) and nullable atomic tuple entries in
   dictionaries preserve a field's concrete leaf.
 - Left: Reports plain connections of structs with a nullable tuple field (#5464), structs with unsupported generic value
-  argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
+  argument kinds (such as `str`, a struct, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
   dictionary (a field that is the window holds it whole, TYPE-11),
@@ -861,7 +861,7 @@ analyser: partial
 - An operator infers and checks a fixed list without its omission mark even when a struct field supplies the window. Tests in `omission_shapes`.
 - A generic hook reads the held value when substitution makes an input's `?` mark omission. An implicit read drops the omission marker and keeps any nullable atomic payload. A null test on a window below its minimum sees null (ERR-12, ERR-14, ERR-15, #3723).
 - What `?` is applied to is an ordinary value type throughout, but on the whole type of a temporal input or a struct field; a set's element and a dictionary's key take none
-- Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
+- Whether a `?` marks omission is read from the whole shape of the type, the fields of a struct at any depth among them: `list<Recent>?`, with a window in a field of `Recent`, is left out by a bare `null`, publishes no null, and has the delta of a `list<Recent>`. A key in a field selects the type it shows, by the walk that a channel uses (GEN-17, SVC-41, #5755). Left: in a struct with several type packs no key is read, and an argument counts wherever a field could show it. A generic input is judged once the call's arguments are known, written or inferred (TYPE-9, TYPE-12, TYPE-16a, TST-5, UNIT-8, #2064). A graph gives such a connection to a place with or without the `?` as it is: no null is read and nothing is widened (ERR-12). A generic graph's own forwarding is settled in each instance (GEN-7), and a `list<Recent, 2>?` is given where a `list<Recent>` is taken (TYPE-10). Tests: `omission_shapes`, and `omitted` in `hgl_lower`.
 - Left: a member, an index or a null test of an input whose `?` only a struct's fields show to mark omission still reads it as a nullable.
 - A key or an element that a literal's values infer, or that a type argument or a call's instance substitutes, is held to that too (`nullable.key`, #2340), including through nested generic fields (#3422)
 - A `U?` is a value of a `T?` where a U is a value of a T, its null included, with no read (TYPE-3, ERR-12, #2308)
@@ -1091,7 +1091,9 @@ hgl-rust: partial
   with computed positions and names. One that the type does not have fails the write
   (TYPE-16f, TYPE-16i), which for a `yield` is at its time (#5667). A change passed on removes
   whole a part that lost its last value (#5667). A trace takes parts away too, and its record names them
-  (`replay_moves`, #5307). Tests: `deltas.hgl`, which hgraph is held to as well.
+  (`replay_moves`, #5307). A `T?` given to a nullable field of a change sets it, and its null
+  leaves it alone. A `T?` and a `delta<T?>?` are compared as the latter (TYPE-16g, OPS-2, #5732).
+  Tests: `deltas.hgl`, which hgraph is held to as well.
   Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
   of `size_modified`, a change of a dictionary of anything else, and one of a list that
   grows in a node. A change of a composite is held in a local, and its properties are read,

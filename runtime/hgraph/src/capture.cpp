@@ -84,7 +84,7 @@ struct Attempt {
     bool designated = false;
     // The final designation, read while the part still owns its nodes.
     EndedEndpoint end;
-    // `designation` settled as the part returned it. A branch that gave it can
+    // `designation` settled as `.value` last ticked. A branch that gave it can
     // be gone when the part fails.
     std::optional<Settled> settled;
     // CTRL-6: when the selection that gives the result last matched no case.
@@ -196,6 +196,17 @@ Settled settle(hgraph::TimeSeriesReference reference, const void* graph_data, hg
         settled.reference = hgraph::TimeSeriesReference{source};
     }
     return settled;
+}
+
+/// CTRL-13: a selection can move to another endpoint and keep its designation.
+/// Each move wakes the reader of `.value`, which settles it again while the
+/// branch is there. A designation of an endpoint outside itself does not move.
+void settle_again(Attempt& attempt, hgraph::DateTime now) {
+    if (!attempt.part || !attempt.designated || !attempt.settled || !attempt.designation->is_peered() ||
+        (attempt.settled->end.outside && attempt.settled->reference == *attempt.designation)) {
+        return;
+    }
+    attempt.settled = settle(*attempt.designation, attempt.part->view().data(), now);
 }
 
 /// Whether `reference` names an endpoint that has not ticked in this cycle.
@@ -415,6 +426,7 @@ struct CaptureResult {
             }
             return;
         }
+        settle_again(attempt, now);
         const auto failure = source.indexed_child_at(1);
         const bool failed = !stopped && failure.valid() && failure.modified();
         if (failed) {

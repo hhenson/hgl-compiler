@@ -882,11 +882,21 @@ fn last_case_branch(key: i64, on: bool, bid: i64, ask: i64) -> i64 {
     return seen.value
 }
 
+# The bid is itself a selection, outside the part.
+fn last_case_quote(key: i64, on: bool, side: i64, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(case_branch_price, key, on, quote(side, bid, ask), ask)
+    return seen.value
+}
+
 test an_unmatched_switch_leaves_the_outside_price {
     assert eval last_case([1, 2, _], [7, _, 8]) == [7, _, 8]
     assert eval last_case([1, 2, _], [7, 6, 8]) == [7, 6, 8]
     assert eval last_case([2, _], [7, 8]) == []
     assert eval last_case_branch([1, 2, _], [true], [7, _, 8], [5, _, 4]) == [7, _, 8]
+    # CTRL-13: the price moved within the case, also to an equal one.
+    assert eval last_case_branch([1, _, 2, _], [true, false], [7, _, _, 8], [5, _, _, 4]) == [7, 5, _, 4]
+    assert eval last_case_branch([1, _, 2, _], [true, false], [7, _, _, 8], [7, _, _, 4]) == [7, 7, _, 4]
+    assert eval last_case_quote([1, _, 2, _], [true], [1, 2], [7, _, _, 8], [5, _, _, 4]) == [7, 5, _, 4]
 }
 
 # The same where another node of the part fails, and the selection stands.
