@@ -350,6 +350,11 @@ const STATIC: &[Check] = &[
             "corpus::the_example_lists_are_sorted",
         ],
     },
+    Check {
+        krate: "hgl_rust_driver",
+        program: Program::Lib,
+        tests: &["tests::packs::the_passing_cases_are_written"],
+    },
 ];
 
 /// The checks selected by the `check-lists-pins` paths in `tests.toml`.
