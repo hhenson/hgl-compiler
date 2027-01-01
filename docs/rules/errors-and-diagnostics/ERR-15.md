@@ -26,6 +26,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Value code and a node take a `result<T, error>` with a scalar T whole, as its T or as its
-  `T?`, and a node reads a connection of one (`nodes::outcomes`, `graphs::captures`, #5191).
+- Value code and a node take a `result<T, error>` whole, as its T or as its `T?`, where a
+  success of a null is the null of the `T?`. A node reads a connection of one with a scalar
+  or an enum T (`nodes::outcomes`, `graphs::captures`, #5191).
 - Left: a call that publishes the form that its place takes, and `ok` of a connection.

@@ -108,6 +108,38 @@ impl BodyStore {
     pub fn owner(&self, id: OwnerId) -> &OwnerBody {
         &self.owners[id.index()]
     }
+
+    /// Membership in a written subtree by owner and preorder, even for
+    /// a recovered or empty use sharing a neighbour's span.
+    pub fn contains_term(&self, root: Site, key: TermKey) -> bool {
+        self.contains_site(root, self.term_site(key))
+    }
+
+    /// [`Self::contains_term`] for a written occurrence: whether `site`
+    /// is in the subtree written at `root`, by owner and preorder (#1649).
+    pub fn contains_site(&self, root: Site, site: Site) -> bool {
+        site.owner == root.owner && self.subtree(root).contains(&self.origin(site).source_order)
+    }
+
+    /// The preorder positions of the subtree written at `root`. A
+    /// missing or generated node has none (`written_node_count`).
+    pub fn subtree(&self, root: Site) -> std::ops::Range<u32> {
+        let root = self.origin(root);
+        root.source_order..root.source_order.saturating_add(root.written_node_count)
+    }
+
+    /// The site a term was made at, where its membership is decided.
+    pub fn term_site(&self, key: TermKey) -> Site {
+        Site {
+            owner: key.owner(),
+            origin: self.owner(key.owner()).term_site(key.term()),
+        }
+    }
+
+    /// A wrapper shares the enclosed term's annotation (EXPR-1, ERR-9).
+    pub fn annotation_key(&self, owner: OwnerId, used: Use) -> TermKey {
+        TermKey::new(owner, walk::own(self.owner(owner), used).term)
+    }
 }
 
 /// The store is shared by reference across threads once built (rule 6):
@@ -126,8 +158,8 @@ pub fn build(files: &[impl Borrow<ParsedFile>]) -> std::sync::Arc<BodyStore> {
 
 /// Checks the store against the parser's trees: every rowan node has one
 /// origin of its form, span and descendant count; every owner's site
-/// index answers as `Typer::node_at` does, equal spans and misses
-/// included; every term is reached. Panics on a difference. Debug builds
+/// index answers as a preorder scan of the syntax does, equal spans and
+/// misses included; every term is reached. Panics on a difference. Debug builds
 /// run it on every new analysis tree.
 pub fn verify(store: &BodyStore, files: &[impl Borrow<ParsedFile>]) -> Stats {
     verify::verify(store, files)

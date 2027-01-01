@@ -226,6 +226,10 @@ impl Writer<'_> {
             Scalar::Time => moment(&held, specifier, pattern::Of::Time, "format_time"),
             Scalar::Datetime => moment(&held, specifier, pattern::Of::DateTime, "format_datetime"),
             Scalar::Duration => moment(&held, specifier, pattern::Of::Duration, "format_duration"),
+            // TEN-9. Its one text is that of its conversion.
+            Scalar::Tenor if conversion.is_none() && specifier.is_empty() => Some(format!(
+                "temp2.push_str(&::std::string::ToString::to_string({borrowed})); "
+            )),
             _ => return self.converted_field(value, ty, conversion, at),
         };
         written.unwrap_or_else(|| {
