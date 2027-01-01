@@ -334,12 +334,16 @@ fn total(log: impl BufRead) -> io::Result<Option<usize>> {
 }
 
 /// How many tests passed, failed and were ignored, where the line is a harness's
-/// summary.
+/// summary. Any child can print such a line, so one whose sum is no number is none.
 fn summary(line: &[u8]) -> Option<[usize; 3]> {
     let line = String::from_utf8_lossy(line);
     let found = SUMMARY.captures(&line)?;
     let count = |group: usize| found[group].parse::<usize>().ok();
-    Some([count(1)?, count(2)?, count(3)?])
+    let counts = [count(1)?, count(2)?, count(3)?];
+    counts
+        .iter()
+        .try_fold(0_usize, |sum, n| sum.checked_add(*n))?;
+    Some(counts)
 }
 
 /// How many tests a harness runs, where the line is its first.
@@ -817,11 +821,16 @@ ok same <6.000s>
         let ended = format!("running 1 test\n{inner}{summary}");
         // As many tests as the program itself runs.
         let as_many = ended.replace("1 passed", "3 passed");
+        // A line that only looks like a summary: its sum is no number.
+        let too_many = ended.replace(
+            "1 passed; 0 failed; 0",
+            &format!("{} passed; 0 failed; 1", usize::MAX),
+        );
         // A part of the log of a harness, without its first line.
         let part = format!("child output\n{inner}");
         let split = format!("{inner}test other ... child output\nok <0.001s>\n");
         let untimed = format!("test other ... ok\n{inner}");
-        let inside = [&died, &ended, &as_many, &part, &split, &untimed];
+        let inside = [&died, &ended, &as_many, &too_many, &part, &split, &untimed];
         // A harness that died after the name of a test, so the result of `a`
         // stands behind that name.
         let named_last = "running 1 test\ntest inner ... ";
@@ -982,6 +991,11 @@ test result: FAILED. 7 passed; 2 failed; 1 ignored; 0 measured
 ";
         assert_eq!(total(&log[..]).unwrap(), Some(9));
         assert_eq!(total(&log[..40]).unwrap(), None);
+        let too_many = format!(
+            "test result: ok. {} passed; 1 failed; 0 ignored;",
+            usize::MAX
+        );
+        assert_eq!(total(too_many.as_bytes()).unwrap(), None);
     }
 
     /// The parser of `check-lists` refuses a line with a time. It and any other
