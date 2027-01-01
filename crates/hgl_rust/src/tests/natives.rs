@@ -154,6 +154,17 @@ fn every_entry_is_a_native_candidate_of_core() {
         );
         assert!(accounted.insert(key), "duplicate row: {declaration}");
     }
+    // A body ahead of the pin moves to its family's table once core declares it.
+    for native in temporal::AHEAD {
+        assert!(
+            !declarations.iter().any(|(name, parameters, result, _)| {
+                native.name == *name
+                    && native.parameters == *parameters
+                    && Some(native.result) == result.as_deref()
+            }),
+            "core declares it now: {native:?}"
+        );
+    }
     let missing: Vec<_> = expected
         .difference(&accounted)
         .map(|key| key.join(" "))
@@ -168,7 +179,8 @@ fn every_entry_is_a_native_candidate_of_core() {
     );
 }
 
-/// NATIVE-7: every Rust body belongs to exactly one operation.
+/// NATIVE-7: every Rust body belongs to exactly one operation. One ahead of the pinned
+/// core belongs to a row that is marked so.
 #[test]
 fn every_rust_body_has_one_operation() {
     let (program, _) = analysed(&[]).unwrap_or_else(|said| panic!("{said}"));
@@ -186,10 +198,51 @@ fn every_rust_body_has_one_operation() {
             );
         }
     }
+    for operation in hgl_lower::operations::OperationId::all().filter(|id| id.get().ahead) {
+        for (index, body) in super::candidates(operation) {
+            assert!(
+                bodies.insert(index),
+                "body matches multiple operations: {body:?}"
+            );
+        }
+    }
     assert_eq!(
         bodies.len(),
         super::WRITTEN.iter().map(|rows| rows.len()).sum()
     );
+}
+
+/// TYPE-2, NATIVE-7 (#5738): a core that declares `time_after_midnight` gets its body, in
+/// value code and for a connection, whatever it calls the parameter.
+#[test]
+fn a_time_is_made_from_the_duration_since_midnight() {
+    for parameter in ["since", "elapsed"] {
+        let times = format!(
+            "module core part times
+native const fn time_after_midnight({parameter}: duration) -> time
+
+export const fn day_time(span: duration) -> time => time_after_midnight(span)
+export fn day_times(span: duration) -> time => time_after_midnight(span)
+"
+        );
+        let used = "module m
+test times {
+    assert day_time(9h) == @09:00
+    assert eval day_times([9h]) == [@09:00]
+}
+";
+        let (output, said) = written(&[("times.hgl", &times), ("m.hgl", used)]);
+        assert_eq!(said, [""; 0]);
+        let text: String = output.files.iter().map(|file| &*file.text).collect();
+        let body = "hgl_value_rules::temporal::Duration::after_midnight(since)";
+        assert_eq!(text.matches(body).count(), 2, "{text}");
+        for bound in [
+            "(|since: ::hgl_value_rules::temporal::Duration|",
+            "if let Some(&since) = since.value()",
+        ] {
+            assert!(text.contains(bound), "no `{bound}` in\n{text}");
+        }
+    }
 }
 
 /// FN-6, FN-11: the node of `x * y + 1`, whole. Each has every connection as an

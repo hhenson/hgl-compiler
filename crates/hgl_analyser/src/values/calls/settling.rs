@@ -19,10 +19,22 @@ use crate::values::shared_packs::{
 use crate::values::typer::Mark;
 
 /// GEN-13: sources of value arguments that must be checked once
-/// their parameter types settle in a graph instance.
+/// their parameter types settle, in a graph instance or a request (GEN-8).
 pub(in crate::values) struct DependentValues {
-    name: TokenSite,
-    supplied: Vec<(usize, SourceUse)>,
+    pub(in crate::values) callee: Box<str>,
+    pub(in crate::values) supplied: Vec<(usize, SourceUse)>,
+}
+
+impl DependentValues {
+    /// GEN-13: a provisional constant reserves a written slot, but its value
+    /// cannot be copied by an equality or default yet.
+    fn reserve(&self, found: &mut [Option<Argument>]) {
+        for (index, _) in &self.supplied {
+            if let Some(Argument::Constant(constant)) = &mut found[*index] {
+                constant.value = ConstantValue::Unevaluated;
+            }
+        }
+    }
 }
 
 /// CTRL-10: whether a field's `value` takes its type from tails, which
@@ -1683,6 +1695,34 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// GEN-3c, GEN-13a: fits each of `values` whose place the `requires` of
+    /// the operator `callee` types, from what is `found` of its parameters.
+    /// One at `held` stays open (GEN-8a). Leaves the others in `values`. False
+    /// where one does not fit, which is reported.
+    pub(in crate::values) fn fit_by_requirement(
+        &mut self,
+        callee: &crate::program::Declaration,
+        signature: &Signature,
+        (packs, held): (&[hir::TypePackArgument], &[Location]),
+        found: &mut [Option<Argument>],
+        values: &mut DependentValues,
+    ) -> bool {
+        let program = self.env.program;
+        let reported = self.results.diagnostics.len();
+        values.reserve(found);
+        loop {
+            self.bind_unheld(callee, &signature.generics, (packs, held), found);
+            let ready = ready_values(program, signature, &mut values.supplied, found, packs);
+            if ready.is_empty() {
+                return true;
+            }
+            self.generic_values(&values.callee, signature, &ready, packs, found);
+            if self.results.diagnostics.len() != reported {
+                return false;
+            }
+        }
+    }
+
     /// GEN-10b, GEN-3c.3, GEN-2d: settle witnesses and written values
     /// before their dependents. Only then can a default fill a gap. Gives
     /// the parameters, by position, that took one.
@@ -1700,14 +1740,8 @@ impl<'a> Typer<'a> {
         let declared = &program.modules[callee.0].declarations[callee.1];
         let generics = &signature.generics;
         let reported = self.results.diagnostics.len();
-        // GEN-13: a provisional constant reserves a written slot, but
-        // its value cannot be copied by an equality or default yet.
         if let Some(values) = &values {
-            for (index, _) in &values.supplied {
-                if let Some(Argument::Constant(constant)) = &mut found[*index] {
-                    constant.value = ConstantValue::Unevaluated;
-                }
-            }
+            values.reserve(found);
         }
         let missing = |found: &[Option<Argument>]| found.iter().filter(|v| v.is_none()).count();
         loop {
@@ -1716,7 +1750,7 @@ impl<'a> Typer<'a> {
             if let Some(values) = &mut values {
                 let ready = ready_values(program, signature, &mut values.supplied, found, packs);
                 if !ready.is_empty() {
-                    self.generic_values(&values.name, signature, &ready, packs, found);
+                    self.generic_values(&values.callee, signature, &ready, packs, found);
                     if self.results.diagnostics.len() != reported {
                         return taken;
                     }
@@ -1778,7 +1812,7 @@ impl<'a> Typer<'a> {
             if let Some(values) = values
                 && !values.supplied.is_empty()
             {
-                self.generic_values(&values.name, signature, &values.supplied, packs, found);
+                self.generic_values(&values.callee, signature, &values.supplied, packs, found);
             }
             break;
         }
@@ -1850,7 +1884,7 @@ impl<'a> Typer<'a> {
             return None;
         }
         let mut values = DependentValues {
-            name: callee.name()?,
+            callee: callee.name()?.text,
             supplied: Vec::new(),
         };
         let positional = crate::read::generic_entries(call.body(), call.used);

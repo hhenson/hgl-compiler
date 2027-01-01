@@ -1,4 +1,5 @@
-//! Canonical heading syntax shared by the Markdown index and raw source check.
+//! Canonical spelling of a rule's ID and head, shared by the Markdown index,
+//! the raw source check and `hgl explain`.
 
 /// Splits a rule ID into its family and number, e.g. `LEX-8` into `("LEX", 8)`.
 pub fn rule_parts(text: &str) -> Option<(&str, u32)> {
@@ -10,6 +11,11 @@ pub fn rule_parts(text: &str) -> Option<(&str, u32)> {
         return None;
     }
     Some((family, number.parse().ok()?))
+}
+
+/// The words of a text that a rule's ID can be: letters, digits and hyphens.
+pub fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
 }
 
 /// Return the exact spelling, including any leading zeros, for duplicate checks.

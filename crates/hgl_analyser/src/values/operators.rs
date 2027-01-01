@@ -27,6 +27,7 @@ use super::requests::{
 };
 use crate::program_tables::LiftedPlace;
 pub(super) use crate::program_tables::ReflectedCall;
+use crate::services::{callable_value_pattern, callable_value_patterns};
 use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
@@ -38,7 +39,7 @@ use crate::body::{TokenSite, terms::CoreName};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
 use super::call_terms::Wanted;
-use super::callback_evidence::{CallbackEvidence, CallbackInputs};
+use super::callback_evidence::{CallbackEvidence, CallbackInputs, arguments_reach_unwritten};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::expressions::ExpressionFit;
 use super::fit::{
@@ -560,6 +561,30 @@ impl<'a> Typer<'a> {
             .is_some_and(|source| matches!(self.constant_step(source.view()), Part::Rejected))
     }
 
+    /// GEN-13a, EXPR-5: gives each of `values`, which a call writes for a
+    /// plain value parameter, the type of its places in the operator's
+    /// signature. A place whose type the call does not write says nothing
+    /// yet. False where a value does not fit, which is reported.
+    fn fit_placed_generics(
+        &mut self,
+        name: &TokenSite,
+        public: &Signature,
+        mut values: Vec<(usize, SourceUse)>,
+        packs: &[hir::TypePackArgument],
+        explicit: &mut [Option<Argument>],
+    ) -> bool {
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        values.retain(|(slot, _)| {
+            public.generics[*slot].kind == GenericKind::Value(Type::Unknown)
+                && callable_value_patterns(self.env.program, public, *slot)
+                    .iter()
+                    .all(|ty| whole(&generic_value_place(ty, &own, explicit)))
+        });
+        let reported = self.results.diagnostics.len();
+        self.generic_values(&name.text, public, &values, packs, explicit);
+        self.results.diagnostics.len() == reported
+    }
+
     /// The public request of a named call: the generic arguments it
     /// writes, its arguments as they are written, and what its place says.
     /// None where the call is not read further.
@@ -585,6 +610,10 @@ impl<'a> Typer<'a> {
             sources,
         } = self.explicit_generics(name, public, list, call.generics)?;
         if faulty || self.refused_range_name(&sources, &explicit) {
+            return None;
+        }
+        let values = self.dependent_written_values(call.generics, public, &sources);
+        if !self.fit_placed_generics(name, public, values, pack.as_slice(), &mut explicit) {
             return None;
         }
         let candidates = self.value_candidates(operator);
@@ -645,6 +674,12 @@ impl<'a> Typer<'a> {
                 &mut explicit,
             );
         if named_generics && self.results.diagnostics.len() == reported {
+            let values = (written.iter())
+                .filter_map(|(key, node, _)| Some((key.generic_parameter(public)?, node.clone())))
+                .collect();
+            if !self.fit_placed_generics(name, public, values, pack.as_slice(), &mut explicit) {
+                return None;
+            }
             // GEN-13a: a braced option forwards the same domain as an explicit argument.
             self.misforwarded_in(
                 &name.text,

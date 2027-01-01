@@ -16,6 +16,8 @@
 #include <cstddef>
 #include <optional>
 #include <ostream>
+#include <source_location>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -213,6 +215,61 @@ TEST_CASE("a lent call that fails or returns gives no invalidated part a held wr
         CHECK(of.first.writes + of.second.writes == 0);
         CHECK_FALSE(of.output.valid());
     }
+}
+
+/// The schema of an output of two scalars, by position, for the test below.
+struct Halves {};
+
+/// An output of two scalars that can be cleared alone, and fails where it is cleared whole.
+struct StuckPair {
+    using schema = Halves;
+    Tally* first;
+    Tally* second;
+
+    [[nodiscard]] bool valid() const { return first->present || second->present; }
+    [[nodiscard]] int evaluation_time() const { return 0; }
+    [[nodiscard]] const StuckPair& begin_mutation(int) const { return *this; }
+    void invalidate() const { throw std::logic_error("the clearing failed"); }
+};
+
+} // namespace
+
+/// How the parts of a `Halves` are reached.
+template <>
+struct hglrt::detail::parts<Halves> {
+    static constexpr bool by_position = true;
+
+    template <class F>
+    static void at(const StuckPair& view, i64 index, std::source_location, F act) {
+        act(index, hglrt::Child<CountedLeaf>{CountedLeaf{index == 0 ? view.first : view.second}});
+    }
+    static void emptied(const StuckPair&) {}
+};
+
+namespace {
+
+TEST_CASE("a part marked alone is cleared also where the whole cannot be (TIME-7, END-11, FN-15, ERR-8)") {
+    struct Failed {};
+    Tally first{.present = true};
+    Tally second{.present = true};
+    const StuckPair out{&first, &second};
+    hglrt::Invalidation invalidated;
+    invalidated.part(out, {0});
+    invalidated.mark();
+    CHECK(first.clears == 1);
+    SUBCASE("the call fails") {
+        const auto fails = [&] {
+            CountedLeaf{&first}.set(8);
+            throw Failed{};
+        };
+        CHECK_THROWS_AS(invalidated.lend(out, fails), Failed);
+    }
+    SUBCASE("the call returns") {
+        CHECK_THROWS_AS(invalidated.lend(out, [&] { CountedLeaf{&first}.set(8); }), std::logic_error);
+    }
+    CHECK(first.clears == 2);
+    CHECK_FALSE(first.present);
+    CHECK(second.clears == 0);
 }
 
 // ---- A list that grows, and a window in one ---------------------------------

@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <expected>
 #include <format>
 #include <initializer_list>
@@ -1380,14 +1381,9 @@ class Invalidation {
             try {
                 return std::forward<F>(call)();
             } catch (...) {
-                // A failure to clear one place keeps neither the others from being
-                // cleared nor the call's own failure from being passed on.
-                static_cast<void>(clear_restored(out, path, where, [](const auto& clear) {
-                    try {
-                        clear();
-                    } catch (...) {
-                    }
-                }));
+                // A failure to clear is dropped: the call's own is passed on.
+                std::exception_ptr unclear;
+                static_cast<void>(clear_restored(out, path, where, unclear));
                 throw;
             }
         };
@@ -1461,7 +1457,11 @@ class Invalidation {
     /// A lent call returned: fails where it gave an invalidated place a value.
     template <class E>
     void returned(E& out, std::vector<i64>& path, std::source_location where) const {
-        const Restored restored = clear_restored(out, path, where, [](const auto& clear) { clear(); });
+        std::exception_ptr unclear;
+        const Restored restored = clear_restored(out, path, where, unclear);
+        if (unclear) {
+            std::rethrow_exception(unclear);
+        }
         if (restored == Restored::Whole) {
             refuse(where);
         }
@@ -1471,17 +1471,27 @@ class Invalidation {
     }
 
     /// Clears every invalidated place of `out` that has a value again, and says
-    /// whether there was one. `attempt` is given the clearing of each place to run,
-    /// and `path` is room to write its positions in.
-    template <class E, class A>
+    /// whether it cleared one. A failure to clear one keeps none of the others from
+    /// being cleared, and the first is left in `unclear`. `path` is room to write a
+    /// place's positions in.
+    template <class E>
     [[nodiscard]] Restored clear_restored(E& out, std::vector<i64>& path, std::source_location where,
-                                          const A& attempt) const {
+                                          std::exception_ptr& unclear) const {
+        const auto attempt = [&unclear](const auto& clear) {
+            try {
+                clear();
+            } catch (...) {
+                if (!unclear) {
+                    unclear = std::current_exception();
+                }
+            }
+        };
         Restored restored = Restored::Nothing;
         if (marked_) {
             attempt([&] {
                 if (fn_valid(out)) {
-                    restored = Restored::Whole;
                     fn_invalidate(out);
+                    restored = Restored::Whole;
                 }
             });
             if (restored == Restored::Whole) {
@@ -1493,9 +1503,9 @@ class Invalidation {
             for (const std::vector<i64>& place : places_) {
                 attempt([&] {
                     if (detail::valid_at(out, place, where)) {
-                        restored = Restored::Part;
                         path.clear();
                         detail::invalidate_at(out, place, path, where);
+                        restored = Restored::Part;
                     }
                 });
             }
