@@ -177,7 +177,12 @@ impl Values<'_> {
             Root::Bound(root) if path.steps.is_empty() && self.holds_window(root) => {
                 let path = Vec::new();
                 let asked = asks != Some(EndpointOperation::LastModified);
-                return asked.then_some(Part { root, path, asks });
+                return asked.then_some(Part {
+                    root,
+                    path,
+                    asks,
+                    nullable: false,
+                });
             }
             Root::Bound(_) => return None,
         };
