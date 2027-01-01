@@ -467,6 +467,20 @@ test a_removed_part {
     assert eval first_change(pair: [(3, 4), delta<tuple<i64, i64>>(updated: (null, 5)), delta<tuple<i64, i64>>(updated: (1, null))]) == [3, _, 1]
 }
 
+# TYPE-16f: a computed position, looked up when the change is published.
+fn side_size(side: i64, size: i64?) -> list<i64, 2> {
+    when {
+        let latest = size
+        if latest == null { return delta<list<i64, 2>>(removed: {side,}) }
+        return delta<list<i64, 2>>(updated: {side: latest})
+    }
+}
+
+test a_computed_position {
+    assert eval side_size(side: [0, 1, 0], size: [7, 11, null]) == [delta<list<i64, 2>>(updated: {0: 7}), [7, 11], delta<list<i64, 2>>(removed: {0,})]
+    assert raises("value.index_out_of_range") { eval side_size(side: [2], size: [7]) }
+}
+
 fn by_field(quote: Quote) -> i64 => quote.bid
 fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
 
