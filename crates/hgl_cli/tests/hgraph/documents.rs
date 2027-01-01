@@ -13,10 +13,10 @@ use std::path::Path;
 use std::process::Command;
 
 use super::checked::{
-    Checked, Document, cheat_sheet, checked_document, checked_documents, copied_files,
-    run_commands, run_sources, unregistered,
+    Checked, Document, cheat_sheet, checked_document, checked_documents, run_commands, run_sources,
+    unregistered,
 };
-use super::common::workspace;
+use super::common::{copied_files, workspace};
 use super::{scratch, sdk_named, write};
 
 // `macro_use` lets this file call the macro that the module defines.
@@ -177,7 +177,7 @@ fn every_checked_document_has_an_ignored_test() {
 #[test]
 fn each_case_names_the_files_that_it_reads() {
     let root = workspace();
-    let below = |folder: &Path| -> BTreeSet<_> { copied_files(folder).into_iter().collect() };
+    let below = |folder: &Path| -> BTreeSet<_> { copied_files(folder).collect() };
     for (document, entries) in READ {
         let checked = checked_document(document).expect("a checked document");
         let mut read = below(&checked.sources);

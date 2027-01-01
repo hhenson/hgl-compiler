@@ -778,16 +778,6 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
     problems
 }
 
-/// The files of the directory `from` that [`copy_directory`] copies.
-pub fn copied_files(from: &Path) -> Vec<PathBuf> {
-    WalkDir::new(from)
-        .into_iter()
-        .map(|entry| entry.expect("a directory entry"))
-        .filter(|entry| !entry.file_type().is_dir())
-        .map(|entry| entry.into_path())
-        .collect()
-}
-
 /// Item 4, and the document's own links: each word of its prose that has
 /// the form of a rule ID of a family the pinned documents define is a
 /// rule they define, and is the text of a link to the chapter that
