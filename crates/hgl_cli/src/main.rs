@@ -1146,7 +1146,7 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 }
 
 /// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
-/// under the default target's limits (FN-17), and prints
+/// under the default limits (FN-17), and prints
 /// the lowered facts, graphs, nodes and value functions to
 /// standard output, the diagnostics to standard error, and exits as
 /// `check` does. A program with errors is not lowered, and one lowering
@@ -1301,12 +1301,14 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
             sources,
             trees,
             diagnostics,
-        }) => {
-            arguments
-                .target
-                .driver()
-                .emit(&program, &sources, &trees, diagnostics, &arguments.out)
-        }
+        }) => arguments.target.driver().emit(
+            &program,
+            &sources,
+            &trees,
+            &TargetLimitArgs::from(arguments.limits).lowering,
+            diagnostics,
+            &arguments.out,
+        ),
         Err(status) => status,
     }
 }

@@ -54,6 +54,7 @@ mod loops;
 mod map_forms;
 mod maps;
 mod ordinary;
+mod reads;
 mod reductions;
 mod results;
 mod structs;
@@ -804,6 +805,12 @@ impl<'a> Writer<'a> {
                 other: None,
                 ..
             } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
+            Wired::Read {
+                of, reads, other, ..
+            } => match self.read_value(of, reads, other.as_ref(), wire.at) {
+                Ok(made) => return made,
+                Err(what) => what,
+            },
             Wired::Capture { .. } => {
                 self.decline_for(wire.at, &reasons::CAPTURE_PLACE, None);
                 return String::new();

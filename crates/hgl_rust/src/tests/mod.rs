@@ -15,6 +15,7 @@ mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
+mod signals;
 mod sources;
 mod structs;
 mod traces;

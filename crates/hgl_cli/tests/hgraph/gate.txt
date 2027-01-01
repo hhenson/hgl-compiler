@@ -82,6 +82,7 @@ records::reductions_on_the_sdk
 records::results_on_the_sdk
 records::rolling_windows_on_the_sdk
 records::scalar_value_functions_on_the_sdk
+records::signals_on_the_sdk
 records::sources_on_the_sdk
 records::split_departure_on_the_application_host
 records::two_records_of_a_program_are_the_same_on_the_sdk
