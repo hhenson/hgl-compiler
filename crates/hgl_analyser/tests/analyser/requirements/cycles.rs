@@ -652,6 +652,8 @@ const UNTOLD_VIEWS: [&str; 2] = [
 ];
 
 /// The one code `text` is rejected with, or none where it is accepted.
+/// A warning rejects nothing: a `g` that only tests `b` has
+/// `requires.unused` (GEN-16i).
 #[track_caller]
 fn rejects_with(text: &str, expected: Option<&str>) {
     let checked = module(text);
@@ -659,6 +661,7 @@ fn rejects_with(text: &str, expected: Option<&str>) {
         .findings
         .iter()
         .map(|finding| finding.code.as_str())
+        .filter(|code| !code.starts_with("warning/"))
         .collect();
     let expected: Vec<&str> = expected.into_iter().collect();
     assert_eq!(codes, expected, "{text}\n{}", checked.report);
