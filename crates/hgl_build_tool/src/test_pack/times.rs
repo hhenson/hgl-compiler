@@ -10,10 +10,14 @@
 //! the times. Only where that copy of the log cannot be made does it print the
 //! first one, with the times: the tester then misses that program's tests, and
 //! the exit code still decides the step.
+//!
+//! A program with one thread is not asked for times ([`reports`]). libtest then
+//! writes a test's name before the test runs, and the log does not say which of
+//! the lines that follow are the test's and which its children's. The steps of
+//! `tests.toml` give each program two threads or more.
 
-use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Seek, Write};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -24,25 +28,14 @@ use super::{Program, order, runs_alone};
 /// The tests that the second table names.
 const SLOWEST: usize = 30;
 
-/// The result of a test that ran, with the time that `--report-time` adds.
-static TIMED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:ok|FAILED)( <([0-9]+\.[0-9]+)s>)$").unwrap());
+/// What follows the name of a test that ran, with the time of `--report-time`.
+static RESULT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:ok|FAILED)( <([0-9]+\.[0-9]+)s>)?$").unwrap());
 
-/// The line with which a harness begins, also behind the name of the test
-/// that started it.
-static BEGINS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[^a-z])running [0-9]+ tests?$").unwrap());
-
-/// How a program writes the result of a test.
-#[derive(Clone, Copy, PartialEq)]
-enum Form {
-    /// Without a time: documentation tests.
-    Untimed,
-    /// With a time, the name and the result in one line.
-    Line,
-    /// With a time and one thread. libtest then writes the name before the
-    /// test runs, so what a child of the test prints comes before the result.
-    Split,
+/// Whether the program is asked for the time of each test. A documentation
+/// test and a bench with its own `main` have no libtest that reads options.
+pub(super) fn reports(program: &Program, threads: usize) -> bool {
+    threads > 1 && !matches!(program.kind.as_str(), "doc" | "bench")
 }
 
 /// The programs that have ended, from all lanes.
@@ -82,12 +75,8 @@ impl Times {
         wall: Duration,
         mut log: File,
     ) -> File {
-        let form = match program.kind.as_str() {
-            "doc" | "bench" => Form::Untimed,
-            _ if threads == 1 => Form::Split,
-            _ => Form::Line,
-        };
-        let tests = match without_times(&mut log, form, tempfile::tempfile) {
+        let timed = reports(program, threads);
+        let tests = match without_times(&mut log, timed, tempfile::tempfile) {
             Ok((plain, tests)) => {
                 log = plain;
                 tests
@@ -157,7 +146,8 @@ impl Times {
         tests.truncate(SLOWEST);
         writeln!(
             out,
-            "\nSlowest tests, at most {SLOWEST} (wall time on a shared host, not processor time)"
+            "\nSlowest tests, at most {SLOWEST} (wall time on a shared host, not processor time; \
+             none for a program with one thread)"
         )?;
         writeln!(out, "{:>10}  Test", "Wall s")?;
         for (wall, test, program) in tests {
@@ -170,107 +160,41 @@ impl Times {
 /// The transcript without the times, in the file that `create` gives.
 fn without_times(
     log: &mut File,
-    form: Form,
+    timed: bool,
     create: impl FnOnce() -> io::Result<File>,
 ) -> io::Result<(File, Tests)> {
     log.rewind()?;
     let mut plain = BufWriter::new(create()?);
-    let mut text = Vec::new();
-    log.read_to_end(&mut text)?;
-    let tests = take_times(&text, &mut plain, form)?;
+    let tests = take_times(BufReader::new(log), &mut plain, timed)?;
     Ok((plain.into_inner()?, tests))
 }
 
-/// Copy a transcript without the times of its tests, and give them.
-fn take_times(log: &[u8], mut plain: impl Write, form: Form) -> io::Result<Tests> {
+/// Copy a transcript without the times of its tests, and give them. `timed`
+/// says that the program was asked for them: a line without one is then from
+/// a harness that a test started.
+fn take_times(mut log: impl BufRead, mut plain: impl Write, timed: bool) -> io::Result<Tests> {
     let mut tests = Tests::default();
-    // The test that runs, where its name stands alone ([`Form::Split`]).
-    let mut open = None;
-    let lines: Vec<_> = log.split_inclusive(|&byte| byte == b'\n').collect();
-    let nested = nested(&lines);
-    let mut next = 0;
-    while let Some(line) = lines.get(next) {
-        let end = line.strip_suffix(b"\n").unwrap_or(line).len();
-        let time = time_of(&line[..end], form, &mut open, &mut tests);
-        plain.write_all(&line[..time.unwrap_or(end)])?;
-        plain.write_all(&line[end..])?;
-        next += 1;
-        // The results in a harness that the open test started are not its own.
-        if open.is_some()
-            && let Some(&summary) = nested.get(&(next - 1))
+    let mut line = Vec::new();
+    while log.read_until(b'\n', &mut line)? != 0 {
+        let end = line.strip_suffix(b"\n").unwrap_or(&line).len();
+        let mut kept = end;
+        if let Some((name, status)) = test_line(&line[..end])
+            && let Some(result) = RESULT.captures(status)
+            && result.get(1).is_some() == timed
         {
-            for line in &lines[next..=summary] {
-                plain.write_all(line)?;
+            tests.ran += 1;
+            if let (Some(time), Some(seconds)) = (result.get(1), result.get(2)) {
+                let seconds = str::from_utf8(seconds.as_bytes()).expect("ASCII digits");
+                let seconds = seconds.parse().expect("a decimal number");
+                tests.timed.push((name, seconds));
+                kept -= time.len();
             }
-            next = summary + 1;
         }
+        plain.write_all(&line[..kept])?;
+        plain.write_all(&line[end..])?;
+        line.clear();
     }
     Ok(tests)
-}
-
-/// The harnesses that tests started, from the line of each one's beginning to
-/// that of its summary. One that died has no summary and is left out: what
-/// follows it is read as if it were not there.
-fn nested(lines: &[&[u8]]) -> HashMap<usize, usize> {
-    let mut pairs = HashMap::new();
-    // The first beginning is that of the program itself.
-    let mut own = true;
-    let mut begun = Vec::new();
-    let mut last = None;
-    for (at, line) in lines.iter().enumerate() {
-        if BEGINS.is_match(line.strip_suffix(b"\n").unwrap_or(line)) {
-            if !own {
-                begun.push(at);
-            }
-            own = false;
-        } else if line.starts_with(b"test result: ") {
-            last = begun.pop();
-            if let Some(begin) = last {
-                pairs.insert(begin, at);
-            }
-        }
-    }
-    // The last summary is the program's too. It found a harness that died.
-    if let Some(begin) = last {
-        pairs.remove(&begin);
-    }
-    pairs
-}
-
-/// Read one line. Gives where the time begins that ends it, if it is the
-/// result of a test of this program.
-fn time_of(line: &[u8], form: Form, open: &mut Option<String>, tests: &mut Tests) -> Option<usize> {
-    let timed = TIMED.captures(line);
-    // While a test is open the next time is its own, whatever stands before it:
-    // a harness that died can leave the name of its test on the line.
-    if open.is_none()
-        && let Some((name, status)) = test_line(line)
-    {
-        // Nothing but the result after the name.
-        let whole = match &timed {
-            Some(timed) => timed.get(0)?.len() == status.len(),
-            None => matches!(status, b"ok" | b"FAILED"),
-        };
-        if form == Form::Untimed {
-            tests.ran += usize::from(whole);
-            return None;
-        }
-        if status == b"ignored"
-            || status.starts_with(b"ignored, ")
-            // This program had the option, so such a line is a child's.
-            || (whole && timed.is_none())
-            || (!whole && form == Form::Line)
-        {
-            return None;
-        }
-        *open = Some(name);
-    }
-    let timed = timed?;
-    let name = open.take()?;
-    let seconds = str::from_utf8(timed.get(2)?.as_bytes()).ok()?;
-    tests.ran += 1;
-    tests.timed.push((name, seconds.parse().ok()?));
-    Some(timed.get(1)?.start())
 }
 
 /// The test that a line of libtest begins with, and what follows its name.
@@ -285,11 +209,12 @@ fn test_line(line: &[u8]) -> Option<(String, &[u8])> {
 mod tests {
     use super::*;
     use crate::list_checks::passed_name;
+    use std::io::Read;
 
     /// Read `log`. Gives the log that is printed, and the tests.
-    fn read(log: &[u8], form: Form) -> (Vec<u8>, usize, Vec<(String, f64)>) {
+    fn read(log: &[u8], timed: bool) -> (Vec<u8>, usize, Vec<(String, f64)>) {
         let mut plain = Vec::new();
-        let tests = take_times(log, &mut plain, form).unwrap();
+        let tests = take_times(log, &mut plain, timed).unwrap();
         (plain, tests.ran, tests.timed)
     }
 
@@ -327,7 +252,7 @@ test broken ... FAILED
 
 test result: FAILED. 2 passed; 1 failed; 2 ignored; finished in 61.00s
 cut";
-        let (plain, ran, timed) = read(log, Form::Line);
+        let (plain, ran, timed) = read(log, true);
         assert_eq!(plain, expected);
         assert_eq!(ran, 3);
         let expected = [
@@ -338,131 +263,13 @@ cut";
         assert_eq!(timed, named(&expected));
     }
 
-    /// With one thread a harness that a test starts writes between the test's
-    /// name and its result. Its lines stay, and the outer test has its time.
     #[test]
-    fn a_nested_harness_does_not_take_the_place_of_its_test() {
-        let log = b"running 4 tests
-test left ... ignored, nightly
-test outer ... running 3 tests
-test inner ... ok
-test timed ... FAILED <0.500s>
-test idle ... ignored
-test result: FAILED. 1 passed; 1 failed; 1 ignored
-ok <2.000s>
-test joined ... no end of lineFAILED <3.000s>
-test last ... ok <4.000s>
-
-test result: ok. 3 passed; 0 failed; finished in 9.00s
-";
-        let expected = b"running 4 tests
-test left ... ignored, nightly
-test outer ... running 3 tests
-test inner ... ok
-test timed ... FAILED <0.500s>
-test idle ... ignored
-test result: FAILED. 1 passed; 1 failed; 1 ignored
-ok
-test joined ... no end of lineFAILED
-test last ... ok
-
-test result: ok. 3 passed; 0 failed; finished in 9.00s
-";
-        let (plain, ran, timed) = read(log, Form::Split);
-        assert_eq!(plain, expected);
-        assert_eq!(ran, 3);
-        assert_eq!(
-            timed,
-            named(&[("outer", 2.0), ("joined", 3.0), ("last", 4.0)])
-        );
-    }
-
-    /// The results of the nested harnesses are split as well.
-    #[test]
-    fn a_split_result_of_a_nested_harness_is_not_that_of_its_test() {
-        let log = b"running 3 tests
-test outer ... running 1 test
-test inner ... child output
-ok <0.500s>
-
-test result: ok. 1 passed; 0 failed; finished in 0.50s
-ok <2.000s>
-test deep ... a child first
-
-running 2 tests
-test one ... running 1 test
-test two ... more output
-ok <0.100s>
-test result: ok. 1 passed; 0 failed; finished in 0.10s
-ok <0.200s>
-test three ... ok <0.300s>
-test result: ok. 2 passed; 0 failed; finished in 0.50s
-FAILED <3.000s>
-test last ... ok <4.000s>
-
-test result: ok. 3 passed; 0 failed; finished in 9.00s
-";
-        let (plain, ran, timed) = read(log, Form::Split);
-        let expected = str::from_utf8(log)
-            .unwrap()
-            .replace("ok <2.000s>", "ok")
-            .replace("FAILED <3.000s>", "FAILED")
-            .replace("ok <4.000s>", "ok");
-        assert_eq!(str::from_utf8(&plain).unwrap(), expected);
-        assert_eq!(ran, 3);
-        assert_eq!(
-            timed,
-            named(&[("outer", 2.0), ("deep", 3.0), ("last", 4.0)])
-        );
-    }
-
-    /// A harness that aborts or is killed prints no summary. Its test and those
-    /// after it keep their times, also where a later harness ends well.
-    #[test]
-    fn a_nested_harness_that_died_hides_no_result() {
-        let log = b"running 5 tests
-test outer ... running 1 test
-FAILED <2.000s>
-test next ... ok <4.000s>
-test cut ... running 2 tests
-test one ... ok
-test two ... FAILED <1.000s>
-test well ... running 1 test
-test inner ... child output
-ok <0.500s>
-test result: ok. 1 passed; 0 failed; finished in 0.50s
-ok <3.000s>
-test again ... running 1 test
-test inner ... Aborted
-FAILED <5.000s>
-
-test result: FAILED. 2 passed; 3 failed; finished in 15.00s
-";
-        let (plain, ran, timed) = read(log, Form::Split);
-        // Only the times of its own tests are whole seconds here.
-        let mut expected = str::from_utf8(log).unwrap().to_owned();
-        for seconds in 1..=5 {
-            expected = expected.replace(&format!(" <{seconds}.000s>"), "");
-        }
-        assert_eq!(str::from_utf8(&plain).unwrap(), expected);
-        assert_eq!(ran, 5);
-        let expected = [
-            ("outer", 2.0),
-            ("next", 4.0),
-            ("cut", 1.0),
-            ("well", 3.0),
-            ("again", 5.0),
-        ];
-        assert_eq!(timed, named(&expected));
-    }
-
-    #[test]
-    fn documentation_tests_are_counted_without_a_time() {
+    fn tests_are_counted_where_no_time_was_asked_for() {
         let log = b"test src/lib.rs - example (line 3) ... ok
 test src/lib.rs - other (line 9) ... FAILED
 test src/lib.rs - left (line 12) ... ignored
 ";
-        assert_eq!(read(log, Form::Untimed), (log.to_vec(), 2, Vec::new()));
+        assert_eq!(read(log, false), (log.to_vec(), 2, Vec::new()));
     }
 
     /// The parser of `check-lists` refuses a line with a time. It and any other
@@ -471,7 +278,7 @@ test src/lib.rs - left (line 12) ... ignored
     fn a_reader_of_cargos_output_accepts_the_printed_line() {
         let raw = "test a::b ... ok <1.250s>";
         assert_eq!(passed_name(raw), None);
-        let (plain, ..) = read(raw.as_bytes(), Form::Line);
+        let (plain, ..) = read(raw.as_bytes(), true);
         assert_eq!(passed_name(str::from_utf8(&plain).unwrap()), Some("a::b"));
     }
 
@@ -483,9 +290,9 @@ test src/lib.rs - left (line 12) ... ignored
         log.write_all(text).unwrap();
         let source = tempfile::NamedTempFile::new().unwrap();
         let none = || Err(io::Error::other("no space"));
-        assert!(without_times(&mut log, Form::Line, none).is_err());
+        assert!(without_times(&mut log, true, none).is_err());
         let read_only = || File::open(source.path());
-        assert!(without_times(&mut log, Form::Line, read_only).is_err());
+        assert!(without_times(&mut log, true, read_only).is_err());
         log.rewind().unwrap();
         let mut kept = Vec::new();
         log.read_to_end(&mut kept).unwrap();

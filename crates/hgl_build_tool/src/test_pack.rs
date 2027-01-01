@@ -408,9 +408,8 @@ fn test(
         command
             .env("RUST_TEST_THREADS", threads.to_string())
             .env("CARGO_BUILD_JOBS", threads.to_string());
-        // A documentation test and a bench with its own `main` have no libtest
-        // that reads options. The variable lets a stable libtest take `-Z`.
-        if !matches!(program.kind.as_str(), "doc" | "bench") {
+        // The variable lets a stable libtest take `-Z`.
+        if times::reports(program, threads) {
             command
                 .env("RUSTC_BOOTSTRAP", "1")
                 .args(["-Z", "unstable-options", "--report-time"]);

@@ -166,6 +166,30 @@ fn the_tests_of_a_failed_program_have_their_times() {
     assert_eq!(named("an_ignored_test_of_the_probe"), 0, "{log}");
 }
 
+/// With one thread the log cannot say whose a result is, so no time is asked for.
+#[test]
+fn a_program_with_one_thread_has_no_test_times() {
+    if is_probe() {
+        return;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    unpack(scratch.path(), &[("probe", None)]);
+    let output = step(scratch.path())
+        .env("RUST_TEST_THREADS", "1")
+        .env(PROBE, "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(101), "{output:?}");
+    let log = log(&output);
+    let line = "test a_failed_test_of_the_probe ... FAILED";
+    assert!(log.lines().any(|said| said == line), "{log}");
+    let [.., threads, tests] = row(&log, "probe").expect(&log);
+    assert_eq!(threads, 1.0, "{log}");
+    assert!(tests > 1.0, "{log}");
+    let (_, slowest) = log.split_once("\nSlowest tests").expect(&log);
+    assert!(!slowest.contains("(crates/made_up probe)"), "{log}");
+}
+
 /// Fails only as a part of the packed program of the test above.
 #[test]
 fn a_failed_test_of_the_probe() {
