@@ -73,7 +73,8 @@ pub(crate) fn analyse_files_with_selections(
     files: &[hgl_source::FileId],
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<crate::selections::Call>) {
-    crate::analyse_with_selections(&test_inputs(sources, files, diagnostics), diagnostics)
+    let files = test_inputs(sources, files, diagnostics);
+    crate::analyse_with_selections(&files, &crate::Kept::new(), diagnostics)
 }
 
 /// SVC-17, SVC-48: checking more members of the same channel does not
@@ -131,7 +132,9 @@ fn rejection_checks_restore_only_the_requested_item() {
     assert_eq!(file.omit.len(), 5);
     file.omit.remove(3); // TST-1: the first test survives, the second duplicates it.
     let mut surviving = Diagnostics::new();
-    let (_, checks) = crate::analyse_for_rejections(std::slice::from_ref(&file), &mut surviving);
+    let kept = crate::Kept::new();
+    let (_, checks) =
+        crate::analyse_for_rejections(std::slice::from_ref(&file), &kept, &mut surviving);
     assert!(!surviving.has_errors(), "{surviving:?}");
     for index in [2, 1, 3, 0, 2] {
         let mut fresh = file.clone();

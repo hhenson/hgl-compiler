@@ -6,7 +6,9 @@ use std::path::Path;
 
 use hgl_analyser::core_base::supply_core;
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
-use hgl_analyser::{CORE_FILES, Declaration, ModuleFile, ParsedFile, Program, analyse, written};
+use hgl_analyser::{
+    CORE_FILES, Declaration, Kept, ModuleFile, ParsedFile, Program, analyse, analyse_with, written,
+};
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_lexer::lex;
 use hgl_parser::ast::{AstNode, SourceFile, TestDecl};
@@ -298,6 +300,9 @@ fn parse_file(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) 
     input
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[ParsedFile]) {
     assert!(!files.is_empty());
     let mut diagnostics = Diagnostics::new();
@@ -307,7 +312,7 @@ fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[Parse
         .chain(supplied.iter().cloned())
         .collect();
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     // TST-13: include the examples' rejection cases: mixed_currencies and its
     // type mismatch, and the two rejected order trials (FN-20).
     let errors: Vec<_> = diagnostics

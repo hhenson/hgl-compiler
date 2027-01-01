@@ -21,7 +21,7 @@ mod windows;
 use std::fs;
 
 use hgl_analyser::core_base::supply_core;
-use hgl_analyser::{ParsedFile, Program, analyse};
+use hgl_analyser::{Kept, ParsedFile, Program, analyse_with};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
@@ -46,6 +46,9 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
     analysed_with(files, true)
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 /// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
 /// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
 fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, SourceMap), String> {
@@ -66,7 +69,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
     if supplied {
         parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     }
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
     }

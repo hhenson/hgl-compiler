@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 pub use hgl_analyser::CoreBase;
 use hgl_analyser::core_base::{parse_input, read_core};
-use hgl_analyser::{ParsedFile, Program};
+use hgl_analyser::{Kept, ParsedFile, Program};
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 use hgl_parser::ast::{self, AstNode};
 use hgl_parser::{HasSpan, Limits};
@@ -200,6 +200,9 @@ pub struct Parsed {
     /// The parsed files: those found under the roots, in the order
     /// found, and then core's when the compiler supplied them.
     pub files: Vec<ParsedFile>,
+    /// The resolved core that every analysis of the program shares (UNIT-11):
+    /// the surviving source's, its rejection cases' and a run's replacements'.
+    pub kept: Kept,
     /// What the lexer and parser reported.
     pub diagnostics: Diagnostics,
     /// What the parser reported for the documentation examples, where
@@ -493,6 +496,7 @@ fn parse_sources_inner(
     Ok(Parsed {
         sources,
         files,
+        kept: Kept::new(),
         diagnostics,
         example_diagnostics,
         supplied,

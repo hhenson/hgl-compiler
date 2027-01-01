@@ -84,6 +84,7 @@ impl Checked {
         let prepared = hgl_runner::prepare_all(
             &sources,
             &parsed.files,
+            &parsed.kept,
             &parsed.diagnostics,
             &Selection::default(),
             &[],
