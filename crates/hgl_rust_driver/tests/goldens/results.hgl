@@ -54,7 +54,7 @@ fn sided(side: Side, size: i64) -> Side? {
 
 fn known(x: i64?) -> bool { when { return x != null } }
 
-fn opened(on: bool, x: i64?, y: i64) -> i64? => if on { x } else { y }
+fn opened(on: bool, y: i64, x: i64?) -> i64? => if on { x } else { y }
 
 fn nulled(on: bool, x: i64?) -> i64? => if on { x } else { null }
 
@@ -63,8 +63,8 @@ fn passed(x: i64) -> bool => known(x)
 test nullables {
     assert eval above([1, 2, 3], 2) == [null, _, 3]
     assert eval sided([Side.buy, _], [1, 0]) == [Side.buy, null]
-    assert eval opened([true, false, true], [null, _, 3], [7, _, _]) == [null, 7, 3]
-    assert eval opened([true, _, _], [_, null, 4], [7, _, _]) == [_, null, 4]
+    assert eval opened([true, false, true], [7, _, _], [null, _, 3]) == [null, 7, 3]
+    assert eval opened([true, _, _], [7, _, _], [_, null, 4]) == [_, null, 4]
     assert eval nulled([false, true], [5, _]) == [null, 5]
     assert eval passed([0, 1]) == [true, true]
 }
@@ -100,7 +100,7 @@ fn ticked(on: bool, x: i64, y: i64) -> i64 {
 }
 
 fn weighed(n: f64, q: Quote) -> f64 {
-    when all_valid(n, q) { return (q.ask - q.bid) * n }
+    when valid(n) && all_valid(q) { return (q.ask - q.bid) * n }
 }
 
 fn weighed_by(up: bool, x: f64, q: Quote) -> f64 {

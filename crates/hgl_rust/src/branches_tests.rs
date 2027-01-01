@@ -448,7 +448,7 @@ fn too_many_results_are_named() {
 fn a_null_is_a_value_that_a_branch_gives() {
     let (text, said) = written(
         "fn nulled(on: bool, x: i64?) -> i64? => if on { x } else { null }
-fn seen(on: bool, x: i64?, y: i64) -> i64? => if on { x } else { y }
+fn seen(on: bool, y: i64, x: i64?) -> i64? => if on { x } else { y }
 fn left(x: i64, y: i64? = null) -> i64? => y
 fn leaves(x: i64) -> i64? => left(x)
 ",
