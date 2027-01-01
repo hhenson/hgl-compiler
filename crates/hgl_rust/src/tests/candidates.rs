@@ -63,7 +63,8 @@ fn of_a_set(x: set<str>) -> i64 => score(x)
     );
 }
 
-/// The driver's `generated::candidates` builds and runs the same files.
+/// The driver's `generated::candidates` builds and runs the same files. Their modules have
+/// names that no other golden has, as the goldens are also checked as one tree (UNIT-1).
 const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/lower.hgl");
 const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/grades.hgl");
 const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/client.hgl");
@@ -81,10 +82,10 @@ fn a_candidate_of_a_module_that_is_not_imported() {
     assert_eq!(said, [""; 0]);
     assert_eq!(output.tests.len(), 4);
     assert_eq!(blocked(&output), [("", None); 0]);
-    assert!(uses(&output, "lower", "grades") && !uses(&output, "grades", "lower"));
-    holds(krate(&output, "lower"), &["::grades::score(wiring, x"]);
+    assert!(uses(&output, "scores", "ratings") && !uses(&output, "ratings", "scores"));
+    holds(krate(&output, "scores"), &["::ratings::score(wiring, x"]);
 
-    // The crate of `grades` now uses that of `lower`.
+    // The crate of `ratings` now uses that of `scores`.
     let more = GRADES.replacen("{score}", "{score, scored}", 1)
         + "fn here(x: Grade) -> i64 => scored(x)
 test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }
@@ -156,4 +157,27 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
             "wiring.time_window::<_, 3, 0>(temp0)",
         ],
     );
+}
+
+/// FILT-2: `not_null` of a scalar writes its output only where the value is not null, so a
+/// null that it drops makes no tick. The driver's `the_candidates_of_core_run` runs it.
+#[test]
+fn a_null_that_is_dropped_writes_nothing() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m\nfn present(x: i64?) -> i64 => not_null(x)\n",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let text = krate(&output, "core_");
+    let (before, after) = text
+        .split_once("?).is_some() {\n")
+        .unwrap_or_else(|| panic!("no test for null in\n{text}"));
+    // The block of that `if` ends at the first brace that stands as far in as its line.
+    let line = before.lines().last().unwrap();
+    let tab = &line[..line.len() - line.trim_start().len()];
+    let (present, rest) = after.split_once(&format!("\n{tab}}}")).unwrap();
+    assert!(present.contains("temp0.write(temp2);"), "{text}");
+    for other in [before, rest] {
+        assert!(!other.contains("temp0.write("), "{text}");
+    }
 }

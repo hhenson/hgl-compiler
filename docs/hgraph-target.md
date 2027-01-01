@@ -43,6 +43,7 @@ one executable for each test module or application
 | Part | Where | What it owns |
 | --- | --- | --- |
 | `hgl_lower` | `crates/hgl_lower` | What a target decides from the language's rules alone: the copy rule, instance collection and canonical names, what blocks a piece, eval wiring, the child-graph analyses, HGL type facts. The analyser records what it works out on the analysed program: whether each expression is a connection (`hir::Expr::category`), which calls are lifted (the call's `lifted`), what is a source (`Module::is_source`) |
+| `hgl_hgraph_plan` | `crates/hgl_hgraph_plan` | The analyses that this target alone needs: which connections may flow to a reference input (`references`), and whether a node can write its result more than once in an evaluation (`writes`). It re-exports them from `hgl_lower` |
 | `hgl_hgraph` | `crates/hgl_hgraph` | C++ for types, value functions, nodes, graphs, tests and applications, and, for now, decisions that follow from the language's rules alone (below) |
 | `libhglrt` | `runtime/hgraph` | Core's native declarations; checked reads and failures; sources and wakes; the test and application host (traces, comparison, outcomes) |
 | `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Makes the `Lowered` with `hgl_lower::lower` and hands it to the emitter. Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
