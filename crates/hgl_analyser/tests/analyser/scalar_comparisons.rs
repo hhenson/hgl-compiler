@@ -384,3 +384,182 @@ fn a_comparison_with_no_known_outcome_is_no_constant() {
         );
     }
 }
+
+const EQUIVALENT: &str = "impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent\n";
+
+/// Comparisons of collections of literals, and what each comes to where two
+/// `str` are equivalent. A set finds its members, and a dictionary its keys,
+/// by their own equality (COLL-11).
+const COLLECTIONS: [(&str, bool); 13] = [
+    ("[\"a\"] == [\"b\"]", true),
+    ("[\"a\"] != [\"b\"]", false),
+    ("[\"a\"] == [\"b\", \"c\"]", false),
+    ("(\"a\", 1) == (\"b\", 1)", true),
+    ("(\"a\", 1) == (\"b\", 2)", false),
+    ("[(\"a\", 1)] == [(\"b\", 1)]", true),
+    ("([\"a\"], 1) == ([\"b\"], 1)", true),
+    ("{1: \"a\"} == {1: \"b\"}", true),
+    ("{1: \"a\"} != {1: \"b\"}", false),
+    ("{1: \"a\"} == {2: \"a\"}", false),
+    ("{1: [\"a\"]} == {1: [\"b\"]}", true),
+    ("{\"a\": 1} == {\"b\": 1}", false),
+    ("{\"a\",} == {\"b\",}", false),
+];
+
+/// OPS-2, OPS-12 (#5485, #5703): each position of a list or a tuple, and each
+/// value of a dictionary, is equal as its own type's `compare_` has it.
+#[test]
+fn an_argument_compares_each_part_of_a_collection_by_the_declared_candidate() {
+    holds(EQUIVALENT, &COLLECTIONS);
+    // With no candidate the values alone decide.
+    holds(
+        "",
+        &[
+            ("[\"a\"] == [\"b\"]", false),
+            ("(\"a\", 1) == (\"b\", 1)", false),
+            ("{1: \"a\"} == {1: \"b\"}", false),
+            ("{1: \"a\"} == {1: \"a\"}", true),
+        ],
+    );
+    // OPS-14: a list counts a number by its order, and a dictionary by its
+    // `==`, for which core's own of two numbers is the more specific.
+    holds(
+        GREATER,
+        &[("[1] == [1]", false), ("{\"k\": 1} == {\"k\": 1}", true)],
+    );
+}
+
+/// TST-1, OPS-2: a test's candidate decides the parts of a collection in the
+/// test, and not in ordinary code.
+#[test]
+fn a_tests_candidate_compares_the_parts_of_a_collection_in_the_test_alone() {
+    let mut text = String::from(
+        "const fn lists() -> Truth<false> => flag<([\"a\"] == [\"b\"])>()
+const fn tuples() -> Truth<false> => flag<((\"a\", 1) == (\"b\", 1))>()
+const fn dictionaries() -> Truth<false> => flag<({1: \"a\"} == {1: \"b\"})>()
+test scoped {
+",
+    );
+    text += &format!("    {EQUIVALENT}");
+    for (index, (comparison, value)) in COLLECTIONS.iter().enumerate() {
+        text += &format!("    let c{index}: Truth<{value}> = flag<({comparison})>()\n");
+    }
+    text += "    assert true\n}\n";
+    let checked = case(&text);
+    assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+}
+
+/// GEN-2a, GEN-5, OPS-2: a written type compares two collections by the
+/// declared candidate.
+#[test]
+fn a_type_compares_each_part_of_a_collection_by_the_declared_candidate() {
+    let mut text = EQUIVALENT.to_string();
+    for (index, (comparison, value)) in COLLECTIONS.iter().enumerate() {
+        text += &format!("const fn c{index}(x: Truth<({comparison})>) -> Truth<{value}> => x\n");
+    }
+    let checked = case(&text);
+    assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+}
+
+/// GEN-7, GEN-8c, OPS-2: a collection whose part an instance gives compares by
+/// the declared candidate, as an argument.
+#[test]
+fn an_instance_compares_a_collection_it_completes() {
+    for written in [
+        "[N] == [\"a\"]",
+        "(N, 1) == (\"a\", 1)",
+        "{1: N} == {1: \"a\"}",
+    ] {
+        for (declared, expected) in [("", "false"), (EQUIVALENT, "true")] {
+            let checked = case(&format!(
+                "{declared}const fn told<const B: bool>() -> bool => B
+const fn same<const N: str>() -> bool => told<({written})>()
+const fn calls() -> bool => same<\"b\">()
+"
+            ));
+            assert_eq!(checked.summary(), NONE, "{written}{}", checked.report);
+            let keys = told_keys(&checked);
+            assert_eq!(keys.len(), 1, "{declared}{written}: {keys:?}");
+            assert!(keys[0].contains(expected), "{declared}{written}: {keys:?}");
+        }
+    }
+}
+
+/// GEN-2a, GEN-7, OPS-2: so does one in a written type that an instance
+/// completes.
+#[test]
+fn an_instance_completes_a_type_that_compares_a_collection() {
+    for written in [
+        "[N] == [\"a\"]",
+        "(N, 1) == (\"a\", 1)",
+        "{1: N} == {1: \"a\"}",
+    ] {
+        for (declared, value) in [("", false), (EQUIVALENT, true)] {
+            let checked = case(&format!(
+                "{declared}const fn open<const N: str>() -> Truth<({written})> => flag<({written})>()
+const fn given() -> Truth<{value}> => open<\"b\">()
+"
+            ));
+            assert_eq!(
+                checked.summary(),
+                NONE,
+                "{declared}{written}{}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// TST-1, TST-26 (#5526): a const expression that the module writes for a
+/// generic value parameter keeps the value it has without the candidates of
+/// tests, also where a test calls the function that holds it. What the test
+/// itself declares is worked out with them.
+#[test]
+fn an_argument_the_module_writes_keeps_its_value_in_a_test() {
+    for (operands, candidate, written) in [
+        ("", "(lhs: i64, rhs: i64) -> CmpResult => .greater", "1 < 2"),
+        (
+            "struct Cell { n: i64 }\nconst ONE: Cell = Cell(n: 1)\n",
+            "(lhs: Cell, rhs: Cell) -> CmpResult => .less",
+            "ONE == ONE",
+        ),
+        (
+            "",
+            "(lhs: str, rhs: str) -> CmpResult => .less",
+            "[\"a\"] == [\"a\"]",
+        ),
+    ] {
+        let module = format!(
+            "{operands}const fn told<const B: bool>() -> bool => B
+const fn argument() -> bool => told<({written})>()
+const fn typed(x: Truth<({written})>) -> Truth<true> => x
+"
+        );
+        let test = |body: &str| {
+            format!("test scoped {{\n    impl const fn compare_{candidate}\n{body}}}\n")
+        };
+        let value = |body: &str| {
+            let text = format!("{module}{}", test(body));
+            let checked = case(&text);
+            assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+            let mut keys = told_keys(&checked);
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), 1, "{text}{keys:?}");
+            keys.remove(0)
+        };
+        assert!(
+            value("    assert argument()\n").contains("true"),
+            "{written}"
+        );
+        let own = format!("    const fn own() -> bool => told<({written})>()\n    assert !own()\n");
+        let text = format!("{module}{}", test(&own));
+        let checked = case(&text);
+        assert_eq!(checked.summary(), NONE, "{text}{}", checked.report);
+        let keys = told_keys(&checked);
+        assert!(
+            keys.iter().any(|key| key.contains("false")),
+            "{text}{keys:?}"
+        );
+    }
+}
