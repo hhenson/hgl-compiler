@@ -11,6 +11,7 @@
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
 
 use super::super::origin::{TokenRole, TokenSite};
+use super::super::owner::LabelReturn;
 use super::super::terms::{
     Arm, Binder, CollectionMode, Head, Hook, Input, IterationKind, Literal, Match, Operand, Policy,
     Primitive, ReadMode, Role, Term, Use,
@@ -214,6 +215,12 @@ impl Lower<'_> {
         let id = self.reserve(site);
         let mut kids = Kids::of(node);
         let value = kids.take(|_| true).map(|value| self.lower(&value));
+        if let Some(label) = self.angles.label_after(node)
+            && let Some(value) = value
+        {
+            let name = self.body.origin(value.at).span;
+            self.body.label_returns.push(LabelReturn { name, label });
+        }
         let target = self.return_scope();
         self.set(id, Term::Leave { target, value });
         self.finish(node, Use { term: id, at: site }, kids)
