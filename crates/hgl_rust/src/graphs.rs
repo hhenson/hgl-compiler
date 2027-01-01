@@ -717,17 +717,18 @@ impl<'a> Writer<'a> {
         let Some((module, declaration)) = call.callee.declaration() else {
             return self.anonymous_call(call, at);
         };
+        // RED-9: core's own fold over a list of a fixed size. It is a candidate of an
+        // operator, and no other one is written here.
+        if let Some(fold) = &call.fold
+            && let Some(made) = self.fixed_fold(fold, call, at)
+        {
+            return made;
+        }
         let declared = &program.modules[module].declarations[declaration];
         if declared.kind != DeclarationKind::Function(Role::Temporal) {
             self.piece
                 .uses((module, declaration, None), at, self.names.core);
             return String::new();
-        }
-        // RED-9: core's own fold over a list of a fixed size.
-        if let Some(fold) = &call.fold
-            && let Some(made) = self.fixed_fold(fold, call, at)
-        {
-            return made;
         }
         // GEN-2: the call and emitted body share the same lowered instance.
         let instance = call.instance.map(|position| {

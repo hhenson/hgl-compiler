@@ -122,6 +122,14 @@ hgraph: partial
 - `reduce` in value code runs as Core HGL. Target tests for the remaining value cases are pending (#2513).
 - The pinned Core suite includes a nullable combiner on a growing list, with its zero returned for an empty list (hgl_core#911).
 
+hgl-rust: partial
+
+- A null identity of a tree in a graph counts as none given: written out, and as a connection
+  that is null or becomes so while no member is valid (`Wiring::present`, `generated::reductions`,
+  #5193).
+- Left: `reduce` in value code but where it has no member (`value_reduce_of_nothing_fails_in_a_test`),
+  and an ordered fold that starts from null.
+
 ## RED-9
 
 hgraph: partial

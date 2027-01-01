@@ -269,20 +269,7 @@ impl Writer<'_> {
                 inputs.push(name.clone());
             }
         }
-        // A failure in a step leaves its closure (ERR-17).
-        let left = format!("return wiring.replay::<{result}>(vec![]);");
-        let abort = std::mem::replace(&mut self.abort, left);
-        let around = std::mem::replace(&mut self.inputs, inputs);
-        // The steps of the function number their connections from zero again.
-        let temps = self.borrowed_temps.clone();
-        let (producers, call) = child.call();
-        for step in producers {
-            text.push_str(&self.step(step, call.at, depth + 1, false));
-        }
-        let made = self.wired(call);
-        self.borrowed_temps = temps;
-        self.inputs = around;
-        self.abort = abort;
+        let made = self.child_call(child, inputs, result, &mut text, depth + 1);
         let _ = write!(text, "{tab}{made}\n{}}}", indent(depth));
         text
     }

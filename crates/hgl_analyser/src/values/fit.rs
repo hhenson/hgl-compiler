@@ -1968,6 +1968,19 @@ pub(super) fn null_context(at: Location) -> Diagnostic {
     )
 }
 
+/// GEN-8, TYPE-7, TYPE-14, EXPR-9, ERR-2: whether `report` says that a value
+/// lacks a type which its place could have given.
+pub(super) fn lacks_place(report: &Diagnostic) -> bool {
+    [
+        codes::GENERIC_UNRESOLVED,
+        codes::NULL_CONTEXT,
+        codes::ENUM_CONTEXT,
+        codes::SEQUENCE_CONTEXT,
+        codes::RESULT_CONTEXT_TYPE,
+    ]
+    .contains(&report.code.as_str())
+}
+
 /// `T?` for a `T`; a type that is nullable already, or not known, as it
 /// is. `any` holds no null of its own, so its nullable is `any?` (TYPE-8,
 /// TYPE-14).

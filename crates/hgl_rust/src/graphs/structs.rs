@@ -313,6 +313,15 @@ impl Writer<'_> {
             }
             Wired::Made { .. } => return Err("a connection made of parts"),
             Wired::Silent { ty, .. } => return Ok(self.silent(ty, at)),
+            // UNIT-8: a null default of a `T?` leaves the connection without a value.
+            Wired::Constant {
+                value,
+                ty,
+                silent_null: true,
+                ..
+            } if value.fitted_literal().or_else(|| value.simple()) == Some(Simple::Null) => {
+                return Ok(self.silent(ty, at));
+            }
             Wired::Constant { value, ty, .. } => return self.constant(value, ty, at),
             _ => return Err("this connection"),
         };
@@ -561,9 +570,12 @@ impl Writer<'_> {
         let given = value.fitted_literal().or_else(|| value.simple());
         // TYPE-14: an ordinary `T` where a connection of a `T?` is taken.
         if let Type::Nullable(payload) = ty
-            && scalar_type(payload).is_some()
-            && given != Some(Simple::Null)
+            && let Some(scalar) = scalar_type(payload)
         {
+            if given == Some(Simple::Null) {
+                let none = format!("::std::option::Option::<{scalar}>::None");
+                return Ok(format!("wiring.replay(vec![(0, {none})])"));
+            }
             let made = self.constant(value, payload, at)?;
             return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
         }

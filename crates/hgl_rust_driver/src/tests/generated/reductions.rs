@@ -48,6 +48,9 @@ fn total(book: dict<str, i64>) -> i64 => reduce(add_, book)
 fn total_of(book: dict<i64, i64>) -> i64 => reduce{associative: true, commutative: true}(plus, book)
 fn total_from(book: dict<str, i64>, zero: i64) -> i64 => reduce(add_, book, zero)
 fn total_or(book: dict<str, i64>, zero: i64?) -> i64 => reduce(add_, book, zero)
+fn total_or_null(book: dict<str, i64>) -> i64 => reduce(add_, book, null)
+fn pair_or(a: i64, b: i64, zero: i64?) -> i64 => reduce(add_, [a, b], zero)
+fn pair_or_null(a: i64, b: i64) -> i64 => reduce(add_, [a, b], null)
 fn total_or_seven(book: dict<str, i64>) -> i64 => reduce(add_, book, 7)
 fn product(book: dict<str, f64>) -> f64 => reduce(mul_, book, 1.0)
 fn last(book: dict<i64, str>) -> str => reduce{associative: true, commutative: true}(larger, book)
@@ -81,6 +84,10 @@ test identities {
     assert eval total_from([{:}, {\"a\": 1}, {:}], [10, _, _]) == [10, 1, 10]
     assert eval total_from([{\"a\": 1}, _], [10, 20]) == [1, _]
     assert eval total_or([{:}, _, {\"a\": 2}], [null, 5, _]) == [_, 5, 2]
+    assert eval total_or([{:}, _, _], [5, null, 6]) == [5, _, 6]
+    assert eval total_or_null([{:}, {\"a\": 1}, {:}]) == [_, 1, _]
+    assert eval pair_or([_, _, _, 2], [_, _, _, 3], [5, null, 6, _]) == [5, _, 6, 5]
+    assert eval pair_or_null([_, 2], [_, _]) == [_, 2]
     assert eval total_or_seven([{:}, {\"a\": 2, \"b\": 3}]) == [7, 5]
 }
 test graphs {
@@ -108,9 +115,49 @@ test failures {
     record(directory.path(), &[("m.hgl", source)]);
 }
 
+/// RED-4: the dictionary row of the cheat sheet. `hgl_cli` holds hgraph to refusing the same
+/// source, and this runs it. The other tests of the file are of forms that neither writes.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_cheat_sheets_dictionary_row_runs() {
+    let sheet = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../docs/cheat-sheet");
+    let source = fs::read_to_string(sheet.join("not_yet_run.hgl")).unwrap();
+    let directory = scratch();
+    let (_, record) = ran(directory.path(), &[("not_yet_run.hgl", &source)]);
+    passes(&record, "sheet.not_yet_run::values_of_a_dictionary");
+}
+
+/// RED-4, RED-6: the total of a book that the README of the positions example shows, as it
+/// is shown.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_positions_example_totals_its_book() {
+    let example = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/positions");
+    let readme = fs::read_to_string(example.join("README.md")).unwrap();
+    let readme = readme.replace("\r\n", "\n");
+    let shown: Vec<_> = readme
+        .split("```hgl no-run\n")
+        .skip(1)
+        .filter_map(|rest| Some(rest.split_once("```")?.0))
+        .filter(|code| code.contains("total_exposure"))
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    let source = format!("module book\n{}", shown.join("\n"));
+    let directory = scratch();
+    let record = record(directory.path(), &[("book.hgl", &source)]);
+    passes(&record, "book::total_exposure_follows_each_instrument");
+}
+
+/// The test `name` is in `record`, and passed.
+fn passes(record: &str, name: &str) {
+    let (_, ours) = record.split_once(&format!("test {name}\n")).unwrap();
+    let ours = ours.split("test ").next().unwrap();
+    assert!(ours.ends_with("\npassed\n"), "{record}");
+}
+
 /// RED-3, G3: on generated code a reduction by a value function takes at most 16 bytes a
-/// key and allocates nothing for a change, and one change calls a node no more often than
-/// the tree has levels.
+/// key and allocates nothing for a change. One change calls a value function or a node no more
+/// often than the tree has levels, and a burst calls it once for each pair above a change.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_change_calls_the_function_once_a_level() {
@@ -128,6 +175,14 @@ test wired {
     let directory = scratch();
     let mut output = Checked::from_source(directory.path(), source).output;
     count_evaluations(&mut output, MODULE, "fn joined(");
+    // The value function has no hook. It counts in the same place, in runs of its own.
+    let text = &mut emitted(&mut output, MODULE).text;
+    let from = text.find("pub fn plus(").unwrap();
+    let entry = from + text[from..].find("{\n").unwrap() + 2;
+    text.insert_str(
+        entry,
+        "crate::EVALUATIONS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed);\n",
+    );
     output.files.push(File {
         path: "program/src/alloc_count.rs".into(),
         text: include_str!("../../../../../runtime/rust/alloc_count/src/lib.rs").into(),

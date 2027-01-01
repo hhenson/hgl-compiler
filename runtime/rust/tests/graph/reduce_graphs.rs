@@ -2,6 +2,8 @@
 //! the work of a change and the wakes of the steps, and the folds over a list of a fixed
 //! size.
 
+use std::cell::Cell;
+
 use hgl_engine::{Cx, Fault, In, NodeDesc, Out, Piece, Wakes, Wiring, stored};
 
 use crate::common::members::Act::{Remove, Set};
@@ -161,4 +163,72 @@ fn a_fixed_ordered_fold_starts_at_its_zero() {
     });
     wiring.result(result);
     gives::<i64>(wiring, &["2 91", "3 912", "4 91"]);
+}
+
+thread_local! {
+    /// Which phase fails, and after how many more calls in it.
+    static TRIP: Cell<Option<(&'static str, usize)>> = const { Cell::new(None) };
+}
+
+/// Fails where [`TRIP`] says so, once.
+fn trip(phase: &'static str) -> Result<(), Fault> {
+    match TRIP.get() {
+        Some((wanted, 0)) if wanted == phase => {
+            TRIP.set(None);
+            Err(Fault::new("test.tripped", desc("Trips", 32).at))
+        }
+        Some((wanted, left)) if wanted == phase => {
+            TRIP.set(Some((wanted, left - 1)));
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+node! {
+    /// `a + b`, where each phase can fail. The box has each step run its own `init`.
+    Trips, 32, { _own: Box<i64> = { trip("init")?; Box::new(0) } },
+    (a: i64, b: i64) -> i64,
+    |_own, out, _cx| {
+        trip("run")?;
+        out.write(a.value().unwrap() + b.value().unwrap());
+    }
+    const STARTS: bool = true;
+    const STOPS: bool = true;
+    fn start(&mut self, (): &(), _: &mut Cx<'_>) -> Result<(), Fault> {
+        trip("start")
+    }
+    fn stop(
+        &mut self,
+        (): &(),
+        _: <Self::In as ::hgl_engine::Inputs>::Views<'_>,
+        _: In<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        trip("stop")
+    }
+}
+
+/// ERR-4: the path of a failure names the step, in whichever phase it failed.
+#[test]
+fn a_failure_names_its_step() {
+    for phase in ["init", "start", "run", "stop"] {
+        let steps = ["level 0 pair 0", "level 0 pair 1", "level 1 pair 0"];
+        for (nth, step) in steps.into_iter().enumerate() {
+            let mut wiring = Wiring::new();
+            let items = dict(
+                &mut wiring,
+                vec![(1, (0..4).map(|key| Set(key, 1)).collect())],
+            );
+            let result = wiring.reduce_graph(REDUCE, items, None, |wiring, left, right| {
+                wiring.node::<Trips>((), (left, right))
+            });
+            wiring.result(result);
+            TRIP.set(Some((phase, nth)));
+            let failed = drive(wiring, |_| {}, |_, _: In<'_, i64>| {}).unwrap_err();
+            let path = &failed.first.path.steps;
+            assert_eq!(path.len(), 1, "{phase} {nth}");
+            assert_eq!((path[0].node, &*path[0].key), (REDUCE, step), "{phase}");
+        }
+    }
 }

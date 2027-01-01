@@ -121,28 +121,18 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
     else {
         return None;
     };
-    let (signature, callback, target) =
-        native_collection_callback(program, callee, arguments, "reduce")?;
-    let [_, _, zero] = signature.parameters.as_slice() else {
-        return None;
-    };
-    let argument = |slot| {
-        arguments
-            .iter()
-            .position(|argument| argument.parameter == Some(slot))
-    };
-    let Type::Function(function) = &callback.ty else {
-        return None;
-    };
-    let [accumulator, member] = function.parameters.as_slice() else {
-        return None;
-    };
+    let found = native_collection_callback(program, callee, arguments, "reduce")?;
+    let Folded {
+        items,
+        zero,
+        tree,
+        callback,
+        target,
+        parameters: [accumulator, member],
+    } = folded(found, arguments)?;
     // RED-2: inspect the actual collection. The nullable tree may bind its
     // collection as C to preserve fixed extents during selection (RED-3).
-    let items = argument(1)?;
     let collection = arguments[items].value.ty.omission_removed();
-    let tree = matches!(zero.ty, Type::Nullable(_));
-    let zero = argument(2);
     let lifted = takes_values(program, target)?;
     let gaps_as_null = match collection {
         Type::List {
@@ -170,6 +160,49 @@ pub fn ordered_list_reduction(program: &Program, value: &Expr) -> Option<Ordered
         gaps_as_null,
         seed_widened: zero.is_some_and(|index| widens(&arguments[index].value.ty, accumulator)),
         combiner: combiner(value, callback, (target, lifted), [accumulator, member]),
+    })
+}
+
+/// What a call of any candidate of `reduce` gives it.
+struct Folded<'a> {
+    /// See [`OrderedReduction`] for these three.
+    items: usize,
+    zero: Option<usize>,
+    tree: bool,
+    /// The argument that gives the function, and the function.
+    callback: &'a Expr,
+    target: &'a Callee,
+    /// What is accumulated, and a member, as the function takes them.
+    parameters: [&'a FunctionParameter; 2],
+}
+
+/// Reads a call with `arguments` by the signature, the callback and its target that
+/// [`collection_callback`] found.
+fn folded<'a>(
+    (signature, callback, target): (&Signature, &'a Expr, &'a Callee),
+    arguments: &[Argument],
+) -> Option<Folded<'a>> {
+    let [_, _, zero] = signature.parameters.as_slice() else {
+        return None;
+    };
+    let argument = |slot| {
+        arguments
+            .iter()
+            .position(|argument| argument.parameter == Some(slot))
+    };
+    let Type::Function(function) = &callback.ty else {
+        return None;
+    };
+    let [accumulator, member] = function.parameters.as_slice() else {
+        return None;
+    };
+    Some(Folded {
+        items: argument(1)?,
+        zero: argument(2),
+        tree: matches!(zero.ty, Type::Nullable(_)),
+        callback,
+        target,
+        parameters: [accumulator, member],
     })
 }
 
@@ -236,23 +269,15 @@ pub fn fixed_list_reduction(program: &Program, value: &Expr) -> Option<OrderedRe
     ) {
         return None;
     }
-    let (signature, callback, target) =
-        collection_callback(program, (module, declaration), arguments, "reduce")?;
-    let [_, _, zero] = signature.parameters.as_slice() else {
-        return None;
-    };
-    let Type::Function(function) = &callback.ty else {
-        return None;
-    };
-    let [accumulator, member] = function.parameters.as_slice() else {
-        return None;
-    };
-    let argument = |slot| {
-        arguments
-            .iter()
-            .position(|argument| argument.parameter == Some(slot))
-    };
-    let items = argument(1)?;
+    let found = collection_callback(program, (module, declaration), arguments, "reduce")?;
+    let Folded {
+        items,
+        zero,
+        tree,
+        callback,
+        target,
+        parameters,
+    } = folded(found, arguments)?;
     let Type::List {
         element,
         size: Some(_),
@@ -260,20 +285,20 @@ pub fn fixed_list_reduction(program: &Program, value: &Expr) -> Option<OrderedRe
     else {
         return None;
     };
-    if member.ty() != &**element {
+    if parameters[1].ty() != &**element {
         return None;
     }
     Some(OrderedReduction {
         items,
-        zero: argument(2),
-        tree: matches!(zero.ty, Type::Nullable(_)),
+        zero,
+        tree,
         gaps_as_null: false,
         seed_widened: false,
         combiner: combiner(
             value,
             callback,
             (target, takes_values(program, target)?),
-            [accumulator, member],
+            parameters,
         ),
     })
 }

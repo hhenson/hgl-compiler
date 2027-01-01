@@ -47,6 +47,7 @@ pub fn baseline(wiring: &mut Wiring, ordered: bool) {
     checked(wiring, result, tick, n);
 }
 
+/// The `reduce` of these programs, for reports.
 pub const REDUCE: &NodeDesc = &desc("reduce", 20);
 
 thread_local! {

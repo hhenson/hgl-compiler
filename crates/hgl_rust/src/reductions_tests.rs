@@ -90,6 +90,20 @@ fn asked(xs: list<i64, 3>) -> i64 => reduce{associative: false}(add_, xs, 0)
     );
 }
 
+/// RED-8: a null that is written out is given as one, over either collection.
+#[test]
+fn a_written_null_is_an_identity() {
+    let (text, said) = written(
+        "fn book(xs: dict<str, i64>) -> i64 => reduce(add_, xs, null)
+fn listed(xs: list<i64, 2>) -> i64 => reduce(add_, xs, null)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let none = "wiring.replay(vec![(0, ::std::option::Option::<i64>::None)])";
+    assert_eq!(text.matches(none).count(), 2, "{text}");
+    assert_eq!(text.matches("wiring.present(").count(), 2, "{text}");
+}
+
 /// Each form that is not written is named where it stands.
 #[test]
 fn the_other_reductions_are_named() {
