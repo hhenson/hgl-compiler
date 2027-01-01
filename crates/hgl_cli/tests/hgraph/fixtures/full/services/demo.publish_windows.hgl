@@ -212,6 +212,41 @@ test a_join_samples_the_window_inside {
         [_, "none", _, "tag 7 price -", "tag - price 5"]
 }
 
+# A part that loses its value holds nothing on either side, so the value that
+# arrives next takes nothing out (END-4, END-9).
+fn dealt(event: tuple<i64, rolling_window<i64, 3>>) -> str {
+    when modified(event) {
+        if valid(event[1]) {
+            return format("arrived {} left {}", or_unset(delta_value(event[1])), or_unset(removed_value(event[1])))
+        }
+        return "no value"
+    }
+}
+adaptor dealt_now serves now<tuple<i64, rolling_window<i64, 3>>>, line { line = only(map(dealt, now.event)) }
+adaptor dealt_later serves later<tuple<i64, rolling_window<i64, 3>>>, told_later {
+    told_later = only(map(dealt, later.event))
+}
+fn tag_or_clear(tag: i64, price: i64, clear: bool) -> tuple<i64, rolling_window<i64, 3>> {
+    inject out
+    when valid([]) && modified(tag) { out[0] = tag }
+    when valid([]) && modified(price) { out[1] = price }
+    when valid([]) && modified(clear) { invalidate(out[1]) }
+}
+fn dealt_client(tag: i64, price: i64, clear: bool) -> str {
+    let event = tag_or_clear(tag, price, clear)
+    now(event)
+    later(event)
+    return same(told(), told_later())
+}
+test a_part_that_lost_its_value_takes_nothing_out_as_it_returns {
+    bind dealt_now
+    bind dealt_later
+    bind teller
+    assert eval dealt_client(tag: [7, _, _, _, 8], price: [1, 2, 3, 4, _, 5], clear: [_, _, _, _, true]) ==
+        [_, "arrived unset left unset", "arrived 2 left unset", "arrived 3 left unset", "arrived 4 left 1",
+         "no value", "arrived 5 left unset"]
+}
+
 # A dictionary of windows: what `updated` names and what its keys are.
 fn shelf(event: dict<i64, rolling_window<i64, 3>>, names: set<i64>) -> str {
     when modified(event) { return format("{} of {}", delta_value(event).updated, names) }
@@ -266,4 +301,4 @@ test a_child_that_gives_an_outer_window_samples_it {
     assert eval outer_client(prices: [{:}, {1: 0}], price: [4, _, 5]) ==
         [_, "{:} of {,}", "{:} of {1,}", "{1: 5} of {1,}"]
 }
-# eval-run: compiler, 14 tests: A window of an emitted `publish`, read near and across the feedback (SVC-53, TYPE-11, #2012)
+# eval-run: compiler, 15 tests: A window of an emitted `publish`, read near and across the feedback (SVC-53, TYPE-11, #2012)

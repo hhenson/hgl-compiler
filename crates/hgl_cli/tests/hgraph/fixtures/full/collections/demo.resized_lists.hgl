@@ -390,7 +390,7 @@ test fixed_update_bounds {
     assert raises("value.size_mismatch") { eval resize([-1]) }
 }
 
-# eval-run: compiler, 16 tests: generated guards and deltas when hgraph reuses dropped positions or writes empty children (#2744, #2757, #4407)
+# eval-run: compiler, 18 tests: generated guards and deltas when hgraph reuses, clears or drops positions or writes empty children (#2744, #2757, #4407, #5346)
 
 # A position that held nothing before the cycle lost nothing, whatever the cycle
 # gave it and took again (TYPE-16e.1, TIME-7).

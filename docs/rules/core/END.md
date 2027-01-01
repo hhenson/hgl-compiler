@@ -29,6 +29,10 @@ hgraph: partial
 
 - Reads current scalar, nullable, collection and window deltas, with checked result
   and nullable forms where selected.
+- A dictionary's delta looks at the entries that changed in the cycle, and at
+  each entry only where the reader was given another dictionary (#5348). Where an
+  entry can have the size of a list and no value, the check that the dictionary is
+  valid (END-7) goes on to the other entries if none that changed holds a value.
 - A mapped window sampled on entry ticks without an arrival. Its key is
   absent from `delta_value(d).updated` even on a coincident arrival (#2035).
 - A struct's and a tuple's delta names in `removed` each child, of any form, that held a value before the cycle and
@@ -85,6 +89,10 @@ hgl-rust: partial
   Losing its last valid part wakes the reader with `modified` false.
 - Whole dictionary invalidation retires the entries and their designations.
   A returning key gets a fresh map member (END-10, MAP-7, #3796).
+- A map starting during or after invalidation sees no value or key from the
+  lost dictionary. A right-only wake leaves a left join invalid until the left
+  input returns (`demo.map_after_loss`, `a_later_gather_ignores_loss_before_entry`,
+  CTRL-13, MAP-5, #5361).
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
 - A generated node with a scalar result notes its `invalidate(out)` and fails at a later write of the evaluation (#5224).
 - Hand-wired windows start afresh after withdrawal, cancelling pending

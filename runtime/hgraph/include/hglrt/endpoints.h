@@ -269,7 +269,9 @@ struct schema_value<null_or<S>> {
 /// How a temporal value of the schema `S` is read whole: a static
 /// `read(view)` gives its value, a `schema_value_t<S>`, or nothing where it
 /// may not be read whole (TIME-1): a scalar's needs it valid, and a struct, a
-/// tuple or a fixed list "requires `all_valid` of it". A form may also
+/// tuple or a fixed list "requires `all_valid` of it". A form that is no
+/// struct, tuple or nullable of one also says with `can_read(view)` whether
+/// `read` gives a value, and makes none to tell. A form may also
 /// give `read_error(view)`, its message for a failed read (ERR-14).
 template <class S>
 struct whole;
@@ -277,6 +279,8 @@ struct whole;
 template <class T>
 struct whole<hgraph::TS<T>> {
     static constexpr const char* read_error(const auto&) { return "the child read is not valid"; }
+
+    static bool can_read(const auto& endpoint) { return endpoint.valid(); }
 
     template <class E>
     static std::optional<schema_value_t<hgraph::TS<T>>> read(const E& endpoint) {
@@ -290,6 +294,8 @@ struct whole<hgraph::TS<T>> {
 template <class T>
 struct whole<hgraph::TS<hgraph::Optional<T>>> {
     static constexpr const char* read_error(const auto&) { return "the nullable read is not valid"; }
+
+    static bool can_read(const auto& endpoint) { return endpoint.valid(); }
 
     template <class E>
     static std::optional<std::optional<T>> read(const E& endpoint) {
@@ -556,6 +562,47 @@ decltype(auto) viewed(const E& endpoint) {
         return (endpoint);
     }
 }
+
+#ifdef HGLRT_COUNT_COPY_VISITS
+/// The work of the reads of a collection, for a test that depends on no time:
+/// the slots of a dictionary that a walk reaches, whether or not it takes them,
+/// the lookups of one key, and the members, entries, positions and samples that a
+/// whole read copies.
+struct ReadVisits {
+    std::size_t slots = 0;
+    std::size_t probes = 0;
+    std::size_t copies = 0;
+};
+
+/// The counts of the evaluation thread.
+inline ReadVisits& read_visits() {
+    static thread_local ReadVisits visits;
+    return visits;
+}
+#endif
+
+inline void count_slot() {
+#ifdef HGLRT_COUNT_COPY_VISITS
+    ++read_visits().slots;
+#endif
+}
+inline void count_probe() {
+#ifdef HGLRT_COUNT_COPY_VISITS
+    ++read_visits().probes;
+#endif
+}
+inline void count_copy() {
+#ifdef HGLRT_COUNT_COPY_VISITS
+    ++read_visits().copies;
+#endif
+}
+
+/// Whether the endpoint `view` can be read whole: a struct or a tuple whose
+/// every part can, a nullable always (null where it is not valid), and any other
+/// as its own form says (`whole`). It makes no value, but for a part whose writes
+/// the evaluation holds. Defined in structs.h.
+template <class E>
+bool readable(const E& view);
 
 /// The endpoint `endpoint` read whole (TIME-1, TIME-7): what the writes of its
 /// evaluation have made of it where it holds them, and what hgraph holds
@@ -1045,18 +1092,27 @@ Before child_before_cycle(const E& parent, std::size_t index) {
 [[nodiscard]] bool lost_its_value(const hgraph::TSInputView& part);
 [[nodiscard]] bool lost_its_value(const hgraph::TSOutputView& part);
 
-/// The same of a child, a view or a `Child`. One that is not there lost none.
-template <class E>
-bool child_lost_its_value(const E& child) {
+/// What `ask` says of the hgraph view under `child`, a view or a `Child`, and
+/// false of one that is not there. `ask` names its result type, so that the test
+/// for `base()` can fail without an error.
+template <class E, class F>
+bool ask_child(const E& child, F ask) {
     if (!present(child)) {
         return false;
     }
     const auto& view = viewed(child);
-    if constexpr (requires { lost_its_value(view.base()); }) {
-        return lost_its_value(view.base());
+    if constexpr (requires { ask(view.base()); }) {
+        return ask(view.base());
     } else {
-        return lost_its_value(view);
+        return ask(view);
     }
+}
+
+/// [`lost_its_value`] of a child. One that is not there lost none.
+template <class E>
+bool child_lost_its_value(const E& child) {
+    return ask_child(
+        child, [](const auto& part) -> decltype(lost_its_value(part)) { return lost_its_value(part); });
 }
 
 /// Whether the writer of `part`, a position of a list, recorded in this cycle that
@@ -1065,18 +1121,11 @@ bool child_lost_its_value(const E& child) {
 [[nodiscard]] bool held_nothing(const hgraph::TSInputView& part);
 [[nodiscard]] bool held_nothing(const hgraph::TSOutputView& part);
 
-/// The same of a child, a view or a `Child`. One that is not there has no record.
+/// [`held_nothing`] of a child. One that is not there has no record.
 template <class E>
 bool child_held_nothing(const E& child) {
-    if (!present(child)) {
-        return false;
-    }
-    const auto& view = viewed(child);
-    if constexpr (requires { held_nothing(view.base()); }) {
-        return held_nothing(view.base());
-    } else {
-        return held_nothing(view);
-    }
+    return ask_child(
+        child, [](const auto& part) -> decltype(held_nothing(part)) { return held_nothing(part); });
 }
 
 /// Whether the delta of `parent` names its child `child`, at `index`, in
