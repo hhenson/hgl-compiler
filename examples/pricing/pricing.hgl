@@ -114,6 +114,29 @@ test the_midpoint_uses_both_sides_of_the_selected_venue {
 export fn venue_quote(backup: bool, primary: Quote, secondary: Quote) -> Quote =>
     if backup { secondary } else { primary }
 
+/** The quote of the venue selected first, for the whole session. A later selection changes nothing. */
+export fn opening_venue_quote(backup: bool, primary: Quote, secondary: Quote) -> ref Quote {
+    inject out
+    when modified(backup) && valid(backup) {
+        if last_modified(out.bid) == null {
+            if backup { out = secondary } else { out = primary }
+        }
+    }
+}
+
+/** The mid of the venue selected first. */
+export fn opening_venue_mid(backup: bool, primary: Quote, secondary: Quote) -> f64 =>
+    mid_of(opening_venue_quote(backup, primary, secondary))
+
+# FN-16, TIME-9: the switch to the backup at the second tick is ignored.
+test the_opening_venue_is_kept {
+    assert eval opening_venue_mid(
+        backup:    [false, true, _],
+        primary:   [Quote(bid: 99.0, ask: 101.0), _, delta<Quote>(bid: 99.5)],
+        secondary: [Quote(bid: 98.0, ask: 104.0)],
+    ) == [100.0, _, 100.25]
+}
+
 /** The price to buy at the selected venue. */
 export fn venue_ask(backup: bool, primary: Quote, secondary: Quote) -> f64 {
     let quote = venue_quote(backup, primary, secondary)
