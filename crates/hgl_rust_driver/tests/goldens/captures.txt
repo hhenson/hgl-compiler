@@ -133,3 +133,30 @@ ended
 eval 213
 broke numeric.division_by_zero
 passed
+test demo.captures::a_value_in_a_list
+eval 243
+cell 0 -9
+cell 1 -18
+ended
+eval 244
+cell 0 -9
+cell 1 -18
+ended
+eval 245
+cell 0 11
+cell 1 22
+ended
+eval 246
+cell 0 -9
+cell 1 -18
+cell 2 33
+ended
+eval 247
+cell 0 9
+cell 1 28
+ended
+eval 248
+cell 0 delta<list<i64, 2>>(updated: {0: 1, 1: -1}), holding [1, -1]
+cell 1 delta<list<i64, 2>>(updated: {0: 2, 1: -2}), holding [2, -2]
+ended
+passed
