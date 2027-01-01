@@ -9,12 +9,11 @@ use hgl_diagnostics::{Category, Location};
 
 use super::Typer;
 use super::operands::SourceUse;
-use super::services::core_type;
 use crate::body::walk;
 use crate::channels::STATUS;
 use crate::hir::{Expr, ExprKind, ReceivingForm, Stmt};
 use crate::program::InterfaceKind;
-use crate::services::{kind_of, signature_of};
+use crate::services::{core_type, kind_of, signature_of};
 use crate::types::{ConstantValue, Scalar, Type};
 use crate::{codes, error, local_error};
 

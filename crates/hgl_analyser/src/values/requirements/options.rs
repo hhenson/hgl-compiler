@@ -20,8 +20,9 @@ use crate::values::candidates::GivenOperands;
 use crate::values::fit::{is_integer_literal, not_null, whole};
 use crate::values::operands::SourceOperands;
 use crate::values::operands::constant_text;
-use crate::values::requirement_solver::{Asking, RequiredOption};
+use crate::values::requirement_solver::{Asking, Mark, RequiredOption};
 use crate::values::requirements::RequirementSource;
+use crate::values::written::modifier;
 use crate::{TestCandidateScope, codes, error};
 use hgl_diagnostics::{Among, Category, Diagnostics, Location};
 use hgl_source::FileId;
@@ -145,15 +146,44 @@ fn candidates(
     found
 }
 
-/// Whether a candidate of `operator` marks a parameter `var` (FN-15).
+/// Whether `operator`, or a candidate of it, marks a parameter `var` (FN-15).
 pub(super) fn takes_place(
     program: &Program,
     scope: Option<TestCandidateScope>,
     operator: OperatorRef,
 ) -> bool {
+    let public = match program.modules[operator.module]
+        .details
+        .get(operator.declaration)
+    {
+        Some(Detail::Callable(public)) => Some(public),
+        _ => None,
+    };
     candidates(program, scope, operator)
+        .into_iter()
+        .map(|(_, _, signature)| signature)
+        .chain(public)
+        .any(|signature| signature.parameters.iter().any(|parameter| parameter.var))
+}
+
+/// GEN-16g: the modifier that the constraint call `call` states before each
+/// of its arguments, with its word, in their order.
+pub(super) fn written_marks(
+    call: &SourceUse,
+) -> impl Iterator<Item = Option<(Mark, TokenSite)>> + '_ {
+    call.view()
+        .inputs()
         .iter()
-        .any(|(_, _, signature)| signature.parameters.iter().any(|parameter| parameter.var))
+        .filter(|input| input.role == InputRole::Positional)
+        .map(move |input| {
+            let word = modifier(call.body(), input)?;
+            let mark = match (word.is_var(), word.is_const()) {
+                (true, _) => Mark::Var,
+                (_, true) => Mark::Const,
+                _ => return None,
+            };
+            Some((mark, word.clone()))
+        })
 }
 
 /// The options written in the braces of the constraint call `call`, each
@@ -492,6 +522,29 @@ impl Typer<'_> {
         }
     }
 
+    /// GEN-16g: the modifiers that the requirement `call` of `operator`
+    /// states, but for each that the operator states of the parameter
+    /// itself: every candidate then has it (GEN-6c), and asking for it asks
+    /// nothing.
+    fn required_marks(&self, operator: OperatorRef, call: &SourceUse) -> Vec<Option<Mark>> {
+        let mut marks = written_marks(call)
+            .map(|written| written.map(|(mark, _)| mark))
+            .collect::<Vec<_>>();
+        if let Some(Detail::Callable(public)) = self.env.program.modules[operator.module]
+            .details
+            .get(operator.declaration)
+        {
+            let ordinary = public.parameters.iter().filter(|it| !it.configuration);
+            for (mark, parameter) in marks.iter_mut().zip(ordinary) {
+                *mark = mark.filter(|mark| !mark.marks(parameter));
+            }
+        }
+        if marks.iter().all(Option::is_none) {
+            marks.clear();
+        }
+        marks
+    }
+
     /// What the constraint call `call` asks of `operator` beside its types,
     /// `temporal` where a graph states it. `written` reads a type and
     /// `bound` gives the declaration's generic arguments. Return `None`
@@ -571,6 +624,7 @@ impl Typer<'_> {
             options,
             temporal,
             callback: false,
+            marks: self.required_marks(operator, call),
         })
     }
 
@@ -709,6 +763,7 @@ impl Typer<'_> {
             options,
             temporal: self.modes.graph() || self.modes.value_code(),
             callback: false,
+            marks: Vec::new(),
         }
     }
 

@@ -1173,9 +1173,7 @@ impl GraphDestinations {
             } else if completed && whole(&value.ty) && value.ty != field_expected {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
-                if matches!(value.kind, ExprKind::Block { .. } | ExprKind::If { .. }) {
-                    check_widened_tails(typer, value, &field_expected);
-                }
+                typer.check_widened_parts(value, &field_expected);
                 *value = typer.fit_parts(value.clone(), &field_expected, &place);
             } else {
                 self.fit(typer, value, &field_expected, &place, false);
@@ -1411,50 +1409,6 @@ fn report_unfit_branch(typer: &mut Typer<'_>, value: &Expr, expected: &Type, apa
     }
 }
 
-/// GEN-1c, CTRL-10: a widened field supplies the schema of keyed literals
-/// at its value tails. Their operands have already been checked with the
-/// facts established by the block statements and branch conditions (ERR-3).
-/// A constructor that names its struct was read again before this, where
-/// the fields settled ([`Typer::replay_widened_tails`], GEN-2e).
-fn check_widened_tails(typer: &mut Typer<'_>, value: &Expr, expected: &Type) {
-    match &value.kind {
-        ExprKind::Block {
-            value: Some(tail), ..
-        } if whole(&value.ty) => {
-            check_widened_tails(typer, tail, expected);
-        }
-        ExprKind::If {
-            then,
-            otherwise,
-            inference,
-            ..
-        } => {
-            for branch in inference.value_branches(&**then, otherwise.as_deref()) {
-                check_widened_tails(typer, branch, expected);
-            }
-        }
-        ExprKind::Construct { .. } | ExprKind::Call { .. } => {
-            // TYPE-5, TYPE-14: a keyed literal takes the non-null schema.
-            // The ordinary constructor check rejects an abstract one (TYPE-3).
-            let schema = not_null(Some(expected)).unwrap_or(expected);
-            let provisional = not_null(Some(&value.ty)).unwrap_or(&value.ty);
-            if let Type::Named {
-                module,
-                declaration,
-                ..
-            } = schema
-                && typer.widens(provisional, schema)
-                && let Some(node) = contextual_tail_use(typer, value).map(ungrouped)
-                && node.view().keyed()
-            {
-                let declared = &typer.env.program.modules[*module].declarations[*declaration];
-                typer.report_abstract_construction(declared, node.list_at());
-            }
-        }
-        _ => {}
-    }
-}
-
 /// GEN-2 and CTRL-10: complete a field's contextual leaf without
 /// rereading statements that already have their own scope and flow.
 fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) -> Option<Expr> {
@@ -1482,8 +1436,8 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
         let mut value = (**payload).clone();
         if let Some(read) = contextual_field_tail(typer, block_tail(&value), side) {
             resolve_contextual_tail(&mut value, (read.kind, read.ty));
-        } else if matches!(value.kind, ExprKind::Block { .. }) {
-            check_widened_tails(typer, &value, side);
+        } else {
+            typer.check_widened_tails(&value, side);
         }
         let payload = Box::new(typer.fit(value, side, place));
         return Some(Expr {

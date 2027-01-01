@@ -86,7 +86,10 @@ fn names_in_scope() {
 #[test]
 fn names_of_arguments() {
     notes(
-        "struct Quote { bid: f64, quantity: i64 }\n\
+        "struct Quote {\n\
+         bid: f64\n\
+         quantity: i64\n\
+         }\n\
          const fn made() -> Quote => Quote(bdi: 1.0, quantity: 2)\n\
          const fn less(first: i64, second: i64) -> i64 => first - second\n\
          const fn called() -> i64 => less(first: 1, secnod: 2)\n\
@@ -183,7 +186,10 @@ fn two_names_as_near_give_no_note() {
         "const quantity1: i64 = 1\n\
          const quantity2: i64 = 2\n\
          const fn read() -> i64 => quantity3\n\
-         struct Level { price1: i64, price2: i64 }\n\
+         struct Level {\n\
+         price1: i64\n\
+         price2: i64\n\
+         }\n\
          const fn field(level: Level) -> i64 => level.price3\n",
         &[("quantity3", None), ("price3", None)],
     );

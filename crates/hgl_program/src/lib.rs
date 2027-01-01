@@ -626,6 +626,9 @@ pub mod codes {
     pub const RETURN_MISSING: &str = "return.missing";
     /// A `switch` label has the value of an earlier label (CTRL-6).
     pub const SWITCH_DUPLICATE_LABEL: &str = "switch.duplicate_label";
+    /// A `return` takes the name `case` before a label on its line, where
+    /// the program would be accepted with no value there too (CTRL-6).
+    pub const SWITCH_RETURN_VALUE: &str = "switch.return_value";
     /// A `switch` label that is no compile-time constant (CTRL-12,
     /// UNIT-13). The catalogue row is proposed.
     pub const SWITCH_LABEL_CONSTANT: &str = "switch.label_constant";

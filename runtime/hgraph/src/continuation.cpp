@@ -7,6 +7,8 @@
 #include <hglrt/failure.h>
 
 #include <algorithm>
+#include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -168,6 +170,40 @@ SharedContinuation::Own::~Own() {
         frame_.log->complete = true;
     }
     frame = before_;
+}
+
+struct Recomposition::State {
+    std::optional<Noted> noted{std::in_place};
+    detail::CallFrame* before = frame;
+    bool continues = detail::wiring_continues;
+    /// The calls, where no branch or tail around keeps them.
+    detail::CallLog own{};
+    detail::CallFrame current{};
+    /// Where the graph's calls begin in the log that keeps them.
+    std::size_t first_call = 0;
+    std::size_t first_selection = 0;
+};
+
+Recomposition::Recomposition() : state_(std::make_unique<State>()) {
+    if (frame == nullptr) {
+        state_->current = {&state_->own, false};
+        frame = &state_->current;
+    }
+    state_->first_call = frame->repeats ? frame->next_call : frame->log->calls.size();
+    state_->first_selection = frame->next_selection;
+    detail::wiring_continues = true;
+}
+
+void Recomposition::again() {
+    state_->noted->put_back();
+    state_->noted.emplace();
+    state_->current = {frame->log, true, state_->first_call, state_->first_selection};
+    frame = &state_->current;
+}
+
+Recomposition::~Recomposition() {
+    frame = state_->before;
+    detail::wiring_continues = state_->continues;
 }
 
 Continuation::Continuation(std::size_t id) : frame_{}, before_(frame), selection_(selection) {

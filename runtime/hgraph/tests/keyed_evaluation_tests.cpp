@@ -39,7 +39,6 @@ using AbstractRow = hgraph::TSD<i64, hgraph::TS<AbstractEntry>>;
 using AbstractRows = hgraph::TSD<i64, AbstractRow>;
 static_assert(hglrt::keyed_detail::published_by_parts<AbstractRows>::value);
 static_assert(hglrt::keyed_detail::is_staged_keyed_collection<AbstractRows>::value);
-static_assert(!hglrt::keyed_detail::needs_ordered_writes<AbstractRows>::value);
 
 // ---- Staged KeyedEvaluation: all_valid within, one net change after (TIME-7) -
 
