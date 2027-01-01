@@ -899,7 +899,7 @@ struct Constraints {
 /// so that two types that they make one are written alike.
 struct EqualForms {
     /// What each parameter that is equal to something is replaced with.
-    bindings: Vec<(Location, Argument)>,
+    result_bindings: Vec<(Location, Argument)>,
     /// See [`settle_result_forms`].
     forms: Vec<Vec<Type>>,
 }
@@ -910,11 +910,18 @@ impl EqualForms {
         let map: Vec<_> = bindings.iter().map(|(at, arg)| (*at, arg)).collect();
         let mut forms = equal.result_forms(&map);
         settle_result_forms(&mut forms);
-        Self { bindings, forms }
+        Self {
+            result_bindings: bindings,
+            forms,
+        }
     }
 
     fn project(&self, ty: &Type) -> Type {
-        let map: Vec<_> = self.bindings.iter().map(|(at, arg)| (*at, arg)).collect();
+        let map: Vec<_> = self
+            .result_bindings
+            .iter()
+            .map(|(at, arg)| (*at, arg))
+            .collect();
         let mut projected = substitute_within(ty, &map);
         normalize_result(&mut projected, &self.forms);
         projected

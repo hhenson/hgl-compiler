@@ -48,7 +48,6 @@ mod inferred_bindings;
 use inferred_bindings::{candidate_bindings, instance};
 mod comparison_order;
 mod listed;
-pub(super) use comparison_order::OrderTests;
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;

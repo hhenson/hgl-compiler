@@ -33,12 +33,9 @@ fn module(text: &str) -> Checked {
     check(&[("core.hgl", CORE), ("m.hgl", &format!("module m\n{text}"))])
 }
 
-/// TIME-1: "A read of a struct, a tuple or a fixed list whole, `return
-/// quote`, requires `all_valid` of it ... Where such a read is seen when
-/// the program is compiled and `all_valid` does not admit it, it rejects
-/// (`payload.unguarded`)." TIME-9: `valid` of a collection "admits no
-/// child's read". Core's rejection case `quote_without_admission`, and
-/// the language's `when { return quote }`.
+/// TIME-1, TIME-9: a whole struct, tuple or fixed list read needs
+/// `all_valid`. Direct input forwarding and the pinned Core rejection
+/// change together in hgl-compiler#2417 and hgl_core#726.
 #[test]
 fn a_struct_a_tuple_and_a_fixed_list_are_read_whole_where_all_valid() {
     let checked = module(concat!(
@@ -47,7 +44,7 @@ fn a_struct_a_tuple_and_a_fixed_list_are_read_whole_where_all_valid() {
         "    when { return quote }\n",
         "}\n",
         "fn selected(quote: Quote) -> Quote {\n",
-        "    when valid(quote) { return quote }\n",
+        "    when valid(quote) { var held = quote }\n",
         "}\n",
         "fn admitted(quote: Quote) -> Quote {\n",
         "    when all_valid(quote) { return quote }\n",
@@ -69,8 +66,7 @@ fn a_struct_a_tuple_and_a_fixed_list_are_read_whole_where_all_valid() {
         checked.summary(),
         [
             "m.hgl:5:19 phase/payload.unguarded TIME-1",
-            // `valid(quote)` is true once any field is.
-            "m.hgl:8:32 phase/payload.unguarded TIME-1",
+            "m.hgl:8:36 phase/payload.unguarded TIME-1",
             "m.hgl:14:19 phase/payload.unguarded TIME-1",
             "m.hgl:17:19 phase/payload.unguarded TIME-1",
         ]
