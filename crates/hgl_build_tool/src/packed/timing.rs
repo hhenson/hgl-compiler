@@ -114,6 +114,9 @@ pub(crate) fn report(
 ) -> io::Result<()> {
     let mut totals = Totals::default();
     let mut hits = 0usize;
+    // Hits whose object an earlier run made, and objects that are not kept
+    // for a later run because they name a folder of this step (#5595).
+    let (mut earlier, mut step_paths) = (0usize, 0usize);
     let mut runtime_builds = 0;
     // The libraries made ready, built and taken, with their milliseconds.
     let mut libraries = [(0usize, 0u64); 2];
@@ -129,6 +132,10 @@ pub(crate) fn report(
         for line in records.lines() {
             if line == "hit" {
                 hits += 1;
+            } else if line == "earlier" {
+                earlier += 1;
+            } else if line == "step-path" {
+                step_paths += 1;
             } else if line == "runtime-build" {
                 runtime_builds += 1;
             } else if let Some((taken, ms)) = library(line) {
@@ -161,6 +168,10 @@ pub(crate) fn report(
     } else {
         writeln!(out, "SDK timing: incomplete unit counts")?;
     }
+    writeln!(
+        out,
+        "SDK units restored from earlier runs: {earlier}, not kept for a path of this step: {step_paths}"
+    )?;
     let wall = totals.wall(start, elapsed.as_millis());
     writeln!(
         out,
