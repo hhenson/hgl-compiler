@@ -268,12 +268,8 @@ fn check_file(
 
 fn collect(root: &Path, sources: &mut SourceMap, files: &mut Vec<FileId>) {
     if root.is_dir() {
-        // The findings come in the order of the files, so that order is fixed.
-        let entries = std::fs::read_dir(root).unwrap();
-        let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
-        paths.sort();
-        for path in paths {
-            collect(&path, sources, files);
+        for entry in std::fs::read_dir(root).unwrap() {
+            collect(&entry.unwrap().path(), sources, files);
         }
     } else if root.extension().is_some_and(|ext| ext == "hgl") {
         files.push(
@@ -314,21 +310,18 @@ fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[Parse
     let program = analyse(&parsed, &mut diagnostics);
     // TST-13: include the examples' rejection cases: mixed_currencies and its
     // type mismatch, and the two rejected order trials (FN-20).
-    let errors = || {
-        let all = diagnostics.as_slice().iter();
-        all.filter(|d| d.severity == hgl_diagnostics::Severity::Error)
-    };
-    let codes: Vec<_> = errors().map(|d| d.code.as_str()).collect();
+    let errors: Vec<_> = diagnostics
+        .as_slice()
+        .iter()
+        .filter(|d| d.severity == hgl_diagnostics::Severity::Error)
+        .map(|d| d.code.as_str())
+        .collect();
     let expected: &[&str] = if label == "examples" {
         &["type.mismatch", "order.minimum", "order.lot"]
     } else {
         &[]
     };
-    let mut told = String::new();
-    for error in errors() {
-        hgl_diagnostics::render::append(sources, error, &mut told);
-    }
-    assert_eq!(codes, expected, "{label}:\n{told}");
+    assert_eq!(errors, expected, "{label}: {diagnostics:?}");
     let counts = check_inputs(&program, &parsed);
     assert_eq!(counts.files, files.len());
     eprintln!("{label}: {counts:?}");
