@@ -950,9 +950,20 @@ fn wait_cases(
 
 /// Record the transcript and let the scheduler launch any retries.
 fn record_cases(
+    ended: Harness<'_, Result<Option<ExitStatus>>>,
+    names: &[&str],
+    group: Group,
+    out: &mut fs::File,
+) -> HarnessResult<runner::BatchResult> {
+    record_ended(ended, names, group, children::stopped(), out)
+}
+
+/// [`record_cases`], with whether the run was `stopped` as a value.
+fn record_ended(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
     names: &[&str],
     group: Group,
+    stopped: bool,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
     let json = reports_json(ended.program, names, group);
@@ -961,11 +972,17 @@ fn record_cases(
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
         return record_stopped(ended, names, out);
     }
-    if !json || matches!(ended.state, Ok(Err(_))) || children::stopped() {
+    if !json || matches!(ended.state, Ok(Err(_))) || stopped {
         let ran = ended.state.is_ok();
+        let code = ended.record(&report, out)?;
+        // Where the program did not start, its record has one result, however many
+        // cases it was for, and does not tell of the stop.
+        if stopped {
+            return Err("the run was stopped: tests interrupted".into());
+        }
         return Ok(runner::BatchResult {
             ran,
-            ..vec![ended.record(&report, out)?].into()
+            ..vec![code].into()
         });
     }
     ended.log.rewind()?;
@@ -1267,6 +1284,39 @@ mod tests {
             let single = stopped(&names[..1])?;
             assert_eq!(single.codes, [Some(0)]);
             assert!(single.retry);
+        }
+        Ok(())
+    }
+
+    /// #5959: a signal before the results of a batch are written. The run ends with that,
+    /// and not with a count of results.
+    #[test]
+    fn a_stopped_batch_says_that_the_run_was_stopped() -> HarnessResult<()> {
+        let program = Program {
+            crate_dir: "crates/sample".into(),
+            kind: "lib".into(),
+            label: "unittests src/lib.rs".into(),
+            path: PathBuf::new(),
+        };
+        for not_started in [false, true] {
+            let state = if not_started {
+                Err(io::Error::other("no such program"))
+            } else {
+                Ok(Ok(Some(ExitStatus::default())))
+            };
+            let ended = Harness {
+                program: &program,
+                path: PathBuf::new(),
+                case: String::new(),
+                header: "Running the batch".into(),
+                log: tempfile::tempfile()?,
+                state,
+            };
+            let names = ["early", "late"];
+            let mut record = tempfile::tempfile()?;
+            let result = record_ended(ended, &names, Group::Crate(0), true, &mut record);
+            let error = result.err().ok_or("expected an error")?;
+            assert!(error.to_string().contains("the run was stopped"), "{error}");
         }
         Ok(())
     }

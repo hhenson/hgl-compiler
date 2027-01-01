@@ -89,6 +89,10 @@ operator is_quoted<T>(input: T) -> bool
 # expect-error(operator, "impl.parameter")
 native impl const fn is_quoted(input: endpoint<f64>) -> bool
 
+# GEN-6a, GEN-6c: an option of the candidate's own may be one with no `var`.
+operator is_stale(limit: duration) -> bool
+native impl const fn is_stale(limit: duration, price: endpoint<f64>) -> bool
+
 # TIME-9: age borrows one field of out.
 struct AgedBid {
     bid: f64

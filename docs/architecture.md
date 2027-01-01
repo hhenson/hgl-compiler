@@ -325,7 +325,8 @@ see [hgraph](architecture/hgraph.md). The hgl-rust target's runs `cargo`.
 The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
 with gzip compression. By default it includes the workspace and doctests.
 For a pull request, `pack-tests --pull-request` can select list
-checks and changed harnesses from Cargo metadata and Rust module paths.
+checks and changed harnesses from Cargo metadata and Rust module paths, those of a
+literal `include!` too.
 Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.

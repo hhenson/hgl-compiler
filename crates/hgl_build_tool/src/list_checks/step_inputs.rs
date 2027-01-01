@@ -208,9 +208,15 @@ fn the_changed_tests_start_for_each_program_they_read() {
         inputs: read,
     } in READERS
     {
-        let krate = program.split_once("-lib-").unwrap().1;
-        let (module, name) = test.rsplit_once("::").unwrap();
-        let file = format!("crates/{krate}/src/{}.rs", module.replace("::", "/"));
+        // A unit test is in the file of its module, and another one in its program's root.
+        let (file, name) = if let Some((_, krate)) = program.split_once("-lib-") {
+            let (module, name) = test.rsplit_once("::").unwrap();
+            let module = module.replace("::", "/");
+            (format!("crates/{krate}/src/{module}.rs"), name)
+        } else {
+            let (krate, root) = program.split_once("-test-").unwrap();
+            (format!("crates/{krate}/tests/{root}.rs"), *test)
+        };
         let text = tree.text(&file);
         assert!(
             text.contains(&format!("#[test]\nfn {name}()")),

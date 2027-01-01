@@ -385,7 +385,14 @@ fn collect(
         file.with_extension("")
     };
     let syntax = syn::parse_file(&text)?;
-    children(source, &syntax.items, &dir, parent, &module, modules);
+    children(
+        source,
+        &syntax.items,
+        &dir,
+        (parent, parent),
+        &module,
+        modules,
+    );
     Ok(())
 }
 
@@ -419,17 +426,32 @@ fn unresolved_modules(tokens: TokenStream) -> bool {
     false
 }
 
+/// The file that an item macro includes, as the macro names it. None for any other macro,
+/// and for an `include!` of a computed path.
+fn included(mac: &syn::Macro) -> Option<String> {
+    let path: Vec<_> = mac.path.segments.iter().map(|part| &part.ident).collect();
+    let known = match path.as_slice() {
+        [name] => *name == "include",
+        [root, name] => (*root == "std" || *root == "core") && *name == "include",
+        _ => false,
+    };
+    let file = known.then(|| mac.parse_body::<syn::LitStr>().ok())??;
+    Some(file.value())
+}
+
 /// Follow each module among `items`. One that fails leaves the others known.
+/// The two folders are that of a `#[path]` and that of the file itself, which
+/// differ within an inline module.
 fn children(
     source: &Path,
     items: &[syn::Item],
     dir: &Path,
-    path_dir: &Path,
+    (path_dir, file_dir): (&Path, &Path),
     parent: &Module,
     modules: &mut Modules,
 ) {
     for item in items {
-        if let Err(error) = child(source, item, dir, path_dir, parent, modules) {
+        if let Err(error) = child(source, item, dir, (path_dir, file_dir), parent, modules) {
             modules.error.get_or_insert(error);
         }
     }
@@ -439,10 +461,19 @@ fn child(
     source: &Path,
     item: &syn::Item,
     dir: &Path,
-    path_dir: &Path,
+    (path_dir, file_dir): (&Path, &Path),
     parent: &Module,
     modules: &mut Modules,
 ) -> Result<()> {
+    // The items of an included file stand in this module. A module that they declare has
+    // its file beside the included one, as from a root.
+    if let syn::Item::Macro(item) = item
+        && let Some(file) = included(&item.mac)
+    {
+        let mut module = parent.clone();
+        module.test |= item.attrs.iter().any(|attr| cfg_test(&attr.meta));
+        return collect(source, &file_dir.join(file), true, module, modules);
+    }
     if let syn::Item::Macro(item) = item
         && (item
             .mac
@@ -480,7 +511,7 @@ fn child(
     let default = dir.join(name.trim_start_matches("r#"));
     if let Some((_, items)) = &module.content {
         let child = explicit.unwrap_or(default);
-        children(source, items, &child, &child, &place, modules);
+        children(source, items, &child, (&child, file_dir), &place, modules);
     } else if let Some(path) = explicit {
         collect(source, &path, true, place, modules)?;
     } else {
@@ -596,8 +627,9 @@ mod tests {
         let files = changed_sources(&source, "crates/sample/tests/shared.rs")?;
         for indirect in [
             "macro_rules! load { () => { mod shared; } } load!();",
-            r#"std::include!("shared.rs");"#,
-            r#"::core::include!("shared.rs");"#,
+            r#"include!(concat!("shared", ".rs"));"#,
+            r#"macro_rules! load { () => { include!("shared.rs"); } } load!();"#,
+            r#"other::include!("shared.rs");"#,
         ] {
             fs::write(dir.join("indirect.rs"), indirect)?;
             assert!(
@@ -607,6 +639,165 @@ mod tests {
                 "{indirect}"
             );
         }
+        // #5959: a literal `include!` is followed, so it is one more owner.
+        for indirect in [
+            r#"include!("shared.rs");"#,
+            r#"std::include!("shared.rs");"#,
+            r#"::core::include!("shared.rs");"#,
+            r#"mod inner { include!("shared.rs"); }"#,
+        ] {
+            fs::write(dir.join("indirect.rs"), indirect)?;
+            let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
+            let both = ["sample-test-direct", "sample-test-indirect"];
+            assert_eq!(
+                plan.expected,
+                BTreeSet::from(both.map(String::from)),
+                "{indirect}"
+            );
+        }
+        Ok(())
+    }
+
+    /// #5959: what an included file declares is known as the compiler places it.
+    #[test]
+    fn the_modules_of_an_included_file_are_followed() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        fs::create_dir_all(source.join("made/nested"))?;
+        for (path, text) in [
+            (
+                "root.rs",
+                "mod outer { include!(\"made/all.inc\"); }\n\
+                 #[cfg(test)]\ninclude!(\"made/checks.inc\");",
+            ),
+            (
+                "made/all.inc",
+                "pub mod one { pub fn f() {} }\nmod two;\ninclude!(\"more.inc\");",
+            ),
+            ("made/two.rs", "pub fn f() {}"),
+            ("made/more.inc", "#[path = \"nested/three.rs\"]\nmod three;"),
+            ("made/nested/three.rs", "pub fn f() {}"),
+            ("made/checks.inc", "fn f() {}"),
+        ] {
+            fs::write(source.join(path), text)?;
+        }
+        let found = modules(&source, &source.join("root.rs"))?;
+        let found: Vec<_> = found
+            .iter()
+            .map(|(file, module)| {
+                let file = file.strip_prefix(&source).unwrap().to_str().unwrap();
+                (file, module.path.join("::"), module.test)
+            })
+            .collect();
+        let expected = [
+            ("made/all.inc", "outer", false),
+            ("made/checks.inc", "", true),
+            ("made/more.inc", "outer", false),
+            ("made/nested/three.rs", "outer::three", false),
+            ("made/two.rs", "outer::two", false),
+            ("root.rs", "", false),
+        ];
+        assert_eq!(
+            found,
+            expected.map(|(file, path, test)| (file, path.into(), test))
+        );
+        Ok(())
+    }
+
+    /// The crates in `crates/`, with the targets that Cargo finds in each. The tester has
+    /// the sources but no Cargo.
+    fn crates(source: &Path) -> Result<Metadata> {
+        let files = |dir: PathBuf| -> Result<Vec<PathBuf>> {
+            if !dir.is_dir() {
+                return Ok(Vec::new());
+            }
+            let entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+            Ok(entries.into_iter().map(|entry| entry.path()).collect())
+        };
+        let mut packages = Vec::new();
+        for dir in files(source.join("crates"))? {
+            let manifest_path = dir.join("Cargo.toml");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let manifest: toml::Value = toml::from_str(&fs::read_to_string(&manifest_path)?)?;
+            let package = manifest["package"]["name"].as_str().unwrap();
+            let mut roots = BTreeMap::new();
+            for (kind, name, path) in [
+                ("lib", package, "src/lib.rs"),
+                ("bin", package, "src/main.rs"),
+            ] {
+                roots.insert(dir.join(path), (kind, name.to_owned()));
+            }
+            for (kind, place) in [("bin", "src/bin"), ("test", "tests")] {
+                for path in files(dir.join(place))? {
+                    let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                    let root = if path.is_dir() {
+                        path.join("main.rs")
+                    } else {
+                        path
+                    };
+                    if root.extension().is_some_and(|end| end == "rs") {
+                        roots.insert(root, (kind, name));
+                    }
+                }
+                let listed = manifest.get(kind).and_then(toml::Value::as_array);
+                for target in listed.into_iter().flatten() {
+                    let text = |key: &str| target.get(key).and_then(toml::Value::as_str);
+                    if let (Some(name), Some(path)) = (text("name"), text("path")) {
+                        roots.insert(dir.join(path), (kind, name.to_owned()));
+                    }
+                }
+            }
+            let targets = roots
+                .into_iter()
+                .filter(|(path, _)| path.is_file())
+                .map(|(src_path, (kind, name))| Target {
+                    name,
+                    kind: vec![kind.into()],
+                    test: true,
+                    src_path,
+                })
+                .collect();
+            packages.push(Package {
+                name: package.into(),
+                manifest_path,
+                targets,
+            });
+        }
+        Ok(Metadata { packages })
+    }
+
+    /// #5959: one program whose modules cannot be followed makes each Rust edit link the
+    /// whole workspace. So every root here can be, and an edit of the lexer links one.
+    #[test]
+    fn an_edit_of_the_lexer_links_its_own_tests_alone() -> Result<()> {
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        let workspace = crates(&source)?;
+        let roots = workspace
+            .packages
+            .iter()
+            .flat_map(|package| &package.targets);
+        let unknown: Vec<_> = roots
+            .clone()
+            .filter_map(|target| {
+                Some((&target.src_path, modules(&source, &target.src_path).err()?))
+            })
+            .collect();
+        assert!(unknown.is_empty(), "{unknown:#?}");
+        // Two of them include their generated graphs.
+        for name in ["printed_once", "listed_enums"] {
+            assert!(roots.clone().any(|target| target.name == name), "{name}");
+        }
+        let files = changed_sources(&source, "crates/hgl_lexer/src/lib.rs\0")?;
+        let plan = workspace.select(&source, &files, BTreeSet::new(), |_| Ok(true))?;
+        assert_eq!(
+            plan.expected,
+            BTreeSet::from(["hgl_lexer-lib-hgl_lexer".into()])
+        );
+        println!("{} of {} programs", plan.expected.len(), roots.count());
         Ok(())
     }
 
