@@ -513,19 +513,25 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
 /// The driver supplies `<core>/...` when no input declares `module core`
 /// (UNIT-11). Omitting declarations leaves the file header in place.
 pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>) -> Checked {
-    check_configured(files, omit, None)
+    check_configured(files, omit, None, false)
+}
+
+/// As [`check`], for a production build, which judges the tests too (TST-1).
+pub fn check_production(files: &[(&str, &str)]) -> Checked {
+    check_configured(files, |_, _| Vec::new(), None, true)
 }
 
 /// Analyses `files` with the named file marked as a rejection-case owner
 /// (TST-18, TST-20).
 pub fn check_with_rejection_owner(files: &[(&str, &str)], owner: &str) -> Checked {
-    check_configured(files, |_, _| Vec::new(), Some(owner))
+    check_configured(files, |_, _| Vec::new(), Some(owner), false)
 }
 
 fn check_configured(
     files: &[(&str, &str)],
     omit: impl Fn(&str, &str) -> Vec<Span>,
     rejection_owner: Option<&str>,
+    production: bool,
 ) -> Checked {
     let Parsed {
         sources,
@@ -543,7 +549,11 @@ fn check_configured(
     }
     let front_end_errors = diagnostics.len();
 
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = if production {
+        hgl_analyser::analyse_production(&parsed, &mut diagnostics)
+    } else {
+        analyse(&parsed, &mut diagnostics)
+    };
     let to_findings = |slice: &[hgl_diagnostics::Diagnostic], require_rule: bool| -> Vec<Finding> {
         let mut items = slice.to_vec();
         items.sort_by_key(|diagnostic| {

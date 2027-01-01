@@ -213,6 +213,21 @@ fn the_analyser_matches_its_layer_table() {
     );
 }
 
+/// Each upward use left is one that a recursion of the language needs (#1951).
+#[test]
+fn every_upward_use_is_the_call_of_a_door() {
+    let (report, text) = real();
+    let doors = Table::parse(&text).expect("the table").doors;
+    // The test above holds each door to its exact number of calls, and a function given
+    // by name is no call.
+    assert_eq!(
+        report.found.exceptions.values().sum::<u64>(),
+        doors.iter().map(|door| door.uses).sum::<u64>(),
+        "a use of a higher layer is no door's call: {:?}",
+        report.found.exceptions
+    );
+}
+
 /// Prints what the guard found, for writing `layers.toml` after a change.
 #[test]
 #[ignore = "prints the table's sections; run it by name"]
@@ -432,6 +447,91 @@ fn a_door_does_not_hide_another_use_of_the_same_unit() {
         "top",
     );
     assert_eq!(problems(&files, &table), Vec::<String>::new());
+}
+
+/// A function given by name is a use the door does not cover: alone it leaves the door
+/// without its call, and beside the call it keeps the units in a cycle.
+#[test]
+fn a_door_does_not_cover_a_function_given_by_name() {
+    let given = cycle_sources("pub fn up() {\n    let _later = crate::high::top;\n}\n");
+    let cycle = [("largest_cycle", 2)];
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 1)], &cycle),
+        "up",
+        "top",
+    );
+    let found = problems(&given, &table);
+    assert!(has(&found, "no such call"), "{found:?}");
+    let both = cycle_sources(
+        "pub fn up() {\n    let _later = crate::high::top;\n    crate::high::top();\n}\n",
+    );
+    let table = with_door(
+        &table_text(UP_LAYERS, &[("low", "high", 2)], &cycle),
+        "up",
+        "top",
+    );
+    assert_eq!(problems(&both, &table), Vec::<String>::new());
+}
+
+/// The guard reads a call the same in parentheses and among a macro's tokens; a name
+/// given to a function there is still no call.
+#[test]
+fn a_door_covers_a_call_however_it_is_written() {
+    let table = with_door(
+        &table_text(
+            UP_LAYERS,
+            &[("low", "high", 1)],
+            &[("largest_cycle", 2), ("largest_cycle_without_doors", 1)],
+        ),
+        "up",
+        "top",
+    );
+    for call in [
+        "(crate::high::top)()",
+        "((crate::high::top))()",
+        "m!(a => crate::high::top())",
+        "m!(a => (crate::high::top)())",
+        "m!(a => ((crate::high::top))())",
+        "m!(a => x > (crate::high::top)())",
+        "m!(a => x >> (crate::high::top)())",
+        "m!(a => x < y, z > (crate::high::top)())",
+        "m!(a => f::<T>(x) > (crate::high::top)())",
+        "m!(a => !(crate::high::top)())",
+        "m!(a => return (crate::high::top)())",
+        "m!(a => while ready {} (crate::high::top)();)",
+        "m!(a => if ready {} (crate::high::top)();)",
+        "m!(a => let x = 1; if x { b } else { c } (crate::high::top)();)",
+        "m!(a => { let y = 1; match x {} (crate::high::top)(); })",
+    ] {
+        let files = cycle_sources(&format!("pub fn up() {{\n    {call};\n}}\n"));
+        assert_eq!(problems(&files, &table), Vec::<String>::new(), "{call}");
+    }
+    for name in [
+        "m!(a => crate::high::top)",
+        "m!(a => f(crate::high::top)())",
+        "m!(a => f::<T>(crate::high::top)())",
+        "m!(a => f::<fn() -> Vec<T>>(crate::high::top)())",
+        "m!(a => n!(crate::high::top)())",
+        "m!(a => let x = { f() }(crate::high::top)();)",
+        "m!(a => { f() }(crate::high::top)())",
+        "m!(a => { { f() }(crate::high::top)() })",
+        "m!(a => n!{ { f() }(crate::high::top)() })",
+        "m!(a => while { f() }(crate::high::top)() {})",
+    ] {
+        let files = cycle_sources(&format!("pub fn up() {{\n    {name};\n}}\n"));
+        let found = problems(&files, &table);
+        assert!(has(&found, "no such call"), "{name}: {found:?}");
+    }
+}
+
+/// A door inside one unit is told as one that goes to no higher layer.
+#[test]
+fn a_door_within_a_unit_fails() {
+    let files = cycle_sources("pub fn own() {}\npub fn up() {\n    own();\n}\n");
+    let table = with_door(&table_text(UP_LAYERS, &[], &[]), "up", "own")
+        .replace("to = \"high\"", "to = \"low\"");
+    let found = problems(&files, &table);
+    assert!(has(&found, "does not go to a higher layer"), "{found:?}");
 }
 
 #[test]

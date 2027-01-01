@@ -466,6 +466,26 @@ fn latest_average(name: str, readings: dict<str, rolling_window<f64, 3, 2>>) -> 
 }
 ```
 
+A node can pass one sensor's window on by its name. It gives each reading
+that arrives for that sensor, and a reading of the lab adds nothing to the
+hall ([TIME-7][time], [ERR-14][errors]):
+
+```hgl
+fn hall_window(readings: dict<str, rolling_window<f64, 3, 2>>) -> rolling_window<f64, 3, 2> {
+    when valid(readings["hall"]) {
+        let hall = readings["hall"]
+        return hall
+    }
+}
+
+fn hall_readings(name: str, reading: f64) -> rolling_window<f64, 3, 2> =>
+    hall_window(by_sensor(name, reading))
+
+test another_sensor_adds_no_reading_to_the_hall {
+    assert eval hall_readings(name: ["hall", "lab", "hall"], reading: [1.0, 9.0, 3.0]) == [1.0, _, 3.0]
+}
+```
+
 A feed can send a correction in the same step as the reading it corrects.
 Both handlers write the sensor's window, and the window takes one value in
 a step: the last one written ([TIME-7][time], [TYPE-11][types]). The wrong

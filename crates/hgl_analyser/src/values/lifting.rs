@@ -14,15 +14,16 @@ use std::rc::Rc;
 use super::SourceUse;
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
+use super::callback_bindings::{map_bindings, native_collection_callback, splits};
 use super::fit::{nullable, open, whole};
 use super::forms::{atomic_payload, index_result, indexed_payload, iterates, received_type};
 use super::held::held_type;
 use super::{CapturedOutput, Typer, non_null_read};
 use crate::declared::names_parameter;
 use crate::hir::{
-    AnonymousFunction, BinaryOperator, Body, Callee, Expr, ExprKind, Form, IfInference, LabelValue,
-    Local, LocalId, Node, NodeMut, Run, Stmt, Value, ValueCategory, walk_statement_nodes,
-    walk_statement_nodes_mut, walk_statements_mut,
+    AnonymousFunction, Argument as CallArgument, BinaryOperator, Body, Callee, Expr, ExprKind,
+    Form, IfInference, LabelValue, Local, LocalId, Node, NodeMut, Run, Stmt, Value, ValueCategory,
+    walk_statement_nodes, walk_statement_nodes_mut, walk_statements_mut,
 };
 use crate::program::{DeclarationKind, INTERFACE_PATH, LocalKind, Program, Role};
 use crate::types::{Argument, Constant, ConstantValue, Detail, Type};
@@ -624,53 +625,7 @@ fn check_const_arguments(
     let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
         return;
     };
-    // MAP-2, MAP-7, FN-1: a keyed map, or one over a list that grows, has no
-    // body that calls its callback. Its arguments are held here to what the
-    // callback's `const` parameters take.
-    if let Some((map, callback, _)) =
-        crate::call_inputs::native_collection_callback(program, callee, arguments, "map")
-        && let Type::Function(function) = &callback.ty
-        && let Some(bindings) =
-            super::position_selection::map_bindings(map, &function.parameters, arguments)
-    {
-        for binding in bindings {
-            let Some(parameter) = binding.item.declared().filter(|item| item.constant) else {
-                continue;
-            };
-            let Some((_, argument)) = binding.given else {
-                continue;
-            };
-            let name = &parameter.name;
-            let given = &argument.value;
-            let message = if category(given) == ValueCategory::Connection {
-                format!(
-                    "the `map` gives this to `{name}`, a `const` parameter, and it is a \
-                     connection: it has no value while the graph is built"
-                )
-            } else if crate::call_inputs::splits(&parameter.ty, &given.ty) {
-                // An entry is a connection, whatever the collection is.
-                format!(
-                    "the `map` splits this for `{name}`, a `const` parameter: each child \
-                     has its entry when it starts, after the graph is built"
-                )
-            } else {
-                continue;
-            };
-            diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::CONNECTION_AS_CONSTANT,
-                    given.at,
-                    message,
-                    "FN-3",
-                )
-                .with_related(
-                    parameter.at,
-                    "this `const` parameter needs a fixed value (FN-1)",
-                ),
-            );
-        }
-    }
+    check_map_constants(program, callee, arguments, category, diagnostics);
     for argument in arguments {
         let parameter = argument
             .parameter
@@ -692,6 +647,65 @@ fn check_const_arguments(
                 "FN-3",
             ));
         }
+    }
+}
+
+/// MAP-2, MAP-7, FN-1: a keyed map, or one over a list that grows, has no body that
+/// calls its callback. Its arguments are held here to what the callback's `const`
+/// parameters take.
+fn check_map_constants(
+    program: &Program,
+    callee: &Callee,
+    arguments: &[CallArgument],
+    category: impl Fn(&Expr) -> ValueCategory,
+    diagnostics: &mut Diagnostics,
+) {
+    let Some((map, callback, _)) = native_collection_callback(program, callee, arguments, "map")
+    else {
+        return;
+    };
+    let Type::Function(function) = &callback.ty else {
+        return;
+    };
+    let Some(bindings) = map_bindings(map, &function.parameters, arguments) else {
+        return;
+    };
+    for binding in bindings {
+        let Some(parameter) = binding.item.declared().filter(|item| item.constant) else {
+            continue;
+        };
+        let Some((_, argument)) = binding.given else {
+            continue;
+        };
+        let name = &parameter.name;
+        let given = &argument.value;
+        let message = if category(given) == ValueCategory::Connection {
+            format!(
+                "the `map` gives this to `{name}`, a `const` parameter, and it is a \
+                 connection: it has no value while the graph is built"
+            )
+        } else if splits(&parameter.ty, &given.ty) {
+            // An entry is a connection, whatever the collection is.
+            format!(
+                "the `map` splits this for `{name}`, a `const` parameter: each child \
+                 has its entry when it starts, after the graph is built"
+            )
+        } else {
+            continue;
+        };
+        diagnostics.emit(
+            error(
+                Category::Phase,
+                codes::CONNECTION_AS_CONSTANT,
+                given.at,
+                message,
+                "FN-3",
+            )
+            .with_related(
+                parameter.at,
+                "this `const` parameter needs a fixed value (FN-1)",
+            ),
+        );
     }
 }
 
