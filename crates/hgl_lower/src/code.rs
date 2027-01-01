@@ -111,7 +111,7 @@ pub struct Statement {
     /// The action at this point in the block.
     pub kind: StatementKind,
     /// What a typed statement of a hook does, for a target that reads no typed
-    /// tree: a `var` or a cell, the assignment of it or of a part of it, a call or a block
+    /// tree: a `var` or a cell, the assignment of it or of a part of it, an expression
     /// that stands as a statement, a loop or a `switch` (CTRL-5, CTRL-6, CTRL-12, EXPR-3,
     /// FN-7, FN-15, TIME-6), and a write or an `invalidate` of a collection or part of the
     /// result (TIME-7, END-11).

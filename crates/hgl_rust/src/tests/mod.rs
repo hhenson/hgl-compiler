@@ -255,8 +255,10 @@ fn noted(x: i64) -> i64 {
     when {
         write(\"first\")
         { let y = x + 1
-            write(format(\"second {}\", y)) }
-        if x > 1 { write(\"third\") }
+            write(format(\"second {}\", y))
+            42 }
+        if x > 1 { write(\"third\")
+            12 // x }
         switch x {
             case 1: { write(\"fourth\") }
             default: { return 0 }
@@ -267,7 +269,14 @@ fn noted(x: i64) -> i64 {
 ",
     );
     assert!(said.is_empty(), "{said:?}");
-    for part in ["first", "second", "third", "fourth"] {
+    for part in [
+        "first",
+        "second",
+        "third",
+        "let _ = 42_i64;",
+        "12_i64",
+        "fourth",
+    ] {
         assert!(text.contains(part), "{part}\n{text}");
     }
 }

@@ -270,7 +270,7 @@ fn planned_block(statement: &Statement) -> &Block {
 }
 
 /// FN-7, CTRL-5, CTRL-10: a call and a block that stand as statements of a hook have a
-/// plan beside the typed form, as the tail of a branch too.
+/// plan beside the typed form, as the tail of a branch and a tail with a value do.
 #[test]
 fn a_call_and_a_block_of_a_hook_have_a_plan() {
     let program = program(&[(
@@ -279,7 +279,8 @@ fn a_call_and_a_block_of_a_hook_have_a_plan() {
 fn noted(x: i64) -> i64 {
     when {
         write(\"a\")
-        { write(\"b\") }
+        { write(\"b\")
+            12 // x }
         if x > 1 { write(\"c\") }
         return x
     }
@@ -299,7 +300,16 @@ fn noted(x: i64) -> i64 {
         ));
     };
     calls(call);
-    calls(&planned_block(block).statements[0]);
+    let [inside, tail] = planned_block(block).statements.as_slice() else {
+        panic!("{block:?}");
+    };
+    calls(inside);
+    // The value of a tail is dropped, and its failure is not.
+    stay_typed(&[tail]);
+    assert!(matches!(
+        tail.plan.as_deref(),
+        Some(StatementKind::Do { value, effect: Effect::Drop }) if value.fails
+    ));
     let StatementKind::If(choice) = &choice.kind else {
         panic!("{choice:?}");
     };

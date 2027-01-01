@@ -145,8 +145,8 @@ The generated program still has to match hgraph.
 
 The first part of 3c (#4543) writes structs, tuples and lists of a fixed length: a node reads their parts
 and gives one whole, a graph reads the parts of that, and an `atomic` struct is one value. Lowering gives
-`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var`, loop, call
-and block beside its typed statement (#5247). A node now writes and invalidates one part, reads back its
+`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var`, loop
+and expression statement beside its typed statement (#5247). A node now writes and invalidates one part, reads back its
 result and passes on an input.
 Each part has its own readers (#4547). Left are general composite deltas, field defaults, write facts,
 the valid-child count, delayed stamps above 8 and sparse edits from 16 children.

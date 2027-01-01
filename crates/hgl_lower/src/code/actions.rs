@@ -82,7 +82,7 @@ impl Lower<'_> {
 
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
     /// what assigns it, a cell or a part of either, a loop and a `switch` (EXPR-3, CTRL-6,
-    /// CTRL-12, TIME-6), a call or a block that stands as a statement (FN-7, CTRL-5),
+    /// CTRL-12, TIME-6), an expression that stands as a statement (FN-7, CTRL-5),
     /// and a write or an `invalidate` of a part of `out` (TIME-7, END-11). `None` for another assignment of `out` and for a binding of an endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
@@ -143,8 +143,9 @@ impl Lower<'_> {
         action
     }
 
-    /// The plan of a call or a block that stands as a statement of a hook
-    /// (FN-7, CTRL-5): its result is dropped. `None` for any other expression.
+    /// The plan of an expression that stands as a statement of a hook, the tail of
+    /// a block or a branch among them (FN-7, CTRL-5): it is evaluated, with its effects
+    /// and failures, and its value is dropped.
     pub(super) fn hook_effect(&self, expr: &Expr) -> Option<K> {
         if self.returns != super::Returns::Publishes {
             return None;
@@ -153,19 +154,22 @@ impl Lower<'_> {
         let pending = self.calls.pending;
         let (selected, updating) = (pending.selected.take(), pending.updating.take());
         let action = match &expr.kind {
-            ExprKind::Call { callee, .. } => Some(K::Do {
+            ExprKind::Call { callee, .. } => K::Do {
                 value: self.values().value(expr),
                 effect: Effect::of(self.program, callee),
-            }),
-            ExprKind::Block { .. } => Some(K::Do {
+            },
+            ExprKind::Block { .. } => K::Do {
                 value: self.values().discarded_block(expr),
                 effect: Effect::Void,
-            }),
-            _ => None,
+            },
+            _ => K::Do {
+                value: self.values().value(expr),
+                effect: Effect::Drop,
+            },
         };
         pending.selected.set(selected);
         pending.updating.set(updating);
-        action
+        Some(action)
     }
 
     /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`

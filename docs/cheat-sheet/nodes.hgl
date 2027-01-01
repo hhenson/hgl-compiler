@@ -179,6 +179,14 @@ test guarded_bid {
 fn told(price: i64) {
     when { write("priced\n", .err, flush: true) }
 }
+# CTRL-5, FN-7. A block of its own in a handler: `fee` ends with it.
+fn noted(price: i64) -> i64 {
+    when {
+        { let fee = price + 1
+            write(format("fee {}\n", fee), .err) }
+        return price
+    }
+}
 fn priced(price: i64) -> i64 {
     told(price)
     return price
@@ -211,6 +219,7 @@ test wakes {
     assert eval amount_with_fee([2, 3], [4, 5]) == [9, 16]
     assert eval costed(price: [2, _, 3], lots: [_, 5, _]) == [_, _, 15]
     assert eval priced(price: [2]) == [2]
+    assert eval noted(price: [2, 3]) == [2, 3]
 }
 
 test sink_retention {

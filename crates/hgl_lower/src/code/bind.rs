@@ -53,7 +53,7 @@ pub trait Reads {
         None
     }
 
-    /// FN-7, CTRL-5. What a hook's call or block does that stays typed as a
+    /// FN-7, CTRL-5. What a hook's expression does that stays typed as a
     /// statement, an if arm's tail among them.
     fn effect_plan(&self, _: &Expr) -> Option<super::StatementKind> {
         None
