@@ -812,6 +812,29 @@ fn moving_from_a_resolver_uses_the_old_entry() {
     host.end().unwrap();
 }
 
+// CTRL-13, ERR-7. The result is one part of a captured value, which the host
+// writes in place.
+#[test]
+fn moving_from_a_part_of_a_capture_uses_the_old_part() {
+    let mut host = moving_reader(|v: &i64, old| v - old.copied().unwrap_or(0));
+    host.wire(
+        |w, _| {
+            let x = w.replay(vec![(0, 1_i64), (1, 10)]);
+            let y = w.replay(vec![(0, 3_i64), (1, 30), (2, 31)]);
+            let c = w.capture(MAP, |part| [part.outer(x), part.outer(y)]);
+            c.value[1]
+        },
+        error,
+    );
+    host.wire(|w, _| w.replay(vec![(0, 5_i64)]), error);
+    host.cycle(1).unwrap();
+    assert_eq!(host.cycle(2).unwrap().retained, 1);
+    assert_eq!(host.read::<i64>(id(), &0), Some((2, Some(&2))));
+    assert_eq!(host.read::<i64>(id(), &1), Some((2, Some(&30))));
+    assert_eq!(host.cycle(3).unwrap().retained, 0);
+    host.end().unwrap();
+}
+
 // ERR-8. The error is written by the host but has a different
 // output link and notification node from the captured value.
 #[test]

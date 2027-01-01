@@ -4,7 +4,7 @@
 use crate::flow::Job;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
-use crate::memory::{Frame, Link, Lower};
+use crate::memory::{Frame, Link, Lower, NEVER, Stamped};
 use crate::outer::{MOST_SPLITS, Parent, Source, Tell, Up};
 use crate::publications::{Publications, Report};
 use crate::views::News;
@@ -103,6 +103,20 @@ impl Gave<'_> {
             .report
             .map_or_else(|| input.news(), |r| self.lower.publication(link, r));
         (input, news)
+    }
+
+    /// CTRL-13. Called before the host writes `leaf`, a part of its output at `link`. Where
+    /// that part alone is the result of a mesh member, a moving reader can ask for what it
+    /// held, as [`Out::mesh_result`](crate::Out) provides for a whole output.
+    pub(crate) fn save_leaf<T: Stored + Clone>(&self, link: Link<T>, leaf: &Stamped<T>) {
+        // The host lies in the graph around that of the child.
+        let around = self.lower.up.and_then(|up| up.host.up);
+        if leaf.stamp() > NEVER
+            && let Some(mesh) = around.and_then(|up| up.mesh)
+            && mesh.retains(link.offset())
+        {
+            mesh.save(Box::new(leaf.inside().clone()));
+        }
     }
 }
 

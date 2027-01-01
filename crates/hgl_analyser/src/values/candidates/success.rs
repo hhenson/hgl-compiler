@@ -220,25 +220,23 @@ fn paired_inputs<'a>(
     })
 }
 
-/// GEN-2b, GEN-6b.1: each generic value of `public` whose type names a type
-/// parameter, beside the candidate's of that name. With
-/// `operator only<const v: T, T>(x: T)`, the `v` of a candidate says what `T`
-/// is as its `x` does.
+/// GEN-2b, GEN-6b.1: each generic value of `public` beside the candidate's of
+/// that name. With `operator only<const v: T, T>(x: T)`, the `v` of a candidate
+/// says what `T` is as its `x` does, and a `const v: i64` is taken as an `i64`.
+/// One that the candidate does not declare has nothing to compare.
 fn paired_values<'a>(
     public: &'a Signature,
     candidate: &'a Signature,
 ) -> impl Iterator<Item = Input<'a>> {
     let declared = public.generics.iter().filter_map(Typed::generic_value);
-    declared
-        .filter(|value| names_parameter(value.ty))
-        .filter_map(|parameter| {
-            let mut own = candidate.generics.iter().filter_map(Typed::generic_value);
-            Some(Input {
-                parameter,
-                given: own.find(|given| given.name == parameter.name)?,
-                type_pack: false,
-            })
+    declared.filter_map(|parameter| {
+        let mut own = candidate.generics.iter().filter_map(Typed::generic_value);
+        Some(Input {
+            parameter,
+            given: own.find(|given| given.name == parameter.name)?,
+            type_pack: false,
         })
+    })
 }
 
 /// GEN-6b: what the inputs of a candidate of an ordinary operator bind, all of

@@ -603,18 +603,30 @@ mod sealed {
     single!(T, add, woke);
     single!(WithKeys<T>, add_with_keys, heard);
 
+    /// Writes how an [`Input`] is wired that sees one connection of `$whole` beside what
+    /// the walk did to it, and when that wakes the node.
+    macro_rules! beside_wired {
+        ($whole:ty) => {
+            type Wire = Wire<$whole>;
+            type Links = Link<$whole>;
+
+            fn wire(wire: Wire<$whole>, to: &mut Edges<'_>) {
+                to.add(wire);
+            }
+
+            fn link(from: &mut Sources<'_>) -> Link<$whole> {
+                from.next()
+            }
+
+            fn woke(link: &Link<$whole>, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+                reader.woke(*link, view.0)
+            }
+        };
+    }
+
     impl<P: Placed> Input for ByLeaf<P> {
         type View<'c> = (In<'c, InPlace<P>>, Edited<'c>);
-        type Wire = Wire<InPlace<P>>;
-        type Links = Link<InPlace<P>>;
-
-        fn wire(wire: Self::Wire, to: &mut Edges<'_>) {
-            to.add(wire);
-        }
-
-        fn link(from: &mut Sources<'_>) -> Self::Links {
-            from.next()
-        }
+        beside_wired!(InPlace<P>);
 
         fn view<'c>(link: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
             // CTRL-2. Without a report this is the first walk, or all of the entry is new
@@ -622,33 +634,16 @@ mod sealed {
             let edited = reader.report.and_then(|_| reader.lower.edited(*link));
             (reader.view(*link), edited)
         }
-
-        fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
-            reader.woke(*link, view.0)
-        }
     }
 
     impl<T: Stored> Input for ByWalk<T> {
         type View<'c> = (In<'c, T>, Option<News>);
-        type Wire = Wire<T>;
-        type Links = Link<T>;
-
-        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
-            to.add(wire);
-        }
-
-        fn link(from: &mut Sources<'_>) -> Link<T> {
-            from.next()
-        }
+        beside_wired!(T);
 
         fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> Self::View<'c> {
             let report = reader.report;
             let told = report.map(|report| reader.lower.publication(*link, report));
             (reader.view(*link), told)
-        }
-
-        fn woke(link: &Link<T>, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
-            reader.woke(*link, view.0)
         }
     }
 
@@ -778,6 +773,10 @@ mod sealed {
 /// Writes [`Inputs`] for this tuple and every shorter one. Each pair
 /// names the type (also the view binding) and the corresponding link.
 macro_rules! inputs {
+    (@longest $($first:ident:$link:ident)*) => {
+        const _: () = assert!([$(stringify!($first)),*].len() == crate::roles::MOST_INPUTS);
+        inputs! { $($first:$link)* }
+    };
     (@mask $first:ident $($rest:ident)*) => {
         (<($($rest,)*) as Inputs>::MASK << 1) | 1
     };
@@ -835,4 +834,4 @@ macro_rules! inputs {
         $(inputs! { $($rest:$other)* })?
     };
 }
-inputs! { A:a B:b C:c D:d E:e F:f G:g H:h I:i J:j K:k L:l }
+inputs! { @longest A:a B:b C:c D:d E:e F:f G:g H:h I:i J:j K:k L:l }
