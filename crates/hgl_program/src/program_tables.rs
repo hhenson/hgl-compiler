@@ -6,7 +6,8 @@
 //! #1951).
 
 use crate::Program;
-use crate::instance_set::ConstInput;
+use crate::apart::Table;
+use crate::instance_set::{ConstInput, TypeKey};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -38,8 +39,10 @@ pub type ChangingSlots = HashSet<Slot>;
 
 /// Store proofs are keyed without key values, so changing strings never
 /// create more instances. `None` also guards a proof currently being read.
-pub(crate) type StoreRoutes =
-    RefCell<HashMap<(String, Option<crate::TestCandidateScope>), Option<StoreRoute>>>;
+pub(crate) type StoreRoutes = Table<HashMap<RouteKey, Option<StoreRoute>>>;
+
+/// A call route, and the test candidates in view.
+pub type RouteKey = (String, Option<crate::TestCandidateScope>);
 
 /// The store-key slots one concrete call route proves fixed, and those
 /// it changes (TIME-12, proposed).
@@ -62,7 +65,7 @@ pub struct StoreInputContext {
 }
 
 /// Selected value calls or the resolved demand for a generic instance and slot.
-pub(crate) type SelectedDemands = RefCell<HashMap<InstanceSlot, SelectedDemand>>;
+pub(crate) type SelectedDemands = Table<HashMap<InstanceSlot, SelectedDemand>>;
 
 /// An instance, by its key and test candidates, and one of its slots.
 pub type InstanceSlot = (String, Option<crate::TestCandidateScope>, usize);
@@ -312,6 +315,25 @@ impl Deferred {
         self.read.get(&declaration).cloned()
     }
 
+    /// Puts back the first `recorded` uses of `declaration`, and what was read
+    /// of them.
+    fn restore(
+        &mut self,
+        declaration: OwnerId,
+        recorded: usize,
+        read: Option<Arc<Vec<Obligation>>>,
+    ) {
+        if recorded == 0 {
+            self.by_declaration.remove(&declaration);
+        } else if let Some(uses) = self.by_declaration.get_mut(&declaration) {
+            uses.truncate(recorded);
+        }
+        match read {
+            Some(read) => self.read.insert(declaration, read),
+            None => self.read.remove(&declaration),
+        };
+    }
+
     /// Keeps `obligations` as what `declaration`'s obligations read.
     pub(crate) fn keep_read(&mut self, declaration: OwnerId, obligations: Arc<Vec<Obligation>>) {
         self.read.insert(declaration, obligations);
@@ -394,6 +416,7 @@ impl crate::Program {
             at,
             need,
         };
+        self.note_deferred(declaration);
         self.deferred_uses
             .borrow_mut()
             .record(declaration, obligation);
@@ -402,7 +425,21 @@ impl crate::Program {
     /// Keeps `read` as the obligations of `declaration`, until one more is
     /// recorded.
     pub fn keep_obligations(&self, declaration: OwnerId, read: Arc<Vec<Obligation>>) {
+        self.note_deferred(declaration);
         self.deferred_uses.borrow_mut().keep_read(declaration, read);
+    }
+
+    /// Notes what `declaration` has deferred, before that is written.
+    fn note_deferred(&self, declaration: OwnerId) {
+        self.note_undo(|| {
+            let deferred = self.deferred_uses.borrow();
+            let recorded = deferred.of(declaration).map_or(0, Vec::len);
+            let read = deferred.read(declaration);
+            move |program: &Program| {
+                let mut deferred = program.deferred_uses.borrow_mut();
+                deferred.restore(declaration, recorded, read);
+            }
+        });
     }
 }
 
@@ -476,6 +513,7 @@ impl Program {
                 locals: locals.to_vec(),
                 query,
             };
+            self.note_length(|program| &program.cold_pool_reads, at);
             let mut reads = self.cold_pool_reads.borrow_mut();
             let kept = reads.entry(at).or_default();
             if !kept.contains(&cold) {
@@ -630,13 +668,11 @@ pub enum Comparison {
     Deferred,
 }
 
-/// One selection of [`ConstantComparisons`], with the candidates in view.
-type KeptComparison = (
-    Option<crate::TestCandidateScope>,
-    BinaryOperator,
-    Type,
-    Arc<ComparisonSelection>,
-);
+/// An operator, with the candidates in view.
+type Comparing = (Option<crate::TestCandidateScope>, BinaryOperator);
+
+/// The selections of [`ConstantComparisons`] for types of one key.
+type KeptComparisons = Vec<(Type, Arc<ComparisonSelection>)>;
 
 /// How the program compares two constants. What is selected for a type is
 /// kept for every later comparison once the signatures are read.
@@ -646,9 +682,10 @@ pub struct ConstantComparisons {
     pub compare: Option<CompareConstants>,
     /// The signatures are read: what is selected from now on stays so.
     settled: bool,
-    selected: RefCell<Vec<KeptComparison>>,
+    /// By the key of the type too, which finds it among any number of types.
+    selected: RefCell<HashMap<(Comparing, TypeKey), KeptComparisons>>,
     /// Whether a view has a candidate outside core for an operator.
-    declared: RefCell<Vec<(Option<crate::TestCandidateScope>, BinaryOperator, bool)>>,
+    declared: RefCell<HashMap<Comparing, bool>>,
 }
 
 impl ConstantComparisons {
@@ -662,11 +699,11 @@ impl ConstantComparisons {
         &self,
         view: Option<crate::TestCandidateScope>,
         operator: BinaryOperator,
-        ty: &Type,
+        (key, ty): (&TypeKey, &Type),
     ) -> Option<Arc<ComparisonSelection>> {
-        (self.selected.borrow().iter())
-            .find(|(of, by, compared, _)| *of == view && *by == operator && compared == ty)
-            .map(|(.., selection)| selection.clone())
+        let selected = self.selected.borrow();
+        let kept = selected.get(&((view, operator), key.clone()))?;
+        (kept.iter().find(|(compared, _)| compared == ty)).map(|(_, selection)| selection.clone())
     }
 
     /// Keep a successful selection. A later reading can still settle a
@@ -675,11 +712,14 @@ impl ConstantComparisons {
         &self,
         view: Option<crate::TestCandidateScope>,
         operator: BinaryOperator,
-        ty: &Type,
+        (key, ty): (&TypeKey, &Type),
         selection: &Arc<ComparisonSelection>,
     ) {
         if self.settled {
-            (self.selected.borrow_mut()).push((view, operator, ty.clone(), selection.clone()));
+            (self.selected.borrow_mut())
+                .entry(((view, operator), key.clone()))
+                .or_default()
+                .push((ty.clone(), selection.clone()));
         }
     }
 
@@ -691,13 +731,11 @@ impl ConstantComparisons {
         operator: BinaryOperator,
         find: impl FnOnce() -> bool,
     ) -> bool {
-        let kept = (self.declared.borrow().iter())
-            .find(|(of, by, _)| *of == view && *by == operator)
-            .map(|(.., found)| *found);
+        let kept = self.declared.borrow().get(&(view, operator)).copied();
         kept.unwrap_or_else(|| {
             let found = find();
             if self.settled {
-                self.declared.borrow_mut().push((view, operator, found));
+                self.declared.borrow_mut().insert((view, operator), found);
             }
             found
         })

@@ -25,6 +25,7 @@ use crate::hir::{
     self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
     ValueCategory,
 };
+use crate::instance_set::TypeKey;
 use crate::layout_queries::LayoutChecks;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
@@ -184,10 +185,11 @@ pub(crate) fn compare_constants(
         .find(|(of, op, _)| of == ty && *op == operator)
         .map(|(_, _, selected)| selected.clone());
     let selected = cached.unwrap_or_else(|| {
-        let kept = program.comparisons.selected(scope, operator, ty);
+        let key = TypeKey::of(program, ty);
+        let kept = program.comparisons.selected(scope, operator, (&key, ty));
         let selected = kept.or_else(|| {
             let selected = Arc::new(select_comparison(program, ty, scope, operator)?);
-            program.comparisons.keep(scope, operator, ty, &selected);
+            (program.comparisons).keep(scope, operator, (&key, ty), &selected);
             Some(selected)
         });
         selections
@@ -258,6 +260,11 @@ fn select_comparison(
     } else {
         &answer
     };
+    // No candidate yet: a later reading can still find one, so this is no
+    // selection to keep.
+    if !matches!(compare, Answer::Candidate { .. }) {
+        return None;
+    }
     let at = program.modules[asking.0].declarations[asking.1].at;
     Some(ComparisonSelection::Selected(compare.clone(), at))
 }
@@ -479,23 +486,8 @@ impl Typer<'_> {
             return;
         };
         let scope = self.env.test_candidates;
-        {
-            let mut recorded = program.equalities.borrow_mut();
-            if recorded
-                .iter()
-                .any(|equality| equality.ty == ty && equality.test_candidates == scope)
-            {
-                return;
-            }
-            // Recorded before it is answered, so that a part met again
-            // on the way is not answered a second time.
-            recorded.push(Equality {
-                ty: ty.clone(),
-                test_candidates: scope,
-                answer: Answer::Unread,
-                collection_comparison: CollectionComparison::Plain,
-                past_size: false,
-            });
+        if !program.enter_equality(&ty, scope) {
+            return;
         }
         let failures = crate::declared::size_failures();
         let answer = self.equality_answer(complement, &ty);
@@ -511,16 +503,13 @@ impl Typer<'_> {
         } else {
             CollectionComparison::Plain
         };
-        if let Some(equality) = program
-            .equalities
-            .borrow_mut()
-            .iter_mut()
-            .find(|equality| equality.ty == ty && equality.test_candidates == scope)
-        {
-            equality.answer = answer;
-            equality.collection_comparison = collection_comparison;
-            equality.past_size = crate::declared::size_failures() > failures;
-        }
+        program.answer_equality(Equality {
+            ty,
+            test_candidates: scope,
+            answer,
+            collection_comparison,
+            past_size: crate::declared::size_failures() > failures,
+        });
     }
 
     /// OPS-14, GEN-16: core's tuple `compare_` already records each member

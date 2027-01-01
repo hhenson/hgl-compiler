@@ -857,11 +857,25 @@ fn cold_pack_queries_do_not_rebuild_the_callee_index() {
     assert_eq!(crate::values::INDEX_BUILDS.get(), program.modules.len());
 }
 
-/// The selections made, and the programs copied, for comparisons of constants
-/// in `modules` modules with `uses` of each comparison. Each module compares
-/// a type of its own and one that all of them share.
-fn constant_selections(modules: usize, uses: usize) -> [usize; 2] {
+/// What the analysis of a program did that could grow faster than it.
+#[derive(Clone, Copy, Debug)]
+struct Work {
+    /// The selections made for comparisons of constants.
+    selected: usize,
+    /// The programs copied for them.
+    copied: usize,
+    /// The scopes built to read a constant in.
+    scopes: usize,
+    /// The expressions read from their source, again too.
+    reads: usize,
+}
+
+/// The work for `modules` modules with `uses` of each comparison of constants.
+/// Each module compares a type of its own and one that all of them share, also
+/// in an instance, and has an equality that is no constant.
+fn constant_work(modules: usize, uses: usize) -> Work {
     use crate::values::part_equalities::SELECTIONS;
+    use crate::values::{READS, SCOPES};
 
     let ranked = |name: &str| {
         format!(
@@ -877,8 +891,16 @@ fn constant_selections(modules: usize, uses: usize) -> [usize; 2] {
     for module in 0..modules {
         let mut text = format!(
             "module m{module}\nuse shared as s\n{}\
+             struct Plain {{ rank: i64 }}\n\
+             const fn plain(a: Plain, b: Plain) -> bool => a == b\n\
              struct Flag<const B: bool> {{ value: i64 }}\n\
-             native const fn flag<const B: bool>() -> Flag<B>\n",
+             native const fn flag<const B: bool>() -> Flag<B>\n\
+             native const fn wide<const N: i64>() -> list<i64, N>\n\
+             const fn chosen(x: Own) -> i64 => if x == x {{ 2 }} else {{ 1 }}\n\
+             const fn sized<const X: Own>() -> bool {{\n    \
+                 let xs = wide<chosen(X)>()\n    \
+                 return true\n\
+             }}\n",
             ranked("Own")
         );
         for used in 0..uses {
@@ -886,33 +908,115 @@ fn constant_selections(modules: usize, uses: usize) -> [usize; 2] {
                 "const fn own{used}() -> Flag<true> => flag<(Own(rank: 1) < Own(rank: 2))>()\n\
                  const fn same{used}() -> Flag<false> => flag<(Own(rank: 1) == Own(rank: 2))>()\n\
                  const fn both{used}() -> Flag<true> => \
-                 flag<(s::Shared(rank: 1) < s::Shared(rank: 2))>()\n"
+                 flag<(s::Shared(rank: 1) < s::Shared(rank: 2))>()\n\
+                 const fn size{used}() -> bool => sized<Own(rank: {used})>()\n"
             );
         }
         files.push((format!("m{module}.hgl"), text));
     }
     read_files_with_core(
         files,
-        || SELECTIONS.set([0; 2]),
+        || {
+            SELECTIONS.set([0; 2]);
+            SCOPES.set(0);
+            READS.set(0);
+        },
         |_, diagnostics| {
             assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-            SELECTIONS.get()
+            let [selected, copied] = SELECTIONS.get();
+            Work {
+                selected,
+                copied,
+                scopes: SCOPES.get(),
+                reads: READS.get(),
+            }
         },
     )
 }
 
 /// GEN-7l, OPS-12: a comparison of constants selects its candidate once for
 /// its type, however many places compare it, and copies no program for it.
+/// The second half of the modules, or of the uses in them, costs no more
+/// scopes and reads than the first: what core costs alone is left out, as it
+/// would hide a growth that is faster.
 #[test]
 fn selections_for_constants_grow_no_faster_than_the_program() {
-    let [once, copied] = constant_selections(3, 2);
-    assert!(once > 0, "the comparisons select nothing");
-    assert_eq!(copied, 0);
-    let [doubled, copied] = constant_selections(6, 2);
-    assert!(doubled <= 2 * once, "{once} selections became {doubled}");
-    assert_eq!(copied, 0);
+    let grows_evenly = |name: &str, [none, once, twice]: [Work; 3]| {
+        let counts: [(&str, fn(Work) -> usize); 3] = [
+            ("selections", |work| work.selected),
+            ("scopes", |work| work.scopes),
+            ("reads", |work| work.reads),
+        ];
+        for (what, of) in counts {
+            let [none, once, twice] = [none, once, twice].map(of);
+            assert!(
+                twice - once <= once - none,
+                "{name}: {what} went from {none} to {once} and then to {twice}"
+            );
+        }
+        assert_eq!([none, once, twice].map(|work| work.copied), [0; 3]);
+    };
+    let once = constant_work(3, 2);
+    assert!(once.selected > 0, "the comparisons select nothing");
+    assert!(once.scopes > 0 && once.reads > 0, "{once:?}");
+    let modules = [constant_work(0, 2), once, constant_work(6, 2)];
+    grows_evenly("modules", modules);
+    let more = constant_work(3, 4);
+    grows_evenly("uses", [constant_work(3, 0), once, more]);
     // More uses of the same types select nothing more.
-    assert_eq!(constant_selections(3, 4), [once, 0]);
+    assert_eq!(more.selected, once.selected);
+}
+
+/// OPS-12: a comparison that finds no candidate is not kept, so that a later
+/// reading, which can find one, selects it.
+#[test]
+fn a_comparison_without_a_candidate_is_selected_again() {
+    use crate::constant::Comparison;
+    use crate::hir::BinaryOperator;
+    use crate::values::part_equalities::compare_constants;
+    use crate::{ConstantValue, Detail};
+
+    let compared = |program: &Program| {
+        let module = (program.modules.iter().find(|module| module.path == "m")).unwrap();
+        let held = (module
+            .declarations
+            .iter()
+            .position(|item| item.name == "held"))
+        .unwrap();
+        let Detail::Callable(signature) = &module.details[held] else {
+            panic!("`held` is a function");
+        };
+        let ty = signature.parameters[0].ty.clone();
+        let value = ConstantValue::Struct(
+            Box::new(ty.clone()),
+            vec![("rank".into(), ConstantValue::Int(1))],
+        );
+        compare_constants(
+            program,
+            &ty,
+            None,
+            BinaryOperator::Compare,
+            [&value, &value],
+            &Default::default(),
+        )
+    };
+    let declared = "struct Own { rank: i64 }\nconst fn held(x: Own) -> Own => x\n";
+    let early = read_with_core(declared, || (), |program, _| program.clone());
+    assert!(matches!(compared(&early), Comparison::Deferred));
+    // The type has the same place where the candidate is declared after it.
+    let candidate = "impl const fn compare_(lhs: Own, rhs: Own) -> CmpResult => .less\n";
+    let mut later = read_with_core(
+        &format!("{declared}{candidate}"),
+        || (),
+        |program, _| program.clone(),
+    );
+    later.comparisons = early.comparisons.clone();
+    for _ in 0..2 {
+        let Comparison::Value(ConstantValue::Member(member)) = compared(&later) else {
+            panic!("the candidate is not selected");
+        };
+        assert_eq!(member.name, "less");
+    }
 }
 
 /// Include runnable fences and Core, keeping diagnostics in publication order.
