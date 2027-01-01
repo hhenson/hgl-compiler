@@ -83,12 +83,15 @@ lowering: partial
 
 - A graph assignment to a struct field or a tuple position, at any depth, saves each parent at the read and writes back innermost first (GEN-21e.2, `hgl_lower::wire::children`).
 - Plain indexed writes retain each key and its source set in `Position::Indexed` (GEN-21g, TIME-9a).
+- A connection of a `V?` in the path is `Position::Payload`, which reads nothing (GEN-21c.7).
 - Left are compound indexed writes through dynamic collections, atomic member writes and the list-write option.
 
 hgraph: partial
 
 - A graph can replace a dictionary entry or a growing list position, including a nested structural write. A new dictionary key lasts only while its assigned child is valid (SET-1). The node restores the previous selection, follows a negative offset and withdraws temporary extensions (`hglrt::replaced_index`, `demo.rebind_place`).
-- Fixed lists support an ordinary index. Live fixed-list indices, compound writes through dynamic collections, nullable and atomic parents and the list-write option remain.
+- Fixed lists support an ordinary index and, in a plain write, a live one.
+- A place in a connection of a `T?` is written as one in the T. The null stays while the original holds one and nothing under it is valid (`hglrt::replaced_held`, `demo.nullable_rebind`).
+- Live indices of fixed lists of abstract structs, compound writes through dynamic collections, atomic parents and the list-write option remain.
 
 ## IDX-8
 

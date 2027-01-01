@@ -4,7 +4,25 @@
 //! A source with `#!` comments says what is reported of each line, and
 //! nothing else is (`common::marked`).
 
-use super::common::{marked, selected, selected_in_instances};
+use super::common::{Checked, marked, selected, selected_in_instances};
+
+/// Each function of `names` selects a candidate of `getitem_`, lifted or not,
+/// and all that it selects is what the function `NAME_named` selects, which
+/// writes the same read as a call by name.
+#[track_caller]
+fn assert_selects_as_named(checked: &Checked, names: &[&str]) {
+    for name in names {
+        let found = selected(checked, name);
+        assert!(
+            found.iter().any(|call| {
+                let call = call.strip_prefix("lifted ").unwrap_or(call);
+                call.starts_with("getitem_(")
+            }),
+            "{name}: {found:?}"
+        );
+        assert_eq!(found, selected(checked, &format!("{name}_named")), "{name}");
+    }
+}
 
 /// GEN-19, GEN-5: the brackets select what the call by name selects, by the
 /// key's type and where the key takes its type from the candidate. A
@@ -34,18 +52,7 @@ const fn maybe_named(track: Track?) -> f64 => getitem_(track, 0)
 const fn nested(tracks: list<Track>) -> f64 => tracks[1][-1] + 1.0
 "#,
     )]);
-    for name in ["number", "text", "placed", "maybe"] {
-        let found = selected(&checked, name);
-        assert!(
-            found.iter().any(|call| call.starts_with("getitem_(")),
-            "{name}: {found:?}"
-        );
-        assert_eq!(
-            found,
-            selected(&checked, &format!("{name}_named")),
-            "{name}"
-        );
-    }
+    assert_selects_as_named(&checked, &["number", "text", "placed", "maybe"]);
     let nested = selected(&checked, "nested");
     assert!(nested.contains(&"getitem_(Track, i64)".to_string()));
 }
@@ -84,18 +91,10 @@ const fn a_list() -> i64 => [1, 2][0]
 const fn unfit(track: Track) -> f64 => track[.buy] #! operator/operator.no_candidate GEN-19
 "#,
     )]);
-    for name in ["implied", "built", "nested", "built_key", "lifted"] {
-        let found = selected(&checked, name);
-        assert!(
-            found.iter().any(|call| call.contains("getitem_(")),
-            "{name}: {found:?}"
-        );
-        assert_eq!(
-            found,
-            selected(&checked, &format!("{name}_named")),
-            "{name}"
-        );
-    }
+    assert_selects_as_named(
+        &checked,
+        &["implied", "built", "nested", "built_key", "lifted"],
+    );
     assert!(selected(&checked, "a_list").is_empty());
 }
 
@@ -126,13 +125,7 @@ fn hook_named(track: Track) -> f64 { when all_valid(track) { return getitem_(tra
         selected(&checked, "lifted"),
         ["lifted getitem_(Track, i64)"]
     );
-    for name in ["lifted", "whole", "dual", "hook"] {
-        assert_eq!(
-            selected(&checked, name),
-            selected(&checked, &format!("{name}_named")),
-            "{name}"
-        );
-    }
+    assert_selects_as_named(&checked, &["lifted", "whole", "dual", "hook"]);
 }
 
 /// GEN-19, condition 5: a read that no candidate admits is
