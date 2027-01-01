@@ -1461,17 +1461,21 @@ impl Heard {
     /// come within the limit for a hang.
     fn until(&mut self, notice: &str) -> bool {
         let deadline = Instant::now() + HANG;
-        while let Ok(line) = self
-            .lines
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        {
+        loop {
+            // Looked at for each line: one that is queued is given even with no time left.
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            let Ok(line) = self.lines.recv_timeout(left) else {
+                return false;
+            };
             let found = text(&line).contains(notice);
             self.stderr.extend(line);
             if found {
                 return true;
             }
         }
-        false
     }
 
     /// Waits for `hgl` to end, and gives all that it wrote.

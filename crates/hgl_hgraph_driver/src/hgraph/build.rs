@@ -135,10 +135,13 @@ impl Interrupt {
             });
             match previous {
                 // The second stop needs this thread, so it waits for no reader.
+                // The line is a best effort: a build that ends right after the
+                // stop can end hgl before it is written.
                 Ok(WAITING) => drop(say_apart(io::stderr(), format!("hgl: {STOPPING}"))),
                 Err(FINISHED) => after_build(),
                 _ => {
-                    // A reader that has stalled does not keep hgl from exiting.
+                    // The reason is given a second to be written: a reader that
+                    // has stalled does not keep hgl from exiting.
                     let said = say_apart(io::stderr(), format!("hgl: {INTERRUPTED_BUILD}"));
                     let _ = said.recv_timeout(Duration::from_secs(1));
                     std::process::exit(i32::from(crate::EXIT_FAILED));
@@ -1398,7 +1401,7 @@ fn changed_object_outputs(
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
     use std::time::Duration;
 
     use tempfile::tempdir;
@@ -1455,10 +1458,20 @@ mod tests {
     fn a_stalled_reader_does_not_hold_what_is_said() {
         let (release, go) = channel();
         let (wrote, written) = channel();
-        let ends = say_apart(Stalled { go, wrote }, "stopping".to_string());
-        assert!(written.try_recv().is_err());
+        let (returns, returned) = channel();
+        let caller = std::thread::spawn(move || {
+            let _ = returns.send(say_apart(Stalled { go, wrote }, "stopping".to_string()));
+        });
+        // Limits for a hang. The writer is let go before the join and any check.
+        let limit = Duration::from_secs(30);
+        let ends = returned.recv_timeout(limit);
+        let held = written.try_recv().is_err();
         drop(release);
-        assert!(ends.recv().is_err(), "it ends once the line is written");
+        caller.join().unwrap();
+        let ends = ends.expect("the call returns while the write is held");
+        assert!(held);
+        let ended = ends.recv_timeout(limit);
+        assert_eq!(ended, Err(RecvTimeoutError::Disconnected));
         let bytes: Vec<u8> = written.iter().flatten().collect();
         assert_eq!(bytes, b"stopping\n");
     }

@@ -781,10 +781,13 @@ precedence in either mode. Both flags work on `hgl build`, `hgl run` and
 until its last executable ends. During testing, an interrupt of `hgl` alone
 stops all running test executables and waits for them before exiting 130.
 No queued test starts during that wait. A stop during preparation exits
-immediately. A first stop while waiting for a native tool
-lets that tool exit before the driver exits, which `hgl` says on standard
-error. A second stop exits immediately. A command whose workspace another one
-holds says that it waits for it.
+without waiting for any tool. A first stop while waiting for a native tool
+lets that tool exit before the driver exits. `hgl` says so on standard error
+as a best effort: where the tool ends right after the stop, `hgl` can exit
+before the line is written. A second stop exits without waiting for the tool.
+Where a stop exits at once, `hgl` waits for at most one second for a stalled
+reader of standard error to take the reason. A command whose workspace another
+one holds says that it waits for it.
 Ninja inherits the workspace lock, and tools building the SDK runtime and
 precompiled header inherit the toolchain lock. A second descriptor keeps the
 lock available to jobs after Ninja replaces their standard input. On Linux
