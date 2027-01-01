@@ -1,6 +1,6 @@
 module demo.dictionary_selection
 
-# eval-run: compiler, 4 tests: reselecting an entry after native key loss
+# eval-run: compiler, 6 tests: reselecting an entry after native key loss
 # TIME-10, IDX-6, END-10
 
 fn price(book: dict<i64, i64>, route: dict<i64, i64>) -> i64 => book[route[1]]
@@ -67,4 +67,39 @@ fn after_expiry(step: i64, book: dict<i64, i64>) -> bool =>
 
 test withdraw_once_after_expiry {
     assert eval after_expiry([1, _, 2, 3], [{1: 7}, {:}, _, _]) == [true, _, true, _]
+}
+
+# GEN-21a, condition 2: the key of a dictionary of K is a connection of K or
+# of `atomic<K>`, whose node takes the key in the form it is given (#5364).
+struct Key {
+    name: str
+    n: i64
+}
+
+fn by_atomic(d: dict<Key, i64>, k: atomic<Key>) -> i64 => d[k]
+fn by_struct(d: dict<Key, i64>, k: Key) -> i64 => d[k]
+
+test a_struct_key_in_either_form {
+    let a = Key(name: "a", n: 1)
+    let b = Key(name: "b", n: 2)
+    assert eval by_atomic([{a: 5}], [a]) == [5]
+    assert eval by_atomic([{a: 5, b: 6}, _, {b: 7}, {a: 8}], [a, b, _, _]) == [5, 6, 7, _]
+    assert eval by_struct([{a: 5, b: 6}, _, {b: 7}, {a: 8}], [a, b, _, _]) == [5, 6, 7, _]
+}
+
+# GEN-21e.2: a nested write reads the entry at the same key.
+struct Level {
+    price: i64
+    size: i64
+}
+
+fn resized(d: dict<Key, Level>, k: atomic<Key>, size: i64) -> i64 {
+    var next = d
+    next[k].size = size
+    return next[k].price * 10 + next[k].size
+}
+
+test a_write_at_an_atomic_key {
+    let a = Key(name: "a", n: 1)
+    assert eval resized([{a: Level(price: 3, size: 4)}], [a], [7]) == [37]
 }

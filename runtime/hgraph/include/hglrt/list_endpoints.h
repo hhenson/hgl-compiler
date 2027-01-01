@@ -101,14 +101,22 @@ i64 place_from_start([[maybe_unused]] std::size_t held, i64 index, std::source_l
 } // namespace detail
 
 /// The position that `index` names in the temporal list `values`, a view or a
-/// child of one, counted from the start, and fails as `child` does. It reads the
-/// list's size alone, so it can be asked before a write extends the list
+/// child of one, counted from the start, and fails as `child` does. It reads at
+/// most the list's size, so it can be asked before a write extends the list
 /// (`Invalidation::admit`).
 template <class E>
     requires detail::list_schema<schema_of<E>>::value
-i64 list_place(const E& values, i64 index, std::source_location where = std::source_location::current()) {
-    const std::size_t held = detail::present(values) ? detail::viewed(values).size() : 0;
-    return detail::place_from_start<detail::list_schema<schema_of<E>>>(held, index, where);
+i64 list_place([[maybe_unused]] const E& values, i64 index,
+               std::source_location where = std::source_location::current()) {
+    using Shape = detail::list_schema<schema_of<E>>;
+    std::size_t held = 0;
+    if constexpr (Shape::growing) {
+        // Only an index from the end needs the size.
+        if (index < 0 && detail::present(values)) {
+            held = detail::viewed(values).size();
+        }
+    }
+    return detail::place_from_start<Shape>(held, index, where);
 }
 
 /// `values[index]`, the child at `index` of the temporal list `values`, a
