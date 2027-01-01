@@ -775,6 +775,6 @@ mod tests {
             position,
         ];
         assert!(!mixed(&sampled[1], &sampled));
-        assert_eq!(followed(sampled.into()).len(), 2);
+        assert_eq!(followed(&sampled).len(), 2);
     }
 }
