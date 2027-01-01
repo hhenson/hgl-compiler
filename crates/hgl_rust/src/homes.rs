@@ -97,7 +97,7 @@ fn admit(
     of: &[usize],
     group: &[usize],
 ) -> Result<(), (usize, usize)> {
-    let mut added = Vec::new();
+    let mut added: Vec<(usize, usize)> = Vec::new();
     for &place in group {
         for &used in &stands[place].uses {
             let (from, to) = (of[place], of[used]);

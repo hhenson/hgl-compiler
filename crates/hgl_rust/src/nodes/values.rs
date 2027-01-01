@@ -502,7 +502,7 @@ impl<'a> Writer<'a> {
         };
         let get = self.gets(id) && call.order.len() == 3;
         let taken = (&*function.locals, function.parameters);
-        let Some((before, args)) = self.given(call, taken, function.result.as_ref(), get, depth)
+        let Some((before, args)) = self.bound(call, taken, function.result.as_ref(), get, depth)
         else {
             return String::new();
         };
@@ -550,7 +550,7 @@ impl<'a> Writer<'a> {
             );
         }
         let taken = (&*function.locals, function.parameters);
-        let Some((before, args)) = self.given(call, taken, function.result.as_ref(), false, depth)
+        let Some((before, args)) = self.bound(call, taken, function.result.as_ref(), false, depth)
         else {
             return String::new();
         };
@@ -565,7 +565,7 @@ impl<'a> Writer<'a> {
     /// arguments in the order written, and then the arguments in the order of the
     /// parameters. `get` is true for the `get` of a dictionary. `None` where a part is not
     /// written, which is declined.
-    fn given(
+    fn bound(
         &mut self,
         call: &Call,
         (locals, parameters): (&[hgl_lower::nodes::Local], usize),
