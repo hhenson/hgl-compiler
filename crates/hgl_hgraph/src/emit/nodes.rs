@@ -26,8 +26,8 @@
 //! `out`.
 
 use hgl_analyser::hir::{
-    Argument, Body, Callee, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Node,
-    Stmt, walk_statement_nodes,
+    Body, EndpointOperation, Expectations, Expr, ExprKind, Hook, Local, Node, Stmt,
+    walk_statement_nodes,
 };
 use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
@@ -45,6 +45,7 @@ use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
 use hgl_lower::wire::{Reading, watches_failure};
+use hgl_lower::writes::lent_outputs;
 
 /// The name of every temporal function's struct, in a namespace of the
 /// function's own name (`Placed`): no member it has, `name`, `eval` or
@@ -210,6 +211,7 @@ impl Context {
             .position(|role| *role == Role::Out)
             .is_some_and(|out| {
                 hgl_lower::writes::stages_writes(
+                    program,
                     running
                         .iter()
                         .map(|handler| (handler.body, handler.conditions.iter().copied())),
@@ -2674,34 +2676,6 @@ pub(super) fn reads_out(
     found
 }
 
-/// True where the call of `callee` gives `out`, by `is_out`, or a part of it,
-/// to a `var` endpoint parameter (FN-15), which only a native declares.
-fn lends_out(
-    program: &hgl_analyser::Program,
-    callee: &Callee,
-    arguments: &[Argument],
-    is_out: &dyn Fn(usize) -> bool,
-) -> bool {
-    let Some((module, declaration)) = callee.declaration() else {
-        return false;
-    };
-    let Some(Detail::Callable(signature)) = program.modules[module].details.get(declaration) else {
-        return false;
-    };
-    arguments.iter().any(|argument| {
-        let taken = argument
-            .parameter
-            .and_then(|index| signature.parameters.get(index))
-            .is_some_and(|parameter| parameter.var && matches!(parameter.ty, Type::Endpoint(_)));
-        let root = match &argument.value.kind {
-            ExprKind::EndpointOf(local) => Some(*local),
-            ExprKind::ChildEndpointOf(child) => child.place_root().local_read(),
-            _ => None,
-        };
-        taken && root.is_some_and(is_out)
-    })
-}
-
 /// True where a condition or the body of one of the handlers `running` has an
 /// expression that `wanted` holds of.
 fn asks(running: &[When<'_>], wanted: &dyn Fn(&Expr) -> bool) -> bool {
@@ -2752,7 +2726,10 @@ fn marks_invalidation(
                 } => invalidates |= child.place_root().local_read().is_some_and(is_out),
                 ExprKind::Call {
                     callee, arguments, ..
-                } => writes |= lends_out(program, callee, arguments, &is_out),
+                } => {
+                    writes |=
+                        lent_outputs(program, callee, arguments).any(|lent| is_out(lent.local));
+                }
                 _ => {}
             },
         };

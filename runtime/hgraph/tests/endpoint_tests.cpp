@@ -295,6 +295,23 @@ TEST_CASE("a call that takes an invalidated result fails where it wrote it (TIME
     CHECK_FALSE(held);
 }
 
+TEST_CASE("a call takes an invalidated result whose evaluation holds its writes (TIME-7, END-5, FN-15)") {
+    bool held = true;
+    const OutputDouble out{&held};
+    hglrt::WholeEvaluation<OutputDouble> staged{out};
+    hglrt::Invalidation invalidated;
+    CHECK_FALSE(code_raised([&] { invalidated.lend(staged, [&] { hglrt::publish(staged, i64{7}); }); }).has_value());
+    CHECK(hglrt::fn_valid(staged));
+    invalidated.mark();
+    hglrt::fn_invalidate(staged);
+    CHECK(invalidated.lend(staged, [&] { return hglrt::fn_valid(staged); }) == false);
+    CHECK(code_raised([&] { invalidated.lend(staged, [&] { hglrt::publish(staged, i64{8}); }); }) ==
+          hglrt::codes::write_after_invalidate);
+    CHECK_FALSE(hglrt::fn_valid(staged));
+    // The evaluation has not ended, so the result is as it was.
+    CHECK(held);
+}
+
 TEST_CASE("any designation counts as a value of an invalidated ref result (TIME-7, FN-16)") {
     hglrt::Invalidation invalidated;
     CHECK_FALSE(code_raised([&] { invalidated.designate(); }).has_value());

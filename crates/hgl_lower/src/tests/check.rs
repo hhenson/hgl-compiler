@@ -965,6 +965,63 @@ fn grown(x: i64) -> i64 {
     assert_eq!(call.arguments[1].held, whole);
 }
 
+/// FN-15, GEN-6, TIME-9. A native candidate borrows the output it is given, as a
+/// native function does, and captures nothing. No call of an operator gives `out` as its
+/// endpoint yet, so the test makes the function that is called a candidate.
+#[test]
+fn a_native_candidate_borrows_the_output_it_is_given() {
+    use crate::code::{Endpoint, Pass, StatementKind, ValueKind};
+    use hgl_analyser::{DeclarationKind, Role};
+    let mut program = program(&[(
+        "m.hgl",
+        "module m
+native const fn set_price(var target: endpoint<i64>, v: i64)
+fn priced(x: i64) -> i64 {
+    inject out
+    when { set_price(out, x) }
+}
+",
+    )]);
+    let module = program.module_index("m").unwrap();
+    for candidate in [false, true] {
+        if candidate {
+            let declarations = &mut program.modules[module].declarations;
+            let native = declarations.iter_mut().find(|one| one.name == "set_price");
+            native.expect("the native").kind = DeclarationKind::NativeCandidate(Role::Value, None);
+        }
+        let limits = CallableLimits {
+            size: 128,
+            total: usize::MAX,
+            depth: 16,
+            growth: 16,
+        };
+        let nodes = lower_nodes(&program, limits);
+        let node = nodes
+            .iter()
+            .find(|node| {
+                let (module, index) = node.of.declaration;
+                program.modules[module].declarations[index].name == "priced"
+            })
+            .expect("the node");
+        let crate::nodes::Work::Handlers(handlers) = &node.work else {
+            panic!("a node with handlers")
+        };
+        let statement = &handlers[0].body.code.statements[0];
+        let plan = statement.plan.as_deref().unwrap_or(&statement.kind);
+        let StatementKind::Do { value, .. } = plan else {
+            panic!("{plan:?}")
+        };
+        let ValueKind::Call(call) = &value.kind else {
+            panic!("{value:?}")
+        };
+        let Pass::Endpoint(lent) = call.arguments[0].pass else {
+            panic!("{call:?}")
+        };
+        assert!(lent.native && lent.writes, "{candidate}: {lent:?}");
+        assert!(matches!(lent.of, Endpoint::Whole(_)), "{lent:?}");
+    }
+}
+
 /// EXPR-13, UNIT-8, FN-15. Arguments keep the order written, then the
 /// defaults follow by parameter. The callee takes them in its own order.
 #[test]
