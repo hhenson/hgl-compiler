@@ -36,6 +36,7 @@ pub(crate) fn constant(value: ConstantValue) -> Constant {
     }
 }
 
+/// The type `i64`.
 pub(crate) fn int() -> Type {
     Type::Scalar(Scalar::I64)
 }
