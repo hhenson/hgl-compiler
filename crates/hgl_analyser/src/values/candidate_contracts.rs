@@ -101,6 +101,8 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 diagnostics.emit(problem);
                 continue;
             }
+            let payloads = output_payloads(public, signature);
+            let signature = payloads.as_ref().unwrap_or(signature);
             let stated = stated_signature(choice, program, readers(index), (candidate, signature));
             let signature = stated.as_ref().unwrap_or(signature);
             let bound = bound_parameters(
@@ -597,8 +599,8 @@ fn language_members(ty: &Type) -> bool {
     }
 }
 
-/// GEN-6 and FN-15: a candidate preserves const. Only the candidate
-/// can mark a parameter var, so a public var has its own declaration error.
+/// GEN-6c: a candidate keeps each modifier its operator states, a `const`
+/// and a `var` (FN-15), and may state one that its operator does not.
 fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
         .parameters
@@ -608,6 +610,8 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
             let given = &candidate.parameters[slot?];
             let mode = if parameter.constant && !given.constant {
                 "`const` modifier"
+            } else if parameter.var && !given.var {
+                "`var` modifier"
             } else if matches!(
                 (&parameter.ty, &given.ty),
                 (Type::Function(expected), Type::Function(given)) if expected.value && !given.value
@@ -628,6 +632,36 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
                 .with_related(parameter.at, "the operator's parameter"),
             )
         })
+}
+
+/// GEN-6c.5: "A native candidate may take a parameter its operator declares
+/// `var` of a type L as a `var` `endpoint<L>` ... L is then the payload's
+/// type, and no generic parameter is bound to an endpoint." The signature of
+/// such a candidate with each L in place of its endpoint. `None` where it
+/// takes none so. That it is native, `endpoint.position` says (TYPE-12).
+fn output_payloads(public: &Signature, candidate: &Signature) -> Option<Signature> {
+    let outputs: Vec<(usize, Type)> = public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(candidate))
+        .filter_map(|(parameter, slot)| {
+            let given = &candidate.parameters[slot?];
+            match &given.ty {
+                Type::Endpoint(payload) if parameter.var && given.var => {
+                    Some((slot?, payload.as_ref().clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if outputs.is_empty() {
+        return None;
+    }
+    let mut payloads = candidate.clone();
+    for (slot, payload) in outputs {
+        payloads.parameters[slot].ty = payload;
+    }
+    Some(payloads)
 }
 
 /// What the inputs of a candidate bind of its operator's generic parameters.

@@ -657,9 +657,12 @@ impl Parser<'_> {
             self.attached(Bracket::Call);
             self.bump();
             self.nested(Context::PLAIN, |parser| {
-                parser.list(RParen, "a type or a value", false, |parser| {
-                    parser.constraint_operand();
-                });
+                parser.list(
+                    RParen,
+                    "a type or a value",
+                    false,
+                    Self::constraint_argument,
+                );
             });
         } else {
             self.expected("`==`, `in`, `is` or `(`");
@@ -668,6 +671,23 @@ impl Parser<'_> {
         if self.at(Arrow) && !self.nl() {
             self.return_type();
         }
+        self.finish();
+    }
+
+    /// ```text
+    /// constraint_argument = [ "var" | "const" ], constraint_operand ;
+    /// ```
+    ///
+    /// GEN-16g: a modifier asks how the candidate takes the argument. Only
+    /// an argument with one has a node of its own, around its operand.
+    fn constraint_argument(&mut self) {
+        if !matches!(self.current(), KwVar | KwConst) {
+            self.constraint_operand();
+            return;
+        }
+        self.start(ConstraintArg);
+        self.bump();
+        self.constraint_operand();
         self.finish();
     }
 

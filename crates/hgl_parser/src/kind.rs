@@ -171,6 +171,9 @@ define_syntax_kinds! {
         ConstraintRelation,
         /// `comparable(T)` or `converts(A, B) -> C`
         ConstraintCall,
+        /// `var T` or `const T` in a constraint call: an argument with a
+        /// modifier (GEN-16g). One with none is its operand alone.
+        ConstraintArg,
         /// `each T in Ts { numeric(T) }`
         ConstraintEach,
         /// `any T in types(Ts) { T == i64 }`

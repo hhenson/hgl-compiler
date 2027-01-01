@@ -34,6 +34,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   [TIME-3][temporal], [TIME-5][temporal], [TIME-6][temporal]), and
   requiring the `add_` its body uses ([GEN-16][generics]), and leaving
   the `lt_` that `larger` requires to each call ([GEN-7][generics]).
+- `absorb(total, entry)` updates a total in place. The operator marks `total`
+  `var`, so each candidate does, and `total_of` requires `absorb(var T, T)`
+  ([FN-15][functions], [GEN-16g][generics]).
 - `advance(count)` increments a mutable integer. In `(count, advance(count))`,
   the first entry keeps the old count. For a connection, only
   the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],

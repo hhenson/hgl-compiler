@@ -75,3 +75,6 @@ const fn rounded{places: i64 = 2}(value: f64) -> f64
 
 # GEN-45: an order statement has its own origin and declares no binder.
 native fn order_marker{ordered: false}()
+
+# GEN-16g: an argument of a requirement states a modifier.
+operator asks<T>() requires again(var T)

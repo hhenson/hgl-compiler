@@ -38,7 +38,5 @@ analyser: unscheduled
 
 analyser: unscheduled
 
-- Configured compound assignments await compiler #1051 and hgl_core#187.
-- Pending runtime case (#4939, EXPR-18, ERR-15): with `q` holding
-  `err(error(message: "old", code: "old"))`, `q //={zero: .error} (1 // d)`
-  raises `numeric.division_by_zero` for `d = 0` and `old` for `d = 1`.
+- Core's candidates await hgl_core#187. Until then a configured compound
+  assignment has its symbol's candidate (EXPR-18). Tests: `demo.result_forms`.

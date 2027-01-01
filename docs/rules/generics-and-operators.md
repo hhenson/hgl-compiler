@@ -627,10 +627,10 @@ parser: partial
 
 ## GEN-16
 
-parser: partial
+parser: done
 
 - One form for constraint calls, with optional options in braces and an optional result arrow (GEN-16h). A `{` after a name opens options only where a `(` directly follows its `}`
-- Left: a `var` or `const` modifier before a requirement's argument, which the spec proposes (#1052)
+- A `var` or `const` before an argument of a constraint call (GEN-16g).
 
 analyser: partial
 
@@ -646,6 +646,7 @@ analyser: partial
 - Warns of a `requires` that does not match its body (GEN-16i): `requires.incomplete` at a use whose options no requirement that states it names, with the requirement to write; `requires.unused` at a requirement that states no use in the body, never of a candidate, and with a replacement where the warned requirement is outside an `each` and a candidate of another operator asks for it; `requires.excluded` at a type or value a membership lists that every call rejects for what a function called or a struct applied there asks of an operator, through functions that state nothing. When a requirement matches the options of a use, only the matching requirements count as used. When none matches, the options mismatch is reported at the use. A use can widen to a stated option type, including a fixed list passed to a nullable unsized list parameter (TYPE-10). A literal fits in the stated option type, including `1` in `f64?` and `[1, 2]` in `list<f64>` (EXPR-5, TYPE-14). Constant options match in any common declared context, including one fixed by the requested result, another operand or an earlier declared option, independent of candidate order. The suggested requirement retains types that already fit. Discarded callback trials contribute no uses. An instance-dependent loop in a lambda can have no passes, while a guard combining a runtime value with a type test checks both branches (CTRL-16, GEN-7j). Each can be acknowledged (ERR-10). Core's own source, which the compiler supplies, is not warned of
 - Left of GEN-16i: a requirement in an `each` is warned of only where the body has no use of its operator at all, and that warning gives no rewrite advice while quantified replacements are pending (#723). A requirement whose operator the body also uses with no operand, or on operands not yet typed, is not warned of.
 - A value candidate that marks a parameter `var` answers as any other (GEN-16b), and each instance checks that what the body gives it is a place (GEN-16g)
+- A `var` or `const` before a type holds where the candidate that the types select marks that parameter so, and takes no part in selecting it (GEN-16g). A body's own requirement answers one that asks for a modifier only where it states that modifier too, or the operator does. Tests: `var_parameters`.
 - Of types that name a generic parameter of the body, a requirement is not met only where no type the parameter stands for has a candidate: each candidate refuses by its own `requires` or the operator's, has another form, as every candidate of `compare_` does for a `tuple<U, i64>`, or gives a `T?` where the type asked is no `?` (#2771). Otherwise it is not told, under a `!` too, so a candidate that requires `!(add_(T, T) -> T)` takes no `U` the body says nothing of (GEN-7b, #2364)
 - Where a call selects a candidate it is tested with the candidate's generic parameters in place, as the call it names would select: one most-specific value candidate admits the types supplied and gives the arrow's type where one is stated, the operator's defaults taking part (GEN-8)
 - A requirement's result arrow is taken as written: a candidate that gives `result<R, error>` or `R?` answers no arrow of the payload, `-> i64` over a `result` or an `R?`, and `-> i64?` over a `result`, reject at the call (`requires.unmet`) because a required call cannot materialize the implicit read (ERR-15, hgl_spec#306). The result asked whole, TYPE-14 widening to `T?` over a candidate that gives `T`, the GEN-5 guaranteed candidate asked for the complete result, and the ordinary direct-call read (ERR-15) are unchanged. The rule holds for every operator: Core's `convert(T) -> str` is not answered by a candidate that gives `result<str, error>` (#939), with no rule special to `convert`
@@ -830,7 +831,8 @@ analyser: partial
 
 - Proposed rule (#1356): rejects a candidate that omits `const` or `var` on a parameter or callback type (`impl.parameter`, GEN-6c), including a temporal candidate that omits `const` on a declared configuration parameter (#2288, `signatures.rs`). Tested in `forms.rs`.
 - Proposed rule: rejects a candidate that takes a parameter as another type than its operator gives it, or leaves one out (`impl.parameter`, GEN-6b, #812). The operator's generic parameters are bound by all of the candidate's inputs together, and the result and the `requires` are read with the same bindings. An equality in the candidate's `requires` counts as the type it gives. A list's extent is part of its type (TYPE-10). Callbacks that reflect one pack of the operator take the same inputs, and the pack that they write is read in the other inputs, the result and the `requires` (GEN-17). The first of them names its entries (GEN-17a), and a name that it leaves out is free (FN-17b.2). A pack of the candidate is a sequence of its own, and no other beside a written one (GEN-10). Where the candidate's `requires` states the entries of its own pack, they are compared in its place (GEN-3c). A tuple that can be split over several packs is compared with one binding of them for all the parameters, within the bounds of each pack, and with one width for each pack of the candidate (GEN-10c). A pack that has the same types in every split is read with them in the other inputs, the result and the `requires`, and so is its member `As[k]` (GEN-17b), also behind a pack of the candidate that has one width, and among the fewest types that such a pack can have. A nullable taken as required, and another type taken as `any`, are accepted; an `any?` is accepted only where the operator gives one. Units: `values/candidates/success`, `values/candidates/declared_inputs`. Tested in `forms.rs`.
-- Left: a native candidate's `var` `endpoint<L>` for a `var` parameter (GEN-6c, condition 5), as an operator's `var` still rejects (FN-15); a candidate that reflects one pack of its operator as two packs of its own, which only a call rejects; packs that stand in the parameters' tuples more than once, where the search for one sequence of each ends at its limit (GEN-13) and settles none for the result and the `requires`, or that stand in an entry whose own place is open; one width for each pack of the candidate where they have more than 1024 choices of widths; a member of a pack that more than one split can give; a condition that asks for a key of an input that the candidate's callback leaves unnamed.
+- A native candidate's `var` `endpoint<L>` for a `var` parameter is compared as L (GEN-6c, condition 5).
+- Left: a candidate that reflects one pack of its operator as two packs of its own, which only a call rejects; packs that stand in the parameters' tuples more than once, where the search for one sequence of each ends at its limit (GEN-13) and settles none for the result and the `requires`, or that stand in an entry whose own place is open; one width for each pack of the candidate where they have more than 1024 choices of widths; a member of a pack that more than one split can give; a condition that asks for a key of an input that the candidate's callback leaves unnamed.
 
 ## GEN-24
 
@@ -840,9 +842,9 @@ analyser: done
 
 ## GEN-25
 
-analyser: planned
+analyser: done
 
-- Proposed: allows a `var` or `const` modifier before a type argument of an operator requirement (`GEN-16g`) and rejects it before a constraint predicate argument or non-type (#1051).
+- Proposed rule: a `var` or `const` modifier before an argument of a law predicate rejects at the word with the local `requirement.callee`, and one before a value or a set rejects as the argument does (`requirement.operand`, GEN-16a). Tests: `var_parameters`.
 
 ## GEN-26
 

@@ -511,10 +511,13 @@ fn native_node(body: &OwnerBody) -> bool {
 
 /// FN-15: "A value function, a `const fn` or a native one, may mark a
 /// parameter `var` ... So may a value candidate of an operator (GEN-6).
-/// Its type is an ordinary value type, and no capability's (TIME-8) or
-/// `endpoint<T>` (TIME-9), which no place holds ... A temporal `fn`, a
-/// temporal candidate, and an operator declare none (`parameter.var`)".
-/// Each is reported at the `var`.
+/// Its type is an ordinary value type or `endpoint<T>`, and no
+/// capability's (TIME-8), which no place holds (`parameter.var`) ... A
+/// temporal `fn` and a temporal candidate declare none (`parameter.var`)
+/// ... An operator may mark a parameter `var` ... every candidate then
+/// marks it (GEN-6)", which the candidates' contracts check. Each is
+/// reported at the `var`. Where an endpoint may stand, `endpoint.position`
+/// says (TYPE-12).
 fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     for module in &program.modules {
         for (index, declaration) in module.declarations.iter().enumerate() {
@@ -531,11 +534,8 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
                 | DeclarationKind::NativeFunction(Role::Value)
                 | DeclarationKind::NativeImplementation(Role::Value)
                 | DeclarationKind::NativeCandidateImplementation(Role::Value) => None,
-                // "an operator gives the parameters every candidate
-                // takes, and each candidate says which of its own is
-                // `var`".
+                DeclarationKind::Operator => None,
                 kind if matches!(kind.candidate(), Some((Role::Value, _))) => None,
-                DeclarationKind::Operator => Some("an operator"),
                 kind if kind.candidate().is_some() => Some("a temporal candidate of an operator"),
                 DeclarationKind::NativeCandidateImplementation(_) => {
                     Some("a temporal candidate of an operator")
@@ -574,12 +574,11 @@ fn var_parameters(program: &Program, store: &BodyStore, diagnostics: &mut Diagno
                         module: of,
                         ..
                     } if Some(*of) == program.core() => Some("a capability"),
-                    Type::Endpoint(_) => Some("an endpoint"),
                     _ => None,
                 };
                 let message = match (declares_none, no_place) {
                     (Some(what), _) => format!(
-                        "`{}` is a `var` parameter of {what}: only a `const fn`, a native value function or a value candidate declares one",
+                        "`{}` is a `var` parameter of {what}: only a `const fn`, a native value function, an operator or a value candidate declares one",
                         parameter.name
                     ),
                     (None, Some(what)) => format!(

@@ -1,8 +1,8 @@
-file 0 SourceFile@0..1967/254 module shapes.geometry ModuleDecl@0..34/2 part="solids"@28..34
+file 0 SourceFile@0..2068/262 module shapes.geometry ModuleDecl@0..34/2 part="solids"@28..34
   use shapes.core UseDecl@35..67/3 names=["Point"@53..58, "origin"@60..66]
   use shapes.units UseDecl@68..89/2 alias="u"@88..89
-  items=[o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14, o17, o19, o20, o21] examples=[]
-  #0 SourceFile@0..1967/254 order=0
+  items=[o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10, o11, o12, o13, o14, o17, o19, o20, o21, o22] examples=[]
+  #0 SourceFile@0..2068/262 order=0
   #1 ModuleDecl@0..34/2 order=1 keyword="module"@0..6 keyword="part"@23..27 name="solids"@28..34
   #2 ModulePath@7..22/1 order=2 name="shapes"@7..13 dot="."@13..14 name="geometry"@14..22
   #3 UseDecl@35..67/3 order=3 keyword="use"@35..38 qualifier="::"@50..52
@@ -505,3 +505,18 @@ owner o21 shapes.geometry.order_marker native_function file=0 NativeFnDecl@1926.
   #1 ConfigParamList@1948..1964/2 order=251 scope=#0 open="{"@1948..1949 close="}"@1963..1964
   #2 OrderStatement@1949..1963/1 order=252 scope=#0 name="ordered"@1949..1956 colon=":"@1956..1957 keyword="false"@1958..1963
   #3 ParamList@1964..1966/1 order=253 scope=#0 open="("@1964..1965 close=")"@1965..1966
+owner o22 shapes.geometry.asks operator file=0 OperatorDecl@2027..2067/8 name="asks"@2036..2040
+  generic[0] "T"@2041..2042 generic
+  requires=n0
+n0 Apply predicate(call) ConstraintCall@2055..2067/3 open="("@2060..2061 close=")"@2066..2067
+  callee -> n1   positional -> n2 ConstraintArg@2061..2066/2
+n1 Ref lexical(again) ConstraintCall@2055..2067/3 open="("@2060..2061 close=")"@2066..2067
+n2 Ref lexical(T) NamedType@2065..2066/1
+  #0 OperatorDecl@2027..2067/8 order=254 scope=#0 keyword="operator"@2027..2035 name="asks"@2036..2040
+  #1 GenericParams@2040..2043/2 order=255 scope=#0 open="<"@2040..2041 close=">"@2042..2043
+  #2 GenericParam@2041..2042/1 order=256 scope=#0 name="T"@2041..2042
+  #3 ParamList@2043..2045/1 order=257 scope=#0 open="("@2043..2044 close=")"@2044..2045
+  #4 RequiresClause@2046..2067/4 order=258 scope=#0 wrapped=#5 keyword="requires"@2046..2054
+  #5 ConstraintCall@2055..2067/3 order=259 scope=#0 name="again"@2055..2060 open="("@2060..2061 close=")"@2066..2067
+  #6 ConstraintArg@2061..2066/2 order=260 scope=#0 wrapped=#7 modifier="var"@2061..2064
+  #7 NamedType@2065..2066/1 order=261 scope=#0 name="T"@2065..2066

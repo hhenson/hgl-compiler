@@ -268,7 +268,7 @@ impl Parser<'_> {
     /// configuration, not a block that is the operand. The cursor is just
     /// after the operator; nothing is parsed when no configuration is
     /// there.
-    fn operator_config(&mut self) {
+    pub(super) fn operator_config(&mut self) {
         if !self.at(LBrace) || self.cut() {
             return;
         }

@@ -154,6 +154,10 @@ test divisions {
     var n = 7
     n = n //{zero: .fail} 2
     assert n == 3
+    # EXPR-18, ASG-2
+    n = 7
+    n //={zero: .fail} 2
+    assert n == 3
     let whole = 7 //{zero: .error} 2
     assert is_ok(whole) && whole.value == 3
     let rest = 7 %{zero: .error} 2
