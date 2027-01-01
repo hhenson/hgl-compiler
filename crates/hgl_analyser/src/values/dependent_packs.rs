@@ -1444,6 +1444,11 @@ pub(super) fn reflected_argument(
         pack.reflected = Some(ReflectedInputs {
             fixed,
             prefix,
+            // GEN-17a: `bind` gives a pack's entries their own positions,
+            // and reads only a function that names each of its inputs.
+            numbered_by_place: actual
+                .ordinary_parameters()
+                .any(|input| input.name().is_none()),
             forwarded: actual.named_pack.as_ref().map(|pack| pack.name.clone()),
         });
     }
@@ -1734,6 +1739,168 @@ mod tests {
         PackTypes::new(&signature.generics, std::slice::from_ref(&supplied))
             .place_forwarded(&mut bound);
         assert_eq!(bound, supplied);
+    }
+
+    #[test]
+    fn a_forwarded_sequence_keeps_its_keys_in_order() {
+        // GEN-17a.2 (#5283): `total(scale: f64, values: ...f64)` has the
+        // keys `scale, 0, 1, 2`. An input with no name is numbered as in
+        // `reflect`, after the fixed inputs are taken.
+        let program = analyse_callback(
+            "module m\nconst fn relay<...Us>(g: const fn(...{Us}) -> bool) -> bool => true\n",
+        );
+        let module = program.module("m").unwrap();
+        let Detail::Callable(signature) = &module.details[module.scope["relay"][0]] else {
+            panic!("relay is not callable");
+        };
+        let name = || PackKey::Name("scale".to_string());
+        let at = PackKey::Position;
+        let real = Type::Scalar(Scalar::F64);
+        let keyed = |keys: &[PackKey]| {
+            let entries = keys.iter().map(|key| (key.clone(), real.clone()));
+            TypePackArgument::keyed(0, entries.collect())
+        };
+        let reflected = |fixed: usize, prefix: &[Option<PackKey>], numbered_by_place: bool| {
+            Some(ReflectedInputs {
+                fixed,
+                prefix: (prefix.iter().map(|key| (key.clone(), real.clone()))).collect(),
+                numbered_by_place,
+                forwarded: None,
+            })
+        };
+        let forward = |given: &TypePackArgument, mut pack: TypePackArgument| {
+            pack.forwarded_from = Some(signature.generics[0].at);
+            PackTypes::new(&signature.generics, std::slice::from_ref(given))
+                .place_forwarded(&mut pack);
+            assert_eq!(pack.types, vec![real.clone(); pack.keys.len()]);
+            pack
+        };
+
+        let mixed = [name(), at(0), at(1), at(2)];
+        // The inputs in front of the given pack, its keys, the fixed inputs
+        // of the function type that takes them, and the keys left for it.
+        let own_pack = [
+            (vec![], &mixed[..], 0, &mixed[..]),
+            (vec![Some(name())], &mixed[1..], 0, &mixed[..]),
+            (vec![], &mixed[..], 1, &mixed[1..]),
+            (vec![], &mixed[..], 2, &mixed[1..3]),
+        ];
+        let by_place = [
+            // Keys as in the second row above, but of an input with no name.
+            (vec![Some(name())], &[at(0)][..], 0, &[name(), at(1)][..]),
+            // An input with no name takes position 0.
+            (vec![None], &[at(0)][..], 0, &[at(0), at(1)][..]),
+            (vec![None], &[at(0)][..], 1, &[at(0)][..]),
+            (vec![], &[at(0), at(1)][..], 1, &[at(0)][..]),
+            // Its position counts the names left before it, not those taken.
+            (
+                vec![Some(name()), None],
+                &mixed[..0],
+                0,
+                &[name(), at(1)][..],
+            ),
+            (vec![Some(name()), None], &mixed[..0], 1, &[at(0)][..]),
+            (
+                vec![None, Some(name())],
+                &[at(0)][..],
+                0,
+                &[at(0), name(), at(2)][..],
+            ),
+            (
+                vec![None, Some(name())],
+                &[at(0)][..],
+                1,
+                &[name(), at(1)][..],
+            ),
+            (vec![None], &[name(), at(1)][..], 1, &[name(), at(1)][..]),
+            (vec![], &[name(), at(1)][..], 1, &[at(0)][..]),
+        ];
+        let rows = (own_pack.into_iter().map(|row| (false, row)))
+            .chain(by_place.into_iter().map(|row| (true, row)));
+        for (by_place, (prefix, keys, fixed, expected)) in rows {
+            let mut given = keyed(keys);
+            given.reflected = reflected(prefix.len(), &prefix, by_place);
+            let mut pack = keyed(&[]);
+            // The origin is that of the inputs given, not of the receiver.
+            pack.reflected = reflected(fixed, &[], !by_place);
+            let pack = forward(&given, pack);
+            assert_eq!(pack.keys, expected, "{prefix:?} {keys:?} {fixed}");
+            let inputs = pack.reflected.unwrap();
+            assert_eq!(inputs.prefix.len(), fixed);
+            assert_eq!(inputs.numbered_by_place, by_place);
+        }
+        // A tuple's capture has the callback's keys without its reflection.
+        // `scale, 1` is an input's place there too, also when given on again.
+        let mut first = keyed(&[]);
+        first.reflected = reflected(0, &[], false);
+        let first = forward(&keyed(&[name(), at(1)]), first);
+        assert!(first.reflected.as_ref().unwrap().numbered_by_place);
+        let mut second = keyed(&[]);
+        second.reflected = reflected(0, &[], false);
+        assert_eq!(forward(&first, second).keys, [name(), at(1)]);
+        // A pack that reflects no function takes the entries after its own.
+        for (own, keys, expected) in [
+            (&mixed[..0], &mixed[..], &mixed[..]),
+            (&mixed[..1], &mixed[1..], &mixed[..]),
+            (&mixed[..2], &mixed[1..3], &mixed[..]),
+        ] {
+            assert_eq!(forward(&keyed(keys), keyed(own)).keys, expected);
+        }
+    }
+
+    #[test]
+    fn a_forwarded_position_keeps_the_origin_of_its_input() {
+        // GEN-17a, GEN-7e (#5283): past the fixed `scale`, an input with no
+        // name and an entry of a function's own pack both have the key 0. A
+        // function type with no fixed input has the keys of a direct
+        // reflection of each.
+        let program = analyse_callback(
+            "module m
+const fn inspect<...Ps>(f: const fn(f64, ...{Ps}) -> i64) -> i64 => 1
+const fn stated(h: const fn(scale: f64, f64) -> i64) -> i64 => 1
+const fn total(scale: f64, values: ...f64) -> i64 => 1
+const fn use_it() -> i64 => inspect(total)",
+        );
+        let signature = |name: &str| {
+            let module = program.module("m").unwrap();
+            let Detail::Callable(signature) = &module.details[module.scope[name][0]] else {
+                panic!("{name} is not callable");
+            };
+            signature
+        };
+        let (template, total) = callback(&program);
+        let whole = FunctionType {
+            parameters: Vec::new(),
+            ..template.clone()
+        };
+        let real = value(total, Scalar::F64);
+        let supplied = [(None, &real), (None, &real)];
+        let own = |template| {
+            let bound = bind(&program, template, total, &supplied, &[]).unwrap();
+            bound.reflected
+        };
+        let stated = &signature("stated").parameters[0].ty;
+        let generics = &signature("inspect").generics;
+        let scale = PackKey::Name("scale".to_string());
+        for (callback, entries, direct, position) in [
+            (
+                stated,
+                reflect(template, stated),
+                reflect(&whole, stated),
+                1,
+            ),
+            (&total.ty, own(template), own(&whole), 0),
+        ] {
+            let given = reflected_argument(0, template, callback, entries);
+            assert_eq!(given.keys, [PackKey::Position(0)]);
+            let forwarding = Type::Function(Box::new(template.clone()));
+            let mut pack = reflected_argument(0, &whole, &forwarding, Vec::new());
+            pack.forwarded_from = Some(generics[0].at);
+            PackTypes::new(generics, std::slice::from_ref(&given)).place_forwarded(&mut pack);
+            assert_eq!(pack.keys, [scale.clone(), PackKey::Position(position)]);
+            let direct: Vec<_> = direct.into_iter().map(|(key, _)| key).collect();
+            assert_eq!(pack.keys, direct);
+        }
     }
 
     #[test]

@@ -231,6 +231,13 @@ const fn empty_inputs<...Us>(rest: tuple<...Us>, f: const fn(...{Us}{0}) -> i64)
 # GEN-7a.1, EXPR-7. Rebuild the tuple from the same pack in order.
 const fn rebuilt_inputs<...Us{2}>(xs: tuple<...Us>, f: const fn(...{Us}) -> i64) -> i64 =>
     check_inputs((xs[0], xs[1]), f)
+const fn rebuilt_values<...Us{2}>(f: const fn(...{Us}) -> i64, xs: ...Us) -> i64 =>
+    check_inputs((xs[0], xs[1]), f)
+
+test rebuilt_tuples {
+    assert rebuilt_inputs((1, "east"), fn(size: i64, region: str) -> i64 => size) == 1
+    assert rebuilt_values(fn(size: i64, region: str) -> i64 => size, 1, "east") == 1
+}
 
 # GEN-17a, EXPR-7. The callback still supplies the key.
 const fn need_label<...Ts>(rest: tuple<...Ts>, f: const fn(...{Ts}) -> i64) -> i64
