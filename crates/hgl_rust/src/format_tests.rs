@@ -183,9 +183,11 @@ const fn lots(x: dict<str, Lot>) -> str => convert<str>(x)
         "for (temp4, temp5) in temp3.iter().enumerate() { \
          if temp4 > 0 { temp2.push_str(\", \"); } \
          match temp5 { Some(temp5) => { temp2.push_str([\"buy\", \"sell\"][*temp5]); } \
-         None => { temp2.push_str(\"null\"); } } } temp2.push_str(\"]\"); ",
-        "temp2.push_str(\"{\"); for (temp4, (temp5, temp6)) in temp3.iter().enumerate()",
-        "match temp3.len() { 0 => \":}\", 1 => \"}\", _ => \"}\" }",
+         None => { temp2.push_str(\"null\"); } } } temp2.push_str(\"]\"); } ",
+        "if temp3.is_empty() { temp2.push_str(\"{:}\"); } else { temp2.push_str(\"{\"); \
+         for (temp4, (temp5, temp6)) in temp3.iter().enumerate() { \
+         if temp4 > 0 { temp2.push_str(\", \"); } ",
+        "temp2.push_str(\": \"); ",
         "temp2.push_str(&crate::convert(temp6.clone())?); ",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
@@ -338,6 +340,30 @@ const fn decoded(data: bytes) -> str => convert<str>(data, invalid: .fail)
     for expected in [
         r#"["less", "equivalent", "greater", "unordered"][temp3 as usize]"#,
         "hgl_value_rules::bytes::decode_utf8(&value)",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}
+
+/// FMT-5, EXPR-8, EXPR-9: every character around the parts comes from core's bodies.
+#[test]
+fn the_spelling_of_each_form_is_cores() {
+    let (text, said) = module(
+        r#"module m
+const fn members(x: set<i64>) -> str => format("{}", x)
+const fn none(x: tuple<>) -> str => format("{}", x)
+const fn one(x: tuple<i64>) -> str => format("{}", x)
+const fn two(x: tuple<i64, bool>) -> str => format("{}", x)
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for expected in [
+        r#"if temp3.is_empty() { temp2.push_str("{,}"); } else { temp2.push_str("{"); "#,
+        r#"temp2.push_str(if temp3.len() == 1 { ",}" } else { "}" }); "#,
+        r#"temp2.push_str("()"); "#,
+        r#"temp2.push_str(",)"); "#,
+        r#"temp2.push_str(", "); "#,
+        r#"temp2.push_str(")"); "#,
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }

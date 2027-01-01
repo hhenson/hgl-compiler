@@ -5,19 +5,21 @@
 //!
 //! ```text
 //! list<i64?>            Each: "[", an entry Nullable(Scalar), ", " between two, "]"
-//! dict<str, f64>        Each: "{", an entry Pair(Quoted, ": ", Scalar), .., "}" or ":}"
+//! dict<str, f64>        Each: "{", an entry Pair(Quoted, ": ", Scalar), .., "}", or "{:}"
 //! tuple<Side, Point>    Parts: "(", the part 0 Member, ", ", the part 1 Declared, ")"
 //! ```
 //!
-//! Every character that stands between the parts is here (FMT-5, EXPR-8, EXPR-9), as
-//! core's own bodies have it, so that a target spells nothing.
+//! The characters between the parts are the literals of core's bodies, which the hgraph
+//! target writes as they are (FMT-5, EXPR-8, EXPR-9). So they have one definition, in core.
+//! A body with another number of them than is known here has no plan.
 //!
 //! Core writes these conversions in HGL, and a program can declare one of its own for
 //! any type. So nothing is concluded from a type alone: the plan follows the calls of
 //! the bodies that the analyser selected, down to each part.
 
-use hgl_analyser::hir::{Body, Expr, ExprKind, walk_statements};
+use hgl_analyser::hir::{Body, Expr, ExprKind, Value, walk_statements};
 use hgl_analyser::{Detail, NamedKind, Scalar, Type};
+use hgl_diagnostics::Location;
 
 use crate::Lowered;
 use crate::code::{Call, Instance};
@@ -33,7 +35,7 @@ pub enum Text {
     /// the declaration (TYPE-7).
     Member(Type, Vec<String>),
     /// The text of the payload, or this one where there is none.
-    Nullable(Box<Text>, &'static str),
+    Nullable(Box<Text>, String),
     /// The entries of a list, a set or a dictionary, in the order that a loop visits.
     Each(Box<Each>),
     /// A tuple: its positions and what stands around them.
@@ -45,14 +47,18 @@ pub enum Text {
 /// What is written of a collection.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Each {
+    /// What is written where it has no entry.
+    pub empty: String,
     /// What stands before the first entry.
-    pub open: &'static str,
+    pub open: String,
     /// What is written of each.
     pub entry: Entry,
     /// What stands between two.
-    pub between: &'static str,
-    /// What stands at the end of none, of one and of more.
-    pub ends: [&'static str; 3],
+    pub between: String,
+    /// What stands at the end of one alone.
+    pub one: String,
+    /// What stands at the end of more.
+    pub more: String,
 }
 
 /// What is written of one entry of a collection.
@@ -61,47 +67,16 @@ pub enum Entry {
     /// An element or a member.
     Member(Box<Text>),
     /// A key, what follows it, and its value.
-    Pair(Box<Text>, &'static str, Box<Text>),
+    Pair(Box<Text>, String, Box<Text>),
 }
 
 /// A piece of the text of a tuple.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
     /// These characters.
-    Literal(&'static str),
+    Literal(String),
     /// The position with this number.
     Position(usize, Box<Text>),
-}
-
-/// FMT-5. The text of a nullable with no value.
-const NULL: &str = "null";
-/// What stands between two parts.
-const BETWEEN: &str = ", ";
-
-impl Each {
-    /// The text of a collection with a comma between two entries.
-    fn text(open: &'static str, entry: Entry, ends: [&'static str; 3]) -> Text {
-        Text::Each(Box::new(Self {
-            open,
-            entry,
-            between: BETWEEN,
-            ends,
-        }))
-    }
-}
-
-/// EXPR-8. A tuple of `positions`. One alone keeps its comma.
-fn tuple(positions: Vec<Text>) -> Text {
-    let end = if positions.len() == 1 { ",)" } else { ")" };
-    let mut parts = vec![Part::Literal("(")];
-    for (nth, position) in positions.into_iter().enumerate() {
-        if nth > 0 {
-            parts.push(Part::Literal(BETWEEN));
-        }
-        parts.push(Part::Position(nth, Box::new(position)));
-    }
-    parts.push(Part::Literal(end));
-    Text::Parts(parts)
 }
 
 /// The function that gives the text of a value.
@@ -125,6 +100,18 @@ const MEMBER: &str = "collection_text_member";
 const NULLABLE: &str = "collection_text_nullable";
 /// What the names of all of them begin with.
 const PARTS: &str = "collection_text_";
+/// The ones that put the parts of a set and those of a dictionary together.
+const SET: &str = "collection_text_set_parts";
+const DICT: &str = "collection_text_dict_parts";
+
+/// The texts that a body of core's writes itself.
+#[derive(Default)]
+struct Spelling {
+    /// Those that it joins to others, in the order written.
+    texts: Vec<String>,
+    /// What its `join` puts between two parts.
+    between: Option<String>,
+}
 
 /// How `call`, a conversion to text of a value of `ty`, writes it.
 pub fn of_call(lowered: &Lowered, call: &Call, ty: &Type) -> Planned {
@@ -161,22 +148,26 @@ impl<'a> Reader<'a> {
             match ty {
                 Type::List { element, .. } => {
                     let entry = Entry::Member(Box::new(self.part(body, element)?));
-                    return Ok(Each::text("[", entry, ["]"; 3]));
+                    let text = list(self.spelling(body), entry);
+                    return text.ok_or_else(unplanned);
                 }
-                // EXPR-9. The comma tells `{1,}` and `{,}` from a block, and the colon
-                // `{:}` from a set.
                 Type::Set(member) => {
                     let entry = Entry::Member(Box::new(self.part(body, member)?));
-                    return Ok(Each::text("{", entry, [",}", ",}", "}"]));
+                    let text = self.helper(body, SET).and_then(|by| set(by, entry));
+                    return text.ok_or_else(unplanned);
                 }
                 Type::Dict { key, value } => {
                     let (key, value) = (self.part(body, key)?, self.part(body, value)?);
-                    let entry = Entry::Pair(Box::new(key), ": ", Box::new(value));
-                    return Ok(Each::text("{", entry, [":}", "}", "}"]));
+                    let text = self.helper(body, DICT).and_then(|by| {
+                        let [between] = <[String; 1]>::try_from(self.spelling(body).texts).ok()?;
+                        dict(by, Entry::Pair(Box::new(key), between, Box::new(value)))
+                    });
+                    return text.ok_or_else(unplanned);
                 }
                 Type::Tuple(positions) => {
                     let parts = positions.iter().map(|ty| self.part(body, ty));
-                    return Ok(tuple(parts.collect::<Result<_, _>>()?));
+                    let parts = parts.collect::<Result<_, _>>()?;
+                    return tuple(self.spelling(body), parts).ok_or_else(unplanned);
                 }
                 Type::Nullable(payload) => {
                     let inner = find(body, |expr| {
@@ -184,7 +175,8 @@ impl<'a> Reader<'a> {
                     });
                     let inner = inner.ok_or_else(unplanned)?;
                     let text = self.conversion(&inner, payload)?;
-                    return Ok(Text::Nullable(Box::new(text), NULL));
+                    let none = self.null(body).ok_or_else(unplanned)?;
+                    return Ok(Text::Nullable(Box::new(text), none));
                 }
                 _ => {}
             }
@@ -194,6 +186,44 @@ impl<'a> Reader<'a> {
             declaration,
             instance,
         })))
+    }
+
+    /// The texts that `body` writes itself.
+    fn spelling(&self, body: &Body) -> Spelling {
+        let mut found = Spelling::default();
+        let mut separators = Vec::new();
+        walk_statements(&body.statements, &mut |expr| {
+            if self.core_name(expr) == Some("join")
+                && let ExprKind::Call { arguments, .. } = &expr.kind
+            {
+                let given = arguments.iter().filter_map(|of| literal(&of.value));
+                separators.extend(given.map(|(text, at)| (text.clone(), at)));
+            }
+            // A call is visited before its arguments.
+            if let Some((text, at)) = literal(expr)
+                && !separators.iter().any(|(_, separator)| *separator == at)
+            {
+                found.texts.push(text.clone());
+            }
+        });
+        found.between = separators.into_iter().next().map(|(text, _)| text);
+        found
+    }
+
+    /// The texts of the function `name` of core that `body` gives its parts to.
+    fn helper(&self, body: &Body, name: &str) -> Option<Spelling> {
+        let call = find(body, |expr| self.core_name(expr) == Some(name))?;
+        let ExprKind::Call { callee, .. } = &call.kind else {
+            return None;
+        };
+        let body = self.body(callee.declaration()?, self.instance(&call)?)?;
+        Some(self.spelling(body))
+    }
+
+    /// FMT-5. What `body`, which writes a nullable, writes where that has no value.
+    fn null(&self, body: &Body) -> Option<String> {
+        let [none] = <[String; 1]>::try_from(self.spelling(body).texts).ok()?;
+        Some(none)
     }
 
     /// A value of `ty` by core's native conversion.
@@ -253,7 +283,8 @@ impl<'a> Reader<'a> {
         let next = next.ok_or_else(unplanned)?;
         match ty {
             Type::Nullable(payload) if self.core_name(call) == Some(NULLABLE) => {
-                Ok(Text::Nullable(Box::new(self.shown(&next, payload)?), NULL))
+                let none = self.null(body).ok_or_else(unplanned)?;
+                Ok(Text::Nullable(Box::new(self.shown(&next, payload)?), none))
             }
             _ => self.shown(&next, ty),
         }
@@ -305,6 +336,77 @@ impl<'a> Reader<'a> {
         let program = self.lowered.program;
         (program.core() == Some(module))
             .then(|| program.modules[module].declarations[index].name.as_str())
+    }
+}
+
+/// `"[" + join(parts) + "]"`
+fn list(by: Spelling, entry: Entry) -> Option<Text> {
+    let [open, end] = <[String; 2]>::try_from(by.texts).ok()?;
+    Some(Text::Each(Box::new(Each {
+        empty: format!("{open}{end}"),
+        open,
+        entry,
+        between: by.between?,
+        one: end.clone(),
+        more: end,
+    })))
+}
+
+/// EXPR-9. `"{" + join(parts)`, and then `"}"` of more than one and `",}"` of any other.
+fn set(by: Spelling, entry: Entry) -> Option<Text> {
+    let [open, more, one] = <[String; 3]>::try_from(by.texts).ok()?;
+    Some(Text::Each(Box::new(Each {
+        empty: format!("{open}{one}"),
+        open,
+        entry,
+        between: by.between?,
+        one,
+        more,
+    })))
+}
+
+/// EXPR-9. `"{" + join(parts) + "}"`, and `"{:}"` of none.
+fn dict(by: Spelling, entry: Entry) -> Option<Text> {
+    let [open, end, empty] = <[String; 3]>::try_from(by.texts).ok()?;
+    Some(Text::Each(Box::new(Each {
+        empty,
+        open,
+        entry,
+        between: by.between?,
+        one: end.clone(),
+        more: end,
+    })))
+}
+
+/// EXPR-8. A tuple of `positions`: one text for none, and else what stands around them.
+/// One alone is written with no `join`, and keeps its comma.
+fn tuple(by: Spelling, positions: Vec<Text>) -> Option<Text> {
+    if positions.is_empty() {
+        let [all] = <[String; 1]>::try_from(by.texts).ok()?;
+        return Some(Text::Parts(vec![Part::Literal(all)]));
+    }
+    let [open, end] = <[String; 2]>::try_from(by.texts).ok()?;
+    let between = if positions.len() > 1 {
+        by.between?
+    } else {
+        String::new()
+    };
+    let mut parts = vec![Part::Literal(open)];
+    for (nth, position) in positions.into_iter().enumerate() {
+        if nth > 0 {
+            parts.push(Part::Literal(between.clone()));
+        }
+        parts.push(Part::Position(nth, Box::new(position)));
+    }
+    parts.push(Part::Literal(end));
+    Some(Text::Parts(parts))
+}
+
+/// The text that `expr` is a literal of, and where it is written.
+fn literal(expr: &Expr) -> Option<(&String, Location)> {
+    match expr.kind.placed_literal() {
+        Some(Value::Str(text)) => Some((text, expr.at)),
+        _ => None,
     }
 }
 

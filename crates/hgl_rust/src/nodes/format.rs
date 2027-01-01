@@ -19,6 +19,7 @@ use super::Writer;
 use super::texts::{OUTPUT, Spot};
 use crate::composites::member;
 use crate::graphs::scalar_type;
+use crate::program::place;
 
 /// The time of the cycle in the code of a node, in microseconds (FMT-9). No local of
 /// HGL has the name.
@@ -68,7 +69,13 @@ impl Writer<'_> {
         let wall_time = temporary(plan.arguments.len());
         let reads = |part: &FormatPart| matches!(part, FormatPart::Clock { name, .. } if name == "wall_time");
         if plan.parts.iter().any(reads) {
-            let _ = write!(text, "let {wall_time} = {OUTPUT}::wall_time(); ");
+            // TYPE-2. A clock outside the years of a datetime fails the text.
+            self.piece.fails = true;
+            let at = place(self.lowered, self.module, at);
+            let _ = write!(
+                text,
+                "let {wall_time} = {OUTPUT}::wall_time().map_err(|fault| crate::failed(fault, {at}))?; "
+            );
         }
         text.push_str("let mut temp2 = ::std::string::String::new(); ");
         for part in &plan.parts {

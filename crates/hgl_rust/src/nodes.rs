@@ -33,6 +33,9 @@ pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
 pub(crate) use texts::{OUTPUT, stream};
 
+/// The most settings that a key of a shared call holds, where one is a text.
+const KEYED_SETTINGS: usize = 12;
+
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
     repr::Repr::of(program, ty).map(|repr| repr.text())
@@ -90,9 +93,8 @@ pub(crate) fn write(
         parameters[local] = format!("{name}: {ty}");
         settings.push((local, ty));
     }
-    let texts = settings.iter().any(|(_, ty)| *ty == STR);
-    // Rust compares tuples of up to twelve values.
-    if texts && settings.len() > 12 {
+    let key = writer.shared(&settings);
+    if key.is_some() && settings.len() > KEYED_SETTINGS {
         writer.decline(
             node.at,
             "a node with a text among more than twelve settings",
@@ -231,17 +233,6 @@ pub(crate) fn write(
     };
     let parameters = parameters.join(", ");
     let endpoints = endpoints.join(", ");
-    let setting_bits: Vec<_> = settings
-        .iter()
-        .map(|&(local, ty)| {
-            let name = &writer.locals[local];
-            if ty == STR {
-                format!("{name}.clone()")
-            } else {
-                format!("Wiring::setting_bits({name})")
-            }
-        })
-        .collect();
     let _ = writeln!(
         text,
         "#[allow(unused_parens, unused_braces{lint})]\n{visibility}fn {function}({parameters}){result} {{\n    stored! {{ struct {piece_type} {{{}}} }}",
@@ -308,15 +299,17 @@ pub(crate) fn write(
         );
     }
     text.push_str(&body);
-    let mut wired = if texts {
-        // FN-3. A text has no bits to compare, so the key holds it. The function is
-        // told apart by its name, of which a crate has one.
-        let key = tuple(setting_bits.into_iter());
+    let mut wired = if let Some(key) = key {
+        // The function is told apart by its name, of which a crate has one.
         format!(
-            "{{ let settings_key = {key}; wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_names}, [{endpoints}], settings_key) }}"
+            "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_names}, [{endpoints}], settings_key) }}"
         )
     } else {
-        let bits = setting_bits.join(", ");
+        let bits = settings.iter().map(|&(local, _)| {
+            let name = &writer.locals[local];
+            format!("Wiring::setting_bits({name})")
+        });
+        let bits = bits.collect::<Vec<_>>().join(", ");
         format!(
             "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{bits}])"
         )
@@ -493,6 +486,22 @@ impl Writer<'_> {
              fn start(&mut self, temp1: &Self::Consts, _: &mut Cx<'_>) -> Result<(), Fault> {{\n\
              {given}{body}            Ok(())\n        }}\n\n"
         )
+    }
+
+    /// FN-3. The fields of the key that two equal calls share, where a setting is a text.
+    /// `None` where the bits of the settings are enough.
+    fn shared(&self, settings: &[(LocalId, &str)]) -> Option<String> {
+        settings.iter().any(|(_, ty)| *ty == STR).then(|| {
+            let mut key = String::new();
+            for &(local, ty) in settings {
+                let name = &self.locals[local];
+                let _ = match ty {
+                    STR => write!(key, "{name}.clone(), "),
+                    _ => write!(key, "Wiring::setting_bits({name}), "),
+                };
+            }
+            key
+        })
     }
 
     /// The hooks that only a source has so far (`sources`).

@@ -168,19 +168,19 @@ impl Writer<'_> {
                 ("(temp5, temp6)", format!("{key}{}{held}", added(between)))
             }
         };
-        let [none, one, more] = each.ends;
-        let end = if none == one && one == more {
+        let (one, more) = (&each.one, &each.more);
+        let end = if one == more {
             added(more)
         } else {
-            format!(
-                "temp2.push_str(match {place}.len() {{ 0 => {none:?}, 1 => {one:?}, _ => {more:?} }}); "
-            )
+            format!("temp2.push_str(if {place}.len() == 1 {{ {one:?} }} else {{ {more:?} }}); ")
         };
         format!(
-            "{}for (temp4, {binds}) in {place}.iter().enumerate() {{ \
-             if temp4 > 0 {{ {}}} {entry}}} {end}",
-            added(each.open),
-            added(each.between)
+            "if {place}.is_empty() {{ {}}} else {{ {}\
+             for (temp4, {binds}) in {place}.iter().enumerate() {{ \
+             if temp4 > 0 {{ {}}} {entry}}} {end}}} ",
+            added(&each.empty),
+            added(&each.open),
+            added(&each.between)
         )
     }
 

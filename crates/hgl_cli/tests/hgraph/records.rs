@@ -317,14 +317,41 @@ fn lines_on_the_sdk() {
     let file = write(&root, "lines.hgl", &source);
     let kept = root.join("build");
     let kept_at = argument(&kept);
-    let arguments = ["test", &file, "--target", "hgraph", "--keep", &kept_at];
-    let output = hgl_in(&arguments, &[], &[]);
+    let report = root.join("report.json");
+    let report_at = argument(&report);
+    let output = hgl_in(
+        &[
+            "test",
+            &file,
+            "--target",
+            "hgraph",
+            "--keep",
+            &kept_at,
+            "--results-json",
+            &report_at,
+        ],
+        &[],
+        &[],
+    );
     let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "{said}");
-    for (line, number) in source.lines().zip(1..) {
-        if line.contains("# fails here") {
-            assert!(said.contains(&format!("lines.hgl:{number}\n")), "{said}");
-        }
+    // ERR-17. Each test has its own failure, at the line that is marked for it.
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
+    let marked = source.lines().zip(1..);
+    let lines: Vec<_> = marked
+        .filter(|(line, _)| line.contains("# fails here"))
+        .map(|(_, number)| number)
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for (name, line) in ["unread", "unconverted"].into_iter().zip(lines) {
+        let case = cases.iter().find(|case| case["name"] == name).unwrap();
+        let reason = case["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("convert.invalid")
+                && reason.ends_with(&format!("raised at {file}:{line}")),
+            "{name}: {reason}"
+        );
     }
     let results = root.join("results");
     let output = super::formatting::run_test_case(&kept, &results, "demo.lines", "streams");

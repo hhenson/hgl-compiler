@@ -152,5 +152,5 @@ hgraph: partial
 
 hgl-rust: partial
 
-- `{wall_time}` reads the process clock, once for all its places. `{engine_time}` is the time of the cycle, in a lifted call and in Core's graph candidate. A marked place writes the tick prefix.
+- `{wall_time}` reads the process clock, once for all its places. A clock outside the years of a datetime fails the text with `numeric.out_of_range` (TYPE-2). `{engine_time}` is the time of the cycle, in a lifted call and in Core's graph candidate. A marked place writes the tick prefix.
 - Left: `{engine_time}` in a call with no connection.
