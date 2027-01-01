@@ -39,6 +39,7 @@ use super::Emitter;
 use super::expectations::Guard;
 use super::forms::Family;
 use super::names;
+use super::passed::Passed;
 use super::scheduling::{DROPPED_WAKES, DatedWakes, dated_wakes, drop_log};
 use super::statements::Scope;
 use super::values::INDENT;
@@ -2124,21 +2125,23 @@ impl Emitter<'_> {
                 .is_some_and(|context| context.marks_invalidation)
     }
 
-    /// TIME-7: only the runtime knows whether the child has a delta to admit.
-    pub(super) fn pass_on(&self, view: &str, at: &str, observed: Option<&str>) -> String {
+    /// TIME-7: only the runtime knows whether the endpoint has a delta to admit.
+    pub(super) fn pass_on(&self, passed: &Passed, at: &str) -> String {
         let mark = if self.marks_invalidation() {
             format!(", &{INVALIDATED}")
-        } else if observed.is_some() {
+        } else if passed.taking.is_some() {
             ", nullptr".into()
         } else {
             String::new()
         };
-        let taking = observed.map_or_else(String::new, |observed| {
-            format!(", ::{}::fn_taking({observed})", runtime::NAMESPACE)
-        });
+        let taking = passed
+            .taking
+            .as_ref()
+            .map_or_else(String::new, |taking| format!(", {taking}"));
         format!(
-            "::{}::pass_on({OUT}, {view}, {at}{mark}{taking});",
-            runtime::NAMESPACE
+            "::{}::pass_on({OUT}, {}, {at}{mark}{taking});",
+            runtime::NAMESPACE,
+            passed.view
         )
     }
 

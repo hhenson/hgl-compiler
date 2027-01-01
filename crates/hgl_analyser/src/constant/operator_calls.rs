@@ -306,10 +306,12 @@ impl Candidates {
     /// OPS-12: before selection, only the absence of user candidates
     /// establishes that a comparison must use core.
     pub(super) fn has_user_comparison(&self, program: &Program, name: BinaryOperator) -> bool {
-        comparison_operators(program, name, name == BinaryOperator::Equal).any(|operator| {
-            self.of(program, operator)
-                .iter()
-                .any(|id| id.0 != operator.0)
+        program.comparisons.declared(self.view, name, || {
+            comparison_operators(program, name, name == BinaryOperator::Equal).any(|operator| {
+                self.of(program, operator)
+                    .iter()
+                    .any(|id| id.0 != operator.0)
+            })
         })
     }
 

@@ -674,6 +674,27 @@ impl Type {
         }
     }
 
+    /// TIME-7: True where an input of this type is passed on as the delta it
+    /// received: one that has children, membership or arrivals, or the
+    /// nullable of such a type (TYPE-9, TYPE-11). Any other publishes whole.
+    pub fn passes_delta(&self) -> bool {
+        let held = match self {
+            Type::Nullable(held) => held,
+            ty => ty,
+        };
+        matches!(
+            held,
+            Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } | Type::Tuple(_)
+                | Type::List { .. }
+                | Type::Dict { .. }
+                | Type::Set(_)
+                | Type::RollingWindow { .. }
+        )
+    }
+
     /// True when `test` holds of this type or of a type inside it, at
     /// any depth: an element, a key, a value, a cell, a generic
     /// argument. `constant` is asked of each constant inside it: a

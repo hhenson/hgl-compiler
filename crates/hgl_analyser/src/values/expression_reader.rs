@@ -31,6 +31,13 @@ use easy_ext::ext;
 use hgl_diagnostics::{Category, Location};
 use std::borrow::Cow;
 
+#[cfg(test)]
+thread_local! {
+    /// How many expressions were read from their source, each time one is read
+    /// again too, on this test thread.
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<'a> Typer<'a> {
     /// Read an expression whose control-flow context may discard its result.
     pub(super) fn expression_in_flow(
@@ -137,6 +144,8 @@ impl<'a> Typer<'a> {
         value_use: ValueUse,
         fit: ExpressionFit,
     ) -> (Expr, Use) {
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
         let shape = if self.modes.reporting_default_slots() {
             super::reports::open_shape(node.view(), expected)
         } else {

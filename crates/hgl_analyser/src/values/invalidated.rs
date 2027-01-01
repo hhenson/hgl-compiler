@@ -1295,20 +1295,10 @@ impl Handler<'_> {
         let Some(input) = self.endpoint(value) else {
             return false;
         };
-        let relayed = matches!(
-            not_null(&input),
-            Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            } | Type::Tuple(_)
-                | Type::List { .. }
-                | Type::Dict { .. }
-                | Type::Set(_)
-                | Type::RollingWindow { .. }
-        );
         // GEN-7q.5: decide eligibility before substituting T. An input
         // declared as T may pass on even when this instance gives it i64.
-        (relayed || unsettled(not_null(&input))) && (self.node.relay_matches)(input, place)
+        (input.passes_delta() || unsettled(not_null(&input)))
+            && (self.node.relay_matches)(input, place)
     }
 }
 
