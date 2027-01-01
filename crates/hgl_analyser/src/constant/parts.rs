@@ -20,6 +20,9 @@
 //! computes, which has no value here. The octets of a `bytes` are worked
 //! out where it is core's `convert` of a constant `str`, or such joined
 //! with `+` ([`octets`]).
+//!
+//! An operand of a `requires` may also read an entry of a list or a tuple
+//! written in place ([`entry_of_literal`]).
 
 use crate::constant::ConstantSubstitution;
 use easy_ext::ext;
@@ -323,6 +326,11 @@ pub(super) fn work_out(root: At, scope: &Scope) {
 /// constants is worked out once. So is one in an instance that names
 /// nothing the instance gives.
 pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    // Its type is that of the values it is given, and not a declared one, so
+    // it is not kept.
+    if reads_a_required_literal(at) {
+        return entry_of_literal(at, scope);
+    }
     let constants = scope.constants;
     let key = (at.owner, at.used);
     if (!scope.arguments.is_empty() || !scope.type_packs.is_empty())
@@ -350,6 +358,74 @@ pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let read = read_part(at, scope);
     constants.parts.borrow_mut().insert(key, read.clone());
     read
+}
+
+/// True where `at` reads an entry of a list or a tuple written in place, in a
+/// `requires`: `k == [low, high][m]`. GEN-3 compares constants there, and
+/// EXPR-7 reads the entry. FN-1 admits no such base in the argument of a
+/// `const` parameter, so it stays no constant anywhere else.
+fn reads_a_required_literal(at: At) -> bool {
+    let mut base = at;
+    while reads_a_part(base) {
+        let Some(input) = operand(base, Operand::Base) else {
+            return false;
+        };
+        base = base.to(walk::ungrouped(base.body, input.value));
+    }
+    matches!(
+        base.form(),
+        WrittenForm::Sequence | WrittenForm::Tuple | WrittenForm::SequencePair
+    ) && at.body.parents.root(at.used.term) == Some(Slot::Requires)
+}
+
+/// What the read `at` of [`reads_a_required_literal`] comes to, or the
+/// literal itself where `at` is that. An index or an element that names a
+/// generic parameter with no argument yet keeps the read (GEN-3c).
+fn entry_of_literal(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    let Some((base, step)) = step(at, scope)? else {
+        return value(at, None, scope);
+    };
+    let of = entry_of_literal(base, scope)?;
+    let Step::Entry(key) = step else {
+        return Err(Fault::NotConstant);
+    };
+    if !index(&key) {
+        return Err(Fault::NotConstant);
+    }
+    let ty = match (of.ty(), &key.value) {
+        (Some(Type::List { element, .. }), _) => Some(&**element),
+        // EXPR-7: a tuple's index selects the element's type.
+        (Some(Type::Tuple(types)), ConstantValue::Int(index)) => {
+            position(*index, types.len()).map(|index| &types[index])
+        }
+        _ => None,
+    };
+    let ty = ty
+        .filter(|ty| !super::partly_unknown(ty))
+        .ok_or(Fault::NotConstant)?
+        .clone();
+    // ERR-9: the list and the index are evaluated before the read, which
+    // fails outside the list.
+    if of.failed || key.failed || matches!(of.value.entry(&key.value), Selected::Outside) {
+        return Ok(Typed {
+            failed: true,
+            ..Typed::unevaluated(Some(ty))
+        });
+    }
+    let projection = ProjectionType {
+        nullable: matches!(ty, Type::Nullable(_)),
+        boxed: ty.is_any_box(),
+        dictionary: None,
+    };
+    let read = ConstantValue::entry_of(&of.value, &key.value, projection);
+    if matches!(read, ConstantValue::Unevaluated) {
+        return Err(Fault::NotConstant);
+    }
+    // LEX-12: as for a part of a named constant.
+    let needs_offset = key.needs_offset || of.needs_offset && !super::worked_out(&read);
+    let mut read = Typed::of(read, Some(ty));
+    read.needs_offset |= needs_offset;
+    Ok(read)
 }
 
 /// True where the expression `at` names a parameter or another local.

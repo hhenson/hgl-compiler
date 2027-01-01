@@ -164,6 +164,67 @@ fn a_callback_pack_leaves_an_unstated_law_and_its_dependent_unresolved() {
     }
 }
 
+/// GEN-3c, GEN-10b: a stated law and the `m` that the callback's pack
+/// supplies give `k` its value, whichever conjunct is written first and
+/// whether or not the call's place is known (#3891).
+#[test]
+fn a_callback_pack_and_a_stated_law_supply_a_dependent_value() {
+    let any = "any T in types(Ts) { T == Box<m> }";
+    for (value, expected) in [
+        ("[law][m]", true),
+        ("[!law, law][m]", false),
+        ("([!law, law])[m - 1]", true),
+        ("[[!law], [law]][m][0]", false),
+    ] {
+        for requires in [
+            format!("{any} && k == {value}"),
+            format!("{value} == k && {any}"),
+        ] {
+            let source = format!(
+                "struct Box<const m: i64> {{ x: i64 }}\n\
+                 const fn tell<U>(a: U, b: U) -> i64 => 1\n\
+                 const fn h(x: Box<0>) -> i64 => 1\n\
+                 const fn f<const m: i64, const law: bool = associative(op), const k: bool, ...Ts>(op: const fn(i64, i64) -> i64, g: const fn(...{{Ts}}) -> i64) -> i64 requires {requires} => 1\n\
+                 const fn known(op: const fn(i64, i64) -> i64) -> i64 => f{{law: true}}(op, h)\n\
+                 const fn late(op: const fn(i64, i64) -> i64) -> i64 => tell(f{{law: true}}(op, h), 1)\n"
+            );
+            let checked = module(&source);
+            assert!(checked.findings.is_empty(), "{source}: {}", checked.report);
+            for caller in ["known", "late"] {
+                assert_eq!(
+                    flags(&checked, body(&checked, caller), "f"),
+                    [true, expected],
+                    "{caller}: {source}"
+                );
+            }
+        }
+    }
+}
+
+/// GEN-3, GEN-3c, EXPR-7: an entry of a list or a tuple written in a
+/// `requires` binds and tests with no callback too. One outside the list
+/// offers nothing (#3891).
+#[test]
+fn an_entry_of_a_written_list_binds_and_tests() {
+    let source = "const fn f<const m: i64, const k: i64>() -> i64 requires k == [7, 9][m] => k\n\
+         const fn g<const k: i64>() -> i64 requires k == (true, 5)[1] => k\n\
+         const fn bound() -> i64 => f<0>() + f<1>() + f<-1>() + g()\n\
+         const fn given() -> i64 => f<1, 9>() + g<5>()\n";
+    let checked = module(source);
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (call, code) in [
+        ("f<1, 7>()", "constraint/requires.unmet"),
+        ("g<1>()", "constraint/requires.unmet"),
+        ("f<2>()", "type/generic.unresolved"),
+    ] {
+        let checked = module(&format!("{source}const fn refused() -> i64 => {call}\n"));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, [code], "{call}: {}", checked.report);
+    }
+}
+
 /// Checks the unresolved names in declaration order and the note for the law default.
 fn check_unresolved_law_and_dependent(source: &str, names: &str) {
     let checked = module(source);
