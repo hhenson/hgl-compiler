@@ -188,7 +188,10 @@ mod tests {
         let mut slab = Slab::new(Arc::new(layout));
         for slot in 0..frames {
             let made = slab.start(slot, 1, |start| {
-                start.make(value, 0);
+                // A later frame is a copy of the first, with this value in it.
+                if !start.copied() {
+                    start.make(value, 0);
+                }
                 Ok::<_, ()>(())
             });
             made.unwrap();
