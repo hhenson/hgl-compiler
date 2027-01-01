@@ -453,11 +453,11 @@ all of it. No two of the records and lists may be one file, also through a
 symbolic or hard link or by names that differ only in case. `--write-expected`
 writes only a regular file inside the root that is no source of the pack, or
 makes a new one there that neither becomes one nor gives one, as by a link from
-the sources that leads somewhere once the file and its directories are there.
+the sources that leads to a source once the file and its directories are there.
 Outside the directories of the sources it can have any name, also `*.hgl`. It
-follows a link, and refuses one by a directory that is not there. It checks this before the run, and again
-under the lock. It makes every new file beside its place before it replaces the
-first, each by a rename. A file keeps its permissions, and a link to one stays.
+follows a link, and refuses one by or to a directory that is not there. It
+checks this before the run, and again under the lock. It makes every new file
+beside its place before it replaces the first, each by a rename. A file keeps its permissions, and a link to one stays.
 If a file cannot be replaced, the command puts those before it back. For one
 that it cannot put back, it names the copy of the old file, which it keeps. So
 each file is whole at any time, but the files together are not one step: a

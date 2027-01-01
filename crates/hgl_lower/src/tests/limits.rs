@@ -2,7 +2,7 @@
 
 use hgl_diagnostics::Diagnostics;
 
-use super::{LIMITS, PASSES, program};
+use super::{LIMITS, PASSES, program, two_applications};
 use crate::limits::check;
 use crate::{Limits, Lowered};
 
@@ -31,14 +31,7 @@ fn the_default_limits() {
 /// application too, and the older entry gives the same value.
 #[test]
 fn lowering_keeps_the_limits_it_is_given() {
-    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n";
-    let app = |name: &str, by: i64| {
-        format!(
-            "application {name}\nuse lib::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => base\neval g()\n"
-        )
-    };
-    let (p, q) = (app("p", 1), app("q", 7));
-    let source = program(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    let source = two_applications();
     let limits = Limits {
         callable: LIMITS,
         returning_passes: PASSES + 1,

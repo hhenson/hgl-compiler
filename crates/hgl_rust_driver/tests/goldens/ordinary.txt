@@ -22,3 +22,5 @@ cell 0 7
 cell 1 10
 ended
 passed
+test demo.ordinary_values::constants_are_compared_when_compiled
+passed

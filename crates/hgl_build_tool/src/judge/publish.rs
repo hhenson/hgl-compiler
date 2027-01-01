@@ -17,12 +17,12 @@ use tempfile::{NamedTempFile, PersistError};
 
 use super::Read;
 use crate::Result;
-use crate::core_gate::{Sources, names_source};
+use crate::core_gate::{Sources, names_source, sources};
 
 /// The file that `path` names, through its links. The end of the path, or of
-/// what a link names, need not be there yet. A directory that a `..` leaves
-/// does: without it the system opens no such path, and what is left once both
-/// names are dropped is another file.
+/// what a link names, need not be there yet. A directory does that a `..`
+/// leaves or that a last `/` or `.` asks for: without it the system opens no
+/// such path, and what is left once those are dropped names another file.
 pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
     resolved_with(path, |_| false)
 }
@@ -33,13 +33,23 @@ fn resolved_with(path: &Path, made: impl Fn(&Path) -> bool) -> io::Result<PathBu
     resolve_path(path, |part| match part.symlink_metadata() {
         Ok(found) if found.is_symlink() => part.read_link().map(Some),
         Ok(_) => Ok(None),
-        // A path that ends with `..` has no file name, and its parent is the
-        // directory that the `..` leaves.
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound
-                && (part.file_name().is_some() || part.parent().is_some_and(&made)) =>
-        {
-            Ok(None)
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let directory = match part.file_name() {
+                // `file_name` skips a last `/` or `.`, which the text has.
+                Some(name) => {
+                    let text = part.as_os_str().as_encoded_bytes();
+                    if text.ends_with(name.as_encoded_bytes()) {
+                        return Ok(None);
+                    }
+                    Some(part)
+                }
+                // It ends with `..`, which leaves its parent.
+                None => part.parent(),
+            };
+            match directory.is_some_and(&made) {
+                true => Ok(None),
+                false => Err(error),
+            }
         }
         Err(error) => Err(error),
     })
@@ -97,8 +107,9 @@ pub(super) fn inside(root: &Path, path: &Path) -> Read<PathBuf> {
 
 /// The places to write `files` to, for [`publish`]: what each names through its
 /// links. Refuses one unless it is a regular file, or none yet, inside `root`.
-/// It may be none of `sources`, nor give a new one: see [`gives_source`].
-pub(super) fn writable(root: &Path, files: &[PathBuf], sources: &Sources) -> Read<Vec<PathBuf>> {
+/// It may be none of the sources `known`, nor give a new one: see
+/// [`gives_none`].
+pub(super) fn writable(root: &Path, files: &[PathBuf], known: &Sources) -> Read<Vec<PathBuf>> {
     let at = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
     let mut places = Vec::new();
     let mut present = Vec::new();
@@ -114,7 +125,7 @@ pub(super) fn writable(root: &Path, files: &[PathBuf], sources: &Sources) -> Rea
         }
         places.push(found);
     }
-    for SourcePath { path: source, .. } in &sources.files {
+    for SourcePath { path: source, .. } in &known.files {
         let found = identity(source)?;
         let same = |(one, _): &&(Handle, &PathBuf)| found.as_ref() == Some(one);
         if let Some((_, file)) = present.iter().find(same) {
@@ -125,44 +136,61 @@ pub(super) fn writable(root: &Path, files: &[PathBuf], sources: &Sources) -> Rea
             ));
         }
     }
-    if let Some(at) = gives_source(&places, sources)? {
-        return Err(format!(
-            "{} would become a source or give one",
-            files[at].display()
-        ));
-    }
+    gives_none(&places, known, &mut Vec::new())?;
     Ok(places)
 }
 
-/// The first of `places` that gives `sources` a new one once it is written, if
-/// one does: by its own name in a directory of theirs, or by a link to nothing
-/// that leads to a source or a directory from then on. [`publish`] also makes
-/// the directories on the way to a place, and a link can go by one of those.
-fn gives_source(places: &[PathBuf], sources: &Sources) -> Read<Option<usize>> {
+/// Refuses `places` that add to the sources `known` once they are written: by
+/// the name of one in a directory of theirs, or by a link to nothing that leads
+/// to a source from then on. [`publish`] also makes the directories on the way
+/// to a place, and a link can go by one of those, to a directory too. That one
+/// is then walked as the sources are. `route` has the directories that are
+/// being walked so: a link back to one would be a loop, which ends each run.
+fn gives_none(places: &[PathBuf], known: &Sources, route: &mut Vec<PathBuf>) -> Read<()> {
+    let refused = |path: &Path| Err(format!("{} would become a source", path.display()));
     // Names that differ only in case can be one file, as in `distinct`.
     let folded = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
     let within = |place: &Path, directory: &Path| {
         let (place, directory) = (folded(place), folded(directory));
         place != directory && place.starts_with(directory)
     };
-    let mut trees = Vec::new();
-    for tree in &sources.trees {
-        trees.push(resolved(tree).map_err(|error| format!("{}: {error}", tree.display()))?);
+    let source_in = |directory: &Path| {
+        let mut named = places.iter().filter(|place| names_source(place));
+        named.find(|place| within(place, directory))
+    };
+    for tree in &known.trees {
+        let tree = resolved(tree).map_err(|error| format!("{}: {error}", tree.display()))?;
+        if let Some(place) = source_in(&tree) {
+            return refused(place);
+        }
     }
     let made = |directory: &Path| places.iter().any(|place| within(place, directory));
-    // A link that still leads nowhere gives nothing.
-    let ends = sources.dangling.iter();
-    let ends = ends.filter_map(|link| Some((link, resolved_with(link, made).ok()?)));
-    let ends: Vec<_> = ends.collect();
-    Ok(places.iter().position(|place| {
-        let named = names_source(place);
-        let in_tree = named && trees.iter().any(|tree| within(place, tree));
-        in_tree
-            || ends.iter().any(|(link, end)| {
-                let source = names_source(link) && (end.is_file() || folded(end) == folded(place));
-                source || end.is_dir() || (named && within(place, end))
-            })
-    }))
+    for link in &known.dangling {
+        // One that still leads nowhere gives nothing.
+        let Ok(end) = resolved_with(link, made) else {
+            continue;
+        };
+        if let Some(place) = source_in(&end) {
+            return refused(place);
+        }
+        let written = places.iter().any(|place| folded(place) == folded(&end));
+        if names_source(link) && (written || end.is_file()) {
+            return refused(link);
+        }
+        if end.is_dir() {
+            if route.contains(&end) {
+                return Err(format!("{}: its link would be a loop", link.display()));
+            }
+            let found = sources(&end).map_err(|error| error.to_string())?;
+            if let Some(file) = found.files.first() {
+                return refused(&file.path);
+            }
+            route.push(end);
+            gives_none(places, &found, route)?;
+            route.pop();
+        }
+    }
+    Ok(())
 }
 
 /// A new file beside `path` with `bytes`, to take its place by a rename. It

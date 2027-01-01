@@ -182,6 +182,14 @@ fn a_record_is_written_only_to_a_file_of_its_own() -> crate::Result<()> {
     assert_eq!(pack.read("notes.txt")?, "notes");
     fs::remove_file(&record)?;
 
+    // A last slash asks for a directory, which no record is.
+    for end in ["ref.txt/", "ref.txt/."] {
+        symlink(end, &record)?;
+        pack.unreadable(&WRITE);
+        assert!(!pack.at("ref.txt").exists());
+        fs::remove_file(&record)?;
+    }
+
     fs::create_dir(&record)?;
     let said = pack.unreadable(&WRITE);
     assert!(said.contains("no regular file"), "{said}");
@@ -240,19 +248,46 @@ fn a_record_gives_no_source_by_a_link() -> crate::Result<()> {
             "missing/ref.txt",
         ),
         ("demo/new.hgl", "../missing/../notes.txt", "missing/ref.txt"),
-        ("demo/more", "../missing/../records", "missing/ref.txt"),
+        ("demo/more", "../missing/../lib", "missing/ref.txt"),
         ("demo/more", "../missing", "missing/deep/ref.hgl"),
         ("demo/more", "../records", "records/ref.hgl"),
     ] {
         let pack = Workspace::new()?;
         pack.write("notes.txt", "notes")?;
         fs::create_dir(pack.at("records"))?;
+        fs::create_dir(pack.at("lib"))?;
+        pack.write("lib/b.hgl", "module lib\n")?;
         symlink(end, pack.at(link))?;
         pack.write("conformance/pack.toml", &PACK.replace("demo.txt", expected))?;
         let said = pack.unreadable(&WRITE);
         assert!(said.contains("would become a source"), "{end}: {said}");
         assert!(!pack.at("missing").exists() && !pack.at(expected).exists());
     }
+    Ok(())
+}
+
+/// A link that leads to a directory from then on is in order where that one
+/// has no source. What it has is asked in turn, by its own links.
+#[test]
+fn a_record_can_open_a_directory_without_sources() -> crate::Result<()> {
+    let pack = Workspace::new()?;
+    let layout = PACK.replace("demo.txt", "missing/ref.txt");
+    pack.write("conformance/pack.toml", &layout)?;
+    fs::create_dir(pack.at("empty"))?;
+    symlink("../missing/../empty", pack.at("demo/more"))?;
+    for (end, wrong) in [
+        ("../missing/ref.txt", "would become a source"),
+        ("../missing/../empty", "would be a loop"),
+    ] {
+        symlink(end, pack.at("empty/new.hgl"))?;
+        let said = pack.unreadable(&WRITE);
+        assert!(said.contains(wrong), "{end}: {said}");
+        assert!(!pack.at("missing").exists());
+        fs::remove_file(pack.at("empty/new.hgl"))?;
+    }
+    assert_eq!(pack.run(&WRITE)?, 0);
+    assert!(pack.at("demo/more").is_dir());
+    assert_eq!(pack.run(&["--target", "hgraph"])?, 0);
     Ok(())
 }
 
