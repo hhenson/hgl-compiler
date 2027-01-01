@@ -10,8 +10,8 @@ use crate::declared::{substitute_storage_members, weight};
 use crate::hir::{PackKey, TypePackArgument, resolve_index};
 use crate::program::Program;
 use crate::substitution::{
-    EqualConstants, Specialization, TypePart, application_weight, expand_argument_pattern,
-    for_each_part, place_pack_keys, substituted_constant_weight,
+    EqualConstants, Specialization, TypePart, expand_argument_pattern, for_each_part,
+    place_pack_keys, substituted_constant_weight,
 };
 use crate::types::{
     Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
@@ -247,41 +247,18 @@ impl<'p> PackTypes<'p> {
     }
 
     /// GEN-10, GEN-13d: how much `value` weighs with `map` and the packs in
-    /// place, before that is made. Each type that it holds weighs what
-    /// [`PackTypes::project`] judges it by.
+    /// place, before that is made ([`substituted_constant_weight`]).
     pub(crate) fn constant_weight(
         &self,
         value: &ConstantValue,
         map: &[(Location, &GenericArgument)],
     ) -> usize {
-        let sequence = |at| {
+        substituted_constant_weight(value, map, &|at| {
             let (_, pack) = self.packs.iter().find(|(declared, _)| *declared == at)?;
             let mut views = self.sequences.iter();
             let view = views.find(|view| view.parameter == pack.parameter);
             Some(view.unwrap_or(pack).expanded_types())
-        };
-        substituted_constant_weight(value, map, &|ty| {
-            application_weight(ty, map, &sequence, self.heaviest_in(ty))
         })
-    }
-
-    /// The weight of the heaviest thing that a pack puts in one place of `ty`.
-    fn heaviest_in(&self, ty: &Type) -> usize {
-        // Only a tuple expansion spends the sequence's combined weight;
-        // a lookup of one reflected member keeps its existing bound.
-        let expands = ty.any_part(
-            &|part| {
-                self.packs
-                    .iter()
-                    .any(|(bound, _)| crate::declared::spreads(part, *bound))
-            },
-            &|_| false,
-        );
-        if expands {
-            self.heaviest.max(self.sequence_weight)
-        } else {
-            self.heaviest
-        }
     }
 
     /// `ty` as an instance has it, the arguments of `map` and the packs in
@@ -485,7 +462,21 @@ impl<'p> PackTypes<'p> {
             }
             Some(pack.expanded_types())
         };
-        let bound = self.heaviest_in(ty);
+        // Only a tuple expansion spends the sequence's combined weight;
+        // a lookup of one reflected member keeps its existing bound.
+        let expands = ty.any_part(
+            &|part| {
+                self.packs
+                    .iter()
+                    .any(|(bound, _)| crate::declared::spreads(part, *bound))
+            },
+            &|_| false,
+        );
+        let bound = if expands {
+            self.heaviest.max(self.sequence_weight)
+        } else {
+            self.heaviest
+        };
         let mut ty =
             substitute_storage_members(ty, map, &member, &sequence, bound).unwrap_or(Type::Unknown);
         if !self.packs.is_empty() {

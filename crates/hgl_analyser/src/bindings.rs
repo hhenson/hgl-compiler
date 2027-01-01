@@ -24,7 +24,8 @@ use hgl_diagnostics::Location;
 use crate::pack_types::{PackTypes, project_signature};
 use crate::program::Program;
 use crate::substitution::{
-    EqualConstants, Specialization, WEIGHT, bind_result, note_size_failure, size_failures,
+    EqualConstants, Specialization, WEIGHT, bind_result, constant_weight, note_size_failure,
+    size_failures,
 };
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 
@@ -170,7 +171,8 @@ impl<'a> Bindings<'a> {
 
     /// [`Bindings::place`] of a constant. A window's bound stands for any
     /// place in a type that holds one. Its weight is no part of the type's, so
-    /// it is taken here, before the constant is made (GEN-13d).
+    /// it is taken here (GEN-13d): before the constant is made, and again after,
+    /// when the member that each key of a pack gives is in it.
     fn place_constant(&self, constant: Constant, packs: &PackTypes<'_>) -> Constant {
         let refused = |text| {
             note_size_failure();
@@ -195,6 +197,9 @@ impl<'a> Bindings<'a> {
                 value: ConstantValue::Unknown,
             };
         };
+        if constant_weight(&maximum.value) > WEIGHT {
+            return refused(maximum.text);
+        }
         let Some(equal) = self.equal else {
             return maximum;
         };
@@ -301,13 +306,57 @@ mod tests {
         assert_eq!(bindings.apply(&times(3)), Err(TooLarge));
         for (value, fits) in [
             (held(times(1)), true),
+            (held(times(2)), true),
             (held(times(3)), false),
             (listed(2), true),
             (listed(3), false),
+            // Each tuple counts once, and what it holds once.
+            (ConstantValue::List(vec![held(times(1)); 2]), true),
+            (ConstantValue::List(vec![held(times(1)); 3]), false),
+            // In the constant of a type that a constant holds.
+            (held(tag(&held(times(2)))), true),
+            (held(tag(&held(times(3)))), false),
         ] {
             assert_eq!(bindings.apply_constant(&value).is_ok(), fits);
             let argument = Argument::Constant(constant(value));
             assert_eq!(bindings.apply_argument(&argument).is_ok(), fits);
+        }
+    }
+
+    /// GEN-10, GEN-13d, GEN-17: a pack counts in a constant where it stands
+    /// there, whole or by a member, and nowhere else.
+    #[test]
+    fn a_pack_counts_where_a_constant_names_it() {
+        let generics = [pack_parameter()];
+        let heavy = Type::Tuple(vec![int(); 4_000]);
+        let packs = [TypePackArgument::positional(0, vec![heavy])];
+        let packs = PackTypes::new(&generics, &packs);
+        let bindings = Bindings::of(&[]).with_packs(&packs);
+        let times = |ty: Type, count| {
+            let held = ConstantValue::Type(Box::new(ty));
+            ConstantValue::List(vec![held; count])
+        };
+        let first = || member(ConstantValue::Int(0));
+        for (value, fits) in [
+            (times(Type::Tuple(vec![int(), int()]), 3), true),
+            (times(Type::Tuple(vec![parameter(3)]), 2), true),
+            (times(Type::Tuple(vec![parameter(3)]), 3), false),
+            (times(first(), 2), true),
+            (times(first(), 3), false),
+        ] {
+            assert_eq!(bindings.apply_constant(&value).is_ok(), fits);
+        }
+    }
+
+    /// `Tag<value>`.
+    fn tag(value: &ConstantValue) -> Type {
+        Type::Named {
+            widths: None,
+            name: "Tag".to_string(),
+            module: 0,
+            declaration: 0,
+            arguments: vec![Argument::Constant(constant(value.clone()))],
+            kind: NamedKind::Struct,
         }
     }
 
@@ -481,14 +530,6 @@ mod tests {
         read.add(value(2), known.clone(), 300);
         let equal = read.follow();
         let bindings = Bindings::of(&[]).with_equal(&equal);
-        let tag = |value: &ConstantValue| Type::Named {
-            widths: None,
-            name: "Tag".to_string(),
-            module: 0,
-            declaration: 0,
-            arguments: vec![Argument::Constant(constant(value.clone()))],
-            kind: NamedKind::Struct,
-        };
         // Each `Tag` weighs 102: one for itself, and 101 for its list.
         let holding = |count: usize, value: &ConstantValue| Type::Tuple(vec![tag(value); count]);
         let placed = bindings.apply(&holding(98, &value(2)));

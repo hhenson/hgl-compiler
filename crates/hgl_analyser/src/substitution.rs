@@ -650,7 +650,7 @@ fn expand_pattern_in(pattern: &Type, at: (Location, bool), each: &Type) -> Type 
 /// weighed before it is made (GEN-10).
 pub(crate) fn with_inner_expansions(pattern: &Type, at: Location, types: &[Type]) -> Option<Type> {
     let pack = |pack: Location| (pack == at).then(|| types.to_vec());
-    (substituted_weight(pattern, &[], &pack, Some((at, 1))) <= WEIGHT)
+    (substituted_weight(pattern, &[], &pack, Some((at, 1)), false) <= WEIGHT)
         .then(|| substitute(pattern, &[], &|_, _, _, _| None, &pack, Some(at), None))
 }
 
@@ -894,7 +894,7 @@ fn argument_weight_with(
 
 /// TYPE-18: a constant weighs one, and also each type it holds: a type
 /// value, the types a deferred query captured, and those of its parts.
-fn constant_weight(value: &ConstantValue) -> usize {
+pub(crate) fn constant_weight(value: &ConstantValue) -> usize {
     constant_weight_with(value, false)
 }
 
@@ -919,31 +919,31 @@ fn projected_constant_weight(
     )
 }
 
-/// GEN-10, GEN-13d: how much `value` weighs with `map` in place, before that
-/// is made. `of_type` weighs each type that it holds.
+/// GEN-10, GEN-13d: how much `value` weighs with `map` and `pack` in place,
+/// without making it. Each part counts where it stands, before an operation on
+/// it is worked out. The type that a pack's member stands for counts only as
+/// [`substituted_weight`] has it, so the constant made is to be weighed too.
 pub(crate) fn substituted_constant_weight(
     value: &ConstantValue,
     map: &[(Location, &Argument)],
-    of_type: &dyn Fn(&Type) -> usize,
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
 ) -> usize {
-    constant_weight_by(value, false, of_type, &|at| {
+    constant_weight_in_place(value, map, pack, None)
+}
+
+/// [`substituted_constant_weight`], with `single` as [`substituted_weight`]
+/// has it.
+fn constant_weight_in_place(
+    value: &ConstantValue,
+    map: &[(Location, &Argument)],
+    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
+    single: Option<(Location, usize)>,
+) -> usize {
+    let of_type = |ty: &Type| substituted_weight(ty, map, pack, single, true);
+    constant_weight_by(value, false, &of_type, &|at| {
         let given = map.iter().find(|(declared, _)| *declared == at);
         given.map(|(_, argument)| argument_weight(argument))
     })
-}
-
-/// GEN-10, GEN-13d: the weight that an application of `ty` is judged by, as
-/// [`substitute_storage_members`] judges it. `pack_weight` is that of the
-/// heaviest type, or sequence, that `pack` supplies.
-pub(crate) fn application_weight(
-    ty: &Type,
-    map: &[(Location, &Argument)],
-    pack: &dyn Fn(Location) -> Option<Vec<Type>>,
-    pack_weight: usize,
-) -> usize {
-    let heaviest = heaviest_substituted(ty, map).max(pack_weight);
-    let most = weight(ty).saturating_mul(heaviest);
-    most.max(substituted_weight(ty, map, pack, None))
 }
 
 /// A constant's weight, with `sizes` as [`weight_with`] has it. `of_type`
@@ -1379,7 +1379,7 @@ pub(crate) fn substitute_with_packs(
 ) -> Type {
     let heaviest = heaviest_substituted(ty, map);
     if weight(ty).saturating_mul(heaviest.max(pack_weight)) > WEIGHT
-        || substituted_weight(ty, map, pack, None) > WEIGHT
+        || substituted_weight(ty, map, pack, None, false) > WEIGHT
     {
         note_size_failure();
         return Type::Unknown;
@@ -1425,7 +1425,7 @@ pub(crate) fn substitute_storage_members(
 ) -> Option<Type> {
     let heaviest = heaviest_substituted(ty, map);
     let within = weight(ty).saturating_mul(heaviest.max(pack_weight)) <= WEIGHT
-        && substituted_weight(ty, map, pack, None) <= WEIGHT;
+        && substituted_weight(ty, map, pack, None, false) <= WEIGHT;
     if !within {
         note_size_failure();
     }
@@ -1457,14 +1457,17 @@ pub(crate) fn size_failures() -> u64 {
 /// `tuple<...tuple<As, ...Bs>>` counts every `Bs` once for each `As`.
 /// `single` is a pack written for one of its types, with that type's
 /// weight. The count stops a little past [`WEIGHT`], so that a type far
-/// past the bound costs no more to weigh than one at it.
+/// past the bound costs no more to weigh than one at it. With `constants` the
+/// arguments count in the constants of `ty` too, which a caller that leaves
+/// them out bounds by the heaviest argument.
 fn substituted_weight(
     ty: &Type,
     map: &[(Location, &Argument)],
     pack: &dyn Fn(Location) -> Option<Vec<Type>>,
     single: Option<(Location, usize)>,
+    constants: bool,
 ) -> usize {
-    let own = |ty: &Type| substituted_weight(ty, map, pack, single);
+    let own = |ty: &Type| substituted_weight(ty, map, pack, single, constants);
     // Each sum stops once it is past the bound.
     let sum = |parts: &mut dyn Iterator<Item = usize>| {
         let mut total = 1usize;
@@ -1487,7 +1490,7 @@ fn substituted_weight(
                 spread_of(*at, &weight)
             }
             Type::Expansion { pack: at, pattern } => spread_of(*at, &|each: &Type| {
-                substituted_weight(pattern, map, pack, Some((*at, weight(each))))
+                substituted_weight(pattern, map, pack, Some((*at, weight(each))), constants)
             }),
             _ => None,
         };
@@ -1504,6 +1507,9 @@ fn substituted_weight(
         Type::Named { arguments, .. } => {
             sum(&mut arguments.iter().map(|argument| match argument {
                 Argument::Type(ty) => spread(ty),
+                Argument::Constant(constant) if constants => {
+                    constant_weight_in_place(&constant.value, map, pack, single)
+                }
                 other => argument_weight(other),
             }))
         }
