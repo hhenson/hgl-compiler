@@ -1,50 +1,20 @@
 //! Select documented examples and run the complete CLI check in their stated scope (#5167).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::{fmt, fs};
 
 use regex::Regex;
 use serde::Deserialize;
-use serde::de::{Error, MapAccess, Visitor};
 
 use crate::Result;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    #[serde(deserialize_with = "unique")]
+    #[serde(deserialize_with = "crate::unique::read")]
     fragments: BTreeMap<String, Entry>,
-}
-
-// Derived structs reject duplicate fields. Do the same for variable fragment keys.
-fn unique<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<BTreeMap<String, Entry>, D::Error> {
-    struct Entries;
-    impl<'de> Visitor<'de> for Entries {
-        type Value = BTreeMap<String, Entry>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("an object of fragments")
-        }
-
-        fn visit_map<M: MapAccess<'de>>(
-            self,
-            mut map: M,
-        ) -> std::result::Result<Self::Value, M::Error> {
-            let mut entries = BTreeMap::new();
-            while let Some(key) = map.next_key::<String>()? {
-                if entries.contains_key(&key) {
-                    return Err(M::Error::custom(format!("repeated key {key}")));
-                }
-                entries.insert(key, map.next_value()?);
-            }
-            Ok(entries)
-        }
-    }
-    d.deserialize_map(Entries)
 }
 
 #[derive(Default, Deserialize)]

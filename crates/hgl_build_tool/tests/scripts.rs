@@ -511,3 +511,109 @@ fn accepted_matches_python_on_pin_and_rejected_module() {
         assert_eq!(run(reference), run(tool));
     }
 }
+
+// #5167. A successful exit and the host's pass record are both required.
+#[test]
+fn native_output_checks_stream_bytes_and_case_result() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let keep = tempfile::tempdir().unwrap();
+    let program = r#"#!/bin/sh
+test "$2" = m.part::x || exit 2
+printf 'start 0\n%s 0\n' "$RESULT" > "$1"
+printf '%b' "$OUT"
+printf '%b' "$ERR" >&2
+exit "$STATUS"
+"#;
+    executable::publish_executable(
+        &keep.path().join("bin/test-m-part"),
+        program.as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
+    let file = keep.path().join("lines.json");
+    fs::write(
+        &file,
+        r#"{"m.part::x":{"stdout":["a",["b","c"]],"stderr":[]}}"#,
+    )
+    .unwrap();
+    for (out, err, result, status, code) in [
+        ("a\nb\nc\n", "", "passed", "0", 0),
+        ("a\nc\nb\n", "", "passed", "0", 0),
+        ("b\na\nc\n", "", "passed", "0", 1),
+        ("a\nb\nc", "", "passed", "0", 1),
+        ("a\nb\nc\n", "\n", "passed", "0", 1),
+        ("a\nb\nc\n", "", "failed", "0", 1),
+        ("a\nb\nc\n", "", "passed", "1", 1),
+    ] {
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"))
+            .arg("check-run-output")
+            .arg(&file)
+            .args(["--no-build", "--keep"])
+            .arg(keep.path())
+            .env("OUT", out)
+            .env("ERR", err)
+            .env("RESULT", result)
+            .env("STATUS", status)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
+
+// #5167. Build independently, then replay both kept builds with one extra expected line.
+#[test]
+#[ignore = "set CONFORMANCE_ROOT and HGL_BIN with Python 3 and the hgraph SDK available"]
+fn run_output_matches_python_on_pin_and_wrong_line() {
+    use std::{fs, path::PathBuf};
+
+    let pin = PathBuf::from(std::env::var_os("CONFORMANCE_ROOT").unwrap());
+    let hgl = PathBuf::from(std::env::var_os("HGL_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let original = pin.join("tests/core_conformance/run_output.json");
+    let fault = tmp.path().join("wrong.json");
+    let mut cases: serde_json::Value =
+        serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();
+    let (name, case) = cases.as_object_mut().unwrap().iter_mut().next().unwrap();
+    let failed = format!("FAILED   {name}");
+    case["stdout"].as_array_mut().unwrap().push("extra".into());
+    fs::write(&fault, serde_json::to_vec(&cases).unwrap()).unwrap();
+    for (file, code) in [(original.canonicalize().unwrap(), 0), (fault, 1)] {
+        let mut reference = Command::new("python3");
+        reference
+            .args(["-B", "scripts/check_run_output.py", "--expectations"])
+            .arg(&file);
+        let mut tool = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        tool.arg("check-run-output").arg(&file).args([
+            "tests/core_conformance",
+            "tests/conformance/runtime",
+            "--core-dir",
+            "hgl",
+        ]);
+        let run = |mut cmd: Command, keep: &str| {
+            if code == 1 {
+                cmd.arg("--no-build");
+            }
+            let output = cmd
+                .current_dir(&pin)
+                .arg("--hgl")
+                .arg(&hgl)
+                .arg("--keep")
+                .arg(tmp.path().join(keep))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(code), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            if code == 1 {
+                assert!(text.lines().any(|line| line == failed), "{text}");
+            }
+            text.lines()
+                .find(|s| s.starts_with("run output cases:"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(run(reference, "python"), run(tool, "rust"));
+    }
+}

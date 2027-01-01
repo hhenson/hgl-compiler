@@ -26,7 +26,10 @@ mod release;
 mod rule_head;
 mod rule_heads;
 #[cfg(unix)]
+mod run_output;
+#[cfg(unix)]
 mod test_pack;
+mod unique;
 
 use core_target::CoreTarget;
 
@@ -103,6 +106,9 @@ enum Mode {
     },
     /// Run a selection of SDK and Core checks in a relocated pack.
     PackedSdk { suite: packed::Suite },
+    /// Check each selected native case and both of its output streams.
+    #[cfg(unix)]
+    CheckRunOutput(run_output::Options),
     /// Check accepted Markdown examples against a scope and diagnostics manifest.
     CheckSpecAccepted {
         chapters: PathBuf,
@@ -302,6 +308,8 @@ fn run(mode: Mode) -> Result<u8> {
             packed::objects::compare_logs(&previous, &current, other_gate.as_deref())?;
         }
         Mode::PackedSdk { suite } => return packed::sdk(suite, &std::env::current_dir()?, None),
+        #[cfg(unix)]
+        Mode::CheckRunOutput(options) => return options.check(),
         Mode::CheckSpecAccepted {
             chapters,
             manifest,

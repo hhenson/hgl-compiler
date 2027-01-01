@@ -253,6 +253,16 @@ lines, a second check must pass without them. Exit 1 reports a mismatch
 and 2 an input or compiler invocation error. Compare with the pinned script
 using `CONFORMANCE_ROOT="$PWD/spec/hgl_core" HGL_BIN=target/release/hgl cargo test -p hgl_build_tool --test scripts accepted_matches_python_on_pin_and_rejected_module -- --ignored`.
 
+On Linux and macOS, `hgl_build_tool check-run-output EXPECTATIONS DIR... --core-dir SOURCES [--hgl HGL] [--keep BUILD]`
+reads the test declarations directly in each directory. It gives the owning
+files and selected names to `hgl test --target hgraph`, then runs each kept
+case alone with a 120-second limit. Use `--no-build --keep BUILD` to replay
+without source directories. The JSON object maps `module::test` to `stdout`
+and `stderr` lists. Each line ends in LF. A two-line array allows either
+order at that position. Exit 1 reports a build, case or byte mismatch and
+2 invalid expectations or options. With the SDK environment set, compare
+using `CONFORMANCE_ROOT="$PWD/spec/hgl_core" HGL_BIN=target/release/hgl cargo test -p hgl_build_tool --test scripts run_output_matches_python_on_pin_and_wrong_line -- --ignored`.
+
 ## Dependencies
 
 An established tool is preferred to hand-written code. A tool that cannot do
