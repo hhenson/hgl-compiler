@@ -1061,6 +1061,30 @@ export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool req
     }
 }
 
+/// FN-8b, EXPR-2, EXPR-5 (#5544): a function reads an argument given by name
+/// in the place of the callback's parameter of that name.
+#[test]
+fn a_function_places_a_callbacks_arguments_by_name() {
+    for (arguments, admitted) in [
+        ("a: 1.5, b: 2", true),
+        ("b: 2, a: 1.5", true),
+        ("b: 2, a: 1", true),
+        ("b: 1.5, a: 2", false),
+    ] {
+        let checked = module(&format!(
+            "const fn sub(a: f64, b: i64) -> f64 => a
+const fn shared<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...{{Ps}}) -> f64 => f(...xs)
+const fn called() -> f64 => shared(sub, {arguments})"
+        ));
+        assert_eq!(
+            checked.findings.is_empty(),
+            admitted,
+            "{arguments}: {}",
+            checked.report
+        );
+    }
+}
+
 /// FN-8b, GEN-7a.1, GEN-17 (#5544): a tail whose types only the caller's pack
 /// knows is checked at the input it stands at, in whatever order the call
 /// writes the names. The pack has the callback's order too.

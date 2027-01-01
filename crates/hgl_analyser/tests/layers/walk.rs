@@ -894,19 +894,24 @@ impl<'c, 'a> Walker<'c, 'a> {
                     let mut segs = vec![id.to_string()];
                     let mut j = i + 1;
                     while punct(toks.get(j), ':') && punct(toks.get(j + 1), ':') {
-                        let Some(TokenTree::Ident(n)) = toks.get(j + 2) else {
+                        if let Some(TokenTree::Ident(n)) = toks.get(j + 2) {
+                            segs.push(n.to_string());
+                            j += 3;
+                        } else if let Some(end) = generics_end(&toks, j + 2) {
+                            // `top::<T>()` calls `top`; what `T` names is used too.
+                            self.scan_tokens(toks[j + 3..end].iter().cloned().collect(), false);
+                            j = end + 1;
+                        } else {
                             break;
-                        };
-                        segs.push(n.to_string());
-                        j += 3;
+                        }
                     }
-                    let after_dot = i > 0 && punct(toks.get(i - 1), '.');
+                    let after_dot = is_member(&toks, i);
                     let call = parenthesis(toks.get(j)) || callee && i == 0 && j == toks.len();
                     if after_dot {
                         if call && segs.len() == 1 {
                             let on_self = i >= 2
                                 && matches!(&toks[i - 2], TokenTree::Ident(s) if s == "self")
-                                && (i < 3 || !punct(toks.get(i - 3), '.'));
+                                && !is_member(&toks, i - 2);
                             let recv = if on_self {
                                 self.self_ty.map_or(Ty::Unknown, Ty::Def)
                             } else {
@@ -928,6 +933,35 @@ impl<'c, 'a> Walker<'c, 'a> {
             }
         }
     }
+}
+
+/// Whether the token at `at` is a member, `a.b`. The dots of a range, `a..b`, come in
+/// twos, and what follows them is an expression of its own.
+fn is_member(tokens: &[TokenTree], at: usize) -> bool {
+    let dot = |t: &&TokenTree| matches!(t, TokenTree::Punct(p) if p.as_char() == '.');
+    tokens[..at].iter().rev().take_while(dot).count() == 1
+}
+
+/// The index of the `>` that closes the generic arguments whose `<` is at `open`, if
+/// one is there. The `>` of an `->` among them closes nothing.
+fn generics_end(tokens: &[TokenTree], open: usize) -> Option<usize> {
+    let punct =
+        |i: usize, c: char| matches!(tokens.get(i), Some(TokenTree::Punct(p)) if p.as_char() == c);
+    if !punct(open, '<') {
+        return None;
+    }
+    let mut depth = 0;
+    for i in open..tokens.len() {
+        if punct(i, '<') {
+            depth += 1;
+        } else if punct(i, '>') && !punct(i - 1, '-') {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
 }
 
 /// Whether parentheses after the tokens `before` start an expression, `a > (path)()`.
