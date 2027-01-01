@@ -3120,47 +3120,48 @@ pub(super) fn packed_value_pattern(
     generics: &[GenericParameter],
     packs: &[TypePackArgument],
 ) -> Type {
-    let (ty, undecided) = with_decided_packs(pattern, generics, packs);
-    if undecided { Type::Unknown } else { ty }
-}
-
-/// GEN-10, GEN-13: `pattern` with each pack that the call has decided
-/// expanded, and whether it names one that is still undecided, which stays
-/// as it is written.
-pub(super) fn with_decided_packs(
-    pattern: &Type,
-    generics: &[GenericParameter],
-    packs: &[TypePackArgument],
-) -> (Type, bool) {
     let mut sequences = Vec::new();
-    let mut undecided = false;
-    for (index, generic) in generics.iter().enumerate() {
-        let at = generic.at;
-        if !matches!(generic.kind, GenericKind::Pack { .. })
-            || !(mentions(pattern, &[at])
-                || pattern.any_part(
-                    &|part| matches!(part, Type::Expansion { pack, .. } if *pack == at),
-                    &|_| false,
-                ))
-        {
-            continue;
-        }
-        let Some(pack) = packs.iter().find(|pack| {
-            pack.parameter == index
-                && !pack.infer_from_arguments
-                && (pack.forwarded_from.is_none() || !pack.tuple_sources.is_empty())
-        }) else {
-            undecided = true;
-            continue;
+    for (at, pack) in named_packs(pattern, generics, packs) {
+        let Some(pack) = pack else {
+            return Type::Unknown;
         };
         sequences.push((at, pack.types.clone()));
     }
-    let ty = if sequences.is_empty() {
+    if sequences.is_empty() {
         pattern.clone()
     } else {
         with_written_packs(pattern, &[], &sequences)
-    };
-    (ty, undecided)
+    }
+}
+
+/// GEN-10, GEN-13: each pack of `generics` that `pattern` names, by where it
+/// is declared, with what the call has decided for it. `None` for one that is
+/// still undecided.
+pub(super) fn named_packs<'p>(
+    pattern: &Type,
+    generics: &[GenericParameter],
+    packs: &'p [TypePackArgument],
+) -> impl Iterator<Item = (Location, Option<&'p TypePackArgument>)> {
+    generics
+        .iter()
+        .enumerate()
+        .filter(move |(_, generic)| {
+            let at = generic.at;
+            matches!(generic.kind, GenericKind::Pack { .. })
+                && (mentions(pattern, &[at])
+                    || pattern.any_part(
+                        &|part| matches!(part, Type::Expansion { pack, .. } if *pack == at),
+                        &|_| false,
+                    ))
+        })
+        .map(move |(index, generic)| {
+            let decided = packs.iter().find(|pack| {
+                pack.parameter == index
+                    && !pack.infer_from_arguments
+                    && (pack.forwarded_from.is_none() || !pack.tuple_sources.is_empty())
+            });
+            (generic.at, decided)
+        })
 }
 
 /// A `ty` with the arguments of `map` in place, and each

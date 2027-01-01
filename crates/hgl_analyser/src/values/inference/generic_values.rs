@@ -7,7 +7,7 @@ use crate::constant::{Refused, Typed};
 use crate::hir::UnaryOperator;
 use crate::services::placed_value_patterns;
 use crate::values::dependent_packs::given_generic;
-use crate::values::shared_packs::{packed_value_pattern, with_decided_packs};
+use crate::values::shared_packs::{named_packs, packed_value_pattern};
 use crate::values::unification::{binding_pattern, result_match};
 
 /// The type of `generic`, a parameter that nothing in its signature gives
@@ -40,21 +40,45 @@ fn has_unknown(ty: &Type) -> bool {
 
 /// ERR-9: whether a part of the place `declared` was reported: a part that is
 /// declared, or one that the call gives it by a generic argument or an entry
-/// of a pack. A pack still undecided has reported nothing, and the unknown
-/// type that `found` holds for a pack is a marker alone
+/// of a pack. `expanded` is what [`packed_value_pattern`] gives for it: no
+/// type is expanded here. A pack still undecided has reported nothing, and the
+/// unknown type that `found` holds for a pack is a marker alone
 /// ([`tuple_pack_bindings`](crate::values::unification::tuple_pack_bindings)).
 fn place_reported(
-    declared: &Type,
+    (declared, expanded): (&Type, &Type),
     generics: &[GenericParameter],
     packs: &[hir::TypePackArgument],
     found: &[Option<Argument>],
 ) -> bool {
-    has_unknown(&with_decided_packs(declared, generics, packs).0)
+    let named = || named_packs(declared, generics, packs);
+    let in_packs = if named().all(|(_, pack)| pack.is_some()) {
+        has_unknown(expanded)
+    } else {
+        // Nothing is expanded beside an undecided pack, so the entries of the
+        // others say it.
+        has_unknown(declared)
+            || named().any(|(at, pack)| {
+                pack.is_some_and(|pack| pack.types.iter().any(has_unknown)) && spreads(declared, at)
+            })
+    };
+    in_packs
         || generics.iter().zip(found).any(|(generic, given)| {
             !matches!(generic.kind, GenericKind::Pack { .. })
                 && matches!(given, Some(Argument::Type(given)) if has_unknown(given))
                 && mentions(declared, &[generic.at])
         })
+}
+
+/// GEN-10, GEN-30: whether `ty` spreads the pack declared at `pack`, and does
+/// not only name a member of it.
+fn spreads(ty: &Type, pack: Location) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(part, Type::Parameter { at, .. } | Type::Expansion { pack: at, .. }
+                if *at == pack)
+        },
+        &|_| false,
+    )
 }
 
 impl<'a> Typer<'a> {
@@ -370,7 +394,12 @@ impl<'a> Typer<'a> {
             let reported = self.results.diagnostics.len();
             let context = if whole(&expected) {
                 &expected
-            } else if place_reported(&declared[chosen.unwrap_or(0)], generics, packs, found) {
+            } else if place_reported(
+                (&declared[chosen.unwrap_or(0)], pattern),
+                generics,
+                packs,
+                found,
+            ) {
                 &Type::Unknown
             } else {
                 &Type::Hole
@@ -821,11 +850,10 @@ const fn h() -> i64 => partly(Partly: [1])
     }
 }
 
-/// GEN-10, ERR-9: an unknown entry of a pack that the place spreads was
-/// reported. A pack still undecided, one the place does not name, and the
-/// marker kept for a pack captured from a tuple say nothing of it.
-#[test]
-fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
+/// Two packs `Ts` and `Us`, and the places `tuple<...Ts>` and
+/// `tuple<...Ts, ...Us>`.
+#[cfg(test)]
+fn places_of_packs() -> ([GenericParameter; 2], [Type; 2]) {
     use hgl_source::{SourceMap, Span};
     let file = SourceMap::new().add("m.hgl", "Ts Us").unwrap();
     let generics = [("Ts", 0), ("Us", 3)].map(|(name, start)| GenericParameter {
@@ -846,6 +874,15 @@ fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
     };
     let first = Type::Tuple(vec![spread(&generics[0])]);
     let both = Type::Tuple(generics.iter().map(spread).collect());
+    (generics, [first, both])
+}
+
+/// GEN-10, ERR-9: an unknown entry of a pack that the place spreads was
+/// reported. A pack still undecided, one the place does not name, and the
+/// marker kept for a pack captured from a tuple say nothing of it.
+#[test]
+fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
+    let (generics, [first, both]) = places_of_packs();
     let whole_entry = Type::Scalar(Scalar::I64);
     let reported = hir::TypePackArgument::positional(0, vec![whole_entry.clone(), Type::Unknown]);
     let known = hir::TypePackArgument::positional(0, vec![whole_entry]);
@@ -865,8 +902,29 @@ fn a_place_is_reported_by_the_entries_of_the_packs_it_spreads() {
         (&first, Vec::new(), false),
     ] {
         for found in [[None, None], [marker.clone(), marker.clone()]] {
-            let read = place_reported(place, &generics, &packs, &found);
+            let expanded = packed_value_pattern(place, &generics, &packs);
+            let read = place_reported((place, &expanded), &generics, &packs, &found);
             assert_eq!(read, expected, "{place:?} of {packs:?}, {found:?}");
         }
     }
+}
+
+/// GEN-10, GEN-13d: nothing is expanded in a place that names an undecided
+/// pack, so a decided pack past the size limit registers no refusal there.
+#[test]
+fn a_place_with_an_undecided_pack_is_not_expanded() {
+    use crate::substitution::{WEIGHT, size_failures};
+    let (generics, [_, both]) = places_of_packs();
+    let entry = Type::Scalar(Scalar::I64);
+    let heavy = hir::TypePackArgument::positional(0, vec![entry.clone(); WEIGHT]);
+    let light = hir::TypePackArgument::positional(1, vec![entry]);
+    let refusals = |packs: &[hir::TypePackArgument]| {
+        let before = size_failures();
+        let expanded = packed_value_pattern(&both, &generics, packs);
+        assert_eq!(expanded, Type::Unknown);
+        let reported = place_reported((&both, &expanded), &generics, packs, &[None, None]);
+        (size_failures() - before, reported)
+    };
+    assert_eq!(refusals(std::slice::from_ref(&heavy)), (0, false));
+    assert_eq!(refusals(&[heavy, light]), (1, true));
 }
