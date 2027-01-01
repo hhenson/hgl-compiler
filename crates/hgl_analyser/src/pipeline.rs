@@ -882,9 +882,7 @@ fn resolved_core_requires_all_unchanged_inputs() {
             .unwrap()
             .files;
     values::take_core_searches();
-    let start = std::time::Instant::now();
     let (mut first, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
-    let cold = start.elapsed();
     assert!(values::take_core_searches().is_empty());
     let frozen = checks.core.expect("silent core resolved in isolation");
     let index = frozen.position(&first).unwrap();
@@ -892,15 +890,12 @@ fn resolved_core_requires_all_unchanged_inputs() {
     drop(first);
     drop(checks);
 
-    let start = std::time::Instant::now();
     let (second, checks) = analyse_for_rejections(&files, &mut Diagnostics::new());
-    let warm = start.elapsed();
     assert_eq!(values::take_core_searches().len(), 0);
     assert!(std::ptr::eq(frozen, checks.core.unwrap()));
     assert!(!second.modules[index].scope.is_empty());
-    // Time the same semantic passes against the same unbound store with
-    // just scope reuse disabled. Timing is informational on a busy host.
-    let start = std::time::Instant::now();
+    // The same semantic passes against the same unbound store, with just
+    // scope reuse disabled, search Core again and find the same scope.
     let (fresh, _) = analyse_store(
         &checks.store,
         &checks.omitted,
@@ -908,10 +903,6 @@ fn resolved_core_requires_all_unchanged_inputs() {
         None,
         &mut Diagnostics::new(),
         View::Tests.into(),
-    );
-    eprintln!(
-        "one-function analysis cold {cold:?}, warm {warm:?}, fresh semantics {:?}",
-        start.elapsed()
     );
     let searched = values::take_core_searches();
     assert!(searched.iter().any(|name| name == "schedule"));
