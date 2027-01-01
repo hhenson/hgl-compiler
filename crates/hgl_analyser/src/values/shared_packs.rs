@@ -2557,6 +2557,8 @@ pub(super) fn key_name(key: &PackKey) -> Option<&str> {
 /// as it was accepted until the rule of hgl_spec#748 is pinned, which admits
 /// the callback's own names alone. A pack declared `for` the callback has
 /// rejected such names before (`argument.unknown`, FN-8b).
+/// A call that leaves out a fixed input of a forwarding callback has been
+/// rejected too (`argument.missing`, FN-8b).
 pub(super) fn entries_by_name<'n>(
     keys: &[PackKey],
     names: impl Iterator<Item = Option<&'n str>>,

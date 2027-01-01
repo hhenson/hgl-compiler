@@ -1202,6 +1202,63 @@ const fn probe() -> bool => check_it(cb, {arguments})"
     }
 }
 
+/// FN-8b, GEN-17 (#5830): a call gives each fixed input of a callback that
+/// forwards the caller's pack, by its name. One it leaves out is reported alone,
+/// whatever the count and the types of the others are.
+#[test]
+fn a_call_gives_each_fixed_input_of_a_forwarding_callback() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (stated, arguments, code) in [
+            (true, "a: 1, tail: 2", None),
+            (true, "tail: 2, a: 1", None),
+            (true, "tail: 2", Some("type/argument.missing")),
+            (true, "c: 1, tail: 2", Some("type/argument.missing")),
+            (true, "c: 1.5, tail: 2", Some("type/argument.missing")),
+            (true, "tail: 2, c: 1.5", Some("type/argument.missing")),
+            (false, "c: 1.5, tail: 2", Some("type/argument.missing")),
+        ] {
+            let condition = if stated {
+                " requires tuple<...Us> == tuple<i64>"
+            } else {
+                ""
+            };
+            let checked = module(&format!(
+                "{declarations}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool{condition} => sample(g, {arguments})"
+            ));
+            let codes: Vec<_> = (checked.findings.iter())
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(
+                codes,
+                Vec::from_iter(code),
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+            assert!(
+                code.is_none() || checked.report.contains("given no `a`"),
+                "{}",
+                checked.report
+            );
+        }
+        // `a` is given, and `c` stands in the tail, which takes an `i64`.
+        let checked = module(&format!(
+            "{declarations}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool requires tuple<...Us> == tuple<i64> => sample(g, c: 1.5, a: 1)"
+        ));
+        assert!(!checked.findings.is_empty(), "{declarations}");
+        assert!(
+            !checked.report.contains("argument.missing"),
+            "{}",
+            checked.report
+        );
+    }
+}
+
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {
