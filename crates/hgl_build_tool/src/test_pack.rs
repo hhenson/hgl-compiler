@@ -31,7 +31,7 @@ mod order;
 mod sdk_fixtures;
 mod selection;
 mod times;
-use times::Times;
+use times::{Results, Times};
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -404,15 +404,13 @@ fn test(
     report: &Report,
     times: &Times,
 ) -> HarnessResult<u8> {
-    let results = times::results_file(program);
+    let results = Results::of(program);
     let configure = |command: &mut Command| {
         command
             .env("RUST_TEST_THREADS", threads.to_string())
             .env("CARGO_BUILD_JOBS", threads.to_string());
         if let Some(results) = &results {
-            command
-                .env("RUSTC_BOOTSTRAP", "1")
-                .args(times::options(results));
+            command.env("RUSTC_BOOTSTRAP", "1").args(results.options());
         }
         if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
             let passed = list_checks::static_tests(name);
