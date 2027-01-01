@@ -1160,6 +1160,47 @@ mod tests {
         }
     }
 
+    /// What the scan of the repository reports of `file`: its violations, less the
+    /// tables that its row may read.
+    fn reported_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
+        let mut found = violations_in(file, text);
+        found.retain(|(_, word)| {
+            // #1442: only a table's provider reads the raw records.
+            // Syntax and the former offset joins stay forbidden there.
+            !matches!(
+                (row(file).as_ref(), *word),
+                (
+                    "hgl_program/lookup.rs",
+                    "bindings"
+                    | "decided"
+                    | "uses"
+                    // Keep the GEN-14 publication list with its keyed table
+                    // when freezing and installing a core scope (#3221).
+                    | "decisions"
+                    | "written"
+                    | "call_arguments"
+                    | "annotation_slots"
+                    | "contextual_type_reports"
+                    | "default_type_reports"
+                    | "paired_default_names"
+                    | "field_name_arguments"
+                    | "hidden_callables"
+                    | "hidden_callable_sites"
+                    | "pack_key_loops"
+                    | "runtime_store_keys"
+                    | "unplanned_module_patterns"
+                    | "pack_branch_reports"
+                    | "inferred_key_exprs"
+                ) | ("read.rs", "annotation_slots")
+                    | (
+                        "values/env.rs" | "values/tables.rs",
+                        "annotations" | "applications"
+                    )
+            )
+        });
+        found
+    }
+
     /// #1443: discover files independently of the lists of exceptions.
     #[test]
     fn only_the_builder_reads_the_syntax_tree() {
@@ -1173,39 +1214,7 @@ mod tests {
         for (file, path) in files {
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{file} cannot be read: {error}"));
-            for (line, word) in violations_in(&file, &text) {
-                // #1442: only a table's provider reads the raw records.
-                // Syntax and the former offset joins stay forbidden there.
-                match (row(&file).as_ref(), word) {
-                    (
-                        "hgl_program/lookup.rs",
-                        "bindings"
-                        | "decided"
-                        | "uses"
-                        // Keep the GEN-14 publication list with its keyed table
-                        // when freezing and installing a core scope (#3221).
-                        | "decisions"
-                        | "written"
-                        | "call_arguments"
-                        | "annotation_slots"
-                        | "contextual_type_reports"
-                        | "default_type_reports"
-                        | "paired_default_names"
-                        | "field_name_arguments"
-                        | "hidden_callables"
-                        | "hidden_callable_sites"
-                        | "pack_key_loops"
-                        | "runtime_store_keys"
-                        | "unplanned_module_patterns"
-                        | "pack_branch_reports"
-                        | "inferred_key_exprs",
-                    )
-                    | ("read.rs", "annotation_slots")
-                    | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
-                        continue;
-                    }
-                    _ => {}
-                }
+            for (line, word) in reported_in(&file, &text) {
                 report.push(format!("{file}:{line}: {word}"));
             }
         }
@@ -1812,14 +1821,15 @@ mod tests {
     }
 
     /// #5629: `apart.rs` names each field of `Program`. It may discard a table
-    /// there, and not read one.
+    /// there, and not read one. Asked of the scan's own filter, which once let
+    /// each read of four tables pass.
     #[test]
     fn a_reading_apart_only_discards_tables() {
         let apart = "hgl_program/src/apart.rs";
         for table in FORBIDDEN_TABLES {
             let discards = format!("let Program {{ journal, {table}: _, .. }} = self;");
-            assert!(violations_in(apart, &discards).is_empty(), "{table}");
-            let elsewhere = violations_in("src/values/expressions.rs", &discards);
+            assert!(reported_in(apart, &discards).is_empty(), "{table}");
+            let elsewhere = reported_in("src/values/expressions.rs", &discards);
             assert_eq!(elsewhere, [(1, *table)]);
             for read in [
                 "let keys = &self.TABLE;",
@@ -1829,7 +1839,7 @@ mod tests {
                 "let Module { TABLE: _, .. } = module;",
             ] {
                 let text = read.replace("TABLE", table);
-                assert_eq!(violations_in(apart, &text), [(1, *table)], "{text}");
+                assert_eq!(reported_in(apart, &text), [(1, *table)], "{text}");
             }
         }
     }
