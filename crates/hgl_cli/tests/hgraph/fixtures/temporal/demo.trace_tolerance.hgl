@@ -128,4 +128,23 @@ test order {
     assert raises("numeric.out_of_range") { assert [1] =={abs: past(1)} eval divides([0]) }
     assert raises("numeric.out_of_range") { assert eval divides([1]) =={rel: past(1), abs: inverse(0)} [12] }
     assert raises("numeric.division_by_zero") { assert eval divides([1]) =={abs: -1.0} eval divides([0]) }
+    # What an option does comes after the left trace and before the right one.
+    var x = 1.0
+    assert eval pass([x]) =={abs: {
+        x = 2.0
+        0.5
+    }} [1.0]
+    assert [x] =={abs: {
+        x = 3.0
+        0.5
+    }} eval pass([2.0])
+    assert eval pass([4.0]) =={abs: {
+        x = 4.0
+        0.0
+    }} [x]
+    # TST-3: an option can hold a statement of the test.
+    assert eval pass([1.0]) =={abs: {
+        eval pass([2.0])
+        0.2
+    }} eval pass([1.1])
 }

@@ -1279,9 +1279,9 @@ fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
     );
     let widened = emit(&[("m.hgl", &node)]);
     assert!(widened.reported.is_empty(), "{:?}", widened.reported);
-    let unit = widened.module_cpp("m");
-    for form in ["UnNamedTSB", "NativeTSB"] {
-        let written = format!("::hglrt::as_nullable<::hgraph::{form}<");
-        assert!(unit.contains(&written), "{written} in\n{unit}");
-    }
+    // Core's `at_position` widens each, in the unit that holds its instance.
+    widened.writes(&[
+        "::hglrt::as_nullable<::hgraph::UnNamedTSB<",
+        "::hglrt::as_nullable<::hgraph::NativeTSB<",
+    ]);
 }

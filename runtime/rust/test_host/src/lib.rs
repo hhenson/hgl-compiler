@@ -41,7 +41,7 @@
 
 mod assertions;
 
-pub use assertions::{Expected, TestFailure, TestResult, Within};
+pub use assertions::{Expected, Recording, TestFailure, TestResult, Within};
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -72,6 +72,10 @@ pub trait Recorded: Stored {
 
     /// The value as the language writes it.
     fn text(&self) -> String;
+
+    /// Whether `other`, a publication of another recording, is the same change, each
+    /// number of it `within` the tolerance (TST-4, TST-16).
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool;
 
     /// Puts the node after the result that observes it. `held` says in which cycles
     /// the test needs what a collection holds, and not its change alone.
@@ -151,6 +155,10 @@ macro_rules! recorded {
                 Value::write_text(self, &mut out, true);
                 out
             }
+
+            fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+                Value::close(self, other, within)
+            }
         }
     )*};
 }
@@ -186,6 +194,11 @@ impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
         self.to_text()
     }
 
+    // The change of a publication is a cell that expects it.
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.meets(other, within)
+    }
+
     // The group of wires already feeds a single recorder (CEVAL-4).
     fn observe(_: &mut Wiring, _: Held) {}
 }
@@ -208,6 +221,10 @@ impl<V: Stored + Told + Default, D: Described> Recorded for AtomicRecord<V, D> {
 
     fn text(&self) -> String {
         self.to_text()
+    }
+
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.meets(other, within)
     }
 
     fn observe(wiring: &mut Wiring, _: Held) {
@@ -234,6 +251,10 @@ impl Recorded for Member {
     fn text(&self) -> String {
         Member::text(*self).to_owned()
     }
+
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+        same(self, other, within)
+    }
 }
 
 impl Recorded for Option<Member> {
@@ -241,6 +262,10 @@ impl Recorded for Option<Member> {
 
     fn text(&self) -> String {
         self.map_or("null", Member::text).to_owned()
+    }
+
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+        same(self, other, within)
     }
 }
 
@@ -257,6 +282,10 @@ impl Recorded for hgl_value_rules::compare::CmpResult {
         }
         .to_owned()
     }
+
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+        same(self, other, within)
+    }
 }
 
 /// TST-5. The result is a collection, its record the change with what it holds, and a
@@ -269,6 +298,10 @@ macro_rules! recorded_collection {
 
             fn text(&self) -> String {
                 self.to_text()
+            }
+
+            fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+                self.same_change(other, within)
             }
 
             fn observe(wiring: &mut Wiring, held: Held) {
@@ -315,6 +348,10 @@ impl Recorded for () {
 
     fn text(&self) -> String {
         "()".to_owned()
+    }
+
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+        same(self, other, within)
     }
 }
 
@@ -471,12 +508,78 @@ impl Running<'_> {
         mut expected: Option<Expected<'_, T::Cell>>,
         wire: impl FnOnce(&mut Wiring),
     ) -> TestResult {
-        self.statement = statement;
-        self.record("eval", &statement.to_string());
         let mut mismatch = None;
         let mut tolerance = expected
             .as_ref()
             .map_or_else(Tolerance::default, Expected::tolerance);
+        let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
+        let held = |start: Time| {
+            let whole = cells.iter().filter(|(_, cell)| cell.holds());
+            Held::At(whole.map(|(time, _)| start + time).collect())
+        };
+        self.observe::<T>(mode, statement, config, held, wire, |time, value| {
+            if mismatch.is_none()
+                && let Some(trace) = &mut expected
+            {
+                mismatch = trace.compare(time, value, &mut tolerance);
+            }
+        })?;
+        match expected {
+            Some(trace) => trace.finish(mismatch),
+            None => Ok(()),
+        }
+    }
+
+    /// TST-16. Makes the run as [`evaluate`](Self::evaluate) does, and keeps what it
+    /// published, for a comparison after it.
+    pub fn keep<T: Recorded + Clone + Default>(
+        &mut self,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> Result<Recording<T>, TestFailure> {
+        self.keep_in(Mode::Simulated, statement, config, wire)
+    }
+
+    /// The same in real time, as [`run`](Self::run) has it.
+    pub fn keep_run<T: Recorded + Clone + Default>(
+        &mut self,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> Result<Recording<T>, TestFailure> {
+        self.keep_in(Mode::Real, statement, config, wire)
+    }
+
+    fn keep_in<T: Recorded + Clone + Default>(
+        &mut self,
+        mode: Mode,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> Result<Recording<T>, TestFailure> {
+        let mut cells = Vec::new();
+        let held = |_| Held::Always;
+        let start = self.observe::<T>(mode, statement, config, held, wire, |time, value| {
+            cells.push((time, value.clone()));
+        })?;
+        Ok(Recording { start, cells })
+    }
+
+    /// Makes one run, and gives `seen` each publication of its result with the time since
+    /// the start. `held` says, of that start, in which cycles a copy of a whole collection
+    /// is needed beside those of a record. Gives the start, where the run ended well.
+    fn observe<T: Recorded + Clone + Default>(
+        &mut self,
+        mode: Mode,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        held: impl FnOnce(Time) -> Held,
+        wire: impl FnOnce(&mut Wiring),
+        mut seen: impl FnMut(Time, &T),
+    ) -> Result<Time, TestFailure> {
+        self.statement = statement;
+        self.record("eval", &statement.to_string());
         let simulate = |bounds: Bounds| {
             let mut wiring = Wiring::new();
             wire(&mut wiring);
@@ -488,9 +591,7 @@ impl Running<'_> {
             let held = if self.recording {
                 Held::Always
             } else {
-                let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
-                let whole = cells.iter().filter(|(_, cell)| cell.holds());
-                Held::At(whole.map(|(time, _)| bounds.start + time).collect())
+                held(bounds.start)
             };
             T::observe(&mut wiring, held);
             run_with(mode, &Arc::new(wiring.plan()), bounds, |time, run| {
@@ -498,13 +599,10 @@ impl Running<'_> {
                     if self.recording {
                         self.record("cell", &format!("{time} {}", escaped(&value.text())));
                     }
-                    if mismatch.is_none()
-                        && let Some(trace) = &mut expected
-                    {
-                        mismatch = trace.compare(time, value, &mut tolerance);
-                    }
+                    seen(time, value);
                 }
-            })
+            })?;
+            Ok(bounds.start)
         };
         // Close the eval before the host reports the original panic for the test.
         let ended = catch_unwind(AssertUnwindSafe(|| {
@@ -515,7 +613,7 @@ impl Running<'_> {
             resume_unwind(panic)
         });
         match &ended {
-            Ok(()) => self.record("ended", ""),
+            Ok(_) => self.record("ended", ""),
             // A panic has no execution code.
             Err(failures) if failures.first.code == Failure::PANIC => self.record("broke", "-"),
             Err(failures) => {
@@ -523,11 +621,7 @@ impl Running<'_> {
                 self.record("broke", code.unwrap_or("-"));
             }
         }
-        ended.map_err(TestFailure::Run)?;
-        match expected {
-            Some(trace) => trace.finish(mismatch),
-            None => Ok(()),
-        }
+        ended.map_err(TestFailure::Run)
     }
 
     /// Writes a line of the run under way, where runs are recorded.

@@ -255,6 +255,11 @@ impl<K: Key> SetRecord<K> {
         }
     }
 
+    /// Whether `other`, of another recording, has the same change (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, _: &mut Tolerance) -> bool {
+        self.change == other.change
+    }
+
     /// The text of a record (`docs/architecture/runner.md`).
     pub fn to_text(&self) -> String {
         let held = self.held.as_ref().map(|held| members_text(held));
@@ -292,6 +297,12 @@ impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
             DictEdit::Whole(entries) => self.holds(entries, within, V::close),
             DictEdit::Delta(delta) => self.changed_by(delta, within, V::close),
         }
+    }
+
+    /// Whether `other`, of another recording, has the same change, each number of a value
+    /// `within` the tolerance (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.changed_by(&other.change, within, V::close)
     }
 
     /// The text of a record (`docs/architecture/runner.md`).

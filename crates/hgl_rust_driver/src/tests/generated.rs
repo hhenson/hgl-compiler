@@ -715,6 +715,93 @@ test far {
     );
 }
 
+/// TST-3, TST-4, TST-16, EXPR-13. Two evals are compared by their instants. Whatever an
+/// option does comes after the left trace, before the right one, and not where the left
+/// one fails.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn recordings_and_options_are_evaluated_in_order() {
+    let directory = scratch();
+    let file = directory.path().join("order.hgl");
+    let source = r#"module m
+struct Quote { bid: f64 }
+fn pass(x: f64) -> f64 => x
+fn divides(x: i64) -> i64 => 12 // x
+fn quote(p: f64) -> Quote { when { return Quote(bid: p) } }
+fn booked(book: dict<str, f64>) -> dict<str, f64> => book
+fn numbered(ids: set<i64>) -> set<i64> => ids
+fn listed(xs: list<f64>) -> list<f64> => xs
+const fn inverse(x: i64) -> f64 => 1.0 * (12 // x)
+test recordings {
+    assert eval pass([1.0, 2.0]) =={abs: 0.2} eval pass([1.1, 2.1])
+    assert eval pass([1.0, 2.0]) !={abs: 0.01} eval pass([1.1, 2.1])
+    assert eval pass([5.0]) == eval pass([0s: 5.0])
+    assert eval quote([2.0]) =={abs: 0.5} eval quote([2.5])
+    assert eval booked([{"a": 1.0}]) =={abs: 0.5} eval booked([{"a": 1.5}])
+    assert eval booked([{"a": 1.0}]) !={abs: 9.0} eval booked([{"b": 1.0}])
+    assert eval numbered([{1, 2}]) == eval numbered([{2, 1}])
+    assert eval listed([[1.0, 2.0]]) =={rel: 0.5} eval listed([[1.0, 3.0]])
+    assert raises("numeric.invalid_tolerance") { assert eval pass([]) =={abs: -1.0} eval pass([]) }
+}
+test starts {
+    assert eval{start: @2026-01-01T00:00:00Z} pass([1.0]) !={abs: 1.0} eval pass([1.0])
+    assert eval{start: @2026-01-01T00:00:00Z} pass([1us: 1.0]) == eval{start: @2026-01-01T00:00:00.000001Z} pass([0us: 1.0])
+}
+test order {
+    var x = 1.0
+    assert eval pass([x]) =={abs: {
+        x = 2.0
+        0.5
+    }} [1.0]
+    assert [x] =={abs: {
+        x = 3.0
+        0.5
+    }} eval pass([2.0])
+    assert eval pass([4.0]) =={abs: {
+        x = 4.0
+        0.0
+    }} [x]
+    assert eval pass([x]) =={abs: {
+        x = 5.0
+        0.5
+    }} eval pass([4.5])
+}
+test failures {
+    var n = 1
+    assert raises("numeric.division_by_zero") {
+        assert eval divides([0]) =={abs: {
+            n = 2
+            0.5
+        }} [12]
+    }
+    assert n == 1
+    assert raises("numeric.division_by_zero") { assert eval pass([1.0]) =={abs: inverse(0), rel: -1.0} [1.0] }
+    assert raises("numeric.division_by_zero") { assert eval divides([1]) =={abs: -1.0} eval divides([0]) }
+}
+test nested {
+    assert eval pass([1.0]) =={abs: {
+        eval pass([2.0])
+        0.2
+    }} eval pass([1.1])
+}
+test far {
+    assert eval pass([1.0]) =={rel: 0.1} eval pass([2.0])
+}
+"#;
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let (last, passed) = outcomes.split_last().unwrap();
+    assert_eq!(passed, [const { CaseOutcome::Passed }; 5]);
+    assert_eq!(
+        *last,
+        CaseOutcome::Difference(format!(
+            "{}:63:5: the traces differ at 0s from the start: the left one has 1.0, and the right one \
+             has 2.0: 1.0 and 2.0 are not within abs: 0.0, rel: 0.1",
+            file.display()
+        ))
+    );
+}
+
 /// TST-4, TST-6, TST-7, TST-9 to TST-11, CRUN-2, CRUN-3.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]

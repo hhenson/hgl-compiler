@@ -295,12 +295,6 @@ bool asked_valid(const E& view) {
     return nullable_schema<schema_of<E>>::value || fn_valid(view);
 }
 
-/// Whether the child endpoint `view` can be read whole: a struct or a tuple
-/// whose every part can, a nullable always (null where it is not valid), and
-/// any other as its own form reads it whole (`whole`).
-template <class E>
-bool readable(const E& view);
-
 /// The whole value of the child endpoint `view`, which can be read so.
 template <class E>
 auto value_of(const E& view);
@@ -1598,8 +1592,11 @@ bool readable(const E& view) {
         return !fn_valid(view) || endpoint_read<S>::is_null(view) || readable(held_view(view));
     } else if constexpr (nullable_schema<S>::value) {
         return true;
-    } else {
+    } else if constexpr (requires { view.staged_whole(); }) {
+        // TIME-7: the writes that the evaluation holds say what it is.
         return read_whole(view).has_value();
+    } else {
+        return whole<S>::can_read(view);
     }
 }
 

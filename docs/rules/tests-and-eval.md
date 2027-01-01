@@ -90,8 +90,9 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results. Comparisons between runs remain unsupported.
-- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. An option that holds a statement of the test, such as an `eval`, is declined. Tests: `traces_compare_within_a_tolerance`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`.
+- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results. Two evals are compared by their instants and changes (TST-16).
+- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. The left trace, the options and the right trace are evaluated in this order (EXPR-13), and an option can hold statements of the test (TST-3). Tests: `traces_compare_within_a_tolerance`, `recordings_and_options_are_evaluated_in_order`, `two_recordings_compare_by_their_instants`, `two_evals_are_compared_after_their_options`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`.
+- Left: a trace that is bound by a `let` or chosen by a branch (#5388), and two evals whose results have different types.
 
 ## TST-5
 

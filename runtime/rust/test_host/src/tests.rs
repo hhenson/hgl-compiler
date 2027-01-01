@@ -298,43 +298,91 @@ fn the_first_missing_publication_is_named() {
 }
 
 /// TST-4, NUM-4. A mismatch of two numbers gives both, in the order of the operands, and
-/// the tolerance. A bad option and one that failed end the test, after the run.
+/// the tolerance. A bad option ends the test, after the run.
 #[test]
 fn a_tolerance_holds_the_numbers_of_a_trace() {
-    let compared = |expected: f64, left, given| {
-        let mut trace = Expected {
+    let seen = Recording {
+        start: START,
+        cells: vec![(0, Some(1.0))],
+    };
+    let compared = |expected: f64, left, (abs, rel)| {
+        let trace = Expected {
             cells: &[(0, Some(expected))],
             negated: false,
             left,
-            within: Some(Within { given, at: at(7) }),
+            within: Some(Within {
+                abs,
+                rel,
+                at: at(7),
+            }),
         };
-        let mut tolerance = trace.tolerance();
-        let mismatch = trace.compare(0, &Some(1.0), &mut tolerance);
-        trace
-            .finish(mismatch)
-            .map_err(|failure| failure.to_string())
+        seen.check(trace).map_err(|failure| failure.to_string())
     };
-    assert_eq!(compared(1.5, false, Ok((0.5, 0.0))), Ok(()));
-    assert_eq!(compared(1.25, true, Ok((0.0, 0.5))), Ok(()));
+    assert_eq!(compared(1.5, false, (0.5, 0.0)), Ok(()));
+    assert_eq!(compared(1.25, true, (0.0, 0.5)), Ok(()));
     assert_eq!(
-        compared(2.0, false, Ok((0.5, 0.0))).unwrap_err(),
+        compared(2.0, false, (0.5, 0.0)).unwrap_err(),
         "the traces differ at 0s from the start: the eval has 1.0, and the trace written out has 2.0: \
          1.0 and 2.0 are not within abs: 0.5, rel: 0.0"
     );
     assert!(
-        compared(2.0, true, Ok((0.5, 0.0)))
+        compared(2.0, true, (0.5, 0.0))
             .unwrap_err()
             .ends_with("and the eval has 1.0: 2.0 and 1.0 are not within abs: 0.5, rel: 0.0")
     );
     for given in [(-1.0, 0.0), (0.0, f64::NAN)] {
-        let said = compared(1.0, false, Ok(given)).unwrap_err();
+        let said = compared(1.0, false, given).unwrap_err();
         assert_eq!(said, "demo.hgl:7: numeric.invalid_tolerance");
     }
-    let failed = Err(Fault::new("demo.bad", at(8)));
+}
+
+/// TST-4, TST-16. Two recordings are compared by their instants, each number within the
+/// tolerance, and the first difference is named.
+#[test]
+fn two_recordings_compare_by_their_instants() {
+    fn of(start: Time, cells: &[(Time, f64)]) -> Recording<f64> {
+        let cells = cells.to_vec();
+        Recording { start, cells }
+    }
+    let half = Some(Within {
+        abs: 0.5,
+        rel: 0.0,
+        at: at(7),
+    });
+    let said = |left: &Recording<f64>, right: &Recording<f64>, within| {
+        let compared = left.compare(right, false, within);
+        // What `!=` says is the opposite.
+        assert_eq!(compared.is_ok(), left.compare(right, true, within).is_err());
+        compared.map_err(|failure| failure.to_string())
+    };
+    let seen = of(1, &[(0, 1.0), (2, 2.0)]);
+    assert_eq!(said(&seen, &of(1, &[(0, 1.0), (2, 2.0)]), None), Ok(()));
+    assert_eq!(said(&seen, &of(1, &[(0, 1.5), (2, 2.5)]), half), Ok(()));
+    // The same instants, from another start.
+    assert_eq!(said(&seen, &of(0, &[(1, 1.0), (3, 2.0)]), None), Ok(()));
     assert_eq!(
-        compared(1.0, false, failed).unwrap_err(),
-        "demo.hgl:8: demo.bad"
+        said(&seen, &of(1, &[(0, 1.5), (2, 3.0)]), half).unwrap_err(),
+        "the traces differ at 2us from the start: the left one has 2.0, and the right one has 3.0: \
+         2.0 and 3.0 are not within abs: 0.5, rel: 0.0"
     );
+    assert_eq!(
+        said(&seen, &of(2, &[(0, 1.0), (2, 2.0)]), half).unwrap_err(),
+        "the traces differ at 1970-01-01T00:00:00.000001Z: the left one has 1.0, and the right one has nothing"
+    );
+    assert_eq!(
+        said(&seen, &of(1, &[(0, 1.0), (1, 2.0)]), None).unwrap_err(),
+        "the traces differ at 1us from the start: the left one has nothing, and the right one has 2.0"
+    );
+    assert!(said(&of(1, &[(0, 1.0)]), &seen, None).is_err());
+    let bad = Some(Within {
+        abs: -1.0,
+        rel: 0.0,
+        at: at(7),
+    });
+    for negated in [false, true] {
+        let said = of(1, &[]).compare(&of(1, &[]), negated, bad).unwrap_err();
+        assert_eq!(said.to_string(), "demo.hgl:7: numeric.invalid_tolerance");
+    }
 }
 
 /// FN-20. An ordinary assertion reports the condition as well as its code.

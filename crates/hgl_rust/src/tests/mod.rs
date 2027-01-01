@@ -1044,35 +1044,94 @@ test nullable {
     assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
 }
 
-/// TST-4, EXPR-13. The options are evaluated in the order written. One before the eval
-/// fails before the run, and one after it is given to the host as it is.
+/// The `parts` are in `text`, each after the one before it.
+fn in_order(text: &str, parts: &[&str]) {
+    let mut from = 0;
+    for part in parts {
+        let found = text[from..].find(part);
+        from += found.unwrap_or_else(|| panic!("{part}\n{text}")) + part.len();
+    }
+}
+
+/// TST-4, EXPR-13. The left trace, the options as they are written, and the right trace are
+/// evaluated in this order. With no option a trace is checked as the eval runs.
 #[test]
 fn a_trace_tolerance_is_given_to_the_host() {
     let (tests, said) = evals(
         "module m
 fn pass(x: f64) -> f64 => x
-test close {
-    assert eval pass([1.0]) =={rel: 0.5, abs: 0.25} [1.0]
-    assert [1.0] !={abs: 0.25} eval pass([1.0])
-    assert eval pass([1.0]) == [1.0]
-}
+test after { assert eval pass([1.0]) =={rel: 0.5, abs: 0.25} [1.0] }
+test before { assert [1.0] !={abs: 0.25} eval pass([1.0]) }
+test exact { assert eval pass([1.0]) == [1.0] }
 ",
     );
     assert!(said.is_empty(), "{said:?}");
-    let options = "(|| -> ::std::result::Result<(f64, f64), ::hgl_engine::Fault> {";
-    for within in [
-        format!(
-            "within: Some(::hgl_test_host::Within {{ given: {options} let temp0: f64 = 0.5_f64; \
-             let temp1: f64 = 0.25_f64; Ok((temp1, temp0)) }})(), at: crate::at(4) }})"
-        ),
-        format!(
-            "within: Some(::hgl_test_host::Within {{ given: Ok({options} \
-             let temp0: f64 = 0.25_f64; Ok((temp0, 0.0)) }})()?), at: crate::at(5) }})"
-        ),
-        "left: false, within: None })".to_owned(),
-    ] {
-        assert!(tests[0].contains(&within), "{within}\n{}", tests[0]);
-    }
+    in_order(
+        &tests[0],
+        &[
+            "let temp0 = test.keep::<f64>(1, None, |wiring| {",
+            "test.reach(1);\nlet temp1: f64 = 0.5_f64;\nlet temp2: f64 = 0.25_f64;\n",
+            "temp0.check(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: false, left: false, \
+             within: Some(::hgl_test_host::Within { abs: temp2, rel: temp1, at: crate::at(3) }) })?;",
+        ],
+    );
+    in_order(
+        &tests[1],
+        &[
+            "let temp0: &[(::hgl_engine::Time, <f64 as ::hgl_test_host::Recorded>::Cell)] = &[(0, 1.0)];\n",
+            "test.reach(1);\nlet temp1: f64 = 0.25_f64;\n",
+            "test.evaluate::<f64>(1, None, Some(::hgl_test_host::Expected { cells: temp0, negated: true, \
+             left: true, within: Some(::hgl_test_host::Within { abs: temp1, rel: 0.0, at: crate::at(4) }) }), |wiring| {",
+        ],
+    );
+    in_order(
+        &tests[2],
+        &[
+            "test.evaluate::<f64>(1, None, Some(::hgl_test_host::Expected { cells: &[(0, 1.0)], negated: false, left: false, within: None }), |wiring| {",
+        ],
+    );
+}
+
+/// TST-3, TST-4, TST-16. Two evals are kept and compared, and share the names of a composite
+/// result. An option makes the runs of its own statements in its turn.
+#[test]
+fn two_evals_are_compared_after_their_options() {
+    let (tests, said) = evals(
+        "module m
+struct Quote { bid: f64 }
+fn pass(x: f64) -> f64 => x
+fn same(q: Quote) -> Quote => q
+test nested {
+    assert eval pass([1.0]) =={abs: {
+        eval pass([2.0])
+        0.1
+    }} eval pass([3.0])
+}
+test parts { assert eval same([Quote(bid: 1.0)]) != eval same([Quote(bid: 2.0)]) }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    in_order(
+        &tests[0],
+        &[
+            "let temp0 = test.keep::<f64>(1, None, |wiring| {",
+            "(0, 1.0)",
+            "let temp1: f64 = ",
+            "test.eval::<f64>(1, |wiring| {",
+            "(0, 2.0)",
+            "let temp3 = test.keep::<f64>(1, None, |wiring| {",
+            "(0, 3.0)",
+            "temp0.compare(&temp3, false, Some(::hgl_test_host::Within { abs: temp1, rel: 0.0, at: crate::at(6) }))?;",
+        ],
+    );
+    let record = |name: &str| {
+        let (_, kept) = tests[1]
+            .split_once(&format!("let {name} = test.keep::<"))
+            .unwrap();
+        kept.split_once(">(1, ").unwrap().0.to_owned()
+    };
+    assert_eq!(record("temp0"), record("temp3"));
+    assert!(tests[1].contains("temp0.compare(&temp3, true, None)?;"));
 }
 
 /// TST-7, ERR-19: construction fails inside raises, even for literal times.

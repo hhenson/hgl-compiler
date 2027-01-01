@@ -42,14 +42,48 @@ fn computed(given: &[(Field, Operand)]) -> bool {
     given.iter().any(|(_, of)| simple::bound(of).is_none())
 }
 
-/// The trace that a run is compared with (TST-4).
-struct Compared<'a> {
-    cells: &'a [Cell],
+/// The Rust of the parts of one run of a test, before they are put together.
+struct Written {
+    /// Whether it simulates or goes by the clock (RUN-3).
+    mode: Mode,
+    /// Whether the test works out one of its bounds.
+    computed: bool,
+    /// Its configuration, `None` for that of a test.
+    config: String,
+    /// The type that its result is recorded as.
+    result: String,
+    /// The cells of the trace that it is compared with, if that is written out.
+    cells: String,
+    /// The body of the closure that wires it.
+    wired: String,
+}
+
+impl Written {
+    /// The type of `cells`, which the host compares with the result.
+    fn trace(&self) -> String {
+        format!(
+            "&[(::hgl_engine::Time, <{} as ::hgl_test_host::Recorded>::Cell)]",
+            self.result
+        )
+    }
+}
+
+/// The host's form of a comparison with `cells`, a slice. `left` says that they are the
+/// left operand, and `within` is the Rust of the options.
+fn expected(cells: &str, negated: bool, left: bool, within: &str) -> String {
+    format!(
+        "::hgl_test_host::Expected {{ cells: {cells}, negated: {negated}, left: {left}, within: {within} }}"
+    )
+}
+
+/// A comparison of traces, as lowering has it (TST-4).
+#[derive(Clone, Copy)]
+struct Comparison<'a> {
+    at: Location,
+    left: &'a Side,
+    within: &'a [(Tolerance, Value)],
+    right: &'a Side,
     negated: bool,
-    /// Whether it is the left operand.
-    left: bool,
-    /// The Rust of the comparison's options, `None` with none.
-    within: String,
 }
 
 /// The test that is written.
@@ -115,29 +149,28 @@ impl Writer<'_> {
             return self.decline(at, "a test statement without a lowered form");
         };
         let at = step.at;
-        let (run, expected) = match step.action {
-            TestStatement::Bare => (at, None),
+        match step.action {
+            TestStatement::Bare => {
+                let Some(plan) = self.planned(test, source, at) else {
+                    return;
+                };
+                let run = self.written(test.index, plan, depth, None, None);
+                self.make(&run, "", None, statement, depth);
+            }
             TestStatement::Compare {
                 left,
                 within,
                 right,
                 negated,
             } => {
-                let (run, cells, left) = match (left, right) {
-                    (Side::Eval(run), Side::Cells { cells, .. }) => (*run, cells, false),
-                    (Side::Cells { cells, .. }, Side::Eval(run)) => (*run, cells, true),
-                    _ => {
-                        let what = "a trace comparison without one eval and one literal";
-                        return self.decline(at, what);
-                    }
-                };
-                let compared = Compared {
-                    cells,
-                    negated: *negated,
+                let compared = Comparison {
+                    at,
                     left,
-                    within: self.within(test, within, (at, left), statement, depth),
+                    within,
+                    right,
+                    negated: *negated,
                 };
-                (run, Some(compared))
+                self.compare(test, source, compared, statement, depth);
             }
             TestStatement::Raises { code, .. } => {
                 let pad = indent(depth);
@@ -149,7 +182,6 @@ impl Writer<'_> {
                     self.action(test, inner, statement, depth + 1);
                 }
                 let _ = writeln!(self.piece.text, "{pad}    Ok(())\n{pad}}})?;");
-                return;
             }
             TestStatement::Configure { local, given } => {
                 let pad = indent(depth);
@@ -162,9 +194,8 @@ impl Writer<'_> {
                     self.piece.text,
                     "{pad}let {name} = ::hgl_engine::RunConfig {{ {fields}..::std::default::Default::default() }};"
                 );
-                return;
             }
-            TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
+            TestStatement::Let { .. } => self.decline(at, "a `let` of a trace"),
             TestStatement::Assert { holds } => {
                 let code = Code::Condition(holds);
                 let (value, nests) = self.code(test, code, statement, depth);
@@ -179,17 +210,15 @@ impl Writer<'_> {
                     format!("{pad}test.check({statement}, || Ok({value}))?;\n")
                 };
                 self.piece.text.push_str(&written);
-                return;
             }
             TestStatement::Code(block) => {
                 let pad = indent(depth);
                 let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
                 let (code, _) = self.code(test, Code::Block(block), statement, depth);
                 self.piece.text.push_str(&code);
-                return;
             }
             TestStatement::Other(reason) => {
-                return self.decline(
+                self.decline(
                     at,
                     match reason {
                         Other::Bind => "a `bind` statement in a test",
@@ -197,23 +226,124 @@ impl Writer<'_> {
                     },
                 );
             }
-        };
-        match plan.eval_in(run, Node::Statement(source)) {
-            Some(Ok(plan)) => self.eval(test.index, plan, statement, expected, depth),
-            Some(Err(error)) => self.refuse(error),
-            None => self.decline(run, "an `eval` without a run plan"),
         }
     }
 
-    /// TST-4, EXPR-13. The options `within` of the comparison at `at`, in the order
-    /// written. The host is given them before it makes the run. Those before the eval,
-    /// where the trace is the `left` operand, fail before it. The failure of any other is
-    /// the host's to report, after the run.
+    /// The plan of the run at `run`, an `eval` of the statement `source`. Without one the
+    /// test is declined.
+    fn planned<'p>(&mut self, test: Test<'p>, source: &Stmt, run: Location) -> Option<&'p RunPlan> {
+        match test.plan.eval_in(run, Node::Statement(source)) {
+            Some(Ok(plan)) => return Some(plan),
+            Some(Err(error)) => self.refuse(error),
+            None => self.decline(run, "an `eval` without a run plan"),
+        }
+        None
+    }
+
+    /// TST-4, EXPR-13. A comparison of two traces: the left one, the options, the right one,
+    /// each in its turn, and then the check. An eval that is compared with a trace written
+    /// out is checked as it runs where no option comes after it, and is kept otherwise.
+    fn compare(
+        &mut self,
+        test: Test<'_>,
+        source: &Stmt,
+        compared: Comparison<'_>,
+        statement: usize,
+        depth: usize,
+    ) {
+        let Comparison {
+            at,
+            left,
+            within,
+            right,
+            negated,
+        } = compared;
+        let (outer, pad) = (indent(depth), indent(depth + 1));
+        match (left, right) {
+            (Side::Eval(run), Side::Cells { cells, .. }) => {
+                let Some(plan) = self.planned(test, source, *run) else {
+                    return;
+                };
+                if within.is_empty() {
+                    let run = self.written(test.index, plan, depth, Some(cells), None);
+                    let trace = expected(&format!("&[{}]", run.cells), negated, false, "None");
+                    return self.make(&run, "", Some(&trace), statement, depth);
+                }
+                let _ = writeln!(self.piece.text, "{outer}{{");
+                let run = self.written(test.index, plan, depth + 1, Some(cells), None);
+                let seen = names::temporary(0);
+                self.keep(&run, &seen, statement, depth + 1);
+                let within = self.within(test, within, at, statement, depth + 1);
+                let trace = expected(&format!("&[{}]", run.cells), negated, false, &within);
+                let _ = writeln!(self.piece.text, "{pad}{seen}.check({trace})?;\n{outer}}}");
+            }
+            (Side::Cells { cells, .. }, Side::Eval(run)) => {
+                let Some(plan) = self.planned(test, source, *run) else {
+                    return;
+                };
+                // A bound that the test works out may change what a cell reads, as an
+                // option may.
+                if within.is_empty() && !computed(&plan.bounds.given) {
+                    let run = self.written(test.index, plan, depth, Some(cells), None);
+                    let trace = expected(&format!("&[{}]", run.cells), negated, true, "None");
+                    return self.make(&run, "", Some(&trace), statement, depth);
+                }
+                let _ = writeln!(self.piece.text, "{outer}{{");
+                let run = self.written(test.index, plan, depth + 1, Some(cells), None);
+                let trace = names::temporary(0);
+                let _ = writeln!(
+                    self.piece.text,
+                    "{pad}let {trace}: {} = &[{}];",
+                    run.trace(),
+                    run.cells
+                );
+                let within = self.within(test, within, at, statement, depth + 1);
+                let trace = expected(&trace, negated, true, &within);
+                self.make(&run, "", Some(&trace), statement, depth + 1);
+                let _ = writeln!(self.piece.text, "{outer}}}");
+            }
+            (Side::Eval(first), Side::Eval(second)) => {
+                let Some(first) = self.planned(test, source, *first) else {
+                    return;
+                };
+                let Some(second) = self.planned(test, source, *second) else {
+                    return;
+                };
+                let _ = writeln!(self.piece.text, "{outer}{{");
+                let run = self.written(test.index, first, depth + 1, None, None);
+                // The two options are 1 and 2.
+                let (ours, theirs) = (names::temporary(0), names::temporary(3));
+                self.keep(&run, &ours, statement, depth + 1);
+                let within = self.within(test, within, at, statement, depth + 1);
+                // The names of a composite's parts are a type of their own, which the two
+                // share.
+                let types = [first, second].map(|plan| plan.record.as_ref().map(|of| &of.ty));
+                let shared = (types[0] == types[1]).then(|| run.result.clone());
+                let other = self.written(test.index, second, depth + 1, None, shared);
+                if other.result != run.result {
+                    self.decline(
+                        at,
+                        "a comparison of two evals with results of different types",
+                    );
+                }
+                self.keep(&other, &theirs, statement, depth + 1);
+                let _ = writeln!(
+                    self.piece.text,
+                    "{pad}{ours}.compare(&{theirs}, {negated}, {within})?;\n{outer}}}"
+                );
+            }
+            _ => self.decline(at, "a comparison of a trace that is bound or chosen"),
+        }
+    }
+
+    /// TST-4, EXPR-13. Evaluates the options `within` of the comparison at `at`, in the order
+    /// written, and gives the host's form of them. An option can hold statements of the
+    /// test, as the condition of an `assert` can (TST-3).
     fn within(
         &mut self,
         test: Test<'_>,
         within: &[(Tolerance, Value)],
-        (at, left): (Location, bool),
+        at: Location,
         statement: usize,
         depth: usize,
     ) -> String {
@@ -224,29 +354,18 @@ impl Writer<'_> {
         let pad = indent(depth);
         let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
         let (mut abs, mut rel) = ("0.0".to_owned(), "0.0".to_owned());
-        let mut options = String::new();
-        for (number, (option, value)) in (0..).zip(within) {
-            let (written, nests) = self.code(test, Code::Condition(value), statement, depth);
-            if nests {
-                self.decline(
-                    value.at,
-                    "a trace comparison option that holds a test statement",
-                );
-            }
+        for (number, (option, value)) in (1..).zip(within) {
+            let (written, _) = self.code(test, Code::Condition(value), statement, depth);
             let name = names::temporary(number);
-            let _ = write!(options, "let {name}: f64 = {written}; ");
+            let _ = writeln!(self.piece.text, "{pad}let {name}: f64 = {written};");
             match option {
                 Tolerance::Absolute => abs = name,
                 Tolerance::Relative => rel = name,
             }
         }
-        let given = format!(
-            "(|| -> ::std::result::Result<(f64, f64), ::hgl_engine::Fault> {{ {options}Ok(({abs}, {rel})) }})()"
-        );
-        let given = if left { format!("Ok({given}?)") } else { given };
         self.piece.engine.insert("Place");
         let at = place(self.lowered, self.module, at);
-        format!("Some(::hgl_test_host::Within {{ given: {given}, at: {at} }})")
+        format!("Some(::hgl_test_host::Within {{ abs: {abs}, rel: {rel}, at: {at} }})")
     }
 
     /// TST-3. Ordinary code, by the writer of value functions. It gives back each
@@ -282,15 +401,17 @@ impl Writer<'_> {
         (self.piece.expression(made), nests)
     }
 
-    /// TST-8, CEVAL-1: wire a fresh run and optionally check its output.
-    fn eval(
+    /// TST-8, CEVAL-1: the parts of a fresh run, to stand at `depth`. `cells` are those of a
+    /// trace that it is compared with, and `result` the type of its record where another run
+    /// has that.
+    fn written(
         &mut self,
         test: usize,
         plan: &RunPlan,
-        statement: usize,
-        expected: Option<Compared<'_>>,
         depth: usize,
-    ) {
+        cells: Option<&[Cell]>,
+        result: Option<String>,
+    ) -> Written {
         // SVC-11: one with adaptors to build, or that fails admission (RUN-2).
         // Lowering reports the second, and `hgl test` hears of it only here.
         let services = &self.lowered.services;
@@ -306,9 +427,10 @@ impl Writer<'_> {
             let input = self.given(given, plan.at, &mut wired, depth + 1, start);
             self.inputs.push(input);
         }
-        let result = match &plan.record {
-            None => "()".to_owned(),
-            Some(record) => self.recorded(&record.ty, plan.at),
+        let result = match (result, &plan.record) {
+            (Some(shared), _) => shared,
+            (None, None) => "()".to_owned(),
+            (None, Some(record)) => self.recorded(&record.ty, plan.at),
         };
         let recorded = plan.record.as_ref().map(|record| &record.ty);
         match &plan.call {
@@ -350,49 +472,71 @@ impl Writer<'_> {
             }
             Err(unwritten) => self.refuse(unwritten),
         }
-        let real_time = plan.mode == Mode::RealTime;
-        let call = if expected.is_none() && !plan.bounds.configured() && !real_time {
+        let cells = cells.map_or_else(String::new, |cells| match recorded {
+            Some(ty) if let Some(keyed) = Keyed::of(ty) => {
+                self.keyed_cells(cells, (ty, keyed), start)
+            }
+            Some(ty) if listed(ty).is_some() => self.list_cells(cells, start),
+            Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
+                self.expected_entries(cells, ty, start)
+            }
+            Some(ty) if Shape::of(self.lowered.program, ty).is_some() => {
+                self.expected_parts(cells, ty, start)
+            }
+            Some(Type::Atomic(whole)) => self.expected_atomic(cells, whole, start),
+            _ => self.cells(cells, start, matches!(recorded, Some(Type::Nullable(_)))),
+        });
+        Written {
+            mode: plan.mode,
+            computed: computed(&plan.bounds.given),
+            config,
+            result,
+            cells,
+            wired,
+        }
+    }
+
+    /// Makes the run, with what it is compared with as it goes, if anything. `bound` is the
+    /// start of a `let` where the statement gives a value.
+    fn make(
+        &mut self,
+        run: &Written,
+        bound: &str,
+        compared: Option<&str>,
+        statement: usize,
+        depth: usize,
+    ) {
+        let Written {
+            result,
+            config,
+            wired,
+            ..
+        } = run;
+        let real_time = run.mode == Mode::RealTime;
+        let call = if !bound.is_empty() {
+            let keep = if real_time { "keep_run" } else { "keep" };
+            format!("test.{keep}::<{result}>({statement}, {config}")
+        } else if compared.is_none() && config == "None" && !real_time {
             format!("test.eval::<{result}>({statement}")
         } else {
-            let expected = match expected {
-                Some(Compared {
-                    cells,
-                    negated,
-                    left,
-                    within,
-                }) => {
-                    let cells = match recorded {
-                        Some(ty) if let Some(keyed) = Keyed::of(ty) => {
-                            self.keyed_cells(cells, (ty, keyed), start)
-                        }
-                        Some(ty) if listed(ty).is_some() => self.list_cells(cells, start),
-                        Some(ty) if Entries::of(self.lowered.program, ty).is_some() => {
-                            self.expected_entries(cells, ty, start)
-                        }
-                        Some(ty) if Shape::of(self.lowered.program, ty).is_some() => {
-                            self.expected_parts(cells, ty, start)
-                        }
-                        Some(Type::Atomic(whole)) => self.expected_atomic(cells, whole, start),
-                        _ => self.cells(cells, start, matches!(recorded, Some(Type::Nullable(_)))),
-                    };
-                    format!(
-                        "Some(::hgl_test_host::Expected {{ cells: &[{cells}], negated: {negated}, left: {left}, within: {within} }})"
-                    )
-                }
-                None => "None".to_string(),
-            };
+            let compared = compared.map_or_else(|| "None".to_owned(), |of| format!("Some({of})"));
             let run = if real_time { "run" } else { "evaluate" };
-            format!("test.{run}::<{result}>({statement}, {config}, {expected}")
+            format!("test.{run}::<{result}>({statement}, {config}, {compared}")
         };
         let pad = indent(depth);
-        if computed(&plan.bounds.given) {
+        if run.computed {
             // ERR-1. A bound that fails is of this statement.
             let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
         }
         let _ = writeln!(
             self.piece.text,
-            "{pad}{call}, |wiring| {{\n{wired}{pad}}})?;"
+            "{pad}{bound}{call}, |wiring| {{\n{wired}{pad}}})?;"
         );
+    }
+
+    /// TST-16. Makes the run and keeps what it published as `name`.
+    fn keep(&mut self, run: &Written, name: &str, statement: usize, depth: usize) {
+        self.make(run, &format!("let {name} = "), None, statement, depth);
     }
 
     /// RUN-6, CRUN-2: the host resolves these before calling the wiring closure.

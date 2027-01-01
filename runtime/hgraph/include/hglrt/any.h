@@ -81,6 +81,42 @@ struct is_hgl_dict : std::false_type {};
 template <class K, class V>
 struct is_hgl_dict<dict<K, V>> : std::true_type {};
 
+/// Whether two values of a `T` are compared by the values they are made of.
+template <class T>
+inline constexpr bool has_parts = is_optional<T>::value || is_recursive<T>::value || is_nullable_delta<T>::value ||
+                                  is_tuple_delta<T>::value || is_list_delta<T>::value || is_tuple<T>::value ||
+                                  is_list<T>::value || is_fixed_list<T>::value;
+
+/// Whether two such values have the same shape, and `part` holds of each two
+/// values in one place. What a delta removes and a size it gives are exact.
+template <class T, class Part>
+    requires has_parts<T>
+bool same_parts(const T& a, const T& b, const Part& part) {
+    if constexpr (is_optional<T>::value || is_recursive<T>::value) {
+        return a.has_value() == b.has_value() && (!a.has_value() || part(*a, *b));
+    } else if constexpr (is_nullable_delta<T>::value) {
+        return part(a.value, b.value);
+    } else if constexpr (is_tuple_delta<T>::value || is_list_delta<T>::value) {
+        if constexpr (is_list_delta<T>::value) {
+            if (a.size_modified != b.size_modified) return false;
+        }
+        return a.removed == b.removed && part(a.updated, b.updated);
+    } else if constexpr (is_tuple<T>::value) {
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return (part(std::get<I>(a), std::get<I>(b)) && ...);
+        }(std::make_index_sequence<std::tuple_size_v<T>>{});
+    } else {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            // The element's own type: one of a `list<bool>` is a bit.
+            const typename T::value_type& x = a[i];
+            const typename T::value_type& y = b[i];
+            if (!part(x, y)) return false;
+        }
+        return true;
+    }
+}
+
 // FN-3 compares the complete value independently of ordinary equality (ERR-4).
 template <class T>
 bool identical(const T& a, const T& b) {
@@ -97,30 +133,13 @@ bool identical(const T& a, const T& b) {
         }
         return !a.context || (a.context->node == b.context->node && a.context->phase == b.context->phase &&
                               a.context->evaluation_time == b.context->evaluation_time);
-    } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
-        return a.has_value() == b.has_value() && (!a.has_value() || identical(*a, *b));
+    } else if constexpr (has_parts<T>) {
+        return same_parts(a, b, [](const auto& x, const auto& y) { return identical(x, y); });
     } else if constexpr (is_expected<T>::value) {
         if (a.has_value() != b.has_value()) return false;
         if (!a) return identical(a.error(), b.error());
         if constexpr (std::is_void_v<typename T::value_type>) return true;
         else return identical(*a, *b);
-    } else if constexpr (is_nullable_delta<T>::value) {
-        return identical(a.value, b.value);
-    } else if constexpr (is_tuple_delta<T>::value || is_list_delta<T>::value) {
-        if constexpr (is_list_delta<T>::value) {
-            if (a.size_modified != b.size_modified) return false;
-        }
-        return a.removed == b.removed && identical(a.updated, b.updated);
-    } else if constexpr (is_tuple<T>::value) {
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (identical(std::get<I>(a), std::get<I>(b)) && ...);
-        }(std::make_index_sequence<std::tuple_size_v<T>>{});
-    } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
-        if (a.size() != b.size()) return false;
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            if (!identical<typename T::value_type>(a[i], b[i])) return false;
-        }
-        return true;
     } else if constexpr (is_hgl_dict<T>::value || is_hgl_set<T>::value) {
         // Ordinary key lookup cannot even find a NaN in its own set.
         // Count each matching entry once, including repeated NaN keys.
@@ -173,31 +192,13 @@ template <class T>
 bool close_to(const T& a, const T& b, Tolerance& within) {
     if constexpr (std::same_as<T, i64> || std::same_as<T, f64>) {
         return within.admits(a, b);
-    } else if constexpr (is_optional<T>::value || is_recursive<T>::value) {
-        return a.has_value() == b.has_value() && (!a.has_value() || close_to(*a, *b, within));
+    } else if constexpr (has_parts<T>) {
+        return same_parts(a, b, [&](const auto& x, const auto& y) { return close_to(x, y, within); });
     } else if constexpr (is_expected<T>::value) {
         if (a.has_value() != b.has_value()) return false;
         if (!a) return a.error() == b.error();
         if constexpr (std::is_void_v<typename T::value_type>) return true;
         else return close_to(*a, *b, within);
-    } else if constexpr (is_nullable_delta<T>::value) {
-        return close_to(a.value, b.value, within);
-    } else if constexpr (is_tuple_delta<T>::value || is_list_delta<T>::value) {
-        if constexpr (is_list_delta<T>::value) {
-            if (a.size_modified != b.size_modified) return false;
-        }
-        return a.removed == b.removed && close_to(a.updated, b.updated, within);
-    } else if constexpr (is_tuple<T>::value) {
-        return [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return (close_to(std::get<I>(a), std::get<I>(b), within) && ...);
-        }(std::make_index_sequence<std::tuple_size_v<T>>{});
-    } else if constexpr (is_list<T>::value || is_fixed_list<T>::value) {
-        if (a.size() != b.size()) return false;
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            // The element's own type: one of a `list<bool>` is a bit.
-            if (!close_to<typename T::value_type>(a[i], b[i], within)) return false;
-        }
-        return true;
     } else if constexpr (is_hgl_dict<T>::value) {
         if (a.size() != b.size()) return false;
         for (const auto& [key, value] : a) {
@@ -965,26 +966,25 @@ class any final {
             return false;
         }
 
-        [[nodiscard]] bool equals(const holder& other) const override {
+        /// Whether `other` holds a value of this type and `same` holds of the two.
+        template <class Same>
+        [[nodiscard]] bool equal_by(const holder& other, [[maybe_unused]] const Same& same) const {
             if (!same_type(other)) {
                 return false;
             }
             if constexpr (detail::can_equal<T>::value) {
-                return value_ == static_cast<const model<T>&>(other).value_;
+                return same(value_, static_cast<const model<T>&>(other).value_);
             } else {
                 fail_uncoded("the value held by `any` has no equality");
             }
         }
 
+        [[nodiscard]] bool equals(const holder& other) const override {
+            return equal_by(other, [](const auto& a, const auto& b) -> bool { return a == b; });
+        }
+
         [[nodiscard]] bool close(const holder& other, detail::Tolerance& within) const override {
-            if (!same_type(other)) {
-                return false;
-            }
-            if constexpr (detail::can_equal<T>::value) {
-                return detail::close_to(value_, static_cast<const model<T>&>(other).value_, within);
-            } else {
-                fail_uncoded("the value held by `any` has no equality");
-            }
+            return equal_by(other, [&](const auto& a, const auto& b) { return detail::close_to(a, b, within); });
         }
 
         [[nodiscard]] std::size_t hash() const override {

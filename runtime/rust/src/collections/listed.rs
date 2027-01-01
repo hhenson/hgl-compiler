@@ -118,13 +118,21 @@ impl<V: Value + PartialEq> ListRecord<V> {
                 let held = self.held.as_ref();
                 held.is_some_and(|held| held.close(elements, within))
             }
-            ListEdit::Delta(delta) => {
-                let (seen, expected) = (&self.change.updated, &delta.updated);
-                self.change.size_modified == delta.size_modified
-                    && same_members(&self.change.removed, &delta.removed)
-                    && close_entries(seen, expected, within, |position| *position, V::close)
-            }
+            ListEdit::Delta(delta) => self.changed_by(delta, within),
         }
+    }
+
+    /// Whether `other`, of another recording, has the same change, each number of an
+    /// element `within` the tolerance (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.changed_by(&other.change, within)
+    }
+
+    fn changed_by(&self, delta: &ListDelta<V>, within: &mut Tolerance) -> bool {
+        let (seen, expected) = (&self.change.updated, &delta.updated);
+        self.change.size_modified == delta.size_modified
+            && same_members(&self.change.removed, &delta.removed)
+            && close_entries(seen, expected, within, |position| *position, V::close)
     }
 
     /// The text of a record (`docs/architecture/runner.md`).

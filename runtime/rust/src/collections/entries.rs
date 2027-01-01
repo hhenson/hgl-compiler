@@ -122,13 +122,21 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
                         seen.near(expected, D::NAMES, within)
                     })
             }
-            EntriesEdit::Delta(delta) => {
-                self.record
-                    .changed_by(delta, within, |seen, expected, within| {
-                        P::close_change(seen, expected, D::NAMES, within)
-                    })
-            }
+            EntriesEdit::Delta(delta) => self.changed_by(delta, within),
         }
+    }
+
+    /// Whether `other`, of another recording, has the same change, each number of an
+    /// entry `within` the tolerance (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.changed_by(&other.record.change, within)
+    }
+
+    fn changed_by(&self, delta: &DictDelta<K, P::Change>, within: &mut Tolerance) -> bool {
+        self.record
+            .changed_by(delta, within, |seen, expected, within| {
+                P::close_change(seen, expected, D::NAMES, within)
+            })
     }
 
     /// The text of a record (`docs/architecture/runner.md`).

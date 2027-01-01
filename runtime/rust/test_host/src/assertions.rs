@@ -4,7 +4,8 @@
 use std::fmt;
 
 use hgl_engine::{Failure, Failures, Fault, Place, Time, Tolerance};
-use hgl_value_rules::{temporal::Duration, text::duration_text};
+use hgl_value_rules::temporal::{DateTime, Duration};
+use hgl_value_rules::text::{datetime_text, duration_text};
 
 use super::{Cell, Recorded, Running};
 
@@ -127,25 +128,131 @@ pub struct Expected<'a, C> {
     pub within: Option<Within>,
 }
 
-/// The options of a comparison, `=={abs: 0.01, rel: 0.1}` (TST-4, NUM-4).
+/// The options of a comparison, `=={abs: 0.01, rel: 0.1}` (TST-4, NUM-4), which the test
+/// evaluated between the two traces (EXPR-13). One that is left out is zero.
+#[derive(Clone, Copy, Debug)]
 pub struct Within {
-    /// `abs`, then `rel`, each zero where it is left out. They are evaluated before the
-    /// run. A failure of one written after the eval is kept, for that of the run comes
-    /// first (EXPR-13).
-    pub given: Result<(f64, f64), Fault>,
+    /// The absolute tolerance.
+    pub abs: f64,
+    /// The relative one.
+    pub rel: f64,
     /// The comparison.
     pub at: Place,
 }
 
-impl<C: Cell> Expected<'_, C> {
-    /// What each number is compared with. An option that failed says so at the
-    /// [end](Self::finish).
-    pub(super) fn tolerance(&self) -> Tolerance {
-        let given = self.within.as_ref().map(|within| &within.given);
-        match given {
-            Some(Ok((abs, rel))) => Tolerance::new(*abs, *rel),
-            _ => Tolerance::default(),
+impl Within {
+    /// What each number is compared with, exactly where there are no options.
+    fn tolerance(within: Option<&Self>) -> Tolerance {
+        within.map_or_else(Tolerance::default, |of| Tolerance::new(of.abs, of.rel))
+    }
+
+    /// NUM-4: a bad option fails even where there is nothing to compare.
+    fn check(within: Option<&Self>) -> Result<(), Fault> {
+        let Some(Self { at, .. }) = within else {
+            return Ok(());
+        };
+        let checked = Self::tolerance(within).check();
+        checked.map_err(|bad| Fault::new(bad.code(), *at))
+    }
+}
+
+/// What the message of a mismatch adds where it is one of two numbers: these and the
+/// tolerance. `reversed` says that the second is of the left operand.
+fn apart(tolerance: &mut Tolerance, reversed: bool) -> String {
+    let Some((mut left, mut right)) = tolerance.take_apart() else {
+        return String::new();
+    };
+    if reversed {
+        std::mem::swap(&mut left, &mut right);
+    }
+    format!(": {left} and {right} are not within {}", tolerance.text())
+}
+
+/// Whether a comparison holds whose traces have this first `difference`.
+fn settle(negated: bool, difference: Option<String>) -> TestResult {
+    match (negated, difference) {
+        (false, Some(message)) => Err(TestFailure::Difference(message)),
+        (true, None) => Err(TestFailure::Assertion("the two traces are the same".into())),
+        _ => Ok(()),
+    }
+}
+
+/// What one run published (TST-16). It is kept where the other operand of its comparison,
+/// or an option, is evaluated after the run (EXPR-13).
+pub struct Recording<T> {
+    /// When the run started.
+    pub(super) start: Time,
+    /// Each publication, with its time since the start.
+    pub(super) cells: Vec<(Time, T)>,
+}
+
+impl<T: Recorded> Recording<T> {
+    /// TST-4. Compares it with a trace written out.
+    pub fn check(&self, mut expected: Expected<'_, T::Cell>) -> TestResult {
+        let mut tolerance = expected.tolerance();
+        let mut cells = self.cells.iter();
+        let mismatch =
+            cells.find_map(|(time, value)| expected.compare(*time, value, &mut tolerance));
+        expected.finish(mismatch)
+    }
+
+    /// TST-4, TST-16. Compares it with `right`, by the instants of each publication, and by
+    /// what changed. `negated` is that of `!=`.
+    pub fn compare(&self, right: &Self, negated: bool, within: Option<Within>) -> TestResult {
+        let within = within.as_ref();
+        Within::check(within)?;
+        let mut tolerance = Within::tolerance(within);
+        let mut difference = self.difference(right, &mut tolerance);
+        if within.is_some()
+            && let Some(said) = &mut difference
+        {
+            said.push_str(&apart(&mut tolerance, false));
         }
+        settle(negated, difference)
+    }
+
+    fn difference(&self, right: &Self, tolerance: &mut Tolerance) -> Option<String> {
+        fn instant<T>(of: &Recording<T>, place: usize) -> Option<(Time, &T)> {
+            let (time, value) = of.cells.get(place)?;
+            Some((of.start + time, value))
+        }
+        let mut place = 0;
+        let (at, ours, theirs) = loop {
+            match (instant(self, place), instant(right, place)) {
+                (None, None) => return None,
+                (Some((at, ours)), Some((then, theirs))) if at == then => {
+                    if !ours.agrees(theirs, tolerance) {
+                        break (at, Some(ours), Some(theirs));
+                    }
+                }
+                // The one that publishes first has a publication that the other has not.
+                (Some((at, ours)), Some((then, _))) if at < then => break (at, Some(ours), None),
+                (Some((at, ours)), None) => break (at, Some(ours), None),
+                (_, Some((at, theirs))) => break (at, None, Some(theirs)),
+            }
+            place += 1;
+        };
+        let mut when = String::new();
+        // Two runs with one start have a common time.
+        match DateTime::from_micros(at).filter(|_| self.start != right.start) {
+            Some(at) => datetime_text(&mut when, at),
+            None => {
+                duration_text(&mut when, Duration::from_micros(at - self.start));
+                when.push_str(" from the start");
+            }
+        }
+        let text = |seen: Option<&T>| seen.map_or_else(|| "nothing".to_owned(), T::text);
+        let (ours, theirs) = (text(ours), text(theirs));
+        Some(format!(
+            "the traces differ at {when}: the left one has {ours}, and the right one has {theirs}"
+        ))
+    }
+}
+
+impl<C: Cell> Expected<'_, C> {
+    /// What each number is compared with.
+    pub(super) fn tolerance(&self) -> Tolerance {
+        Within::tolerance(self.within.as_ref())
     }
 
     /// The first mismatch wins, but the eval must still run to completion.
@@ -165,16 +272,8 @@ impl<C: Cell> Expected<'_, C> {
                     return None;
                 }
                 let mut said = self.difference(time, Some(value), Some(expected));
-                if self.within.is_some()
-                    && let Some((seen, expected)) = tolerance.take_apart()
-                {
-                    let (left, right) = if self.left {
-                        (expected, seen)
-                    } else {
-                        (seen, expected)
-                    };
-                    let within = tolerance.text();
-                    said.push_str(&format!(": {left} and {right} are not within {within}"));
+                if self.within.is_some() {
+                    said.push_str(&apart(tolerance, self.left));
                 }
                 Some(said)
             }
@@ -182,24 +281,14 @@ impl<C: Cell> Expected<'_, C> {
         }
     }
 
-    /// The result, once the run has ended. NUM-4: a bad option fails even where there
-    /// was nothing to compare.
-    pub(super) fn finish(mut self, mismatch: Option<String>) -> TestResult {
-        let tolerance = self.tolerance();
-        if let Some(Within { given, at }) = self.within.take() {
-            given?;
-            let checked = tolerance.check();
-            checked.map_err(|bad| Fault::new(bad.code(), at))?;
-        }
+    /// The result, once the run has ended.
+    pub(super) fn finish(self, mismatch: Option<String>) -> TestResult {
+        Within::check(self.within.as_ref())?;
         let difference = mismatch.or_else(|| {
             let (time, value) = self.cells.first()?;
             Some(self.difference(*time, None, Some(value)))
         });
-        match (self.negated, difference) {
-            (false, Some(message)) => Err(TestFailure::Difference(message)),
-            (true, None) => Err(TestFailure::Assertion("the two traces are the same".into())),
-            _ => Ok(()),
-        }
+        settle(self.negated, difference)
     }
 
     fn difference(&self, time: Time, actual: Option<&C::Of>, expected: Option<&C>) -> String {
