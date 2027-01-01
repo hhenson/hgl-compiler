@@ -1,0 +1,100 @@
+target hgraph
+test demo.references::a_reader_moves_between_two_inputs
+eval 94
+cell 0 1
+cell 1 2
+cell 2 10
+cell 4 11
+ended
+eval 95
+cell 0 1
+cell 2 2
+ended
+passed
+test demo.references::a_cleared_result_wakes_once
+eval 99
+cell 0 1
+cell 1 -2
+cell 3 3
+ended
+passed
+test demo.references::a_followed_input_is_named_anew
+eval 103
+cell 1 5
+cell 3 6
+cell 4 7
+ended
+eval 104
+cell 0 1
+cell 1 2
+cell 2 3
+cell 3 4
+ended
+passed
+test demo.references::an_entry_leaves_and_comes_back
+eval 108
+cell 0 1
+cell 1 2
+cell 3 3
+cell 4 8
+ended
+eval 109
+cell 0 1
+cell 1 2
+cell 4 3
+ended
+eval 110
+cell 0 1
+cell 3 2
+ended
+passed
+test demo.references::a_branch_takes_a_reference
+eval 114
+cell 0 1
+cell 1 2
+cell 2 11
+cell 3 5
+cell 4 6
+ended
+passed
+test demo.references::a_branch_gives_a_reference
+eval 118
+cell 0 1
+cell 1 10
+cell 2 11
+cell 3 11
+cell 4 2
+ended
+passed
+test demo.references::a_member_gives_and_takes_a_reference
+eval 122
+cell 0 delta<dict<str, i64>>(updated: {"x": 1, "y": 10}), holding {"x": 1, "y": 10}
+cell 1 delta<dict<str, i64>>(updated: {"x": 10}), holding {"x": 10, "y": 10}
+cell 2 delta<dict<str, i64>>(updated: {"x": 11, "y": 11}), holding {"x": 11, "y": 11}
+ended
+eval 123
+cell 0 delta<dict<str, i64>>(updated: {"x": 1}), holding {"x": 1}
+cell 2 delta<dict<str, i64>>(updated: {"x": 2}), holding {"x": 2}
+ended
+passed
+test demo.references::a_part_is_named
+eval 127
+cell 0 1
+cell 3 5
+ended
+eval 128
+cell 0 1
+cell 1 10
+ended
+eval 129
+cell 0 1
+cell 2 3
+ended
+passed
+test demo.references::a_timer_names_an_input
+eval 133
+cell 1 1
+cell 2 10
+cell 3 11
+ended
+passed

@@ -62,8 +62,11 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
 
 **As built (R2.7, hgl-compiler#3103).**
 - Each supported instance has a wiring function in its declaring module's crate, with its lowering suffix in the name.
-  Each node instance defines its own Rust piece type. The three supported type arguments are `i64`, `f64` and `bool`.
-  A type from a later module would require a reverse crate dependency, so the target declines the type by name.
+  Each node instance defines its own Rust piece type. A type of the program is no Rust type, so it ties no instance to a crate.
+- An instance that calls a function of a module that its own crate cannot use stands in the crate of one that can use all
+  that it calls (hgl-compiler#5308). Its name there begins with the module that it is of: `core_reduce_...`. What calls it
+  from core goes with it, and nothing else does. The calls between modules decide this, and all imports
+  where those leave an instance without a crate.
 - A reference from emitted code brings in the functions it reaches in core. The generated core crate contains those functions.
   Where core's own source is given, it also has core's tests, which bring in what they reach.
 
@@ -520,6 +523,10 @@ pack, record; Miri: a stale designation never reaches a new occupant.
 - A node names with `out.name(..)` what a `ref` parameter gives (`Named<T>`: `valid`, `modified`, `get`) or an entry (`Keyed<K, T>`: `dict`,
   `at(key)`). `wiring.follow(w)` wires the one resolver of a `ref` result, and `wiring.select(d, key)` that of `d[key]`; both give
   a plain `Wire<T>`. A member takes a dictionary with `inner.outer_dict(d)`, and what a reference outside leads to with `inner.outer_ref(w)`.
+- `inner.outer(w)` keeps the reference too: a `ref` parameter inside that is given its wire has what `w` follows. The port
+  for it goes where nothing reads it, and is no argument of a `capture` (#5301).
+- In generated code an ordinary input that is named is given to the node once more as a `Named`, and the node keeps in its
+  struct which one its result follows. A wake by that input alone gives the new designation on and runs no handler (#5301).
 - The value is always copied (`T: Copy`). Reading through, and the delta at a move, are later slices.
 - A resolver has its record and its place in the order as a node has, after the reference and all candidates. Its readers are in
   one list: those of the value, of both, of the designation. A tick of the target wakes no follower of the designation.

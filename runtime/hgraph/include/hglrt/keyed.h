@@ -632,6 +632,12 @@ struct endpoint_read<hgraph::TSD<K, V>> {
             })) {
             return true;
         }
+        return loses_key(endpoint);
+    }
+
+    /// Whether a key lost its value in the cycle (TIME-7, END-5).
+    template <class E>
+    static bool loses_key(const E& endpoint) {
         bool lost = false;
         keyed_detail::each_lost_key<V>(detail::viewed(endpoint), [&](const hgraph::ValueView&) { lost = true; });
         return lost;
@@ -656,7 +662,9 @@ struct endpoint_read<hgraph::TSD<K, V>> {
     }
 
     /// TIME-7: no key came or went, and each entry that ticks does so for
-    /// what left a window in it alone.
+    /// what left a window in it alone. hgraph calls an entry unmodified that is a
+    /// list whose last window lost its value, so where nothing but departures is
+    /// found, the keys are asked for such a loss (END-5, TYPE-16).
     template <class E>
     static bool only_departures(const E& endpoint) {
         const auto& view = detail::viewed(endpoint);
@@ -673,7 +681,7 @@ struct endpoint_read<hgraph::TSD<K, V>> {
                 view, [&](const auto&, const auto& child) { return !parts.take(child); })) {
             return false;
         }
-        return parts.some();
+        return parts.some() && !loses_key(endpoint);
     }
 
     /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,
@@ -1073,6 +1081,45 @@ bool entry_holds(const hgraph::TSDataView& entry) {
     }
 }
 
+/// Whether `writes` leave an entry of the form `V`, which has parts, with a value or
+/// with the length of a list (TIME-7, TYPE-16). `held` is the entry as the evaluation
+/// began, or none.
+template <class V>
+bool entry_given(const KeyedWrites<V>& writes, const hgraph::TSDataView& held) {
+    if (writes.updates()) {
+        return true;
+    }
+    // A part given again what it held is no update, and has a value.
+    const StagedPart<detail::DataPart<V>, const KeyedWrites<V>> now{
+        &writes, detail::DataPart<V>{detail::same_data(held)}};
+    // The length is asked first: it says so with no look at each position.
+    return now.keeps_positions() || now.staged_valid();
+}
+
+/// Whether the delta `change` gives an entry to a key that a dictionary of entries of
+/// the form `V` does not hold. `delta<Quote>()` sets no part and gives none (TIME-7g).
+/// It fails as its publication would, for what it names and the type has not
+/// (TYPE-16i).
+template <class V, class D>
+bool gives_entry(const D& change, std::source_location where) {
+    if constexpr (!detail::staged_parts<V>) {
+        return true;
+    } else {
+        if (gives_value<V>::of(not_held{}, change)) {
+            return true;
+        }
+        detail::delta_check<V>::of(not_held{}, change, where);
+        if constexpr (detail::can_resize<V>) {
+            // TYPE-16: a list can be given a length and no value.
+            KeyedWrites<V> writes;
+            writes.record(hgraph::TSDataView{}, change, where);
+            return writes.updates();
+        } else {
+            return false;
+        }
+    }
+}
+
 /// A scalar publication, including an equal value, stays in the batch.
 template <class S>
 struct KeyedWrites {
@@ -1318,12 +1365,21 @@ struct KeyedWrites<hgraph::TSD<K, V>> {
         const auto child_source = source.valid() && (detail::can_resize<V> || source.has_current_value())
                                       ? source.borrowed_ref()
                                       : hgraph::TSDataView{};
+        [[maybe_unused]] const bool present = entry.member.current;
         if (entry.withdrawn) {
             entry.child.withdraw(child_source);
             entry.withdrawn = false;
         }
         entry.member.current = true;
         change(entry.child, child_source);
+        if constexpr (detail::staged_parts<V>) {
+            // TIME-7g: a write that sets no part, `delta<Quote>()`, adds no key.
+            if (!present && !entry_given<V>(entry.child, child_source)) {
+                entry.member.current = false;
+                entry.withdrawn = entry.member.initial;
+                entry.child = KeyedWrites<V>{};
+            }
+        }
         update_active(entry);
     }
 
@@ -1534,9 +1590,11 @@ void publish_entries(const O& out, bool updates, const R& removed, const U& upda
 
 /// Publish `delta` to a dictionary whose entries publish by their parts
 /// (`published_by_parts`): each removal, then each entry's own delta through
-/// its form's publisher (TIME-7, TYPE-16).
+/// its form's publisher (TIME-7, TYPE-16). A delta that sets no part adds no key, and
+/// a dictionary left with no value is then valid and empty (TIME-7g).
 template <class O>
 void publish_entries(const O& out, const endpoint_delta_t<O>& delta, std::source_location where) {
+    bool left_out = false;
     publish_entries(
         out, !delta.updated.empty(),
         [&delta](const auto& take) {
@@ -1544,14 +1602,21 @@ void publish_entries(const O& out, const endpoint_delta_t<O>& delta, std::source
                 take(key);
             }
         },
-        [&delta, where](const auto& give) {
+        [&out, &delta, &left_out, where](const auto& give) {
             for (const auto& [key, entry] : delta.updated) {
                 const auto& change = entry;
+                if (!out.contains(key) && !gives_entry<typename O::value_schema>(change, where)) {
+                    left_out = true;
+                    continue;
+                }
                 give(key, [&change, where](const auto& place) {
                     publisher<typename O::value_schema>::change(place, change, where);
                 });
             }
         });
+    if (left_out && !out.valid()) {
+        touch_dictionary(out);
+    }
 }
 
 /// Publish `value` whole to such a dictionary: each entry it gives, the same

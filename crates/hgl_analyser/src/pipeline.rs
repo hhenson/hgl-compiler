@@ -35,8 +35,9 @@ enum View {
     Production,
     /// The tests' view, all diagnostics.
     Tests,
-    /// The tests' view, for its errors only: the search for ties, which
-    /// can only warn (GEN-6h), is left out. The runner still reports the
+    /// The tests' view, for its errors only: the search for ties (GEN-6h) and
+    /// that for a `return` before a label (CTRL-6), which can only warn, are
+    /// left out. The runner still reports the
     /// warnings of brackets (EXPR-9).
     TestErrors,
 }
@@ -419,6 +420,7 @@ fn resolve_store(
 ) -> (Program, usize) {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
     program.comparisons.compare = Some(values::part_equalities::compare_constants);
+    program.comparisons.has_order = Some(values::part_orders::has_order);
     let installed = core.and_then(|core| core.position(&program).map(|index| (index, core)));
     let resolved = installed.map(|(index, _)| index);
     for (index, module) in program.modules.iter_mut().enumerate() {
@@ -556,7 +558,8 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     if read::normalize_struct_arguments(program) || resolved {
         declared::refresh_members(program);
     }
-    // OPS-2, UNIT-13: a type whose argument compares two struct constants.
+    // OPS-2, UNIT-13: each type whose argument compares two struct constants,
+    // in a declaration, a body or a generic argument.
     if values::settle_declared_comparisons(program) {
         declared::refresh_members(program);
     }
@@ -618,8 +621,9 @@ fn analyse_store(
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
-    // CTRL-6: asked while the program still has its tests.
-    let by_form = if asked.apart {
+    // CTRL-6: asked while the program still has its tests. A rejection case is
+    // judged by its errors (TST-13), and these only warn.
+    let by_form = if asked.apart || view == View::TestErrors {
         Vec::new()
     } else {
         warnings::names_before_labels(&program)
@@ -955,8 +959,8 @@ fn core_ties_follow_witnesses_and_requirements() {
         impl const fn choose<T>(a: i64, b: T) -> i64 requires helper(T) -> i64 => 1\n\
         impl const fn choose<T>(a: T, b: i64) -> i64 requires helper(T) -> i64 => 2\n\
         export operator pick<T>(x: i64) -> i64 requires T in enum\n\
-        impl const fn pick(x: i64) -> i64 => 0\n\
-        impl const fn pick(x: i64) -> i64 => 1\n\
+        impl const fn pick<T>(x: i64) -> i64 => 0\n\
+        impl const fn pick<T>(x: i64) -> i64 => 1\n\
         export operator narrow<A, B>(a: A, b: B) -> i64\n\
         impl const fn narrow<B>(a: i64, b: B) -> i64 => 1\n\
         export operator amb<A, B>(a: A, b: B) -> i64\n\

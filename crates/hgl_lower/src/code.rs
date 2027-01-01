@@ -24,7 +24,7 @@ pub use format::{
     Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
     FormatOption, FormatPart,
 };
-pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
+pub use function::{Anonymous, Check, Function, FunctionId, Functions, ListCall, Raises};
 pub(crate) use function::{locals, standing_alone, within_checks};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
@@ -36,6 +36,7 @@ use crate::copies::Copies;
 use crate::graphs::always_returns;
 use crate::instances::Concrete;
 use crate::nodes::{is_input, is_out};
+use crate::references::follow::Path;
 use crate::wire::Reading;
 use hgl_analyser::hir::{Body, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program, Signature, Type};
@@ -59,9 +60,9 @@ pub struct Block {
 
 impl Block {
     /// CTRL-5. A tail following a leave on every path is a discarded expression.
-    /// A typed statement of a hook leaves where its plan does. One without a plan,
-    /// as the `return` of a designation (FN-16), leaves where it always returns, and so
-    /// does an expression statement of a value function.
+    /// A typed statement of a hook leaves where its plan does. One without a plan
+    /// leaves where it always returns, and so does an expression statement of a value
+    /// function.
     pub fn leaves(&self) -> bool {
         self.statements
             .iter()
@@ -105,6 +106,7 @@ impl Block {
                 StatementKind::Typed(statement) => {
                     always_returns(std::slice::from_ref(statement.as_ref()))
                 }
+                StatementKind::Designate { leaves, .. } => *leaves,
                 StatementKind::Var { value: None, .. } => false,
             })
     }
@@ -121,7 +123,7 @@ pub struct Statement {
     /// tree: a `var` or a cell, the assignment of it or of a part of it, an expression
     /// that stands as a statement, a loop or a `switch` (CTRL-5, CTRL-6, CTRL-12, EXPR-3,
     /// FN-7, FN-15, TIME-6), and a write or an `invalidate` of a collection or part of the
-    /// result (TIME-7, END-11).
+    /// result (TIME-7, END-11), and the designation of a `ref` result (FN-16).
     /// Of a value function or a test, an assignment to a part of a local (EXPR-3), and
     /// of a value function also a block or another expression that stands as a
     /// statement (CTRL-10), as each pass of an unrolled loop does (CTRL-16).
@@ -259,6 +261,16 @@ pub enum StatementKind {
         /// The value it receives.
         change: Change,
     },
+    /// FN-16, TIME-10. Give a `ref` result its designation: the `return` of an endpoint
+    /// or an `out =` of one. It stands only in a [plan](Statement::plan).
+    Designate {
+        /// The temporal input that is named, or that a part of is.
+        local: LocalId,
+        /// How it is named. An index or a key is evaluated as the statement runs.
+        path: Path<Box<Value>>,
+        /// A `return`, which leaves the hook.
+        leaves: bool,
+    },
     /// FN-7. Leave the hook, skipping later handlers.
     Leave,
     /// FN-7, CTRL-5. End the value function with its result, or with none.
@@ -350,6 +362,27 @@ impl<'a> Lower<'a> {
             copies: calls.copies,
             returns,
             optimisations: None,
+            selected_empty: false,
+            reads: &[],
+            calls,
+        }
+    }
+
+    /// The context of `body`, which gives the value of a function with this `signature`, or
+    /// of a constant. `plans` are its append plans.
+    pub(crate) fn gives(
+        program: &'a Program,
+        (signature, body): (&'a Signature, &'a Body),
+        plans: &'a crate::optimise::Optimisations,
+        calls: Calls<'a>,
+    ) -> Self {
+        Self {
+            program,
+            signature,
+            body,
+            copies: calls.copies,
+            returns: Returns::Gives,
+            optimisations: Some(plans),
             selected_empty: false,
             reads: &[],
             calls,

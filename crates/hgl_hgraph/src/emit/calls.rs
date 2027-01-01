@@ -489,6 +489,12 @@ impl Emitter<'_> {
         // element of a `list<bool>` is read as the vector's reference to
         // its bit, which a later argument could change.
         //
+        // FN-15: an endpoint that a native writes is held by `auto&&`, which is
+        // not `const`: it refers to the result, or to the evaluation that holds
+        // its writes, and keeps the view of a part, a temporary. One that the
+        // native only reads has a `const` reference (TIME-9). Both stand in the
+        // order written (EXPR-2).
+        //
         // FN-15: every place is looked up after the last argument. A copied
         // one is a mutable local of its own, passed to the callee, and
         // written back in parameter order on both normal return and failure.
@@ -506,6 +512,8 @@ impl Emitter<'_> {
                 if copied {
                     writebacks.push((argument.parameter, text, name.clone()));
                 }
+            } else if matches!(argument.pass, Pass::Endpoint(lent) if lent.native && lent.writes) {
+                steps.push_str(&format!("{ty}&& {name} = {text}; "));
             } else if argument.last {
                 places.push_str(&format!("const {ty}& {name} = {text}; "));
             } else if hold == Hold::AsValue

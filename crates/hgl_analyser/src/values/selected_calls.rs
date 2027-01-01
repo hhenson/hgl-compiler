@@ -5,7 +5,7 @@ use super::Typer;
 use super::call_terms::{Place, Wanted};
 use super::callback_evidence::CallbackInputs;
 use super::candidates::{
-    AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, parameter_type,
+    AtInstance, Chosen, UNSETTLED, in_instance, keeps_function_read, named_alone, parameter_type,
 };
 use super::dependent_packs::{PackTypes, specialize_named_pack};
 use super::fit::{placed, whole};
@@ -1008,25 +1008,27 @@ impl<'a> Typer<'a> {
     /// GEN-3, GEN-7, GEN-8: the generic arguments written at a call of
     /// `operator`, as `said` has them, that name one of `own` and that the
     /// operator's `requires` reads. It then depends on the instance even where
-    /// no operand does.
+    /// no operand does. Where the candidates are `untold`, so may a type that
+    /// only a candidate's `requires` reads ([`named_alone`]).
     fn required_writing(
         &self,
         operator: OperatorRef,
-        said: Option<&[Option<Argument>]>,
+        (said, untold): (Option<&[Option<Argument>]>, bool),
         own: &[Location],
     ) -> Vec<Argument> {
         let program = self.env.program;
         let declaration = &program.modules[operator.module].declarations[operator.declaration];
-        let (Some(said), Some(public), Some(condition)) = (
-            said,
-            program_callable(program, operator),
-            declaration.requirement(program),
-        ) else {
+        let (Some(said), Some(public)) = (said, program_callable(program, operator)) else {
             return Vec::new();
         };
-        let read: Vec<_> = condition.generic_reads(program).collect();
+        let condition = declaration.requirement(program);
+        let read: Vec<_> = (condition.iter())
+            .flat_map(|condition| condition.generic_reads(program))
+            .collect();
         (public.generics.iter().zip(said))
-            .filter(|(generic, _)| read.contains(&generic.at))
+            .filter(|(generic, _)| {
+                read.contains(&generic.at) || untold && named_alone(public, generic)
+            })
             .filter_map(|(_, argument)| argument.as_ref())
             .filter(|argument| match argument {
                 Argument::Type(ty) => mentions(ty, own),
@@ -1106,7 +1108,7 @@ impl<'a> Typer<'a> {
         // `requires` is of that T, which only the instance knows (GEN-3).
         if !self.generic_operands(given, &own)
             && self
-                .required_writing(operator, wanted.said, &own)
+                .required_writing(operator, (wanted.said, untold), &own)
                 .is_empty()
             && !wanted.place.is_some_and(|place| mentions(place, &own))
             && !result_sets.iter().flatten().any(|ty| mentions(ty, &own))
@@ -1373,7 +1375,7 @@ impl<'a> Typer<'a> {
         (untold, provisional): (bool, Option<&mut Chosen<'a>>),
     ) -> Settled {
         let own = self.stated_for();
-        let written = self.required_writing(operator, wanted.said, &own);
+        let written = self.required_writing(operator, (wanted.said, untold), &own);
         let generic_operands = self.generic_operands(given, &own)
             || !written.is_empty()
             || result_sets.iter().flatten().any(|ty| mentions(ty, &own));
@@ -1724,7 +1726,9 @@ impl<'a> Typer<'a> {
                 let lifted = wanted.lifted.as_ref()?;
                 known(&lifted.place).then(|| lifted.place.clone())
             })
-            .unwrap_or(Type::Unknown);
+            // GEN-2, ERR-9: the members give different results, and nothing was
+            // reported: an instance says which.
+            .unwrap_or(Type::Hole);
         // GEN-7: membership admission also supplies a provisional result
         // to the declaration's consumers. An instance that selects another
         // result type must recheck those consumers, just as a provisional

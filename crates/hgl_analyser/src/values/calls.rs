@@ -33,7 +33,7 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{no_context, open, placed, rejected, uninferred, whole};
+use super::fit::{no_context, open, placed, rejected, rejected_call_of, uninferred, whole};
 use super::held::trace_input_type;
 use super::inference::{
     ExplicitGenerics, Inferred, Places, Source, Sources, generic_value_place, has_tuple_equation,
@@ -1063,7 +1063,6 @@ impl<'a> Typer<'a> {
         // ERR-9: a rejection already reported here must not be diagnosed
         // again, by the graph when its pack settles or by the instance of
         // a callback and the inputs a pack keeps for it.
-        let is_pack = |generic: &GenericParameter| matches!(generic.kind, GenericKind::Pack { .. });
         let open_pack = self.modes.graph() && generics.iter().any(is_pack);
         if (packs.pending || open_pack || !type_packs.is_empty())
             && (read.faulty
@@ -1122,7 +1121,8 @@ impl<'a> Typer<'a> {
                 .iter()
                 .any(|fault| fault.code.as_str() == codes::NULL_CONTEXT)
         {
-            return (kind, Type::Unknown);
+            let ty = rejected_call_of(&mut kind, Type::Unknown);
+            return (kind, ty);
         }
         // ERR-9: the call already rejected its unresolved bare success. Do
         // not check that success again against the nullable place.
@@ -1130,14 +1130,15 @@ impl<'a> Typer<'a> {
             && matches!(&ty, Type::Result { value, .. } if value.is_untold())
             && (read.result_fallback).is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
-            return (kind, Type::Unknown);
+            let ty = rejected_call_of(&mut kind, Type::Unknown);
+            return (kind, ty);
         }
         if read.faulty
             || self.results.diagnostics.as_slice()[read.reported..]
                 .iter()
                 .any(|report| report.severity == hgl_diagnostics::Severity::Error)
         {
-            ty = rejected(ty);
+            ty = rejected_call_of(&mut kind, ty);
         }
         (kind, ty)
     }

@@ -650,13 +650,16 @@ hgraph::Port<S> replaced_field(const hgraph::Port<S>& whole,
 }
 
 namespace detail {
-/// `only_departures` of a struct or a tuple, asked of each field in order.
+/// `only_departures` of a struct or a tuple, asked of each field in order. hgraph
+/// calls a list whose last window lost its value unmodified, so `Departures` passes
+/// it as quiet. Where nothing but departures is found, each field is asked for such
+/// a loss, as `bundle_names_change` asks it (TIME-7, END-5, TYPE-16).
 template <class E>
 bool bundle_only_departures(const E& view) {
-    Departures parts;
     return [&]<std::size_t... I>(std::index_sequence<I...>) {
-        return (parts.take(child<I>(view)) && ...);
-    }(std::make_index_sequence<field_count<schema_of<E>>>{}) && parts.some();
+        Departures parts;
+        return (parts.take(child<I>(view)) && ...) && parts.some() && !(lost(view, child<I>(view), I) || ...);
+    }(std::make_index_sequence<field_count<schema_of<E>>>{});
 }
 
 /// `names_change` of a struct or a tuple: a part keeps the update, or was lost.

@@ -8,18 +8,19 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::num::NonZeroU64;
-use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Ident, TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
+use tempfile::NamedTempFile;
 
+use super::times::DEPRECATED;
 use super::{
     Harness, HarnessResult, Pack, Program, Report, Result, children, documents, relocate, step_jobs,
 };
@@ -51,7 +52,45 @@ enum Plan {
         /// How many tests of changed crates the count left out.
         #[serde(default)]
         beyond_count: usize,
+        /// The step runs none of these (#5821).
+        #[serde(default)]
+        ignored_edits: IgnoredEdits,
     },
+}
+
+/// The ignored tests that the change edits, each after its program.
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+struct IgnoredEdits {
+    /// Those whose own lines the change edits.
+    edited: Vec<String>,
+    /// Those whose place is not known: it was not listed in time, or the ignore
+    /// reasons leave it in doubt. The change edits a function of the name,
+    /// which can be another one.
+    possible: Vec<String>,
+}
+
+impl IgnoredEdits {
+    fn is_empty(&self) -> bool {
+        self.edited.is_empty() && self.possible.is_empty()
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.edited.extend(other.edited);
+        self.possible.extend(other.possible);
+    }
+
+    fn write(&self, mut out: impl Write) -> io::Result<()> {
+        write_tests(
+            &mut out,
+            "Edited tests not run here, as they are ignored",
+            &self.edited,
+        )?;
+        write_tests(
+            &mut out,
+            "Ignored tests that may be edited, as an edited function has the name",
+            &self.possible,
+        )
+    }
 }
 
 impl Plan {
@@ -111,6 +150,43 @@ fn cases(stdout: &[u8]) -> Result<Vec<Case>> {
     Ok(cases)
 }
 
+/// The tests of these `names` with their places from libtest's discovery JSON.
+/// Libtest does not escape the ignore reason, which can hold any part of a
+/// record. But a start with a test's name that is there once is the real one.
+/// A record between two such starts is certain; leave each other one out.
+fn ignored_cases(output: &str, names: &[&str]) -> Vec<Case> {
+    let mut starts = Vec::new();
+    for name in names {
+        let start =
+            format!(r#"{{ "type": "test", "event": "discovered", "name": "{name}", "ignore": "#);
+        let found: Vec<_> = output.match_indices(&start).map(|(at, _)| at).collect();
+        if found.is_empty() {
+            // Its record could be taken for a part of another one.
+            return Vec::new();
+        }
+        let certain = found.len() == 1;
+        starts.extend(found.into_iter().map(|at| (at, certain)));
+    }
+    starts.sort_unstable();
+    let ends = starts.iter().copied().skip(1).chain([(output.len(), true)]);
+    starts
+        .iter()
+        .zip(ends)
+        .filter(|((_, start_certain), (_, end_certain))| *start_certain && *end_certain)
+        .filter_map(|((start, _), (end, _))| ignored_case(&output[*start..end]))
+        .collect()
+}
+
+/// Read a record without its ignore reason. The place is after that, so it is
+/// the last one in the text.
+fn ignored_case(record: &str) -> Option<Case> {
+    let (head, rest) = record.split_once(r#""ignore_message": ""#)?;
+    let (_, place) = rest.rsplit_once(r#"", "source_path": "#)?;
+    // The last record has the end of the suite after it.
+    let place = place.lines().next()?;
+    serde_json::from_str(&format!(r#"{head}"source_path": {place}"#)).ok()
+}
+
 pub(super) fn comparison_base(pull_request: bool) -> Result<Option<String>> {
     usable_base(pull_request, resolve_base())
 }
@@ -138,19 +214,39 @@ fn resolve_base() -> Result<Option<String>> {
 
 #[derive(Default)]
 struct ChangedFile {
-    lines: Vec<RangeInclusive<usize>>,
+    hunks: Vec<Hunk>,
     /// Whether the change touches source of a crate beyond the file's tests.
     edits_source: bool,
-    edited_functions: OnceCell<BTreeSet<usize>>,
+    /// The edited functions by the line that the name stands on.
+    edited_functions: OnceCell<BTreeMap<usize, Edited>>,
+}
+
+/// The edited functions whose names stand on one line.
+#[derive(Default)]
+struct Edited {
+    /// A macro's line can hold more names than that of its test.
+    names: BTreeSet<String>,
+    /// Whether the change writes a line of them, and not only deletes some.
+    written: bool,
 }
 
 impl ChangedFile {
     fn edits_function(&self, path: &Path, line: usize) -> Result<bool> {
-        if self.lines.is_empty() {
-            return Ok(false);
+        let edited = self.edited_functions(path)?.get(&line);
+        Ok(edited.is_some_and(|edited| edited.written))
+    }
+
+    /// The same, also where the change only deletes lines of the function.
+    fn edits_or_cuts_function(&self, path: &Path, line: usize) -> Result<bool> {
+        Ok(self.edited_functions(path)?.contains_key(&line))
+    }
+
+    fn edited_functions(&self, path: &Path) -> Result<&BTreeMap<usize, Edited>> {
+        if self.hunks.is_empty() {
+            return Ok(self.edited_functions.get_or_init(BTreeMap::new));
         }
         if let Some(starts) = self.edited_functions.get() {
-            return Ok(starts.contains(&line));
+            return Ok(starts);
         }
         let syntax = syn::parse_file(&fs::read_to_string(path)?).map_err(|error| {
             format!(
@@ -158,16 +254,15 @@ impl ChangedFile {
                 path.display()
             )
         })?;
-        let starts = self.edited_functions.get_or_init(|| {
-            let mut starts = BTreeSet::new();
+        Ok(self.edited_functions.get_or_init(|| {
+            let mut starts = BTreeMap::new();
             EditedFunctions {
-                lines: &self.lines,
+                hunks: &self.hunks,
                 starts: &mut starts,
             }
             .visit_file(&syntax);
             starts
-        });
-        Ok(starts.contains(&line))
+        }))
     }
 }
 
@@ -202,7 +297,7 @@ fn changed_files(
         let hunks = hunks(&patch(path)?)?;
         changed.edits_source |= crate_tests::in_src(path)
             && crate_tests::edits_source(&fs::read_to_string(&source_path)?, &hunks);
-        changed.lines.extend(hunks.iter().filter_map(Hunk::lines));
+        changed.hunks.extend(hunks);
     }
     Ok(files)
 }
@@ -219,11 +314,6 @@ pub(super) struct Hunk {
 }
 
 impl Hunk {
-    /// The lines written, if any.
-    fn lines(&self) -> Option<RangeInclusive<usize>> {
-        (self.count != 0).then(|| self.start..=self.start + (self.count - 1))
-    }
-
     /// Whether it writes a line from `first` to `last`, or deletes one between.
     pub(super) fn changes(&self, first: usize, last: usize) -> bool {
         if self.count == 0 {
@@ -268,8 +358,8 @@ pub(super) fn hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
 // Rust's libtest reports the span of the function name. Use that line to
 // join its discovered tests to function bodies, including tests in nested modules.
 struct EditedFunctions<'a> {
-    lines: &'a [RangeInclusive<usize>],
-    starts: &'a mut BTreeSet<usize>,
+    hunks: &'a [Hunk],
+    starts: &'a mut BTreeMap<usize, Edited>,
 }
 
 impl<'ast> Visit<'ast> for EditedFunctions<'_> {
@@ -280,13 +370,7 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
             .map_or(item.sig.fn_token.span, |attr| attr.pound_token.span);
         let start = start.start().line;
         let end = item.block.brace_token.span.close().end().line;
-        if self
-            .lines
-            .iter()
-            .any(|range| *range.start() <= end && start <= *range.end())
-        {
-            self.starts.insert(item.sig.ident.span().start().line);
-        }
+        self.take(&item.sig.ident, start, end);
         visit::visit_item_fn(self, item);
     }
 
@@ -298,6 +382,18 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
 }
 
 impl EditedFunctions<'_> {
+    /// Take the name where the change edits a line from `first` to `last`.
+    fn take(&mut self, name: &Ident, first: usize, last: usize) {
+        let mut hunks = self.hunks.iter().filter(|hunk| hunk.changes(first, last));
+        let Some(hunk) = hunks.next() else {
+            return;
+        };
+        let written = hunk.count != 0 || hunks.any(|hunk| hunk.count != 0);
+        let edited = self.starts.entry(name.span().start().line).or_default();
+        edited.names.insert(name.to_string());
+        edited.written |= written;
+    }
+
     /// Take the changed lines on which a name stands in a macro's tokens.
     fn names(&mut self, tokens: TokenStream) {
         for token in tokens {
@@ -305,9 +401,7 @@ impl EditedFunctions<'_> {
                 TokenTree::Group(group) => self.names(group.stream()),
                 TokenTree::Ident(name) => {
                     let line = name.span().start().line;
-                    if self.lines.iter().any(|range| range.contains(&line)) {
-                        self.starts.insert(line);
-                    }
+                    self.take(&name, line, line);
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
@@ -316,18 +410,21 @@ impl EditedFunctions<'_> {
 }
 
 impl Case {
+    /// Whether a changed file holds the test, and then whether `edits` says
+    /// that the change edits it.
     fn in_changed_file(
         &self,
         files: &ChangedFiles,
         source: &Path,
         krate: &Path,
+        edits: impl Fn(&ChangedFile, &Path, usize) -> Result<bool>,
     ) -> Result<Option<bool>> {
         let mut matched = None;
         for root in [source, krate] {
             if let Ok(path) = root.join(&self.source_path).canonicalize()
                 && let Some(file) = files.get(&path)
             {
-                if file.edits_function(&path, self.start_line)? {
+                if edits(file, &path, self.start_line)? {
                     return Ok(Some(true));
                 }
                 matched = Some(false);
@@ -335,6 +432,64 @@ impl Case {
         }
         Ok(matched)
     }
+}
+
+/// Whether a changed file of the crate has an edited function of the test's
+/// name. This is for a test whose place libtest did not give. A test of the
+/// same name in another module matches too, so it is only a possible edit.
+fn edited_by_name(name: &str, files: &ChangedFiles, krate: &Path) -> bool {
+    let function = name.rsplit("::").next().unwrap_or(name);
+    files.iter().any(|(path, file)| {
+        // A file that does not parse is no source of a compiled test.
+        path.starts_with(krate)
+            && file.edited_functions(path).is_ok_and(|edited| {
+                edited
+                    .values()
+                    .any(|edited| edited.names.contains(function))
+            })
+    })
+}
+
+/// The program's edited tests among its `ignored` ones. None of them runs, so
+/// one that only lost lines counts as edited too.
+fn ignored_edits(
+    tree: &Path,
+    program: &Program,
+    source: &Path,
+    files: &ChangedFiles,
+    ignored: &[&str],
+    expired: impl Fn() -> bool,
+) -> Result<IgnoredEdits> {
+    let mut edits = IgnoredEdits::default();
+    if ignored.is_empty() {
+        return Ok(edits);
+    }
+    let krate = source.join(&program.crate_dir);
+    let mut command = Command::new(tree.join(&program.path));
+    command
+        .current_dir(&krate)
+        .env("RUSTC_BOOTSTRAP", "1")
+        .args(["-Z", "unstable-options", "--list", "--ignored"])
+        .arg("--format=json");
+    // The name decides for a test without a place, as all are where time ran out.
+    let output = discovery_output(&mut command, expired)?.unwrap_or_default();
+    let places: BTreeMap<_, _> = ignored_cases(std::str::from_utf8(&output)?, ignored)
+        .into_iter()
+        .map(|case| (case.name.clone(), case))
+        .collect();
+    let krate_path = krate.canonicalize()?;
+    for &name in ignored {
+        let test = || format!("{} {name}", program.id());
+        if let Some(case) = places.get(name) {
+            let edited = ChangedFile::edits_or_cuts_function;
+            if case.in_changed_file(files, source, &krate, edited)? == Some(true) {
+                edits.edited.push(test());
+            }
+        } else if edited_by_name(name, files, &krate_path) {
+            edits.possible.push(test());
+        }
+    }
+    Ok(edits)
 }
 
 /// What is asked of one program of the pack.
@@ -349,6 +504,7 @@ struct Wanted<'a> {
 }
 
 /// List the program's cases that are [`Wanted`], those of changed files among them.
+/// The edited tests that are ignored come second.
 fn discover(
     tree: &Path,
     program: &Program,
@@ -356,7 +512,7 @@ fn discover(
     files: &ChangedFiles,
     wanted: &Wanted<'_>,
     deadline: Instant,
-) -> Result<Option<Vec<PlannedCase>>> {
+) -> Result<Option<(Vec<PlannedCase>, IgnoredEdits)>> {
     let expired = || Instant::now() >= deadline;
     let krate = source.join(&program.crate_dir);
     let mut command = Command::new(tree.join(&program.path));
@@ -365,10 +521,13 @@ fn discover(
     let Some(ignored) = ignored else {
         return Ok(None);
     };
-    let ignored = std::str::from_utf8(&ignored)?.lines().filter_map(|line| {
-        line.strip_suffix(": test")
-            .or_else(|| line.strip_suffix(": benchmark"))
-    });
+    let ignored: Vec<_> = std::str::from_utf8(&ignored)?
+        .lines()
+        .filter_map(|line| {
+            line.strip_suffix(": test")
+                .or_else(|| line.strip_suffix(": benchmark"))
+        })
+        .collect();
     // Libtest's discovery JSON does not escape ignore reasons. Exclude
     // the ignored names before requesting source locations.
     let mut command = Command::new(tree.join(&program.path));
@@ -385,7 +544,7 @@ fn discover(
                 "--format=json",
                 "--exact",
             ])
-            .args(ignored.flat_map(|name| ["--skip", name])),
+            .args(ignored.iter().flat_map(|&name| ["--skip", name])),
         expired,
     )?;
     let Some(output) = output else {
@@ -398,7 +557,8 @@ fn discover(
             continue;
         }
         let reads = unlisted.remove(case.name.as_str());
-        let group = match (case.in_changed_file(files, source, &krate)?, wanted.near) {
+        let edited = case.in_changed_file(files, source, &krate, ChangedFile::edits_function)?;
+        let group = match (edited, wanted.near) {
             _ if reads => Group::Edited,
             (Some(true), _) => Group::Edited,
             (Some(false), _) => Group::File,
@@ -415,7 +575,8 @@ fn discover(
     if !unlisted.is_empty() {
         return Err(format!("READERS names tests that are not there: {unlisted:?}").into());
     }
-    Ok(Some(selected))
+    let ignored = ignored_edits(tree, program, source, files, &ignored, expired)?;
+    Ok(Some((selected, ignored)))
 }
 
 /// The output of a listing command, or None where it did not end before
@@ -594,6 +755,7 @@ fn pack_cases_for_diff(
     let list_limit = Duration::from_secs(list_seconds);
     let discovery_end = start + DISCOVERY_BUDGET;
     let mut plan = Vec::<PlannedCase>::new();
+    let mut ignored_edits = IgnoredEdits::default();
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = Vec::new();
     let near = if crate_limit == 0 {
@@ -605,7 +767,7 @@ fn pack_cases_for_diff(
     let readers = inputs::tests(&[&diff.written[..], &diff.removed].concat(), pack);
     let mut list = |index: usize, program: &Program| -> Result<()> {
         // Each harness gets a fresh allowance within the packer's budget.
-        // Both listing commands share that allowance.
+        // Its listing commands share that allowance.
         let deadline = listing_deadline(Instant::now(), list_limit, discovery_end);
         let wanted = Wanted {
             program: index,
@@ -614,8 +776,9 @@ fn pack_cases_for_diff(
         };
         let listed = discover(tree, program, source, files, &wanted, deadline)
             .map_err(|error| format!("could not discover tests in {}: {error}", program.id()))?;
-        if let Some(cases) = listed {
+        if let Some((cases, ignored)) = listed {
             plan.extend(cases);
+            ignored_edits.extend(ignored);
         } else {
             deferred_harnesses.push(program.id());
         }
@@ -673,6 +836,7 @@ fn pack_cases_for_diff(
         deferred_harnesses,
         unexamined_harnesses,
         beyond_count,
+        ignored_edits,
     }
     .write(tree)
 }
@@ -689,124 +853,191 @@ pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Whether a process reports in JSON. Only that format gives each case of a
-/// batch its result, and the result of a third group's case that the limit
-/// stops. So a retry of one case of that group uses it too.
-fn reports_json(program: &Program, names: &[&str], group: Group) -> bool {
-    names.len() > 1
-        || matches!(group, Group::Crate(_))
-        || program.crate_dir == Path::new("crates/hgl_analyser")
+/// A harness that runs exact cases, and the file of their results (#5874).
+///
+/// The exit code does not say that a case ran: no case at all is a success too.
+/// Nor does the transcript say whose a result is, as a harness that a case
+/// starts writes to it too, perhaps under the same names. So the results are
+/// read from what libtest writes with `--logfile`, which only the launched
+/// process is given. The option is deprecated, and `times` rests on it too:
+/// where a later Rust has dropped it, every case fails.
+struct Cases<'a, S> {
+    harness: Harness<'a, S>,
+    results: NamedTempFile,
 }
 
 /// Start a libtest process with exact filters and the worker's thread share.
+/// Its transcript is JSON, which also says which cases began.
 fn start_cases<'a>(
     tree: &Path,
     program: &'a Program,
     names: &[&str],
     threads: usize,
-    group: Group,
-) -> HarnessResult<Harness<'a, Child>> {
-    let json = reports_json(program, names, group);
+) -> HarnessResult<Cases<'a, Child>> {
+    let results = NamedTempFile::new()?;
     let threads = threads.to_string();
     let single = (names.len() == 1).then_some(names[0]);
-    Harness::start(tree, program, single, |command| {
+    let harness = Harness::start(tree, program, single, |command| {
         command
             .process_group(0)
             .env("RUST_TEST_THREADS", &threads)
             .env("CARGO_BUILD_JOBS", &threads)
-            .args(["--exact", "--color=never"]);
-        if json {
-            command
-                .env("RUSTC_BOOTSTRAP", "1")
-                .args(["-Z", "unstable-options", "--format=json"]);
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args(["--exact", "--color=never"])
+            .args(["-Z", "unstable-options", "--format=json", "--logfile"])
+            .arg(results.path())
+            .arg("--")
+            .args(names);
+    })?;
+    Ok(Cases { harness, results })
+}
+
+/// The transcript without libtest's warning that `--logfile` is deprecated. The
+/// tester would count one for each process.
+fn without_warning(mut log: fs::File) -> io::Result<fs::File> {
+    log.rewind()?;
+    let mut start = Vec::new();
+    (&mut log)
+        .take(DEPRECATED.len() as u64)
+        .read_to_end(&mut start)?;
+    if start != DEPRECATED {
+        return Ok(log);
+    }
+    let mut plain = tempfile::tempfile()?;
+    io::copy(&mut log, &mut plain)?;
+    Ok(plain)
+}
+
+/// The libtest events of a line. A process that the case started can write to
+/// the same log, and leave its last line open before an event, also within
+/// JSON of its own. The limit can stop a process while it writes the output of
+/// a failed case: what comes before that output still counts.
+fn events(mut line: &[u8]) -> Vec<Value> {
+    // No output inside an event matches either, as its quotes are escaped there.
+    const START: &[u8] = br#"{ "type": ""#;
+    const OUTPUT: &[u8] = br#", "stdout": "#;
+    let find = |line: &[u8], part: &[u8]| line.windows(part.len()).position(|at| at == part);
+    let mut events = Vec::new();
+    while let Some(start) = find(line, START) {
+        line = &line[start..];
+        // The stream reads one value and leaves what follows it.
+        let mut values = serde_json::Deserializer::from_slice(line).into_iter::<Value>();
+        if let Some(Ok(event)) = values.next() {
+            events.push(event);
+            line = &line[values.byte_offset()..];
+            continue;
         }
-        command.arg("--").args(names);
-    })
-}
-
-/// The libtest event of a line. The limit can stop a process while it writes
-/// the output of a failed case: what comes before that output still counts.
-fn event(line: &[u8]) -> Option<Value> {
-    serde_json::from_slice(line).ok().or_else(|| {
         // Look at bytes, as the cut can be inside a character.
-        const OUTPUT: &[u8] = br#", "stdout": "#;
-        let end = line.windows(OUTPUT.len()).position(|part| part == OUTPUT)?;
-        serde_json::from_slice(&[&line[..end], b"}"].concat()).ok()
-    })
+        let cut = find(line, OUTPUT)
+            .and_then(|end| serde_json::from_slice::<Value>(&[&line[..end], b"}"].concat()).ok());
+        events.extend(cut);
+        line = &line[START.len()..];
+    }
+    events
 }
 
-/// Read terminal events even when the process did not finish. Hold a
-/// separate completeness flag for deciding whether to retry the batch.
+/// The results in libtest's file, also of a process that did not finish, and
+/// whether they are all there and agree with its exit code. A line is `ok NAME`
+/// or `failed NAME`. Where a `should_panic` test fails, a message stands before
+/// its name. It has one line, or several of which the last begins with
+/// `expected substring:`. libtest escapes the program's own text in it, so that
+/// no line of that text is one of the file. Only the last line can give the
+/// name: another line of a message, or a message of a form that is not known
+/// here, gives no case a result.
 fn batch_results(
-    log: impl BufRead,
+    written: &[u8],
     names: &[&str],
     status: Option<ExitStatus>,
-) -> io::Result<(Vec<Option<u8>>, bool)> {
+) -> (Vec<Option<u8>>, bool) {
     let mut results = vec![None; names.len()];
-    let mut completed = false;
     let mut valid = true;
-    for line in log.split(b'\n') {
-        let line = line?;
-        let Some(event) = event(&line) else {
-            continue;
+    // Whether the lines are of a failure's message that has not ended.
+    let mut message = false;
+    for line in written.split_inclusive(|&byte| byte == b'\n') {
+        // The process was stopped while it wrote a line without an end.
+        let Some(line) = line.strip_suffix(b"\n") else {
+            break;
         };
-        let kind = event["type"].as_str();
-        let outcome = event["event"].as_str();
-        if kind == Some("suite") && matches!(outcome, Some("ok" | "failed")) {
-            completed = true;
-        }
-        if kind != Some("test") || matches!(outcome, Some("started" | "timeout")) {
+        if message && !line.trim_ascii_start().starts_with(b"expected substring: ") {
             continue;
         }
-        let index = names
-            .iter()
-            .position(|name| event["name"].as_str() == Some(*name));
-        match (index, outcome) {
-            (Some(index), Some("ok" | "failed")) => {
-                let code = if outcome == Some("ok") { 0 } else { 101 };
-                valid &= results[index].is_none();
-                results[index] = Some(results[index].unwrap_or(0).max(code));
-            }
-            _ => valid = false,
+        let (code, named) = if message || line.starts_with(b"failed") {
+            let named = names.iter().position(|name| {
+                line.strip_suffix(name.as_bytes())
+                    .is_some_and(|before| before.ends_with(b" "))
+            });
+            // The first line of a longer message has no name.
+            message = !message && named.is_none();
+            (101, named)
+        } else {
+            let passed = line.strip_prefix(b"ok ");
+            let named = names
+                .iter()
+                .position(|name| passed == Some(name.as_bytes()));
+            (0, named)
+        };
+        if let Some(index) = named {
+            valid &= results[index].is_none();
+            results[index] = Some(results[index].unwrap_or(0).max(code));
         }
     }
     let exit = if results.contains(&Some(101)) { 101 } else { 0 };
-    let complete = completed
-        && valid
+    let complete = valid
         && results.iter().all(Option::is_some)
         && status.and_then(|status| status.code()) == Some(exit);
-    Ok((results, complete))
+    (results, complete)
+}
+
+/// Whether the log shows that the case began. A program can fail before its
+/// first test, as where the loader does not find a library (#5874).
+fn began(log: impl BufRead, name: &str) -> io::Result<bool> {
+    for line in log.split(b'\n') {
+        let began = events(&line?).iter().any(|event| {
+            event["type"] == "test"
+                && event["name"] == name
+                && matches!(event["event"].as_str(), Some("started" | "ok" | "failed"))
+        });
+        if began {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Wait, using the same deadline for a batch and its individual retries.
 fn wait_cases(
-    harness: Harness<'_, Child>,
+    started: Cases<'_, Child>,
     deadline: Instant,
-) -> Harness<'_, Result<Option<ExitStatus>>> {
-    harness.wait(|child| children::wait_until(child, || Instant::now() >= deadline))
+) -> Cases<'_, Result<Option<ExitStatus>>> {
+    let wait = |child| children::wait_until(child, || Instant::now() >= deadline);
+    Cases {
+        harness: started.harness.wait(wait),
+        results: started.results,
+    }
 }
 
 /// Record the transcript and let the scheduler launch any retries.
 fn record_cases(
-    mut ended: Harness<'_, Result<Option<ExitStatus>>>,
+    ended: Cases<'_, Result<Option<ExitStatus>>>,
     names: &[&str],
     group: Group,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
-    let json = reports_json(ended.program, names, group);
+    let written = fs::read(ended.results.path())?;
+    let mut ended = ended.harness;
+    ended.log = without_warning(ended.log)?;
     let report = Report::default();
     // No status means that the limit stopped the process.
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
-        return record_stopped(ended, names, out);
+        return record_stopped(ended, &written, names, out);
     }
-    if !json || matches!(ended.state, Ok(Err(_))) || children::stopped() {
+    if matches!(ended.state, Ok(Err(_))) || children::stopped() {
         let ran = ended.state.is_ok();
         return Ok(runner::BatchResult {
             ran,
             ..vec![ended.record(&report, out)?].into()
         });
     }
-    ended.log.rewind()?;
     let status = ended
         .state
         .as_ref()
@@ -819,12 +1050,15 @@ fn record_cases(
         Ok(_) => status.map(|status| status.to_string()),
         Err(error) => Some(format!("could not start: {error}")),
     };
-    let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
+    let (mut codes, complete) = batch_results(&written, names, status);
     if names.len() == 1 {
-        let mut ran = ended.state.is_ok();
+        ended.log.rewind()?;
+        // A case that the limit stopped has no result, and is counted as that.
+        let mut ran =
+            matches!(ended.state, Ok(Ok(None))) || began(BufReader::new(&ended.log), names[0])?;
         let code = ended.record(&report, &mut *out)?;
         if code == Some(0) && !complete {
-            // A result without the end of its suite is of a case that ran.
+            // It can have failed, and have ended its process with 0 after that.
             ran = codes[0].is_some();
             writeln!(
                 out,
@@ -867,18 +1101,19 @@ fn record_cases(
 /// process finished here, so a case that reported `ok` has not passed alone.
 fn record_stopped(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
+    written: &[u8],
     names: &[&str],
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
-    ended.log.rewind()?;
-    let (codes, _) = batch_results(BufReader::new(&ended.log), names, None)?;
+    let (codes, _) = batch_results(written, names, None);
     if codes.contains(&Some(101)) {
         ended.log.rewind()?;
         writeln!(out, "{}", ended.header)?;
         for line in BufReader::new(&ended.log).split(b'\n') {
             let line = line?;
-            if event(&line)
-                .is_some_and(|event| event["type"] == "test" && event["event"] == "failed")
+            if events(&line)
+                .iter()
+                .any(|event| event["type"] == "test" && event["event"] == "failed")
             {
                 out.write_all(&line)?;
                 writeln!(out)?;
@@ -902,7 +1137,7 @@ fn record_stopped(
 /// Run exact cases from the plan. The step fails where there is no base, where
 /// a program's tests are not known, and where a planned case has no result.
 pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
-    let (plan, unlisted) = match Plan::read(&root.join("tree"))? {
+    let (plan, unlisted, ignored_edits) = match Plan::read(&root.join("tree"))? {
         Plan::NoBase => {
             return Err("no base given: the change's own tests were not run".into());
         }
@@ -911,6 +1146,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             deferred_harnesses,
             unexamined_harnesses,
             beyond_count,
+            ignored_edits,
         } => {
             for harness in &deferred_harnesses {
                 println!(
@@ -925,13 +1161,14 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             }
             let unlisted = !deferred_harnesses.is_empty() || !unexamined_harnesses.is_empty();
             if cases.is_empty() {
-                if !unlisted {
+                if !unlisted && ignored_edits.is_empty() {
                     println!("No changed Rust tests");
                 }
+                ignored_edits.write(io::stdout())?;
                 return Ok(u8::from(unlisted));
             }
             // The known cases still run, so that their failures show too.
-            (cases, unlisted)
+            (cases, unlisted, ignored_edits)
         }
     };
     let jobs = step_jobs()?;
@@ -951,11 +1188,11 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             if Instant::now() >= deadline {
                 return Ok(None);
             }
-            let harness = start_cases(tree, program, &names, threads, group)?;
+            let harness = start_cases(tree, program, &names, threads)?;
             Ok(Some(move || {
                 let ended = wait_cases(harness, deadline);
                 // The runner needs an error of the wait before the record is written.
-                let waited = match &ended.state {
+                let waited = match &ended.harness.state {
                     Ok(Err(error)) => Err(error.to_string().into()),
                     _ => Ok(()),
                 };
@@ -969,23 +1206,26 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
         "Changed Rust test check took {:.2?} with {jobs} jobs",
         start.elapsed()
     );
-    write_deferred_edits(io::stdout(), &deferred_edits)?;
+    write_tests(io::stdout(), "Edited tests deferred", &deferred_edits)?;
+    ignored_edits.write(io::stdout())?;
     Ok(u8::from(failed || unlisted))
 }
 
-/// Count and name the edited tests that the deadline left without a result.
-fn write_deferred_edits(mut out: impl Write, deferred: &[String]) -> io::Result<()> {
-    if !deferred.is_empty() {
-        writeln!(out, "Edited tests deferred: {}", deferred.len())?;
+/// Count and name the tests without a result under a heading, if there are any.
+fn write_tests(mut out: impl Write, heading: &str, tests: &[String]) -> io::Result<()> {
+    if !tests.is_empty() {
+        writeln!(out, "{heading}: {}", tests.len())?;
     }
-    for line in deferred {
-        writeln!(out, "{line}")?;
+    for test in tests {
+        writeln!(out, "{test}")?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod fixture_panic;
 #[cfg(test)]
 mod fixture_second;
 
@@ -1010,11 +1250,10 @@ mod tests {
             "test_pack::changed::fixture_second::new_case",
         ];
         let deadline = Instant::now() + LIMIT;
-        // A single case of this group reports in JSON too, in any crate.
         let group = Group::Crate(0);
         let mut record = tempfile::tempfile()?;
         let run = |names: &[&str], record: &mut fs::File| {
-            let child = start_cases(tree, &program, names, 1, group)?;
+            let child = start_cases(tree, &program, names, 1)?;
             record_cases(wait_cases(child, deadline), names, group, record)
         };
         let batch = run(&names, &mut record)?;
@@ -1031,46 +1270,45 @@ mod tests {
         assert_eq!(batch.codes, [Some(0), None]);
         let unknown = run(&[missing], &mut record)?;
         assert_eq!((unknown.codes, unknown.ran), (vec![Some(1)], false));
-        // A case with a result has run, also where the end of its suite is missing.
+        // A case that failed has run, also where its process then ends with 0.
         let passing = &names[..1];
-        let child = start_cases(tree, &program, passing, 1, group)?;
-        let mut ended = wait_cases(child, deadline);
-        ended.log = tempfile::tempfile()?;
-        writeln!(
-            ended.log,
-            r#"{{ "type": "test", "name": "{}", "event": "ok" }}"#,
-            names[0]
-        )?;
+        let child = start_cases(tree, &program, passing, 1)?;
+        let ended = wait_cases(child, deadline);
+        fs::write(ended.results.path(), format!("failed {}\n", names[0]))?;
         let cut = record_cases(ended, passing, group, &mut record)?;
         assert_eq!((cut.codes, cut.ran, cut.retry), (vec![Some(1)], true, true));
-        // A program that cannot start has run no case, with and without JSON.
-        let absent = Program {
-            crate_dir: PathBuf::new(),
-            kind: "bin".into(),
-            label: "absent".into(),
-            path: tree.join("absent"),
-        };
-        for group in [Group::Crate(0), Group::Edited] {
-            let child = start_cases(tree, &absent, &names[..1], 1, group)?;
-            let ended = wait_cases(child, deadline);
-            let result = record_cases(ended, &names[..1], group, &mut record)?;
-            assert_eq!((result.codes, result.ran), (vec![Some(1)], false));
+        // A program that cannot start has run no case, and neither has one that
+        // fails before its first test: the shell refuses the options.
+        let absent = tree.join("absent");
+        for (path, code) in [(absent, 1), (PathBuf::from("/bin/sh"), 2)] {
+            let program = Program {
+                crate_dir: PathBuf::new(),
+                kind: "bin".into(),
+                label: "no tests".into(),
+                path,
+            };
+            for group in [Group::Crate(0), Group::Edited] {
+                let child = start_cases(tree, &program, passing, 1)?;
+                let ended = wait_cases(child, deadline);
+                let result = record_cases(ended, passing, group, &mut record)?;
+                assert_eq!((result.codes, result.ran), (vec![Some(code)], false));
+            }
         }
         // The limit stops a single case after it failed and before its process ends.
         let failing = [names[1]];
-        let child = start_cases(tree, &program, &failing, 1, group)?;
+        let child = start_cases(tree, &program, &failing, 1)?;
         let mut ended = wait_cases(child, deadline);
-        ended.state = Ok(Ok(None));
+        ended.harness.state = Ok(Ok(None));
         let stopped = record_cases(ended, &failing, group, &mut record)?;
         assert_eq!(stopped.codes, [Some(101)]);
         for partial in [
-            &br#"{ "type": "test", "event": "failed", "name": "early" }"#[..],
-            br#"{ "type": "test", "name": "early", "event": "failed", "stdout": "thread 'ear"#,
-            // Cut after the first byte of a character of three.
-            b"{ \"type\": \"test\", \"name\": \"early\", \"event\": \"failed\", \"stdout\": \"\xe2",
+            "failed early\n",
+            "failed early\nok la",
+            "failed: note: it did not panic as expected early\n",
+            "failed: of text\n message: \"a\" late\n expected substring: \"b late\" early\n",
         ] {
             assert_eq!(
-                batch_results(partial, &["early", "late"], None)?,
+                batch_results(partial.as_bytes(), &["early", "late"], None),
                 (vec![Some(101), None], false)
             );
         }
@@ -1091,19 +1329,115 @@ mod tests {
         fs::create_dir_all(tree.join(&analyser.crate_dir))?;
         for (program, group) in [(&program, group), (&analyser, Group::Edited)] {
             let mut stopped = |names: &[&str]| {
-                let ended = start_cases(tree, program, names, 1, group)?
-                    .wait(|child| children::wait(child).map(|_| None));
-                record_cases(ended, names, group, &mut record)
+                let Cases { harness, results } = start_cases(tree, program, names, 1)?;
+                let harness = harness.wait(|child| children::wait(child).map(|_| None));
+                record_cases(Cases { harness, results }, names, group, &mut record)
             };
             let batch = stopped(&names)?;
             assert!(batch.retry);
             assert_eq!(batch.crash, None);
-            // An `ok` event alone does not show that a single case passed.
+            // An `ok` alone does not show that a single case passed.
             let single = stopped(&names[..1])?;
             assert_eq!(single.codes, [Some(0)]);
             assert!(single.retry);
         }
         Ok(())
+    }
+
+    /// #5874: the exit code alone does not show that an edited test ran.
+    #[test]
+    fn an_edited_test_passes_only_with_a_result_under_its_name() -> HarnessResult<()> {
+        let directory = tempfile::tempdir()?;
+        let tree = directory.path();
+        let (pack, _) = pack_of_this_program(tree).map_err(|error| error.to_string())?;
+        let program = &pack.programs[0];
+        let mut record = tempfile::tempfile()?;
+        let mut run = |name: &str| {
+            let child = start_cases(tree, program, &[name], 1)?;
+            let ended = wait_cases(child, Instant::now() + LIMIT);
+            let result = record_cases(ended, &[name], Group::Edited, &mut record)?;
+            HarnessResult::Ok((result.codes[0], result.ran))
+        };
+        let case = "test_pack::changed::fixture_second::new_case";
+        assert_eq!(run(case)?, (Some(0), true));
+        let missing = "test_pack::changed::fixture::does_not_exist";
+        assert_eq!(run(missing)?, (Some(1), false));
+        let inputs = tree.join(&program.crate_dir);
+        // The case ends its process with 0 before it reports.
+        fs::write(inputs.join("exit-changed-case"), "")?;
+        assert_eq!(run(case)?, (Some(1), false));
+        fs::remove_file(inputs.join("exit-changed-case"))?;
+        // A case that began and then crashed has run.
+        fs::write(inputs.join("crash-changed-case"), "")?;
+        let (code, ran) = run(case)?;
+        assert!(ran && code.is_some_and(|code| code != 0), "{code:?}");
+        fs::remove_file(inputs.join("crash-changed-case"))?;
+        // The case runs itself in a harness of its own, which passes, fails or
+        // stops with its suite open. Only the result of the outer one counts.
+        let inner = inputs.join("inner");
+        fs::create_dir(&inner)?;
+        for input in ["none", "fail-changed-case", "crash-changed-case"] {
+            fs::write(inner.join(input), "")?;
+            fs::write(inputs.join("nested-changed-case"), "")?;
+            assert_eq!(run(case)?, (Some(0), true), "{input}");
+            fs::write(inputs.join("nested-changed-case"), "exit")?;
+            assert_eq!(run(case)?, (Some(1), false), "{input}");
+            fs::remove_file(inner.join(input))?;
+        }
+        Ok(())
+    }
+
+    /// #5874: the message of a failure that names another case of the batch does
+    /// not give that case a result, also where the limit stops the batch.
+    #[test]
+    fn a_failure_that_names_another_case_is_its_own() -> HarnessResult<()> {
+        let directory = tempfile::tempdir()?;
+        let tree = directory.path();
+        let (pack, _) = pack_of_this_program(tree).map_err(|error| error.to_string())?;
+        let program = &pack.programs[0];
+        fs::write(tree.join(&program.crate_dir).join("other-panic-text"), "")?;
+        let names = [
+            "test_pack::changed::fixture_panic::expected_text",
+            "test_pack::changed::fixture_second::new_case",
+        ];
+        let mut record = tempfile::tempfile()?;
+        for stopped in [false, true] {
+            let child = start_cases(tree, program, &names, 1)?;
+            let mut ended = wait_cases(child, Instant::now() + LIMIT);
+            if stopped {
+                // The limit came after the whole entry of the first case.
+                let written = fs::read_to_string(ended.results.path())?;
+                let first = written
+                    .strip_suffix(&format!("ok {}\n", names[1]))
+                    .expect("the second case passed last");
+                fs::write(ended.results.path(), first)?;
+                ended.harness.state = Ok(Ok(None));
+            }
+            let result = record_cases(ended, &names, Group::Crate(0), &mut record)?;
+            let second = (!stopped).then_some(0);
+            assert_eq!(result.codes, [Some(101), second]);
+            assert_eq!(result.retry, stopped);
+        }
+        Ok(())
+    }
+
+    /// What a child of the case wrote last can stand before the event.
+    #[test]
+    fn an_event_is_read_after_an_open_line_of_output() {
+        let event = r#"{ "type": "test", "name": "a", "event": "ok" }"#;
+        for open in [
+            "building... ",
+            r#"{ "type": ""#,
+            r#"{ "type": "artifact", "size": "#,
+            r#"{ "type": "artifact", "stdout": "cut"#,
+        ] {
+            let read = events(format!("{open}{event}").as_bytes());
+            let last = read.last().expect("the event");
+            assert!(last["name"] == "a" && last["event"] == "ok", "{open}");
+        }
+        // An event without an end of line does not hide the next one.
+        assert_eq!(events(format!("{event}{event}").as_bytes()).len(), 2);
+        assert!(events(b"test a ... ok").is_empty());
     }
 
     /// #5287: the log of a batch that the limit stopped while `late` ran.
@@ -1121,11 +1455,14 @@ mod tests {
         for (first, code) in [(passed, 0), (failed, 101)] {
             for names in [&["early", "late"][..], &["late"]] {
                 let mut log = tempfile::tempfile()?;
+                let results = NamedTempFile::new()?;
                 if names.len() > 1 {
                     writeln!(log, "{first}")?;
+                    let word = if code == 0 { "ok" } else { "failed" };
+                    fs::write(results.path(), format!("{word} early\n"))?;
                 }
                 writeln!(log, "{started}")?;
-                let ended = Harness {
+                let harness = Harness {
                     program: &program,
                     path: PathBuf::new(),
                     case: String::new(),
@@ -1134,6 +1471,7 @@ mod tests {
                     state: Ok(Ok(None)),
                 };
                 let mut record = tempfile::tempfile()?;
+                let ended = Cases { harness, results };
                 let result = record_cases(ended, names, Group::Crate(0), &mut record)?;
                 record.rewind()?;
                 let mut text = String::new();
@@ -1153,12 +1491,27 @@ mod tests {
     }
 
     #[test]
-    fn deferred_edits_are_counted_and_named() -> Result<()> {
+    fn edits_without_a_result_are_counted_and_named() -> Result<()> {
         let mut out = Vec::new();
-        write_deferred_edits(&mut out, &[])?;
+        write_tests(&mut out, "Edited tests deferred", &[])?;
+        IgnoredEdits::default().write(&mut out)?;
         assert!(out.is_empty());
-        write_deferred_edits(&mut out, &["first".into(), "second".into()])?;
+        let deferred = ["first".to_owned(), "second".to_owned()];
+        write_tests(&mut out, "Edited tests deferred", &deferred)?;
         assert_eq!(out, b"Edited tests deferred: 2\nfirst\nsecond\n");
+        // A possible edit is not counted as an edited test.
+        out.clear();
+        let ignored = IgnoredEdits {
+            edited: vec!["third".into()],
+            possible: vec!["fourth".into(), "fifth".into()],
+        };
+        ignored.write(&mut out)?;
+        assert_eq!(
+            String::from_utf8(out)?,
+            "Edited tests not run here, as they are ignored: 1\nthird\n\
+             Ignored tests that may be edited, as an edited function has the name: 2\n\
+             fourth\nfifth\n"
+        );
         Ok(())
     }
 
@@ -1202,7 +1555,7 @@ mod tests {
              $row!(two, \"two\");\n    };\n}\nsuite!(three, \"three\");\nsuite!(four, \"four\");\n",
         )?;
         let file = ChangedFile {
-            lines: vec![4..=4, 7..=7],
+            hunks: hunks(b"@@ -4 +4 @@\n@@ -7 +7 @@\n")?,
             ..ChangedFile::default()
         };
         for (line, edited) in [(3, false), (4, true), (7, true), (8, false)] {
@@ -1346,6 +1699,7 @@ mod tests {
                 deferred_harnesses,
                 unexamined_harnesses,
                 beyond_count: 0,
+                ignored_edits: IgnoredEdits::default(),
             }
             .write(&tree)?;
             assert_eq!(run(root.path(), &pack)?, code);
@@ -1371,6 +1725,7 @@ mod tests {
                 deferred_harnesses: Vec::new(),
                 unexamined_harnesses: Vec::new(),
                 beyond_count: 0,
+                ignored_edits: IgnoredEdits::default(),
             }
         );
         assert_eq!(run(root.path(), &pack)?, 0);
@@ -1459,6 +1814,118 @@ mod tests {
         Ok(())
     }
 
+    /// #5821: libtest writes the reason as it is. That of `a::b` has the end of
+    /// a record and the start of one that is not there.
+    #[test]
+    fn the_place_of_an_ignored_test_is_read_past_its_reason() {
+        let output = r#"{ "type": "suite", "event": "discovery" }
+{ "type": "test", "event": "discovered", "name": "a::b", "ignore": false, "ignore_message": "a "quoted", "source_path": "other.rs", "start_line": 3 }
+{ "type": "test", "event": "discovered", "name": "no", "ignore": false, "ignore_message": "reason", "source_path": "crates/a/src/b.rs", "start_line": 7, "start_col": 4, "end_line": 7, "end_col": 5 }
+{ "type": "test", "event": "discovered", "name": "c", "ignore": false, "ignore_message": "", "source_path": "crates/a/src/c.rs", "start_line": 9, "start_col": 4, "end_line": 9, "end_col": 5 }
+{ "type": "suite", "event": "completed", "tests": 2, "benchmarks": 0, "total": 2, "ignored": 2 }
+"#;
+        let places = |output: &str, names: &[&str]| -> Vec<_> {
+            ignored_cases(output, names)
+                .into_iter()
+                .map(|case| (case.name, case.source_path, case.start_line))
+                .collect()
+        };
+        let first = (String::from("a::b"), PathBuf::from("crates/a/src/b.rs"), 7);
+        let last = (String::from("c"), PathBuf::from("crates/a/src/c.rs"), 9);
+        assert_eq!(places(output, &["a::b", "c"]), [first, last.clone()]);
+        // With a test `no` of its own, the reason of `a::b` has its start.
+        let (records, end) = output
+            .split_once("{ \"type\": \"test\", \"event\": \"discovered\", \"name\": \"c\"")
+            .expect("the record of `c`");
+        let no = r#"{ "type": "test", "event": "discovered", "name": "no", "ignore": false, "ignore_message": "", "source_path": "crates/a/src/no.rs", "start_line": 2 }"#;
+        let doubtful = format!(
+            "{records}{no}\n{{ \"type\": \"test\", \"event\": \"discovered\", \"name\": \"c\"{end}"
+        );
+        assert_eq!(places(&doubtful, &["a::b", "c", "no"]), [last]);
+        // A test whose record is not found leaves all in doubt.
+        assert!(places(output, &["a::b", "c", "d"]).is_empty());
+    }
+
+    /// #5821: each name on a macro's changed line can be that of its test.
+    #[test]
+    fn a_test_without_a_place_matches_each_name_on_a_macros_line() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("rows.rs");
+        fs::write(
+            &path,
+            "ignored_case!(check, helper);\nignored_case!(other);\n",
+        )?;
+        let file = ChangedFile {
+            hunks: hunks(b"@@ -1 +1 @@\n")?,
+            ..ChangedFile::default()
+        };
+        let files = ChangedFiles::from([(path, file)]);
+        for (name, edited) in [("a::check", true), ("helper", true), ("a::other", false)] {
+            assert_eq!(edited_by_name(name, &files, root.path()), edited, "{name}");
+        }
+        Ok(())
+    }
+
+    /// #5821: `ignored` has a twin of its name in another module. Only where
+    /// time ran out before the places were listed are both named, as possible.
+    #[test]
+    fn an_edited_test_that_is_ignored_is_named_and_not_planned() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (pack, source) = pack_of_this_program(&tree)?;
+        let path = "crates/hgl_build_tool/src/test_pack/changed/fixture.rs";
+        let text = fs::read_to_string(source.join(path))?;
+        let case = |name: &str| format!("fixture-harness test_pack::changed::fixture::{name}");
+        let names = ["earlier_ignored", "ignored", "twin::ignored"]
+            .map(|name| format!("test_pack::changed::fixture::{name}"));
+        let names = names.each_ref().map(String::as_str);
+        for (name, edited, possible) in [
+            (
+                "earlier_ignored",
+                vec!["earlier_ignored"],
+                vec!["earlier_ignored"],
+            ),
+            ("ignored", vec!["ignored"], vec!["ignored", "twin::ignored"]),
+            ("selected", vec![], vec![]),
+        ] {
+            let listed = IgnoredEdits {
+                edited: edited.into_iter().map(case).collect(),
+                possible: Vec::new(),
+            };
+            let unlisted = IgnoredEdits {
+                edited: Vec::new(),
+                possible: possible.into_iter().map(case).collect(),
+            };
+            let function = format!("fn {name}()");
+            let line = text
+                .lines()
+                .position(|line| line.starts_with(&function))
+                .ok_or("expected the fixture")?
+                + 1;
+            let edit = format!("@@ -{line} +{line} @@\n");
+            let cut = format!("@@ -{} +{line},0 @@\n", line + 1);
+            for (hunk, writes) in [(edit, true), (cut, false)] {
+                let files = changed_files(path.as_bytes(), &source, |_| Ok(hunk.clone().into()))?;
+                pack_cases_for_diff(&tree, &source, &pack, &written(path.as_bytes()), &files, 0)?;
+                let Plan::Compared {
+                    cases,
+                    ignored_edits,
+                    ..
+                } = Plan::read(&tree)?
+                else {
+                    panic!("expected a compared plan");
+                };
+                let planned = cases.iter().any(|case| case.group == Group::Edited);
+                assert_eq!(planned, name == "selected" && writes, "{hunk}");
+                assert_eq!(ignored_edits, listed, "{hunk}");
+                let program = &pack.programs[0];
+                let edits = super::ignored_edits(&tree, program, &source, &files, &names, || true)?;
+                assert_eq!(edits, unlisted, "{hunk}");
+            }
+        }
+        Ok(())
+    }
+
     /// #5637: a change of HGL alone plans the test that reads it, which no changed Rust
     /// file leads to. A name that the program does not list fails the pack.
     #[test]
@@ -1479,11 +1946,14 @@ mod tests {
         let reader = "test_pack::changed::fixture::earlier_in_discovery_order";
         assert_eq!(
             planned(&[reader])?,
-            Some(vec![PlannedCase {
-                program: 0,
-                name: reader.into(),
-                group: Group::Edited,
-            }])
+            Some((
+                vec![PlannedCase {
+                    program: 0,
+                    name: reader.into(),
+                    group: Group::Edited,
+                }],
+                IgnoredEdits::default(),
+            ))
         );
         let error = planned(&[reader, "gone"]).unwrap_err().to_string();
         assert!(error.contains(r#"{"gone"}"#), "{error}");

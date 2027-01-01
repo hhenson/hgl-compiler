@@ -213,7 +213,22 @@ pub(crate) fn inferred_value_place(signature: &Signature, index: usize, pattern:
 }
 
 /// GEN-13a: every struct placement of an unmarked value parameter constrains it.
+/// One that nothing places is unknown.
 pub(crate) fn callable_value_patterns(
+    program: &Program,
+    signature: &Signature,
+    index: usize,
+) -> Vec<Type> {
+    let mut types = placed_value_patterns(program, signature, index);
+    if types.is_empty() && matches!(signature.generics[index].kind, GenericKind::Value(_)) {
+        types.push(Type::Unknown);
+    }
+    types
+}
+
+/// GEN-13a: what [`callable_value_patterns`] gives, but nothing for a value
+/// parameter with no type that no struct places.
+pub(crate) fn placed_value_patterns(
     program: &Program,
     signature: &Signature,
     index: usize,
@@ -221,11 +236,7 @@ pub(crate) fn callable_value_patterns(
     let generic = &signature.generics[index];
     match &generic.kind {
         GenericKind::Value(Type::Unknown | Type::Hole) => {
-            let mut types = signature_placed_value_types(program, signature, generic.at, false);
-            if types.is_empty() {
-                types.push(Type::Unknown);
-            }
-            types
+            signature_placed_value_types(program, signature, generic.at, false)
         }
         GenericKind::Value(ty) => vec![ty.clone()],
         _ => Vec::new(),

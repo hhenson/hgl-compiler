@@ -71,9 +71,10 @@ pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> boo
 /// GEN-8c: whether a comparison of two scalars in `value` has both its
 /// operands and no outcome: this compiler does not evaluate the candidate
 /// selected for them. [`worked_out`](super::worked_out) asks of the operands alone, so a place
-/// that requires a constant asks this too.
+/// that requires a constant asks this too. One that an instance may yet skip is
+/// left to the instance (EXPR-6, GEN-7l).
 pub(crate) fn unselected(value: &ConstantValue) -> bool {
-    computed::copied_parts(value).any(|part| {
+    computed::sure_parts(value).any(|part| {
         part.scoped_comparison()
             .is_some_and(|(_, left, right)| !needs_evaluation(left) && !needs_evaluation(right))
     })
@@ -341,7 +342,9 @@ fn unvalued_operand(
                     true => {
                         operator_calls::may_compare_required_boxes(program, pair, view.candidates())
                     }
-                    false => operator_calls::may_compare(program, true, pair, view.candidates()),
+                    false => {
+                        operator_calls::may_compare(program, true, pair, Some(view.candidates()))
+                    }
                 });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }

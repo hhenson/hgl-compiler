@@ -5,8 +5,8 @@
 //! The ordinary expression reader checks the operand; its HIR and effects
 //! are discarded, so no second expression semantics is maintained here.
 
-use crate::body::Site;
 use crate::body::terms::Operand;
+use crate::body::{OwnerId, Site};
 use crate::substitution::{Specialization, TypePart, for_each_part};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
@@ -28,7 +28,7 @@ use crate::constant::{
 use crate::declared::{substitute_within, symbolic_argument};
 use crate::hir::LocalId;
 use crate::program::{Binding, LocalKind, Served};
-use crate::types::{Argument, Constant, ConstantValue, GenericKind};
+use crate::types::{Argument, Constant, ConstantValue, GenericKind, StructType};
 use crate::{Declaration, Detail, Program, Scalar, Signature, Type};
 
 /// The enclosing reader supplies the type visible under its declaration bounds.
@@ -411,41 +411,108 @@ pub(crate) fn resolve_declared_type_queries(
 }
 
 /// OPS-2, UNIT-13: works out each `==` of two struct constants that an argument
-/// of a declared or a written type holds, `F<(A == B)>`, once the fields of
-/// every struct are read. Returns `true` where a struct changed, as
+/// of a type holds, `F<(A == B)>`, wherever the type is written, once the
+/// fields of every struct are read. Returns `true` where a struct changed, as
 /// [`resolve_declared_type_queries`] does.
 pub(crate) fn settle_declared_comparisons(program: &mut Program) -> bool {
-    let (updates, struct_changed) = changed_slots(program, &mut |module, place, ty| {
-        if !holds_comparison(ty) {
-            return None;
-        }
-        // TST-1: what belongs to no declaration is a test's.
-        let test = match place {
-            SlotPlace::Declaration(position) => module.declarations[position].test_only,
-            SlotPlace::Written(key) => (module.declarations.iter())
-                .find(|declared| declared.owner == Some(key.owner()))
-                .is_none_or(|declared| declared.test_only),
-        };
-        settled_comparisons(program, module, test, ty)
+    // OPS-12: no declaration changes until the updates are applied, so one
+    // selection serves each comparison of a type here.
+    program.comparisons.settle();
+    let (mut updates, struct_changed) = changed_slots(program, &mut |module, place, ty| {
+        settled_comparisons(program, ty, || match place {
+            SlotPlace::Declaration(position) => {
+                let test = module.declarations[position].test_only;
+                crate::TestCandidateScope::of(program, module, test)
+            }
+            SlotPlace::Written(key) => owner_view(program, module, key.owner()),
+        })
     });
+    for (index, module) in program.modules.iter().enumerate() {
+        settle_applied_types(program, (index, module), &mut updates);
+    }
+    program.comparisons.forget();
     apply_updates(program, updates);
     struct_changed
 }
 
-/// Whether an argument in `ty` holds a comparison of a named constant.
-fn holds_comparison(ty: &Type) -> bool {
-    ty.any_part(&|_| false, &|constant| {
-        crate::constant::holds_comparison(&constant.value)
-    })
+/// The part of [`settle_declared_comparisons`] that [`changed_slots`] does not
+/// visit: the type arguments of calls (GEN-8), the generic arguments of each
+/// `instantiate` and of each `serves` (SVC-35), the types of collection keys
+/// (TYPE-25) and each struct with its arguments (GEN-3). A value argument of a
+/// call, `flag<(A == B)>()`, is worked out where the call is read.
+fn settle_applied_types(
+    program: &Program,
+    (index, module): (usize, &crate::Module),
+    updates: &mut Vec<SlotUpdate>,
+) {
+    let written = |owner: OwnerId, ty: &Type| {
+        settled_comparisons(program, ty, || owner_view(program, module, owner))
+    };
+    let given = |owner: OwnerId, argument: &Argument| {
+        settled_argument(program, argument, || owner_view(program, module, owner))
+    };
+    for (slot, (key, call)) in module.applications().enumerate() {
+        for (position, (_, argument)) in call.arguments.iter().enumerate() {
+            let Argument::Type(ty) = argument else {
+                continue;
+            };
+            let next = written(key.owner(), ty).map(Argument::Type);
+            updates.extend(next.map(|next| SlotUpdate::Application(index, slot, position, next)));
+        }
+    }
+    for (slot, check) in module.instantiation_checks.iter().enumerate() {
+        for (position, argument) in check.arguments.iter().enumerate() {
+            let next = given(check.owner, argument);
+            updates.extend(next.map(|next| SlotUpdate::Instantiation(index, slot, position, next)));
+        }
+    }
+    for (declaration, all) in module.served.iter().enumerate() {
+        for (slot, served) in all.iter().enumerate() {
+            for (position, (_, argument)) in served.arguments.iter().enumerate() {
+                let next = settled_argument(program, argument, || {
+                    let test = module.declarations[declaration].test_only;
+                    crate::TestCandidateScope::of(program, module, test)
+                });
+                let place = (declaration, slot, position);
+                updates.extend(next.map(|next| SlotUpdate::Served(index, place, next)));
+            }
+        }
+    }
+    for (slot, input) in module.key_type_inputs.iter().enumerate() {
+        let next = written(input.key.owner(), &input.ty);
+        updates.extend(next.map(|ty| SlotUpdate::KeyType(index, slot, ty)));
+    }
+    for (slot, (key, applied)) in module.struct_applications.iter().enumerate() {
+        let next = written(key.owner(), &applied.ty);
+        updates.extend(next.map(|ty| SlotUpdate::StructApplication(index, slot, ty)));
+    }
 }
 
-/// `ty`, written in `module` or in one of its tests, with the comparisons in
-/// it worked out. `None` where none is.
-fn settled_comparisons(
+/// TST-1, UNIT-14: the candidates that what `owner` writes in `module` sees.
+/// An `instantiate`, a `run` or a `store` belongs to no declaration and is no
+/// test's. A `bind` is one's where a test holds it (SVC-11).
+fn owner_view(
     program: &Program,
     module: &crate::Module,
-    test: bool,
+    owner: OwnerId,
+) -> Option<crate::TestCandidateScope> {
+    let declared = (module.declarations.iter()).find(|declared| declared.owner == Some(owner));
+    let test = match declared {
+        Some(declared) => declared.test_only,
+        None => {
+            module.tests.iter().any(|test| test.owner == owner)
+                || (module.binds.iter()).any(|bind| bind.owner == owner && bind.test.is_some())
+        }
+    };
+    crate::TestCandidateScope::of(program, module, test)
+}
+
+/// `ty` with the comparisons in it worked out, by the candidates that `view`
+/// gives. `None` where none is. `view` is asked only where `ty` holds one.
+fn settled_comparisons(
+    program: &Program,
     ty: &Type,
+    view: impl FnOnce() -> Option<crate::TestCandidateScope>,
 ) -> Option<Type> {
     fn settle(program: &Program, constants: &Constants, ty: &mut Type) -> bool {
         let mut changed = false;
@@ -462,10 +529,36 @@ fn settled_comparisons(
         });
         changed
     }
+    if !ty.any_part(&|_| false, &|constant| {
+        crate::constant::holds_comparison(&constant.value)
+    }) {
+        return None;
+    }
     let constants = Constants::default();
-    constants.see(crate::TestCandidateScope::of(program, module, test));
+    constants.see(view());
     let mut settled = ty.clone();
     settle(program, &constants, &mut settled).then_some(settled)
+}
+
+/// [`settled_comparisons`] for a generic argument, a type or a value.
+fn settled_argument(
+    program: &Program,
+    argument: &Argument,
+    view: impl FnOnce() -> Option<crate::TestCandidateScope>,
+) -> Option<Argument> {
+    match argument {
+        Argument::Type(ty) => settled_comparisons(program, ty, view).map(Argument::Type),
+        Argument::Constant(constant) if crate::constant::holds_comparison(&constant.value) => {
+            let constants = Constants::default();
+            constants.see(view());
+            let value = crate::constant::settled_comparison(&constant.value, program, &constants)?;
+            Some(Argument::Constant(Constant {
+                text: constant.text.clone(),
+                value,
+            }))
+        }
+        Argument::Constant(_) | Argument::NoResult => None,
+    }
 }
 
 /// Reads the generic arguments each `serves` writes once what they are
@@ -552,7 +645,7 @@ fn settled_served(
     (settled != *served).then_some(settled)
 }
 
-/// Identifies a declaration-level `Type` slot to update after a pass.
+/// Identifies a slot with a type or a generic argument to update after a pass.
 enum SlotUpdate {
     Constant(usize, usize, Type),
     StructGeneric(usize, usize, usize, Type),
@@ -564,6 +657,14 @@ enum SlotUpdate {
     CallableResult(usize, usize, Type),
     Written(usize, usize, Type),
     DeltaInput(usize, usize, Type),
+    KeyType(usize, usize, Type),
+    StructApplication(usize, usize, Type),
+    /// The argument at a position of the call in this slot.
+    Application(usize, usize, usize, Argument),
+    /// The argument at a position of the `instantiate` in this slot.
+    Instantiation(usize, usize, usize, Argument),
+    /// The argument of a `serves`: its declaration, slot and position.
+    Served(usize, (usize, usize, usize), Argument),
 }
 
 fn has_any_declared_deferred(program: &Program) -> bool {
@@ -679,7 +780,7 @@ fn is_declaration_level(
 /// An unresolved constant compares unequal even to itself. Only replacing
 /// a query with a known value counts as progress through declaration dependencies.
 #[derive(Default)]
-struct QueryPass {
+pub(super) struct QueryPass {
     instance_dependent: bool,
     resolved: bool,
     diagnosed: HashSet<Location>,
@@ -861,6 +962,22 @@ fn apply_updates(program: &mut Program, updates: Vec<SlotUpdate>) {
             SlotUpdate::DeltaInput(module, slot, ty) => {
                 program.modules[module].delta_inputs[slot].payload = ty;
             }
+            SlotUpdate::KeyType(module, slot, ty) => {
+                program.modules[module].key_type_inputs[slot].ty = ty;
+            }
+            SlotUpdate::StructApplication(module, slot, ty) => {
+                program.modules[module].struct_applications[slot].1.ty = ty;
+            }
+            SlotUpdate::Application(module, slot, position, argument) => {
+                program.modules[module].resolve_application(slot, position, argument);
+            }
+            SlotUpdate::Instantiation(module, slot, position, argument) => {
+                program.modules[module].instantiation_checks[slot].arguments[position] = argument;
+            }
+            SlotUpdate::Served(module, (declaration, slot, position), argument) => {
+                let served = &mut program.modules[module].served[declaration][slot];
+                served.arguments[position].1 = argument;
+            }
         }
     }
 }
@@ -890,8 +1007,10 @@ fn resolve_type_declared(
                 Some(Detail::Struct(read)) => Some(read),
                 _ => None,
             };
+            let arguments =
+                &applied_defaults(program, (read, name), arguments, sink.as_deref_mut(), pass);
             let mut resolved_args: Vec<Argument> = Vec::with_capacity(arguments.len());
-            for argument in arguments {
+            for argument in arguments.iter() {
                 let next = match argument {
                     Argument::Type(inner) => Argument::Type(resolve_type_declared(
                         program,
@@ -900,7 +1019,10 @@ fn resolve_type_declared(
                         pass,
                     )),
                     Argument::NoResult => Argument::NoResult,
-                    Argument::Constant(constant) if has_deferred_type_query(&constant.value) => {
+                    Argument::Constant(constant)
+                        if has_deferred_type_query(&constant.value)
+                            && waiting_default(argument).is_none() =>
+                    {
                         let (generic, map) = read
                             .map(|read| {
                                 read.query_slot(&resolved_args, arguments.len(), widths.as_deref())
@@ -920,27 +1042,14 @@ fn resolve_type_declared(
                             }
                             None => (None, None),
                         };
-                        let value = if let ConstantValue::DeferredDefaultQuery(at) = constant.value
-                        {
-                            let instance = owned_arguments(&map);
-                            evaluate_deferred_declared(
-                                program,
-                                (at, Some(&instance)),
-                                expected.as_ref(),
-                                place.as_deref(),
-                                sink.as_deref_mut(),
-                                pass,
-                            )
-                        } else {
-                            resolve_constant_declared(
-                                program,
-                                &constant.value,
-                                expected.as_ref(),
-                                place.as_deref(),
-                                sink.as_deref_mut(),
-                                pass,
-                            )
-                        };
+                        let value = resolve_constant_declared(
+                            program,
+                            &constant.value,
+                            expected.as_ref(),
+                            place.as_deref(),
+                            sink.as_deref_mut(),
+                            pass,
+                        );
                         Argument::Constant(Constant {
                             text: constant.text.clone(),
                             value,
@@ -1119,25 +1228,89 @@ fn owned_arguments(map: &[(Location, &Argument)]) -> Vec<(Location, Argument)> {
         .collect()
 }
 
-/// A bare struct type in a body reads its defaults in their owner's scope,
-/// with earlier applied values, just as a field or signature does.
-pub(super) fn applied_default(
+/// Where the default that `argument` waits for is written: one of a struct
+/// named bare, kept until the declarations are read.
+fn waiting_default(argument: &Argument) -> Option<Location> {
+    match argument {
+        Argument::Constant(Constant {
+            value: ConstantValue::DeferredDefaultQuery(at),
+            ..
+        }) => Some(*at),
+        _ => None,
+    }
+}
+
+/// GEN-2d: the `arguments` of the struct `read`, called `name`, with each
+/// default that waited for the declarations worked out in its owner's scope.
+/// A default may name a parameter declared after its own, so each is read once
+/// those it names, and those its type names, have their values. The reader has
+/// reported a cycle already.
+pub(super) fn applied_defaults<'a>(
     program: &Program,
-    at: Location,
-    applied: &[(Location, &Argument)],
-    expected: Option<&Type>,
-    place: Option<&str>,
-    diagnostics: &mut Diagnostics,
-) -> ConstantValue {
-    let instance = owned_arguments(applied);
-    evaluate_deferred_declared(
-        program,
-        (at, Some(&instance)),
-        expected,
-        place,
-        Some(diagnostics),
-        &mut QueryPass::default(),
-    )
+    (read, name): (Option<&StructType>, &str),
+    arguments: &'a [Argument],
+    mut sink: Option<&mut Diagnostics>,
+    pass: &mut QueryPass,
+) -> Cow<'a, [Argument]> {
+    if !arguments.iter().any(|one| waiting_default(one).is_some()) {
+        return Cow::Borrowed(arguments);
+    }
+    let generic = |index| read.and_then(|read| read.taker(index, arguments.len()));
+    // The position of each default that waits, where it is written, and the
+    // parameters it names.
+    let mut waiting: Vec<(usize, Location, Vec<Location>)> = (arguments.iter().enumerate())
+        .filter_map(|(index, argument)| {
+            let at = waiting_default(argument)?;
+            let mut names: Vec<_> = (program.declared_query(at).iter())
+                .flat_map(|(_, _, node)| node.generic_reads(program))
+                .collect();
+            if let Some(GenericKind::Value(pattern)) = generic(index).map(|own| &own.kind) {
+                let all = read.iter().flat_map(|read| &read.generics);
+                names.extend(
+                    all.map(|other| other.at)
+                        .filter(|at| crate::declared::mentions(pattern, &[*at])),
+                );
+            }
+            Some((index, at, names))
+        })
+        .collect();
+    let mut settled = arguments.to_vec();
+    while !waiting.is_empty() {
+        let waits = |at: &Location| {
+            (waiting.iter()).any(|(other, ..)| generic(*other).is_some_and(|own| own.at == *at))
+        };
+        let next = (waiting.iter())
+            .position(|(_, _, names)| !names.iter().any(waits))
+            .unwrap_or(0);
+        let (index, at, _) = waiting.remove(next);
+        let known: Vec<(Location, &Argument)> = (settled.iter().enumerate())
+            .filter(|(other, _)| {
+                *other != index && !waiting.iter().any(|(waits, ..)| waits == other)
+            })
+            .filter_map(|(other, argument)| Some((generic(other)?.at, argument)))
+            .collect();
+        let expected = match generic(index).map(|own| &own.kind) {
+            Some(GenericKind::Value(pattern)) => {
+                let placed = substitute_within(pattern, &known);
+                (!crate::declared::names_parameter(&placed)).then_some(placed)
+            }
+            _ => None,
+        };
+        let place = generic(index).map(|own| format!("`{}` of `{name}`", own.name));
+        let instance = owned_arguments(&known);
+        let value = evaluate_deferred_declared(
+            program,
+            (at, Some(&instance)),
+            expected.as_ref(),
+            place.as_deref(),
+            sink.as_deref_mut(),
+            pass,
+        );
+        if let Argument::Constant(constant) = &mut settled[index] {
+            constant.value = value;
+        }
+    }
+    Cow::Owned(settled)
 }
 
 fn evaluate_deferred_declared(
