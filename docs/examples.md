@@ -20,8 +20,8 @@ The examples are found by listing `examples/`, and the release notes by
 listing `docs/releases/`. Another kind of document is
 added to `checked_documents` in `crates/hgl_cli/tests/common/checked.rs`
 as a `Checked::new(document, sources)` pair. Every checked document gets
-an entry `test_name: "DOCUMENT";` in the `sdk_tests!` list of
-`crates/hgl_cli/tests/hgraph/documents.rs`, which makes it an ignored test
+an entry `test_name: "DOCUMENT" reads ["FILE", "FOLDER/**"];` in the list of
+`crates/hgl_cli/tests/hgraph/document_cases.rs`, which makes it an ignored test
 that runs the document's commands in a copy of the pair's sources.
 
 The document is the declaration. There is no manifest and no file of
@@ -126,14 +126,19 @@ where it runs no test, as with no target it runs none. A rejection case
   the program lists as ignored.
 - `cargo test --workspace --features nightly` also checks that the sources
   of every document are accepted.
+- A pull request runs first the tests that it adds or edits in the sources of
+  an example or of the cheat sheet. Changes of a page, a comment beside a test
+  or a helper select none of these. Then it runs the whole test of each document
+  of which it changes a file that the test reads (#5379). Both come after the
+  changed SDK fixtures, in the ten minutes that all share, and the log names a
+  document that did not fit, which runs before the change lands.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
   item 1 for every document, and the run of item 7, in
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run
   them locally with
   `cargo test -p hgl_cli --test hgraph documents -- --ignored`.
-- A change of a file that one of these tests reads runs that test before it
-  lands (#5379). `crates/hgl_cli/tests/hgraph/document_cases.rs` lists each
-  document's test with its files: a new document gets its line there.
+- `crates/hgl_cli/tests/hgraph/document_cases.rs` lists each document's test
+  with the files that it reads: a new document gets its line there.
 
 Each item has a case of its own in `documents.rs` that fails: a wrong
 output line, a wrong status, a fence not in the sources, an unknown or

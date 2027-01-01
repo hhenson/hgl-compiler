@@ -27,6 +27,7 @@ const MANIFEST: &str = "target/debug/programs.json";
 
 mod changed;
 mod doc_tests;
+mod documents;
 mod fixtures;
 mod kept;
 mod order;

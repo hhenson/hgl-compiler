@@ -1166,13 +1166,19 @@ runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
+After the fixtures, the same step runs the tests that the change adds or
+edits in the sources of the cheat sheet or of an example
+([Checked documents](../examples.md)). The packer finds them by their lines,
+and the document's own test in `hgraph/documents.rs` runs them by name. A
+release note is not among them. Last, it runs the whole test of each checked
+document of which the change touches a file, one harness for each, so that
+these take no time from the others.
 On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
-leave out, and fails if one does not fit or if the pack has no comparison
-base. Both steps also run the test of each checked document of which the change
-touches a file ([examples](../examples.md)), one harness for each. They unpack
-the SDK only if the change leaves them a file, which can be a companion module
-with no case.
+leave out, and the documents, with their changed tests, that those lists leave
+out. It fails if one does not fit or if the pack has no comparison base. Both
+steps unpack the SDK only if the change leaves them a file, which can be a
+companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core

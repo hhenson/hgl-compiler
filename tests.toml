@@ -70,7 +70,8 @@ parser = "cargo"
 needs = ["step:check-lists", "tool:tar", "tool:git"]
 
 # Check each changed fixture program with the packed compiler, without the SDK.
-# The paths of documents only let `run-changed-fixtures` start, which needs this step.
+# The paths of the checked documents are here for `run-changed-fixtures`, which needs
+# this step to have run. It checks no document itself.
 [[step]]
 name = "check-changed-fixtures"
 on = ["workflow-dispatch"]
@@ -197,8 +198,9 @@ needs = ["tool:tar"]
 # `check-changed-fixtures` comes first: a fixture that does not check is not run.
 # The launcher unpacks the SDK only where the change leaves a file for the step,
 # which can be a companion with no case.
-# A change of a file that a checked document's case reads (document_cases.rs of the harness)
-# runs that case here too, which is an ignored test, and no other (#5379).
+# After the fixtures it runs the tests that the change adds or edits in the cheat sheet
+# or an example (#5295). Then it runs the case of each checked document of which a file
+# changed (document_cases.rs of the harness), an ignored test, and no other (#5379).
 # After ten minutes it stops the fixture that runs, starts no other and names
 # each as "not run here". The rest of `time` is for unpacking.
 # The step's log counts the runtime libraries built and those taken ready-made.
