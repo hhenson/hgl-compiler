@@ -1,0 +1,228 @@
+module given.crossings
+
+# TIME-9a.1, TYPE-9: a `Flat?` keeps the struct it was given, and each field its own
+# validity, where it crosses a capture, a step of an ordered fold or a dispatch.
+
+abstract struct Shape { name: str }
+
+abstract struct Flat : Shape { sides: i64 }
+
+struct Round : Shape { radius: f64 }
+
+struct Square : Shape { side: f64 }
+
+struct Tile : Flat { edge: f64 }
+
+fn radius(shape: Shape) -> f64 {
+    let round = shape as Round
+    if round == null { return 0.0 }
+    return round.radius
+}
+
+fn as_flat(shape: Shape) -> Flat? => shape as Flat
+
+fn chosen(side: bool, tile: Tile, square: Square) -> Flat? {
+    let first = as_flat(tile)
+    let second = as_flat(square)
+    return if side { first } else { second }
+}
+
+const fn edge_of(flat: Flat?) -> f64 {
+    if flat == null { return -1.0 }
+    if flat is Tile { return flat.edge }
+    return 0.0
+}
+
+fn edge(flat: Flat?) -> f64 => edge_of(flat)
+
+fn sides_there(flat: Flat?) -> bool { when modified(flat) { return valid(flat.sides) } }
+
+fn told(flat: Flat?) -> str {
+    when {
+        if flat == null { return "none" }
+        if valid(flat.name) { return flat.name }
+    }
+}
+
+# ERR-7: an argument and a result of a captured graph.
+fn same(flat: Flat?) -> Flat? => flat
+
+fn caught(flat: Flat?) -> Flat? => capture(same, flat).value
+
+fn caught_tile(tile: Tile) -> f64 => edge_of(caught(as_flat(tile)))
+
+fn caught_square(square: Square) -> f64 => edge_of(caught(as_flat(square)))
+
+fn inside_sides(tile: Tile) -> bool => capture(sides_there, as_flat(tile)).value
+
+fn inside_chosen(side: bool, tile: Tile, square: Square) -> f64 => capture(edge, chosen(side, tile, square)).value
+
+# ERR-8.3: a field that `Flat` does not declare restarts the failed part, and so
+# does a value after a null.
+fn positive(value: f64) -> f64 {
+    when {
+        if value < 0.0 {
+            let failure: result<f64, error> = err(error(message: "negative edge"))
+            return failure
+        }
+        return value
+    }
+}
+
+fn checked(flat: Flat?) -> f64 => positive(edge_of(flat))
+
+fn retried(tile: Tile) -> f64 => capture(checked, as_flat(tile)).value
+
+fn retried_chosen(side: bool, tile: Tile, square: Square) -> f64 => capture(checked, chosen(side, tile, square)).value
+
+test a_capture {
+    let tile = Tile(name: "t", sides: 4, edge: 2.0)
+    let square = Square(name: "s", side: 1.0)
+    assert eval caught_tile(tile: [tile, delta<Tile>(edge: 3.0)]) == [2.0, 3.0]
+    assert eval caught_tile(tile: [delta<Tile>(name: "t", sides: 4), delta<Tile>(edge: 2.0)]) == [_, 2.0]
+    assert eval caught_square(square: [square]) == [-1.0]
+    # TIME-9: a null, and a delta after it, cross as they are published.
+    assert eval caught(flat: [tile, null, delta<Flat>(sides: 5)]) == [delta<Flat>(name: "t", sides: 4), null, delta<Flat>(sides: 5)]
+    assert eval inside_sides(tile: [delta<Tile>(name: "a"), delta<Tile>(edge: 1.0), delta<Tile>(sides: 4)]) == [false, _, true]
+    assert eval inside_chosen(side: [true, false, true], tile: [tile], square: [square]) == [2.0, -1.0, 2.0]
+    assert eval retried(tile: [Tile(name: "t", sides: 4, edge: -2.0), delta<Tile>(edge: 3.0)]) == [_, 3.0]
+    assert eval retried_chosen(side: [false, true], tile: [tile], square: [square]) == [_, 2.0]
+}
+
+# RED-2, RED-5: the accumulator and the members of an ordered fold. The types are
+# written, as a seed of `Flat?` alone gives the accumulator `Flat`.
+fn pick(total: Flat?, next: Flat?) -> Flat? => next
+
+fn keep_total(total: Flat?, next: Flat?) -> Flat? => total
+
+fn folded(a: Tile, b: Tile) -> f64 {
+    let row: list<Flat?> = [as_flat(a), as_flat(b)]
+    return edge_of(reduce<Flat?, Flat?, list<Flat?>>(pick, row, as_flat(a)))
+}
+
+# TIME-9a.1: a null seed has no struct, and each step gives a tile.
+fn from_null(a: Tile, b: Tile) -> f64 {
+    let row: list<Flat?> = [as_flat(a), as_flat(b)]
+    let seed: Flat? = null
+    return edge_of(reduce<Flat?, Flat?, list<Flat?>>(pick, row, seed))
+}
+
+fn null_kept(a: Tile, b: Tile) -> f64 {
+    let row: list<Flat?> = [as_flat(a), as_flat(b)]
+    let seed: Flat? = null
+    return edge_of(reduce<Flat?, Flat?, list<Flat?>>(keep_total, row, seed))
+}
+
+# A member that holds a null is a member (RED-2), and has no struct.
+fn null_last(a: Tile, square: Square) -> f64 {
+    let row: list<Flat?> = [as_flat(a), as_flat(square)]
+    return edge_of(reduce<Flat?, Flat?, list<Flat?>>(pick, row, as_flat(a)))
+}
+
+fn add_edge(total: f64, next: Flat?) -> f64 => total + edge_of(next)
+
+fn summed(a: Tile, b: Tile, square: Square) -> f64 {
+    let row: list<Flat?> = [as_flat(a), as_flat(square), as_flat(b)]
+    return reduce(add_edge, row, 0.0)
+}
+
+# TIME-9a.3: a node gives the declared fields alone.
+fn pick_node(total: Flat?, next: Flat?) -> Flat? { when { return next } }
+
+fn by_node(a: Tile, b: Tile) -> str {
+    let row: list<Flat?> = [as_flat(a), as_flat(b)]
+    let seed: Flat? = null
+    return told(reduce<Flat?, Flat?, list<Flat?>>(pick_node, row, seed))
+}
+
+# TIME-9a.1: a square and a round have `Shape` alone in common.
+fn pick_shape(total: Shape, next: Shape) -> Shape => next
+
+fn mixed(square: Square, round: Round) -> Shape {
+    let row: list<Shape> = [round]
+    let seed: Shape = square
+    return reduce(pick_shape, row, seed)
+}
+
+fn mixed_name(square: Square, round: Round) -> str => mixed(square, round).name
+
+fn mixed_radius(square: Square, round: Round) -> f64 => radius(mixed(square, round))
+
+test an_ordered_fold {
+    let a = Tile(name: "a", sides: 4, edge: 2.0)
+    let b = Tile(name: "b", sides: 4, edge: 5.0)
+    let square = Square(name: "s", side: 1.0)
+    let round = Round(name: "r", radius: 3.0)
+    assert eval folded(a: [a], b: [b, delta<Tile>(edge: 8.0)]) == [5.0, 8.0]
+    assert eval folded(a: [a], b: [delta<Tile>(name: "b", sides: 4), delta<Tile>(edge: 5.0)]) == [_, 5.0]
+    assert eval from_null(a: [a], b: [b, delta<Tile>(edge: 8.0)]) == [5.0, 8.0]
+    assert eval null_kept(a: [a], b: [b]) == [-1.0]
+    assert eval null_last(a: [a], square: [square]) == [-1.0]
+    assert eval summed(a: [a], b: [b], square: [square]) == [6.0]
+    assert eval by_node(a: [a], b: [b]) == ["b"]
+    assert eval mixed_name(square: [square], round: [round]) == ["r"]
+    assert raises("struct.unknown") { eval mixed_radius(square: [square], round: [round]) }
+}
+
+# GEN-39e: the selector chooses, and the connections beside it keep their structs.
+# TIME-9a.1, GEN-39a.4: what a call gives has the struct that is declared.
+abstract struct Order { id: str }
+
+struct Buy : Order {}
+
+struct Sell : Order {}
+
+dispatch sized(what: atomic<Order>, flat: Flat?) -> f64
+
+impl fn sized(what: atomic<Buy>, flat: Flat?) -> f64 => edge_of(flat)
+
+impl fn sized(what: atomic<Sell>, flat: Flat?) -> f64 => 10.0 * edge_of(flat)
+
+fn sized_tile(what: atomic<Order>, tile: Tile) -> f64 => sized(what, as_flat(tile))
+
+dispatch has_sides(what: atomic<Order>, flat: Flat?) -> bool
+
+impl fn has_sides(what: atomic<Buy>, flat: Flat?) -> bool => sides_there(flat)
+
+impl fn has_sides(what: atomic<Sell>, flat: Flat?) -> bool => false
+
+fn tile_has_sides(what: atomic<Order>, tile: Tile) -> bool => has_sides(what, as_flat(tile))
+
+dispatch routed(what: atomic<Order>, a: Flat?, b: Flat?) -> Flat?
+
+impl fn routed(what: atomic<Buy>, a: Flat?, b: Flat?) -> Flat? => a
+
+impl fn routed(what: atomic<Sell>, a: Flat?, b: Flat?) -> Flat? => b
+
+fn routed_name(what: atomic<Order>, tile: Tile, square: Square) -> str =>
+    told(routed(what, as_flat(tile), as_flat(square)))
+
+fn routed_edge(what: atomic<Order>, tile: Tile, square: Square) -> f64 =>
+    edge_of(routed(what, as_flat(tile), as_flat(square)))
+
+dispatch shown(what: atomic<Order>, a: Shape, b: Shape) -> Shape
+
+impl fn shown(what: atomic<Buy>, a: Shape, b: Shape) -> Shape => a
+
+impl fn shown(what: atomic<Sell>, a: Shape, b: Shape) -> Shape => b
+
+fn shown_name(what: atomic<Order>, a: Round, b: Round) -> str => shown(what, a, b).name
+
+fn shown_radius(what: atomic<Order>, a: Round, b: Round) -> f64 => radius(shown(what, a, b))
+
+test a_dispatch {
+    let buy = Buy(id: "b")
+    let sell = Sell(id: "s")
+    let tile = Tile(name: "t", sides: 4, edge: 2.0)
+    let square = Square(name: "s", side: 1.0)
+    assert eval sized_tile(what: [buy, sell], tile: [tile, _, delta<Tile>(edge: 3.0)]) == [2.0, 20.0, 30.0]
+    assert eval tile_has_sides(what: [buy], tile: [delta<Tile>(name: "a"), delta<Tile>(edge: 1.0), delta<Tile>(sides: 4)]) == [false, _, true]
+    assert eval routed_name(what: [buy, sell, buy], tile: [tile], square: [square]) == ["t", "none", "t"]
+    assert raises("struct.unknown") { eval routed_edge(what: [buy], tile: [tile], square: [square]) }
+    let a = Round(name: "a", radius: 2.0)
+    let b = Round(name: "b", radius: 5.0)
+    assert eval shown_name(what: [buy, sell], a: [a], b: [b]) == ["a", "b"]
+    assert raises("struct.unknown") { eval shown_radius(what: [buy], a: [a], b: [b]) }
+}
+
+# eval-run: compiler, 3 tests: the nullable of a plain abstract struct across a capture, an ordered fold and a dispatch #5250

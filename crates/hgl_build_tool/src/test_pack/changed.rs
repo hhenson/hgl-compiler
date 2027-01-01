@@ -667,9 +667,10 @@ fn start_cases<'a>(
 /// the output of a failed case: what comes before that output still counts.
 fn event(line: &[u8]) -> Option<Value> {
     serde_json::from_slice(line).ok().or_else(|| {
-        let line = std::str::from_utf8(line).ok()?;
-        let (head, _) = line.split_once(r#", "stdout": "#)?;
-        serde_json::from_str(&format!("{head}}}")).ok()
+        // Look at bytes, as the cut can be inside a character.
+        const OUTPUT: &[u8] = br#", "stdout": "#;
+        let end = line.windows(OUTPUT.len()).position(|part| part == OUTPUT)?;
+        serde_json::from_slice(&[&line[..end], b"}"].concat()).ok()
     })
 }
 
@@ -932,11 +933,13 @@ mod tests {
         let stopped = record_cases(ended, &failing, group, &mut record)?;
         assert_eq!(stopped.codes, [Some(101)]);
         for partial in [
-            r#"{ "type": "test", "event": "failed", "name": "early" }"#,
-            r#"{ "type": "test", "name": "early", "event": "failed", "stdout": "thread 'ear"#,
+            &br#"{ "type": "test", "event": "failed", "name": "early" }"#[..],
+            br#"{ "type": "test", "name": "early", "event": "failed", "stdout": "thread 'ear"#,
+            // Cut after the first byte of a character of three.
+            b"{ \"type\": \"test\", \"name\": \"early\", \"event\": \"failed\", \"stdout\": \"\xe2",
         ] {
             assert_eq!(
-                batch_results(partial.as_bytes(), &["early", "late"], None)?,
+                batch_results(partial, &["early", "late"], None)?,
                 (vec![Some(101), None], false)
             );
         }
