@@ -3,11 +3,12 @@
 //! The runner adds a program when it ends and prints the tables after the last
 //! one. Nothing is kept for another run, and no time fails a run.
 //!
-//! The times of the tests come from what libtest writes with `--logfile`. Only the program's own tests are in it. The transcript cannot
-//! say whose a result is: with one thread libtest prints a test's name before
-//! the test runs, and a harness that the test starts can print results in
-//! between. But the file has the message of a failure as it is, with any lines
-//! in it. So a test counts where both have its name and its time.
+//! The times of the tests come from what libtest writes with `--logfile`. Only
+//! the program's own tests are in it. The transcript cannot say whose a result
+//! is: with one thread libtest prints a test's name before the test runs, and a
+//! harness that the test starts can print results in between. But the file has
+//! the message of a failure as it is, with any lines in it. So a test counts
+//! where both have its name and its time.
 //!
 //! libtest ends with an error where it cannot write that file. So it is a named
 //! pipe that the runner reads all the time: no full disk can end a program that
@@ -23,6 +24,7 @@
 //! cannot be made does it print the first one, with the times: the tester then
 //! misses that program's tests, and the exit code still decides the step.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
@@ -51,8 +53,9 @@ static TIMED: LazyLock<bytes::Regex> =
     LazyLock::new(|| bytes::Regex::new(r"(?:ok|FAILED)( <([0-9]+\.[0-9]+)s>)$").unwrap());
 
 /// The name of a test, with ` - should panic` or the like, as libtest prints it.
+/// What a child printed without an end of line can stand before it.
 static NAME: LazyLock<bytes::Regex> =
-    LazyLock::new(|| bytes::Regex::new(r"^test (\S+)(?: - [a-z ]+)? \.\.\. ").unwrap());
+    LazyLock::new(|| bytes::Regex::new(r"test (\S+)(?: - [a-z ]+)? \.\.\. ").unwrap());
 
 /// The line with which a harness ends.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
@@ -65,8 +68,8 @@ const DEPRECATED: &[u8] = b"warning: `--logfile` is deprecated";
 /// The named pipe that libtest takes for its file, and its reader.
 pub(super) struct Results {
     directory: TempDir,
-    /// Keeps the pipe open until the program has ended, also where the program
-    /// never opens it.
+    /// Keeps the pipe open while the program runs, also where the program never
+    /// opens it, and ends the reading.
     open: File,
     reader: JoinHandle<io::Result<Vec<Timed>>>,
 }
@@ -90,7 +93,11 @@ impl Results {
         // To open one end alone waits for the other one.
         let open = File::options().read(true).write(true).open(&path)?;
         let pipe = BufReader::new(File::open(&path)?);
-        let reader = thread::Builder::new().spawn(move || entries(pipe))?;
+        let end = path.into_os_string().into_encoded_bytes();
+        let lines = pipe
+            .split(b'\n')
+            .take_while(move |line| !line.as_ref().is_ok_and(|line| *line == end));
+        let reader = thread::Builder::new().spawn(move || entries(lines))?;
         Ok(Self {
             directory,
             open,
@@ -114,9 +121,14 @@ impl Results {
         ]
     }
 
-    /// What the program wrote. It has ended, so the pipe ends with `open`.
-    fn end(self) -> io::Result<Vec<Timed>> {
-        drop(self.open);
+    /// What the program wrote. It has ended, so all of it is in the pipe before
+    /// the line that ends the reading, which is the pipe's own path. The end of
+    /// the pipe itself can be late: a process that the program left behind can
+    /// still have it open.
+    fn end(mut self) -> io::Result<Vec<Timed>> {
+        let path = Self::path(&self.directory).into_os_string();
+        let end = [b"\n".as_slice(), path.as_encoded_bytes(), b"\n"].concat();
+        self.open.write_all(&end)?;
         self.reader
             .join()
             .unwrap_or_else(|_| Err(io::Error::other("the reader of the results failed")))
@@ -269,7 +281,7 @@ fn read(
         let timed = Vec::new();
         return Ok((None, Tests { ran, timed }));
     };
-    let Found { cuts, timed, .. } = find(&mut log, entries)?;
+    let Found { cuts, timed } = find(&mut log, &entries)?;
     log.rewind()?;
     let mut plain = BufWriter::new(create()?);
     copy_without(&mut log, &cuts, &mut plain)?;
@@ -294,9 +306,9 @@ fn total(log: impl BufRead) -> io::Result<Option<usize>> {
 
 /// What can be a test in libtest's file, in the order in which they ended. An
 /// ignored one has no time.
-fn entries(file: impl BufRead) -> io::Result<Vec<Timed>> {
+fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Vec<Timed>> {
     let mut entries = Vec::new();
-    for line in file.split(b'\n') {
+    for line in lines {
         if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line?)) {
             entries.push(Timed {
                 name: entry[1].to_owned(),
@@ -308,142 +320,121 @@ fn entries(file: impl BufRead) -> io::Result<Vec<Timed>> {
 }
 
 /// What a transcript has of the tests in libtest's file.
-#[derive(Default)]
 struct Found {
     /// The parts of the transcript that the options of [`Results::options`] added.
     cuts: Vec<Range<u64>>,
     /// The tests whose results are in it.
     timed: Vec<Timed>,
-    /// The first entry after those that were found.
-    next: usize,
-    open: Option<Open>,
 }
 
-/// A test whose name was printed.
-struct Open {
-    name: String,
-    /// The last line since then that can be its result: the time's place and
-    /// the entry.
-    result: Option<(Range<u64>, usize)>,
+/// Where a transcript has what can belong to the tests in libtest's file. All
+/// places are in ascending order.
+struct Places<'a> {
+    /// Of each test's name.
+    names: HashMap<&'a str, Vec<u64>>,
+    /// Of each time, where it ends the line of a result.
+    times: HashMap<&'a str, Vec<u64>>,
+    /// Of each heading of the output of tests that a harness prints at its end.
+    outputs: Vec<u64>,
+    /// Whether it begins with [`DEPRECATED`].
+    warned: bool,
 }
 
-impl Found {
-    /// The open test has ended. libtest prints nothing between its result and
-    /// the next name, so the last line that fits is the result. A harness
-    /// inside the test can have printed one with the same time before.
-    fn close(&mut self, entries: &[Timed]) {
-        if let Some((cut, at)) = self.open.take().and_then(|open| open.result) {
-            self.cuts.push(cut);
-            self.timed.push(entries[at].clone());
-            self.next = at + 1;
+impl<'a> Places<'a> {
+    fn of(mut log: impl BufRead, entries: &'a [Timed]) -> io::Result<Self> {
+        let keys = |key: fn(&Timed) -> &str| entries.iter().map(move |t| (key(t), Vec::new()));
+        let mut places = Self {
+            names: keys(|test| &test.name).collect(),
+            times: keys(|test| &test.time).collect(),
+            outputs: Vec::new(),
+            warned: false,
+        };
+        let mut begin = 0;
+        let mut after_empty = false;
+        let mut line = Vec::new();
+        while log.read_until(b'\n', &mut line)? != 0 {
+            let text = line.strip_suffix(b"\n").unwrap_or(&line);
+            places.warned |= begin == 0 && text.starts_with(DEPRECATED);
+            if after_empty && matches!(text, b"failures:" | b"successes:") {
+                places.outputs.push(begin);
+            }
+            after_empty = text.is_empty();
+            for name in NAME.captures_iter(text) {
+                let at = begin + name.get(0).unwrap().start() as u64;
+                if let Some(names) = known(&mut places.names, &name[1]) {
+                    names.push(at);
+                }
+            }
+            if let Some(time) = TIMED.captures(text) {
+                let at = begin + time.get(1).unwrap().start() as u64;
+                if let Some(times) = known(&mut places.times, &time[2]) {
+                    times.push(at);
+                }
+            }
+            begin += line.len() as u64;
+            line.clear();
         }
+        Ok(places)
     }
 
-    /// Whether the open test has no result yet and ended before the entry at
-    /// `at`. Then what looks like that entry is of a harness inside the test.
-    fn is_inside(&self, entries: &[Timed], at: usize) -> bool {
-        self.open.as_ref().is_some_and(|open| {
-            let mut before = entries[..at].iter().skip(self.next);
-            open.result.is_none() && before.any(|test| test.name == open.name)
-        })
+    /// Where the output of tests at the end of the transcript begins, if it has
+    /// any. A failed test can have printed the log of another harness. So it is
+    /// the first heading after a place for each test in turn.
+    fn output(&self, entries: &[Timed]) -> Option<u64> {
+        let mut at = 0;
+        for test in entries {
+            if let Some(name) = first_from(&self.names[test.name.as_str()], at)
+                && let Some(time) = first_from(&self.times[test.time.as_str()], name)
+            {
+                at = time;
+            }
+        }
+        first_from(&self.outputs, at)
     }
+}
+
+fn known<'p>(places: &'p mut HashMap<&str, Vec<u64>>, key: &[u8]) -> Option<&'p mut Vec<u64>> {
+    places.get_mut(str::from_utf8(key).ok()?)
+}
+
+fn first_from(places: &[u64], from: u64) -> Option<u64> {
+    let at = places.partition_point(|place| *place < from);
+    places.get(at).copied()
+}
+
+fn last_before(places: &[u64], end: u64) -> Option<u64> {
+    let at = places.partition_point(|place| *place < end);
+    places[..at].last().copied()
 }
 
 /// Look in a transcript for the results of `entries`, which are in its order.
-fn find(mut log: impl BufRead + Seek, mut entries: Vec<Timed>) -> io::Result<Found> {
-    loop {
-        log.rewind()?;
-        let (found, lost) = scan(&mut log, &entries)?;
-        let Some(lost) = lost else {
-            return Ok(found);
-        };
-        // Other output has split its result, so nothing could end it. Look
-        // again without it, or the tests after it are lost too.
-        entries.retain(|test| test.name != lost);
-    }
-}
-
-/// One pass of [`find`], and the test that was open at the end with no result.
-fn scan(mut log: impl BufRead, entries: &[Timed]) -> io::Result<(Found, Option<String>)> {
-    let mut found = Found::default();
-    let mut begin = 0;
-    let mut line = Vec::new();
-    while log.read_until(b'\n', &mut line)? != 0 {
-        let text = line.strip_suffix(b"\n").unwrap_or(&line);
-        if begin == 0 && text.starts_with(DEPRECATED) {
-            found.cuts.push(0..DEPRECATED.len() as u64);
-        }
-        let time = TIMED.captures(text);
-        let mut whole = false;
-        if let Some(name) = NAME.captures(text) {
-            let result = name[0].len();
-            let name = String::from_utf8_lossy(&name[1]);
-            // Another harness can print names too. A line of a failure message
-            // can stand before the entry with the same name, so take the last.
-            let at = entries.iter().rposition(|test| test.name == name);
-            if at.is_some_and(|at| at >= found.next && !found.is_inside(entries, at))
-                && found.open.as_ref().is_none_or(|open| open.name != name)
-            {
-                found.close(entries);
-                found.open = Some(Open {
-                    name: name.into_owned(),
-                    result: None,
-                });
-                whole = time
-                    .as_ref()
-                    .is_some_and(|time| time[0].len() == text.len() - result);
-            }
-        }
-        if let Some(time) = time {
-            let cut = text.len() - time[1].len()..text.len();
-            let cut = begin + cut.start as u64..begin + cut.end as u64;
-            let at = |fits: &dyn Fn(&Timed) -> bool| {
-                let mut left = entries.iter().enumerate().skip(found.next);
-                left.find(|(_, test)| test.time.as_bytes() == &time[2] && fits(test))
-                    .map(|(at, _)| at)
-            };
-            let open = found.open.as_ref().map(|open| &open.name);
-            if let Some(at) = at(&|test| Some(&test.name) == open) {
-                if let Some(open) = &mut found.open {
-                    open.result = Some((cut, at));
-                }
-            } else if let Some(at) = at(&|test| is_named(text, &test.name))
-                && !found.is_inside(entries, at)
-            {
-                // What a child printed without an end of line stands before it.
-                found.close(entries);
-                found.open = Some(Open {
-                    name: entries[at].name.clone(),
-                    result: Some((cut, at)),
-                });
-                whole = true;
-            }
-        }
-        // Without a result, what looked like one was the output of the test.
-        if whole
-            && found
-                .open
-                .as_ref()
-                .is_some_and(|open| open.result.is_some())
+///
+/// libtest prints nothing between a result and the next test's name. A harness
+/// inside a test prints before the result of that test, and its lines can look
+/// the same. So go from the last test to the first: the result of each is the
+/// last line with its time before the name of the one after it.
+fn find(log: impl BufRead, entries: &[Timed]) -> io::Result<Found> {
+    let places = Places::of(log, entries)?;
+    let mut end = places.output(entries).unwrap_or(u64::MAX);
+    let mut cuts = Vec::new();
+    let mut timed = Vec::new();
+    for test in entries.iter().rev() {
+        // Other output can have split a result, and an entry can be a line of a
+        // failure message: then there is none, and `end` stays.
+        if let Some(time) = last_before(&places.times[test.time.as_str()], end)
+            && let Some(name) = last_before(&places.names[test.name.as_str()], time)
         {
-            found.close(entries);
+            cuts.push(time..time + format!(" <{}s>", test.time).len() as u64);
+            timed.push(test.clone());
+            end = name;
         }
-        begin += line.len() as u64;
-        line.clear();
     }
-    let lost = found.open.take_if(|open| open.result.is_none());
-    found.close(entries);
-    Ok((found, lost.map(|open| open.name)))
-}
-
-/// Whether libtest's name of the test is anywhere in the line.
-fn is_named(line: &[u8], name: &str) -> bool {
-    let line = String::from_utf8_lossy(line);
-    let name = format!("test {name}");
-    line.match_indices(&name).any(|(at, _)| {
-        let rest = &line[at + name.len()..];
-        rest.starts_with(" ... ") || rest.starts_with(" - ")
-    })
+    if places.warned {
+        cuts.push(0..DEPRECATED.len() as u64);
+    }
+    cuts.reverse();
+    timed.reverse();
+    Ok(Found { cuts, timed })
 }
 
 /// Copy a transcript without the parts in `cuts`.
@@ -466,8 +457,8 @@ mod tests {
     /// The transcript that is printed for the one of a program whose libtest
     /// wrote `results`, and its tests.
     fn printed(log: &[u8], results: &str) -> (Vec<u8>, Vec<Timed>) {
-        let entries = entries(results.as_bytes()).unwrap();
-        let found = find(io::Cursor::new(log), entries).unwrap();
+        let entries = entries(BufRead::split(results.as_bytes(), b'\n')).unwrap();
+        let found = find(log, &entries).unwrap();
         let mut plain = Vec::new();
         copy_without(&mut &*log, &found.cuts, &mut plain).unwrap();
         (plain, found.timed)
@@ -628,6 +619,8 @@ ok same <6.000s>
             "test next ... ok <3.000s>",
             "test next ... child output\nok <3.000s>",
             "child outputtest next ... ok <3.000s>",
+            "test inner ... ok <2.000s>\ntest next ... ok <3.000s>",
+            "test inner ... ok <2.000s>\ntest next ... child output\nok <3.000s>",
         ] {
             let outer = format!("test outer ... running 1 test\n{inner}\n");
             let summary = "test result: ok. 1 passed; 0 failed; finished in 0.50s\n";
@@ -638,6 +631,34 @@ ok same <6.000s>
                 str::from_utf8(&plain).unwrap(),
                 format!("{outer}{summary}ok\ntest next ... ok\n")
             );
+        }
+    }
+
+    /// What a failed test printed comes after all results, and can be the log of
+    /// another harness with the same tests and times.
+    #[test]
+    fn the_output_of_a_failed_test_keeps_its_lines() {
+        let results = "ok a <1.000s>\nfailed b <2.000s>\n";
+        let output = "
+failures:
+
+---- b stdout ----
+test a ... ok <1.000s>
+test b ... FAILED <2.000s>
+FAILED <2.000s>
+
+failures:
+    b
+
+test result: FAILED. 1 passed; 1 failed; finished in 3.00s
+";
+        for child in ["", "child output\n"] {
+            let log = |a: &str, b: &str| {
+                format!("test a ... ok{a}\ntest b ... {child}FAILED{b}\n{output}")
+            };
+            let (plain, tests) = printed(log(" <1.000s>", " <2.000s>").as_bytes(), results);
+            assert_eq!(tests, named(&[("a", "1.000"), ("b", "2.000")]));
+            assert_eq!(str::from_utf8(&plain).unwrap(), log("", ""));
         }
     }
 
@@ -664,7 +685,8 @@ test next ... ok <3.000s>
     }
 
     /// libtest writes to a pipe, which no full disk stops. More than a pipe
-    /// holds goes through, and a program need not open it.
+    /// holds goes through. A program need not open it, and a process that it
+    /// left behind can keep it open.
     #[test]
     fn the_results_take_no_space_on_a_disk() {
         use std::os::unix::fs::FileTypeExt;
@@ -676,8 +698,8 @@ test next ... ok <3.000s>
         for _ in 0..20_000 {
             file.write_all(b"ok a::b <1.250s>\n").unwrap();
         }
-        drop(file);
         let entries = results.end().unwrap();
+        drop(file);
         assert_eq!(entries.len(), 20_000);
         assert_eq!(entries[..1], named(&[("a::b", "1.250")]));
         assert!(Results::new().unwrap().end().unwrap().is_empty());
