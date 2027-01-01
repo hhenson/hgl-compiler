@@ -631,6 +631,7 @@ pub(super) fn check_instances(
                 continue 'roots;
             }
             if bounded_instance_key(
+                &program.limits,
                 instance.declaration,
                 &instance.generics,
                 &instance.type_packs,
@@ -684,7 +685,7 @@ pub(super) fn check_instances(
             tests::FORWARDING_VISITS.set(tests::FORWARDING_VISITS.get() + 1);
             let count = counts.entry(instance.declaration).or_insert(0);
             *count += 1;
-            if *count > crate::INSTANCES {
+            if *count > program.most_instances() {
                 past_the_limit(&[at], instance.declaration, program, diagnostics);
                 continue 'roots;
             }

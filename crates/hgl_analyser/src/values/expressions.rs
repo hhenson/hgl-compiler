@@ -366,7 +366,7 @@ impl<'a> Typer<'a> {
                 Err(_) => {
                     self.results
                         .diagnostics
-                        .emit(crate::key_types::storage_limit(asked.at()));
+                        .emit(crate::key_types::storage_limit(program, asked.at()));
                     return (ExprKind::Unread, failed);
                 }
             }

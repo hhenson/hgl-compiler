@@ -932,7 +932,7 @@ fn public_default_error(
             described,
             resolved: Box::new(resolved),
         };
-        return Some(unfit.diagnostic(public, at));
+        return Some(unfit.diagnostic(typer.env.program, public, at));
     }
     typer.default_operator_report(at, operator, &public.generics, index, found)
 }

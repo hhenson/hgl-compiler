@@ -57,13 +57,6 @@ use crate::types::{
 };
 use crate::values;
 
-/// How many instances one call is followed to ([`crate::INSTANCES`]). A
-/// recursion that gives new arguments each time, `grow<N * 2>` and
-/// `grow<N * 2 + 1>` in `grow<const N: i64>`, makes instances without
-/// end; what is past this many is not told, and is reported where it is
-/// called from (`generic.instance_limit`).
-use crate::INSTANCES;
-
 /// Collects top-level instance roots from `module`'s statements, tests, run
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
@@ -1109,7 +1102,11 @@ impl InstanceWalk<'_> {
             .extend(from.iter().map(|&at| (key.clone(), at)));
         let count = walk.followed.entry(made.callee).or_insert(0);
         *count += 1;
-        if *count > INSTANCES {
+        // GEN-13: a recursion that gives new arguments each time, `grow<N * 2>`
+        // and `grow<N * 2 + 1>` in `grow<const N: i64>`, makes instances
+        // without end. What is past the limit is not told, and is reported
+        // where it is called from.
+        if *count > program.most_instances() {
             past_the_limit(&from, made.callee, program, reports.diagnostics);
             return ControlFlow::Break(());
         }
@@ -1819,7 +1816,9 @@ impl InstanceWalk<'_> {
         {
             // GEN-13: an argument past the bound on how long or how
             // deep it grows makes no instance.
-            if bounded_instance_key(callee, &generics, &type_packs, &answers).is_none() {
+            if bounded_instance_key(&program.limits, callee, &generics, &type_packs, &answers)
+                .is_none()
+            {
                 exhausted = true;
                 break;
             }
@@ -2094,7 +2093,7 @@ impl Resolved {
 /// GEN-13: whether the walk stops at an instance of the shape `next`, whose
 /// pack has grown too often along the path to it: `Grow<...Ts, i64>` in a
 /// field of `Grow<...Ts>`. Each adds to the length of all after it, so the
-/// walk ends long before [`INSTANCES`]. `made` is the shape of the instance
+/// walk ends long before [`crate::INSTANCES`]. `made` is the shape of the instance
 /// that makes it, and `parent` that one's place among `parents`, whose
 /// shapes are `shapes`. Reported at each call in `from`.
 fn stops_pack_growth(

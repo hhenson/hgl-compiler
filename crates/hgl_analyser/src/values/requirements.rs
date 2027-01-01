@@ -139,8 +139,8 @@ use super::requests::{Requested, from_place};
 use crate::constant::requirement_connective;
 use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
+use crate::instance_set::InstanceKey;
 pub(super) use crate::instance_set::bounded_instance_key;
-use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
 use crate::pack_types::type_pack_bounds;
 use crate::program::{
     Binding, Declaration, DeclarationKind, LocalKind, OperatorRef, Phase, Program, Role,

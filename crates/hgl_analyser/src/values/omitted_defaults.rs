@@ -526,8 +526,10 @@ impl<'a> Defaults<'a> {
         {
             return true;
         }
-        if instances.len() < crate::INSTANCES
-            && crate::instance_set::bounded_instance_key(owner, generics, type_packs, &[]).is_some()
+        let limits = &program.limits;
+        if instances.len() < program.most_instances()
+            && crate::instance_set::bounded_instance_key(limits, owner, generics, type_packs, &[])
+                .is_some()
         {
             instances.push((generics.to_vec(), type_packs.to_vec()));
             return true;

@@ -1300,7 +1300,7 @@ impl Program {
         structure: &Type,
     ) -> Option<(Vec<Argument>, Option<crate::types::StructWidths>)> {
         let mut current = structure.clone();
-        let mut budget = crate::INSTANCES;
+        let mut budget = self.most_instances();
         // A cycle of inheritance, which has been reported, ends here.
         let mut seen = std::collections::HashSet::new();
         loop {

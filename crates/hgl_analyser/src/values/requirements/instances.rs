@@ -3,9 +3,9 @@
 //! that make it (GEN-3, GEN-7, GEN-16). The walk over the instances is
 //! [`crate::values::instance_walk`]. Part of [`super`].
 
-use crate::INSTANCES;
 use crate::declared::{WEIGHT, argument_weight};
 use crate::substitution::Specialization;
+use hgl_program::limits::Limit;
 use std::borrow::Cow;
 
 use super::*;
@@ -1182,7 +1182,7 @@ pub(in crate::values) fn argument_fails(
 }
 
 /// Reports each call in `from` whose instances go past what is followed
-/// ([`INSTANCES`], [`ARGUMENTS`]): what is past it is not told, and is
+/// ([`Limit::Instances`], [`Limit::ArgumentText`], [`Limit::TypeNesting`]): what is past it is not told, and is
 /// not taken to hold (GEN-3). `callee` is the declaration whose instance
 /// was being followed there. One already rejected for a `requires` is
 /// not reported again (ERR-9: "Do not demand cascaded diagnostics").
@@ -1198,13 +1198,16 @@ pub(in crate::values) fn past_the_limit(
     } else {
         "generic arguments"
     };
+    let limit = |limit| program.limits.of(limit);
+    let (instances, text) = (limit(Limit::Instances), limit(Limit::ArgumentText));
+    let nesting = limit(Limit::TypeNesting);
     instance_limit(
         from,
         format!(
             "the instances of `{name}` this call makes do not end within the \
-             {INSTANCES} this compiler follows, with {arguments} no longer than \
-             {ARGUMENTS} characters written out and types in them no deeper than \
-             {NESTING}: the `requires` and the {arguments} of those past them are \
+             {instances} this compiler follows, with {arguments} no longer than \
+             {text} characters written out and types in them no deeper than \
+             {nesting}: the `requires` and the {arguments} of those past them are \
              not told"
         ),
         diagnostics,

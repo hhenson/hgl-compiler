@@ -561,6 +561,7 @@ impl ForwardingInstance {
             return None;
         }
         crate::instance_set::bounded_instance_key(
+            &program.limits,
             self.declaration,
             &self.generics,
             &self.type_packs,
@@ -778,16 +779,18 @@ struct Visits {
 type Reach = (Option<String>, bool, Vec<InstanceKey>);
 
 impl Visits {
+    /// The node of this visit, and whether it is a new one. `None` for an
+    /// instance past the `most` that are followed.
     fn enter(
         &mut self,
-        key: InstanceKey,
+        (key, most): (InstanceKey, usize),
         reach: Reach,
         next: NodeIndex,
     ) -> Option<(NodeIndex, bool)> {
         let reached = self.instances.entry(key).or_default();
         let fresh = !reached.contains_key(&reach);
         let node = *reached.entry(reach).or_insert(next);
-        (self.instances.len() <= crate::INSTANCES).then_some((node, fresh))
+        (self.instances.len() <= most).then_some((node, fresh))
     }
 }
 
@@ -1164,7 +1167,7 @@ impl<'a> Cover<'a> {
                 continue;
             }
             // GEN-13d: stop a recursive call that changes its arguments.
-            if keys.len() > crate::INSTANCES {
+            if keys.len() > self.program.most_instances() {
                 self.type_limit = Some(id);
                 return;
             }
@@ -1233,7 +1236,9 @@ impl<'a> Cover<'a> {
             let id = (*module, *declaration);
             let count = expanded.entry(id).or_insert(0usize);
             *count += 1;
-            if *count > crate::INSTANCES || !self.program.follows_arguments(id, arguments) {
+            if *count > self.program.most_instances()
+                || !self.program.follows_arguments(id, arguments)
+            {
                 self.type_limit = Some(id);
                 return;
             }
@@ -1330,7 +1335,7 @@ impl<'a> Cover<'a> {
                         .any(|(site, item)| *site == at && *item == target)
                     {
                         if self.applied.iter().filter(|(site, _)| *site == at).count()
-                            >= crate::INSTANCES
+                            >= program.most_instances()
                             || !program.follows_arguments(adaptor, &target.generics)
                         {
                             return Err((self.open_binds[at].0, adaptor));
@@ -1456,7 +1461,9 @@ impl<'a> Cover<'a> {
             };
             let visit = visits.entry(id).or_default();
             let reach = (selector, call.body, read);
-            let Some((node, fresh)) = visit.enter(key, reach, next) else {
+            let Some((node, fresh)) =
+                visit.enter((key, self.program.most_instances()), reach, next)
+            else {
                 past_the_limit(&[at], id, self.program, diagnostics);
                 return None;
             };
@@ -1784,12 +1791,16 @@ fn selectors_do_not_consume_the_instance_budget() {
         )
     };
     let mut visits = Visits::default();
+    let limit = 3;
     let mut enter = |key, selector, body, n| {
         visits
-            .enter(key, (selector, body, Vec::new()), NodeIndex::new(n))
+            .enter(
+                (key, limit),
+                (selector, body, Vec::new()),
+                NodeIndex::new(n),
+            )
             .map(|(_, fresh)| fresh)
     };
-    let limit = crate::INSTANCES;
     for n in 0..limit {
         assert_eq!(enter(key(n), None, false, n), Some(true));
     }

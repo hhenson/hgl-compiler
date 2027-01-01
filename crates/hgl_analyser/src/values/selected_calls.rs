@@ -1793,7 +1793,8 @@ impl<'a> Typer<'a> {
         match self.required_generics(operator, public, supplied, operator_generics) {
             Ok(generics) => operator_generics = generics,
             Err(unfit) => {
-                self.results.diagnostics.emit(unfit.diagnostic(public, at));
+                let report = unfit.diagnostic(self.env.program, public, at);
+                self.results.diagnostics.emit(report);
                 return (self.unselected(given, form), Type::Unknown);
             }
         }

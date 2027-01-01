@@ -6,6 +6,7 @@ use super::*;
 use crate::body::Slot;
 use crate::values::forms::Taken;
 use crate::values::typer::{OrderRefusal, OrderTest};
+use hgl_program::limits::Limit;
 
 struct Comparison<'a> {
     owner: (usize, usize),
@@ -359,7 +360,7 @@ impl<'a> Typer<'a> {
                     .collect(),
             );
         }
-        if self.order_tests.active.len() >= crate::instance_set::NESTING {
+        if self.order_tests.active.len() >= self.env.program.limits.of(Limit::TypeNesting) {
             return None;
         }
         let given: Vec<_> = operands

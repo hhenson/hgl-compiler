@@ -543,7 +543,7 @@ fn check_ordinary_inputs(
                     if !reported_by_its_local(program, &input)
                         && reported.insert((input.at, "GEN-13"))
                     {
-                        diagnostics.emit(crate::key_types::storage_limit(input.at));
+                        diagnostics.emit(crate::key_types::storage_limit(program, input.at));
                     }
                     continue;
                 }

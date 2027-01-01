@@ -78,10 +78,17 @@ pub use types::{
 /// the generic arguments of no more; a target makes no more from one call
 /// either, and reports a call of one it does not write. So neither stage
 /// runs without end.
+///
+/// This is the default. A check that counts instances reads what the program
+/// has, [`Program::most_instances`]. The bounds of `hgl_analyser` on trials,
+/// passes and entries take this number for their own until each has its row.
 pub const INSTANCES: usize = Limits::DEFAULT.of(Limit::Instances);
 
 /// The most a type may weigh once arguments stand for its parameters
 /// (GEN-13). A type weighs one for itself and for each type inside it.
+///
+/// This is the default. The checks of this crate read the program's own
+/// [`Limit::TypeWeight`]; those of `hgl_analyser` still read this.
 pub const WEIGHT: usize = Limits::DEFAULT.of(Limit::TypeWeight);
 
 /// The time limit of an integration test that writes none: one minute.

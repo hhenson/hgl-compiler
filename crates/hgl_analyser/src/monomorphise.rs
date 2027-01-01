@@ -353,7 +353,7 @@ pub fn monomorphise_with(
         let count = made
             .entry((root, next.module, next.declaration))
             .or_insert(0);
-        if *count >= crate::INSTANCES {
+        if *count >= program.most_instances() {
             set.unfollowed.insert(key);
             continue;
         }

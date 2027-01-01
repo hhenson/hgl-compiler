@@ -5,10 +5,47 @@ use crate::common;
 
 use common::{Checked, body, module};
 use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Raise, Value, walk_statements};
-use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Scalar, Signature, Type};
+use hgl_analyser::{
+    Argument, Constant, ConstantValue, Detail, Scalar, ServiceInstances, Signature, Type,
+};
+use hgl_program::limits::{Limit, Limits};
 
 /// No lines.
 const NONE: [&str; 0] = [];
+
+/// GEN-13: how many instances of a declaration are made from one call, and
+/// how deep their arguments nest, are limits that the program has.
+#[test]
+fn a_program_sets_the_limits_of_its_instances() {
+    let mut checked = module(
+        "const fn same<T>(x: T) -> T => x\n\
+         const fn second<T>(x: T, y: i64) -> i64 => y\n\
+         const fn both<T>(x: T) -> i64 => second(same(x), same(1))\n\
+         const fn go() -> i64 => both(\"s\")\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let modules = &checked.program.modules;
+    let own = modules.iter().position(|one| one.path == "m").unwrap();
+    let declarations = &modules[own].declarations;
+    let same = declarations.iter().position(|one| one.name == "same");
+    let same = (own, same.unwrap());
+    let made = |program: &hgl_analyser::Program| {
+        let made = common::monomorphise_with_diagnostics(program, &mut Default::default());
+        let of_same = made.instances().iter();
+        of_same.filter(|one| one.key.declaration == same).count()
+    };
+    assert_eq!(made(&checked.program), 2);
+    checked.program.limits = Limits::DEFAULT.with(Limit::Instances, 1);
+    assert_eq!(made(&checked.program), 1);
+
+    let list = [Argument::Type(Type::List {
+        element: Box::new(Type::Scalar(Scalar::I64)),
+        size: None,
+    })];
+    assert!(checked.program.follows_arguments(same, &list));
+    checked.program.limits = Limits::DEFAULT.with(Limit::TypeNesting, 1);
+    assert!(!checked.program.follows_arguments(same, &list));
+}
 
 const INSTANCE_CALLS: [&str; 4] = [
     "checked(value)",

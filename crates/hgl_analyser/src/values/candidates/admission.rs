@@ -294,7 +294,10 @@ impl<'a> Typer<'a> {
             Ok(true) => {}
             Ok(false) => return Admits::Misfit,
             Err(_) if independent.is_some() => return Admits::Misfit,
-            Err(_) => return Admits::storage_limited((module, declaration), candidate.at),
+            Err(_) => {
+                let program = self.env.program;
+                return Admits::storage_limited(program, (module, declaration), candidate.at);
+            }
         }
         // GEN-2d, GEN-5: only a fitting call needs the public guard.
         // Its refusal skips the candidate's own guard.

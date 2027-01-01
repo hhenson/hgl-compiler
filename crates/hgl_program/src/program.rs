@@ -135,6 +135,12 @@ impl Drop for WitnessAllowance<'_> {
 }
 
 impl Program {
+    /// GEN-13: the most instances of one generic declaration that one call is
+    /// followed to in this program ([`crate::INSTANCES`]).
+    pub fn most_instances(&self) -> usize {
+        self.limits.of(Limit::Instances)
+    }
+
     /// GEN-17: whether the operator being read is given the entry of `pack` at
     /// `key` ([`Program::given_entries`]).
     pub fn gives_entry(&self, pack: Location, key: &crate::types::ConstantValue) -> bool {

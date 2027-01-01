@@ -714,7 +714,11 @@ impl Check<'_> {
             applied: HashSet::new(),
             instances: HashSet::new(),
             // GEN-13: none where the program's instances may never end.
-            left: if self.follows { crate::INSTANCES } else { 0 },
+            left: if self.follows {
+                self.program.most_instances()
+            } else {
+                0
+            },
             pending: vec![(value_body(written), Slots::Given(given))],
             called: HashSet::new(),
             waiting: HashMap::new(),
@@ -839,7 +843,7 @@ impl Check<'_> {
         if let Some(found) = self.found.get(&key) {
             return Rc::clone(found);
         }
-        if self.found.len() >= crate::INSTANCES {
+        if self.found.len() >= self.program.most_instances() {
             return Rc::default();
         }
         self.found.insert(key.clone(), Rc::default());
@@ -889,7 +893,14 @@ pub(crate) fn instance_of(program: &Program, call: &Expr) -> Option<(InstanceKey
     let (generics, answers) = (callee.generics(), callee.requirements());
     if !whole_generics(program, callee)
         || constants.outgrown
-        || bounded_instance_key(called, generics, callee.type_packs(), answers).is_none()
+        || bounded_instance_key(
+            &program.limits,
+            called,
+            generics,
+            callee.type_packs(),
+            answers,
+        )
+        .is_none()
     {
         return None;
     }

@@ -263,7 +263,7 @@ impl FloatStorage {
                     if !projections.insert((id, paths.clone())) {
                         continue;
                     }
-                    if projections.len() > crate::INSTANCES {
+                    if projections.len() > program.most_instances() {
                         return Err(TypeStorageLimit);
                     }
                     for path in paths {
@@ -673,7 +673,7 @@ fn find_whole_struct<R>(
     let mut seen = Vec::new();
     let mut pending = vec![(key.clone(), Whole)];
     while let Some((ty, usage)) = pending.pop() {
-        if seen.contains(&(ty.clone(), usage)) || seen.len() >= crate::INSTANCES {
+        if seen.contains(&(ty.clone(), usage)) || seen.len() >= program.most_instances() {
             continue;
         }
         match &ty {
@@ -945,7 +945,7 @@ fn holds_or_report(
                 report.primary == at
                     && report.code == hgl_diagnostics::Code::Catalogued(codes::INSTANCE_LIMIT)
             }) {
-                diagnostics.emit(storage_limit(at));
+                diagnostics.emit(storage_limit(program, at));
             }
             false
         }
@@ -953,14 +953,14 @@ fn holds_or_report(
 }
 
 /// The report at `at` of a type too large to say what it stores (GEN-13).
-pub(crate) fn storage_limit(at: Location) -> Diagnostic {
+pub(crate) fn storage_limit(program: &Program, at: Location) -> Diagnostic {
     error(
         Category::Type,
         codes::INSTANCE_LIMIT,
         at,
         format!(
             "checking stored generic types exceeds the compiler's {}-instance or type-size bound",
-            crate::INSTANCES
+            program.most_instances()
         ),
         "GEN-13",
     )
@@ -1283,7 +1283,8 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
             }
             if let Some(fault) = struct_key_fault(program, &written.ty) {
                 rejected.push(written.at);
-                pending.push(fault.report(written.at, &format!("`{}`", written.ty), None));
+                let what = format!("`{}`", written.ty);
+                pending.push(fault.report(program, written.at, &what, None));
             }
         }
         pending.sort_by_key(|report| {
@@ -1381,7 +1382,7 @@ pub(crate) fn check_struct_application(
     diagnostics: &mut Diagnostics,
 ) -> bool {
     if let Some(fault) = struct_key_fault(program, ty) {
-        let mut report = fault.report(at, &format!("`{ty}`"), None);
+        let mut report = fault.report(program, at, &format!("`{ty}`"), None);
         // ERR-9: a graph literal may settle after the constructor. Match
         // the outer field by slot even when named inputs are reordered.
         if let Some((structure, arguments)) = graph
@@ -1449,7 +1450,7 @@ pub(crate) fn call_keys(
             }
             if !fault.reported_in_argument(slot, arguments, diagnostics) {
                 let place = format!("its parameter `{}`", parameter.name);
-                let mut report = fault.report(at, &what, Some(&place));
+                let mut report = fault.report(program, at, &what, Some(&place));
                 // GEN-7, ERR-9: the literal may settle after this call.
                 // Keep the call site and identify just the failing input.
                 if graph
@@ -1465,7 +1466,7 @@ pub(crate) fn call_keys(
     if let Some(result) = &signature.result
         && let Some(fault) = signature_key_fault(program, result, own, (&map, &packs))
     {
-        diagnostics.emit(fault.report(at, &what, Some("its result")));
+        diagnostics.emit(fault.report(program, at, &what, Some("its result")));
     }
 }
 
@@ -1589,6 +1590,7 @@ pub(crate) fn instance_key_types(
                         if let Some(fault) = struct_key_fault(program, &projected) {
                             rejected.push(expression.at);
                             diagnostics.emit(fault.report(
+                                program,
                                 expression.at,
                                 &format!("`{projected}`"),
                                 None,
@@ -1660,7 +1662,8 @@ pub(crate) fn written_keys(
             && let Some(fault) = struct_key_fault(program, &projected)
         {
             rejected.push(written.at);
-            diagnostics.emit(fault.report(written.at, &format!("`{projected}`"), None));
+            let what = format!("`{projected}`");
+            diagnostics.emit(fault.report(program, written.at, &what, None));
         }
     }
     rejected
@@ -1743,7 +1746,13 @@ impl KeyFault {
             })
     }
 
-    fn report(&self, at: Location, what: &str, place: Option<&str>) -> Diagnostic {
+    fn report(
+        &self,
+        program: &Program,
+        at: Location,
+        what: &str,
+        place: Option<&str>,
+    ) -> Diagnostic {
         let Self::Invalid {
             path,
             holder,
@@ -1751,7 +1760,7 @@ impl KeyFault {
             problem,
         } = self
         else {
-            return storage_limit(at);
+            return storage_limit(program, at);
         };
         let field = (!path.is_empty()).then(|| format!("`{}`", path.join(".")));
         let place = match (place, field) {
@@ -1990,12 +1999,14 @@ impl KeyWalk {
         };
         // GEN-13d bounds instances per declaration. Count a repeated
         // application once, including a recursive return to the root.
-        if let Some(key) = crate::instance_set::bounded_instance_key(id, arguments, &[], &[]) {
+        let key =
+            crate::instance_set::bounded_instance_key(&program.limits, id, arguments, &[], &[]);
+        if let Some(key) = key {
             let instances = self.seen.entry(id).or_default();
             if !instances.insert((key, widths.clone())) {
                 return None;
             }
-            if instances.len() > crate::INSTANCES {
+            if instances.len() > program.most_instances() {
                 return Some(KeyFault::Limit);
             }
         } else if !self.path.is_empty() {

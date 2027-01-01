@@ -435,7 +435,7 @@ impl<'p> Fields<'p> {
             known: HashMap::new(),
             entries: Vec::new(),
             waiting: Vec::new(),
-            left: crate::INSTANCES,
+            left: program.most_instances(),
         }
     }
 
@@ -471,7 +471,7 @@ impl<'p> Fields<'p> {
     /// The entry of the struct `id` with `given`, read where it is new.
     /// `None` for constants too long to tell apart.
     fn entry(&mut self, id: Id, given: Vec<Argument>) -> Option<usize> {
-        let key = bounded_instance_key(id, &given, &[], &[])?;
+        let key = bounded_instance_key(&self.program.limits, id, &given, &[], &[])?;
         if let Some(&at) = self.known.get(&key) {
             return Some(at);
         }
