@@ -81,9 +81,9 @@ reason = "R2: a symbol's operator left open is chosen once its operands settle (
 from = "values/lifting"
 function = "record_with"
 to = "values/members"
-call = "Typer::settle_member"
+call = "Typer::settle_projection"
 uses = 1
-reason = "R2: a member left open is read once its base settles (FN-3)"
+reason = "R2: a member or brackets left open are read once what they read settles (FN-3, GEN-7)"
 
 [[doors]]
 from = "values/lifting"
