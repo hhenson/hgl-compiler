@@ -157,6 +157,8 @@ pub struct Lowered<'a> {
     pub graphs: Graphs,
     /// Written nodes, their instances and input variants (FN-2, GEN-2, ERR-15).
     pub nodes: nodes::Nodes,
+    /// The sources and their instances, each with its body in stages (SOURCE-1).
+    pub sources: nodes::Sources,
     /// Value functions with a body and their instances (FN-1, GEN-2, GEN-4).
     pub functions: code::Functions,
     /// The constants whose value is computed, each as a function that gives it
@@ -207,6 +209,7 @@ pub fn lower<'a>(
     } = graph_plans(program, limits, passes, false, diagnostics);
     let readers = readers.finish();
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
+    let sources = nodes::Sources::of(program, &instances, &operations);
     let functions = code::Functions::of(program, &instances, &operations);
     let constants = code::Functions::constants(program, &instances, &operations);
     graphs.mark_runs(program, &instances, &mut runs);
@@ -224,6 +227,7 @@ pub fn lower<'a>(
         meshes,
         graphs,
         nodes,
+        sources,
         functions,
         constants,
         operations,

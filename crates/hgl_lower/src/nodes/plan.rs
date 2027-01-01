@@ -444,8 +444,15 @@ impl Nodes {
 }
 
 impl Node {
-    fn lower(of: NodeId, at: Location, lower: &Lower, expectations: Option<&Expectations>) -> Self {
+    pub(super) fn lower(
+        of: NodeId,
+        at: Location,
+        lower: &Lower,
+        expectations: Option<&Expectations>,
+    ) -> Self {
         let body = lower.body;
+        let (module, declaration) = of.declaration;
+        let source = lower.program.modules[module].is_source(declaration);
         let signature = lower.signature;
         let mut settings = Vec::new();
         let mut inputs = Vec::new();
@@ -559,6 +566,8 @@ impl Node {
                         handlers.push(handler);
                     }
                 }
+                // SOURCE-1. The body of a source is cut into stages (`sources`).
+                _ if source => {}
                 _ => {
                     refusal.get_or_insert(Refusal {
                         at,

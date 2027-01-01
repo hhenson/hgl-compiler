@@ -549,7 +549,11 @@ fn declared(
             .first()
         {
             Some(node) => nodes::write(lowered, names, node, instance),
-            None => named("node"),
+            // SOURCE-1. A source is a node too, whose body has stages.
+            None => match lowered.sources.get((module, declaration), suffix) {
+                Some(source) => nodes::source(lowered, names, source, instance),
+                None => named("node"),
+            },
         };
     }
     let id = instance.map_or(BodyId::Declared((module, declaration)), |instance| {

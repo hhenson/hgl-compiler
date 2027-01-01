@@ -36,6 +36,7 @@ impl<'a> Writer<'a> {
             nested: None,
             updated: None,
             starting: false,
+            leaves: "Ok(())",
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
         }
