@@ -16,7 +16,7 @@ fn test_candidate_option_conflicts_do_not_affect_an_application() {
     let file = write(
         &root,
         "taste.hgl",
-        include_str!("../fixtures/test_candidate_option_kind.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/test_candidate_option_kind.hgl"),
     );
     // TST-13: `hgl check` checks the case as `hgl test` does, and its
     // annotation meets the option kind error (#1940).

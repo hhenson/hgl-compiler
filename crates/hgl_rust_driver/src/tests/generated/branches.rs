@@ -10,8 +10,8 @@ use super::*;
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn branch_parts_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/branch_parts.hgl"),
-        include_str!("../../../tests/goldens/branch_parts.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/branch_parts.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/branch_parts.txt"),
     );
 }
 
@@ -25,11 +25,11 @@ fn results_have_one_record_on_both_targets() {
     ends_uncaught(
         (
             "results.hgl",
-            include_str!("../../../tests/goldens/results.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/results.hgl"),
         ),
         "test uncaught { eval beyond([2]) }",
         (7, "results.hgl:263: value.index_out_of_range"),
-        include_str!("../../../tests/goldens/results.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/results.txt"),
     );
 }
 
