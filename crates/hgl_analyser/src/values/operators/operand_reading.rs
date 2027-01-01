@@ -1895,7 +1895,7 @@ fn may_be_null(value: &Expr) -> bool {
 /// aggregate, block, or conditional) replaced by `Type::Unknown`. All else
 /// is kept, so it still constrains callbacks normally (#3065): a string key,
 /// a typed variable, or the `T?` of an `if` with no `else` (CTRL-10).
-pub(super) fn non_literal_type(value: &Expr) -> Type {
+pub(in crate::values) fn non_literal_type(value: &Expr) -> Type {
     mask_literals(&value.ty, &[value])
 }
 

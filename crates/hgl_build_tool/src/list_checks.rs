@@ -212,6 +212,11 @@ const STATIC: &[Check] = &[
         tests: &["the_formatter_uses_only_the_crates_below_it"],
     },
     Check {
+        krate: "hgl_format",
+        program: Program::Test("corpus"),
+        tests: &["std_keeps_its_program_at_each_width"],
+    },
+    Check {
         krate: "hgl_hgraph",
         program: Program::Test("emit"),
         tests: &["file_order::every_sdk_folder_has_a_file_order_test"],
