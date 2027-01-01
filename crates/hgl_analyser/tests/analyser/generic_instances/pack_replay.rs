@@ -1054,7 +1054,9 @@ fn partial_pack_reports_where_it_is_declared() {
             &[NULL, NULL],
         ),
         (list, "f([(chosen, 1)])", &[]),
-        (list, "f([(chosen, null), (chosen, 1)])", &[MISMATCH]),
+        (list, "f([(chosen, null), (chosen, 1)])", &[NULL]),
+        (list, "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+        (list, "f([(1, 1), (chosen, null)])", &[NULL]),
         (
             list_and_tuple,
             "f([(chosen, null)], (chosen, 1))",
@@ -2323,7 +2325,14 @@ fn partial_pack_reports_an_entry_inside_a_list() {
             ("1", "f([(chosen, null)])", &[NULL]),
             ("1", "f([(chosen, []), (1, null)])", &[EMPTY, NULL]),
             ("1", "f([({ let k = 1\n null }, 1)])", &[NULL]),
-            ("1", "f([(1, { null }), (1, 1)])", &[MISMATCH]),
+            ("1", "f([(1, { null }), (1, 1)])", &[NULL]),
+            // GEN-7: a sibling that waits gives the null no place either.
+            ("1", "f([(chosen, null), (chosen, 1)])", &[NULL]),
+            ("1", "f([(chosen, 1), (chosen, { null })])", &[NULL]),
+            ("1", "f([(1, 1), (chosen, if true { null })])", &[NULL]),
+            ("1", "f([(chosen, (1, null)), (chosen, (1, 1))])", &[NULL]),
+            // The instance settles the position before it judges this null.
+            ("1", "f([(null, 1), (chosen, 1)])", &[NULL]),
             ("1", "f([(1, { [] }), (1, [1])])", &[]),
             ("1", "f([(1, 2), (true, 2)])", &[MISMATCH]),
         ],
