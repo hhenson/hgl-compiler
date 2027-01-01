@@ -2160,11 +2160,13 @@ impl Reader<'_> {
         else {
             return false;
         };
-        self.program.modules[module].declarations[declaration]
-            .kind
-            .binding_role()
-            .is_some()
-            && self.reads_loop_name(node, |_| true)
+        let kind = self.program.modules[module].declarations[declaration].kind;
+        if kind == DeclarationKind::Operator {
+            // GEN-5: each pass selects its own candidate. A field's name
+            // reaches the candidates' requirements first (#2239).
+            return self.reads_range_name(node);
+        }
+        kind.binding_role().is_some() && self.reads_loop_name(node, |_| true)
     }
 
     /// CTRL-16, GEN-7c, condition 5: a generic argument of a struct can read
@@ -2175,15 +2177,35 @@ impl Reader<'_> {
                 .parent_use(node)
                 .and_then(|applied| self.callable_named(applied))
                 .is_none()
-            && self.reads_loop_name(node, |domain| {
-                matches!(
-                    domain,
-                    Term::Apply {
-                        head: Head::Primitive(Primitive::Range),
-                        ..
-                    }
-                )
-            })
+            && self.reads_range_name(node)
+    }
+
+    /// CTRL-16, TYPE-10, TYPE-11: what the size `node` of a list or a window,
+    /// read as `read`, is where it reads the name of a range: open, for the
+    /// pass that reads the type. `None` for any other size.
+    pub(super) fn range_name_size(
+        &self,
+        node: Use,
+        read: &Result<Typed, Fault>,
+    ) -> Option<ConstantValue> {
+        if !matches!(read, Err(Fault::NotConstant)) || !self.reads_range_name(node) {
+            return None;
+        }
+        self.program.keep_query_source(self.owner, node);
+        Some(ConstantValue::DeferredTypeQuery(self.location(node)))
+    }
+
+    /// Whether `node` reads the name of a loop around it over a range.
+    fn reads_range_name(&self, node: Use) -> bool {
+        self.reads_loop_name(node, |domain| {
+            matches!(
+                domain,
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Range),
+                    ..
+                }
+            )
+        })
     }
 
     /// Whether `node` reads the first name of a loop around it, over a domain

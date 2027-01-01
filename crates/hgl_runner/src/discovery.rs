@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hgl_analyser::{ParsedFile, Program, RejectionChecks, analyse, codes};
+use hgl_analyser::{Kept, ParsedFile, Program, RejectionChecks, analyse_with, codes};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 use hgl_source::{FileId, SourceMap};
 
@@ -292,7 +292,12 @@ impl Discovery {
     /// put back, which can bring the module's `errors` block, or a file that
     /// is the whole of it (TST-18). Only a code the surviving module does not
     /// accept asks for that analysis.
-    pub fn unaccepted_codes(&self, files: &[ParsedFile], program: &Program) -> Vec<Problem> {
+    pub fn unaccepted_codes(
+        &self,
+        files: &[ParsedFile],
+        kept: &Kept,
+        program: &Program,
+    ) -> Vec<Problem> {
         let accepts = |program: &Program, expectation: &Expectation| {
             program.modules.iter().any(|module| {
                 let mut files = module.files.iter();
@@ -312,7 +317,11 @@ impl Discovery {
         // surviving source, and only its answers are kept.
         let mut refused: HashSet<Location> = HashSet::new();
         for owner in owners {
-            let restored = analyse(&self.without(files, Some(owner)), &mut Diagnostics::new());
+            let restored = analyse_with(
+                &self.without(files, Some(owner)),
+                kept,
+                &mut Diagnostics::new(),
+            );
             let own = pending.iter().filter(|(of, _)| *of == owner);
             refused.extend(
                 own.filter(|(_, expectation)| !accepts(&restored, expectation))
