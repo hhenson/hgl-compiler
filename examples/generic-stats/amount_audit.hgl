@@ -36,6 +36,7 @@ export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => ro
 
 /** Whether one cell of an audit row holds a value. */
 operator cell_filled<T>(cell: T) -> bool
+
 impl const fn cell_filled(cell: str) -> bool => cell != ""
 impl const fn cell_filled(cell: i64) -> bool => cell != 0
 
@@ -123,7 +124,9 @@ test audit_rows_are_published_for_each_change {
 }
 
 /** Publish a named field as soon as it becomes valid. */
-fn observed_field<S, const name: str>(sample: S) -> i64 requires S in struct {
+fn observed_field<S, const name: str>(sample: S) -> i64
+    requires S in struct
+{
     when valid(getattr_(sample, name)) && valid([]) { return getattr_(sample, name) }
 }
 
@@ -134,9 +137,11 @@ struct Invoice {
     net: Money
     tax: Money
 }
+
 fn invoice_minor<const name: str>(bill: Invoice) -> i64 {
     when valid(getattr_(bill, name).minor) && valid([]) { return getattr_(bill, name).minor }
 }
+
 fn tax_minor(bill: Invoice) -> i64 => invoice_minor<"tax">(bill)
 
 # CTRL-15, CTRL-16: select the numeric field of the whole amount.
@@ -181,7 +186,8 @@ const fn decode_money(currency: str, minor: i64) -> Money =>
     Money(currency: currency, minor: minor)
 
 const fn money_cells<...Us>(cells: tuple<...Us>) -> tuple<...Us>
-    requires tuple<...Us> == tuple<str, i64> => cells_for(cells, decode_money)
+    requires tuple<...Us> == tuple<str, i64>
+    => cells_for(cells, decode_money)
 
 test the_decoder_takes_the_stored_columns {
     assert money_cells(("GBP", 250)) == ("GBP", 250)
@@ -189,6 +195,7 @@ test the_decoder_takes_the_stored_columns {
 
 /** Whether the cells of an audit row are filled in, whatever their types. */
 operator complete<...Ts>(cells: tuple<...Ts>) -> bool
+
 impl const fn complete(cells: tuple<str, i64>) -> bool => cells[0] != ""
 
 /** Apply a check to the cells of an amount's audit row. */

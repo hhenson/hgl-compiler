@@ -99,7 +99,7 @@ pub(super) fn resolve(command: &mut Command, quiet: bool) -> Result<(), ExitCode
         manifest: project,
         warnings,
     } = Manifest::read_project(&file).map_err(failure)?;
-    if prepare && in_cache(&project) {
+    if prepare && in_cache(project.directory()) {
         return Err(failure(format!(
             "{}: a fetched library's tree is never changed (LIB-11)",
             project.directory().display()
@@ -142,19 +142,38 @@ pub(super) fn resolve(command: &mut Command, quiet: bool) -> Result<(), ExitCode
     Ok(())
 }
 
-/// Whether `project` is a library's tree in the cache, entered by hand.
-fn in_cache(project: &Manifest) -> bool {
+/// Whether `path` is in the cache, where each library's tree is as it was
+/// fetched (LIB-11). Links are followed.
+pub(super) fn in_cache(path: &Path) -> bool {
     let canonical = |path: &Path| path.canonicalize().ok();
     let cache = Cache::from_environment().ok();
     cache
         .and_then(|cache| canonical(cache.root()))
-        .zip(canonical(project.directory()))
-        .is_some_and(|(cache, project)| project.starts_with(cache))
+        .zip(canonical(path))
+        .is_some_and(|(cache, path)| path.starts_with(cache))
 }
 
 pub(super) fn failure(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("hgl: {message}");
     ExitCode::from(EXIT_FAILED)
+}
+
+/// The project's own roots, without its libraries: `source`, and with `test`
+/// its `tests`. `uses` names the libraries that are read with it.
+pub(super) fn own_roots(
+    project: &Manifest,
+    test: bool,
+    uses: &BTreeSet<String>,
+) -> Result<Vec<SourcePath>, String> {
+    let roots = |kind, paths: &[PathBuf]| -> Vec<SourcePath> {
+        let tree = Arc::new(tree(project, kind, None, uses.clone()));
+        paths.iter().map(|path| root(&tree, path)).collect()
+    };
+    let mut own = roots(TreeKind::Project, source(project)?);
+    if test && let Some(tests) = &project.tests {
+        own.extend(roots(TreeKind::Tests, tests));
+    }
+    Ok(own)
 }
 
 /// LIB-12: include test roots and test-only libraries only for `hgl test`.
@@ -171,7 +190,7 @@ fn roots(
     report: &mut dyn FnMut(Event),
 ) -> Result<Vec<SourcePath>, String> {
     // Before anything is fetched: a project with no `source` has no roots.
-    let own = source(project)?;
+    source(project)?;
     let locked = hgl_fetch::locked(project, test, missing, cache, report)?;
     warnings.extend(locked.warnings);
     let uses: BTreeSet<String> = locked
@@ -179,12 +198,7 @@ fn roots(
         .iter()
         .map(|held| held.library.name.clone())
         .collect();
-    let mine = Arc::new(tree(project, TreeKind::Project, None, uses.clone()));
-    let mut roots: Vec<SourcePath> = own.iter().map(|path| root(&mine, path)).collect();
-    if test && let Some(tests) = &project.tests {
-        let mine = Arc::new(tree(project, TreeKind::Tests, None, uses));
-        roots.extend(tests.iter().map(|path| root(&mine, path)));
-    }
+    let mut roots = own_roots(project, test, &uses)?;
     let compiler = compiler_release();
     for held in locked.libraries {
         let name = &held.library.name;
