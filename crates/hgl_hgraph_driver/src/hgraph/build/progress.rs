@@ -22,6 +22,7 @@
 //! line is given back to the build's own output as Ninja's default form
 //! would have printed it, so what a failed build says does not change.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -43,27 +44,38 @@ pub(super) const DEFAULT: &str = "[%f/%t] ";
 /// description as `build.ninja` writes them. A tool can print a line that
 /// begins as the form does, so the whole form and the description count.
 pub(super) fn is_status(line: &str, form: &str) -> bool {
+    // Where a part of the form can end in the line: a value has no fixed
+    // length, and two can stand side by side. Each place is kept once, so the
+    // work is bounded by the lengths of the form and the line.
+    let mut ends = BTreeSet::from([0]);
     let mut signs = form.chars();
-    let Some(sign) = signs.next() else {
-        return ["compile ", "precompile ", "link "]
-            .iter()
-            .any(|step| line.starts_with(step));
-    };
-    if sign == '%' {
-        let letter = signs.next();
-        if letter != Some('%') {
-            // A count, a rate, a share or a time, which is a few signs long.
-            // `%p` pads its share with spaces.
-            let widest = line
-                .bytes()
-                .take(16)
-                .take_while(|sign| sign.is_ascii_digit() || b" .:%?".contains(sign))
-                .count();
-            return (1..=widest).any(|end| is_status(&line[end..], signs.as_str()));
-        }
+    while let Some(sign) = signs.next() {
+        let value = sign == '%' && signs.next() != Some('%');
+        ends = ends
+            .into_iter()
+            .flat_map(|start| {
+                let rest = &line[start..];
+                let (least, most) = if value {
+                    // A count, a rate, a share or a time, which is a few signs
+                    // long. `%p` pads its share with spaces.
+                    let signs = rest.bytes().take(16);
+                    let widest = signs
+                        .take_while(|sign| sign.is_ascii_digit() || b" .:%?".contains(sign))
+                        .count();
+                    (1, widest)
+                } else {
+                    let length = sign.len_utf8();
+                    (length, if rest.starts_with(sign) { length } else { 0 })
+                };
+                (least..=most).map(move |length| start + length)
+            })
+            .collect();
     }
-    line.strip_prefix(sign)
-        .is_some_and(|rest| is_status(rest, signs.as_str()))
+    ends.into_iter().any(|end| {
+        ["compile ", "precompile ", "link "]
+            .iter()
+            .any(|step| line[end..].starts_with(step))
+    })
 }
 
 /// The kind of a build step, from its description in `build.ninja`.
@@ -328,6 +340,7 @@ mod tests {
             (" 42% 1.250s> link bin/demo", "%p %es> "),
             ("100%: link bin/demo", "%f%%: "),
             ("compile modules/a.cpp", ""),
+            ("371.20042% link bin/demo", "%f%r%o%p "),
         ] {
             assert!(is_status(line, form), "{line}");
         }
@@ -340,6 +353,11 @@ mod tests {
         ] {
             assert!(!is_status(line, form), "{line}");
         }
+        // Values side by side can share out a long number in very many ways.
+        // This ends at once only where each place in the line is read once.
+        let digits = "1".repeat(400);
+        assert!(!is_status(&digits, &"%f".repeat(100)));
+        assert!(!is_status(&digits, "%e%f%r%u%t%o%c%p%w%W%P%E "));
     }
 
     #[test]

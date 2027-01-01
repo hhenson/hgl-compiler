@@ -122,9 +122,13 @@ current program.
 
 The first complete, unchanged bundle resolves in isolation through FN-2
 classification. A report, an import or a second module disables reuse.
-The process keeps the selected GEN-14 owners and the frozen declaration
-scope, name bindings, decisions and phases. Assembly still runs on every
-input. A changed attachment, restored core item or colliding core module
+A `Kept` holds the selected GEN-14 owners and the frozen declaration
+scope, name bindings, decisions and phases. Its caller owns it. The
+driver owns one for each program it reads (`Parsed::kept`), which that
+program's rejection cases and replacement reads share. The test helpers that
+analyse many programs each hold theirs in a static, for all the programs of
+the test target. `analyse` uses a new one for each call. Assembly still runs
+on every input. A changed attachment, restored core item or colliding core module
 takes the ordinary path. A user-only TST-13 restoration can reuse the same
 scope. Each program copies the tables, adjusting core's module index in
 both forms of name bindings and GEN-4 operator references.
@@ -1600,9 +1604,9 @@ existing consumer checks. For a literal call, rechecking reaches consumers
 that the declaration already admits with its provisional `i64`; the supplied
 sum of calls using a typed seed and a literal seed gives `4.5` in its `f64`
 instance. Literal-free membership-admitted operator chains keep their
-result consumers too. A literal-call result
-used as another call's argument, or multiplied by another literal-call
-result, can still reject in the declaration (#734). A genuine contextual
+result consumers too. A membership trial types a literal-call result given
+to another call or operator through nine calls below the outermost; a
+deeper one can still reject in the declaration. A genuine contextual
 output is retained before the preliminary input-derived type
 (GEN-2). Fully concrete calls lexically inside generic declarations keep
 their existing request; generic configuration-default metadata is unchanged.
