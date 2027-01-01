@@ -7,6 +7,8 @@ use hgl_lower::code::FormatPart;
 use hgl_lower::wire::Lifted;
 use std::fmt::Write as _;
 
+mod collections;
+
 #[derive(Default)]
 struct Ports {
     types: String,
@@ -21,6 +23,8 @@ struct Ports {
     keys: String,
     shape: String,
     arguments: Vec<String>,
+    /// How the output takes the result, where that is a collection.
+    publish: Option<&'static str>,
 }
 
 impl Writer<'_> {
@@ -58,10 +62,12 @@ impl Writer<'_> {
             .take(function.parameters)
             .map(|l| &l.ty)
             .collect::<Vec<_>>();
-        let Some(ports) = self.ports(lifted, name, &types) else {
+        let Some(mut ports) = self.ports(lifted, name, &types) else {
             return String::new();
         };
-        let result = function.result.as_ref().map(|ty| self.scalar(ty, at));
+        let result = function.result.as_ref();
+        let result = result.map(|ty| self.lifted_result(ty, at, &mut ports));
+        let result = result.as_deref();
         let key = format!(
             "{}:{}:{}",
             id.0,
@@ -207,6 +213,18 @@ impl Writer<'_> {
         name: &str,
         types: &[&hgl_analyser::Type],
     ) -> Option<Ports> {
+        self.ports_as(lifted, name, types, false)
+    }
+
+    /// The same, with each set and dictionary `in_place`: as the engine's own, and not as
+    /// a list of its members or entries.
+    fn ports_as(
+        &mut self,
+        lifted: &Lifted,
+        name: &str,
+        types: &[&hgl_analyser::Type],
+        in_place: bool,
+    ) -> Option<Ports> {
         let at = lifted.at;
         let call = &lifted.call;
         if call.inputs.len() != types.len() || !call.publishes.is_empty() {
@@ -261,6 +279,19 @@ impl Writer<'_> {
                     return None;
                 }
                 ordered.push((slot, input, from, "()", Some(window.text())));
+                continue;
+            }
+            // FN-11, FN-12. A set or a dictionary is given once it is valid.
+            if let Some(admit) = admission
+                && let Some((endpoint, read)) =
+                    self.collection_port(slot, types[slot], admit, in_place)
+            {
+                if admit.fallback.is_some() || !input.reads.is_empty() || admit.entries.is_some() {
+                    self.decline(at, format!("the reader of `{name}`"));
+                    return None;
+                }
+                ports.guards.push(format!("let Some(p{slot}) = {read}"));
+                ordered.push((slot, input, from, "()", Some(endpoint)));
                 continue;
             }
             let ty = self.scalar(types[slot], at);
@@ -373,8 +404,13 @@ impl Writer<'_> {
             fields,
             settings,
             keys,
+            publish,
             ..
         } = ports;
+        let publish = match publish {
+            Some(method) => format!("out.{method}({body}, Self::DESC.at)?;"),
+            None => format!("out.write({body});"),
+        };
         let valid = if guards.is_empty() {
             "true".to_owned()
         } else {
@@ -389,9 +425,10 @@ impl Writer<'_> {
         type In = ({types});
         type Out = {result};
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
+        #[allow(unused_parens, unused_braces)]
         fn run(&mut self, settings: &Self::Consts, ({names}): ({views}), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
             if {valid} {{
-                {bindings}out.write({body});
+                {bindings}{publish}
             }}
             Ok(())
         }}

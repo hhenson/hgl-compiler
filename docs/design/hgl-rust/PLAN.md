@@ -152,9 +152,11 @@ the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
 one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
-lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). Left of
-slice 3b on generated code: a dictionary of sets, of dictionaries or of growing lists, a key that is an `atomic` struct or has chosen
-fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
+lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). A node reads
+the properties of a change, a call lifts over a set or a dictionary, and value code changes a local in place and has
+keys with parts (#5199). Left of slice 3b on generated code: a connection of a list that grows or of a dictionary of
+sets, of dictionaries or of such lists, a key of a connection that has parts or is an enum, a key that has chosen
+fields (TYPE-25, #3966), and the `updated` of a dictionary of structs.
 
 Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
 and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
@@ -192,9 +194,16 @@ place in a member of a mesh. The reduce programs of the many-member workload are
 
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
-`step` in the scalar example from #3071. The stateful `check` node (2b)
-and the `ticks` source (3d) still need hand-written Rust. R2.5 tracks operations and their failure
+`step` in the scalar example from #3071. R2.5 tracks operations and their failure
 locations inside handlers.
+
+Of 3d, generated code has sources (#5194): lowering cuts a body into stages and the Rust writer makes a
+state machine of them, with `state`, `cache`, `start`, `stop`, loops, scalar settings and each type of
+result that a node gives but one: a window of a duration over lists, sets or dictionaries. The scalar
+example runs whole from it. Reported with their place: that window, a capability, an `expect` line, a cell
+or a setting that is no scalar, and a result that is a list that grows. Of 3e,
+core's `replay` waits for a list as an argument in a graph. `record` waits for a list in a `state`, `clock`
+and `global_state` in a node, `stop` in a node, and `delta_value` as a result.
 
 ## 6. Side by side
 

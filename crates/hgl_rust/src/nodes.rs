@@ -18,6 +18,7 @@ use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::windows::Window;
 
+mod changes;
 mod entries;
 mod format;
 mod functions;
@@ -26,6 +27,7 @@ mod lists;
 mod ordinary;
 mod parts;
 mod repr;
+mod sources;
 mod values;
 pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
 
@@ -41,6 +43,9 @@ pub(crate) fn write(
     node: &Node,
     instance: Option<&Instance>,
 ) -> Piece {
+    if let Work::Source(body) = &node.work {
+        return sources::source(lowered, names, (node, body), instance);
+    }
     let (module, declaration) = node.of.declaration;
     let unit = &lowered.program.modules[module];
     let declared = &unit.declarations[declaration];
@@ -64,6 +69,7 @@ pub(crate) fn write(
         nested: None,
         updated: None,
         starting: false,
+        leaves: "Ok(())",
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
         piece: Piece::default(),
     };
@@ -163,6 +169,7 @@ pub(crate) fn write(
     writer.inline_time = inline_time;
     writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
+    writer.refuse_hooks();
     let body = writer.handlers();
     let edited = writer.edited();
     let context = if edited.is_some() { "temp2" } else { "_" };
@@ -316,12 +323,12 @@ fn tuple<T: Display>(items: impl Iterator<Item = T>) -> String {
 /// `assert` in a loop say, at a depth.
 type Nested<'a> = dyn FnMut(&Stmt, usize) -> String + 'a;
 
-/// EXPR-18. The part that a compound assignment updates. Its index or key is held in
-/// `temp2`.
+/// EXPR-18. The part that a compound assignment updates (`changes`).
 struct Updated {
-    local: LocalId,
     /// Where the value of the assignment reads it.
     at: Location,
+    /// The Rust that reads it. Its indices and keys are held in temporaries.
+    read: String,
 }
 
 /// The Rust of a node's `state` and `cache` cells, the fields of its piece.
@@ -351,6 +358,8 @@ struct Writer<'a> {
     updated: Option<Updated>,
     /// A cell's first value is being written, where those before it are locals.
     starting: bool,
+    /// FN-7. What a hook or the body of a source gives as it leaves.
+    leaves: &'static str,
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -405,18 +414,23 @@ impl Writer<'_> {
         for check in &node.checks {
             self.decline(check.line.at, "an `expect` check");
         }
-        if let Some(start) = &node.start {
-            self.decline(start.source.at, "a `start` hook");
-        }
-        if let Some(stop) = &node.stop {
-            self.decline(stop.source.at, "a `stop` hook");
-        }
         if let Some(refusal) = &node.refusal {
             let what = match refusal.reason {
                 Reason::Beside => "a mixed empty and nonempty modification selector",
                 Reason::Statement => "an unlowered node statement",
             };
             self.decline(refusal.at, what);
+        }
+    }
+
+    /// The hooks that only a source has so far (`sources`).
+    fn refuse_hooks(&mut self) {
+        let node = self.node.expect("node context");
+        if let Some(start) = &node.start {
+            self.decline(start.source.at, "a `start` hook");
+        }
+        if let Some(stop) = &node.stop {
+            self.decline(stop.source.at, "a `stop` hook");
         }
     }
 
@@ -509,7 +523,9 @@ impl Writer<'_> {
             let test = self.valid(&required);
             let _ = writeln!(text, "            if !({test}) {{ return Ok(()); }}");
         }
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            unreachable!("`sources` writes a source");
+        };
         for handler in handlers {
             self.handler(handler, &required, &mut text);
         }

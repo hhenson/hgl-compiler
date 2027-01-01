@@ -25,6 +25,20 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         });
         entries.collect()
     }
+
+    /// Whether each of its entries has a value in every part. It copies no value.
+    fn all_whole<'c, V>(&'c self, view: In<'c, V>) -> bool {
+        let mut bits = Vec::with_capacity(P::LEAVES as usize);
+        (0..self.slots().count()).all(|at| {
+            let Some(entry) = self.value(at) else {
+                return true;
+            };
+            walked();
+            bits.clear();
+            P::validity(&P::views(Some(&entry.0), view), &mut bits);
+            bits.iter().all(|valid| *valid)
+        })
+    }
 }
 
 impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
@@ -85,6 +99,11 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
     /// one of them has a part without one (TIME-1).
     pub fn wholes(self) -> Option<Vec<(K, P::Value)>> {
         self.value()?.wholes(self)
+    }
+
+    /// Whether it has a value and [`wholes`](Self::wholes) would give one (FN-11, LIFT-11).
+    pub fn all_whole(self) -> bool {
+        self.value().is_some_and(|dict| dict.all_whole(self))
     }
 
     /// What it published in this cycle, with what each entry did (END-3, TYPE-16c), or
@@ -178,6 +197,7 @@ mod tests {
         assert_eq!(parts.rest.first.last_modified(), Some(1));
         assert!(view.child(7).modified());
         assert_eq!(view.wholes(), Some(vec![(7, quote(2, 3))]));
+        assert!(view.all_whole());
         assert!(!view.parts(8).first.valid());
     }
 
@@ -196,6 +216,7 @@ mod tests {
         assert!(view.child(7).valid());
         assert!(view.all_valid());
         assert_eq!(view.wholes(), None);
+        assert!(!view.all_whole());
     }
 
     /// TIME-7, TYPE-16i: an entry that is removed and given again in part has lost the

@@ -19,6 +19,7 @@ mod ordinary;
 mod reductions;
 mod shapes;
 mod sinks;
+mod sources;
 mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.
@@ -190,6 +191,16 @@ fn record_fixtures_match_hgraph() {
             include_str!("../../tests/goldens/branches.hgl"),
             include_str!("../../tests/goldens/branches.txt"),
         ),
+        // TYPE-16c, FN-6, FN-11, FN-15, LIST-1, LIST-2, COLL-4, COLL-5, COLL-11, SET-1,
+        // EXPR-3, EXPR-18, ERR-6: what a change has, a call lifted over a collection, a local
+        // changed in place, and keys that have parts. The test
+        // `collection_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "changes.hgl",
+            "demo.collection_changes",
+            include_str!("../../tests/goldens/changes.hgl"),
+            include_str!("../../tests/goldens/changes.txt"),
+        ),
         // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
         // each and gives, and what a graph reads of that. The test
         // `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
@@ -291,7 +302,10 @@ fn the_record_of_the_traces_is_hgraphs() {
 fn a_test_that_is_not_written_leaves_the_others_to_run() {
     let source = "module m\n\
         fn passed(x: i64) -> i64 => x\n\
-        fn more(x: i64) -> tuple<i64, i64> => if x > 1 { (x, 1) } else { (1, x) }\n\
+        fn recent(x: i64) -> rolling_window<i64, 3> { when { return x } }\n\
+        fn size(xs: rolling_window<i64, 3>) -> i64 { when { return len(xs) } }\n\
+        fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }\n\
+        fn more(x: i64) -> i64 => taken(x > 1, recent(x))\n\
         test runs { eval passed(x: [_, 7]) }\n\
         test waits { eval more(x: [1]) }\n\
         test also_runs { eval passed(x: [8]) }\n";
@@ -304,9 +318,9 @@ fn a_test_that_is_not_written_leaves_the_others_to_run() {
     assert_eq!(
         record,
         "target hgl-rust\n\
-         test m::runs\neval 4\ncell 1 7\nended\npassed\n\
+         test m::runs\neval 7\ncell 1 7\nended\npassed\n\
          test m::waits\nnot run\n\
-         test m::also_runs\neval 6\ncell 0 8\nended\npassed\n"
+         test m::also_runs\neval 9\ncell 0 8\nended\npassed\n"
     );
 }
 
