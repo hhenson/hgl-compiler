@@ -341,12 +341,14 @@ fn the_documented_table_reads_select_their_entries() {
         ("pair", "smoothing_span", vec![2, 5]),
         ("trio", "smoothing_span", vec![3, 20]),
     ] {
-        let expected: Vec<_> = expected.into_iter().map(ConstantValue::Int).collect();
-        assert_eq!(
-            constant_arguments(&checked, body(&checked, caller), name),
-            expected,
-            "{name} in {caller}"
-        );
+        let values: Vec<_> = constant_arguments(&checked, body(&checked, caller), name)
+            .into_iter()
+            .map(|value| match value {
+                ConstantValue::Int(value) => value,
+                other => panic!("{name} in {caller}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(values, expected, "{name} in {caller}");
     }
     for width in [0, 4] {
         let checked = module(&format!(
