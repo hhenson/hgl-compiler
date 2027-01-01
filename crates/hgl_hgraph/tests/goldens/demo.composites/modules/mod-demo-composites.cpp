@@ -437,7 +437,7 @@ void generic_and_abstract_structs_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_str_hgl((::hglrt::item(::hgl::demo_hgl::composites_hgl::m_::as_shapes_hgl(::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>{round_hgl}), 0)).name_hgl(), ::hgraph::Str{"shape"}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1i64_1_12_1_1hgl(::hgl::demo_hgl::composites_hgl::m_::held_hgl(::hgl::demo_hgl::composites_hgl::m_::Pair_hgl{::std::array<::hgraph::Int, 2>{1, 2}}), ::std::array<::hgraph::Int, 2>{1, 2}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1L_1R_1hgl_d112_::of_1list_1i64_1_12_1_1list_1i64_1_1hgl(::hgl::demo_hgl::composites_hgl::m_::held_hgl(::hgl::demo_hgl::composites_hgl::m_::Pair_hgl{::std::array<::hgraph::Int, 2>{1, 2}}), ::hglrt::list<::hgraph::Int>{1, 2}));
 }
 
 void arguments_are_evaluated_in_the_order_written_hgl()

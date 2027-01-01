@@ -189,7 +189,7 @@ impl Builder<'_, '_> {
         let mut order = Order::default();
         // ERR-8, EXPR-2: restart runs once, before any written argument.
         let restart = restart.map(|option| {
-            let changing = order.include(option);
+            let changing = order.include(self.site, option);
             let operand = self.ordinary(option);
             if changing {
                 bind_expression(&mut self.bound, option);
@@ -208,7 +208,7 @@ impl Builder<'_, '_> {
             let arg = &argument.value;
             // EXPR-2, ERR-7: a callback counts for argument order even
             // though it does not cross the boundary as a runtime input.
-            let changing = order.include(arg);
+            let changing = order.include(self.site, arg);
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }

@@ -1823,7 +1823,7 @@ fn comparison_answer(program: &Program, expression: &Expr) -> Option<(BinaryOper
 }
 
 /// Put the operands in the selected compare_ candidate's parameter slots.
-fn comparison_call(
+pub(crate) fn comparison_call(
     program: &Program,
     answer: &Answer,
     [left, right]: [Expr; 2],
@@ -1888,6 +1888,19 @@ fn comparison_call(
         ty,
         category: ValueCategory::Value,
         widened: false,
+    })
+}
+
+/// OPS-12: use a comparison outcome in a Boolean comparison.
+pub(crate) fn comparison_truth(operator: BinaryOperator, member: &str) -> Option<bool> {
+    Some(match operator {
+        BinaryOperator::Equal => member == "equivalent",
+        BinaryOperator::NotEqual => member != "equivalent",
+        BinaryOperator::Less => member == "less",
+        BinaryOperator::LessEqual => matches!(member, "less" | "equivalent"),
+        BinaryOperator::Greater => member == "greater",
+        BinaryOperator::GreaterEqual => matches!(member, "greater" | "equivalent"),
+        _ => return None,
     })
 }
 

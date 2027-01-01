@@ -445,7 +445,14 @@ impl Lower<'_> {
                     let ty = &self.body.locals[*local].ty;
                     StatementKind::Let {
                         local: *local,
-                        bind: self.bind(self.program, self.copies, *local, ty, value),
+                        bind: self.bind(
+                            self.program,
+                            &self.body.locals,
+                            self.copies,
+                            *local,
+                            ty,
+                            value,
+                        ),
                         value: self.values().value(value),
                     }
                 }

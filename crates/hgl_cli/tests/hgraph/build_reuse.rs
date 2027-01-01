@@ -27,6 +27,7 @@ const APP: &str = "application demo.app\n\
     eval pulse(value: 51)\n";
 
 /// A cold toolchain uses the SDK's fmt even when CPATH could shadow it.
+/// The nightly and release SDK step exercises this ordinary install in isolation.
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn native_build_ignores_inherited_header_search_paths() {

@@ -30,7 +30,7 @@ use std::cell::RefCell;
 
 /// UNIT-8, FN-19a.3: guards run during typing, before the walk of
 /// completed instances. Use the defaults already checked at declaration.
-struct GuardCalls<'a>(&'a Program);
+pub(super) struct GuardCalls<'a>(pub(super) &'a Program);
 
 impl ValueCalls for GuardCalls<'_> {
     // TYPE-1, TYPE-4: a collection in a guard uses the same concrete
