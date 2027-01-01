@@ -237,7 +237,7 @@ pub(super) fn with_open_values<'g>(
     value_types: &[(usize, Type)],
 ) -> Cow<'g, [Argument]> {
     let mut opened = Cow::Borrowed(generics);
-    for (slot, _) in (value_types.iter()).filter(|(_, ty)| ty.is_unresolved()) {
+    for (slot, _) in (value_types.iter()).filter(|(_, ty)| ty.is_untold()) {
         if *slot < generics.len() {
             opened.to_mut()[*slot] = Argument::Constant(unsaid());
         }

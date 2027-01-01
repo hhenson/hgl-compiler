@@ -128,6 +128,7 @@ pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` 
 pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }
 pub struct Store { entries: RefCell<Entries> }           // Entries: by key an Option<T>, whose type the first get or put binds
 pub struct Settings { slab_first_slots: u32 /* 4 */, slab_block_slots: u32 /* 64 */, host_stack_bytes: usize /* 16 MiB; graph calls may use half */ }  // the tuning figures, for Wiring::with
+pub struct StackStart { address: usize }               // a mark that the host takes as its thread begins, for Wiring::on_stack
 pub struct RunConfig { start: Option<Time>, end: Option<Time>, length: Option<Time> }  // bounds(&Given) -> Result<Bounds, code>, before the wiring
 pub struct Wakes { pending: Time, status: Status /* idle, queued by entry number or delivered */, earliest: Time }  // in the struct of a source; Piece::timer gives it
 pub struct Alarm { wakes: Wakes, drops: Drops }          // in the struct of a node with an `alarm`, 32 B; Drops: how many wakes were dropped
@@ -142,14 +143,19 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, shared: Shared,  // as built; the rest is later
-                   watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
-                   retire: Retire }
-pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }
-pub struct Connector<D>;                                 // Clone + Send + Sync: try_offer, offer_blocking, offer (a future), set_status, end_failed
-pub trait QueueWriter { fn append(&mut self, bytes: &[u8]) -> u64; fn mark_image(&mut self, seq: u64); fn epoch(&self) -> u64; }
-pub trait QueueReader { fn poll(&mut self, w: &Waker) -> Polled /* Message | Empty | Lost */; }
+pub struct Sched { hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, shared: Shared }
 ```
+**Later.** Not built, each with its slice of PLAN.md section 5:
+- 6b: the deltas of `request` and `publish`, for which a run has no place yet.
+- 6c: the channels of a run, each with what is pending, its bound (`max_pending`), its form, its status and its reader; `Connector<D>`
+  (`Clone + Send + Sync`: `try_offer`, `offer_blocking`, `offer` as a future, `set_status`, `end_failed`); the tap (section 17).
+- 8b: `QueueWriter` (`append`, `mark_image`, `epoch`) and `QueueReader` (`poll`: a message, empty or lost).
+
+`Sched` has no watches, wanted keys or inboxes: a want lies in the host (R1b.2). It has no list of frames to free: each host clears its own.
+Nor has it marks that wait for their level: no mark crosses a graph. A walk marks the readers in its own frame's due words, a host among
+them, and the host marks its members in its own turn.
+The key books of `subscribe` are built (6a): an instance owns its books, and `RunState` has them while it is walked.
+
 Three memories. **Plan**, per template per call site, fixed after start: one `Record` per piece. **Frame**, per
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and three
 globals, each a counter of the process that gives a number once: of layouts (`places.rs`), of the tables of sets and

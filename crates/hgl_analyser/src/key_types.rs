@@ -587,7 +587,7 @@ fn stable_paths(program: &Program, open: Vec<(String, Type)>) -> Vec<String> {
             order.push(index);
             let is_stable = *stable
                 .entry(type_key(&field))
-                .or_insert_with(|| !field.is_unresolved() && is_stable_part(program, &field));
+                .or_insert_with(|| !field.is_untold() && is_stable_part(program, &field));
             if is_stable {
                 found.push((order, path));
                 if found.len() == SUGGESTED_PARTS {

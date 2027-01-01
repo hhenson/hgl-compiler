@@ -835,7 +835,7 @@ impl Typer<'_> {
         prefix: usize,
         range: (u64, Option<u64>),
     ) {
-        if !capture.types.iter().any(Type::is_unresolved)
+        if !capture.types.iter().any(Type::is_untold)
             || source.is_none_or(|source| self.instance_pack(source).is_some())
         {
             return;
@@ -858,7 +858,7 @@ impl Typer<'_> {
         };
         let mut restored = capture.clone();
         for (ty, entry) in restored.types.iter_mut().zip(&entries[span]) {
-            if ty.is_unresolved()
+            if ty.is_untold()
                 && let Some(member) = self.type_pack_member(entry)
             {
                 *ty = member;
@@ -1638,7 +1638,7 @@ impl Typer<'_> {
             }
             (Type::List { element: own, .. }, Type::List { element, size })
                 if !parts.is_empty()
-                    || (own.is_unresolved()
+                    || (own.is_untold()
                         && matches!(&value.value, ConstantValue::List(entries) if entries.is_empty())) =>
             {
                 // TYPE-10: a literal's type has no size mark. Its entries
@@ -5138,7 +5138,7 @@ fn waiting(typer: &Typer<'_>, value: &Expr, (aggregates, read_again): (bool, boo
             ExprKind::Call {
                 callee: Callee::Unread,
                 ..
-            } if read_again && part.ty.is_unresolved() => false,
+            } if read_again && part.ty.is_untold() => false,
             _ => true,
         };
     });

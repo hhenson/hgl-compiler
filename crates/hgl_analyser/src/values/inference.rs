@@ -4667,8 +4667,11 @@ pub(super) fn unknown_argument(kind: &GenericKind) -> &'static Argument {
     static VALUE: std::sync::LazyLock<Argument> =
         std::sync::LazyLock::new(|| Argument::Constant(unsaid()));
     static TYPE: Argument = Argument::Type(Type::Hole);
+    // The one placeholder of a pack's slot ([`super::fit::uninferred`]).
+    static PACK: Argument = Argument::Type(Type::Unknown);
     match kind {
         GenericKind::Value(_) => &VALUE,
+        GenericKind::Pack { .. } => &PACK,
         _ => &TYPE,
     }
 }
@@ -4691,6 +4694,23 @@ pub(super) fn partial_bindings<'a>(
             )
         })
         .collect()
+}
+
+/// GEN-2, GEN-10: a type with no argument is a hole. A pack's slot is no type
+/// to infer, and holds the placeholder that every writer puts there.
+#[test]
+fn a_missing_type_is_a_hole_and_a_missing_pack_its_placeholder() {
+    let pack = GenericKind::Pack {
+        minimum: 0,
+        maximum: None,
+    };
+    for (kind, expected) in [
+        (GenericKind::Type, Type::Hole),
+        (GenericKind::Plain, Type::Hole),
+        (pack, Type::Unknown),
+    ] {
+        assert_eq!(*unknown_argument(&kind), Argument::Type(expected));
+    }
 }
 
 /// GEN-2, TYPE-10: in list<T, N>, supplying T alone must erase N.

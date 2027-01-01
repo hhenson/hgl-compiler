@@ -355,7 +355,7 @@ impl<'a> Typer<'a> {
         // What is not known at all has been reported, or is for a later
         // part: an `eval`, and so a comparison with one (ERR-9). A type
         // known in part is known to be no `bool`: the list of `[]`.
-        if !condition.ty.is_unresolved() && condition.ty != BOOL {
+        if !condition.ty.is_untold() && condition.ty != BOOL {
             self.results.diagnostics.emit(error(
                 Category::Type,
                 codes::TYPE_MISMATCH,

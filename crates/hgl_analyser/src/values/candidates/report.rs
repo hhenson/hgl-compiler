@@ -509,7 +509,7 @@ impl Typer<'_> {
 
     /// FN-17: allow result inference, then require a value in the reading.
     fn callback_gives_value(&self, node: &SourceUse, mut valued: FunctionType) -> bool {
-        valued.result = Some(Type::Unknown);
+        valued.result = Some(Type::Hole);
         valued.result_admits_none = true;
         self.callback_fits(node, &valued)
     }

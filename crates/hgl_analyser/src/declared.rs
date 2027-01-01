@@ -339,7 +339,7 @@ fn written_enum_number(
             // One of another type than `i64`, a `const A:
             // i64? = 0` among them (TYPE-14: "It does not
             // make null an admitted value of unqualified T").
-            (value, Some(ty)) if *ty != integer && !ty.is_unresolved() => {
+            (value, Some(ty)) if *ty != integer && !ty.is_untold() => {
                 let what = crate::constant::kind_of(value, ty);
                 not_an_integer(at, &what, diagnostics);
                 None
@@ -731,7 +731,7 @@ impl PackBinding {
     fn new(at: Location, types: Vec<Type>) -> Self {
         Self {
             at,
-            settled: !types.iter().any(Type::is_unresolved),
+            settled: !types.iter().any(Type::is_untold),
             heaviest: types.iter().map(weight).max().unwrap_or(1),
             sequence: types.iter().map(weight).sum(),
             types,
@@ -4117,7 +4117,7 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
             Type::Delta(of)
                 if !matches!(**of, Type::Atomic(_))
                     && delta_may_normalize(of)
-                    && of.any_part(&|part| part.is_unresolved(), &|_| false) =>
+                    && of.any_part(&|part| part.is_untold(), &|_| false) =>
             {
                 // ERR-9: a part that was reported makes the whole so.
                 let reported = of.any_part(&|part| *part == Type::Unknown, &|_| false);
@@ -4157,7 +4157,7 @@ pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
     match (expected, actual) {
         (Type::Delta(of), _) => {
             matches!(under_null(of), Type::Delta(_))
-                && of.any_part(&|part| part.is_unresolved(), &|_| false)
+                && of.any_part(&|part| part.is_untold(), &|_| false)
                 && match under_null(actual) {
                     Type::Tuple(elements) => {
                         (elements.iter()).any(|element| !matches!(element, Type::Nullable(_)))

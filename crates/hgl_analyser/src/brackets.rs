@@ -49,9 +49,7 @@ fn reads_as_other(node: Written<'_>, ty: &Type) -> bool {
             // A place of another type leaves both sides unknown.
             Type::Dict { key, value } => {
                 node.entries().all(colon)
-                    && (node.entries().next().is_none()
-                        || !key.is_unresolved()
-                        || !value.is_unresolved())
+                    && (node.entries().next().is_none() || !key.is_untold() || !value.is_untold())
             }
             _ => false,
         }

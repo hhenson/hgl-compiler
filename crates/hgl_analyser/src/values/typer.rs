@@ -936,7 +936,7 @@ impl ReadOnlyType {
     }
 
     pub(super) fn is_unlisted(&self) -> bool {
-        self.ty.is_unresolved()
+        self.ty.is_untold()
     }
 
     /// Whether it is left wherever `other` is.

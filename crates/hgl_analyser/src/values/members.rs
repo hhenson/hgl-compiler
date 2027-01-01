@@ -1045,7 +1045,7 @@ impl<'a> Typer<'a> {
             // even its shape is open, wait to decide whether it is atomic.
             match &ty {
                 Type::Unknown | Type::Hole => ty,
-                Type::Nullable(payload) | Type::Delta(payload) if payload.is_unresolved() => {
+                Type::Nullable(payload) | Type::Delta(payload) if payload.is_untold() => {
                     (**payload).clone()
                 }
                 _ => Type::atomic(ty),
@@ -1235,7 +1235,7 @@ impl<'a> Typer<'a> {
             .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let placed_ty = placed(specialized, &own);
-        is_atomic_field(&placed_ty) || placed_ty.is_unresolved()
+        is_atomic_field(&placed_ty) || placed_ty.is_untold()
     }
 
     /// `base[index]`: an element of a list, a tuple, a `str`, a `bytes` or
@@ -1298,7 +1298,7 @@ impl<'a> Typer<'a> {
                 // guard on a child of that entry decides the projection's
                 // here or leaves it to the instance, which sees the child.
                 let guarded_projection = matches!(kind, ExprKind::DeferredPackRead)
-                    && ty.is_unresolved()
+                    && ty.is_untold()
                     && self.env.inputs.pack_inputs.is_none()
                     && self.deferred_child_read(node, pack, key.as_ref());
                 // An unresolved key or shape can affect what admits the

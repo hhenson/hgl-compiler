@@ -86,7 +86,7 @@ pub(super) fn settled_by_instance(label: &Expr, value: Option<&Label>) -> bool {
             ExprKind::Literal(hir::Value::Type(ty)) => {
                 mentions_any(ty)
                     || type_has_instance_query(ty)
-                    || ty.any_part(&|part| part.is_unresolved(), &|_| false)
+                    || ty.any_part(&Type::is_untold, &|_| false)
             }
             _ => false,
         };

@@ -120,7 +120,7 @@ impl Typer<'_> {
         else {
             return;
         };
-        if pattern.value.ty.is_unresolved() || matches!(pattern.value.kind, ExprKind::Unread) {
+        if pattern.value.ty.is_untold() || matches!(pattern.value.kind, ExprKind::Unread) {
             return;
         }
         let source = self.checked_operand(sites, index);
@@ -258,7 +258,7 @@ impl Typer<'_> {
             };
             let effective = payload.unwrap_or(ty);
             let text_type = not_null(Some(effective)).unwrap_or(effective);
-            if names_parameter(effective) || effective.is_unresolved() {
+            if names_parameter(effective) || effective.is_untold() {
                 continue;
             }
             if place.marked && payload.is_none() {

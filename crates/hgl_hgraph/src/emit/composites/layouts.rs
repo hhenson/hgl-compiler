@@ -849,7 +849,7 @@ fn constant_argument(
     kind: &GenericKind,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
-    let deduced = matches!(kind, GenericKind::Value(Type::Unknown));
+    let deduced = matches!(kind, GenericKind::Value(Type::Unknown | Type::Hole));
     match value {
         ConstantValue::Int(number) => {
             let literal = integer_literal(*number);

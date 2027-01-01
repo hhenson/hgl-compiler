@@ -294,8 +294,8 @@ impl<'a> Typer<'a> {
             } else {
                 (nodes.iter().copied()).find(|node| node.ungrouped().at() == argument.value.at)
             };
-            let alone = (owns.as_ref())
-                .map(|types| types.as_deref().and_then(field).unwrap_or(Type::Unknown));
+            let alone =
+                (owns.as_ref()).map(|types| types.as_deref().and_then(field).unwrap_or(Type::Hole));
             let entry = (&argument.value, alone.as_ref());
             order.and(self.entry_match(entry, node, &left, &right, widening))
         })

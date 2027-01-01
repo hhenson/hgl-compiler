@@ -486,7 +486,7 @@ impl<'a> Typer<'a> {
             // FN-7: "inference does not create a general callable value
             // type". A known value type, including `any`, cannot be called.
             // An unknown type can come from a failed or deferred read.
-            if !called.ty.is_unresolved() {
+            if !called.ty.is_untold() {
                 let mut report = error(
                     Category::Type,
                     codes::TYPE_MISMATCH,

@@ -122,8 +122,7 @@ impl<'a> Typer<'a> {
                     given.value.ty = match argument {
                         Argument::Type(ty) => ty.clone(),
                         Argument::Constant(value) => {
-                            crate::constant::given_type(program, &value.value)
-                                .unwrap_or(Type::Unknown)
+                            crate::constant::given_type(program, &value.value).unwrap_or(Type::Hole)
                         }
                         Argument::NoResult => Type::Unknown,
                     };
@@ -323,7 +322,7 @@ impl<'a> Typer<'a> {
         // fits that result once the payload and category settle (EXPR-5).
         if self.modes.graph()
             && self.modes.hook().is_none()
-            && matches!(&value.ty, Type::Nullable(payload) if payload.is_unresolved())
+            && matches!(&value.ty, Type::Nullable(payload) if payload.is_untold())
             && self.category(&value) == ValueCategory::Unsettled
         {
             return value;

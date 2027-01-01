@@ -135,7 +135,7 @@ pub(super) fn header_constants<'a>(
                     for report in diagnostics.as_slice() {
                         sink.emit(report.clone());
                     }
-                } else if value.ty != integer && !value.ty.is_unresolved() {
+                } else if value.ty != integer && !value.ty.is_untold() {
                     crate::declared::not_an_integer(written.at(), &format!("`{}`", value.ty), sink);
                 }
             }

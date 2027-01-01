@@ -668,7 +668,7 @@ impl Handler<'_> {
         }
         // What is not read, or has an error of its own, is not judged as
         // well (ERR-9).
-        if matches!(value.kind, ExprKind::Unread) || (value.ty.is_unresolved() && !null(value)) {
+        if matches!(value.kind, ExprKind::Unread) || (value.ty.is_untold() && !null(value)) {
             return;
         }
         let held = match steps {

@@ -999,7 +999,7 @@ impl GraphDestinations {
             let mut replayed = false;
             if selector_settled
                 && case.value.is_none()
-                && case.label.ty.is_unresolved()
+                && case.label.ty.is_untold()
                 && matches!(case.label.kind, ExprKind::Unread)
                 && let Some(node) = typer
                     .retained_operand(super::Read::Leaf, case.label.at)

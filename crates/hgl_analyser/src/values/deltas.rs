@@ -43,7 +43,7 @@ impl Program {
         // A wholly unknown payload does not yet say what shape its
         // delta has. A written generic parameter still has a symbolic delta.
         let property_delta = |ty: &Type| {
-            if ty.is_unresolved() {
+            if ty.is_untold() {
                 ty.clone()
             } else {
                 Type::delta(ty.clone())
@@ -128,7 +128,7 @@ impl Program {
                         let ty = placed(ty, &own);
                         // A field whose type is not known has a
                         // delta that is not known either.
-                        let delta = if ty.is_unresolved() {
+                        let delta = if ty.is_untold() {
                             ty
                         } else {
                             // TYPE-14, TYPE-16a: the `?` of an optional

@@ -147,13 +147,7 @@ impl<'a> Typer<'a> {
             "a test"
         } else if self.modes.graph() {
             "a graph"
-        } else if matches!(
-            self.env.declaration.kind,
-            DeclarationKind::Function(Role::Temporal)
-                | DeclarationKind::Mesh
-                | DeclarationKind::Dispatch
-                | DeclarationKind::Implementation(Role::Temporal, _)
-        ) {
+        } else if self.env.declaration.kind.body_role() == Some(Role::Temporal) {
             // A node or a source, outside its hooks.
             if !self.injects_a_wake() {
                 self.no_scheduler(selector);
@@ -636,7 +630,7 @@ if only.sequence() && only.view().entries().next().is_none());
                 self.pack_input_read(pack, key, argument.view(), false);
             }
         }
-        if input.ty.is_unresolved() {
+        if input.ty.is_untold() {
             input.ty.clone()
         } else {
             delta
@@ -1108,7 +1102,7 @@ impl Type {
                 shape,
                 Type::RollingWindow { .. } | Type::Unknown | Type::Hole
             )
-            || matches!(shape, Type::Nullable(payload) if payload.is_unresolved())
+            || matches!(shape, Type::Nullable(payload) if payload.is_untold())
     }
 
     /// TIME-9a.3: these core calls can use the structure of a list or

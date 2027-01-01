@@ -2140,7 +2140,7 @@ impl<'a> Typer<'a> {
             let inner = operand.source().ungrouped();
             if null_beside
                 && (inner.projection()
-                    || operand.value.ty.is_unresolved() && (inner.block() || inner.conditional()))
+                    || operand.value.ty.is_untold() && (inner.block() || inner.conditional()))
             {
                 this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
             } else if inner.result_tag().is_some() {

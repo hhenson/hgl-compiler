@@ -617,7 +617,7 @@ impl super::Typer<'_> {
     }
 
     fn reject_window_path(&mut self, value: &hir::Expr, at: Location) -> bool {
-        if value.ty.is_unresolved() {
+        if value.ty.is_untold() {
             return false;
         }
         if self.reject_window_read(&value.ty, at) {

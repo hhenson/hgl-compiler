@@ -622,7 +622,7 @@ impl<'a> Typer<'a> {
             // another field gave its open part a type.
             let partial = source.map_or(&[][..], |source| &source.partial);
             for (pattern, ty) in inputs {
-                if ty.is_unresolved() {
+                if ty.is_untold() {
                     continue;
                 }
                 let ty = without_packs(&pattern, ty, generics, partial);

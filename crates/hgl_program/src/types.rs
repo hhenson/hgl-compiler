@@ -449,9 +449,9 @@ pub enum Type {
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
     /// To be inferred, which is not [`Type::Unknown`]: nothing has been
-    /// reported of it. Inference writes one for a generic parameter, or a
-    /// part of a place, that nothing has decided yet. A reader that can meet
-    /// one takes it as it takes `Unknown` ([`Type::is_unresolved`]).
+    /// reported of it. A reader that asks only whether a type is known uses
+    /// [`Type::is_untold`], which is true of both. Equality and `Debug` tell
+    /// them apart.
     Hole,
 }
 
@@ -664,6 +664,12 @@ impl FunctionType {
 }
 
 impl Type {
+    /// True for a type that nothing has told: [`Type::Unknown`] and
+    /// [`Type::Hole`].
+    pub fn is_untold(&self) -> bool {
+        matches!(self, Self::Unknown | Self::Hole)
+    }
+
     /// TYPE-10: `list<T>` and `list<T, unbounded>` are one type.
     pub fn list(element: Type, size: Option<Constant>) -> Self {
         Self::List {
@@ -699,13 +705,6 @@ impl Type {
                 | Type::Set(_)
                 | Type::RollingWindow { .. }
         )
-    }
-
-    /// True where this type itself is not known, whether it was reported
-    /// ([`Type::Unknown`]) or is still to be inferred ([`Type::Hole`]). A
-    /// reader that only stays quiet about such a type takes both.
-    pub fn is_unresolved(&self) -> bool {
-        matches!(self, Self::Unknown | Self::Hole)
     }
 
     /// True when `test` holds of this type or of a type inside it, at
