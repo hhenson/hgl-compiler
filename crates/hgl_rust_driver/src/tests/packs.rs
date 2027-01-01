@@ -265,7 +265,7 @@ const LISTED_TOO_EARLY: [&str; 4] = [
 /// `core_cases_that_pass` can say.
 #[test]
 fn the_passing_cases_are_written() {
-    let limits = Limits::default();
+    let limits = hgl_parser::Limits::default();
     let stack = limits.stack_size().max(hgl_analyser::stack_size(limits));
     let directory = tempfile::tempdir().unwrap();
     let keep = directory.path();

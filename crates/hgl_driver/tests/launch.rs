@@ -292,12 +292,9 @@ fn a_final_record_write_error_keeps_exit_one() {
         let record = RecordFile::create(Path::new(&record_path), "fixture").unwrap();
         if std::env::var_os(FAIL_WRITE).is_some() {
             use nix::sys::resource::{Resource, getrlimit, setrlimit};
-            use nix::sys::signal::{SigSet, Signal};
 
-            // EFBIG reaches the record writer while the signal stays blocked.
-            let mut blocked = SigSet::empty();
-            blocked.add(Signal::SIGXFSZ);
-            blocked.thread_block().unwrap();
+            // The shell that started this child ignores SIGXFSZ, so a write
+            // over the limit returns EFBIG to the record writer.
             let (_, hard) = getrlimit(Resource::RLIMIT_FSIZE).unwrap();
             setrlimit(Resource::RLIMIT_FSIZE, 0, hard).unwrap();
         }
@@ -326,8 +323,14 @@ fn a_final_record_write_error_keeps_exit_one() {
     let directory = tempfile::tempdir().unwrap();
     let record_path = directory.path().join("record.txt");
     let run = |fail_write, start_with_success| {
-        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        // The system may give SIGXFSZ to any thread of the child, so blocking
+        // it in one thread is not enough. Ignoring it holds for the whole
+        // process and survives `exec`; the shell sets it because doing so in
+        // Rust needs unsafe code, which this workspace forbids.
+        let mut command = std::process::Command::new("/bin/sh");
         command
+            .args(["-c", r#"trap '' XFSZ && exec "$0" "$@""#])
+            .arg(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "a_final_record_write_error_keeps_exit_one",
@@ -349,7 +352,11 @@ fn a_final_record_write_error_keeps_exit_one() {
         let output = command.output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(output.status.success(), "{stdout}\n{stderr}");
+        assert!(
+            output.status.success(),
+            "the child ended with {}\n{stdout}\n{stderr}",
+            output.status
+        );
         (stdout, stderr)
     };
     let (regular_output, regular_errors) = run(false, false);

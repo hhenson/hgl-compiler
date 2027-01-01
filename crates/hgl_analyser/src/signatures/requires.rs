@@ -12,6 +12,7 @@ use crate::body::walk::{own, reached, ungrouped};
 use crate::body::{OwnerBody, OwnerId, Site, Slot, Term, Use};
 use crate::constant::{self, Constants, Scope};
 use crate::constant_terms::missing;
+use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::read::type_position;
 use crate::requires::{Operand, Requires};
@@ -80,6 +81,16 @@ enum Side {
     Value,
     /// A generic parameter of no settled kind, as [`Operand::Open`].
     Open(Operand),
+}
+
+/// How a comparison holds the constant beside a generic value parameter to the
+/// parameter's type.
+#[derive(Clone, Copy, PartialEq)]
+enum Relation {
+    /// `==` and `!=`, which also take mixed numbers and a box (OPS-2, GEN-3c).
+    Equality,
+    /// `in`: each member is a value of the parameter's type (GEN-3, GEN-13).
+    Membership,
 }
 
 /// What is left to do for a run of one connective.
@@ -197,7 +208,7 @@ impl Reader<'_> {
     }
 
     fn equality(&self, left: Use, right: Use) -> Option<Requires> {
-        Some(match self.compared(left, right)? {
+        Some(match self.compared(left, right, Relation::Equality)? {
             (Operand::Type(left), Operand::Type(right)) => Requires::SameType(left, right),
             (Operand::Value(left), Operand::Value(right)) => Requires::SameValue(left, right),
             (left, right) => Requires::Same(left, right),
@@ -217,7 +228,7 @@ impl Reader<'_> {
         let mut sought: Option<Operand> = None;
         let mut listed = Vec::with_capacity(inputs.len());
         for input in inputs {
-            let (left, right) = self.compared(element, input.value)?;
+            let (left, right) = self.compared(element, input.value, Relation::Membership)?;
             // What is sought is read beside each member, and is one operand
             // only where it reads alike beside all of them.
             match &sought {
@@ -232,14 +243,24 @@ impl Reader<'_> {
 
     /// The two operands of a comparison: both types or both values, but for one
     /// whose kind the call says.
-    fn compared(&self, left: Use, right: Use) -> Option<(Operand, Operand)> {
+    fn compared(&self, left: Use, right: Use, relation: Relation) -> Option<(Operand, Operand)> {
         let described = |ty| Operand::Value(ConstantValue::Type(Box::new(ty)));
         Some(match (self.side(left)?, self.side(right)?) {
             (Side::Type(left), Side::Type(right)) => (Operand::Type(left), Operand::Type(right)),
             (Side::Value, Side::Value) => {
-                let owned = |used| (self.owner, used);
-                let (left, right) =
-                    constant::compared_operands(owned(left), owned(right), &self.scope)?;
+                // EXPR-9, GEN-13: a constant beside a parameter is read as a
+                // value of the parameter's type, as the check of the clause
+                // reads it. Two parameters have their own types.
+                let (of_left, of_right) = match (self.parameter(left), self.parameter(right)) {
+                    (Some(ty), None) => (None, self.expected(right, ty, relation)?),
+                    (None, Some(ty)) => (self.expected(left, ty, relation)?, None),
+                    _ => (None, None),
+                };
+                let (left, right) = constant::compared_operands(
+                    ((self.owner, left), of_left),
+                    ((self.owner, right), of_right),
+                    &self.scope,
+                )?;
                 (Operand::Value(left), Operand::Value(right))
             }
             // TYPE-18: a value that describes a type, beside a type.
@@ -252,6 +273,50 @@ impl Reader<'_> {
             // GEN-13a: a comparison settles no kind beside one that is open.
             (one, other) => (self.alone(one, left)?, self.alone(other, right)?),
         })
+    }
+
+    /// The type of the generic value parameter that `used` alone names.
+    fn parameter(&self, used: Use) -> Option<&Type> {
+        let used = ungrouped(self.body, used);
+        let Term::Ref(NameKey::Lexical(_)) = self.body.term(used.term) else {
+            return None;
+        };
+        let Binding::Local {
+            at,
+            kind: LocalKind::GenericParameter,
+        } = self.scope.program.binding_of(self.owner, used)?
+        else {
+            return None;
+        };
+        let parameter = self.generics.iter().find(|each| each.at == *at)?;
+        match &parameter.kind {
+            GenericKind::Value(ty) => Some(ty),
+            _ => None,
+        }
+    }
+
+    /// The type to read the constant `used` with, which `relation` compares
+    /// with a parameter of the type `ty`: `Some(None)` where only a call tells
+    /// it. `None` where the constant is in error beside that parameter, or
+    /// where the call tells what it is.
+    fn expected<'t>(
+        &self,
+        used: Use,
+        ty: &'t Type,
+        relation: Relation,
+    ) -> Option<Option<&'t Type>> {
+        if *ty == Type::Unknown || names_parameter(ty) {
+            // EXPR-9: brackets are a list, a set or a dictionary by the type
+            // that the call gives the parameter.
+            let brackets = constant::contains_aggregate(self.body, used, Aggregate::Sequence);
+            return (!brackets).then_some(None);
+        }
+        let read = constant::typed((self.owner, used), Some(ty), &self.scope).ok()?;
+        let taken = relation == Relation::Equality && super::equal_without_fit(ty, read.ty());
+        if !taken {
+            constant::fit(read, Some(ty), self.scope.program).ok()?;
+        }
+        Some(Some(ty))
     }
 
     /// The operand `used`, which is `side`, read with nothing beside it.

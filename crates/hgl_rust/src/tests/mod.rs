@@ -724,6 +724,22 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
     );
 }
 
+/// TIME-9: the refusal of a question of a part carries its name in the catalogue too. Those
+/// of a test body are in `traces::what_no_trace_takes_is_named`, and those of a capability
+/// in `sources::the_other_sources_are_named`.
+#[test]
+fn a_part_refusal_carries_its_name() {
+    let said = refusals(
+        "module m
+fn asked(poke: i64, xs: list<i64, 2>) -> bool {
+    when modified(poke) { return valid(xs[poke]) }
+}
+",
+    );
+    let text = "3: a question of a part at a computed index";
+    assert_eq!(said, [(Some("PART_INDEX_QUESTION"), text.to_owned())]);
+}
+
 /// TIME-5, TIME-8, TYPE-10: a refusal of an expression of a node carries its name in the
 /// catalogue, with and without a detail in its text.
 #[test]
