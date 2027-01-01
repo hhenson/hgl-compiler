@@ -55,6 +55,8 @@ missing or of any length, and are totalled too.
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
   supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
+- `offered_total` sums the distinct batch sizes in a set in any order
+  ([RED-4](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).

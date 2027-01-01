@@ -133,20 +133,20 @@ impl KeyedMap {
     }
 }
 
-/// A growing-list ordered fold over a child graph (RED-5).
+/// A left-grouped fold over a child graph (RED-3, RED-4, RED-5).
 #[derive(Clone, Debug)]
 pub struct Reduction {
     /// The reduction call.
     pub at: Location,
-    /// The list to visit.
+    /// The list or set to visit.
     pub list: Parent,
     /// The initial accumulator, including any TYPE-14 view.
     pub seed: Option<Parent>,
-    /// RED-3: use position zero as the first accumulator on a nonempty list.
+    /// RED-3, RED-4: start from the first member of a nonempty collection.
     pub tree: bool,
     /// RED-2: publish gaps as null before applying the step guard.
     pub gaps_as_null: bool,
-    /// The type of one list member.
+    /// The type of one member.
     pub member: Type,
     /// Enclosing inputs after the accumulator and member (FN-14).
     pub captures: Vec<Binding>,
@@ -396,12 +396,18 @@ impl Builder<'_, '_> {
         let accumulator = &bound[0].value.ty;
         let member = bound[1].value.ty.clone();
         let items = fold.items;
+        // RED-6: the set identity can be nullable even when the member is not.
+        let set = matches!(arguments[items].value.ty.omission_removed(), Type::Set(_));
         let mut supply = |i: usize| {
             let v = &arguments[i].value;
             self.parent(
                 i,
                 v,
-                Some(if i == items { &v.ty } else { accumulator }),
+                Some(if i == items || set {
+                    &v.ty
+                } else {
+                    accumulator
+                }),
                 held,
                 i != items && fold.seed_widened,
             )
