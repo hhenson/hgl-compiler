@@ -4,6 +4,17 @@ module demo.map_boundaries
 fn echo(member: i64) -> i64 => member
 fn echoed(items: list<i64>) -> list<i64> => map(echo, items)
 
+# FN-17, GEN-34 (#1466): the arguments give the callback its input types, by
+# position, by key and beside a whole argument.
+fn raised(items: list<i64, 2>) -> list<i64, 2> => map(fn(x) => x + 1, items)
+fn raised_by(items: dict<str, i64>, step: i64) -> dict<str, i64> =>
+    map(fn(x, by) => x + by, items, step)
+
+test unwritten_inputs {
+    assert eval raised(items: [[1, 2], [3, 4]]) == [[2, 3], [4, 5]]
+    assert eval raised_by(items: [{"a": 1, "b": 2}], step: [10]) == [{"a": 11, "b": 12}]
+}
+
 # MAP-2, MAP-6, MAP-7, MAP-9: the shortest split changes. A position
 # entering the join reads the held values of both longer lists.
 fn score(key: i64, x: i64, scale: i64, y: i64, z: i64) -> i64 =>
