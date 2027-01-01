@@ -1,5 +1,7 @@
 module sheet.failures
 
+use sheet.unmatched_switch::{case_price}
+
 errors { "lots.negative", "lots\u{0}zero", "node.no_activation" }
 
 # FN-20, ERR-16, TST-10: the zero byte is part of the code.
@@ -126,6 +128,16 @@ fn last_entry(value: i64, prices: dict<str, i64>, key: str) -> i64 {
 fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
     let seen = capture{restart: false}(entry_price, value, prices, key)
     return code_seen(seen.error)
+}
+
+# ERR-8, CTRL-6: a switch that matches no case ticks `seen.error` too.
+fn case_code(key: i64, price: i64) -> str {
+    let seen = capture{restart: false}(case_price, key, price)
+    return code_seen(seen.error)
+}
+
+test an_unmatched_switch_is_captured {
+    assert eval case_code(key: [1, 2, _], price: [7, _, 8]) == [_, "switch.unmatched", _]
 }
 
 fn starts(value: i64) -> i64 {
