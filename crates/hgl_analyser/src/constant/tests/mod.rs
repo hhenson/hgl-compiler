@@ -1,5 +1,6 @@
 //! Tests for how constants are read, combined and compared.
 
+use super::scalars::{divided_duration, scaled_duration};
 use super::*;
 use crate::hir::{CalendarDate, ClockTime, Temporal};
 use crate::type_facts::{from_instant, same_temporal};

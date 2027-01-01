@@ -238,7 +238,7 @@ fn signed_quotient(negative: bool, numerator: u128, denominator: u128) -> Option
 /// one out of range, and for a NaN or an infinity, which is out of range
 /// too. Worked out as the runtime library works it out
 /// (`runtime/hgraph/src/temporal.cpp`).
-fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
+pub(super) fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
     if !factor.is_finite() {
         return None;
     }
@@ -264,7 +264,7 @@ fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
 /// [`scaled_duration`]'s is. `None` for a zero divisor, which fails
 /// (NUM-12), for a NaN or an infinity, and for a quotient out of range
 /// (OPS-10).
-fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
+pub(super) fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
     if !divisor.is_finite() || divisor == 0.0 {
         return None;
     }
