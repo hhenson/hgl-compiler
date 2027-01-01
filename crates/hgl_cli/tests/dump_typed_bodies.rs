@@ -87,7 +87,9 @@ fn the_dump_refuses_what_the_check_refuses() {
             let output = hgl(&[&[command, example.as_str()], limit].concat());
             let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
             assert_eq!(output.status.code(), Some(status), "{command}: {stderr}");
-            let refused = stderr.matches("admission.graph_unmade").count();
+            let refused = stderr
+                .matches("error[phase/admission.graph_unmade]")
+                .count();
             assert_eq!(refused, usize::from(status == 1), "{command}: {stderr}");
             assert!(!stdout.contains("graph_unmade"), "{command}");
         }

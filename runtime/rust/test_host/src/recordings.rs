@@ -13,7 +13,8 @@ use hgl_engine::types::Str;
 use hgl_engine::{CapturedError, Fault, Place, Time};
 use hgl_value_rules::temporal::{DateTime, Duration};
 
-use super::{Expected, Recorded, TestFailure, TestResult};
+use super::assertions::{apart, settle};
+use super::{Expected, Recorded, TestResult, Within};
 
 /// The publications of the result of one run (CRUN-8).
 #[derive(Clone, Debug)]
@@ -35,39 +36,51 @@ impl<T: Recorded> Recording<T> {
 
     /// TST-4. Holds it to a trace written out.
     pub fn expect(&self, mut trace: Expected<'_, T::Cell>) -> TestResult {
+        let mut tolerance = trace.tolerance();
         let mut seen = self.cells.iter();
-        let mismatch = seen.find_map(|(time, value)| trace.compare(*time, value));
+        let mismatch = seen.find_map(|(time, value)| trace.compare(*time, value, &mut tolerance));
         trace.finish(mismatch)
     }
-}
 
-impl<T: Recorded + PartialEq> Recording<T> {
     /// TST-4, TST-16. Holds it to another recording, written to its right, by the
-    /// instant and the data of each publication. Neither start is taken off.
-    pub fn compare(&self, right: &Self, negated: bool) -> TestResult {
+    /// instant and the change of each publication, each number `within` the options. Neither
+    /// start is taken off.
+    pub fn compare(&self, right: &Self, negated: bool, within: Option<Within>) -> TestResult {
+        let within = within.as_ref();
+        Within::check(within)?;
+        let mut tolerance = Within::tolerance(within);
         let (mut ours, mut theirs) = (self.instants(), right.instants());
         let difference = loop {
-            let (left, right) = (ours.next(), theirs.next());
-            let times = [left, right].into_iter().flatten().map(|(time, _)| time);
+            let (ours, theirs) = (ours.next(), theirs.next());
+            let times = [ours, theirs].into_iter().flatten().map(|(time, _)| time);
             let Some(time) = times.min() else {
                 break None;
             };
-            let (left, right) = (at_time(left, time), at_time(right, time));
-            if left != right {
-                let text = |value: Option<&T>| value.map_or_else(|| "nothing".to_owned(), T::text);
-                break Some((time, text(left), text(right)));
+            let (ours, theirs) = (at_time(ours, time), at_time(theirs, time));
+            if let (Some(ours), Some(theirs)) = (ours, theirs)
+                && ours.agrees(theirs, &mut tolerance)
+            {
+                continue;
             }
+            // Two runs with one start have a common time.
+            let at = if self.start == right.start {
+                let after = Recorded::text(&Duration::from_micros(time - self.start));
+                format!("{after} from the start")
+            } else {
+                Recorded::text(&instant(time))
+            };
+            let text = |value: Option<&T>| value.map_or_else(|| "nothing".to_owned(), T::text);
+            let numbers = match within {
+                Some(_) => apart(&mut tolerance, false),
+                None => String::new(),
+            };
+            break Some(format!(
+                "the traces differ at {at}: the left one has {}, and the right one has {}{numbers}",
+                text(ours),
+                text(theirs)
+            ));
         };
-        match (negated, difference) {
-            (false, Some((time, left, right))) => {
-                let at = Recorded::text(&instant(time));
-                Err(TestFailure::Difference(format!(
-                    "the traces differ at {at}: the left one has {left}, and the right one has {right}"
-                )))
-            }
-            (true, None) => Err(TestFailure::Assertion("the two traces are the same".into())),
-            _ => Ok(()),
-        }
+        settle(negated, difference)
     }
 }
 

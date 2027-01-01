@@ -14,6 +14,7 @@
 //! key.
 
 pub mod catalogue;
+pub mod nearest;
 pub mod render;
 
 use std::collections::{HashMap, HashSet};
@@ -178,6 +179,113 @@ pub struct Related {
     pub message: String,
 }
 
+/// A name that nothing has, and where the one that was probably meant is
+/// looked for. A stage only says this much as it reports: many a report is
+/// made in a reading that is then taken back. The search waits until the
+/// reports are final ([`Diagnostics::settle_suggestions`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sought {
+    /// The name as written.
+    pub name: Box<str>,
+    /// What could stand in its place.
+    pub among: Among,
+}
+
+/// The names that could stand where an unknown one is written. A module or a
+/// declaration is given by its position in the analysed program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Among {
+    /// What is in scope at the report's place, of the kind the place takes.
+    Scope,
+    /// The modules a `use` can name.
+    Modules,
+    /// What a module exports.
+    Exports(usize),
+    /// The fields, members or properties of a declaration of a module.
+    Members(usize, usize),
+    /// The parameters, options or fields that a call can name.
+    Call(Box<CallNames>),
+    /// These few names.
+    Names {
+        /// What has them, as the note writes it: `` `date` ``.
+        of: String,
+        /// What each is: `a property`.
+        noun: &'static str,
+        /// The names.
+        names: Vec<String>,
+        /// The call that can write each once, if one does.
+        call: Option<CallSite>,
+    },
+}
+
+/// A call as written: the numbers of its owner and its term in the analysed
+/// program.
+pub type CallSite = (u32, u32);
+
+/// An argument of a call under a name that nothing has. It says where the
+/// call and the callee are, and copies no name of theirs: a program can have
+/// as many such calls as its callee has parameters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallNames {
+    /// The callee as the note writes it: `` `total` ``.
+    pub of: Box<str>,
+    /// The module and declaration of the callee. `None` for the one that the
+    /// callee's name is bound to.
+    pub callee: Option<(usize, usize)>,
+    /// The call, whose other arguments each take a name away.
+    pub call: CallSite,
+    /// Where the name is written.
+    pub section: Section,
+    /// The names that are taken and the number of arguments without one, where
+    /// they are not those that the call writes for the callee.
+    pub taken: Option<(Vec<String>, usize)>,
+    /// The names that the call's spreads give. `None` where the call has a
+    /// spread whose names are not known. `Arc` shares the one list between the
+    /// reports of the call.
+    pub forwarded: Option<Arc<[String]>>,
+}
+
+/// Where a call writes an argument's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    /// In the parentheses, or a struct's keyed braces.
+    Arguments,
+    /// In the braces before them.
+    Braces,
+    /// In the braces of an operator whose operands stand elsewhere: after its
+    /// symbol, or in a requirement.
+    Configuration,
+    /// In the braces of a service or an adaptor that is named and not called.
+    Options,
+    /// Among the arguments that reach a function given to the call.
+    Callback,
+    /// Among the inputs of a function type that an operator is given for.
+    Reference,
+}
+
+/// The name that was probably meant, before and after it is looked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Suggestion {
+    /// Still to be looked for.
+    Sought(Sought),
+    /// Found: this line is one of the report's notes.
+    Note(String),
+}
+
+/// A report's [`Suggestion`], if it has one. It is no part of what the report
+/// is: two readings that differ in it alone report one problem, and a list
+/// that holds the one holds the other.
+#[derive(Debug, Clone, Default)]
+pub struct Suggested(Option<Box<Suggestion>>);
+
+impl PartialEq for Suggested {
+    fn eq(&self, _: &Suggested) -> bool {
+        true
+    }
+}
+
+impl Eq for Suggested {}
+
 /// One reported problem.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -210,6 +318,8 @@ pub struct Diagnostic {
     /// Other places worth showing with the problem. They help a reader
     /// and are not what an `expect-error` annotation matches (TST-13).
     pub related: Vec<Related>,
+    /// Of a report of an unknown name: the one that was probably meant.
+    pub suggestion: Suggested,
 }
 
 impl Diagnostic {
@@ -234,6 +344,7 @@ impl Diagnostic {
             rule: None,
             notes: Vec::new(),
             related: Vec::new(),
+            suggestion: Suggested::default(),
         }
     }
 
@@ -274,6 +385,69 @@ impl Diagnostic {
             message: message.into(),
         });
         self
+    }
+
+    /// Says that `name`, which nothing has, may be a misspelling of one of
+    /// `among`. `None` leaves the report as it is.
+    pub fn seeking(mut self, name: &str, among: impl Into<Option<Among>>) -> Diagnostic {
+        self.suggestion = Suggested(among.into().map(|among| {
+            Box::new(Suggestion::Sought(Sought {
+                name: name.into(),
+                among,
+            }))
+        }));
+        self
+    }
+
+    /// The name still to be looked for, where there is one.
+    pub fn sought(&self) -> Option<&Sought> {
+        match self.suggestion.0.as_deref() {
+            Some(Suggestion::Sought(sought)) => Some(sought),
+            _ => None,
+        }
+    }
+
+    /// True where `other` reports the same problem in the same words,
+    /// whatever name each suggests.
+    pub fn same_report(&self, other: &Diagnostic) -> bool {
+        // Destructuring without `..` makes a new field a compile error until
+        // the comparison includes it.
+        let Diagnostic {
+            severity,
+            category,
+            code,
+            primary,
+            message,
+            unsupported_form,
+            unsupported_reason,
+            project_lacks_entry,
+            rule,
+            notes: _,
+            related,
+            suggestion: _,
+        } = self;
+        *primary == other.primary
+            && *code == other.code
+            && *severity == other.severity
+            && *category == other.category
+            && *message == other.message
+            && *unsupported_form == other.unsupported_form
+            && *unsupported_reason == other.unsupported_reason
+            && *project_lacks_entry == other.project_lacks_entry
+            && *rule == other.rule
+            && *related == other.related
+            && self.own_notes().eq(other.own_notes())
+    }
+
+    /// The notes, without the one that suggests a name.
+    fn own_notes(&self) -> impl Iterator<Item = &String> {
+        let suggested = match self.suggestion.0.as_deref() {
+            Some(Suggestion::Note(note)) => Some(note),
+            _ => None,
+        };
+        self.notes
+            .iter()
+            .filter(move |note| Some(*note) != suggested)
     }
 }
 
@@ -350,9 +524,10 @@ impl Diagnostics {
             .said
             .entry((diagnostic.primary, diagnostic.code.clone()))
             .or_default();
+        // A reading apart can have settled another suggestion, or none.
         let equal = alike
             .iter()
-            .position(|&index| self.items[index] == diagnostic);
+            .position(|&index| self.items[index].same_report(&diagnostic));
         #[cfg(test)]
         {
             self.compared += equal.map_or(alike.len(), |at| at + 1);
@@ -454,6 +629,54 @@ impl Diagnostics {
             }
         }
         removed
+    }
+
+    /// Says that the unknown names of `call`, among the diagnostics after the
+    /// first `from`, are of the declaration `callee`: of a struct that its
+    /// place names and the call does not, or of a pair the one that was chosen.
+    pub fn name_callee(&mut self, from: usize, call: CallSite, callee: (usize, usize)) {
+        for names in self.names_of(from, call) {
+            names.callee.get_or_insert(callee);
+        }
+    }
+
+    /// Says which names the spreads of `call` give, for its unknown names among
+    /// the diagnostics after the first `from`.
+    pub fn name_forwarded(&mut self, from: usize, call: CallSite, forwarded: Vec<String>) {
+        let forwarded: Arc<[String]> = forwarded.into();
+        for names in self.names_of(from, call) {
+            names.forwarded = Some(forwarded.clone());
+        }
+    }
+
+    /// The unknown names of `call` that the diagnostics after the first `from`
+    /// seek.
+    fn names_of(&mut self, from: usize, call: CallSite) -> impl Iterator<Item = &mut CallNames> {
+        self.items.iter_mut().skip(from).filter_map(move |item| {
+            let Some(Suggestion::Sought(sought)) = item.suggestion.0.as_deref_mut() else {
+                return None;
+            };
+            match &mut sought.among {
+                Among::Call(names) if names.call == call => Some(&mut **names),
+                _ => None,
+            }
+        })
+    }
+
+    /// Looks for each name still sought, and adds what `find` says of it to
+    /// the notes of its report. `find` is given the report's place.
+    pub fn settle_suggestions(
+        &mut self,
+        mut find: impl FnMut(Location, &Sought) -> Option<String>,
+    ) {
+        for item in &mut self.items {
+            let Some(sought) = item.sought() else {
+                continue;
+            };
+            let note = find(item.primary, sought);
+            item.notes.extend(note.clone());
+            item.suggestion = Suggested(note.map(|note| Box::new(Suggestion::Note(note))));
+        }
     }
 
     /// The diagnostics in the order they were reported.
@@ -794,6 +1017,39 @@ mod tests {
         assert!(!diagnostics.rejected_within(at(file, 3, 6)));
         assert!(!diagnostics.rejected_within(at(file, 0, 2)));
         assert!(!diagnostics.rejected_within(at(other, 0, 6)));
+    }
+
+    /// A suggestion is a note of its report, and two readings that differ in
+    /// it alone made one report.
+    #[test]
+    fn a_suggestion_settles_to_a_note_and_makes_no_other_report() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("a.hgl", "abc").unwrap();
+        let at = |start| sample(file, start, Severity::Error).with_note("help");
+        let plain = at(0);
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.emit(at(0).seeking("totl", Among::Scope));
+        diagnostics.emit(at(1).seeking("x", Among::Modules));
+        diagnostics.emit(at(2).seeking("x", None));
+        diagnostics.settle_suggestions(|at, sought| {
+            assert_eq!(at.span.start == 0, sought.among == Among::Scope);
+            (sought.among == Among::Scope).then(|| format!("not `{}`", sought.name))
+        });
+        let [found, unfound, unsought] = diagnostics.as_slice() else {
+            panic!("no report is added or lost");
+        };
+        assert_eq!(found.notes, ["help", "not `totl`"]);
+        assert!(found.sought().is_none());
+        assert!(*found != plain && found.same_report(&plain) && plain.same_report(found));
+        assert_eq!((unfound, unsought), (&at(1), &at(2)));
+        assert!(!found.same_report(&plain.clone().with_note("more")));
+        // Before it is settled it does not count either.
+        let pending = plain.clone().seeking("totl", Among::Scope);
+        assert_eq!(pending, plain);
+        assert_eq!(pending, plain.clone().seeking("totl", Among::Modules));
+        // A reading that found no name adds no second report.
+        assert!(!diagnostics.emit(plain.clone()));
+        assert!(diagnostics.emit(plain.with_note("more")));
     }
 
     #[test]

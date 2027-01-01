@@ -7,3 +7,7 @@ test demo.source_failures::order
 eval 13
 broke yield.non_increasing_time
 failed 13
+test demo.source_failures::place
+eval 19
+broke value.index_out_of_range
+failed 19
