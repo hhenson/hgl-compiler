@@ -205,3 +205,59 @@ fn a_saved_slice_bound_is_the_call_s() {
     let reader = "::hglrt::result_nullable<read_";
     assert_eq!(unit.matches(reader).count(), 1, "{unit}");
 }
+
+/// The key of each read node of `unit`, in the order written.
+fn read_keys(unit: &str) -> Vec<Option<&str>> {
+    unit.split("struct read_")
+        .skip(1)
+        .map(|node| {
+            keys(node.split("\n    };").next().unwrap_or(node))
+                .first()
+                .copied()
+        })
+        .collect()
+}
+
+/// FN-3, IDX-8, ERR-3, ERR-4, #5530: two equal reads of one connection that
+/// cannot fail have one key, and another property, tag or part has its own.
+#[test]
+fn equal_reads_that_cannot_fail_have_one_key() {
+    for (ty, (taken, first), (given, other)) in [
+        ("date", ("i64", "x.month"), ("i64", "x.day")),
+        (
+            "result<i64, error>",
+            ("bool", "is_ok(x)"),
+            ("bool", "is_err(x)"),
+        ),
+        ("error", ("str", "x.message"), ("str?", "x.code")),
+    ] {
+        let unit = keyed_unit(
+            &format!(
+                "module m\nfn seen(taken: {taken}) {{ when {{ debug_print(\"seen\") }} }}\n\
+                 fn told(taken: {given}) {{ when {{ debug_print(\"told\") }} }}\n\
+                 export fn twice(x: {ty}) {{\n    seen({first})\n    seen({first})\n    told({other})\n}}\n"
+            ),
+            first,
+        );
+        let read = read_keys(&unit);
+        assert_eq!(read.len(), 3, "{unit}");
+        assert!(read.iter().all(Option::is_some), "{unit}");
+        assert_eq!(read[0], read[1], "{unit}");
+        assert_ne!(read[0], read[2], "{unit}");
+        let wired = unit.matches("::hglrt::shared_node<read_").count();
+        assert_eq!(wired, 3, "{unit}");
+    }
+}
+
+/// ERR-12, ERR-17: a part read through a null context can fail, and keeps a
+/// node for each place.
+#[test]
+fn reads_that_can_fail_have_no_key() {
+    let unit = keyed_unit(
+        "module m\nfn seen(taken: str) { when { debug_print(\"seen\") } }\n\
+         export fn twice(x: error) {\n    seen(x.context.phase)\n    seen(x.context.phase)\n}\n",
+        "context",
+    );
+    assert_eq!(read_keys(&unit), [None, None], "{unit}");
+    assert_eq!(unit.matches("::hgraph::wire<read_").count(), 2, "{unit}");
+}
