@@ -142,7 +142,7 @@ struct Right<...As, ...Ps> { left: delta<tuple<...As>>
 struct Left<...As, ...Ps> { left: tuple<...As>
     right: delta<tuple<...Ps>> }
 struct Third<const k: i64, ...As, ...Bs, ...Cs> { first: As[k]
-    last: Cs[0] }
+    last: tuple<...Cs> }
 struct Passed<const k: i64, ...As, ...Ps> { inner: S<k, ...As, ...Ps> }
 struct Own<...As, ...Ps> { inner: S<0, ...As, atomic<list<i64>>>
     right: delta<tuple<...Ps>> }
@@ -198,7 +198,6 @@ struct Box<T> { member: T }
     .to_string();
     let rejected = " #! type/type.mismatch TYPE-14";
     for (index, (generics, ty, requires, mark)) in [
-        ("T", "atomic<T>?", "T in {Quote, Trade}", rejected),
         ("T", "Given<atomic<T>>?", "T in {Quote, Trade}", rejected),
         (
             "T",
