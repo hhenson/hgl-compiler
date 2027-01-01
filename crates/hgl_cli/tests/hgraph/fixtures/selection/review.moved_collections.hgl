@@ -1,6 +1,7 @@
 module review.moved_collections
 
-# eval-run: compiler, 6 tests: collection fields and branch-owned collections across a gap #3021 #5357
+# eval-run: compiler, 14 tests: collections a reader leaves or selects after a gap #3021 #5345 #5357
+# Each field follows a link of its own.
 # CTRL-13.2, TIME-10, TYPE-16i, END-7: a field that is a collection or a struct is
 # removed as a scalar is, where the reader held it and the next source has none.
 
@@ -43,6 +44,158 @@ test no_form_of_field_never_held_is_removed {
     assert eval forms(side: [true, false], a: [delta<Sheet>(step: 2)], b: [whole]) ==
         [(true, false), (true, false)]
     assert eval forms(side: [_, true], a: [whole], b: [_]) == [_, (true, false)]
+}
+
+# CTRL-13.2, CTRL-13.4 (#5345): one branch gives a connection made outside, and the
+# other makes its result, which holds no value as the reader moves to it.
+fn told(step: i64) -> list<i64> {
+    when {
+        if step == 0 { return [1] }
+        if step == 1 { return delta<list<i64>>(updated: {0: 5}) }
+    }
+}
+fn passed(values: list<i64>) -> list<i64> { when { return values } }
+fn sum_at(values: list<i64>) -> list<i64> { when all_valid(values) { return [values[0] * 10] } }
+
+fn by_switch(way: i64, values: list<i64>, late: list<i64>) -> list<i64> {
+    switch way {
+        case 0: { return values }
+        case 1: { return passed(values) }
+        case 2: { return sum_at(values) }
+        default: { return passed(late) }
+    }
+}
+fn told_by_switch(way: i64, step: i64, late: list<i64>) -> list<i64> => by_switch(way, told(step), late)
+fn by_if(side: bool, values: list<i64>) -> list<i64> => if side { values } else { sum_at(values) }
+fn by_capture(side: bool, values: list<i64>) -> list<i64> {
+    if side { return values }
+    let made = capture(sum_at, values)
+    return made.value
+}
+fn size_told(values: list<i64>) -> i64? {
+    when modified(values) { return delta_value(values).size_modified }
+}
+fn size_by_if(side: bool, values: list<i64>) -> i64? => size_told(by_if(side, values))
+
+test a_list_of_the_same_size_made_in_the_branch_has_no_size {
+    assert eval told_by_switch(way: [0, 1], step: [0, 1], late: [_]) ==
+        [[1], delta<list<i64>>(updated: {0: 5})]
+    assert eval size_by_if(side: [true, false], values: [[4]]) == [1, null]
+}
+
+test a_list_made_in_the_branch_drops_the_positions_left {
+    let short = delta<list<i64>>(updated: {0: 10}, removed: {1,}, size_modified: 1)
+    assert eval by_if(side: [true, false], values: [[1, 2]]) == [[1, 2], short]
+    assert eval by_capture(side: [true, false], values: [[1, 2]]) == [[1, 2], short]
+    # From a list that one branch made to one that the next makes.
+    assert eval by_switch(way: [1, 2], values: [[1, 2]], late: [_]) == [[1, 2], short]
+}
+
+# The controls: a first selection, and a result that comes in a later cycle, when the
+# reader holds nothing any more (CTRL-13.6).
+test a_list_made_in_the_branch_is_whole_where_nothing_was_held {
+    assert eval by_if(side: [false], values: [[1, 2]]) == [[10]]
+    assert eval by_switch(way: [0, 3, _], values: [[1, 2]], late: [_, _, [4]]) == [[1, 2], _, [4]]
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+fn first_half(pairs: dict<str, Pair>) -> dict<str, Pair> {
+    when { return delta<dict<str, Pair>>(updated: {"x": delta<Pair>(a: 2)}) }
+}
+fn book(side: bool, pairs: dict<str, Pair>) -> dict<str, Pair> => if side { pairs } else { first_half(pairs) }
+
+test an_entry_made_in_the_branch_drops_the_field_left {
+    let whole: dict<str, Pair> = {"x": Pair(a: 1, b: 2), "y": Pair(a: 3, b: 4)}
+    assert eval book(side: [true, false], pairs: [whole]) == [
+        whole,
+        delta<dict<str, Pair>>(updated: {"x": delta<Pair>(a: 2, removed: {"b",})}, removed: {"y",}),
+    ]
+}
+
+# CTRL-13.2, CTRL-13.4 (#5345): the source left behind clears a list in the cycle of
+# the move. The reader held each position of it until then.
+fn cleared_row(step: i64) -> list<list<i64>, 2> {
+    inject out
+    when {
+        if step == 0 { out = [[1, 2], [3, 4]] } else { invalidate(out[1]) }
+    }
+}
+fn rows(side: bool, step: i64, other: list<list<i64>, 2>) -> list<list<i64>, 2> =>
+    if side { cleared_row(step) } else { other }
+
+test a_list_cleared_as_the_reader_leaves_was_held {
+    let first = delta<list<i64>>(updated: {0: 1}, removed: {1,}, size_modified: 1)
+    assert eval rows(side: [true, false], step: [0, 1], other: [[[1], [2]]]) == [
+        [[1, 2], [3, 4]],
+        delta<list<list<i64>, 2>>(updated: {
+            0: first,
+            1: delta<list<i64>>(updated: {0: 2}, removed: {1,}, size_modified: 1),
+        }),
+    ]
+    # The size that it had is no news.
+    assert eval rows(side: [true, false], step: [0, 1], other: [[[1], [2, 5]]]) == [
+        [[1, 2], [3, 4]],
+        delta<list<list<i64>, 2>>(updated: {0: first, 1: delta<list<i64>>(updated: {0: 2, 1: 5})}),
+    ]
+}
+
+fn emptied_shelves(step: i64) -> dict<str, list<Pair>> {
+    when {
+        if step == 0 { return {"x": [Pair(a: 1, b: 2), Pair(a: 3, b: 4), Pair(a: 5, b: 6)]} }
+        return {:}
+    }
+}
+fn shelves(side: bool, step: i64, other: dict<str, list<Pair>>) -> dict<str, list<Pair>> =>
+    if side { emptied_shelves(step) } else { other }
+
+test a_list_in_an_entry_that_leaves_with_the_reader_was_held {
+    assert eval shelves(side: [true, false], step: [0, 1], other: [{"x": [Pair(a: 7, b: 8)]}]) == [
+        {"x": [Pair(a: 1, b: 2), Pair(a: 3, b: 4), Pair(a: 5, b: 6)]},
+        delta<dict<str, list<Pair>>>(updated: {
+            "x": delta<list<Pair>>(updated: {0: delta<Pair>(a: 7, b: 8)}, removed: {1, 2}, size_modified: 1),
+        }),
+    ]
+}
+
+# The same of what is in a list that is cleared, at any depth.
+fn cleared_lists(step: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if step == 0 { return [[1, 2], [3]] }
+        invalidate(out)
+    }
+}
+fn nested(side: bool, step: i64, other: list<list<i64>>) -> list<list<i64>> =>
+    if side { cleared_lists(step) } else { other }
+fn cleared_pairs(step: i64) -> list<Pair> {
+    inject out
+    when {
+        if step == 0 { return [Pair(a: 1, b: 2)] }
+        invalidate(out)
+    }
+}
+fn paired(side: bool, step: i64, other: list<Pair>) -> list<Pair> => if side { cleared_pairs(step) } else { other }
+
+test a_part_of_a_list_cleared_as_the_reader_leaves_was_held {
+    assert eval nested(side: [true, false], step: [0, 1], other: [[[7]]]) == [
+        [[1, 2], [3]],
+        delta<list<list<i64>>>(
+            updated: {0: delta<list<i64>>(updated: {0: 7}, removed: {1,}, size_modified: 1)},
+            removed: {1,},
+            size_modified: 1,
+        ),
+    ]
+}
+
+test a_field_in_a_list_cleared_as_the_reader_leaves_was_held {
+    let half = delta<list<Pair>>(updated: {0: delta<Pair>(a: 7)}, size_modified: 1)
+    assert eval paired(side: [true, false], step: [0, 1], other: [half]) == [
+        [Pair(a: 1, b: 2)],
+        delta<list<Pair>>(updated: {0: delta<Pair>(a: 7, removed: {"b",})}),
+    ]
 }
 
 # CTRL-13.6: the connection lost key 1 in the silent cycle.

@@ -107,13 +107,31 @@ bool is_set_or_dictionary(const hgraph::TSValueTypeMetaData* schema) {
     return schema->kind == hgraph::TSTypeKind::TSD || schema->kind == hgraph::TSTypeKind::TSS;
 }
 
+/// Whether `output`, which forwards, left another source in this cycle for one that
+/// held no value yet, and is of a form whose delta names what its reader lost. hgraph
+/// keeps the source left, and counts the move as no sample.
+bool left_for_an_unset_source(const hgraph::TSOutputView& output) {
+    const auto* schema = output.schema();
+    const auto kind = schema->kind;
+    if (kind != hgraph::TSTypeKind::TSS && kind != hgraph::TSTypeKind::TSD && kind != hgraph::TSTypeKind::TSL &&
+        kind != hgraph::TSTypeKind::TSB) {
+        return false;
+    }
+    const auto* link = hgraph::detail::target_link_storage(output.data_view());
+    return link != nullptr && !schema->contains_window() &&
+           link->structural_transition_time() == output.evaluation_time() &&
+           link->previous_target_output().bound() && !link->sampled_structural_transition();
+}
+
 /// Sample every endpoint `output` forwards to that holds a value. The sample is
 /// whole, also where the endpoint publishes a part of itself in this cycle.
 ///
 /// CTRL-13: "What the branch's child graph publishes as it starts is such a
 /// publication". An endpoint made in the selected branch of `selection` has
 /// published all it holds in this cycle, and passes that as its own tick: a
-/// window has its arrival (TYPE-11).
+/// window has its arrival (TYPE-11). That tick does not tell what the reader held
+/// of the source before it (CTRL-13.2, CTRL-13.4). So a collection that holds no
+/// window is sampled there too, where the reader had such a source.
 void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection, bool after_gap = false) {
     if (output.schema()->kind == hgraph::TSTypeKind::REF) {
         // TIME-10: a `ref` reader follows the designation, which a change of
@@ -142,9 +160,10 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
             if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {
                 note_link_held(*link, output.evaluation_time(), false);
             }
-        } else {
+        } else if (!left_for_an_unset_source(output)) {
             return;
         }
+        // A move recorded in this cycle survives the sample (CTRL-13.2, CTRL-13.4).
         static_cast<void>(output.resample_forwarding_target());
         return;
     }
