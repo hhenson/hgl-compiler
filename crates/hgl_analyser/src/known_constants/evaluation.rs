@@ -14,8 +14,7 @@ use super::{
 };
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
-    Argument, BinaryOperator, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value,
-    selected_case,
+    Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
 };
 use crate::instance_set::{Instance, whole_generics};
 use crate::program_tables::ConstInputFault;
@@ -174,6 +173,22 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// OPS-12: evaluate a selected compare_ and preserve an ERR-9 failure.
+    pub(crate) fn constant_outcome(
+        mut self,
+        calls: &'a dyn ValueCalls,
+        comparison: &Expr,
+    ) -> Evaluated<&'a str> {
+        self.frame = Some(Vec::new());
+        self.value_calls = Some(calls);
+        match self.comparison_outcome(comparison, INPUT_DEPTH, &[]) {
+            Ok(member) => Evaluated::Value(member),
+            Err(ConstInputFault::ReaderLimit) => Evaluated::ReaderLimit,
+            Err(ConstInputFault::Unread) if self.no_value => Evaluated::None,
+            Err(ConstInputFault::Unread | ConstInputFault::TextLimit) => Evaluated::Unsupported,
+        }
+    }
+
     /// UNIT-13: run one admitted typed expression. Consuming the reader
     /// keeps frame bindings and exhaustion local to this root.
     pub(super) fn evaluate(
@@ -305,15 +320,7 @@ impl<'a> Reader<'a> {
         };
         if let Some((operator, comparison)) = comparison_answer(self.program, expression) {
             let member = self.comparison_outcome(&comparison, depth, generics)?;
-            let value = match operator {
-                BinaryOperator::Equal => member == "equivalent",
-                BinaryOperator::NotEqual => member != "equivalent",
-                BinaryOperator::Less => member == "less",
-                BinaryOperator::LessEqual => matches!(member, "less" | "equivalent"),
-                BinaryOperator::Greater => member == "greater",
-                BinaryOperator::GreaterEqual => matches!(member, "greater" | "equivalent"),
-                _ => return Err(Unread),
-            };
+            let value = super::comparison_truth(operator, member).ok_or(Unread)?;
             return Ok(Expr {
                 kind: ExprKind::Literal(Value::Bool(value)),
                 ..expression.clone()

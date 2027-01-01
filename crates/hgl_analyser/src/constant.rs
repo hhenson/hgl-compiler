@@ -60,7 +60,7 @@
 
 use crate::substitution::Specialization;
 use easy_ext::ext;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -78,7 +78,7 @@ use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
-use crate::hir::{BinaryOperator, Temporal, TypePackArgument, UnaryOperator, Value};
+use crate::hir::{Answer, BinaryOperator, Temporal, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::{contains_query, from_civil_parts};
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
@@ -140,9 +140,47 @@ pub(crate) enum QueryType {
     Unresolved,
 }
 
-/// OPS-2: the typing pass supplies its scoped selection for a whole comparison.
-pub(crate) type CoreEquality =
-    fn(&Program, &Type, Option<crate::TestCandidateScope>, BinaryOperator) -> bool;
+/// OPS-2, OPS-12: the typing pass supplies scoped selection and evaluation.
+pub(crate) type CompareConstants = fn(
+    &Program,
+    &Type,
+    Option<crate::TestCandidateScope>,
+    BinaryOperator,
+    [&ConstantValue; 2],
+    &ComparisonSelections,
+) -> Comparison;
+
+/// A scoped selection reused by all positions of one structural comparison.
+pub(crate) enum ComparisonSelection {
+    /// Core structural equality compares each part.
+    Structural,
+    /// A selected compare_ candidate and the site of the comparison probe.
+    Selected(Answer, Location),
+}
+
+/// A cached answer, including an unsuccessful selection.
+pub(crate) type ComparisonEntry = (Type, BinaryOperator, Option<Rc<ComparisonSelection>>);
+
+/// Only selection is shared. Each pair evaluates with its own operands.
+#[derive(Default)]
+pub(crate) struct ComparisonSelections {
+    /// An isolated program for synthetic answers, created only on demand.
+    pub(crate) program: Rc<OnceCell<Program>>,
+    /// The answer for each operand type and operator in the caller's view.
+    pub(crate) answers: RefCell<Vec<ComparisonEntry>>,
+}
+
+/// The result of checking a constant comparison in its candidate scope.
+pub(crate) enum Comparison {
+    /// Core equality may compare the fields directly.
+    Structural,
+    /// The selected candidate returned a value.
+    Value(ConstantValue),
+    /// The selected candidate failed during evaluation (ERR-9).
+    Failed,
+    /// The selection or its value is still unknown.
+    Deferred,
+}
 
 /// What following the constants of modules keeps (UNIT-13: "The
 /// constant has that one value wherever it is read").
@@ -3765,7 +3803,8 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
     let compares = equality
         || matches!(
             operator,
-            BinaryOperator::Less
+            BinaryOperator::Compare
+                | BinaryOperator::Less
                 | BinaryOperator::LessEqual
                 | BinaryOperator::Greater
                 | BinaryOperator::GreaterEqual
@@ -4540,6 +4579,15 @@ pub(crate) fn combined(
     if needs_evaluation(left) || needs_evaluation(right) {
         return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
     }
+    // OPS-2: a constructor retains its type, so its comparison must wait
+    // for scoped selection even when all its fields are already known.
+    if operator.is_comparison()
+        && [left, right].into_iter().any(|operand| {
+            computed::copied_parts(operand).any(|part| matches!(part, V::Struct(..)))
+        })
+    {
+        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
+    }
     // NUM-5: "NaN is neither equal nor close to any value, including
     // itself", and core's comparisons are false for a NaN operand but
     // `!=`. A NaN is a constant, UNIT-13: "any two NaNs, `0.0 / 0.0`
@@ -5264,6 +5312,48 @@ fn constructed<'m>(
     Some(named.map(|(name, _)| name.as_str()))
 }
 
+/// Evaluate one already selected concrete compare_ before body publication.
+pub(crate) use computed::selected_comparison;
+pub(crate) use parts::struct_argument;
+
+/// Compare constructed or named values only after candidate selection.
+fn has_comparison_operand(value: &ConstantValue) -> bool {
+    computed::copied_parts(value).any(|part| {
+        matches!(
+            part,
+            ConstantValue::Named { .. } | ConstantValue::Struct(..)
+        )
+    })
+}
+
+/// OPS-12: settle a scoped read and retain errors for its required place.
+pub(crate) fn compared_read(
+    mut read: Typed,
+    program: &Program,
+    constants: &Constants,
+    select: CompareConstants,
+) -> Typed {
+    if !matches!(
+        read.value,
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
+    ) || !has_comparison_operand(&read.value)
+    {
+        return read;
+    }
+    let value = parts::read_out(&read.value, program, constants, Some(select));
+    if fails_when_given(&value, &|_| None) {
+        read.failed = true;
+        read.value = ConstantValue::Unevaluated;
+    } else {
+        let value = value.substituted(&|_| None);
+        if let ConstantValue::Member(MemberOf { of: Some(of), .. }) = &value {
+            read.ty = Some(enum_type(program, of.declared));
+        }
+        read.value = value;
+    }
+    read
+}
+
 /// GEN-8c: an operation on a named constant's field or entry can
 /// become concrete after substitution. Keep a direct read by name
 /// (UNIT-13), and retain failures for the argument diagnostic (ERR-9).
@@ -5271,12 +5361,12 @@ pub(crate) fn fold_instance_operation(
     value: ConstantValue,
     program: &Program,
     constants: &Constants,
-    select: Option<CoreEquality>,
+    select: Option<CompareConstants>,
 ) -> ConstantValue {
     if !matches!(
         value,
         ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-    ) || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
+    ) || !has_comparison_operand(&value)
     {
         return value;
     }
@@ -5315,7 +5405,7 @@ pub(crate) fn unvalued_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
-    select: Option<CoreEquality>,
+    select: Option<CompareConstants>,
 ) -> Option<Unvalued> {
     let placed = value.substituted(given);
     let repeated = || repeated_when_given(value, given, known, select).map(Unvalued::Repeats);
@@ -5360,7 +5450,7 @@ pub(crate) fn default_failure(
     default: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
-    select: Option<CoreEquality>,
+    select: Option<CompareConstants>,
 ) -> Option<NoDefault> {
     // GEN-2d, CTRL-10: a default can contain the same guarded failure
     // as an explicit argument. An undecided choice alone is no failure.
@@ -5382,7 +5472,7 @@ pub(crate) fn repeated_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
-    select: Option<CoreEquality>,
+    select: Option<CompareConstants>,
 ) -> Option<Repeated> {
     let within = |value: &ConstantValue| repeated_when_given(value, given, known, select);
     let read = |value: &ConstantValue| {

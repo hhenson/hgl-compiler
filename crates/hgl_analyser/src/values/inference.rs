@@ -514,8 +514,7 @@ impl<'a> Typer<'a> {
                 .then_some(Refused::Fails)
                 .or_else(|| self.not_constant(&read, value.view(), expected))
             {
-                let report = why.report(value.at(), &format!("`{}`", name.text));
-                self.results.diagnostics.emit(report);
+                self.report_named_failure(&value, expected, why, &format!("`{}`", name.text));
             }
             self.warn_constant_brackets(value.view(), expected);
             found[index] = Some(Argument::Constant(Constant {
@@ -1289,7 +1288,7 @@ impl<'a> Typer<'a> {
             &constant.value,
             &given,
             known,
-            Some(crate::values::part_equalities::core_equality),
+            Some(crate::values::part_equalities::compare_constants),
         )
     }
 
@@ -2023,7 +2022,35 @@ impl<'a> Typer<'a> {
                                 let ty = self.project_pack_pass_type(&ty, *at);
                                 Argument::Type(self.membership_type(ty))
                             }
-                            Argument::Constant(_) | Argument::NoResult => argument.clone(),
+                            Argument::Constant(constant) => {
+                                let read = crate::constant::compared_read(
+                                    crate::constant::Typed::of(constant.value.clone(), None),
+                                    self.env.program,
+                                    &self.constants,
+                                    super::part_equalities::compare_constants,
+                                );
+                                if read.evaluation_failed() {
+                                    faulty = true;
+                                    let place = format!("`{}`", generic.name);
+                                    self.results
+                                        .diagnostics
+                                        .emit(crate::constant::Refused::Fails.report(*at, &place));
+                                }
+                                let value = match (sources[position], &generic.kind) {
+                                    (Some(node), GenericKind::Value(expected)) => self
+                                        .normalize_struct_argument(
+                                            node,
+                                            read.value,
+                                            Some(expected),
+                                        ),
+                                    _ => read.value,
+                                };
+                                Argument::Constant(Constant {
+                                    text: constant.text.clone(),
+                                    value,
+                                })
+                            }
+                            Argument::NoResult => Argument::NoResult,
                         });
                     }
                     None
@@ -4950,7 +4977,7 @@ pub(super) fn defaulted_argument(
         .filter_map(|(&at, given)| Some((at, given.as_ref()?)))
         .collect();
     constant.value = typer.env.program.specialize_constant(
-        Some(crate::values::part_equalities::core_equality),
+        Some(crate::values::part_equalities::compare_constants),
         &typer.constants,
         &constant.value,
         &map,

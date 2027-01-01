@@ -1065,7 +1065,7 @@ impl Typer<'_> {
         let program = self.env.program;
         let known = !matches!(value, ConstantValue::Unknown)
             && crate::constant::worked_out(&program.specialize_constant(
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
                 &self.constants,
                 value,
                 given,
@@ -1162,7 +1162,7 @@ impl Typer<'_> {
                 &read.constant.value,
                 &given,
                 known,
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
             )
         });
         read.constant.value = read.constant.value.substituted(&given);
@@ -1235,7 +1235,7 @@ impl Typer<'_> {
                 .filter_map(|(at, given)| Some((at, given.as_ref()?)))
                 .collect();
             let value = program.specialize_constant(
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
                 &self.constants,
                 &read.constant.value,
                 &given,
@@ -1571,7 +1571,7 @@ impl Typer<'_> {
                 .and_then(|read| crate::constant::fit(read, None, program))
                 .map(|value| {
                     program.specialize_constant(
-                        Some(crate::values::part_equalities::core_equality),
+                        Some(crate::values::part_equalities::compare_constants),
                         &self.constants,
                         &value,
                         given,
@@ -1792,7 +1792,7 @@ impl ReadDefault {
                     &self.constant.value,
                     &given,
                     known,
-                    Some(crate::values::part_equalities::core_equality),
+                    Some(crate::values::part_equalities::compare_constants),
                 )
             })
             .or_else(|| self.left_out.then_some(NoDefault::LeftOut))

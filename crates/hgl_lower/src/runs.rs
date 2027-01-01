@@ -36,7 +36,7 @@ use hgl_analyser::{
 };
 use hgl_diagnostics::Location;
 
-use crate::calls::{LeftOut, changes, left_out, may_fail, runtime_arguments};
+use crate::calls::{LeftOut, changes_in_scope, left_out, may_fail, runtime_arguments};
 use crate::code::{
     Block, Calls, Lower, Pending, Reads, Returns, Statement as Action, StatementKind, Value, Values,
 };
@@ -1221,8 +1221,8 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
                 .collect()
         })
         .unwrap_or_default();
-    // EXPR-2, EXPR-13: where more than one part may fail, or one runs
-    // statements, each is held first, in order. An input that evaluates
+    // EXPR-2, EXPR-13, FN-15: hold each part in order if two may fail
+    // or one can change a later read. An input that evaluates
     // to a recording and may fail is held too.
     let entries = || config.iter().map(|entry| &entry.value);
     let failing = arguments
@@ -1232,16 +1232,16 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
         .chain(entries())
         .filter(|part| may_fail(part))
         .count();
+    let bounds = bounds(site, config, inherited)?;
     let sequenced = failing > 1
+        || bounds.sequenced
         || arguments.iter().any(|argument| {
             let value = &argument.value;
-            changes(value)
+            changes_in_scope(program, site.locals, value)
                 || (matches!(value.ty, Type::Trace { .. })
                     && !matches!(value.kind, ExprKind::Trace(_))
                     && may_fail(value))
-        })
-        || entries().any(changes);
-    let bounds = bounds(config, inherited)?;
+        });
     // CEVAL-1: "core's `replay` wired to each temporal input of the
     // target", each given its literal or recorded trace (CEVAL-2); with a
     // `const` argument held where the run is sequenced.
@@ -1379,9 +1379,14 @@ fn held(value: &Expr) -> Box<Ordinary> {
 
 /// The bounds `config`, an eval's entries, give its run, with each
 /// field none names read from `inherited` (RUN-6).
-fn bounds(config: &[ConfigEntry], inherited: Option<LocalId>) -> Result<Bounds, Unwritten> {
+fn bounds(
+    site: &Site,
+    config: &[ConfigEntry],
+    inherited: Option<LocalId>,
+) -> Result<Bounds, Unwritten> {
     let entries = || config.iter().map(|entry| &entry.value);
-    let sequenced = entries().filter(|value| may_fail(value)).count() > 1 || entries().any(changes);
+    let sequenced = entries().filter(|value| may_fail(value)).count() > 1
+        || entries().any(|value| changes_in_scope(site.program, site.locals, value));
     let mut given = Vec::new();
     for entry in config {
         // The analyser reports a field `RunConfig` does not have.

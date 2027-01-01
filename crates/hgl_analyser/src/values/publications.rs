@@ -77,6 +77,13 @@ impl Typer<'_> {
             self.with_position(Modes::NAMING, Some(source.at()), |typer| {
                 typer.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
             })
+        } else if self.reads_children() && self.requires_whole_admission(result) {
+            // TIME-1, TIME-7: a matching endpoint supplies its delta. A
+            // conversion or a nested operand still reads the whole value.
+            let relay = Some(std::rc::Rc::new((source.at(), result.clone())));
+            self.with_position(Modes::RELAY, relay, |typer| {
+                typer.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
+            })
         } else {
             self.read_source_with_fit(node, Some(&whole), ExpressionFit::Publication)
         };

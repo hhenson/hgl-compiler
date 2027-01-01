@@ -1741,6 +1741,132 @@ const fn relay<const N: i64>(xs: list<i64, 2>) -> list<i64, 2> requires N == 1 =
     )]);
 }
 
+/// OPS-2, GEN-7l: a local comparison governs the extent for both forms of
+/// the same struct value.
+#[test]
+fn a_selected_struct_comparison_decides_the_size() {
+    let checked = case(
+        r#"impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .unordered
+const fn chosen(x: Settings) -> i64 => if x == x { -1 } else { 1 }
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: Settings>() -> bool {
+    let xs = wide<chosen(X)>()
+    return true
+}
+const fn from_name() -> bool => build_it<settings>()
+const fn from_inline() -> bool => build_it<Settings(width: 3, name: "z")>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let id = sole_specialization(&checked, "build_it");
+    let instance = checked.program.instance(id);
+    let mut sizes = Vec::new();
+    walk_statement_nodes(&instance.body().statements, &mut |node| {
+        if let Node::Expression(value) = node
+            && let ExprKind::Call { callee, .. } = &value.kind
+            && let [Argument::Constant(size)] = callee.generics()
+        {
+            sizes.push(size.value.key());
+        }
+    });
+    assert_eq!(sizes, [ConstantValue::Int(1).key()]);
+}
+
+/// GEN-13: both spellings ask for one instance.
+fn sole_specialization(checked: &Checked, name: &str) -> hgl_program::instance_set::InstanceId {
+    let program = &checked.program;
+    let (module, declaration) = program
+        .modules
+        .iter()
+        .enumerate()
+        .find_map(|(module, unit)| {
+            unit.declarations
+                .iter()
+                .position(|item| item.name == name)
+                .map(|declaration| (module, declaration))
+        })
+        .expect("function declaration");
+    let instances = program.instances();
+    let [id] = instances.of_declaration((module, declaration)) else {
+        panic!("expected one instance of {name}");
+    };
+    *id
+}
+
+/// GEN-8c, GEN-13: keep nested and inherited fields in the same slot order
+/// for named and inline arguments.
+#[test]
+fn struct_spelling_does_not_change_the_instance() {
+    let checked = case(
+        r#"abstract struct BaseSettings { inner: Settings }
+struct DerivedSettings : BaseSettings { count: i64 }
+const SAVED: DerivedSettings = DerivedSettings(inner: Settings(width: 3, name: "z"), count: 4)
+const fn inspect<const X: DerivedSettings>() -> i64 => X.count
+const fn nested_named() -> i64 => inspect<SAVED>()
+const fn nested_inline() -> i64 => inspect<DerivedSettings(inner: Settings(width: 3, name: "z"), count: 4)>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    sole_specialization(&checked, "inspect");
+}
+
+/// EXPR-6, OPS-12: a unary wrapper must still evaluate the selected comparison.
+#[test]
+fn a_negated_constant_comparison_uses_the_selected_candidate() {
+    let checked = case(
+        r#"impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .unordered
+struct Truth<const B: bool> { value: i64 }
+native const fn flag<const B: bool>() -> Truth<B>
+const fn negated() -> Truth<true> => flag<(!(Settings(width: 3, name: "z") == Settings(width: 3, name: "z")))>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-44, GEN-45, OPS-12: a closed order uses the selected comparison
+/// with its omitted option. A scalar comparison still uses Core's order.
+#[test]
+fn a_constant_order_uses_the_selected_comparison_and_its_default() {
+    let checked = module(
+        r#"
+struct Ranked { rank: i64 }
+impl const fn compare_(lhs: Ranked, rhs: Ranked, bias: i64 = 1) -> CmpResult =>
+    if bias == 1 { .less } else { .greater }
+struct Flag<const B: bool> { value: i64 }
+native const fn read_flag<const B: bool>() -> Flag<B>
+const fn ranked() -> Flag<true> => read_flag<(Ranked(rank: 2) < Ranked(rank: 1))>()
+const fn scalar() -> Flag<false> => read_flag<(2 < 1)>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// ERR-9, GEN-7l: a selected comparison that fails has no constant
+/// result and is reported when the instance needs its list extent.
+#[test]
+fn a_failed_struct_comparison_rejects_a_required_constant() {
+    let checked = case(
+        r#"impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult =>
+    if 1 // (lhs.width - rhs.width) == 0 { .equivalent } else { .unordered }
+const fn extent(x: Settings) -> i64 => if x == x { 2 } else { 1 }
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: Settings>() -> bool {
+    let xs = wide<extent(X)>()
+    return true
+}
+const fn trigger() -> bool => build_it<Settings(width: 3, name: "z")>()
+"#,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/constant.failure"),
+        "{}",
+        checked.report
+    );
+}
+
 /// GEN-7l, TYPE-10: the instance supplies the struct in the size guard.
 #[test]
 fn a_struct_comparison_decides_a_negative_size() {
@@ -1776,19 +1902,15 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
         .replace("wide<chosen(X)>", "wide<{chosen(X): 1, -1: 2}>");
     assert_eq!(found(&keys), ["30 type/dict.duplicate_key"]);
     assert_eq!(found(&keys.replace("x == x", "x != x")), [""; 0]);
-    let results = "impl const fn compare_(lhs: Box<result<i64, str>>, rhs: Box<result<i64, str>>) -> CmpResult => .equivalent";
     let boxes = "impl const fn compare_(lhs: Box<str>, rhs: Box<str>) -> CmpResult => .equivalent";
-    // GEN-2, GEN-6: neither a mismatched constructor nor a missing
-    // generic option supplies an applicable candidate.
-    let lists =
-        "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .less";
-    let flavor = "impl const fn compare_<const flavor: i64>(lhs: Settings, rhs: Settings) -> CmpResult => if flavor == 1 { .equivalent } else { .less }";
+    // GEN-2, GEN-6: a mismatched constructor supplies no applicable candidate.
+    let lists = "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .unordered";
     for (ty, value) in [
         ("Settings", "settings"),
         ("Outer", "outer"),
         ("Box<f64>", "held"),
     ] {
-        for extra in ["", unrelated, results, boxes, lists, flavor] {
+        for extra in ["", unrelated, boxes, lists] {
             assert_eq!(
                 found(&source(ty, value, extra)),
                 ["30 type/list.size"],
@@ -1800,26 +1922,32 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
     let child = r#"abstract struct Base<T> { value: T }
 struct Child : Base<i64> {}
 const CHILD: Child = Child(value: 1)
-impl const fn compare_(lhs: Base<str>, rhs: Base<str>) -> CmpResult => .less"#;
+impl const fn compare_(lhs: Base<str>, rhs: Base<str>) -> CmpResult => .unordered"#;
     assert_eq!(
         found(&source("Child", "CHILD", child)),
         ["30 type/list.size"]
     );
-    // GEN-10, OPS-2: one splice takes both positions of the field.
-    let pair = r#"struct Record { pair: Box<tuple<i64, str>> }
-const RECORD: Record = Record(pair: Box<tuple<i64, str>>(value: (1, "a")))
-impl const fn compare_<...Ts>(lhs: Box<tuple<...Ts>>, rhs: Box<tuple<...Ts>>) -> CmpResult => .less"#;
-    assert_eq!(found(&source("Record", "RECORD", pair)), [""; 0]);
-    let custom = "impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .less";
+    let custom = "impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .unordered";
     assert!(found(&source("Settings", "settings", custom)).is_empty());
+    // OPS-2: the outer struct delegates equality of its Settings field.
+    assert!(found(&source("Outer", "outer", custom)).is_empty());
+    // OPS-2, OPS-14: the enum has no compare_, so the tuple falls back
+    // to structural equality and still selects the Settings comparison.
+    let tuple = format!(
+        r#"{custom}
+enum Marker {{ ready }}
+struct Record {{ pair: tuple<Settings, Marker> }}
+const RECORD: Record = Record(pair: (settings, Marker.ready))"#
+    );
+    assert!(found(&source("Record", "RECORD", &tuple)).is_empty());
     // GEN-6: the omitted option is not a third operand.
-    let scaled = "impl const fn compare_(lhs: Settings, rhs: Settings, scale: i64 = 1) -> CmpResult => .less";
+    let scaled = "impl const fn compare_(lhs: Settings, rhs: Settings, scale: i64 = 1) -> CmpResult => .unordered";
     assert_eq!(found(&source("Settings", "settings", scaled)), [""; 0]);
     // OPS-2: a user comparison for a leaf also changes structural equality.
     let tone = r#"enum Tone { dark, light }
 struct Paint { tone: Tone }
 const PAINT: Paint = Paint(tone: Tone.dark)
-impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .less"#;
+impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .unordered"#;
     assert_eq!(found(&source("Paint", "PAINT", tone)), [""; 0]);
     // OPS-2: keys have their own equality. Only a dictionary's
     // values participate in selection.

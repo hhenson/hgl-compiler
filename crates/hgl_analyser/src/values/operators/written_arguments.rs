@@ -389,8 +389,7 @@ impl<'a> Typer<'a> {
                     self.results.diagnostics.emit(report);
                 }
             } else if let Some(why) = self.not_constant(&read, node.view(), expected) {
-                let report = why.report(node.at(), &format!("`{}`", generic.name));
-                self.results.diagnostics.emit(report);
+                self.report_named_failure(node, expected, why, &format!("`{}`", generic.name));
             }
             found[index] = Some(Argument::Constant(Constant {
                 text: crate::values::operands::constant_text(node),

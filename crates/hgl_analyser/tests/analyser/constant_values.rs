@@ -3933,6 +3933,36 @@ fn operator_generic_set_duplicates_follow_the_selected_arm() {
     }
 }
 
+/// GEN-8c, GEN-7l, EXPR-2, EXPR-9, ERR-9: even a discarded argument
+/// evaluates its set. Report the repeated member once at the instance.
+#[test]
+fn discarded_sets_in_named_generic_arguments() {
+    for call in [
+        "measure(0, N: ignore({M, 1}))",
+        "measure{N: ignore({M, 1})}(0)",
+    ] {
+        for declaration in [
+            "const fn measure<const N: i64>(x: i64) -> i64 => x + N",
+            "operator measure<const N: i64>(x: i64) -> i64\n\
+             impl const fn measure<const N: i64>(x: i64) -> i64 => x + N",
+        ] {
+            let shared = format!(
+                "const fn ignore(x: set<i64>) -> i64 => 1\n{declaration}\n\
+                 const fn wrap<const M: i64>() -> i64 => {call}\n"
+            );
+            let line = shared.lines().count() + 2;
+            expect(
+                &format!("{shared}const fn ok_case() -> i64 => wrap<2>()\n"),
+                &[],
+            );
+            expect(
+                &format!("{shared}const fn bad_case() -> i64 => wrap<1>()\n"),
+                &[&format!("{line} set.duplicate_member")],
+            );
+        }
+    }
+}
+
 /// EXPR-9: each arm repeats a member for just one of the two values of M.
 fn check_generic_set_arms(bag: &str, call: &str) {
     let shared = format!("{bag}\nconst fn either<const N: i64, const M: i64>() -> i64 => {call}\n");

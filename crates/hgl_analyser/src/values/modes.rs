@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use super::Typer;
 use crate::hir::Hook;
+use crate::types::Type;
 
 /// The declaration whose initializer is being read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,8 @@ impl CapturePlace {
 pub(super) struct Modes {
     /// GEN-8c: parts of a generic argument checked only for their types.
     skipped: Option<Rc<[Location]>>,
+    /// TIME-7: only the expression directly published can pass on an input.
+    relay: Option<Rc<(Location, Type)>>,
     /// In composition, temporal parameters are connections (FN-3).
     graph: bool,
     /// Value code selecting among all operator candidates (GEN-5, TST-3, UNIT-14).
@@ -144,6 +147,9 @@ pub(super) struct Position<T>(fn(&mut Modes) -> &mut T);
 
 /// The positions a reader can take for a time.
 impl Modes {
+    /// TIME-7: the publication site and the type of its target.
+    pub(super) const RELAY: Position<Option<Rc<(Location, Type)>>> =
+        Position(|modes| &mut modes.relay);
     /// CTRL-10, EXPR-6: subtrees skipped in the current generic argument.
     pub(super) const SKIPPED: Position<Option<Rc<[Location]>>> =
         Position(|modes| &mut modes.skipped);
@@ -211,6 +217,14 @@ impl Modes {
 
 /// What a reader asks of its modes.
 impl Modes {
+    /// TIME-7: no conversion takes place when an input is passed on.
+    pub(super) fn relays(&self, at: Location, input: &Type) -> bool {
+        self.relay.as_deref().is_some_and(|(site, place)| {
+            at == *site
+                && (input == place || matches!(place, Type::Nullable(inner) if input == &**inner))
+        })
+    }
+
     /// EXPR-9: an instance cannot introduce duplicates in skipped braces.
     pub(super) fn skipped(&self, at: Location) -> bool {
         self.skipped.as_deref().is_some_and(|parts| {

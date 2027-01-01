@@ -20,6 +20,7 @@
 //! depth. A type met again, as a struct that holds a list of itself, is
 //! recorded once.
 
+use crate::constant::{Comparison, ComparisonSelection, ComparisonSelections};
 use crate::hir::{
     self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
     ValueCategory,
@@ -27,20 +28,21 @@ use crate::hir::{
 use crate::layout_queries::LayoutChecks;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
+use std::rc::Rc;
 
 use crate::program::{CollectionComparison, Equality};
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
 use super::fit::whole;
-use super::{Env, Typer};
+use super::{ConstantExpressions, Env, Typer};
 
 /// Equality lookup for values whose boxing did not select a candidate.
 /// Reuses recorded answers and runs missing selections on a private copy
 /// so the solver can record parts without changing the analysed program.
 pub struct EqualityLookup<'p> {
     program: &'p Program,
-    isolated: std::cell::OnceCell<Program>,
+    isolated: Rc<std::cell::OnceCell<Program>>,
 }
 
 impl<'p> EqualityLookup<'p> {
@@ -48,7 +50,7 @@ impl<'p> EqualityLookup<'p> {
     pub fn new(program: &'p Program) -> Self {
         Self {
             program,
-            isolated: std::cell::OnceCell::new(),
+            isolated: Rc::default(),
         }
     }
 
@@ -111,13 +113,12 @@ impl<'p> EqualityLookup<'p> {
 /// GEN-7l, OPS-2, OPS-12: folding may use ordinary equality only when
 /// the caller selects core at every comparison reached from the root.
 /// Follow structural parts once, excluding set members and dictionary keys.
-pub(crate) fn core_equality(
-    program: &Program,
+fn core_equality(
+    lookup: &EqualityLookup<'_>,
     ty: &Type,
     scope: Option<TestCandidateScope>,
     operator: BinaryOperator,
 ) -> bool {
-    let lookup = EqualityLookup::new(program);
     if operator == BinaryOperator::NotEqual && !lookup.uses_complement(ty, scope) {
         return false;
     }
@@ -130,7 +131,7 @@ pub(crate) fn core_equality(
         if lookup.needs_equality_check(&part, scope) {
             return false;
         }
-        let selected = lookup.isolated.get().unwrap_or(program);
+        let selected = lookup.isolated.get().unwrap_or(lookup.program);
         match part_equality(selected, &part, scope) {
             PartEquality::Structural => pending.extend(parts(selected, &part)),
             PartEquality::Plain => {}
@@ -139,6 +140,173 @@ pub(crate) fn core_equality(
         seen.push(part);
     }
     true
+}
+
+/// OPS-12, GEN-7l: use the same scoped answers as ordinary comparisons.
+pub(crate) fn compare_constants(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+    operands: [&crate::ConstantValue; 2],
+    selections: &ComparisonSelections,
+) -> Comparison {
+    let lookup = EqualityLookup {
+        program,
+        isolated: Rc::clone(&selections.program),
+    };
+    let cached = selections
+        .answers
+        .borrow()
+        .iter()
+        .find(|(of, op, _)| of == ty && *op == operator)
+        .map(|(_, _, selected)| selected.clone());
+    let selected = cached.unwrap_or_else(|| {
+        let selected = select_comparison(&lookup, ty, scope, operator).map(Rc::new);
+        selections
+            .answers
+            .borrow_mut()
+            .push((ty.clone(), operator, selected.clone()));
+        selected
+    });
+    match selected.as_deref() {
+        Some(ComparisonSelection::Structural) => Comparison::Structural,
+        Some(ComparisonSelection::Selected(compare, at)) => evaluate_comparison(
+            lookup.private_program(),
+            (compare, *at),
+            ty,
+            scope,
+            operator,
+            operands,
+        )
+        .unwrap_or(Comparison::Deferred),
+        None => Comparison::Deferred,
+    }
+}
+
+/// Resolve the candidate once, before evaluating any operand pairs.
+fn select_comparison(
+    lookup: &EqualityLookup<'_>,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+) -> Option<ComparisonSelection> {
+    let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    if equality && core_equality(lookup, ty, scope, operator) {
+        return Some(ComparisonSelection::Structural);
+    }
+    let program = lookup.private_program();
+    let name = if operator == BinaryOperator::Compare {
+        "lt_"
+    } else {
+        operator.identity()
+    };
+    let asking = if equality {
+        complement(program)?
+    } else {
+        core_candidate(program, name, |kind| {
+            matches!(kind, DeclarationKind::Implementation(Role::Value, _))
+        })?
+    };
+    let unit = &program.modules[asking.0];
+    let declared = &unit.declarations[asking.1];
+    let readers = super::tables::BareReaders::new(program, unit);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let mut typer = readers.scoped_reader(declared, scope, &mut diagnostics);
+    if !equality
+        && operator != BinaryOperator::Compare
+        && !typer.selects_comparison(ty, asking, name)
+    {
+        return None;
+    }
+    let answer = typer.equality_answer(asking, ty);
+    let compare = if equality {
+        if matches!(&answer, Answer::Candidate { module, declaration, .. }
+            if structural_equality(program) == Some((*module, *declaration)))
+        {
+            return Some(ComparisonSelection::Structural);
+        }
+        let Answer::Candidate { requirements, .. } = &answer else {
+            return None;
+        };
+        let [compare] = requirements.as_slice() else {
+            return None;
+        };
+        compare
+    } else {
+        &answer
+    };
+    Some(ComparisonSelection::Selected(compare.clone(), declared.at))
+}
+
+/// Evaluate a pair with a previously selected comparison candidate.
+fn evaluate_comparison(
+    program: &Program,
+    (compare, at): (&Answer, Location),
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+    operator: BinaryOperator,
+    operands: [&crate::ConstantValue; 2],
+) -> Option<Comparison> {
+    use crate::known_constants::{Evaluated, Reader, comparison_call};
+    let [left, right] = operands.map(|value| {
+        Some(Expr::unsettled(
+            program.constant(value, ty, at)?,
+            ty.clone(),
+            at,
+        ))
+    });
+    let call = comparison_call(program, compare, [left?, right?], (scope, at))?;
+    let calls = super::pack_entries::GuardCalls(program);
+    let outcome = Reader::new(program).constant_outcome(&calls, &call);
+    let outcome = match outcome {
+        Evaluated::Value(member) => member.to_string(),
+        Evaluated::None => return Some(Comparison::Failed),
+        Evaluated::ReaderLimit => return None,
+        Evaluated::Unsupported => {
+            let Answer::Candidate {
+                operator,
+                module,
+                declaration,
+                generics,
+                ..
+            } = compare
+            else {
+                return None;
+            };
+            if !generics.is_empty() || Some(*module) == program.core() {
+                return None;
+            }
+            match crate::constant::selected_comparison(
+                program,
+                scope,
+                (*module, *declaration),
+                *operator,
+                ty,
+                operands,
+            ) {
+                Ok(crate::ConstantValue::Member(member)) => member.name,
+                Err(crate::constant::Fault::Failed) => return Some(Comparison::Failed),
+                _ => return None,
+            }
+        }
+    };
+    if operator == BinaryOperator::Compare {
+        let Type::Named {
+            module,
+            declaration,
+            ..
+        } = call.ty
+        else {
+            return None;
+        };
+        let member = crate::constant::enum_values(program, (module, declaration))?
+                .into_iter()
+                .find(|value| matches!(value, crate::ConstantValue::Member(member) if member.name == outcome))?;
+        return Some(Comparison::Value(member));
+    }
+    let value = crate::known_constants::comparison_truth(operator, &outcome)?;
+    Some(Comparison::Value(crate::ConstantValue::Bool(value)))
 }
 
 /// The equality of each part of a value.
