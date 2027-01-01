@@ -80,6 +80,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- The constant reader takes a child struct, written out or named, where its abstract parent is expected: in a field, a list element and a generic argument (UNIT-13, GEN-8, `constant_comparisons`, #5275).
 - Nominal identity by declaration and complete generic arguments, a value argument by its value (UNIT-13): `Scaled<1>` is `Scaled<1.00>`, and `Scaled<-0.0>` is not `Scaled<0.0>`; a parent is an abstract struct, listed once
 - Abstract constructors reject in value functions, graph composition and node hooks.
 - A nullable struct inside an atomic connection can widen to its nullable parent (TYPE-14, `dispatch`).
@@ -89,6 +90,7 @@ lowering: partial
 
 - Identifies declared abstract structs even without known descendants (TYPE-3, GEN-39f, tests in `tests/types.rs`) and gives a struct's field by member for a value of its type (`hgl_lower::types::inherited`, `field_of`).
 - Lowers a connection of `atomic<Child>` given where `atomic<Parent>` is expected as a `Wired::View` converting each whole publication (#2778).
+- The same view converts an `atomic<Child?>` connection to `atomic<Parent?>`, a null staying one (TYPE-14, #5275, SDK `demo.atomic_abstract`).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
