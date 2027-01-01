@@ -2248,12 +2248,13 @@ impl<'a> Typer<'a> {
         }
         // GEN-2b, item 4 (#5380): another argument may still decide the pack,
         // and where none does the null lacks its context here.
-        let undecided = takes == Takes::Parameters
+        // Only an input that waits for the graph instance can hold a pack back.
+        let pending = self.pending_packs((node, value), pattern, generics);
+        let undecided = (unsettled || !pending.is_empty())
+            && takes == Takes::Parameters
             && null_beside_typed_sibling((node, value), pattern, generics);
         if !undecided {
-            learned
-                .pending
-                .extend(self.pending_packs((node, value), pattern, generics));
+            learned.pending.extend(pending);
         }
         // GEN-2d.2: an instance-dependent value call can still supply a
         // generic value through its result type. Its fallback must not
