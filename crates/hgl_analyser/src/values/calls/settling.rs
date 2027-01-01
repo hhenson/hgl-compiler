@@ -927,12 +927,22 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-2b, EXPR-5, EXPR-9: reads each kept key or value again in the
-    /// settled type of its column. Returns whether any entry changed type.
+    /// settled type of its column. A connection that a dictionary with a
+    /// connected key reads stays as it is (EXPR-33, FN-12). Returns whether
+    /// any entry changed type.
     fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], key: &Type, value: &Type) -> bool {
         let mut changed = false;
+        let called = entries.iter().any(|(key, _)| self.composes(key));
         for (entry_key, entry_value) in entries {
-            changed |= self.replay_entry(entry_key, key, "a dictionary's key");
-            changed |= self.replay_entry(entry_value, value, "a dictionary's value");
+            for (entry, place, label) in [
+                (entry_key, key, "a dictionary's key"),
+                (entry_value, value, "a dictionary's value"),
+            ] {
+                if called && self.lifted_entry(entry, place) {
+                    continue;
+                }
+                changed |= self.replay_entry(entry, place, label);
+            }
         }
         changed
     }
