@@ -171,10 +171,10 @@ export fn opening_price(backup: bool, primary: f64, secondary: f64) -> ref f64 {
 # FN-16, TIME-10: readers follow the primary's price, and not the backup's.
 test the_opening_price_follows_its_venue {
     assert eval opening_price(
-        backup:    [ false,  true,     _],
-        primary:   [ 100.0,     _, 100.5],
-        secondary: [  99.0,  98.0,     _],
-    ) ==           [ 100.0,     _, 100.5]
+        backup:    [false, true,     _],
+        primary:   [100.0,    _, 100.5],
+        secondary: [ 99.0, 98.0,     _],
+    ) ==           [100.0,    _, 100.5]
 }
 ```
 
