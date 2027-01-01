@@ -707,11 +707,12 @@ fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
     assert_eq!(registers(library, "Trade_hgl"), 0, "{library}");
     let application = unit_of(&emitted, "mod-app");
     assert_eq!(registers(application, "Trade_hgl"), 1, "{application}");
+    // TST-1: a struct of a test has a C++ name of its own, by its number.
     let tests: usize = emitted
         .output
         .files
         .iter()
-        .map(|file| registers(&file.text, "Local"))
+        .map(|file| registers(&file.text, "test_type_"))
         .sum();
     assert_eq!(tests, 1);
 }

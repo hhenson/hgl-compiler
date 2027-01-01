@@ -104,19 +104,26 @@ pub(in crate::values) fn required(
     required_at(program, owner, Slot::Requires)
 }
 
+/// The generic parameters that a condition of a function or a struct can name.
+fn condition_parameters(
+    program: &Program,
+    (module, declaration): (usize, usize),
+) -> Option<&[GenericParameter]> {
+    match program.modules[module].details.get(declaration)? {
+        Detail::Callable(signature) => Some(&signature.generics),
+        Detail::Struct(read) => Some(&read.generics),
+        _ => None,
+    }
+}
+
 /// Read the generic parameters and predicate of a particular condition.
 pub(super) fn required_at(
     program: &Program,
     (module, declaration): (usize, usize),
     slot: Slot,
 ) -> Option<(&[GenericParameter], SourceUse)> {
-    let declared_in = &program.modules[module];
-    let parameters: &[GenericParameter] = match declared_in.details.get(declaration)? {
-        Detail::Callable(signature) => &signature.generics,
-        Detail::Struct(read) => &read.generics,
-        _ => return None,
-    };
-    let declared = &declared_in.declarations[declaration];
+    let parameters = condition_parameters(program, (module, declaration))?;
+    let declared = &program.modules[module].declarations[declaration];
     let condition = if slot == Slot::Requires {
         declared.written_condition(program)?
     } else {
@@ -225,7 +232,8 @@ pub(super) fn requires_holds(
     place: &Told,
 ) -> Option<bool> {
     let target = (module, declaration);
-    let (parameters, _) = required(program, target)?;
+    // GEN-45: an order condition can stand where there is no `requires`.
+    let parameters = condition_parameters(program, target)?;
     let declared_in = &program.modules[module];
     let declared = &declared_in.declarations[declaration];
     // GEN-10d: a struct's application writes its pack's types among the

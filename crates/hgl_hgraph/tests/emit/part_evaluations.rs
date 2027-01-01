@@ -267,19 +267,7 @@ fn a_native_borrows_a_part_of_the_result() {
             ),
         ] {
             let text = asking_source(ty, &body);
-            let emitted = super::emit_with(
-                &[
-                    (
-                        "peek.hgl",
-                        "module core part peeking\n\
-                         export native const fn peek<T>(input: endpoint<T>) -> bool\n",
-                    ),
-                    ("m.hgl", text.as_str()),
-                ],
-                &|name| name == "fn_peek" || hgl_hgraph::runtime::provides(name),
-            );
-            assert_eq!(emitted.reported, Vec::<String>::new(), "{part} of {ty}");
-            let unit = emitted.module_cpp("m");
+            let unit = peeking_unit(&text, &format!("{part} of {ty}"));
             assert!(
                 unit.contains(&format!("::hglrt::fn_peek({view}")),
                 "{part} of {ty}:\n{unit}"
@@ -291,6 +279,26 @@ fn a_native_borrows_a_part_of_the_result() {
             );
         }
     }
+}
+
+/// The C++ of the module `m` in `source`, which reports nothing: a program with a
+/// core native `peek` that borrows an endpoint, and a runtime that defines it. `case`
+/// names the case in a failure.
+#[track_caller]
+pub(super) fn peeking_unit(source: &str, case: &str) -> String {
+    let emitted = super::emit_with(
+        &[
+            (
+                "peek.hgl",
+                "module core part peeking\n\
+                 export native const fn peek<T>(input: endpoint<T>) -> bool\n",
+            ),
+            ("m.hgl", source),
+        ],
+        &|name| name == "fn_peek" || hgl_hgraph::runtime::provides(name),
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new(), "{case}");
+    emitted.module_cpp("m")
 }
 
 /// A program whose node of the result `ty` runs `body`.
