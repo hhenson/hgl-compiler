@@ -25,6 +25,7 @@ const fn boxed(x: i64) -> Box<i64> => Box<i64>(value: x)
 const fn opened(b: Box<i64>) -> i64 => b.value
 const fn house(x: f64) -> f64 => x * t::HOUSE.factor
 const fn groups(a: str, b: str) -> dict<str, set<str>> => {\"g\": {a, b}}
+const fn named(x: i64) -> tuple<i64, str> => (x, \"n\")
 const fn rows(x: i64) -> list<tuple<i64, list<i64>>> => [(x, [x, x + 1]), (0, [])]
 const fn last_of(xs: list<tuple<i64, list<i64>>>) -> i64 => xs[0][1][-1]
 const fn alike(a: delta<dict<i64, i64>>, b: delta<dict<i64, i64>>) -> bool => a == b
@@ -54,6 +55,7 @@ test values {
     assert t::rate(2.0) == t::HOUSE
     assert groups(\"a\", \"b\") == groups(\"b\", \"a\")
     assert !(groups(\"a\", \"b\") == groups(\"a\", \"a\"))
+    assert named(1) == (1, \"n\") && named(1) != named(2)
     assert rows(2) == rows(2)
     assert last_of(rows(2)) == 3
 }
@@ -67,9 +69,9 @@ test rows_of_a_node { assert eval climbed([1]) == [6] }
         made,
         "target hgl-rust\n\
          test m::values\npassed\n\
-         test m::wired\neval 42\ncell 0 3\ncell 1 4\nended\npassed\n\
-         test m::changes\neval 43\ncell 0 true\ncell 1 false\nended\npassed\n\
-         test m::rows_of_a_node\neval 44\ncell 0 6\nended\npassed\n"
+         test m::wired\neval 44\ncell 0 3\ncell 1 4\nended\npassed\n\
+         test m::changes\neval 45\ncell 0 true\ncell 1 false\nended\npassed\n\
+         test m::rows_of_a_node\neval 46\ncell 0 6\nended\npassed\n"
     );
 }
 

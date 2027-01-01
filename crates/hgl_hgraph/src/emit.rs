@@ -33,7 +33,8 @@
 //! `control` (`if`, `switch` and `for` over connections in a graph),
 //! `nullables` (a nullable scalar's temporal form), `structs` (a struct's,
 //! a tuple's and an atomic struct's), `keyed` (a set's and a
-//! dictionary's), `lists` (a list's);
+//! dictionary's), `lists` (a list's), `parts` (what one evaluation holds of a
+//! result with parts);
 //! `services` writes adaptors, calls of services and what a run opens
 //! for them; `lifecycle` writes a run's bounds for `tests` and `apps`. A construct
 //! lane adds its family as a module here and one entry in
@@ -79,6 +80,7 @@ mod natives;
 mod nodes;
 mod nullables;
 mod out_places;
+mod parts;
 pub(crate) mod provider;
 mod reasons;
 mod reduction;

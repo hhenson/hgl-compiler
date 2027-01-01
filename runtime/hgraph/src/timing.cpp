@@ -709,6 +709,14 @@ bool part_held_before(const hgraph::TSDataView& part, hgraph::DateTime now) {
                        now);
 }
 
+/// `detail::lost_its_value`: the cycle took a value from `part`, and the value was
+/// there before it. A part that its writer gave a first value and then cleared lost
+/// none (TIME-7, TYPE-16i).
+template <class View>
+bool lost_since_before(const View& part) {
+    return lost_part(part) && part_held_before(part.data_view(), part.evaluation_time());
+}
+
 /// What the reader held through `link`, which moved in the cycle, and whose
 /// source holds no value now. hgraph keeps the producer that the link left also
 /// where neither one has a value, and `sampled_move` does not tell of it then.
@@ -862,6 +870,9 @@ bool part_was_held(const hgraph::TSInputView& child) {
 }
 
 } // namespace
+
+bool detail::lost_its_value(const hgraph::TSInputView& part) { return lost_since_before(part); }
+bool detail::lost_its_value(const hgraph::TSOutputView& part) { return lost_since_before(part); }
 
 bool detail::entry_was_held(const hgraph::TSDataView& dictionary, std::size_t slot, hgraph::DateTime now) {
     if (!has_sized_entries(*dictionary.schema())) {

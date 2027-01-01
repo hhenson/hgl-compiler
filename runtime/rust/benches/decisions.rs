@@ -6,15 +6,52 @@
 #[path = "decisions/process.rs"]
 mod process;
 
+use std::collections::BTreeMap;
 use std::hint::black_box;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier, RwLock};
+use std::sync::{Arc, Barrier, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 #[path = "decisions/typed.rs"]
 mod typed;
+
+// Each entry with a REVISIT row in this run: how many, and the cases that
+// no recorded run of the same table had flagged. A static spares every
+// measurement function a parameter for it.
+static REVISIT: Mutex<BTreeMap<String, (usize, Vec<String>)>> = Mutex::new(BTreeMap::new());
+
+// `key` is the start of a printed row, the entry's id and then its case.
+fn note(key: &str, flag: &str, recorded: &[&str]) {
+    if flag != "REVISIT" {
+        return;
+    }
+    let (id, case) = key.trim_end().split_once(' ').unwrap();
+    let mut entries = REVISIT.lock().unwrap();
+    let (count, new) = entries.entry(id.to_owned()).or_default();
+    *count += 1;
+    if !recorded.iter().any(|row| row.contains("REVISIT")) {
+        new.push(case.to_owned());
+    }
+}
+
+fn summary() {
+    println!("Entries whose condition failed in this run. DECISIONS.md says when to act.");
+    let entries = REVISIT.lock().unwrap();
+    if entries.is_empty() {
+        println!("none");
+    }
+    for (id, (count, new)) in entries.iter() {
+        println!(
+            "{id} REVISIT rows: {count}, not recorded before: {}",
+            new.len()
+        );
+        for case in new {
+            println!("    {id} {case}");
+        }
+    }
+}
 
 fn time(rounds: usize, mut publish: impl FnMut(usize)) -> f64 {
     let start = Instant::now();
@@ -314,6 +351,7 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
     };
     if key.starts_with("D1-") || key.starts_with("D2-") {
         let mac = recorded(include_str!("decisions/macos-typed.txt"));
+        note(key, flag, &[mac]);
         println!("{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {mac}");
         return;
     }
@@ -329,6 +367,8 @@ fn compare(key: &str, prefer_copy: bool, mut measure: impl FnMut(bool) -> f64) {
         include_str!("decisions/linux-loaded.txt"),
     ]
     .map(recorded);
+    // The v1 runs flagged by another rule, so they do not count as recorded.
+    note(key, flag, &[mac, linux]);
     println!(
         "{key} {copy:.2} {other:.2} {pairs}/7 {flag}    {mac}    {linux}    {old_mac}    {old_linux}"
     );
@@ -405,4 +445,5 @@ fn main() {
             std::panic::resume_unwind(error);
         }
     });
+    summary();
 }

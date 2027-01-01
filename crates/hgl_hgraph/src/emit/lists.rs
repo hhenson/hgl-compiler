@@ -101,7 +101,8 @@ pub(super) fn fixed_list(ty: &Type) -> bool {
 /// list through the part's own form (TYPE-9; endpoints.h, `whole` and
 /// `publisher`): a scalar or an enum, which publishes whole, a nullable
 /// one, a window, a list of such parts, and a struct or a tuple whose form the
-/// `structs` family writes, a bundle (structs.h). The part's form is the
+/// `structs` family writes, a bundle (structs.h), or a nullable of one that
+/// the `nullables` family writes as `null_or`. The part's form is the
 /// dispatch point's to give, asked of its own family.
 fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
     match ty {
@@ -113,16 +114,30 @@ fn supported(emitter: &mut Emitter, ty: &Type) -> bool {
             kind: NamedKind::Enum | NamedKind::Native,
             ..
         } => true,
-        Type::Nullable(inner) => matches!(
-            **inner,
+        Type::Nullable(inner) => match **inner {
             Type::Scalar(_)
-                | Type::Error
-                | Type::Result { .. }
-                | Type::Named {
-                    kind: NamedKind::Enum | NamedKind::Native,
-                    ..
-                }
-        ),
+            | Type::Error
+            | Type::Result { .. }
+            | Type::Named {
+                kind: NamedKind::Enum | NamedKind::Native,
+                ..
+            } => true,
+            // TYPE-9, TYPE-14: `Quote?` is its struct's or tuple's own form
+            // beside a null mark, and each position keeps those children.
+            Type::Tuple(_)
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                // TIME-9a: that of an abstract struct is one endpoint held
+                // whole, `TS`, which no list position is written as yet.
+                let mark = format!("::{}::null_or<", runtime::NAMESPACE);
+                emitter
+                    .temporal_schema_of(ty)
+                    .is_some_and(|schema| schema.starts_with(&mark))
+            }
+            _ => false,
+        },
         Type::Tuple(_)
         | Type::Named {
             kind: NamedKind::Struct,

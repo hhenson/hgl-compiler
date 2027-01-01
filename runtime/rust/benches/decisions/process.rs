@@ -324,6 +324,7 @@ fn report(load: &str, size: usize, n: usize) {
         .lines()
         .find_map(|line| line.strip_prefix(&key))
         .expect("missing D4 measurement");
+    super::note(&key, flag, &[recorded]);
     println!("{key}{a} {b} {x} {y} {skipped} {wins}/3 {flag}    {recorded}");
 }
 

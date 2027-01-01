@@ -325,7 +325,10 @@ fn the_record_of_the_traces_is_hgraphs() {
 fn a_test_that_is_not_written_leaves_the_others_to_run() {
     let source = "module m\n\
         fn passed(x: i64) -> i64 => x\n\
-        fn more(x: i64) -> tuple<i64, i64> => if x > 1 { (x, 1) } else { (1, x) }\n\
+        fn recent(x: i64) -> rolling_window<i64, 3> { when { return x } }\n\
+        fn size(xs: rolling_window<i64, 3>) -> i64 { when { return len(xs) } }\n\
+        fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }\n\
+        fn more(x: i64) -> i64 => taken(x > 1, recent(x))\n\
         test runs { eval passed(x: [_, 7]) }\n\
         test waits { eval more(x: [1]) }\n\
         test also_runs { eval passed(x: [8]) }\n";
@@ -338,9 +341,9 @@ fn a_test_that_is_not_written_leaves_the_others_to_run() {
     assert_eq!(
         record,
         "target hgl-rust\n\
-         test m::runs\neval 4\ncell 1 7\nended\npassed\n\
+         test m::runs\neval 7\ncell 1 7\nended\npassed\n\
          test m::waits\nnot run\n\
-         test m::also_runs\neval 6\ncell 0 8\nended\npassed\n"
+         test m::also_runs\neval 9\ncell 0 8\nended\npassed\n"
     );
 }
 
