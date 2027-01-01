@@ -124,6 +124,10 @@ pub trait Moving: Stored + Sized {
     const SNAPSHOT: Option<fn(&Self, Time) -> Self> = None;
 }
 
+// Both are replaced whole.
+impl<T: Stored> Moving for Option<T> {}
+impl<T: 'static + Send + Sync + ?Sized> Moving for Box<T> {}
+
 /// Private copy of a mesh record field or dictionary entry. Record
 /// implementations preserve child stamps without opting into capture.
 pub(crate) trait SnapshotField {

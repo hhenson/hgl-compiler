@@ -802,6 +802,11 @@ fn a_native_candidate_takes_the_output_of_its_operators_type() {
         "native impl const fn bump(var value: endpoint<str>, by: i64)\n",
         "const fn lent(var target: endpoint<i64>) {}\n",
         "operator taken(var target: endpoint<i64>)\n",
+        // Line 6: the operator marks neither, so neither takes an output.
+        "operator kept<T>(value: T)\n",
+        "native impl const fn kept(var value: endpoint<i64>)\n",
+        "operator kept_integer(value: i64)\n",
+        "native impl const fn kept_integer(var value: endpoint<i64>)\n",
     ));
     assert_eq!(
         lines(&checked),
@@ -809,6 +814,8 @@ fn a_native_candidate_takes_the_output_of_its_operators_type() {
             "3 operator/impl.parameter",
             "4 type/endpoint.position",
             "5 type/endpoint.position",
+            "7 operator/impl.parameter",
+            "9 operator/impl.parameter",
         ],
         "{}",
         checked.report

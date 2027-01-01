@@ -25,7 +25,7 @@ use crate::hir::TypePackArgument;
 use crate::program::{Declaration, OperatorRef, Program, Role};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, GenericKind, GenericParameter,
-    NamedKind, Parameter, Scalar, Signature, Type,
+    NamedKind, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -96,6 +96,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 key_structs.record(program, operator, candidate.at);
             }
             if let Some(problem) = missing_modifier(public, signature)
+                .or_else(|| unmarked_output(public, signature))
                 .or_else(|| core_read(program, (index, candidate, signature), operator, declared))
             {
                 diagnostics.emit(problem);
@@ -634,6 +635,32 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
         })
 }
 
+/// GEN-6c.5: a `var` `endpoint<L>` stands only for a parameter that the
+/// operator marks `var`. For another it would bind a generic parameter of
+/// the operator to the endpoint, which none is bound to.
+fn unmarked_output(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
+    public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(candidate))
+        .find_map(|(parameter, slot)| {
+            let given = &candidate.parameters[slot?];
+            (!parameter.var && given.var && matches!(given.ty, Type::Endpoint(_))).then(|| {
+                error(
+                    Category::Operator,
+                    codes::IMPL_PARAMETER,
+                    given.at,
+                    format!(
+                        "parameter `{}` takes an output, and the operator does not mark it `var`",
+                        given.name
+                    ),
+                    "GEN-6",
+                )
+                .with_related(parameter.at, "the operator's parameter")
+            })
+        })
+}
+
 /// GEN-6c.5: "A native candidate may take a parameter its operator declares
 /// `var` of a type L as a `var` `endpoint<L>` ... L is then the payload's
 /// type, and no generic parameter is bound to an endpoint." The signature of
@@ -695,7 +722,7 @@ fn bound_parameters<'a>(
                 parameter,
             ),
             // GEN-22 reports a fixed parameter in a pack's place.
-            Unpaired::Pack(Input { parameter, given }) if parameter.pack.is_none() => (
+            Unpaired::Pack { parameter, given } if parameter.pack.is_none() => (
                 given.at,
                 format!(
                     "parameter `{}` must be no pack, as the operator's `{}` is none",
@@ -706,7 +733,10 @@ fn bound_parameters<'a>(
             _ => return None,
         };
         Some(Box::new(parameter_problem(
-            at, message, parameter, declared,
+            at,
+            message,
+            parameter.at,
+            declared,
         )))
     })
 }
@@ -811,7 +841,12 @@ fn compared_constraints(
     parameters: &mut ParameterTypes<'_>,
     read: &dyn Fn(&ParameterTypes<'_>) -> Constraints,
 ) -> Result<Constraints, Box<Diagnostic>> {
-    let (Input { parameter, given }, expected) = loop {
+    let (
+        Input {
+            parameter, given, ..
+        },
+        expected,
+    ) = loop {
         let constraints = read(parameters);
         parameters.limited.clone_from(&constraints.open);
         // A pack of the candidate is a sequence of its own, and so is a size of
@@ -847,7 +882,10 @@ fn compared_constraints(
         given.name, given.ty, parameter.name
     );
     Err(Box::new(parameter_problem(
-        given.at, message, parameter, declared,
+        given.at,
+        message,
+        parameter.at,
+        declared,
     )))
 }
 
@@ -855,7 +893,7 @@ fn compared_constraints(
 fn parameter_problem(
     at: Location,
     message: String,
-    parameter: &Parameter,
+    parameter: Location,
     declared: &Declaration,
 ) -> Diagnostic {
     error(
@@ -865,7 +903,7 @@ fn parameter_problem(
         message,
         "GEN-6",
     )
-    .with_related(parameter.at, "the operator's parameter")
+    .with_related(parameter, "the operator's parameter")
     .with_related(declared.at, "the operator's declaration")
 }
 

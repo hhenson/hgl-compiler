@@ -414,6 +414,17 @@ fn set_member(ty: &Type, key: &Type) -> Option<Type> {
     [member, whole].into_iter().find(|given| takes(ty, given))
 }
 
+/// MAP-2: whether a map splits `given` for a callback's parameter of type `ty`, so that
+/// each child has an entry of its own. A type that is still generic is not judged.
+pub(crate) fn splits(ty: &Type, given: &Type) -> bool {
+    !takes(ty, given)
+        && match given {
+            Type::Dict { value: entry, .. } | Type::List { element: entry, .. } => takes(ty, entry),
+            Type::Set(member) => set_member(ty, member).is_some(),
+            _ => false,
+        }
+}
+
 /// MAP-2, MAP-7: the inputs of an anonymous fixed-position callback.
 pub(crate) struct FixedInputs<'a> {
     /// The anonymous function supplied to core's map.
@@ -974,6 +985,28 @@ pub fn left_out_with_parameter<'p, 'a>(
     (parameter, omitted)
 }
 
+/// The default that the callable `owner` declares for parameter `index`.
+fn declared_default(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    index: usize,
+) -> Option<&DefaultExpr> {
+    let defaults = program.modules[module].defaults.get(declaration)?;
+    defaults.get(index)?.as_ref()
+}
+
+/// True where the default that the callable `owner` declares for parameter
+/// `index` names a generic parameter of `owner` (UNIT-8, GEN-2). It has a
+/// value only with the generic arguments of a call in place.
+pub fn default_names_generics(program: &Program, owner: (usize, usize), index: usize) -> bool {
+    let Some(Detail::Callable(signature)) = program.modules[owner.0].details.get(owner.1) else {
+        return false;
+    };
+    let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
+    declared_default(program, owner, index)
+        .is_some_and(|default| default.names_generic_parameter(&own))
+}
+
 /// UNIT-8: select the default against the parameter as taken at this call.
 fn default_for_parameter<'p>(
     program: &'p Program,
@@ -1007,13 +1040,9 @@ fn default_for_parameter<'p>(
             .then(|| DefaultValue::Specialized(Box::new(default)).taken_by(parameter))
             .map(LeftOut::Default);
     }
-    let default = callee.declaration().and_then(|(module, declaration)| {
-        program.modules[module]
-            .defaults
-            .get(declaration)
-            .and_then(|defaults| defaults.get(index))
-            .and_then(Option::as_ref)
-    });
+    let default = callee
+        .declaration()
+        .and_then(|owner| declared_default(program, owner, index));
     if let Some(default) = default {
         // UNIT-8, GEN-2: a default that names the owner's generic
         // parameters, `helper<T>()` or `Skip || x`, is taken with this
@@ -1021,15 +1050,9 @@ fn default_for_parameter<'p>(
         // (`specialize_parameter_default`) is placed without type packs, as
         // an operator default is; a pack type left open is still declined.
         let names_generics = || {
-            callee.declaration().is_some_and(|(module, declaration)| {
-                let Some(Detail::Callable(signature)) =
-                    program.modules[module].details.get(declaration)
-                else {
-                    return false;
-                };
-                let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
-                default.names_generic_parameter(&own)
-            })
+            callee
+                .declaration()
+                .is_some_and(|owner| default_names_generics(program, owner, index))
         };
         let given = DefaultInputs {
             generics: callee.generics(),

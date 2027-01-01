@@ -54,29 +54,19 @@ impl<'a> Typer<'a> {
         wanted: &Wanted,
         options: AdmissionOptions<'_>,
     ) -> Selection<'a> {
-        let values: Vec<_>;
-        let candidates = if candidates
-            .iter()
-            .any(|(.., signature)| takes_output(signature))
-        {
-            values = candidates
-                .iter()
-                .copied()
-                .filter(|(.., signature)| !takes_output(signature))
-                .collect();
-            values.as_slice()
-        } else {
-            candidates
+        // A requirement and a callback give no connection (GEN-16b.3, FN-17).
+        let lifting = !options.requirement_probe
+            && options.template_role.is_none()
+            && self.excludes_changing(candidates, given).is_some();
+        let excluded = |candidate: &Candidate<'a>| {
+            takes_output(candidate.2) || lifting && self.cannot_lift(candidate)
         };
         let eligible: Vec<_>;
-        let candidates = if !options.requirement_probe
-            && options.template_role.is_none()
-            && self.excludes_changing(candidates, given).is_some()
-        {
+        let candidates = if candidates.iter().any(excluded) {
             eligible = candidates
                 .iter()
                 .copied()
-                .filter(|candidate| !self.cannot_lift(candidate))
+                .filter(|candidate| !excluded(candidate))
                 .collect();
             eligible.as_slice()
         } else {
