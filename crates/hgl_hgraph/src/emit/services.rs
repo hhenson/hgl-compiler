@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use hgl_analyser::hir::{Bind, Body, Callee, Expr, ExprKind};
 use hgl_analyser::{DeclarationKind, Detail, InterfaceKind, Parameter, Program, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
+use hgl_lower::calls::{LeftOut, default_names_generics, left_out, runtime_arguments};
 use hgl_lower::instances::Instance;
 use hgl_lower::services::{
     AdaptorBody, BodyId, ChildKind, Delivery, ServicePlan, ServiceTypes, Sites,
@@ -101,9 +101,6 @@ pub(super) struct HeldOptions {
     /// True for a generic binding that nothing uses: no graph is given what
     /// it holds.
     unused: bool,
-    /// The bounds of a native adaptor's queues, once evaluated: each by its
-    /// name, as the C++ that gives it to the library.
-    pub(super) bounds: Option<BTreeMap<&'static str, String>>,
     options: Vec<HeldOption>,
 }
 
@@ -484,24 +481,29 @@ impl<'a> Emitter<'a> {
                 unused: graphs.is_empty(),
                 ..HeldOptions::default()
             };
+            let written = services.bind(program, self.module, binding)?;
+            let locals = program.modules[self.module].bind_bodies[binding.bind].as_ref()?;
+            // SVC-20, SVC-44: the bounds of a native adaptor's queues come
+            // before its own options, and are the same for each graph.
+            let bounds = match binding.native {
+                true => self.native_bounds(written, locals, held.constant(), &mut run),
+                false => String::new(),
+            };
             if held.unused {
-                let bind = services.bind(program, self.module, binding)?;
-                let locals = program.modules[self.module].bind_bodies[binding.bind].as_ref()?;
-                if binding.native {
-                    self.native_bounds(bind, locals, &mut held, &mut run);
-                }
-                self.bind_options(bind, None, locals, &mut held, &mut run)?;
+                self.bind_options(written, None, locals, &mut held, &mut run)?;
             }
             for graph in graphs {
                 let composed = &plan.graphs[graph];
-                let bind = match &composed.applied {
-                    Some(applied) => applied,
-                    None => services.bind(program, self.module, binding)?,
-                };
-                let locals = program.modules[self.module].bind_bodies[binding.bind].as_ref()?;
+                let bind = composed.applied.as_deref().unwrap_or(written);
                 if binding.native {
-                    let opened =
-                        self.serve_native(plan, graph, (bind, locals), &mut held, &mut run)?;
+                    let opened = self.serve_native(
+                        plan,
+                        graph,
+                        (bind, locals),
+                        &bounds,
+                        &mut held,
+                        &mut run,
+                    )?;
                     channels.insert(composed.serves.first()?.instance, opened);
                     continue;
                 }
@@ -649,8 +651,8 @@ impl<'a> Emitter<'a> {
     /// order of the adaptor's parameters.
     ///
     /// Of a binding that nothing uses it gives none, and leaves out an option
-    /// whose type or default names a generic parameter: nothing says what that
-    /// is.
+    /// whose type or default names a generic parameter. Such an option has a
+    /// value only in an instantiation, and there is none (SVC-11 item 10).
     pub(super) fn bind_options(
         &mut self,
         bind: &Bind,
@@ -732,7 +734,8 @@ impl<'a> Emitter<'a> {
             }
             let declared = instance.map_or(index, |instance| instance.original_parameter(index));
             if held.unused
-                && (!known_alone(&parameter.ty) || generic_default(program, bind.adaptor, declared))
+                && (!known_alone(&parameter.ty)
+                    || default_names_generics(program, bind.adaptor, declared))
             {
                 continue;
             }
@@ -832,19 +835,6 @@ fn known_alone(ty: &Type) -> bool {
         &|constant| constant.value.key().is_none(),
     );
     !open && !matches!(ty.omission_removed(), Type::Function(_))
-}
-
-/// True where the default of option `index` of `adaptor` names one of the
-/// adaptor's generic parameters, and so has no value without its argument.
-fn generic_default(program: &Program, (module, declaration): (usize, usize), index: usize) -> bool {
-    let owner = &program.modules[module];
-    let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
-        return false;
-    };
-    let own: Vec<Location> = signature.generics.iter().map(|one| one.at).collect();
-    let defaults = owner.defaults.get(declaration);
-    let default = defaults.and_then(|defaults| defaults.get(index)?.as_ref());
-    default.is_some_and(|default| default.names_generic_parameter(&own))
 }
 
 /// True where an option of the type `ty` is a buffer pool, `BufferPool` or

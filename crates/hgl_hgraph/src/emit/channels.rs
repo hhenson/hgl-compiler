@@ -205,13 +205,15 @@ impl Emitter<'_> {
 
     /// Has `run` open the instance of the channel that `bind`, of a native
     /// adaptor, serves in the graph `graph` of `plan` (SVC-30), and gives
-    /// the name of what the graph that calls it is given. `held` has what the
-    /// binding evaluated for an earlier graph.
+    /// the name of what the graph that calls it is given. `bounds` is
+    /// what [`Emitter::native_bounds`] gave for the binding, and `held` has
+    /// the options it evaluated for an earlier graph.
     pub(super) fn serve_native(
         &mut self,
         plan: &ServicePlan,
         graph: usize,
         (bind, written_in): (&Bind, &Body),
+        bounds: &str,
         held: &mut HeldOptions,
         run: &mut RunServices,
     ) -> Option<String> {
@@ -237,8 +239,6 @@ impl Emitter<'_> {
             run.options
                 .insert(usize::from(run.pools), (bind.at, declared));
         }
-        // SVC-20, SVC-44: the bounds, and then the adaptor's own options.
-        let settings = self.native_bounds(bind, written_in, held, run);
         let options = self.bind_options(bind, None, written_in, held, run)?;
 
         let served = composed.serves.first()?;
@@ -286,24 +286,21 @@ impl Emitter<'_> {
             names::string(adaptor),
             names::string(&channel),
             path,
-            settings,
+            bounds,
         ));
         Some(opened)
     }
 
     /// Holds the bounds that `bind`, of a native adaptor, writes for its
-    /// queues in the options of `run`, once for all its graphs (SVC-20,
-    /// SVC-44, SVC-11 item 4). Gives what sets them, `, .max_pending = ...`.
+    /// queues in the options of `run` (SVC-20, SVC-44), each declared with
+    /// `constant`. Gives what sets them, `, .max_pending = ...`.
     pub(super) fn native_bounds(
         &mut self,
         bind: &Bind,
         written_in: &Body,
-        held: &mut HeldOptions,
+        constant: &str,
         run: &mut RunServices,
     ) -> String {
-        if let Some(settings) = &held.bounds {
-            return settings.values().map(String::as_str).collect();
-        }
         let mut bounds = vec![
             ("max_pending", &bind.max_pending),
             ("max_status_pending", &bind.max_status_pending),
@@ -316,14 +313,11 @@ impl Emitter<'_> {
             let written = self.expression(&mut scope, value);
             let option = names::temporary("option", self.temporary());
             let mut lines = std::mem::take(&mut scope.before);
-            let constant = held.constant();
             lines.push(format!("{constant} ::hgraph::Int {option} = {written};"));
             run.options.push((bind.at, lines.join("\n")));
             settings.insert(name, format!(", .{name} = {option}"));
         }
-        let written = settings.values().map(String::as_str).collect();
-        held.bounds = Some(settings);
-        written
+        settings.into_values().collect()
     }
 
     /// What the graph `graph` of `plan` is given of each channel that its

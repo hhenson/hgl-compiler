@@ -151,7 +151,8 @@ fn plain(x: i64) -> i64 => x
 
 /// SVC-11 item 4: the options of a generic binding that nothing uses are
 /// evaluated once before the run, in order, which then composes nothing.
-/// One whose type or default names a generic parameter has no value there.
+/// One whose type or default names a generic parameter has a value only in an
+/// instantiation, and nothing makes one (SVC-11 item 10).
 #[test]
 fn an_unused_generic_binding_has_its_options_evaluated() {
     let text = written(&format!(
@@ -164,8 +165,8 @@ fn an_unused_generic_binding_has_its_options_evaluated() {
 }
 
 /// SVC-11 item 4, SVC-3b item 5: two graphs of one generic binding share its
-/// options, each evaluated once. One that names the generic parameter is held
-/// for each.
+/// options, each evaluated once. One whose default names the generic parameter
+/// is held for each.
 #[test]
 fn the_graphs_of_a_generic_binding_share_its_options() {
     let text = written(&format!(
@@ -1005,6 +1006,34 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
             ".wake, [] {",
         ],
     );
+}
+
+/// SVC-11 item 4, SVC-20, SVC-44: an open binding of a native adaptor that
+/// nothing uses has its bounds evaluated, one that can fail among them, and
+/// opens nothing. One that is used is not written yet (#3145).
+#[test]
+fn an_unused_generic_native_binding_has_its_bounds_evaluated() {
+    let wires = "module wires
+export channel batches<T>() -> dict<str, T>
+export native adaptor typed<T> serves batches<T>
+export const fn nothing() -> i64 => 0
+";
+    let live = "application live
+use wires as wires
+fn strategy() -> i64 => 1
+bind{max_status_pending: 6, max_pending: 10 // wires::nothing()} wires::typed
+run strategy()
+";
+    let files = [("wires.hgl", wires), ("m.hgl", live)];
+    let (told, output) = with_providers(&files, &hgl_hgraph::provider::no_provider);
+    assert_eq!(told, [""; 0]);
+    assert!(output.applications[0].blocked.is_none());
+    let files: Vec<&str> = output.files.iter().map(|file| file.text.as_str()).collect();
+    let text = files.join("\n");
+    let held = "[[maybe_unused]] const ::hgraph::Int option_";
+    in_order(&text, &[held, " = 6;", "nothing_hgl("]);
+    assert_eq!(text.matches(held).count(), 2, "{text}");
+    assert!(!text.contains("adaptors_;"), "{text}");
 }
 
 /// SVC-3, CSVC-30: the runtime can distinguish these two failure contexts.
