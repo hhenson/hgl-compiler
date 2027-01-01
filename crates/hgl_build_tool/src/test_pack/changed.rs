@@ -147,6 +147,12 @@ impl ChangedFile {
 
 type ChangedFiles = BTreeMap<PathBuf, ChangedFile>;
 
+/// Whether the tests under `path` are run for a change to them: those of the workspace's
+/// crates and of the engine (#5418).
+fn has_cases(path: &Path) -> bool {
+    path.starts_with("crates") || path.starts_with("runtime/rust")
+}
+
 fn changed_files(
     paths: &[u8],
     source: &Path,
@@ -156,7 +162,7 @@ fn changed_files(
     let paths = paths
         .split(|&byte| byte == 0)
         .map(|entry| Path::new(OsStr::from_bytes(entry)))
-        .filter(|path| path.starts_with("crates") && path.extension() == Some(OsStr::new("rs")));
+        .filter(|path| has_cases(path) && path.extension() == Some(OsStr::new("rs")));
     for path in paths {
         let source_path = source.join(path);
         let Ok(file) = source_path.canonicalize() else {
@@ -500,7 +506,9 @@ fn pack_cases_for_diff(
     let mut deferred_harnesses = Vec::new();
     let mut unexamined_harnesses = 0;
     for (index, program) in pack.programs.iter().enumerate() {
-        if files.is_empty() || program.kind == "doc" || !program.crate_dir.starts_with("crates") {
+        // A bench has a `main` of its own, which lists nothing.
+        let listed = !matches!(program.kind.as_str(), "doc" | "bench");
+        if files.is_empty() || !listed || !has_cases(&program.crate_dir) {
             continue;
         }
         if Instant::now() >= discovery_end {
@@ -848,6 +856,26 @@ mod tests {
         for (line, edited) in [(3, false), (4, true), (7, true), (8, false)] {
             assert_eq!(file.edits_function(&path, line)?, edited, "line {line}");
         }
+        Ok(())
+    }
+
+    /// The engine's tests are selected as those of `crates/` are (#5418).
+    #[test]
+    fn a_changed_test_of_the_engine_is_taken() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path();
+        for file in ["runtime/rust/src/a.rs", "runtime/hgraph/b.rs"] {
+            let file = source.join(file);
+            fs::create_dir_all(file.parent().expect("a folder"))?;
+            fs::write(file, "")?;
+        }
+        let paths = b"runtime/rust/src/a.rs\0runtime/rust/README.md\0runtime/hgraph/b.rs\0";
+        let files = changed_files(paths, source, |_| Ok(b"@@ -0,0 +1,2 @@\n".to_vec()))?;
+        let taken: Vec<_> = files.into_keys().collect();
+        assert_eq!(
+            taken,
+            [source.join("runtime/rust/src/a.rs").canonicalize()?]
+        );
         Ok(())
     }
 

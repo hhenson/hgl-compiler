@@ -233,7 +233,12 @@ the leaf. Even if the right operand rebinds the root, `Parts::Compound`
 uses the original parents (GEN-21e.3, EXPR-18). Both forms consume
 `SavedParents` innermost first (Core IDX-7). The printer holds each
 intermediate port once for both the read and the replacement.
-A dictionary or growing list write wires `hglrt::replaced_index` (GEN-21g).
+A place in a connection of a `T?` passes through `Position::Payload`.
+The write back, `hglrt::replaced_held`, puts the new T beside a null mark
+from a node, `KeptNull`: valid while the original holds a null and the new T
+has no value (GEN-21g.5).
+A dictionary or growing list write wires `hglrt::replaced_index` (GEN-21g),
+as does one at a live index of a fixed list.
 It remembers the previous selector so a move samples the original child
 at the old position even if that child was silent. The graph keeps the
 possible sources of each part for struct tests and casts (TIME-9a).
@@ -526,19 +531,16 @@ cycle due for either. `emit/channels.rs` writes what serves and calls it
 
 An ordinary value may choose one of several calls of a channel as the graph is
 built (CTRL-15). The graph then says all of them together (`CallSites`), and
-each `Call`, `Beside` and held child gives its place among them. Composing one
-makes it the call (SVC-13): its instance takes its form and its bound, what is
-sent beside its child is sent for it alone, and the node behind each member
-the body reads (`CallSites::member`) follows its instance. A second one fails
-the construction.
+each `Call` and held child gives its place among them. Composing one makes it
+the call (SVC-13): its instance takes its form and its bound, and the node
+behind each member the body reads (`CallSites::member`)
+follows its instance. A second one fails the construction.
 
 A call is two nodes with no edge between: one takes, on the wake, and one
-sends. So what is sent may depend on what is received (SVC-25). hgraph ranks
-a temporal child as one node after all it reads, which would close that
-cycle. So where an argument is made outside the child, lowering takes the
-send out (`services::beside`): the node that sends stands beside the child,
-ranked after it, and asks whether the call is live. The one that takes is
-what makes the call live, so it is kept where nothing reads the result.
+sends (SVC-25). In a temporal child both stand in the child, which hgraph
+ranks as one node after all it reads, as SVC-39 item 6 has it: lowering
+refuses a run that closes a cycle through one. The node that takes is what
+makes the call live, so it is kept where nothing reads the result.
 
 A cycle begins for every instance before the `stop` that a terminal `failed`
 asks of one is called: what that `stop` offers another channel joins the next
@@ -570,7 +572,6 @@ service is (`service_channels.h`). Its nodes:
 | --- | --- | --- |
 | `Take` | At the call | Marks the call live, and publishes what waits, in the form of the call (SVC-16) |
 | `Give` | At the call | Sends the argument where it is readable whole (CSVC-20) |
-| `GiveBeside` | Beside the child of the call | The same, for an argument made outside the child |
 | `Sent` | At the serving adaptor | What was sent last, which that adaptor reads (CSVC-33) |
 | `Arrive` | At the serving adaptor | Makes an arrival of each tick of what it assigns (CSVC-12) |
 | `ChannelClose` | After these | Has the call take one smallest step later, where it is live and something waits |
@@ -578,7 +579,7 @@ service is (`service_channels.h`). Its nodes:
 
 An adaptor's body is written once and bound at many paths, where a native
 adaptor or one of HGL may serve. So the code of a call does not say which: the
-library's `Call`, `Beside` and `receives` find the instance by its name as the
+library's `Call` and `receives` find the instance by its name as the
 graph is composed.
 
 ## The build driver
@@ -1397,7 +1398,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `key_sets.h` | Keys of a dictionary value, hgraph's temporal dictionary-membership projection, and lifecycle key joins for split dictionaries | SET-1, MAP-5, ERR-7 |
 | `key_forwards.h` | The nodes that copy a dictionary, or what holds one, to a result of a child graph's own and pass its keys on; `map_rows_split`, a map's split of a dictionary whose values hold dictionaries | SET-1, FN-9, MAP-2, MAP-8, MAP-10 |
 | `key_ticks.h` | `KeyTicks`, a connection that ticks as the keys of a dictionary in another change, at any depth, which a key with no value does with no other tick | SET-1 |
-| `made.h` | A connection made of connections: `made` of a struct or a tuple, `as_nullable`, which pairs the port of a struct, tuple or collection with a null mark that is never valid, `replaced_element` of a fixed list, `made_list`, `made_dictionary`; `left_out`, a default's constant or, where it is null, a connection that is never valid | TYPE-5, TYPE-14, UNIT-8, EXPR-8, EXPR-9, EXPR-15, EXPR-17 |
+| `made.h` | A connection made of connections: `made` of a struct or a tuple, `as_nullable`, which pairs the port of a struct, tuple or collection with a null mark that is never valid, `replaced_element` of a fixed list, `made_list`, `unsized_list`, a fixed list as the growing one a parameter declares, `made_dictionary`; `left_out`, a default's constant or, where it is null, a connection that is never valid | TYPE-5, TYPE-10, TYPE-14, UNIT-8, EXPR-8, EXPR-9, EXPR-15, EXPR-17 |
 | `given_children.h` | `Around`, a connection of the graph around the child of a map, `given_member`, the child's entry of it with the struct that every entry has, and `given_whole`, an argument given whole or captured | TIME-9a.1, CTRL-7 |
 | `ordered_reduce.h` | An ordered growing-list fold built from a required seed, a compiled combiner and a member-validity guard | RED-2, RED-5 |
 | `collections.h` | `set<K>`, `dict<K, V>`; `key_hash`, alike for keys that are `==` through `hash_of`; `entry_at`, `entry`, core's `get`; `set_delta`, `dict_delta`, a list's delta's properties as HGL's; `fields<S>`, `held_value`, `held_as`, `shared_held`, `parents<S>`, `inherits`; `enum_member`; the name, hash and text of sets, dictionaries, their deltas and structs (`value_form`) | TYPE-3, TYPE-5, TYPE-7, TYPE-8, TYPE-14, TYPE-16, EXPR-3, ERR-6, OPS-2 |
@@ -1414,7 +1415,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `control.h` | What a branch of an `if` or a `switch` over a connection wires where the language gives it nothing: `never`, a connection that never ticks, the branch of no `else`; `unmatched`, the branch of no `default`, which fails with `switch.unmatched` and the selector's value as it is selected; `selected_child_result`, a forwarding node that gives a child's result a terminal of its own; `selected_result`, `selected_results` and `branch_result`, the held result a reader outside gets once as a branch is selected, and a part of an inner one a branch gives (`src/control.cpp`) | CTRL-3, CTRL-6, CTRL-13, EXPR-7, FN-9 |
 | `service_ids.h` | `requestor_id` and `request_id`, with their name, hash, text and `convert<str>`: types that any declaration may name, so `hglrt.h` includes this header | CSVC-6, CSVC-14, CSVC-23 |
 | `services.h` | The services an adaptor of HGL serves (#1999), on ordinary nodes and without hgraph's service runtime: `services::Composing`, the run's set of instances; `open_feed`, `open_subscribe`, `open_request`, `open_publish`, told what crosses a feedback; `serve_feed`, `serve_subscribe`, `serve_request`; a call, `feed`, `subscribe`, `request`, `publish`, and `Feed`, `Subscribe`, `Request`, `Publish`, the same as what generated code calls a graph with; `holds`, which names the outermost child that holds a client, `holding`, which does so for the child that gives a port, and `Sink` with `holding_sink`, for a child with no result; `close`, which ranks an instance's nodes against its clients. A client in a child shares the run's object of the instance and gives the child no input or result. Only units that use a service include the header | SVC-3 to SVC-9, SVC-22 to SVC-24, SVC-50 to SVC-53, SVC-55, CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36, CSVC-43 to CSVC-47 |
-| `service_channels.h` | The channels an adaptor of HGL serves, on ordinary nodes: `open_channel`, `serve_channel` and `set_status` for the end that serves, and `Channel` and `send_beside`, which `channel_calls.h` calls, for the end that calls. Under `conflate` an instance holds the arrivals of the earlier cycles as one and that of this cycle beside it, as `receives` says the form of each call before the run. Of a scalar or an atomic the one is the last. The deltas of a structured result merge as they arrive (`Merging`, `arrivals.h`), so what is held grows with the parts they name and not with their number, but for a delta that merges with no other | SVC-12 to SVC-19, SVC-25, SVC-32 to SVC-36, SVC-40, SVC-47, SVC-49 |
+| `service_channels.h` | The channels an adaptor of HGL serves, on ordinary nodes: `open_channel`, `serve_channel` and `set_status` for the end that serves, and `Channel`, which `channel_calls.h` calls, for the end that calls. Under `conflate` an instance holds the arrivals of the earlier cycles as one and that of this cycle beside it, as `receives` says the form of each call before the run. Of a scalar or an atomic the one is the last. The deltas of a structured result merge as they arrive (`Merging`, `arrivals.h`), so what is held grows with the parts they name and not with their number, but for a delta that merges with no other | SVC-12 to SVC-19, SVC-25, SVC-32 to SVC-36, SVC-40, SVC-47, SVC-49 |
 | `list_endpoints.h` | The temporal form of a list: what it holds whole (`schema_value`), how it is read whole (`whole`), published (`publisher`, `publish`), and read as its delta and its `all_valid` (`endpoint_read`), each element through its own form's; a child of one (`Child`, `child`) and the port of an element (`element_port` through `hgraph::tsl_element`). A tuple's form is `structs.h`'s. A native fixed `TSL` of size zero has no child to tick it. Its publisher marks an empty delta when the list is invalid, and clears a position that a growing list drops and gives again in one cycle (`resized`). Bundle fields keep the same extent in `list_value<E, N>`. Growing lists and duration windows use `list_value<E>` | TYPE-9, TYPE-10, TYPE-16, TIME-1, TIME-7, TIME-9, END-3, END-7, END-8, ERR-14, TST-5 |
 | `sources.h` | `constant`, a node that publishes a value once at the start, shared by type and complete value within a graph; `resume`, which drives a source's body under the timing of `yield` | FN-3, SOURCE-1 to SOURCE-4 |
 | `references.h` | `ReferenceEvaluation` holds the designations of a `ref` result until the handlers finish, and gives hgraph the last one or the clear once ([design](../design/delta-builder.md)); `publish_designation`, a designation given where it is no repeat; `FollowedInput`, the input a node follows and whether a handler wrote in this evaluation; `after_eval`, the refresh of the designation a node follows where none did, also where a handler fails; `designation`, what a `REF` input designates now, or the empty reference: what a `ref` result is given; `designated`, a connection as a `REF` input is given it, one made of separate connections as a reference present from the start; `designated_position`, an index of a fixed list a `ref` result designates, checked, and `designation_of`, the position it names; `select_entry`, a dictionary's entry a key selects in a graph, designated, a key with parts read whole and selecting none until each has a value; `publish_element`, a position of a growing list, designated, and `select_element`, the child of a growing list an index names, counted from the current end where it is below zero, designated, for a graph and for a `ref` result; `SelectedEntry` and `SelectedElement`, the nodes that make these two selections in a graph, whose names tell a capture that they designate an element of their first input; `ReferenceChild`, a child of a reference, whose endpoint operations observe the reference | FN-16, TIME-7, TIME-10, END-4, END-5, END-10, ERR-8, EXPR-3, EXPR-7, EXPR-9, EXPR-15 |
@@ -1426,9 +1427,9 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `testing.h` | Test body support: `check`, `raises`, trace assertions, and evals with their recorded and held values | TST-2 to TST-11, TST-17, CEVAL-1 to CEVAL-6 |
 | `record.h` | The record of a test's runs ([runner.md](runner.md#the-record-of-a-run)): `RunRecord`, the lines of one run, which `evaluate` and `run` give, and `record_cells`, each publication as `published_text` writes it | TST-5, CEVAL-4 |
 | `connector.h` | What a native adaptor's author includes, and no hgraph header: `link`, with which any adaptor sets its status or ends itself; `connector<D>`, a link that also takes offers of the delta `D`; `token`, what may come with an offer and is let go once the program is done with it; `channel_status`, which generated code names for core's, so `hglrt.h` includes this header | CSVC-2, CSVC-9, CSVC-13, CSVC-40 |
-| `channels.h` | A channel that a native adaptor serves, for generated code: `Channel<P>`, one instance with its queue, its settings, its last-sent value and the life of the provider's class `P`; `Adaptors`, those of a run, whose observer gives the wake, the mark of a cycle and its end; and what a call wires, `take`, `live`, `give`, `give_beside`, `status`, `status_error`, `reset`. The state is the instance's, under its lock, and no node's. `Channel<P, Sent, R>` has the form R of a result type whose delta is a type of its own, and `Channel<P>` takes a delta to be its value: `take` does not compile where the two do not agree. `hglrt.h` does not include it: a unit with a channel does | CSVC-1 to CSVC-4, CSVC-9 to CSVC-11, CSVC-13, CSVC-18 to CSVC-20, CSVC-22, CSVC-30, CSVC-31, CSVC-33, CSVC-34, CSVC-39, CSVC-40, CSVC-42 |
+| `channels.h` | A channel that a native adaptor serves, for generated code: `Channel<P>`, one instance with its queue, its settings, its last-sent value and the life of the provider's class `P`; `Adaptors`, those of a run, whose observer gives the wake, the mark of a cycle and its end; and what a call wires, `take`, `live`, `give`, `status`, `status_error`, `reset`. The state is the instance's, under its lock, and no node's. `Channel<P, Sent, R>` has the form R of a result type whose delta is a type of its own, and `Channel<P>` takes a delta to be its value: `take` does not compile where the two do not agree. `hglrt.h` does not include it: a unit with a channel does | CSVC-1 to CSVC-4, CSVC-9 to CSVC-11, CSVC-13, CSVC-18 to CSVC-20, CSVC-22, CSVC-30, CSVC-31, CSVC-33, CSVC-34, CSVC-39, CSVC-40, CSVC-42 |
 | `arrivals.h` | What waits on a native adaptor's channel, as deltas of the form of its result: `Arrivals`, for the plain call and `burst`, where one joins the last (`Collapsing`); and `Conflated`, for `conflate`, the one arrival and what is held beside a cycle's candidate, each as the deltas to publish in order (`Merging`), which `publish_net` settles into one net change, of a set or a dictionary of the forms `KeyedEvaluation` models. Each holds the tokens of its offers, and hands over those that are due (`give_up`) for the instance to let go. It has no lock, bound or thread, which are the instance's (`channels.h`) | CSVC-2, CSVC-3, CSVC-11, CSVC-20, END-5, TYPE-16e, TYPE-16f |
-| `channel_calls.h` | A call of a channel as generated code writes it, by the name of its instance: `serve`, which has a provider serve one and converts what crosses (`member`, `within`, and `change` for a delta); `receives`, the form of a call, and `CallSites`, those of several of which one is composed; `Call`, and `Beside`, what a call in a child sends from outside it. An adaptor's graph knows the instance by the forms of what it sends and receives, `End<R, S>`, and not by its provider. Where an adaptor of HGL serves the instance, each is that of `service_channels.h`. Only units with a channel include it | SVC-12 to SVC-17, SVC-25, SVC-40, SVC-47, NATIVE-7 |
+| `channel_calls.h` | A call of a channel as generated code writes it, by the name of its instance: `serve`, which has a provider serve one and converts what crosses (`member`, `within`, and `change` for a delta); `receives`, the form of a call, and `CallSites`, those of several of which one is composed; `Call`, the call itself. An adaptor's graph knows the instance by the forms of what it sends and receives, `End<R, S>`, and not by its provider. Where an adaptor of HGL serves the instance, each is that of `service_channels.h`. Only units with a channel include it | SVC-12 to SVC-17, SVC-25, SVC-40, SVC-47, NATIVE-7 |
 | `application.h` | The run of an application: `Store`, what it sets before its run statement; `run<T>`, the shared execution of its entry on a graph given that store, and its output as text, each publication's instant and value | UNIT-14, RUN-1 to RUN-4, CRUN-1 to CRUN-8 |
 | `application_host.h` | What an application's entry unit needs, and no hgraph header: `main`, which runs the run statement once, writes what became of it to a results file, and stops a run when its host asks: down standard input, or by an interrupt | RUN-3, CRUN-6 |
 

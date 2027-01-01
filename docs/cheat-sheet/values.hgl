@@ -481,12 +481,23 @@ test hidden_window {
     assert b.n == 7
 }
 
+# TYPE-10: a node or a graph takes a fixed list as the growing one it declares.
+fn first_price(prices: list<f64>) -> f64 => prices[0]
+fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
+
+test a_fixed_list_at_an_unsized_input {
+    assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
+}
+
 # TYPE-9, TIME-9: a null withdraws each child until it publishes again.
 fn optional_first(rows: list<i64>?) -> i64 => rows[0]
 fn optional_entry(book: dict<str, i64>?) -> i64 => book["bid"]
+# TYPE-10, TYPE-14: a fixed list, null or not, is taken as the growing one.
+fn optional_opening(maybe_pair: list<i64, 2>?) -> i64 => optional_first(maybe_pair)
 
 test nullable_collection_children {
     assert eval optional_first(rows: [[3], null, [7]]) == [3, _, 7]
+    assert eval optional_opening(maybe_pair: [[3, 4], null, [7, 8]]) == [3, _, 7]
     assert eval optional_entry(book: [{"bid": 4}, null, {"bid": 9}]) == [4, _, 9]
 }
 
@@ -504,6 +515,12 @@ test optional_quotes_in_a_list {
 
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
+# GEN-21c, GEN-21g
+fn rebid(price: i64, quote: Quote?) -> Quote? {
+    var next = quote
+    next.bid = price
+    return next
+}
 # TYPE-14: a plain quote is taken where an optional one is expected.
 fn bid_as_optional(quote: Quote) -> i64 => optional_bid(quote)
 fn optional_ask(q: Quote?) -> i64 {
@@ -531,6 +548,8 @@ test two_optional_quotes {
 test a_struct_and_an_atomic {
     assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
+    assert eval rebid(quote: [Quote(bid: 1, ask: 2)], price: [9]) == [Quote(bid: 9, ask: 2)]
+    assert eval rebid(quote: [null], price: [_, 9]) == [null, delta<Quote>(bid: 9)]
     assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [_, 1, _]
     assert eval bid_as_optional(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval optional_ask(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 3, _]
@@ -850,6 +869,12 @@ fn replaced(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     next[1] = ask
     return next
 }
+# GEN-21g: the write moves with the index.
+fn replaced_at(pair: list<i64, 2>, at: i64, ask: i64) -> list<i64, 2> {
+    var next = pair
+    next[at] = ask
+    return next
+}
 fn raised(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     var next = pair
     next[1] += ask
@@ -873,6 +898,7 @@ test of_connections {
     assert eval side_of(n: [0, 1]) == [Side.buy, Side.sell]
     assert eval side_named(name: ["sell"]) == [Side.sell]
     assert eval replaced(pair: [[1, 2]], ask: [3]) == [[1, 3]]
+    assert eval replaced_at(pair: [[1, 2]], at: [0, 1], ask: [9]) == [[9, 2], [1, 9]]
     assert eval raised(pair: [[1, 2]], ask: [3]) == [[1, 5]]
 }
 
@@ -1005,6 +1031,18 @@ test a_program_member {
     let side: Side = Side.buy
     assert side.is_buy
     assert getattr_(side, "is_buy")
+}
+
+# GEN-19. A program's own type has the brackets that its candidate gives.
+struct BidStack { bids: list<i64> }
+impl const fn getitem_(container: BidStack, key: i64) -> i64 => container.bids[key]
+fn best_bid(stack: atomic<BidStack>) -> i64 => stack[0]
+
+test a_program_element {
+    let stack = BidStack(bids: [7, 5])
+    assert stack[0] == 7
+    assert getitem_(stack, 0) == 7
+    assert eval best_bid(stack: [stack]) == [7]
 }
 struct Level {
     side: Side
@@ -1240,6 +1278,13 @@ fn fixed_radius(const shape: Shape) -> f64 => radius(shape)
 fn captured_radius(shape: Shape) -> f64 => capture(radius, shape).value
 fn checked_circle(circle: Round) -> f64 => captured_radius(circle)
 
+# TIME-9a, TYPE-14: a nullable struct field leaves it one of its parent's.
+struct Corner { x: f64 }
+struct Tile : Shape { corner: Corner? }
+fn is_tile(shape: Shape) -> bool => shape is Tile
+fn tile_known(tile: Tile) -> bool => is_tile(tile)
+fn round_known(circle: Round) -> bool => is_tile(circle)
+
 # TIME-9a, CTRL-14: each result keeps its concrete fields.
 fn chosen_radius(side: bool, a: Round, b: Round) -> f64 {
     let xs: list<Shape, 1> = [a]
@@ -1308,6 +1353,8 @@ test the_struct_a_graph_is_given {
     assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval round_tested(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval square_radius(square: [Square(area: 9.0, side: 3.0)]) == [0.0]
+    assert eval tile_known(tile: [Tile(area: 1.0, corner: Corner(x: 2.0))]) == [true]
+    assert eval round_known(circle: [Round(area: 12.5, radius: 2.0)]) == [false]
     let circle = Round(area: 12.5, radius: 2.0)
     assert eval cast_round(circle: [circle]) == [circle]
     assert eval cast_square(square: [Square(area: 9.0, side: 3.0)]) == [null]
@@ -1365,6 +1412,7 @@ test a_value_after_the_name {
 # GEN-8, FN-1, UNIT-13: what constants compute stands where one is needed.
 const RUNGS: i64 = 2
 const fn twice_of(n: i64) -> i64 => n * 2
+const fn kept_count<T>(n: i64) -> i64 => n
 const fn sized_by<const n: i64>(lots: i64) -> i64 => lots * n
 const fn stepped(lots: i64, const step: i64) -> i64 => lots + step
 
@@ -1382,6 +1430,7 @@ test a_computed_constant {
     assert next_fixed(3) == 4
     assert fixed_tag()
     assert sized_by<twice_of(RUNGS)>(3) == 12
+    assert sized_by<kept_count<i64>(4)>(3) == 12
     assert stepped(3, step: twice_of(RUNGS)) == 7
 }
 

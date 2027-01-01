@@ -193,7 +193,7 @@ using PairTS = hgraph::NativeTSB<Pair>;
 using MaybePairTS = hglrt::null_or<PairTS>;
 /// The form of a struct with the fields `F`, one of them a nullable struct.
 template <class T, class... F>
-using PartedTS = hgraph::NominalTSB<hglrt::parted<T, F...>, F...>;
+using PartedTS = hgraph::NominalTSB<hglrt::parted<T, hgraph::BundleParents<>, F...>, F...>;
 using DeepTS = PartedTS<Deep, Field<"pair", PairTS>, Field<"maybe", MaybePairTS>, Field<"note", TS<Optional<i64>>>>;
 using SidesTS = PartedTS<Sides, Field<"left", MaybePairTS>, Field<"right", MaybePairTS>>;
 using PairD = t::d_::Pair;
