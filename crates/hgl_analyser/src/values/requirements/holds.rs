@@ -1174,7 +1174,9 @@ fn holds_subtree(
                     node.predicate(),
                     Some(Predicate::Equal | Predicate::NotEqual)
                 ) {
-                    typed_alike(&written(right)?, ty, of)
+                    // GEN-13b: the query can stand on the right, `str == type(N)`.
+                    let right = written(right).or_else(|| queried_type(right, of, scope))?;
+                    typed_alike(&right, ty, of)
                         .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
                 } else if within && right.constraint_set() {
                     let mut found = Some(false);

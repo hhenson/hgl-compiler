@@ -113,8 +113,7 @@ export fn status_of(const quantity: i64, event: atomic<Event>, const good_for: d
             case .fill:
                 remaining -= event.quantity
                 next = if remaining <= 0 { .filled } else { .part_filled }
-            case .cancel:
-                next = .cancelled
+            case .cancel: next = .cancelled
         }
         if next != status {
             status = next
@@ -167,19 +166,22 @@ comes after an order has closed adds none either:
 
 ```hgl
 test an_order_fills_in_parts {
-    assert eval status_of(quantity: 100, event: [
-        Event(action: .fill, quantity: 40),
-        Event(action: .fill, quantity: 10),
-        Event(action: .fill, quantity: 50),
-        Event(action: .cancel),
-    ]) == [Status.part_filled, _, Status.filled, _]
+    assert eval status_of(
+        quantity: 100,
+        event: [
+            Event(action: .fill, quantity: 40),
+            Event(action: .fill, quantity: 10),
+            Event(action: .fill, quantity: 50),
+            Event(action: .cancel),
+        ],
+    ) == [Status.part_filled, _, Status.filled, _]
 }
 ```
 
 ```hgl
 test an_unfinished_order_expires {
-    assert eval status_of(quantity: 100, event: [1s: Event(action: .fill, quantity: 40)]) ==
-        [1s: Status.part_filled, 5s: Status.expired]
+    assert eval status_of(quantity: 100, event: [1s: Event(action: .fill, quantity: 40)])
+        == [1s: Status.part_filled, 5s: Status.expired]
 }
 ```
 
@@ -253,23 +255,27 @@ fn visible_text(visible: bool, status: Status, filled: i64) -> str =>
 
 test the_text_follows_the_status {
     assert eval describe(
-        status: [Status.part_filled,                  _, Status.filled],
-        filled: [                40,                 50,           100],
+        status: [Status.part_filled,                 _, Status.filled],
+        filled: [                40,                50,           100],
     ) ==        [ "part filled: 40", "part filled: 50",      "filled"]
-    assert eval visible_text([true, false, true], [Status.part_filled], [40, 50])
-        == ["part filled: 40", _, "part filled: 50"]
+    assert eval visible_text(
+          [              true, false,              true],
+          [Status.part_filled],
+          [                40,    50],
+    ) ==  [ "part filled: 40",     _, "part filled: 50"]
 }
 ```
 
 A bare `return` in a graph that declares a result ends its path without
 publishing while that branch is selected ([CTRL-14][control],
-[FN-7][functions]). In `closing_note`, the two silent cases share a line.
+[FN-7][functions]). In `closing_note`, two cases are silent.
 The next label ends the previous arm ([CTRL-6][control]).
 
 ```hgl
 export fn closing_note(status: Status, filled: i64) -> str {
     switch status {
-        case .open: return case .part_filled: return
+        case .open: return
+        case .part_filled: return
         default: return describe(status, filled)
     }
 }
@@ -286,26 +292,32 @@ test a_closing_note_waits_for_the_order_to_close {
 
 `case` and `default` can name values too ([LEX-10][source-text]). Support opens
 a case for each order, and `case_to_review` publishes its number when the order
-is cancelled. The next label is on the same line, so the name stands in
-parentheses, `return (case) default:`. Without them `return case default:`
-returns the number as well. But `case default:` reads as a label too, and the
-compiler warns (`switch.return_value`) wherever the program would also be
-accepted that way ([CTRL-6][control]).
+is cancelled. In parentheses, `return (case)`, a name is always a value. With
+the next label on a line of its own, `return case` returns the number too. On
+one line, `return case default:` still returns it. But `case default:` reads as
+a label too, and the compiler warns (`switch.return_value`) wherever the
+program would also be accepted that way ([CTRL-6][control]).
 
 ```hgl
 export fn case_to_review(const case: i64, event: atomic<Event>) -> i64 {
     when {
-        switch event.action { case .cancel: return (case) default: return }
+        switch event.action {
+            case .cancel: return (case)
+            default: return
+        }
     }
 }
 ```
 
 ```hgl
 test a_cancelled_order_has_a_case_to_review {
-    assert eval case_to_review(case: 7, event: [
-        Event(action: .fill, quantity: 40),
-        Event(action: .cancel),
-    ]) == [_, 7]
+    assert eval case_to_review(
+        case: 7,
+        event: [
+            Event(action: .fill, quantity: 40),
+            Event(action: .cancel),
+        ],
+    ) == [_, 7]
 }
 ```
 
@@ -339,10 +351,13 @@ Events 1s and 2s apart publish at 1s and 3s:
 
 ```hgl
 test each_event_plays_after_the_one_before {
-    assert eval order(quantity: 100, events: [
-        (1s, Event(action: .fill, quantity: 40)),
-        (2s, Event(action: .fill, quantity: 60)),
-    ]) == [1s: "part filled: 40", 3s: "filled"]
+    assert eval order(
+        quantity: 100,
+        events: [
+            (1s, Event(action: .fill, quantity: 40)),
+            (2s, Event(action: .fill, quantity: 60)),
+        ],
+    ) == [1s: "part filled: 40", 3s: "filled"]
 }
 ```
 
@@ -369,10 +384,13 @@ The application runs one order of 100, filled 40 and then 10, and left
 to expire ([UNIT-14][units], [RUN-3][execution]):
 
 ```hgl
-eval order(quantity: 100, events: [
-    (1s, Event(action: .fill, quantity: 40)),
-    (2s, Event(action: .fill, quantity: 10)),
-])
+eval order(
+    quantity: 100,
+    events: [
+        (1s, Event(action: .fill, quantity: 40)),
+        (2s, Event(action: .fill, quantity: 10)),
+    ],
+)
 ```
 
 ## Run it

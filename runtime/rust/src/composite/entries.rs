@@ -170,7 +170,7 @@ impl<'a> Taken<'a> {
     }
 
     /// Whether it takes the next leaf, which has the stamp `time`.
-    fn leaf(&mut self, time: Time) -> bool {
+    pub(super) fn leaf(&mut self, time: Time) -> bool {
         let edited = self.edited.as_mut().map(|leaves| leaves.next());
         // A node can report each leaf where it changed one. The others have older stamps.
         let edited = edited.is_none_or(|before| before.is_some_and(Option::is_some));
@@ -183,6 +183,15 @@ impl<'a> Taken<'a> {
 pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     /// What happened to each of them.
     type Change: Clone + Default + PartialEq + Stored;
+    /// Whether a window of a duration is among them, which changes with time (END-9). A
+    /// change of nothing takes out of each what is too old by then.
+    const TIMED: bool = false;
+
+    /// END-9. When the next value leaves a window among them.
+    #[doc(hidden)]
+    fn next_exit(&self) -> Option<Time> {
+        None
+    }
 
     /// The change that publishes each part of `value`.
     fn given(value: Self::Value) -> Self::Change;
@@ -282,6 +291,78 @@ pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     }
 }
 
+/// The leaf that comes after `previous` with no value. One that had a value loses it at
+/// `now` (TIME-7, CTRL-13).
+pub(super) fn emptied_leaf<T: Stored + Default>(
+    previous: Option<&Stamped<T>>,
+    now: Time,
+) -> Stamped<T> {
+    let before = previous.map_or_else(Stamp::default, |part| *part.history());
+    let after = if before.time() > NEVER {
+        before.changed(-now)
+    } else {
+        before
+    };
+    Stamped::with(after, T::default())
+}
+
+impl<T> Stamped<T> {
+    /// Stamps a leaf whose value is written already, in its turn among the leaves of
+    /// `edits`. `time` is `now` where it was published, that negated where it lost its
+    /// value, and `None` where nothing happened to it. Gives whether anything did.
+    pub(super) fn stamp_leaf(&mut self, time: Option<Time>, now: Time, edits: &mut Edits) -> bool {
+        // CTRL-13. A later walk may lose a value given earlier in this
+        // cycle, or start with a loss that a cancelled write must preserve.
+        let previous = *self.history();
+        let mut baseline = None;
+        if let Some((before, touched)) = &mut edits.fixed {
+            // END-5. The first edit saves this walk's stamp. Giving then
+            // clearing an absent field restores even an earlier walk's loss.
+            let index = edits.index;
+            edits.index += 1;
+            if let Some(time) = time {
+                let start = match before {
+                    Some(before) => *before[index].get_or_insert(previous),
+                    None => previous,
+                };
+                let net = time > NEVER || start.time() > NEVER;
+                *self.history_mut() = if net { previous.changed(time) } else { start };
+                touched.set(index, net);
+            }
+            edits.valid |= self.stamp() > NEVER;
+            return time.is_some();
+        }
+        if let Some(before) = edits.before.get_mut(edits.index) {
+            if time.is_some() {
+                before.get_or_insert(previous);
+            }
+            baseline = *before;
+            edits.index += 1;
+        }
+        if let Some(time) = time {
+            // END-5, CTRL-13. A recreated key starts the walk empty, but
+            // its leaves still carry the cycle history. Only cancel a loss
+            // when neither the cycle nor this walk started with the field.
+            let cancelled = time < NEVER
+                && !previous.held_before(now)
+                && baseline.is_none_or(|start| start.time() <= NEVER);
+            *self.history_mut() = if cancelled {
+                baseline.unwrap_or_default()
+            } else {
+                previous.changed(time)
+            };
+        }
+        // END-5. Include surviving edits of earlier writes, even on a Kept
+        // leaf. A loss counts only if there was a value to lose at the start.
+        let valid = self.stamp() > NEVER;
+        edits.valid |= valid;
+        edits.written |=
+            self.stamp() == now || (self.stamp() == -now && self.history().held_before(now));
+        edits.walk_written |= baseline.is_some_and(|start| valid || start.time() > NEVER);
+        time.is_some()
+    }
+}
+
 impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
     type Change = Moved<T>;
 
@@ -337,13 +418,7 @@ impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
     }
 
     fn emptied(previous: Option<&Self>, now: Time) -> Self {
-        let before = previous.map_or_else(Stamp::default, |part| *part.history());
-        let after = if before.time() > NEVER {
-            before.changed(-now)
-        } else {
-            before
-        };
-        Stamped::with(after, T::default())
+        emptied_leaf(previous, now)
     }
 
     fn change(&mut self, change: Moved<T>, now: Time, edits: &mut Edits) -> bool {
@@ -356,55 +431,7 @@ impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
             Moved::Lost if held => Some(-now),
             Moved::Lost | Moved::Kept => None,
         };
-        // CTRL-13. A later walk may lose a value given earlier in this
-        // cycle, or start with a loss that a cancelled write must preserve.
-        let previous = *self.history();
-        let mut baseline = None;
-        if let Some((before, touched)) = &mut edits.fixed {
-            // END-5. The first edit saves this walk's stamp. Giving then
-            // clearing an absent field restores even an earlier walk's loss.
-            let index = edits.index;
-            edits.index += 1;
-            if let Some(time) = time {
-                let start = match before {
-                    Some(before) => *before[index].get_or_insert(previous),
-                    None => previous,
-                };
-                let net = time > NEVER || start.time() > NEVER;
-                *self.history_mut() = if net { previous.changed(time) } else { start };
-                touched.set(index, net);
-            }
-            edits.valid |= self.stamp() > NEVER;
-            return time.is_some();
-        }
-        if let Some(before) = edits.before.get_mut(edits.index) {
-            if time.is_some() {
-                before.get_or_insert(previous);
-            }
-            baseline = *before;
-            edits.index += 1;
-        }
-        if let Some(time) = time {
-            // END-5, CTRL-13. A recreated key starts the walk empty, but
-            // its leaves still carry the cycle history. Only cancel a loss
-            // when neither the cycle nor this walk started with the field.
-            let cancelled = time < NEVER
-                && !previous.held_before(now)
-                && baseline.is_none_or(|start| start.time() <= NEVER);
-            *self.history_mut() = if cancelled {
-                baseline.unwrap_or_default()
-            } else {
-                previous.changed(time)
-            };
-        }
-        // END-5. Include surviving edits of earlier writes, even on a Kept
-        // leaf. A loss counts only if there was a value to lose at the start.
-        let valid = self.stamp() > NEVER;
-        edits.valid |= valid;
-        edits.written |=
-            self.stamp() == now || (self.stamp() == -now && self.history().held_before(now));
-        edits.walk_written |= baseline.is_some_and(|start| valid || start.time() > NEVER);
-        time.is_some()
+        self.stamp_leaf(time, now, edits)
     }
 
     fn gives(change: &Moved<T>) -> bool {
@@ -505,6 +532,12 @@ impl EntryParts for () {
 
 impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
     type Change = Both<A::Change, B::Change>;
+    const TIMED: bool = A::TIMED || B::TIMED;
+
+    fn next_exit(&self) -> Option<Time> {
+        let exits = [self.first.next_exit(), self.rest.next_exit()];
+        exits.into_iter().flatten().min()
+    }
 
     fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool)) {
         A::visit(&change.first, first, show);
@@ -671,6 +704,11 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
 
 impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
     type Change = Row<P::Change, N>;
+    const TIMED: bool = P::TIMED;
+
+    fn next_exit(&self) -> Option<Time> {
+        self.0.iter().filter_map(P::next_exit).min()
+    }
 
     fn visit(change: &Self::Change, first: usize, show: &mut dyn FnMut(usize, bool)) {
         for (nth, element) in change.0.iter().enumerate() {

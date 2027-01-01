@@ -270,7 +270,7 @@ fn a_requirement_on_each_entry_is_followed_through_a_second_operator() {
             ),
             (
                 "const fn first<...Ts{2:*}>(v: tuple<...Ts>) -> str\n    \
-                 requires convert(Ts[0]) -> str => convert<str>(v)",
+                 requires each k in arg_keys(Ts) { k != 0 || convert(Ts[k]) -> str } => convert<str>(v)",
                 Some(NO_CANDIDATE),
             ),
             (
@@ -326,7 +326,8 @@ fn a_linked_type_of_a_value_proves_a_callee() {
                 None,
             ),
             (
-                "const fn turned<T, N>(x: T) -> bool requires T == type(N) => listed<T, N>(x)",
+                "const fn turned<T, N>(x: T) -> bool requires T == type(N) => listed<T, N>(x)\n\
+                 test t { assert turned<i64, 1>(2) }",
                 None,
             ),
             (
@@ -334,7 +335,8 @@ fn a_linked_type_of_a_value_proves_a_callee() {
                 None,
             ),
             (
-                "const fn declared<T, const N: T>(x: T) -> bool => of<T, N>(x)",
+                "const fn declared<T, const N: T>(x: T) -> bool => of<T, N>(x)\n\
+                 test t { assert declared<i64, 1>(2) }",
                 None,
             ),
             (

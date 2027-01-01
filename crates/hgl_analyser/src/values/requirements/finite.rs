@@ -208,7 +208,10 @@ impl Typer<'_> {
 
     fn domains(&self, exact: bool) -> FiniteDomains {
         let Some(condition) = self.env.declaration.stated_condition(self.env.program) else {
-            return FiniteDomains::default();
+            // GEN-7c, condition 2: `const N: T` is stated without a `requires`.
+            let mut domains = FiniteDomains::default();
+            self.add_value_types(&mut domains, &[], &[]);
+            return domains;
         };
         let mut domains = self.domains_in(&condition, exact, None);
         // GEN-10h: the cached field bound and operator selection both

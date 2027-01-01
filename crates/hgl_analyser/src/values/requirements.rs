@@ -68,9 +68,7 @@ pub(in crate::values) use equated::ParameterLinks;
 pub(super) use listed_results::{intersect_results, projected_results};
 use of_callee::ToldOfCallee;
 pub(crate) use omitted::default_arguments_settled;
-pub(super) use omitted::{
-    concrete_default_calls, default_passes_arguments, dependent_default_call_sites,
-};
+pub(super) use omitted::{default_passes_arguments, settled_argument};
 pub(super) use omitted_arguments::{Omitted, take_defaults};
 pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
@@ -103,8 +101,8 @@ pub(crate) use instances::{
     MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,
 };
 use instances::{
-    fixed_result, forwarded_parameter, instance_limit, limit_reported, made_by, pack_types,
-    packs_pass_on, passes_on, reflects,
+    fixed_result, forwarded_parameter, instance_limit, limit_reported, pack_types, packs_pass_on,
+    passes_on, reflects,
 };
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
@@ -133,7 +131,6 @@ use super::candidates::{Given, unreadable};
 use super::constants::equal_operands;
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
-use super::forwarded_packs::visit_anonymous_bodies;
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
 pub(super) use super::operands::{conjoined_terms, pack_view, view_operands};

@@ -25,7 +25,9 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location, Severity};
 use super::call_terms::Place;
 use super::candidates::{Given, typed_by_place};
 use super::dependent_packs::{PackTypes, names_pack, reflected_bounds};
-use super::fit::{PackFacts, accepts_float, is_integer_literal, not_null, nullable, whole};
+use super::fit::{
+    PackFacts, abstract_construction, accepts_float, is_integer_literal, not_null, nullable, whole,
+};
 use super::forms::tagged_side;
 use super::inference::{
     has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
@@ -3903,7 +3905,9 @@ impl Typer<'_> {
                     && node.view().keyed()
                 {
                     let declared = &self.env.program.modules[*module].declarations[*declaration];
-                    self.report_abstract_construction(declared, node.list_at());
+                    self.results
+                        .diagnostics
+                        .emit(abstract_construction(declared, node.list_at()));
                 }
             }
             _ => {}
