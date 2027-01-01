@@ -375,10 +375,10 @@ fn a_refused_capture_does_not_hide_struct_widening() {
 #[test]
 fn a_nullable_reader_keeps_its_refused_input() {
     check_input(
-        "21:33",
+        "21:36",
         &[
             "a `capture` of a call of this",
-            "a temporal value of `list<i64>?`",
+            "a temporal value of `ReadingBatch?`",
         ],
     );
 }
@@ -387,9 +387,9 @@ fn a_nullable_reader_keeps_its_refused_input() {
 #[test]
 fn unsupported_projections_identify_the_result_read() {
     check_input(
-        "26:27",
+        "26:30",
         &[
-            "a temporal value of `list<i64>?`",
+            "a temporal value of `ReadingBatch?`",
             "a result connection taken as its `T?`",
         ],
     );
@@ -402,11 +402,11 @@ fn unsupported_projections_identify_the_result_read() {
     );
 }
 
-/// TYPE-14, NATIVE-7: only the local needs a schema once its producer fails.
+/// TYPE-14, NATIVE-7: the nullable list schema adds no error after its producer fails.
 #[test]
 fn a_refused_native_call_stops_the_nullable_view() {
-    check_input("39:28", &["this call of connections"]);
-    check_input("39:9", &["a temporal value of `list<i64>?`"]);
+    check_input("39:31", &["this call of connections"]);
+    check_input("39:9", &[]);
 }
 
 /// GEN-21e.2, Core IDX-7, EXPR-7: an atomic intermediate parent stops

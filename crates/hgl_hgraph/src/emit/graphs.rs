@@ -16,7 +16,7 @@
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
 //! | An `expect` line (FN-20) | a guard at the top of the graph's body, after its check of the stack and before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
-//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct or a tuple is reported, hgraph widening a `TS` only |
+//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a set, a dictionary or a list `::hglrt::as_nullable<S>(x)`, the connection beside a mark that nothing sets; one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
 //! What lowering gives a graph's `if` over an ordinary value is composed
 //! where it is read (`control`), and so is a block that gives a connection.
@@ -565,6 +565,20 @@ impl Emitter<'_> {
         is_struct
     }
 
+    /// TYPE-14: `port`, seen as the wider `ty`, whose schema is `schema`.
+    pub(super) fn widened_port(&mut self, ty: &Type, port: &str, schema: &str) -> String {
+        if let Type::Nullable(inner) = ty
+            && matches!(
+                **inner,
+                Type::List { .. } | Type::Dict { .. } | Type::Set(_)
+            )
+            && let Some(held) = self.temporal_schema_of(inner)
+        {
+            return format!("::{}::as_nullable<{held}>({port})", runtime::NAMESPACE);
+        }
+        format!("({port}).as<{schema}>()")
+    }
+
     /// The C++ of `run`, a run lowering gives (`hgl_lower::wire`), over
     /// the inputs `held` names: an eval's or an application's call, or
     /// another held call. A refusal is reported, and gives `0`.
@@ -834,7 +848,7 @@ impl Emitter<'_> {
     ) -> String {
         // TYPE-14, CTRL-2: a widened port can still have a non-nullable
         // producer. Give the switch a terminal of its own type (hgraph#2189).
-        // A nullable with parts is never widened (`struct_widening`).
+        // A widened collection already has its own null mark.
         let port = if result.is_some_and(super::nullables::entry) {
             format!("::hglrt::selected_child_result({wiring}, {port})")
         } else if result.is_some_and(|ty| holds_dictionary(self.program, ty)) {
@@ -1248,7 +1262,7 @@ impl<'a> Printer<'a> {
                         runtime::NAMESPACE
                     ))
                 } else {
-                    Some(format!("({port}).as<{schema}>()"))
+                    Some(emitter.widened_port(ty.omission_removed(), &port, &schema))
                 }
             }
             Wired::Child { parent, of, by, .. } => {
