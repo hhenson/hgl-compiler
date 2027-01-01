@@ -10,6 +10,7 @@ mod buffer_pools;
 mod bytes_members;
 mod candidate_admission;
 mod comparison_struct_literals;
+mod constant_comparisons;
 mod constant_identity;
 mod constant_parts;
 mod constant_values;

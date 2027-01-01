@@ -3096,10 +3096,17 @@ fn an_argument_of_a_constraint_call_states_a_modifier() {
         "fn f() requires bump(const, T) {}",
         "fn f() requires bump(const) {}",
         "fn f() requires bump(const + 1) {}",
+        "fn f() requires bump(const{by: 1}(1)) {}",
     ] {
         let tree = declarations(text);
         assert!(!tree.contains("ConstraintArg["), "{text}: {tree}");
     }
+    // GEN-3: braces that no call follows are a set, after a modifier too.
+    let tree = declarations("fn f() requires bump(const {i64, str}) {}");
+    assert!(
+        tree.contains("ConstraintArg[\"const\" ConstraintSet["),
+        "{tree}"
+    );
     // One modifier, and an operand after it.
     for text in [
         "fn f() requires bump(var) {}",

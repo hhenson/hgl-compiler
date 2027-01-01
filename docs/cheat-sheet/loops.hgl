@@ -46,6 +46,31 @@ fn total(base: i64, pair: list<i64, 2>) -> i64 {
     for price in pair { total = total + price }
     return total
 }
+# CTRL-15, CTRL-17: over ordinary values the passes are wired once, as the graph is built.
+fn with_sizes(base: i64, const sizes: list<i64>) -> i64 {
+    var total = base
+    for size in sizes { total = total + size }
+    return total
+}
+fn with_book(base: i64, const book: dict<str, i64>) -> i64 {
+    var total = base
+    for name, size in book { total = total + size }
+    return total
+}
+fn countdown(base: i64, const count: i64) -> i64 {
+    var left = count
+    var total = base
+    while left > 0 {
+        total = total + left
+        left -= 1
+    }
+    return total
+}
+test ordinary_loops_in_a_graph {
+    assert eval with_sizes([10, 20], [1, 2]) == [13, 23]
+    assert eval with_book([10], {"a": 1, "b": 2}) == [13]
+    assert eval countdown([10], 3) == [16]
+}
 # GEN-8c.3, EXPR-17 count a constant call.
 const fn sizes{n: i64 = 1}() -> list<i64> => [n, 2]
 fn shifted_sizes(offset: i64) -> list<i64, 2> => [for size in sizes{n: 3}(): size + offset]
@@ -62,6 +87,34 @@ fn first_leg(base: i64, legs: tuple<i64, str>) -> i64 {
     return total
 }
 
+# CTRL-16, TYPE-10, GEN-8: the name sizes a written list and is an operator's
+# generic argument.
+operator weighted<const level: i64>(price: f64) -> f64
+impl const fn weighted<const level: i64>(price: f64) -> f64 => price * level
+fn ladder_total(price: f64) -> f64 {
+    var total = price
+    for i in 1..<3 {
+        let row: list<f64, i> = [for j in 0..<i: weighted<i>(price)]
+        total = total + row[i - 1]
+    }
+    return total
+}
+
+# CTRL-16, TYPE-11: the name sizes a written window, and its minimum too where
+# none is written.
+fn recent_of<const N: i64>(price: i64) -> rolling_window<i64, N> { when { return price } }
+fn held_count<const N: i64>(prices: rolling_window<i64, N>) -> i64 {
+    when all_valid(prices) { return len(prices) }
+}
+fn windows_total(price: i64) -> i64 {
+    var total = price
+    for i in 1..<3 {
+        let recent: rolling_window<i64, i> = recent_of<i>(price)
+        total = total + held_count(recent)
+    }
+    return total
+}
+
 # CTRL-16, EXPR-7: past the pass limit the guard checks an ordinary i64.
 fn sum_prefix(xs: list<f64, 2>) -> f64 {
     var subtotal = xs[0]
@@ -73,6 +126,8 @@ test constant_range {
     assert eval sides(legs: [(1, 2)]) == [[1, 2]]
     assert eval first_leg(base: [10], legs: [(5, "x")]) == [15]
     assert (eval sum_prefix([[1.0, 2.0]])) == [4.0]
+    assert eval ladder_total(price: [1.0]) == [4.0]
+    assert eval windows_total(price: [10, 20]) == [_, 23]
 }
 
 # EXPR-17, UNIT-12, CTRL-15: the ordinary switch binds in the pass.
