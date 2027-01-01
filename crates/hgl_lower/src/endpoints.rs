@@ -154,17 +154,35 @@ pub fn passes_to(from: &Type, place: &Type) -> bool {
 /// without the nullable that its place makes of it (TYPE-14). An input passed on
 /// (TIME-7) reads no value, and needs none of these.
 pub fn named(mut value: &Expr) -> &Expr {
-    while let ExprKind::CheckedChild {
-        read: inner,
-        result: false,
-        ..
+    loop {
+        value = match &value.kind {
+            ExprKind::CheckedChild {
+                read: inner,
+                result: false,
+                ..
+            }
+            | ExprKind::PresentChild(inner)
+            | ExprKind::NullableValue(inner) => inner,
+            ExprKind::OrNull { result, .. } => match read_or_null(result) {
+                Some(inner) => inner,
+                None => return value,
+            },
+            _ => return value,
+        };
     }
-    | ExprKind::PresentChild(inner)
-    | ExprKind::NullableValue(inner) = &value.kind
-    {
-        value = inner;
+}
+
+/// The endpoint that `result` reads, where it is the checked read that a
+/// nullable place takes as null where it fails (ERR-14, ERR-15). `None` for a
+/// result that is a value of the program.
+pub fn read_or_null(result: &Expr) -> Option<&Expr> {
+    match &result.kind {
+        ExprKind::CheckedWhole(read)
+        | ExprKind::CheckedChild {
+            read, result: true, ..
+        } => Some(read),
+        _ => None,
     }
-    value
 }
 
 /// What the typed parent selects in a child read (TIME-1, TIME-9).

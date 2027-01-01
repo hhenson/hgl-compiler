@@ -128,13 +128,6 @@ struct CallsWith {
     }
 };
 
-/// A call whose argument is sent beside the child.
-struct TakesOnly {
-    static Port<Integer> compose(Wiring& wiring, Port<Integer>) {
-        return services::Channel<Form::plain, Integer, Integer, false>{wire}(wiring);
-    }
-};
-
 /// Runs the channel `wire`, which `serves` serves given its ports, and `calls`
 /// calls.
 template <class S, class R>

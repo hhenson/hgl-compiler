@@ -218,7 +218,6 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
             "11: the type `Shape`",
             "12: the type `atomic<Shape>`",
             "13: the field `value: list<str>` of the struct `Box<list<str>>`",
-            "14: an ordinary value as a connection",
             "16: an `if` that gives a connection of `Shape`",
             "17: the type `list<Round>`",
             "19: the field `notes: list<str>` of the struct `Row`",

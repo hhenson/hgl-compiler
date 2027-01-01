@@ -71,6 +71,9 @@ pub(crate) struct Piece {
     pub(crate) reach: Reach,
     /// UNIT-11. The first call of each core dependency, for a refusal there.
     pub(crate) core_calls: Vec<(Used, Location)>,
+    /// UNIT-11. Whether it is a function of core, and not one that a test of core declares.
+    /// What is not written of it is reported only where a program or a test calls it.
+    pub(crate) of_core: bool,
     /// What its text names of the engine without a path.
     pub(crate) engine: BTreeSet<&'static str>,
     /// Whether its text names the crate `hgl_value_rules`.

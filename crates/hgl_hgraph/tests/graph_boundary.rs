@@ -28,11 +28,13 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
     ("keyed.rs", 86, 17),
-    ("nodes.rs", 17, 10),
-    ("scheduling.rs", 6, 3),
+    // TIME-9, FN-15: `last_modified` of a part of `out`, and a call that borrows `out`.
+    ("nodes.rs", 17, 11),
+    ("scheduling.rs", 6, 1),
     // N2 starts at 64ef43f29 (#3296). GEN-20g visits nullable place receivers.
     ("statements.rs", 24, 9),
-    ("statements/hooks.rs", 0, 0),
+    // ERR-12, TIME-7: a nullable proved present is passed on as the endpoint it names.
+    ("statements/hooks.rs", 0, 1),
     // GEN-20g follows a nullable receiver to check for abstract fields.
     ("calls.rs", 27, 5),
     // Includes the typed leaf for a materialized nullable generic value (GEN-8).
@@ -46,8 +48,9 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-4, TYPE-5: emit an empty dictionary default with its field type.
     ("composites/construction.rs", 11, 11),
     ("store.rs", 32, 2),
-    // Child paths start at 0148ccf85 (#3582).
-    ("endpoints.rs", 38, 16),
+    // Child paths start at 0148ccf85 (#3582). END-3, ERR-14: `delta_value` taken as
+    // a `result` names its form and the two that it reads.
+    ("endpoints.rs", 38, 19),
 ];
 
 // N5 at f9069c4ce8 (#3781). Stmt paths in statements.rs fell from 25
@@ -64,7 +67,7 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 // no expression reads. Track their type matches as well (#3296).
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // CTRL-10, TST-4, TST-16: a trace choice uses the storage type of its sources.
-    ("types.rs", 42, 38),
+    ("types.rs", 42, 41),
     // TYPE-16a: recognize a delta of a template parameter in a delta property.
     ("composites.rs", 60, 50),
     // TYPE-9: whole atomic outputs use the checked output reader. TIME-1: so
@@ -73,7 +76,7 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     // TYPE-16a: list and dictionary members need their element delta checked
     // when an atomic argument changes how the member is read whole.
-    ("composites/layouts.rs", 113, 66),
+    ("composites/layouts.rs", 113, 74),
     // TYPE-16 starts at 9105421ef (#3585).
     ("composites/construction.rs", 70, 27),
 ];

@@ -1,9 +1,7 @@
 //! The walk over calls: of services and channels, of graphs and nodes,
 //! and of what composes a temporal child.
 
-use hgl_analyser::hir::{
-    AnonymousFunction, Argument, Callee, Expr, ExprKind, Form, LocalId, ValueCategory,
-};
+use hgl_analyser::hir::{AnonymousFunction, Argument, Callee, Expr, ExprKind, Form, ValueCategory};
 use hgl_analyser::{
     DeclarationKind, Detail, DispatchChoice, DispatchRound, InterfaceKind, Phase, Type,
     dispatch_choices, dispatch_round, dispatch_selector,
@@ -12,7 +10,7 @@ use hgl_diagnostics::Location;
 
 use super::super::{bodies::Named, omitted_null};
 use super::generics::Generics;
-use super::shape::{Certainty, Flow, Join, Shape, Source};
+use super::shape::{Certainty, Child, Construct, Flow, Join, Shape, Source};
 use super::state::{Exit, Path};
 use super::walk::{Arm, node, read, root, source};
 use super::{BodyId, CallId, Flows, Given, Id, ServiceCall};
@@ -68,45 +66,12 @@ impl<'a> Flows<'a> {
 
     /// What `value`'s call gives each of its arguments.
     fn arguments(&mut self, value: &Expr, path: &mut Path) -> Vec<Given> {
-        let ExprKind::Call {
-            callee, arguments, ..
-        } = &value.kind
-        else {
+        let ExprKind::Call { arguments, .. } = &value.kind else {
             return Vec::new();
         };
-        // What a channel call sends is its first parameter, before the
-        // options a call of one may write (SVC-14, SVC-47).
-        let sends = |argument: &Argument| {
-            argument.parameter == Some(0)
-                && self.interface(callee).is_some_and(|((module, one), kind)| {
-                    let detail = self.program.modules[module].details.get(one);
-                    let Some(Detail::Callable(signature)) = detail else {
-                        return false;
-                    };
-                    let first = signature.parameters.first();
-                    kind == InterfaceKind::Channel
-                        && first.is_some_and(|first| !first.configuration)
-                })
-        };
-        let straight: Vec<bool> = arguments
-            .iter()
-            .map(|argument| sends(argument) && made_outside(&argument.value, path))
-            .collect();
-        let given = arguments.iter().zip(straight).map(|(argument, straight)| {
-            let known = self.known(&argument.value, path.state.as_ref());
-            // The target places this send beside the child. Follow its
-            // argument separately so it adds no rank edge to the child.
-            let child = match &mut path.state {
-                Some(state) if straight => state.child.take(),
-                _ => None,
-            };
-            let shape = self.expression(&argument.value, path);
-            if let (Some(state), Some(child)) = (&mut path.state, child) {
-                state.child = Some(child);
-                // SVC-40 item 6: for timing the child still sends it.
-                state.read(&shape.whole().dependence_only());
-            }
-            Given { shape, known }
+        let given = arguments.iter().map(|argument| Given {
+            known: self.known(&argument.value, path.state.as_ref()),
+            shape: self.expression(&argument.value, path),
         });
         given.collect()
     }
@@ -127,12 +92,12 @@ impl<'a> Flows<'a> {
         }
         let program = self.program;
         match keyed_map_call(program, value) {
-            Some(Ok(map)) => return self.map(&map, &given, path),
+            Some(Ok(map)) => return self.map(&map, &given, value.at, path),
             Some(Err(_)) => return Shape::Leaf(all(&given).possible()),
             None => {}
         }
         if let Some(fold) = ordered_list_reduction(program, value) {
-            return self.reduce(&fold, &given, path);
+            return self.reduce(&fold, &given, value.at, path);
         }
         self.apply(callee, arguments, given, (*lifted, value.at), path)
     }
@@ -256,7 +221,11 @@ impl<'a> Flows<'a> {
                 flows.implementation(&arm.callee, &inputs, given.to_vec(), on_round, path)
             })
         });
-        self.select(&selector, &all(given), path, arms.collect())
+        let child = Child {
+            construct: Construct::Dispatch,
+            at,
+        };
+        self.select(child, &selector, &all(given), path, arms.collect())
     }
 
     /// Enter a resolved call directly. A selected default has the dispatch's
@@ -403,7 +372,7 @@ impl<'a> Flows<'a> {
         else {
             return Shape::Leaf(all(&given).possible());
         };
-        let mut sent: Option<(Flow, bool)> = None;
+        let mut sent: Option<Flow> = None;
         for (argument, given) in arguments.iter().zip(&given) {
             let Some(parameter) = argument
                 .parameter
@@ -414,8 +383,7 @@ impl<'a> Flows<'a> {
             // `timeout` is a value, and `reset` starts a provider again
             // (SVC-47): neither is what the call sends.
             if !parameter.configuration {
-                let straight = made_outside(&argument.value, path);
-                sent = Some((given.shape.whole(), straight));
+                sent = Some(given.shape.whole());
             }
         }
         // A run that reaches a path that is not known fails admission.
@@ -435,15 +403,12 @@ impl<'a> Flows<'a> {
         let composed = record.calls.entry(call).or_insert(Certainty::Certain);
         *composed = Certainty::Certain;
         let mut through = Flow::default();
-        if let Some((sent, straight)) = sent {
+        if let Some(sent) = sent {
             record.taken.add(&sent);
-            let gate = if channel && straight {
-                state.gate.clone().without_child()
-            } else {
-                state.gate.clone()
-            };
+            // SVC-40 item 6: what a call in a child sends, the child sends,
+            // wherever the argument is made.
             let sends = record.sends.entry(call).or_default();
-            sends.add(&sent.clone().with(&gate));
+            sends.add(&sent.clone().with(&state.gate));
             through = sent.dependence_only();
         }
         // SVC-25: what a channel gives is an arrival, which comes from
@@ -503,7 +468,12 @@ impl<'a> Flows<'a> {
                 known: None,
             };
             let each = vec![each; function.parameters.len()];
+            let child = Child {
+                construct: Construct::Given,
+                at: argument.value.at,
+            };
             let one = self.select(
+                child,
                 &taken,
                 &Flow::default(),
                 path,
@@ -518,7 +488,7 @@ impl<'a> Flows<'a> {
 
     /// MAP-1: one child for each member of the split collections, whose
     /// keys decide which children there are.
-    fn map(&mut self, map: &KeyedMap<'_>, given: &[Given], path: &mut Path) -> Shape {
+    fn map(&mut self, map: &KeyedMap<'_>, given: &[Given], at: Location, path: &mut Path) -> Shape {
         let whole = |position: usize| given[position].shape.whole();
         let mut members = Flow::default();
         for input in &map.inputs {
@@ -544,7 +514,12 @@ impl<'a> Flows<'a> {
         });
         let inputs: Vec<Given> = inputs.collect();
         node(members.clone(), path);
+        let child = Child {
+            construct: Construct::Map,
+            at,
+        };
         let entry = self.select(
+            child,
             &members,
             &all(given),
             path,
@@ -557,13 +532,23 @@ impl<'a> Flows<'a> {
 
     /// RED-5: a fold over a growing list, whose accumulator is what the
     /// combiner gave the member before.
-    fn reduce(&mut self, fold: &OrderedReduction, given: &[Given], path: &mut Path) -> Shape {
+    fn reduce(
+        &mut self,
+        fold: &OrderedReduction,
+        given: &[Given],
+        at: Location,
+        path: &mut Path,
+    ) -> Shape {
         let list = given[fold.items].shape.whole();
         let seed = fold
             .zero
             .map(|position| given[position].shape.whole())
             .unwrap_or_default();
         node(list.clone(), path);
+        let child = Child {
+            construct: Construct::Reduce,
+            at,
+        };
         let mut folded = seed.clone().with(&list);
         loop {
             let inputs = [&folded, &list].map(|flow| Given {
@@ -572,6 +557,7 @@ impl<'a> Flows<'a> {
             });
             let before = path.clone();
             let one = self.select(
+                child,
                 &list,
                 &all(given),
                 path,
@@ -590,11 +576,16 @@ impl<'a> Flows<'a> {
 
     /// ERR-7: a boundary around a call, read as what the call gives and
     /// its failures, which can come of whatever a node inside it takes.
-    /// The arguments are made outside it.
-    pub(super) fn capture(&mut self, call: &Expr, path: &mut Path) -> Shape {
+    /// The arguments are made outside it. It is written at `at`.
+    pub(super) fn capture(&mut self, call: &Expr, at: Location, path: &mut Path) -> Shape {
         let given = self.arguments(call, path);
         let reads = all(&given);
+        let child = Child {
+            construct: Construct::Capture,
+            at,
+        };
         self.select(
+            child,
             &Flow::default(),
             &reads,
             path,
@@ -652,20 +643,4 @@ fn all(given: &[Given]) -> Flow {
     let mut all = Flow::default();
     given.iter().for_each(|given| all.add(&given.shape.whole()));
     all
-}
-
-/// True where `value` is a connection made outside the child open at
-/// `path`, or a child of one, and nothing more. One that the child narrows
-/// is none: outside it the connection may hold a null (ERR-12).
-fn made_outside(value: &Expr, path: &Path) -> bool {
-    let child = path.state.as_ref().and_then(|state| state.child.as_ref());
-    let outside = |local: LocalId| child.is_some_and(|child| child.outside.contains(&local));
-    match &value.kind {
-        ExprKind::Local(local) => outside(*local),
-        ExprKind::Field { base, .. } => {
-            matches!(base.ty, Type::Named { .. }) && made_outside(base, path)
-        }
-        ExprKind::ServiceMember { .. } => child.is_some(),
-        _ => false,
-    }
 }

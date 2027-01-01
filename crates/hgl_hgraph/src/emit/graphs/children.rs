@@ -14,6 +14,8 @@ use crate::emit::lists::fixed_list;
 
 /// GEN-21e: where a part is in the connection an assignment rebinds.
 pub(in crate::emit) enum Slot {
+    /// GEN-21c.7: the V of a `V?`, beside its null mark.
+    Payload,
     /// A field of a struct or a position of a tuple.
     Field(usize),
     /// A fixed list index and its location for both read and writeback.
@@ -25,7 +27,9 @@ pub(in crate::emit) enum Slot {
     },
     /// GEN-21g: the saved key connection and its build-time source set.
     Indexed {
-        /// The saved port, ordinary key pointer and source set.
+        /// The saved port of the key.
+        key: String,
+        /// The ordinary key pointer and the source set.
         args: String,
         /// ERR-17.3: the optional index location for a failing write.
         site: String,
@@ -43,8 +47,19 @@ impl Slot {
     fn read(&self, emitter: &mut Emitter, parent: &str) -> Option<String> {
         let ns = runtime::NAMESPACE;
         Some(match self {
+            Self::Payload => format!("::{ns}::held_port({parent})"),
             Self::Field(index) => format!("::{ns}::field_port<{index}>({parent})"),
+            // IDX-7: a fixed list has each of its positions from the start.
             Self::Indexed {
+                key,
+                site,
+                collection,
+                ..
+            } if fixed_list(collection) => {
+                format!("::{ns}::element_port({parent}, {key}{site})")
+            }
+            Self::Indexed {
+                key: port,
                 args,
                 collection,
                 key_ty,
@@ -59,7 +74,7 @@ impl Slot {
                         emitter.selected_element(*at, collection, &index, *at)
                     }
                 }?;
-                format!("::{ns}::indexed_child<{node}>({parent}, {args})")
+                format!("::{ns}::indexed_child<{node}>({parent}, {port}, {args})")
             }
             Self::Element { index, site } => {
                 format!("::{ns}::element_port({parent}, {index}{site})")
@@ -71,9 +86,12 @@ impl Slot {
     fn replaced(self, parent: &str, part: &str) -> String {
         let ns = runtime::NAMESPACE;
         match self {
+            Self::Payload => format!("::{ns}::replaced_held({parent}, {part})"),
             Self::Field(index) => format!("::{ns}::replaced_field<{index}>({parent}, {part})"),
-            Self::Indexed { args, site, .. } => {
-                format!("::{ns}::replaced_index({parent}, {args}, {part}{site})")
+            Self::Indexed {
+                key, args, site, ..
+            } => {
+                format!("::{ns}::replaced_index({parent}, {key}, {args}, {part}{site})")
             }
             Self::Element { index, site } => {
                 format!("::{ns}::replaced_element({parent}, {index}, {part}{site})")
@@ -110,7 +128,7 @@ impl Printer<'_> {
         let ns = runtime::NAMESPACE;
         let (key, node, label, key_at, source) = match by {
             // TYPE-9, TIME-9: V's own endpoints, which no node stands before.
-            Selector::Payload => {
+            Selector::Payload { save_parent } => {
                 // EXPR-34.9: a `let` that holds a cast is the connection
                 // itself where a null test proves it.
                 if let Some(cast) = super::super::given::held_cast(scope, of) {
@@ -120,6 +138,13 @@ impl Printer<'_> {
                     return emitter.missing_reason(at, &WIRE_CHILD);
                 }
                 let port = self.projection_parent(emitter, scope, of);
+                // GEN-21e.3: the write back is to the same nullable.
+                if *save_parent {
+                    let held = Self::hold(emitter, scope, "parent", "auto", port);
+                    let child = format!("::{ns}::held_port({held})");
+                    self.saved.save(held, Slot::Payload);
+                    return child;
+                }
                 return format!("::{ns}::held_port({port})");
             }
             Selector::Member {
@@ -214,7 +239,8 @@ impl Printer<'_> {
                         let key = emitter.temporal_constant(&ty, &index, at);
                         let key = Self::hold(emitter, scope, "selector", "auto", key);
                         Slot::Indexed {
-                            args: format!("{key}, &{index}, ::{ns}::IndexSource::fixed"),
+                            key,
+                            args: format!("&{index}, ::{ns}::IndexSource::fixed"),
                             site,
                             collection: Box::new(parent.clone()),
                             key_ty: Box::new(ty),
@@ -376,6 +402,7 @@ impl Printer<'_> {
                     place.positions().zip(parents)
                 }) {
                     slots.push(match position {
+                        Position::Payload => Slot::Payload,
                         Position::Member(index) => Slot::Field(*index),
                         Position::Indexed {
                             key,
@@ -383,7 +410,9 @@ impl Printer<'_> {
                             source,
                             at: key_at,
                         } => {
-                            if fixed_list(parent) {
+                            // TIME-9a.1: the structs of a fixed list's positions
+                            // are not followed through a write at a live index.
+                            if fixed_list(parent) && emitter.keeps_given(parent) {
                                 return emitter.missing_reason(at, &WIRE_PLACE);
                             }
                             let ns = runtime::NAMESPACE;
@@ -399,7 +428,8 @@ impl Printer<'_> {
                                 return "0".into();
                             };
                             Slot::Indexed {
-                                args: format!("{port}, {ordinary}, ::{ns}::IndexSource::{source}"),
+                                key: port,
+                                args: format!("{ordinary}, ::{ns}::IndexSource::{source}"),
                                 site: emitter.location_argument(*key_at),
                                 collection: Box::new(parent.clone()),
                                 key_ty: key_ty.clone(),

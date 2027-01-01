@@ -561,7 +561,7 @@ pub(crate) fn statement(
             value,
             at,
         } => {
-            let root = place.place_root();
+            let root = place.assigned_root();
             let Some(local) = root.local_read() else {
                 return Ok(None);
             };
@@ -790,9 +790,12 @@ impl<'a, 'p> Builder<'a, 'p> {
     pub(crate) fn connection(&mut self, expr: &Expr, ty: &Type) -> Result<Operand, Unwritten> {
         // TYPE-14: a `T` taken where a `T?` is, which the analyser records.
         // A caller that asks for the `T` itself (a keyed map's key set) takes
-        // it as it is.
-        if expr.widened
-            && let Type::Nullable(payload) = ty
+        // it as it is. TYPE-3: a connection of a struct that inherits from the T is
+        // one of it, and is taken so too.
+        if let Type::Nullable(payload) = ty
+            && (expr.widened
+                || self.is_connection_expr(expr)
+                    && crate::types::inherits(self.site.program, &expr.ty, payload))
         {
             // FN-3, TYPE-9: an ordinary value given to an `atomic<V>?` is the
             // constant of an `atomic<V>`, not of a structural V.
