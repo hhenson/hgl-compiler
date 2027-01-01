@@ -2,7 +2,11 @@
 //! a test ends the process is checked with a built program, in
 //! `crates/hgl_rust_driver`.
 
-use hgl_engine::{Cx, Fault, NodeDesc, Out, Piece, Place, Wakes, stored};
+use hgl_engine::types::{Member, Str};
+use hgl_engine::{Cx, Fault, NodeDesc, Out, Piece, Place, Wakes, implements, stored};
+use hgl_value_rules::compare::CmpResult;
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
+use hgl_value_rules::tenors::Tenor;
 
 use super::*;
 
@@ -785,4 +789,48 @@ fn a_kept_run_has_its_record() {
     let record = "eval 0 1\ncell 0 0 1\ncell 0 2 2\nended 0\neval 0 2\nbroke 0 demo.cell\n";
     assert!(text.contains(record), "{text}");
     assert!(text.contains("failed 0 2 "), "{text}");
+}
+
+/// TST-4, TYPE-14. The engine's `roles!` writes these, so they are named here by hand.
+#[test]
+fn each_scalar_is_recorded_as_its_role_says() {
+    macro_rules! table {
+        ($($ty:ty),*) => {
+            [$((stringify!($ty), implements!($ty: Recorded), implements!(Option<$ty>: Recorded))),*]
+        };
+    }
+    let table = table!(
+        (),
+        CmpResult,
+        bool,
+        i64,
+        f64,
+        Str,
+        Member,
+        Date,
+        ClockTime,
+        DateTime,
+        CivilDateTime,
+        Duration,
+        Tenor
+    );
+    println!("{table:?}");
+    assert_eq!(
+        table,
+        [
+            ("()", true, false),
+            ("CmpResult", true, false),
+            ("bool", true, true),
+            ("i64", true, true),
+            ("f64", true, true),
+            ("Str", true, true),
+            ("Member", true, true),
+            ("Date", true, true),
+            ("ClockTime", true, true),
+            ("DateTime", true, true),
+            ("CivilDateTime", true, true),
+            ("Duration", true, true),
+            ("Tenor", false, false),
+        ]
+    );
 }

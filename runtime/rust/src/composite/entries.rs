@@ -198,6 +198,11 @@ pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     fn given(value: Self::Value) -> Self::Change;
     /// END-11. Invalidate every leaf of this part.
     fn removed() -> Self::Change;
+    /// TYPE-16i. Makes `change` take away the field or the position at `place`, which there
+    /// is.
+    fn take_part(_change: &mut Self::Change, _place: usize) {
+        unreachable!("a scalar has no part")
+    }
     /// END-4. Visit the leaves a change would give or take away before
     /// applying any of it. The flag is true for a write.
     #[doc(hidden)]
@@ -587,6 +592,13 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         }
     }
 
+    fn take_part(change: &mut Self::Change, place: usize) {
+        match place.checked_sub(1) {
+            None => change.first = A::removed(),
+            Some(after) => B::take_part(&mut change.rest, after),
+        }
+    }
+
     fn given(value: Self::Value) -> Self::Change {
         Both {
             first: A::given(value.first),
@@ -775,6 +787,10 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
 
     fn removed() -> Self::Change {
         Row(std::array::from_fn(|_| P::removed()))
+    }
+
+    fn take_part(change: &mut Self::Change, place: usize) {
+        change.0[place] = P::removed();
     }
 
     fn given(value: Self::Value) -> Self::Change {

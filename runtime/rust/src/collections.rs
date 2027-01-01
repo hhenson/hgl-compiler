@@ -583,7 +583,7 @@ mod tests {
         )
     }
 
-    fn change(updated: &[(i64, i64)], removed: &[i64]) -> DictDelta<i64, i64> {
+    fn change<K: Clone, V: Clone>(updated: &[(K, V)], removed: &[K]) -> DictDelta<K, V> {
         DictDelta {
             updated: updated.to_vec(),
             removed: removed.to_vec(),
@@ -873,37 +873,27 @@ mod tests {
     /// named, where that key is the start of another too.
     #[test]
     fn the_first_key_by_its_text_is_named() {
-        let seen = DictRecord {
-            change: DictDelta {
-                updated: vec![(10, 2.0), (1, 1.0)],
-                removed: vec![],
-            },
-            held: None,
-        };
-        let expected = DictEdit::Delta(DictDelta {
-            updated: vec![(10, 3.0), (1, 4.0)],
-            removed: vec![],
-        });
-        let mut half = Tolerance::new(0.5, 0.0);
-        assert!(!seen.meets(&expected, &mut half));
-        assert_eq!(half.take_apart(), Some(("1.0".into(), "4.0".into())));
+        fn apart<K: Key>(seen: &[(K, f64)], expected: &[(K, f64)]) -> Option<(String, String)> {
+            let seen = DictRecord {
+                change: change(seen, &[]),
+                held: None,
+            };
+            let mut half = Tolerance::new(0.5, 0.0);
+            assert!(!seen.meets(&DictEdit::Delta(change(expected, &[])), &mut half));
+            half.take_apart()
+        }
+
+        let named = apart(&[(10, 2.0), (1, 1.0)], &[(10, 3.0), (1, 4.0)]);
+        assert_eq!(named, Some(("1.0".into(), "4.0".into())));
 
         // LEX-12. The text of a key is its literal: `09:30:01Z` is before `09:30Z`.
         let at = |micros| hgl_value_rules::temporal::DateTime::from_micros(micros).unwrap();
         let (opening, later) = (at(34_200_000_000), at(34_201_000_000));
-        let seen = DictRecord {
-            change: DictDelta {
-                updated: vec![(opening, 1.0), (later, 2.0)],
-                removed: vec![],
-            },
-            held: None,
-        };
-        let expected = DictEdit::Delta(DictDelta {
-            updated: vec![(opening, 4.0), (later, 5.0)],
-            removed: vec![],
-        });
-        assert!(!seen.meets(&expected, &mut half));
-        assert_eq!(half.take_apart(), Some(("2.0".into(), "5.0".into())));
+        let named = apart(
+            &[(opening, 1.0), (later, 2.0)],
+            &[(opening, 4.0), (later, 5.0)],
+        );
+        assert_eq!(named, Some(("2.0".into(), "5.0".into())));
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.
