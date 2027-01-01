@@ -5,8 +5,9 @@ use std::process::Command;
 
 use super::{scratch, sdk_named, text, write};
 
-const SOURCE: &str = include_str!("../fixtures/demo.pools/pools.hgl");
-const PROVIDER: &str = include_str!("../fixtures/demo.pools/pools.cpp");
+const SOURCE: &str = hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.pools/pools.hgl");
+const PROVIDER: &str =
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.pools/pools.cpp");
 
 /// Every case of the fixture passes.
 #[test]

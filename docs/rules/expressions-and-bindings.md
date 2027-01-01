@@ -57,6 +57,11 @@ hgl-rust: partial
   (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Graph calls keep a mutable local's connection when a later argument
   rebinds it (#5028). Tested by the generated Rust composite argument regression.
+- A graph call works out each ordinary argument in the order written, and reads a `var` in
+  its turn where another argument is worked out. One that is written before a connection is
+  worked out before what wires that: lowering says how many producers come before it
+  (`Ordinary::after`, #5310). Tested in `a_setting_comes_before_what_a_later_argument_wires`
+  and `a_map_takes_its_settings_as_written`.
 - Left: general HGL value function calls and passing places.
 
 ## EXPR-3
@@ -199,6 +204,7 @@ analyser: partial
 
 - A direct value call on constants can select a tuple position or expose an out-of-range fixed list index (GEN-8c, GEN-33, #4867). A nested argument that needs a zone lookup keeps the index dynamic (LEX-12). A failed call in a required tuple index or slice part gives `constant.failure` (ERR-9).
 - A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length (where a position below zero counts from the end, folded to its non-negative position `0..len` for downstream stages, #2934), read by the one reader (`constant`): a literal, a constant of a module, a field or an entry of one (FN-1), and a constant expression of those. An index that is no constant, or is outside the tuple, is `tuple.index`; one whose evaluation fails, `t[XS[9]]` or `t[1 // 0]`, is `constant.failure` (ERR-9); one that is a connection is `connection.as_constant` (FN-3, #1611)
+- In a `requires`, an index outside a tuple written in place is `tuple.index` also where another operand settles the condition, and where a struct's field applies the constrained struct with its own parameter: each such index is reported at the outer application (GEN-3, GEN-7p). The key of a positional pack entry reads an entry of a literal in an equality (GEN-10b, GEN-17). Tests in `unstated_laws` (#5578).
 - An atomic list, tuple or dictionary is indexed as its payload is: the same index type, tuple bounds and result (TYPE-9, #2067).
   An outer `?` allows omission. A nullable collection held inside an atomic
   needs a non-null payload for projection in composition (TYPE-14, ERR-12,
@@ -661,7 +667,7 @@ lowering: done
 hgraph: partial
 
 - Writes the lifted call as any other's: its node evaluates the literal and publishes the change from the one before (`emit/composites/collections.rs`).
-- Left: the members and keys that EXPR-9 declines, and the nullable value types. The analyser types a window at a `list<V>?` and an `atomic<V>` at a `V?`, and no such dictionary is emitted.
+- Left: the members and keys that EXPR-9 declines, and a dictionary that the analyser types with a window at a `list<V>?` or an `atomic<V>` at a `V?`. One of another nullable value, `dict<str, f64?>`, is emitted, a null entry too.
 
 ## EXPR-34
 
