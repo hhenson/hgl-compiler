@@ -37,6 +37,9 @@ hgl-rust: partial
 - Reports a bounds failure at its `eval` (item 5). Preserves the first failure
   and a later stop failure under `assert raises` (item 6), also where the first is that of
   another `stop`. Both name the members and branches that they come from (ERR-4, #5224).
+- A panic in the key lookup of a map that stops, or in the cleanup of a mesh member, counts
+  as such a stop failure, so a later one is reported beside it (item 6, #5240). The lookups
+  of one map count once. Tested by `map_ends` and `mesh`.
 - Scalar arithmetic in value functions, written nodes and lifted calls reports the failing
   operator’s line (ERR-17.3). The first lifted call in wiring can fail even when
   only a later result is read (ERR-17.5).

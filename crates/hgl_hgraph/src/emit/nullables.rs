@@ -6,7 +6,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | A temporal value of `T?`, T a scalar, an enum, a `result` or an `error` (TYPE-13, TYPE-14) | hgraph's `TS<Optional<T>>`, whose published null is a value that holds nothing: valid and modified (TYPE-15: "A present null is ordinary data, distinct from an invalid temporal input or silence") |
-//! | A temporal value of `V?`, V a struct, tuple or collection (TYPE-9, TIME-9) | `::hglrt::null_or<S>`, S the form of V, with a mark beside it that is valid while a null is held: each field or position is a child of its own, a delta publishes the children it names, and a published null invalidates them |
+//! | A temporal value of `V?`, V a struct, tuple or collection (TYPE-9, TIME-9) | `::hglrt::null_or<S>`, S the form of V, with a mark beside it that is valid while a null is held: each field or position is a child of its own, a delta publishes the children it names, and a published null invalidates them. Of an abstract struct S has the fields it declares, and a graph keeps the struct given (TIME-9a, `given`) |
 //! | A read of its payload in a hook (TIME-1) | `::hglrt::checked_whole(view)`, a `std::optional<T>`, checked when it runs |
 //! | A read of it where a test against null has proved it is not null (ERR-12) | `::hglrt::nullable_payload(view)`, the T |
 //! | `value == null`, `value != null` of it (ERR-12) | whether that read holds nothing, or something; of a `V?` with parts, `::hglrt::fn_is_null(view)`, which asks the mark alone |
@@ -46,7 +46,7 @@ use super::names;
 use super::natives::is_native_value;
 use super::nodes::{Kind, OUT, Role};
 use super::statements::Scope;
-use super::structs::{bundled, endpoint_type, enumeration as structs_enumeration};
+use super::structs::{bundled, endpoint_type, enumeration as structs_enumeration, plain_form};
 use crate::runtime;
 
 /// The nullables' family.
@@ -99,7 +99,7 @@ fn payload(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 
 /// True where `ty` is a nullable of a composite whose form this family
 /// writes, `null_or` of V's own (TYPE-9): a struct that hgraph holds as a
-/// bundle, a tuple with supported positions, or a collection whose C++
+/// bundle, a plain abstract struct, a tuple with supported positions, or a collection whose C++
 /// payload determines its delta (TYPE-11, TYPE-16, TIME-9a).
 pub(super) fn with_parts(emitter: &Emitter, ty: &Type) -> bool {
     let Type::Nullable(inner) = ty else {
@@ -110,8 +110,10 @@ pub(super) fn with_parts(emitter: &Emitter, ty: &Type) -> bool {
             kind: NamedKind::Struct,
             ..
         } => {
-            bundled(emitter.program, inner).is_some()
-                && nullable_struct_fields(emitter.program, inner)
+            // TIME-9a.3: that of an abstract struct has the fields it declares.
+            plain_form(emitter.program, inner)
+                || bundled(emitter.program, inner).is_some()
+                    && nullable_struct_fields(emitter.program, inner)
         }
         Type::Tuple(_) => nullable_tuple_positions(emitter.program, inner),
         Type::List { .. } | Type::Dict { .. } | Type::Set(_) => {
@@ -359,6 +361,11 @@ impl Family for Nullables {
     fn constant(&self, emitter: &mut Emitter<'_>, ty: &Type, value: &str) -> Option<String> {
         let written = payload(emitter, ty)?;
         let schema = self.schema(emitter, ty)?;
+        // TIME-9a.1: the connection has the struct of the value, and a null has none.
+        if emitter.keeps_given(ty) {
+            return emitter
+                .composite_constant(ty, &format!("::std::optional<{written}>{{{value}}}"));
+        }
         Some(format!(
             "::{}::constant<::std::optional<{written}>, {schema}>({WIRING}, {value})",
             runtime::NAMESPACE
@@ -494,7 +501,13 @@ impl Emitter<'_> {
         if !bound && !matches!(self.kind(), Some(Kind::Hook(_) | Kind::Lifted)) {
             return None;
         }
-        let view = if let Some(local) = child.local_read() {
+        let view = if let Some(view) = self.shown_view(scope, child) {
+            // TIME-9a.3: what a loop binds is the child itself.
+            if !with_parts(self, child.ty.omission_removed()) {
+                return None;
+            }
+            view
+        } else if let Some(local) = child.local_read() {
             if !with_parts(self, scope.body.locals[local].ty.omission_removed()) {
                 return None;
             }

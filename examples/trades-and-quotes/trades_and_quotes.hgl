@@ -57,6 +57,21 @@ test keys_check_the_concrete_quote {
     }
 }
 
+/** The symbol of a quote of any kind, which can be null. */
+fn quoted_symbol(quote: MarketQuote?) -> str {
+    when valid(quote.symbol) { return quote.symbol }
+}
+
+/** The symbol of a priced quote, which does not wait for its price. */
+fn early_symbol(quote: PricedQuote) -> str => quoted_symbol(quote)
+
+# TYPE-9, TIME-9a: a node sees the symbol alone, so the price wakes nothing.
+test a_symbol_arrives_before_its_price {
+    let named = delta<PricedQuote>(symbol: "GBP")
+    let priced = delta<PricedQuote>(price: 1.27)
+    assert eval early_symbol(quote: [named, priced]) == ["GBP", _]
+}
+
 /** The two prices of one venue. */
 struct VenueQuote {
     bid: f64

@@ -16,7 +16,7 @@
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
 //! | An `expect` line (FN-20) | a guard at the top of the graph's body, after its check of the stack and before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
-//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct, a tuple, a set, a dictionary or a list `::hglrt::as_nullable<S>(wiring_, x)`, the connection beside a mark that is never valid; one of an abstract struct the node of its whole value, as of a cast (`given`) |
+//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a struct, a tuple, a set, a dictionary or a list `::hglrt::as_nullable<S>(wiring_, x)`, the connection beside a mark that is never valid; one given for an abstract struct's `::hglrt::cast_port`, the same as of a cast, which keeps the struct given (`given`) |
 //!
 //! What lowering gives a graph's `if` over an ordinary value is composed
 //! where it is read (`control`), and so is a block that gives a connection.
@@ -32,6 +32,7 @@ use hgl_lower::body::Lowering;
 use hgl_lower::calls::DefaultValue;
 use hgl_lower::choice::Block;
 use hgl_lower::code::Target;
+use hgl_lower::reasons as lowering;
 use hgl_lower::references::Demand;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::services::AdaptorBody;
@@ -545,9 +546,9 @@ impl Emitter<'_> {
     }
 
     /// TYPE-14: `port`, seen as the wider `ty`, whose schema is `schema`. One of a
-    /// composite keeps its own children beside a null mark (TYPE-9, TIME-9). The
-    /// nullable of an abstract struct has no such children and is held whole, as
-    /// that of a cast is (TIME-9a, EXPR-34.9).
+    /// composite keeps its own children beside a null mark (TYPE-9, TIME-9). That
+    /// of an abstract struct has the fields it declares, and keeps the struct given,
+    /// as that of a cast does (TIME-9a, EXPR-34.9).
     pub(super) fn widened_port(
         &mut self,
         ty: &Type,
@@ -1022,7 +1023,7 @@ impl<'a> Printer<'a> {
             {
                 Ports::single(emitter.missing_reason(
                     fold.at,
-                    reasons::with(&hgl_lower::reasons::COLLECTION_CALL, &[&"reduce"]),
+                    reasons::with(&lowering::COLLECTION_CALL, &[&"reduce"]),
                 ))
             }
             Step::Reduction(fold)
