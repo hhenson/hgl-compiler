@@ -149,15 +149,15 @@ impl Writer<'_> {
         let tab = indent(depth);
         let site = place(self.lowered, self.module, at);
         let [replace, apply] = keyed.publishes();
-        let present = |method: &str| {
-            format!("temp0.publish_present(|temp0| temp0.{method}(temp2, {site}))?;")
+        let present = |method: &str, made: &str| {
+            format!("temp0.publish_present(|temp0| temp0.{method}(temp2{made}, {site}))?;")
         };
         let null = format!("temp0.publish_null({site})?;");
         if let Some(local) = self.given_on(value)
             && (self.null_keyed(local) == Some(keyed) || self.keyed(local) == Some(keyed))
         {
             let (view, received) = (self.view(local), keyed.received());
-            let change = present(apply);
+            let change = present(apply, "");
             return format!(
                 "{tab}if let Some(temp2) = {view}.{received}() {{\n{tab}    \
                  if {view}.null() == Some(true) {{ {null} }} else {{ {change} }}\n{tab}}}\n"
@@ -166,12 +166,12 @@ impl Writer<'_> {
         if matches!(value.ty, Type::Delta(_)) {
             let repr = Repr::Delta(keyed);
             let from = self.fitted(value, Some(&repr), depth);
-            let (ty, change) = (repr.text(), present(apply));
+            let (ty, change) = (repr.text(), present(apply, ""));
             return format!("{tab}let temp2: {ty} = {from};\n{tab}{change}\n");
         }
         let repr = Repr::Optional(Box::new(Repr::whole(keyed)));
         let from = self.fitted(value, Some(&repr), depth);
-        let (ty, whole) = (repr.text(), present(replace));
+        let (ty, whole) = (repr.text(), present(replace, keyed.sequence()));
         format!(
             "{tab}let temp2: {ty} = {from};\n{tab}match temp2 {{\n{tab}    \
              Some(temp2) => {{ {whole} }}\n{tab}    None => {{ {null} }}\n{tab}}}\n"

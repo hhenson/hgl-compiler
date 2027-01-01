@@ -1,12 +1,12 @@
 //! FN-6. Sets, dictionaries and lists that grow in a lifted call: an argument, the result,
 //! and core's `len` and `has` of one (COLL-5). Part of `graphs::lifted`, which writes the node.
 //!
-//! A value function takes a list of the members, the entries or the elements, as any value
-//! code does.
+//! A value function takes an indexed snapshot of a set or a dictionary, and the elements of a
+//! list, as any value code does.
 //! `len` and `has` read the engine's own, so that a tick costs no copy:
 //!
 //! ```text
-//! total(book)      let Some(p0) = p0.value().map(|held| held.entries().collect::<Vec<_>>())
+//! total(book)      let Some(p0) = p0.value().map(|held| held.entries().collect::<Entries<_, _>>())
 //! has(book, id)    let Some(p0) = p0.value()
 //! ```
 
@@ -45,7 +45,8 @@ impl Writer<'_> {
             let read = if in_place || (taken == input && each.is_empty()) {
                 format!("{port}.value()")
             } else if taken == input {
-                format!("{port}.value().map(|held| held.{each}().collect::<::std::vec::Vec<_>>())")
+                let ty = ordinary_type(program, taken)?;
+                format!("{port}.value().map(|held| held.{each}().collect::<{ty}>())")
             } else {
                 return None;
             };
@@ -57,7 +58,7 @@ impl Writer<'_> {
         let read = if in_place {
             format!("{port}.value().filter(|_| {port}.all_whole())")
         } else if taken == input && ordinary_type(program, taken) == Some(entries.value()) {
-            format!("{port}.wholes()")
+            format!("{port}.wholes().map(::hgl_engine::collections::dict)")
         } else {
             return None;
         };
@@ -69,14 +70,14 @@ impl Writer<'_> {
     pub(super) fn lifted_result(&mut self, ty: &Type, at: Location, ports: &mut Ports) -> String {
         if let Some(keyed) = Keyed::of(ty) {
             let [replace, _] = keyed.publishes();
-            ports.publish = Some(replace);
+            ports.publish = Some((replace, keyed.sequence()));
             return keyed.endpoint();
         }
         let program = self.lowered.program;
         if let Some(entries) = Entries::of(program, ty)
             && ordinary_type(program, ty) == Some(entries.value())
         {
-            ports.publish = Some("replace_wholes");
+            ports.publish = Some(("replace_wholes", ".into_vec()"));
             return entries.endpoint();
         }
         self.lifted_type(ty, at)

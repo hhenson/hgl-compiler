@@ -100,6 +100,7 @@ fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
                 Leaf::Simple(Simple::Int(value)) => value.to_string(),
                 Leaf::Simple(Simple::Float(value)) => format!("{value:?}"),
                 Leaf::Simple(value) => format!("{value:?}"),
+                Leaf::Computed(_) => "computed".to_owned(),
                 Leaf::Written(value) => format!("written {}", value.ty),
                 Leaf::Nullable(value) => match simple::nullable_payload(value) {
                     Some(value) => format!("present {}", value.ty),
@@ -142,7 +143,7 @@ fn a_cell_of_a_tuple_or_a_list_gives_its_positions() {
 }
 
 /// TST-5, TYPE-16, EXPR-5: a whole struct gives each of its fields, and a delta
-/// those it names. A default or a computed field is not written out.
+/// those it names. A computed field is one by itself, and a default makes the whole one.
 #[test]
 fn a_cell_of_a_struct_gives_its_leaves() {
     // TYPE-16c. An explicit null omits just this field.
@@ -178,7 +179,7 @@ fn a_cell_of_a_struct_gives_its_leaves() {
             "Pair",
             "[Pair(round: Round(name: \"a\", radius: 1.0)), delta<Pair>(n: 1 + 1)]"
         ),
-        [None, None]
+        [some("=computed"), some("n=computed")]
     );
 }
 

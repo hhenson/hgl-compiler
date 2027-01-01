@@ -2,7 +2,7 @@
 //! COLL-1 to COLL-3), what it publishes (TIME-7), and an `invalidate` (END-11).
 //!
 //! An input is read in place, through the engine's view: a loop, a size, a key and
-//! an entry copy nothing else. A whole one in a local is a list of its own. The
+//! an entry copy nothing else. A whole one in a local owns an indexed snapshot. The
 //! engine finds the net change of an evaluation, and refuses a write after an
 //! `invalidate` (END-4, END-5). What a dictionary needs whose entries have parts is in
 //! `entries`.
@@ -70,8 +70,8 @@ impl Writer<'_> {
         self.take(format!("{view}.value()"), "value.unset_read", at)
     }
 
-    /// TIME-1. `local` read whole, as a list of its own. `None` where it is no
-    /// endpoint that is a set, a dictionary or a growing list.
+    /// TIME-1. `local` read whole: an indexed snapshot of a set or a dictionary, and a list
+    /// of its own of one that grows. `None` where it is no endpoint that is one of those.
     pub(super) fn read_keyed(&self, local: LocalId, at: Location) -> Option<String> {
         if let Some(list @ Keyed::List(_)) = self.keyed(local) {
             let whole = list.whole("temp3");
@@ -79,7 +79,8 @@ impl Writer<'_> {
             return Some(self.take(whole, "value.unset_read", at));
         }
         let each = self.each_of(local, at)?;
-        Some(format!("{each}.collect::<::std::vec::Vec<_>>()"))
+        let ty = self.repr(&self.bindings[local].ty)?.text();
+        Some(format!("{each}.collect::<{ty}>()"))
     }
 
     /// An iterator over the members or the entries of the endpoint `local`. `None` for a
@@ -119,12 +120,17 @@ impl Writer<'_> {
         let entries = self.entries(&held.value.ty);
         let (ty, listed) = match self.repr(&held.value.ty) {
             _ if let Some(entries) = &entries => (Box::new(Repr::Scalar(entries.key)), LISTED),
-            Some(Repr::Elements(ty)) => (ty, "temp3.contains(&temp4)"),
+            Some(Repr::Members(ty)) => (ty, "temp3.contains(&temp4)"),
             Some(Repr::Entries(ty, _)) => (ty, LISTED),
             _ => {
                 let what = format!("the argument type `{}` of `has`", held.value.ty);
                 return self.missing(call.site, what);
             }
+        };
+        let listed = if self.property_place(&held.value).is_some() {
+            listed
+        } else {
+            "temp3.has(&temp4)"
         };
         let (from, test) = match self.keyed_view(&held.value) {
             Some(view) => (view, "temp3.has(&temp4)"),
@@ -227,7 +233,7 @@ impl Writer<'_> {
         match of {
             Collection::Set(members) => {
                 let members_of = self.repr(&value.ty).filter(|_| hashed(&value.ty));
-                let Some(Repr::Elements(ty)) = members_of else {
+                let Some(Repr::Members(ty)) = members_of else {
                     return self.unheld(value);
                 };
                 let members: Vec<_> = members
@@ -281,6 +287,9 @@ impl Writer<'_> {
                     };
                     let from = self.fitted(from, Some(&repr), depth);
                     let _ = write!(text, "let {name}: {} = {from}; ", repr.text());
+                    if *property != Changes::Size {
+                        let _ = write!(text, "let {name} = {name}.into_vec(); ");
+                    }
                     parts[nth] = name;
                 }
                 let [given, removed, size] = parts;
@@ -411,8 +420,12 @@ impl Writer<'_> {
             _ => (Repr::whole(keyed), replace),
         };
         let from = self.fitted(value, Some(&repr), depth);
+        let drop_index = match value.ty {
+            Type::Delta(_) => "",
+            _ => keyed.sequence(),
+        };
         format!(
-            "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2, {place})?;\n",
+            "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2{drop_index}, {place})?;\n",
             repr.text()
         )
     }

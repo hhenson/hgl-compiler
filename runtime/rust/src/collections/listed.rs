@@ -216,4 +216,22 @@ mod tests {
             "delta<list<i64>>(removed: {1, 2, 3}, size_modified: 1), holding [5]"
         );
     }
+
+    /// END-5, END-11, TYPE-16e: a position that has no value is invalidated after a change of
+    /// the size in the same evaluation, which still ticks.
+    #[test]
+    fn an_invalidated_position_keeps_the_change_of_size() {
+        let mut list = Stamped::never(Dict::default());
+        cycle(&mut list, 1, &ListEdit::Whole(vec![5]));
+        let mut out = Evaluation::new(&mut list, 2);
+        let grown = ListDelta {
+            size_modified: Some(3),
+            ..ListDelta::default()
+        };
+        out.apply_positions(grown, AT).unwrap();
+        out.invalidate_position(2);
+        drop(out);
+        let record = ListRecord::observe(In::new(&list, 2), true).unwrap();
+        assert_eq!(record.to_text(), "delta<list<i64>>(size_modified: 3)");
+    }
 }

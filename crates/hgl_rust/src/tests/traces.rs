@@ -1,0 +1,392 @@
+//! What a test works out for a trace, and the recordings that it keeps (TST-5, TST-7,
+//! TST-16). The driver's `recordings_match_the_sdk` and
+//! `computed_traces_run_and_fail_in_place` compile and run programs of these forms.
+
+use super::module;
+
+/// The `parts` stand in `text`, each after the one before it.
+fn in_order(text: &str, parts: &[&str]) {
+    let mut rest = text;
+    for part in parts {
+        let Some(at) = rest.find(part) else {
+            panic!("no `{part}` in its place in\n{text}");
+        };
+        rest = &rest[at + part.len()..];
+    }
+}
+
+const FUNCTIONS: &str = "module m
+const fn twice(n: i64) -> i64 => n + n
+const fn listed(ticks: list<tuple<datetime, i64>>) -> list<tuple<datetime, i64>> => ticks
+fn passed(x: i64) -> i64 => x
+fn maybe(x: i64?) -> i64? => x
+fn both(x: i64, y: i64) -> i64 => x + y
+";
+
+/// The text of a module of [`FUNCTIONS`] and `rest`, all of which is written.
+fn written(rest: &str) -> String {
+    let (text, said) = module(&format!("{FUNCTIONS}{rest}"));
+    assert_eq!(said, [""; 0]);
+    text
+}
+
+/// EXPR-2, RUN-4, TST-3: cells to the left of a run are worked out before it, those of its
+/// inputs as it is wired, and those to its right once it has ended.
+#[test]
+fn computed_cells_are_bound_in_the_order_written() {
+    let text = written(
+        "test left { assert [twice(1)] == eval both(x: [twice(2), 5], y: [twice(3)]) }
+test right { assert eval passed(x: [1]) == [twice(4)] }
+",
+    );
+    in_order(
+        &text,
+        &[
+            "pub fn left(",
+            "test.reach(1);",
+            "let cell2: i64 = (||",
+            ")()?;",
+            "let _seen = test.keep::<i64>(1, None, |wiring, _started| {",
+            "let cell0: i64 = match (||",
+            "Err(fault) => { wiring.fail(fault); return; } };",
+            "let cell1: i64 = match (||",
+            "let input0 = wiring.replay::<i64>(vec![(0, cell0), (1, 5)]);",
+            "let input1 = wiring.replay::<i64>(vec![(0, cell1)]);",
+            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell2)], negated: false, left: true })?;",
+            "pub fn right(",
+            "let _seen = test.keep::<i64>(1, None, |wiring, _started| {",
+            "let cell0: i64 = (||",
+            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell0)], negated: false, left: false })?;",
+        ],
+    );
+}
+
+/// TYPE-14, EXPR-5, FN-15: a nullable cell takes a value of its payload, a literal is fitted
+/// to its type, and a `var` is read where it is written.
+#[test]
+fn a_cell_has_the_type_of_its_trace() {
+    let text = written(
+        "fn price(x: f64) -> f64 => x
+test nullable { eval maybe(x: [null, twice(1)]) }
+test fitted { eval price(x: [1]) }
+test variable {
+    var size = 1
+    size += 1
+    let same = size
+    eval both(x: [size], y: [same])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let cell0: ::std::option::Option<i64> = match (||",
+            "vec![(0, None), (1, cell0)]",
+            "wiring.replay::<f64>(vec![(0, 1.0)])",
+            "let cell0: i64 = match (||",
+            "vec![(0, cell0)]",
+            "vec![(0, same)]",
+        ],
+    );
+}
+
+/// TST-7, ERR-19: a time that only the test knows is taken from the start of the run, and
+/// checked there. In an expectation the times need only rise.
+#[test]
+fn a_computed_time_counts_from_the_start_of_the_run() {
+    let text = written(
+        "test times {
+    let opening = @2026-01-05T09:30:00Z
+    assert eval{start: opening} passed(x: [opening: 1, opening + 2us: 2]) == [opening: 1]
+    eval passed(x: [1us + 1us: 5])
+    eval{start: opening} passed(x: [@2026-01-05T09:30:00Z: 1])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let _seen = test.keep::<i64>(2, Some((",
+            "let cell0: ::hgl_value_rules::temporal::DateTime = match",
+            "let cell1: ::hgl_value_rules::temporal::DateTime = match",
+            "::hgl_test_host::input_times(&[((cell0.micros() - _started), crate::at(",
+            "((cell1.micros() - _started), crate::at(",
+            "], _started) { Ok(value) => value,",
+            "vec![((cell0.micros() - _started), 1), ((cell1.micros() - _started), 2)]",
+            "let cell2: ::hgl_value_rules::temporal::DateTime = (||",
+            "let _started = _seen.start();",
+            "::hgl_test_host::ordered_times(&[((cell2.micros() - _started), crate::at(",
+            "cells: &[((cell2.micros() - _started), 1)]",
+            "test.keep::<i64>(3, None, |wiring, _started| {",
+            "let cell3: ::hgl_value_rules::temporal::Duration = match",
+            "vec![(cell3.micros(), 5)]",
+            "vec![((1767605400000000 - _started), 1)]",
+        ],
+    );
+}
+
+/// TST-4, TST-16, CEVAL-2, TYPE-14: a recording is compared, replayed at its instants and
+/// given to a value function.
+#[test]
+fn a_recording_is_kept_and_read() {
+    let text = written(
+        "test kept {
+    let seen = eval passed(x: [1, 2])
+    let again = seen
+    assert seen == [1, 2]
+    assert again != seen
+    assert seen == eval passed(x: seen)
+    eval maybe(x: seen)
+    assert listed(seen) == listed(again)
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let seen = test.keep::<i64>(1, None, |wiring, _started| {",
+            "let again = seen.clone();",
+            "test.reach(3);",
+            "seen.expect(::hgl_test_host::Expected { cells: &[(0, 1), (1, 2)], negated: false, left: false })?;",
+            "again.compare(&seen, true)?;",
+            "let _right = test.keep::<i64>(5, None, |wiring, _started| {",
+            "let cell0 = match seen.replayed(_started, crate::at(",
+            "let input0 = wiring.replay::<i64>(cell0);",
+            "seen.compare(&_right, false)?;",
+            "test.keep::<::std::option::Option<i64>>(6, None,",
+            "cell1.into_iter().map(|(time, value)| (time, Some(value))).collect()",
+            "seen.publications()",
+            "again.publications()",
+        ],
+    );
+}
+
+/// TYPE-9, TYPE-16g, EXPR-2, TST-7: a null keeps its turn among cells that are worked out, and
+/// so does its time.
+#[test]
+fn a_null_keeps_its_turn_among_computed_cells() {
+    let text = written(
+        "struct Quote {
+    bid: f64
+    ask: f64
+}
+fn kept(ids: set<i64>?) -> set<i64>? { when { return ids } }
+fn quoted(quote: Quote?) -> Quote? { when { return quote } }
+test nulls {
+    let ids = {1, 2}
+    eval kept(ids: [ids, null, {twice(1), 1}])
+    let opening = @2026-01-05T09:30:00Z
+    let quote = Quote(bid: 1.0, ask: 2.0)
+    eval{start: opening} quoted(quote: [opening: null, opening + 2us: quote])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "(0, ::hgl_engine::collections::NullEdit::Held(\
+             ::hgl_engine::collections::SetEdit::Whole(cell0.into_vec())))",
+            "(1, ::hgl_engine::collections::NullEdit::Null)",
+            "(2, ::hgl_engine::collections::NullEdit::Held(\
+             ::hgl_engine::collections::SetEdit::Whole(vec![cell1, 1])))",
+            "::hgl_test_host::input_times(&[((cell2.micros() - _started), ",
+            "((cell3.micros() - _started), ",
+            "((cell2.micros() - _started), ::hgl_engine::composite::null::<",
+            "((cell3.micros() - _started), ::hgl_engine::composite::present::<",
+        ],
+    );
+}
+
+/// TST-5, TYPE-5, TYPE-10, COLL-1: a whole collection or struct is worked out once. A
+/// member of one that is written out is worked out alone.
+#[test]
+fn a_computed_whole_value_is_given_to_each_part() {
+    let text = written(
+        "struct Quote {
+    bid: f64
+    ask: f64
+}
+fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
+fn grown(xs: list<i64>) -> list<i64> => xs
+fn quoted(quote: Quote) -> Quote { when { return quote } }
+fn pair(xs: list<i64, 2>) -> list<i64, 2> { when { return xs } }
+test wholes {
+    let ids = {1, 2}
+    assert eval kept(ids: [ids]) == [{twice(1), 1}]
+    let xs = [1, 2]
+    eval grown(xs: [xs])
+    let quote = Quote(bid: 1.0, ask: 2.0)
+    assert eval quoted(quote: [quote]) == [quote]
+    eval pair(xs: [[twice(2), 7]])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "SetEdit::Whole(cell0.into_vec())",
+            "let cell1: i64 = (||",
+            "SetEdit::Whole(vec![cell1, 1])",
+            "ListEdit::Whole(cell2)",
+            "(0, cell3.first.clone())",
+            "(0, cell3.rest.first.clone())",
+            "first: cell4.first.clone()",
+            "(0, cell5)",
+            "(0, 7)",
+        ],
+    );
+}
+
+/// EXPR-2, FN-15: a `const` argument of a run that holds its parts is worked out before the
+/// cells that follow it, and a `var` is read there.
+#[test]
+fn a_held_argument_is_read_where_it_is_written() {
+    let text = written(
+        "fn scaled(x: i64, const scale: i64, const by: i64) -> i64 => x * scale + by
+test held {
+    var n = 2
+    n += 1
+    eval scaled(scale: n, by: twice(3), x: [twice(1), twice(2)])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "let cell0: i64 = match (|| -> ::std::result::Result<i64, ::hgl_engine::Fault> { Ok(n) })()",
+            "let cell1: i64 = match",
+            "let cell2: i64 = match",
+            "let cell3: i64 = match",
+            "vec![(0, cell2), (1, cell3)]",
+            ", cell0, cell1)",
+        ],
+    );
+}
+
+/// EXPR-2, TYPE-16c: the properties of a change are worked out in the order written, which
+/// need not be that of the edit.
+#[test]
+fn a_change_is_worked_out_as_written() {
+    let text = written(
+        "struct Quote { bid: i64 }
+fn kept(ids: set<i64>) -> i64 { when { return len(ids) } }
+fn grown(xs: list<i64>) -> list<i64> => xs
+fn priced(book: dict<i64, Quote>) -> i64 { when { return len(book) } }
+test changes {
+    eval kept(ids: [delta<set<i64>>(removed: {twice(1),}, added: {twice(2),})])
+    eval kept(ids: [delta<set<i64>>(added: {twice(1),}, removed: {twice(2),})])
+    eval grown(xs: [delta<list<i64>>(removed: {twice(1),}, updated: {0: twice(2)})])
+    eval priced(book: [delta<dict<i64, Quote>>(removed: {twice(1),}, updated: {7: delta<Quote>(bid: twice(2))})])
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "added: vec![cell1], removed: vec![cell0]",
+            "added: vec![cell2], removed: vec![cell3]",
+            "updated: vec![(0, cell5)], removed: vec![cell4]",
+            "Moved::Given(cell7)",
+            "removed: vec![cell6]",
+        ],
+    );
+}
+
+/// TYPE-2, CEVAL-2: whether a literal offset still gives an instant depends on a start that
+/// only the test knows.
+#[test]
+fn a_literal_offset_is_checked_against_a_computed_start() {
+    let text = written(
+        "test far {
+    let opening = @2026-01-05T09:30:00Z
+    eval{start: opening} passed(x: [253402300799999998us: 1])
+}
+",
+    );
+    let check = "::hgl_test_host::input_times(&[(253402300799999998, crate::at(9))], _started)";
+    assert!(text.contains(check), "{text}");
+}
+
+/// TYPE-9, TYPE-10, TYPE-14: a fixed list in an entry or an `atomic` has another form in
+/// the engine than in value code, and a nullable part takes a value of its payload.
+#[test]
+fn a_computed_value_takes_the_form_of_its_trace() {
+    let text = written(
+        "struct Tag { size: i64? }
+struct Row { sides: list<i64, 2> }
+fn rows(book: dict<str, list<i64, 2>>) -> dict<str, list<i64, 2>> { when { return book } }
+fn tagged(tag: Tag) -> i64 { when { return 1 } }
+fn whole(row: atomic<Row>) -> i64 { when { return 1 } }
+test forms {
+    let book: dict<str, list<i64, 2>> = {\"a\": [1, 2]}
+    assert eval rows(book: [book]) == [book]
+    eval tagged(tag: [Tag(size: twice(1))])
+    let row = Row(sides: [1, 2])
+    eval whole(row: [row])
+}
+",
+    );
+    let entry = "into_iter().map(|(key, held)| (key, ::hgl_engine::composite::Row([held[0].clone(), \
+                 held[1].clone()]))).collect())";
+    in_order(
+        &text,
+        &[
+            &format!("EntriesEdit::Whole(cell0.{entry}"),
+            &format!("EntriesEdit::Whole(cell1.{entry}"),
+            "let cell2: ::std::option::Option<i64> = match",
+            "(0, cell2)",
+            "::hgl_engine::composite::Row([cell3.first[0].clone(), cell3.first[1].clone()])",
+        ],
+    );
+}
+
+/// TYPE-5: a struct that holds the one before it twice has 2^40 leaves. It is refused before
+/// any of them is written.
+#[test]
+fn a_computed_value_of_endless_parts_is_refused_at_once() {
+    let mut source = String::from("module m\nstruct S0 { v: i64 }\n");
+    for depth in 1..=40 {
+        let held = depth - 1;
+        source.push_str(&format!(
+            "struct S{depth} {{\n    a: S{held}\n    b: S{held}\n}}\n"
+        ));
+    }
+    source.push_str("const fn none() -> list<S40> => []\n");
+    source.push_str("fn seen(x: S40) -> i64 => 1\n");
+    source.push_str("test large { eval seen(x: [none()[0]]) }\n");
+    let (_, said) = module(&source);
+    assert!(
+        said.iter()
+            .any(|said| said.ends_with(": a cell of a trace that is no literal")),
+        "{said:?}"
+    );
+}
+
+/// Each form that stays is named where it stands.
+#[test]
+fn what_no_trace_takes_is_named() {
+    let (_, said) = module(&format!(
+        "{FUNCTIONS}fn kept(ids: set<i64>) -> set<i64> {{ when {{ return ids }} }}
+test changed {{
+    let change = delta<set<i64>>(added: {{1,}})
+    eval kept(ids: [change])
+}}
+test replayed {{
+    let seen = eval kept(ids: [{{1,}}])
+    eval kept(ids: seen)
+}}
+test compared {{
+    let seen = eval kept(ids: [{{1,}}])
+    assert seen == eval kept(ids: [{{1,}}])
+}}
+"
+    ));
+    assert_eq!(
+        said,
+        [
+            "10: a change in a trace that is not written out",
+            "14: a trace that is not written out",
+            "18: a comparison of two recordings that are not of one scalar",
+        ]
+    );
+}

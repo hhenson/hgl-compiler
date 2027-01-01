@@ -151,7 +151,7 @@ impl Writer<'_> {
             format!("{held}.size()")
         } else if matches!(
             self.repr(&value.ty),
-            Some(Repr::Elements(_) | Repr::Entries(..))
+            Some(Repr::Elements(_) | Repr::Members(_) | Repr::Entries(..))
         ) || self.entries(&value.ty).is_some()
         {
             if matches!(value.ty, Type::List { .. }) {

@@ -1109,12 +1109,14 @@ expects is counted and the program is accepted. Run this from the example
 directory. Its [hgl.toml](hgl.toml) sets `source = ["."]`, so `hgl check`
 finds the source without a directory argument. Both `source` and `tests`
 name directories inside the project, including when reached through a link.
+The warning is about the `set<Trade>` of `batch_desk`: a `MarkedTrade<f64>`
+is a `Trade` too, and its `f64` makes it no key ([TYPE-1][types]).
 To check the file directly, run `hgl check generic_stats.hgl`. This project
 uses only core and needs no lock file.
 
 ```console
 $ hgl check
-checked 3 files in 3 modules: no errors
+checked 3 files in 3 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```

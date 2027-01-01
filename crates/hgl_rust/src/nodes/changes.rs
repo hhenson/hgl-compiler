@@ -1,6 +1,7 @@
 //! Rust for what value code changes in place: the collection that a native takes as a `var`
 //! (LIST-1, LIST-2, COLL-4, COLL-8), which is a local or a place inside one, and a part of
-//! a local that is assigned (EXPR-3, EXPR-18). Beside them, what it reads of a change
+//! a local that is assigned (EXPR-3, EXPR-18). A value taken from the place before is a copy
+//! of its own and keeps what it held (LIST-3). Beside them, what it reads of a change
 //! (TYPE-16c) and the keys of a dictionary (SET-1).
 //!
 //! The place is looked up after all that the statement evaluates (FN-15). Each step borrows
@@ -86,13 +87,13 @@ impl Writer<'_> {
         let (ty, change) = match (mutation, held) {
             (Mutation::Append, Repr::Elements(ty)) => (*ty, "temp3.push(temp4)".to_owned()),
             (Mutation::Extend, Repr::Elements(_)) => (whole, "temp3.extend(temp4)".to_owned()),
-            (Mutation::Remove, Repr::Elements(ty)) => {
-                (*ty, "temp3.retain(|temp5| *temp5 != temp4)".to_owned())
+            (Mutation::Remove, Repr::Members(ty)) => {
+                (*ty, "temp3.remove_member(&temp4)".to_owned())
             }
             (Mutation::Remove, Repr::Entries(ty, _)) => {
-                (*ty, "temp3.retain(|temp5| temp5.0 != temp4)".to_owned())
+                (*ty, "temp3.remove_entry(&temp4)".to_owned())
             }
-            (Mutation::Insert, Repr::Elements(ty)) => {
+            (Mutation::Insert, Repr::Members(ty)) => {
                 (*ty, format!("{PATH}::insert_set_member(temp3, temp4)"))
             }
             _ => return self.missing(call.site, format_args!("this call of `{name}`")),
@@ -117,7 +118,7 @@ impl Writer<'_> {
 
     /// SET-1. The keys of a dictionary as a set. Those of an endpoint are read in place.
     pub(super) fn key_set(&mut self, call: &Call, value: &Value, depth: usize) -> String {
-        let ([argument], Some(Repr::Elements(ty))) =
+        let ([argument], Some(repr @ Repr::Members(_))) =
             (call.arguments.as_slice(), self.repr(&value.ty))
         else {
             return self.missing(call.site, "this call of `keys`");
@@ -134,7 +135,7 @@ impl Writer<'_> {
             let what = format!("the argument type `{}` of `keys`", of.ty);
             return self.missing(call.site, what);
         };
-        format!("{each}.collect::<::std::vec::Vec<{}>>()", ty.text())
+        format!("{each}.collect::<{}>()", repr.text())
     }
 
     /// TYPE-16c. A property of `of`, the change of a set or a dictionary.
@@ -146,8 +147,14 @@ impl Writer<'_> {
         depth: usize,
     ) -> String {
         let name = named(of, property);
+        // TYPE-16e. The size is an `i64?`, and each other property a collection.
+        let made = |from: String| match property {
+            Changes::Size => from,
+            _ if name == "updated" => format!("{PATH}::dict({from})"),
+            _ => format!("{PATH}::set({from})"),
+        };
         if let Some(local) = self.change_in_local(of) {
-            return format!("{local}.{name}.clone()");
+            return made(format!("{local}.{name}.clone()"));
         }
         let repr = self.repr(&of.ty);
         if let Some(Repr::Moved(shape)) = &repr {
@@ -162,7 +169,7 @@ impl Writer<'_> {
             let what = format!("the property `{name}` of a change of the type `{}`", of.ty);
             return self.missing(at, what);
         }
-        format!("({}).{name}", self.value(of, depth))
+        made(format!("({}).{name}", self.value(of, depth)))
     }
 
     /// The Rust place of `value`, where that is a property of a change in a local. Whoever

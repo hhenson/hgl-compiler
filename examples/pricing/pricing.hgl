@@ -451,10 +451,11 @@ fn listed_quote(quotes: VenueQuotes) -> Quote {
 }
 
 # TIME-7: a field of an input passes on the change that it received.
+# TYPE-16b: a `Quote` is no `delta<Quote>`, so each change of a field is written as a delta.
 test the_listed_quote_is_quiet_while_the_other_venue_moves {
     assert eval listed_quote([
         delta<VenueQuotes>(listed: delta<Quote>(bid: 99.0)),
-        delta<VenueQuotes>(other: Quote(bid: 98.0, ask: 102.0)),
+        delta<VenueQuotes>(other: delta<Quote>(bid: 98.0, ask: 102.0)),
         delta<VenueQuotes>(listed: delta<Quote>(ask: 101.0)),
     ]) == [delta<Quote>(bid: 99.0), _, delta<Quote>(ask: 101.0)]
 }

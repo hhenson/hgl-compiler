@@ -7,6 +7,7 @@
 //!                                                ListEdit::Delta(ListDelta { .. })
 //! ```
 
+use hgl_analyser::Type;
 use hgl_analyser::hir::{Cell, Expr};
 use hgl_lower::runs::{Replayed, Trace};
 use hgl_lower::simple::{self, Positions};
@@ -22,55 +23,65 @@ impl Writer<'_> {
             self.decline(replayed.at, "a trace that is not written out");
             return String::new();
         };
-        let cells = self.list_cells(cells, start);
+        let cells = self.list_cells(cells, &replayed.ty, start);
         format!("wiring.replay_list::<{element}>(vec![{cells}])")
     }
 
     /// The cells of such a trace that publish, each with its time: to be published, or to
-    /// be compared with what was.
-    pub(super) fn list_cells(&mut self, cells: &[Cell], start: i64) -> String {
-        timed(&self.list_edits(cells, start))
+    /// be compared with what was. `ty` is the type of the list.
+    pub(super) fn list_cells(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
+        let plain = crate::nodes::ordinary_type(self.lowered.program, ty);
+        let cells = self.each_cell(
+            (cells, plain.as_deref()),
+            start,
+            simple::positions,
+            |writer, positions, _| writer.list_edit(positions),
+            |_, whole| Some(format!("{PATH}::ListEdit::Whole({whole})")),
+        );
+        timed(&cells)
     }
 
-    /// The same, each with its time.
-    pub(super) fn list_edits(&mut self, cells: &[Cell], start: i64) -> Vec<(i64, String)> {
-        self.each_cell(cells, start, simple::positions, |writer, positions, _| {
-            writer.list_edit(positions)
-        })
-    }
-
-    fn list_edit(&mut self, positions: Positions<'_>) -> String {
-        let (updated, removed, size) = match positions {
+    /// What one cell publishes that is written out.
+    pub(super) fn list_edit(&mut self, positions: Positions<'_>) -> String {
+        let (updated, removed, size, order) = match positions {
             Positions::Whole(elements) => {
-                return format!("{PATH}::ListEdit::Whole({})", self.literals(elements));
+                return format!("{PATH}::ListEdit::Whole({})", self.literals(&elements));
             }
             Positions::Delta {
                 updated,
                 removed,
                 size,
-            } => (updated, removed, size),
+                order,
+            } => (updated, removed, size, order),
         };
-        let updated: Vec<_> = updated
-            .into_iter()
-            .map(|(at, element)| {
-                let at = self.held_literal(at);
-                format!("({at}, {})", self.held_literal(element))
-            })
-            .collect();
-        let removed = self.literals(removed);
-        let size = match size {
-            Some(size) => format!("Some({})", self.held_literal(&size)),
-            None => "None".to_owned(),
-        };
+        // EXPR-2. Each property is worked out where it is written.
+        let [mut came, mut left] = ["vec![]", "vec![]"].map(str::to_owned);
+        let mut resized = "None".to_owned();
+        for property in order {
+            match property {
+                0 => {
+                    let entries = updated.iter().map(|(at, element)| {
+                        let at = self.held_literal(at);
+                        format!("({at}, {})", self.held_literal(element))
+                    });
+                    came = format!("vec![{}]", entries.collect::<Vec<_>>().join(", "));
+                }
+                1 => left = self.literals(&removed),
+                _ => {
+                    if let Some(size) = &size {
+                        resized = format!("Some({})", self.held_literal(size));
+                    }
+                }
+            }
+        }
         format!(
-            "{PATH}::ListEdit::Delta({PATH}::ListDelta {{ updated: vec![{}], removed: {removed}, \
-             size_modified: {size} }})",
-            updated.join(", ")
+            "{PATH}::ListEdit::Delta({PATH}::ListDelta {{ updated: {came}, removed: {left}, \
+             size_modified: {resized} }})"
         )
     }
 
-    fn literals(&mut self, values: Vec<&Expr>) -> String {
-        let values = values.into_iter().map(|value| self.held_literal(value));
+    fn literals(&mut self, values: &[&Expr]) -> String {
+        let values = values.iter().map(|value| self.held_literal(value));
         format!("vec![{}]", values.collect::<Vec<_>>().join(", "))
     }
 }

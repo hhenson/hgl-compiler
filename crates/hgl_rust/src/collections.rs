@@ -5,8 +5,8 @@
 //!
 //! ```text
 //! type              a connection          a plain value       a change
-//! set<str>          Wire<Set<Str>>        Vec<Str>            SetDelta<Str>
-//! dict<str, f64>    Wire<Dict<Str, f64>>  Vec<(Str, f64)>     DictDelta<Str, f64>
+//! set<str>          Wire<Set<Str>>        Members<Str>        SetDelta<Str>
+//! dict<str, f64>    Wire<Dict<Str, f64>>  Entries<Str, f64>   DictDelta<Str, f64>
 //! list<f64>         Wire<Dict<i64, f64>>  Vec<f64>            ListDelta<f64>
 //! ```
 //!
@@ -19,7 +19,7 @@
 //!
 //! ```text
 //! dict<str, Quote>  Wire<Dict<Str, InPlace<P>>>, where P is the `places` of the shape
-//! a plain value     Vec<(Str, Both<f64, Both<f64, ()>>)>
+//! a plain value     Entries<Str, Both<f64, Both<f64, ()>>>
 //! a change          DictDelta<Str, Both<Moved<f64>, Both<Moved<f64>, ()>>>
 //! ```
 //!
@@ -142,12 +142,21 @@ impl Keyed {
     /// own, as an `Option`. A list has nothing where a position without a value has none as
     /// an element either.
     pub(crate) fn whole(self, held: &str) -> String {
-        let each = match self {
-            Self::Set(_) => "members",
-            Self::Dict(..) => "entries",
+        let (each, plain) = match self {
+            Self::Set(_) => ("members", "Members<_>"),
+            Self::Dict(..) => ("entries", "Entries<_, _>"),
             Self::List(element) => return format!("{held}.listed({})", gap(element)),
         };
-        format!("Some({held}.{each}().collect::<::std::vec::Vec<_>>())")
+        format!("Some({held}.{each}().collect::<{PATH}::{plain}>())")
+    }
+
+    /// TIME-7. What is called on an ordinary value of it where the engine takes the
+    /// sequence of its members, entries or elements. A list is one already.
+    pub(crate) fn sequence(self) -> &'static str {
+        match self {
+            Self::List(_) => "",
+            _ => ".into_vec()",
+        }
     }
 }
 
@@ -239,6 +248,11 @@ impl Entries {
 
     /// The Rust type of a plain value of it.
     pub(crate) fn value(&self) -> String {
+        format!("{PATH}::Entries<{}, {}>", self.key, self.shape.value())
+    }
+
+    /// The sequence read from or published to the endpoint, without a position index.
+    pub(crate) fn wholes(&self) -> String {
         format!("::std::vec::Vec<({}, {})>", self.key, self.shape.value())
     }
 

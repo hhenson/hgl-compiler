@@ -32,8 +32,9 @@ pub(super) struct Ports {
     keys: String,
     pub(super) shape: String,
     pub(super) arguments: Vec<String>,
-    /// How the output takes the result, where that is a collection.
-    publish: Option<&'static str>,
+    /// How the output takes the result, where that is a collection: the method, and what is
+    /// called on the result before.
+    publish: Option<(&'static str, &'static str)>,
 }
 
 impl Writer<'_> {
@@ -489,7 +490,8 @@ impl Writer<'_> {
             ..
         } = ports;
         let publish = match publish {
-            Some(method) => format!("out.{method}({body}, Self::DESC.at)?;"),
+            Some((method, "")) => format!("out.{method}({body}, Self::DESC.at)?;"),
+            Some((method, made)) => format!("out.{method}(({body}){made}, Self::DESC.at)?;"),
             None => format!("out.write({body});"),
         };
         let valid = if guards.is_empty() {

@@ -74,8 +74,9 @@ impl<V: Stored> Out<'_, Dict<i64, V>> {
     /// (END-11).
     pub fn invalidate_position(&mut self, index: i64) {
         let position = self.stored().counted(index);
-        if position >= 0 {
-            self.invalidate_entry(position);
+        // END-5. The same evaluation can have changed the size, which is a tick.
+        if position >= 0 && self.edit().invalidate_entry(position) {
+            self.settle_positions();
         }
     }
 
