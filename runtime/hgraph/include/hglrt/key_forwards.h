@@ -67,7 +67,7 @@ struct RowsForward {
     static constexpr auto name = dictionary_result_name;
 
     static void start(hgraph::Out<Schema> out, hgraph::NodeView node, hgraph::DateTime now) {
-        DictionaryForward<K, V, Selected>::start(std::move(out), node, now);
+        DictionaryForward<K, V, Selected>::start(std::move(out), std::move(node), now);
     }
 
     static void eval(hgraph::In<"source", Schema, hgraph::InputValidity::Unchecked> source,
