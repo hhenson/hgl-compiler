@@ -21,10 +21,10 @@ use hgl_source::{FileId, Span};
 
 use super::generic_reads;
 use crate::TestCandidateScope;
-use crate::body::operators::BinaryOperator;
+use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{
-    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Passing, Policy, Predicate,
-    Primitive, Role, TypeConstructor,
+    Aggregate, Arm, Binder, CoreName, Head, Literal, Match, NameKey, Operand, Passing, Policy,
+    Predicate, Primitive, Role, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
@@ -378,144 +378,404 @@ fn may_resolve_all(
     given: &[&str],
     inputs: &[&Binder],
 ) -> bool {
-    let mut open: Vec<_> = (body.declaration.generics.iter())
-        .filter(|generic| {
-            generic.policy == Policy::GenericValue
-                && !names(given, generic)
-                && default_of(body, generic).is_none()
-                && !says(program, (of, body), generic, inputs)
-        })
-        .filter_map(|generic| Some(generic.name.as_ref()?.span))
-        .collect();
+    let mut open = Vec::new();
+    let mut defaults = Vec::new();
+    for generic in &body.declaration.generics {
+        if generic.policy != Policy::GenericValue
+            || names(given, generic)
+            || says(program, (of, body), generic, inputs)
+        {
+            continue;
+        }
+        let Some(name) = &generic.name else { continue };
+        match default_of(body, generic) {
+            Some(default) => defaults.push((name.span, default)),
+            None => open.push(name.span),
+        }
+    }
     if open.is_empty() {
         return true;
     }
-    let conjuncts: Vec<Use> = binding_conjuncts(body).collect();
-    // What one conjunct gives, another can read (GEN-3c.3).
-    loop {
-        let before = open.clone();
-        open.retain(|own| {
-            !(conjuncts.iter()).any(|used| may_bind(program, (of, body), *used, *own, &before))
-        });
-        if open.is_empty() || open.len() == before.len() {
-            return open.is_empty();
-        }
-    }
+    let mut offers = Offers {
+        program,
+        of,
+        body,
+        conjuncts: binding_conjuncts(body).collect(),
+        open,
+        told: HashMap::new(),
+    };
+    offers.take_defaults(defaults);
+    offers.settle()
 }
 
-/// GEN-3c: whether the conjunct `used` of a `requires` may give the generic value
-/// parameter `own` its value while the ones of `open` have none. An equality binds
-/// a parameter that is one side of it, or that a type there names, from the other
-/// side: `(a, b) == (c, c)` binds neither `a` nor `b`. Any other conjunct may bind
-/// what it names once it names a parameter that has a value.
-fn may_bind(
-    program: &Program,
-    (of, body): (OwnerId, &OwnerBody),
-    used: Use,
-    own: Span,
-    open: &[Span],
-) -> bool {
-    let reads = |used: Use| -> Vec<Span> {
-        generic_reads(program, (of, used))
-            .map(|at| at.span)
-            .collect()
-    };
-    let relation = body.term(used.term);
-    let sides = [Operand::Left, Operand::Right].map(|side| relation.operand(side));
-    let (
-        Term::Apply {
+/// A value that decides what an expression reads: which side of `&&` and `||`,
+/// which arm, and which part.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Told {
+    Bool(bool),
+    Integer(i64),
+}
+
+/// What an expression takes its value from, among parts that it need not all read.
+enum Taken {
+    /// From none of them: a null or a field's default.
+    Nothing,
+    /// From this one.
+    One(Use),
+    /// From one of these, and which is not told here.
+    Any(Vec<Use>),
+}
+
+/// How many operations deep [`Offers::tell`] follows a value.
+const TOLD_DEPTH: usize = 32;
+
+/// GEN-3c: what the equalities of a candidate's `requires` offer its generic value
+/// parameters, each known by where its name is declared.
+struct Offers<'p> {
+    program: &'p Program,
+    of: OwnerId,
+    body: &'p OwnerBody,
+    /// The conjuncts that may bind a parameter.
+    conjuncts: Vec<Use>,
+    /// The parameters with no value yet.
+    open: Vec<Span>,
+    /// The values of the others, where they are told here. One that an operand's
+    /// type gives is not.
+    told: HashMap<Span, Told>,
+}
+
+impl Offers<'_> {
+    /// The generic parameters that the expression or type at `used` names.
+    fn reads(&self, used: Use) -> Vec<Span> {
+        (generic_reads(self.program, (self.of, used)).map(|at| at.span)).collect()
+    }
+
+    fn term(&self, used: Use) -> &Term {
+        self.body.term(walk::ungrouped(self.body, used).term)
+    }
+
+    /// Both sides of the conjunct `used`, where it is an equality.
+    fn equated(&self, used: Use) -> Option<[Use; 2]> {
+        let relation = self.term(used);
+        let Term::Apply {
             head: Head::Primitive(Primitive::Predicate(Predicate::Equal)),
             ..
-        },
-        [Some(left), Some(right)],
-    ) = (relation, sides)
-    else {
-        let read = reads(used);
-        return read.contains(&own) && read.iter().any(|other| !open.contains(other));
-    };
-    let binds = |target: Use, source: Use| {
-        let (named, given) = (reads(target), reads(source));
-        let has_value = |other: &Span| !open.contains(other);
-        if !named.contains(&own) || given.contains(&own) {
-            return false;
-        }
-        match body.term(walk::ungrouped(body, target).term) {
-            // GEN-6f.3: a constant alone is tested.
-            Term::Ref(_) => {
-                let known = |used: Use| reads(used).iter().all(has_value);
-                !given.is_empty() && may_have_value(body, source, &known)
-            }
-            // GEN-3: a type is solved for one parameter.
-            Term::Apply {
-                head: Head::Primitive(Primitive::Type(_) | Primitive::Specialize),
-                ..
-            } => {
-                named.iter().all(|other| *other == own || has_value(other))
-                    && given.iter().all(has_value)
-            }
-            _ => false,
-        }
-    };
-    binds(left.value, right.value) || binds(right.value, left.value)
-}
+        } = relation
+        else {
+            return None;
+        };
+        let side = |side| Some(relation.operand(side)?.value);
+        Some([side(Operand::Left)?, side(Operand::Right)?])
+    }
 
-/// Whether the value written at `used` may be told where `known` says which names
-/// have one. Each name it needs has to: a call needs its arguments, as EXPR-2
-/// evaluates all of them, and so does any operation but these:
-///
-/// - `&&` and `||` may skip the right operand (EXPR-6);
-/// - a choice needs what it tests first and one of its arms (CTRL-10);
-/// - a read of a part written in place may need that part alone.
-fn may_have_value(body: &OwnerBody, used: Use, known: &dyn Fn(Use) -> bool) -> bool {
-    let mut needed = vec![used];
-    while let Some(used) = needed.pop() {
-        let used = walk::ungrouped(body, used);
-        let term = body.term(used.term);
-        match term {
-            Term::Ref(_) if !known(used) => return false,
-            Term::Apply {
-                head:
-                    Head::Identity(CoreName::Binary(BinaryOperator::And | BinaryOperator::Or))
-                    | Head::Primitive(Primitive::Predicate(Predicate::And | Predicate::Or)),
-                inputs,
-            } if !walk::configured(body, used) => {
-                needed.extend(inputs.first().map(|left| left.value));
-            }
-            Term::Apply {
-                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr),
-                inputs,
-            } => {
-                for input in inputs {
-                    // The name of a member reads nothing.
-                    let parts = match body.term(walk::ungrouped(body, input.value).term) {
-                        Term::Apply {
-                            head: Head::Primitive(Primitive::Aggregate(_)) | Head::Callable(_),
-                            inputs,
-                        } if !inputs.is_empty() => inputs,
-                        _ => {
-                            needed.push(input.value);
-                            continue;
-                        }
-                    };
-                    if !(parts.iter()).any(|part| may_have_value(body, part.value, known)) {
-                        return false;
-                    }
+    /// Tells the values of `defaults`, each of which may read another. One that a
+    /// conjunct may bind is not told: the typing pass can take that value (#5805).
+    fn take_defaults(&mut self, mut defaults: Vec<(Span, Use)>) {
+        defaults.retain(|(own, _)| !self.conjuncts.iter().any(|used| self.ties(*used, *own)));
+        loop {
+            let before = defaults.len();
+            defaults.retain(|(own, default)| match self.tell(*default, TOLD_DEPTH) {
+                Some(value) => {
+                    self.told.insert(*own, value);
+                    false
                 }
+                None => true,
+            });
+            if defaults.len() == before {
+                return;
             }
-            Term::Select { subject, arms } => {
-                let first = arms.first().and_then(|arm| match &arm.test {
-                    Match::Boolean(test) | Match::Label(test) => Some(*test),
-                    Match::Default | Match::Static(_) => None,
-                });
-                needed.extend(subject.iter().copied().chain(first));
-                if !(arms.iter()).any(|arm| may_have_value(body, arm.body, known)) {
-                    return false;
-                }
-            }
-            _ => needed.extend(term.uses()),
         }
     }
-    true
+
+    /// Whether the conjunct `used` may give `own`, which has a default, another
+    /// value: not where it only tests it (GEN-6f.3) or reads it in an operand.
+    fn ties(&self, used: Use, own: Span) -> bool {
+        if matches!(self.term(used), Term::Ref(_)) {
+            return false;
+        }
+        let Some([left, right]) = self.equated(used) else {
+            return self.reads(used).contains(&own);
+        };
+        [(left, right), (right, left)]
+            .into_iter()
+            .any(|(target, source)| {
+                self.reads(target).contains(&own)
+                    && match self.term(target) {
+                        Term::Ref(_) => !self.reads(source).is_empty(),
+                        target => forms_type(target),
+                    }
+            })
+    }
+
+    /// Whether every parameter gets a value. What one conjunct gives, another can
+    /// read (GEN-3c.3).
+    fn settle(mut self) -> bool {
+        while !self.open.is_empty() {
+            let offered: Vec<(Span, Option<Told>)> = (self.open.iter())
+                .filter_map(|own| {
+                    let offer = (self.conjuncts.iter()).find_map(|used| self.offer(*used, *own));
+                    Some((*own, offer?))
+                })
+                .collect();
+            if offered.is_empty() {
+                return false;
+            }
+            for (own, value) in offered {
+                self.open.retain(|open| *open != own);
+                self.told.extend(value.map(|value| (own, value)));
+            }
+        }
+        true
+    }
+
+    /// What the conjunct `used` may give `own`, and its value where that is told.
+    /// An equality binds a parameter that is one side of it, or that a type there
+    /// names, from the other side: `(a, b) == (c, c)` binds neither `a` nor `b`.
+    /// Any other conjunct may bind what it names once it names a parameter that
+    /// has a value.
+    fn offer(&self, used: Use, own: Span) -> Option<Option<Told>> {
+        let has_value = |other: &Span| !self.open.contains(other);
+        let Some([left, right]) = self.equated(used) else {
+            let read = self.reads(used);
+            return (read.contains(&own) && read.iter().any(has_value)).then_some(None);
+        };
+        let from = |target: Use, source: Use| {
+            let (named, given) = (self.reads(target), self.reads(source));
+            if !named.contains(&own) || given.contains(&own) {
+                return None;
+            }
+            match self.term(target) {
+                // GEN-6f.3: a constant alone is tested.
+                Term::Ref(_) => (!given.is_empty() && self.may_have_value(source))
+                    .then(|| self.tell(source, TOLD_DEPTH)),
+                // GEN-3: a type is solved for one parameter.
+                target if forms_type(target) => {
+                    let alone = (named.iter()).all(|other| *other == own || has_value(other));
+                    (alone && given.iter().all(has_value)).then_some(None)
+                }
+                _ => None,
+            }
+        };
+        from(left, right).or_else(|| from(right, left))
+    }
+
+    /// Whether the value written at `used` may be known while the parameters of
+    /// `open` have none. It needs each name in it, but for these:
+    ///
+    /// - the right operand of `&&` and `||`, where the left one skips it (EXPR-6);
+    /// - the arms that the guards do not choose (CTRL-10);
+    /// - the parts of a literal that a read of another part leaves.
+    ///
+    /// Where a left operand, a guard or an index has a value that is not told here,
+    /// any of what it decides between may do.
+    fn may_have_value(&self, used: Use) -> bool {
+        let mut needed = vec![used];
+        while let Some(used) = needed.pop() {
+            let term = self.term(used);
+            if let Term::Ref(_) = term {
+                if self.reads(used).iter().any(|name| self.open.contains(name)) {
+                    return false;
+                }
+            } else if let Some((left, right, skips)) = self.connective(used) {
+                needed.push(left);
+                if self.tell(left, TOLD_DEPTH) == Some(Told::Bool(!skips)) {
+                    needed.push(right);
+                }
+            } else if let Term::Apply {
+                head: Head::Identity(CoreName::GetItem | CoreName::GetAttr),
+                ..
+            } = term
+                && let (Some(base), Some(key)) =
+                    (term.operand(Operand::Base), term.operand(Operand::Key))
+            {
+                // The name of a member reads nothing.
+                needed.push(key.value);
+                let part = self.part_read(base.value, key.value);
+                if !self.may_take(part, &mut needed) {
+                    return false;
+                }
+            } else if let Term::Select {
+                subject: None,
+                arms,
+            } = term
+            {
+                let arm = self.arm_reached(arms, &mut needed);
+                if !self.may_take(arm, &mut needed) {
+                    return false;
+                }
+            } else if let Term::Select {
+                subject: Some(subject),
+                arms,
+            } = term
+            {
+                // A candidate may decide which label matches, so any arm may do.
+                needed.push(*subject);
+                if !arms.iter().any(|arm| self.may_have_value(arm.body)) {
+                    return false;
+                }
+            } else {
+                needed.extend(term.uses());
+            }
+        }
+        true
+    }
+
+    /// The operands of `used`, where it is an `&&` or `||` that may skip the right
+    /// one (EXPR-6, EXPR-20), and the left value with which it does.
+    fn connective(&self, used: Use) -> Option<(Use, Use, bool)> {
+        let used = walk::ungrouped(self.body, used);
+        let Term::Apply { head, inputs } = self.body.term(used.term) else {
+            return None;
+        };
+        let skips = match head {
+            Head::Identity(CoreName::Binary(BinaryOperator::And))
+            | Head::Primitive(Primitive::Predicate(Predicate::And)) => false,
+            Head::Identity(CoreName::Binary(BinaryOperator::Or))
+            | Head::Primitive(Primitive::Predicate(Predicate::Or)) => true,
+            _ => return None,
+        };
+        let [left, right] = inputs.as_slice() else {
+            return None;
+        };
+        (!walk::configured(self.body, used)).then_some((left.value, right.value, skips))
+    }
+
+    /// Whether `taken` may have a value, once all that is added to `needed` has one.
+    fn may_take(&self, taken: Taken, needed: &mut Vec<Use>) -> bool {
+        match taken {
+            Taken::Nothing => true,
+            Taken::One(part) => {
+                needed.push(part);
+                true
+            }
+            Taken::Any(parts) => parts.iter().any(|part| self.may_have_value(*part)),
+        }
+    }
+
+    /// The arm of an `if` that its guards choose. Those tested for that are added
+    /// to `needed`.
+    fn arm_reached(&self, arms: &[Arm], needed: &mut Vec<Use>) -> Taken {
+        for (index, arm) in arms.iter().enumerate() {
+            let guard = match &arm.test {
+                Match::Boolean(guard) => Some(*guard),
+                Match::Default => return Taken::One(arm.body),
+                Match::Label(_) | Match::Static(_) => None,
+            };
+            needed.extend(guard);
+            match guard.and_then(|guard| self.tell(guard, TOLD_DEPTH)) {
+                Some(Told::Bool(true)) => return Taken::One(arm.body),
+                Some(Told::Bool(false)) => {}
+                _ => {
+                    let rest = &arms[index..];
+                    let may_miss = (rest.iter()).all(|arm| matches!(arm.test, Match::Boolean(_)));
+                    if may_miss {
+                        break;
+                    }
+                    return Taken::Any(rest.iter().map(|arm| arm.body).collect());
+                }
+            }
+        }
+        // CTRL-10: with no `else` the value may be null.
+        Taken::Nothing
+    }
+
+    /// The part of `base` that a read by `key` takes, where `base` is written in
+    /// place, and otherwise `base` itself.
+    fn part_read(&self, base: Use, key: Use) -> Taken {
+        let Term::Apply { head, inputs } = self.term(base) else {
+            return Taken::One(base);
+        };
+        match (head, self.term(key)) {
+            // TYPE-5: a struct gives its fields by name.
+            (Head::Callable(_), Term::Atom(Literal::Member(name))) => inputs
+                .iter()
+                .find(|input| matches!(&input.role, Role::Labelled(label) if label.text == *name))
+                .map_or(Taken::Nothing, |field| Taken::One(field.value)),
+            (Head::Primitive(Primitive::Aggregate(aggregate)), _) => {
+                // An entry may stand for more than one part, or be a pair.
+                let one_each = inputs.iter().all(|input| {
+                    input.role == Role::Positional
+                        && match self.term(input.value) {
+                            Term::Iterate { .. } => false,
+                            Term::Apply { head, .. } => match head {
+                                Head::Primitive(Primitive::Entries) => false,
+                                Head::Primitive(Primitive::Aggregate(Aggregate::Product)) => {
+                                    *aggregate == Aggregate::Product
+                                }
+                                _ => true,
+                            },
+                            _ => true,
+                        }
+                });
+                let any = || Taken::Any(inputs.iter().map(|input| input.value).collect());
+                if !one_each || *aggregate == Aggregate::Braces {
+                    return any();
+                }
+                let Some(Told::Integer(index)) = self.tell(key, TOLD_DEPTH) else {
+                    return any();
+                };
+                // EXPR-7: a negative index counts from the end.
+                let from_end = usize::try_from(index.unsigned_abs()).ok();
+                let index = if index < 0 {
+                    from_end.and_then(|back| inputs.len().checked_sub(back))
+                } else {
+                    from_end
+                };
+                // An index outside the parts gives no value.
+                (index.and_then(|index| inputs.get(index)))
+                    .map_or_else(|| Taken::Any(Vec::new()), |part| Taken::One(part.value))
+            }
+            _ => Taken::One(base),
+        }
+    }
+
+    /// The value of the expression `used`, where literals, parameters with a told
+    /// value, `-`, `!`, `&&` and `||` give it. A comparison is not told: a declared
+    /// candidate may decide it (OPS-12).
+    fn tell(&self, used: Use, depth: usize) -> Option<Told> {
+        let depth = depth.checked_sub(1)?;
+        if let Some((left, right, skips)) = self.connective(used) {
+            return match self.tell(left, depth)? {
+                Told::Bool(left) if left == skips => Some(Told::Bool(left)),
+                Told::Bool(_) => self.tell(right, depth),
+                Told::Integer(_) => None,
+            };
+        }
+        if let Some(operand) = walk::negated(self.body, used) {
+            return match self.tell(operand, depth)? {
+                Told::Integer(value) => value.checked_neg().map(Told::Integer),
+                Told::Bool(_) => None,
+            };
+        }
+        match self.term(used) {
+            Term::Atom(Literal::Bool(value)) => Some(Told::Bool(*value)),
+            Term::Atom(literal) => walk::integer(literal).map(Told::Integer),
+            Term::Ref(_) => self.told.get(self.reads(used).first()?).copied(),
+            Term::Apply {
+                head:
+                    Head::Identity(CoreName::Unary(UnaryOperator::Not))
+                    | Head::Primitive(Primitive::Predicate(Predicate::Not)),
+                inputs,
+            } if !walk::configured(self.body, walk::ungrouped(self.body, used)) => {
+                match self.tell(inputs.first()?.value, depth)? {
+                    Told::Bool(value) => Some(Told::Bool(!value)),
+                    Told::Integer(_) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Whether `term` forms a type from others, such as `list<i64, n>` or `Tag<n>`.
+fn forms_type(term: &Term) -> bool {
+    matches!(
+        term,
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(_) | Primitive::Specialize),
+            ..
+        }
+    )
 }
 
 /// GEN-2b: whether the type of one of the `inputs` that a call gives, or of the

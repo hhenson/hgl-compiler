@@ -377,6 +377,50 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
              requires a == (c || b) && b == a",
             true,
         ),
+        // `false || b` reads `b`, which waits for `a`.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false>(lhs: i64, rhs: i64) \
+             requires a == (c || b) && b == a",
+            false,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false>(lhs: i64, rhs: i64) \
+             requires a == (!c || b) && b == a",
+            true,
+        ),
+        // The value that an equality gives `d` decides too.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == !c && a == (d || b) && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false, const d: bool>(lhs: i64, rhs: i64) \
+             requires d == !!c && a == (d || b) && b == a",
+            false,
+        ),
+        // CTRL-10: the guard chooses the arm, and only that one is read.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires a == (if c { c } else { b }) && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = false>(lhs: i64, rhs: i64) \
+             requires a == (if c { c } else { b }) && b == a",
+            false,
+        ),
+        // A read by a known index takes that part alone.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires a == (c, b)[0] && b == a",
+            true,
+        ),
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires a == (c, b)[1] && b == a",
+            false,
+        ),
         // GEN-3c: an equality of tuples binds no name inside them.
         (
             "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
@@ -576,7 +620,8 @@ test scoped {{
 /// OPS-14, TST-1: two values of an abstract struct, a list or a tuple are equal
 /// where each part is equivalent by its order, which a program can declare
 /// apart from the part's `==`. A part with no order, as a nullable one or a
-/// dictionary's value, counts by its `==` (OPS-2).
+/// dictionary's value, counts by its `==` (OPS-2), and so does a struct with
+/// such a field, whatever the order of its other fields.
 #[test]
 fn an_ordered_part_counts_by_its_order() {
     let checked = module(&format!(
@@ -593,7 +638,16 @@ struct Parts : Named {
     counts: dict<str, i64>
 }
 struct Plain { n: i64 }
+struct Outer { inner: Inner }
+struct Mixed {
+    inner: Inner
+    loose: Loose
+}
+struct Deep : Named { outer: Outer }
+struct Blend : Named { mixed: Mixed }
 const A: Base = Child(n: 1, m: 1)
+const O: Named = Deep(name: "a", outer: Outer(inner: Inner(n: 1)))
+const M: Named = Blend(name: "a", mixed: Mixed(inner: Inner(n: 1), loose: Loose(n: 1)))
 const H: Named = Holds(name: "a", inner: Inner(n: 1))
 const P: Named = Parts(name: "a", loose: Loose(n: 1), counts: {"k": 1})
 const L: list<i64> = [1]
@@ -603,11 +657,13 @@ const LA: list<Base> = [A]
 const D: dict<str, i64> = {"k": 1}
 const S: Plain = Plain(n: 1)
 const fn holds(x: Flag<true>) -> bool => true
-const fn outside() -> Flag<true> => flag<(A == A && H == H && L == L && T == T && LA == LA)>()
+const fn outside() -> Flag<true> => flag<(A == A && H == H && L == L && T == T && LA == LA && O == O && M == M)>()
 test scoped {
     impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less
     assert holds(flag<(A != A)>())
     assert holds(flag<(H != H)>())
+    assert holds(flag<(O != O)>())
+    assert holds(flag<(M == M)>())
     assert holds(flag<(L != L)>())
     assert holds(flag<(T != T)>())
     assert holds(flag<(LA != LA)>())
