@@ -795,30 +795,84 @@ fn an_any_passes_over_what_no_instance_makes_fit() {
             "x: tuple<V, str>, y: tuple<list<i64>, str>",
             "",
         ),
+        // So does each type that the caller lists, or it cannot fit.
+        (
+            "T == list<U>",
+            "V",
+            "x: V, y: list<str>",
+            "requires V in {i64, list<str>}",
+        ),
+        (
+            "T == list<U>",
+            "V",
+            "x: V, y: list<str>",
+            "requires V in struct",
+        ),
+        (
+            "T == tuple<list<i64>, U>",
+            "V",
+            "x: tuple<V, i64>, y: tuple<list<i64>, str>",
+            "requires V in struct || V in enum",
+        ),
     ] {
         inferred(&first_fitting(body, generics, inputs, "ap(x, y)", guard));
     }
+    // One listed type that gives another U leaves it open, and so does a
+    // category that the pattern can be of.
+    unresolved(&first_fitting(
+        "T == list<U>",
+        "V",
+        "x: V, y: list<str>",
+        "ap(x, y)",
+        "requires V in {list<i64>, list<str>}",
+    ));
+    unresolved(&format!(
+        "struct Box<T> {{\n    item: T\n}}\n{}",
+        first_fitting(
+            "T == Box<U>",
+            "V",
+            "x: V, y: Box<str>",
+            "ap(x, y)",
+            "requires V in struct",
+        )
+    ));
     inferred(
         "const fn ap<W, U, ...As>(w: W, a: ...As) -> list<U> requires any T in types(As) { T == dict<U, W> } => []\n\
          const fn g<V>(x: V, y: dict<str, V>) -> list<str> {\n    let made = ap(x, x, y)\n    return made\n}\n",
     );
 }
 
+/// GEN-3c.3, GEN-10b: another conjunct excludes what the first tuple would
+/// give in any instance, so the later one decides U (#2484).
+#[test]
+fn a_sibling_conjunct_rules_out_what_an_instance_would_offer() {
+    let source = |condition: &str, first: &str| {
+        format!(
+            "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ T == tuple<list<i64>, U> }}{condition} => []\n\
+             const fn g<V>(x: tuple<V, {first}>, y: tuple<list<i64>, str>) -> list<str> {{\n    let made = ap(x, y)\n    return made\n}}\n"
+        )
+    };
+    inferred(&source(" && !(U == i64)", "i64"));
+    unresolved(&source(" && !(U == i64)", "f64"));
+    unresolved(&source("", "i64"));
+}
+
 /// GEN-10b.1–2, GEN-7a: a list shape that the caller states for V fits, and
 /// so V comes first and gives W, never the later i64, which would not be the
-/// result of `g` (#2484). Left: the check of the whole `requires` does not
-/// follow the caller's equality into an `any`, so the call is not accepted.
+/// result of `g`. The whole `requires` holds by the same equality (#2484).
 #[test]
 fn an_any_takes_the_shape_the_caller_states() {
     for body in ["T == list<U>", "T in {list<U>, set<U>}"] {
-        let checked = module(&format!(
-            "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ {body} }} => []\n\
-             const fn g<V, W>(x: V, y: list<i64>) -> list<W> requires V == list<W> {{\n    let made = ap(x, y)\n    return made\n}}\n"
-        ));
-        let codes: Vec<_> = (checked.findings.iter())
-            .map(|finding| finding.code.as_str())
-            .collect();
-        assert_eq!(codes, ["constraint/requires.unmet"], "{}", checked.report);
+        for (generics, result, guard) in [
+            ("V, W", "W", "V == list<W>"),
+            ("V", "str", "V == list<str>"),
+            ("V", "str", "V in {list<str>}"),
+        ] {
+            inferred(&format!(
+                "const fn ap<...As, U>(a: ...As) -> list<U> requires any T in types(As) {{ {body} }} => []\n\
+                 const fn g<{generics}>(x: V, y: list<i64>) -> list<{result}> requires {guard} {{\n    let made = ap(x, y)\n    return made\n}}\n"
+            ));
+        }
     }
 }
 
@@ -848,9 +902,13 @@ fn map_takes_an_argument_of_the_callers_type_in_either_place() {
             ));
         }
     }
-    // A set is split for its member type, and V may be a set too. Whether the
-    // call is judged or refused, the place of V makes no difference.
-    for guard in ["", "requires V in {i64, f64}"] {
+    // A set is split for its member type, and V may be a set too: the call is
+    // refused until the caller says it is none, wherever V stands.
+    let cases: [(&str, &[&str]); 2] = [
+        ("", &["operator/operator.no_candidate"]),
+        ("requires V in {i64, f64}", &[]),
+    ];
+    for (guard, expected) in cases {
         let [after, before] = [("k: str, v: V", "ks, v"), ("v: V, k: str", "v, ks")].map(
             |(parameters, arguments)| {
                 let checked = module(&format!(
@@ -858,11 +916,12 @@ fn map_takes_an_argument_of_the_callers_type_in_either_place() {
                      fn g<V>(v: V, ks: set<str>) -> dict<str, str> {guard} => map(beside<V>, {arguments})\n"
                 ));
                 (checked.findings.iter())
-                    .map(|finding| finding.code.clone())
+                    .map(|finding| finding.code.as_str().to_owned())
                     .collect::<Vec<_>>()
             },
         );
-        assert_eq!(before, after, "{guard}");
+        assert_eq!(after, expected, "{guard}");
+        assert_eq!(before, expected, "{guard}");
     }
 }
 

@@ -704,7 +704,11 @@ impl Typer<'_> {
 
     /// GEN-7a, GEN-7c: the equality used during inference must also hold at
     /// admission. For V == list<W>, list<V> and list<list<W>> coincide.
+    /// An `any` holds where its body does so for one element (GEN-10a).
     fn stated_by_projection(&self, part: &SourceUse, given: &Given<'_>) -> bool {
+        if part.quantifier() == Some(CollectionMode::Any) {
+            return self.any_by_projection(part, given) == Some(true);
+        }
         if !matches!(
             part.predicate(),
             Some(Predicate::Equal | Predicate::Membership)
@@ -728,6 +732,28 @@ impl Typer<'_> {
                 })
         };
         identity::one_type(part, placed, same) == Some(true)
+    }
+
+    /// [`Self::stated_by_projection`] of an `any`, whose elements are what the
+    /// call gives. One that is not known proves nothing, and hides no other.
+    fn any_by_projection(&self, any: &SourceUse, given: &Given<'_>) -> Option<bool> {
+        let (name, body) = (any.quantifier_name()?, any.iteration_body()?);
+        let found: Vec<_> = given.generics.iter().cloned().map(Some).collect();
+        let (elements, _) = crate::values::quantifiers::view_elements_with_completeness(
+            given.program,
+            any.iteration_domain()?,
+            &name.text,
+            given.parameters,
+            given.type_packs,
+            &found,
+        )?;
+        let at = Location::new(any.view().at().file, name.span);
+        let body = body.condition_term();
+        Some(elements.into_iter().any(|element| {
+            let mut given = given.clone();
+            given.names.push((at, element));
+            self.stated_by_projection(&body, &given)
+        }))
     }
 
     /// GEN-7c, GEN-10h: a directly stated predicate needs no finite

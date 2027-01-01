@@ -3784,7 +3784,7 @@ pub(crate) fn types_may_meet(
     right: &Type,
     is_pack: &dyn Fn(Location) -> bool,
 ) -> bool {
-    types_meet_under(left, right, is_pack, &|_| false)
+    types_meet_where(left, right, is_pack, &|_, _| None)
 }
 
 /// GEN-7c.2: a caller type left unrestricted after admission must fit
@@ -3796,26 +3796,38 @@ pub(crate) fn types_meet_under(
     is_pack: &dyn Fn(Location) -> bool,
     unrestricted: &dyn Fn(Location) -> bool,
 ) -> bool {
-    let meet = |left: &Type, right: &Type| types_meet_under(left, right, is_pack, unrestricted);
-    for (parameter, other) in [(left, right), (right, left)] {
+    types_meet_where(left, right, is_pack, &|parameter, other| {
         // GEN-3d: stripping null still admits every non-null type of
         // an unrestricted input. It cannot guarantee a struct either.
         let mut input = parameter;
         while let Type::StripNull(inner) = input {
             input = inner;
         }
-        if let Type::Parameter { at, .. } = input
-            && unrestricted(*at)
-        {
-            if parameter == other {
-                return true;
-            }
-            return match other {
-                Type::Parameter { at: second, .. } => !unrestricted(*second),
-                Type::Unknown | Type::PackMember { .. } => true,
-                _ => false,
-            };
-        }
+        let Type::Parameter { at, .. } = input else {
+            return None;
+        };
+        unrestricted(*at).then(|| {
+            parameter == other
+                || match other {
+                    Type::Parameter { at: second, .. } => !unrestricted(*second),
+                    Type::Unknown | Type::PackMember { .. } => true,
+                    _ => false,
+                }
+        })
+    })
+}
+
+/// [`types_may_meet`], where `told` can settle a pair first, at any depth. It
+/// is asked of each pair in both orders, and gives `None` where it says nothing.
+pub(crate) fn types_meet_where(
+    left: &Type,
+    right: &Type,
+    is_pack: &dyn Fn(Location) -> bool,
+    told: &dyn Fn(&Type, &Type) -> Option<bool>,
+) -> bool {
+    let meet = |left: &Type, right: &Type| types_meet_where(left, right, is_pack, told);
+    if let Some(known) = told(left, right).or_else(|| told(right, left)) {
+        return known;
     }
     let delta_can_change_shape = |ty: &Type| match ty {
         Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_) => {

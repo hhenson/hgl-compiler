@@ -58,6 +58,18 @@ pub(super) struct Offers {
     refuted: bool,
 }
 
+/// One reading of a quantifier, for the trials of its elements (GEN-10b).
+struct Visited<'a> {
+    /// Where the quantifier declares its name.
+    at: Location,
+    body: SourceUse,
+    /// The packs, with those that the state supplies.
+    sequences: Cow<'a, [TypePackArgument]>,
+    /// What the name stands for, in order, and whether that is all.
+    elements: Vec<Argument>,
+    complete: bool,
+}
+
 /// GEN-3c.3: what is solved together, open slots and the conjuncts that read them.
 pub(super) struct Connected {
     pub(super) slots: Vec<usize>,
@@ -586,7 +598,14 @@ impl Witnesses<'_, '_> {
             // GEN-10b.1–2, GEN-7a: an element of the caller's own type may
             // come first in an instance. Nothing that the group would take
             // from a later one is known here, nor what follows from it.
-            if !self.doubted(&anys, found, &best).is_empty() {
+            let refuted = |state: &mut [Option<Argument>]| {
+                close(state);
+                terms.iter().any(|term| refutes(term, state))
+            };
+            if !self
+                .doubted(&anys, (&*found, &best[..]), &refuted)
+                .is_empty()
+            {
                 best.clone_from_slice(found);
             }
             for (slot, value) in chosen.iter_mut().zip(best) {
@@ -630,19 +649,13 @@ impl Witnesses<'_, '_> {
         condition: &SourceUse,
         state: &[Option<Argument>],
     ) -> Option<Offers> {
-        let view = condition.iteration_domain()?;
-        let body = condition.iteration_body()?.condition_term();
-        let name = condition.quantifier_name()?;
-        let sequences = trial_packs(self.generics, self.packs, state);
-        let (elements, mut complete) = view_elements_with_completeness(
-            self.program,
-            view,
-            &name.text,
-            self.generics,
-            &sequences,
-            state,
-        )?;
-        let at = Location::new(self.declaration.at.file, name.span);
+        let Visited {
+            at,
+            body,
+            sequences,
+            elements,
+            mut complete,
+        } = self.visited(condition, state)?;
         let types = PackTypes::new(self.generics, &sequences);
         let mut offers = Vec::new();
         let mut refuted = self.typer.is_none() && complete;
@@ -732,6 +745,29 @@ impl Witnesses<'_, '_> {
             tied_identity,
             complete,
             refuted,
+        })
+    }
+
+    /// What `condition`, a quantifier, visits with `state` in place.
+    fn visited(&self, condition: &SourceUse, state: &[Option<Argument>]) -> Option<Visited<'_>> {
+        let view = condition.iteration_domain()?;
+        let body = condition.iteration_body()?.condition_term();
+        let name = condition.quantifier_name()?;
+        let sequences = trial_packs(self.generics, self.packs, state);
+        let (elements, complete) = view_elements_with_completeness(
+            self.program,
+            view,
+            &name.text,
+            self.generics,
+            &sequences,
+            state,
+        )?;
+        Some(Visited {
+            at: Location::new(self.declaration.at.file, name.span),
+            body,
+            sequences,
+            elements,
+            complete,
         })
     }
 
@@ -1337,7 +1373,8 @@ fn type_reader<'a>(
 }
 
 /// GEN-7a: preserve caller parameters wherever the written shape fits.
-/// Only a failed match needs projections of the caller's exact equalities.
+/// Only a failed match needs projections of the caller's exact equalities,
+/// and the types of the parameters that its `requires` leaves one type each.
 fn match_shape<T>(
     caller: Option<&super::Typer<'_>>,
     actual: &Type,
@@ -1347,16 +1384,23 @@ fn match_shape<T>(
         if !names_parameter(actual) {
             return None;
         }
-        caller?
-            .flow
-            .equal_types()?
-            .projections([actual])
-            .find_map(|[shape]| {
-                if shape == *actual || !known_type(&shape) {
-                    return None;
-                }
-                try_shape(&shape)
-            })
+        let flow = &caller?.flow;
+        let mut with_only_types = |shape: &Type| {
+            let only: Vec<_> = (flow.trial_parameters())
+                .filter(|at| crate::type_facts::mentions(shape, &[*at]))
+                .filter_map(|at| Some((at, Argument::Type(flow.only_type_left(at)?))))
+                .collect();
+            let map: Vec<_> = only.iter().map(|(at, ty)| (*at, ty)).collect();
+            let placed = (!map.is_empty()).then(|| crate::declared::substitute_within(shape, &map));
+            [Some(shape), placed.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|shape| *shape != actual && known_type(shape))
+                .find_map(&mut try_shape)
+        };
+        with_only_types(actual).or_else(|| {
+            (flow.equal_types()?.projections([actual])).find_map(|[shape]| with_only_types(&shape))
+        })
     })
 }
 
