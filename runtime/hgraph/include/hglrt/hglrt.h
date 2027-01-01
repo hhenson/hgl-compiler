@@ -10,8 +10,9 @@
 // (capture.h), sets, dictionaries and what a struct tells the library
 // (collections.h), the order of two values of an abstract struct
 // (parent_order.h), the temporal forms of a nullable scalar (nullables.h), of
-// a struct and a tuple (structs.h), of a set and a dictionary (keyed.h) and of
-// a list (list_endpoints.h),
+// a struct and a tuple (structs.h), of a set and a dictionary (keyed.h), of
+// a list (list_endpoints.h) and of a nullable of these three
+// (nullable_collections.h),
 // the reads checked when they run (checked.h), constants and sources
 // (sources.h) with the coroutine type of a source's body (generator.h), what
 // tells a node's wakes apart and what a source's body is lent (timing.h),
@@ -53,6 +54,7 @@
 #include <hglrt/list_endpoints.h>
 #include <hglrt/lists.h>
 #include <hglrt/made.h>
+#include <hglrt/nullable_collections.h>
 #include <hglrt/nullables.h>
 #include <hglrt/ordered_reduce.h>
 #include <hglrt/output.h>

@@ -634,6 +634,18 @@ fn the_native_reader_follows_external_modules_and_reads() {
             true,
         ),
         (
+            r#"Command::new("sh").args(["-c", "grep -r marker 2>&1 extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -r marker &>log extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep marker README.md & cat extra/nested/input.txt"]);"#,
+            true,
+        ),
+        (
             r#"Command::new("sh").args(["-c", "grep -r -n marker extra"]);"#,
             true,
         ),

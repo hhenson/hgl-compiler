@@ -880,7 +880,11 @@ pub(super) fn named_by_build_script(tree: &Tree, krate: &str, script: &str) -> B
 fn shell_commands(text: &str) -> impl Iterator<Item = &str> {
     let mut quote = None;
     let mut escaped = false;
+    let mut follows_redirect = false;
+    let mut offset = 0;
     text.split(move |character| {
+        offset += character.len_utf8();
+        let after_redirect = std::mem::take(&mut follows_redirect);
         if std::mem::take(&mut escaped) {
             return false;
         }
@@ -888,6 +892,10 @@ fn shell_commands(text: &str) -> impl Iterator<Item = &str> {
             (Some(open), close) if open == close => quote = None,
             (None, '\'' | '"') => quote = Some(character),
             (None | Some('"'), '\\') => escaped = true,
+            (None, '<' | '>') => follows_redirect = true,
+            // Descriptor duplication and combined output redirections
+            // use an ampersand without starting a new command.
+            (None, '&') if after_redirect || text[offset..].starts_with('>') => {}
             (None, ';' | '|' | '&' | '\n') => return true,
             _ => {}
         }

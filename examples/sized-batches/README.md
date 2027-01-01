@@ -13,6 +13,10 @@ missing or of any length, and are totalled too.
 
 ## Features
 
+- `opening_reading` follows the first position of a nullable pair. A missing
+  pair clears that position until another reading arrives ([TYPE-9][types],
+  [TIME-9][temporal]).
+
 - `batch_close` calls `is_closing` for each named reading. With no closing
   reading, `close_or_zero` uses its default of zero ([FN-19a][functions],
   [CTRL-16][control]).

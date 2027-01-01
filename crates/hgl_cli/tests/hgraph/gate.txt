@@ -27,6 +27,7 @@ fixtures::collections
 fixtures::elements
 fixtures::literals
 fixtures::map_children
+fixtures::nullable_fixed_list_reductions
 fixtures::operators
 fixtures::outputs
 fixtures::selection
