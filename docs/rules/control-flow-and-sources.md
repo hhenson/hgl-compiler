@@ -323,6 +323,9 @@ lowering: partial
 
 - `Step::Each` gives the enclosing graph one pass over fixed connection positions,
   ordinary range bounds, or ordinary collection values.
+- A branch takes each connection that it uses and that has a value where the branch is
+  written, also a `let` that an anonymous function around it captures (FN-14, #5276). Tested by
+  `each_graph_has_one_place` and `review.branch_lets`.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -505,7 +508,8 @@ hgraph: partial
   `review.first_written_fields`, `list_replay_tests.cpp`, `publish_crossing_growing_lists_tests.cpp`.
 - After a selected set or dictionary loses its value, a branch that makes its own
   collection gives no removals. A dictionary containing windows keeps the branch's
-  own arrivals. In the restart cycle its reader takes updates from the branch
+  own arrivals, including those of a fresh `map` child. In the restart cycle
+  its reader takes updates from the branch
   terminal's input before the switch samples the windows (CTRL-13.5, CTRL-13.6,
   `SelectedResult` in `control.cpp`, `restarted_dictionary` in `map_entries.cpp`, #5357).
   Tests: `review.moved_collections`, `demo.mapped_windows`.

@@ -676,9 +676,11 @@ hgraph::Port<S> selected_dictionary(hgraph::Wiring& wiring, hgraph::Port<S> sour
     // too, and no node drops the keys for a part of it alone.
     if (source.path().empty()) {
         const auto name = type->name();
+        // CTRL-13.5: keep the map's own window publications on the input of
+        // a selected terminal. The switch can sample them on a restart.
         if (type->output_schema != hgraph::schema_descriptor<S>::ts_meta() ||
-            name == keyed_detail::published_map_entries_name || name == keyed_detail::dictionary_result_name ||
-            name == keyed_detail::parts_result_name) {
+            (name == keyed_detail::published_map_entries_name && !type->output_schema->contains_window()) ||
+            name == keyed_detail::dictionary_result_name || name == keyed_detail::parts_result_name) {
             return source;
         }
     }
