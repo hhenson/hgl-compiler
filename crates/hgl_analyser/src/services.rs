@@ -45,6 +45,33 @@ use crate::{codes, error, local_error};
 /// A declaration: its module and its place there.
 type Id = (usize, usize);
 
+/// The type of core's opaque `name`, `requestor_id` or `request_id`
+/// (SVC-9 item 5, core's CSVC-6), or of its enum `channel_status`
+/// (SVC-17, core's CSVC-4).
+pub(crate) fn core_type(program: &Program, name: &str) -> Type {
+    let found = program.core().and_then(|module| {
+        let core = &program.modules[module];
+        let (declaration, kind) = core.scope.get(name)?.iter().copied().find_map(|index| {
+            let declaration = &core.declarations[index];
+            let kind = match declaration.kind {
+                DeclarationKind::NativeType => NamedKind::Native,
+                DeclarationKind::Enum => NamedKind::Enum,
+                _ => return None,
+            };
+            declaration.is_public().then_some((index, kind))
+        })?;
+        Some(Type::Named {
+            widths: None,
+            name: name.to_string(),
+            module,
+            declaration,
+            arguments: Vec::new(),
+            kind,
+        })
+    });
+    found.unwrap_or(Type::Unknown)
+}
+
 /// The signature of the declaration `id`, when it is callable.
 pub(crate) fn signature_of(program: &Program, (module, declaration): Id) -> Option<&Signature> {
     match program.modules.get(module)?.details.get(declaration)? {

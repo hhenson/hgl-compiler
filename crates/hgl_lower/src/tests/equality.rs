@@ -82,8 +82,11 @@ fn a_plan_tells_the_keys_that_it_finds() {
     let program = program(&[(
         "m.hgl",
         "module m
-struct Group { members: set<f64> }
-struct Ranked { members: set<f64>, rank: i64 }
+struct Group { members: set<i64> }
+struct Ranked {
+    members: set<i64>
+    rank: i64
+}
 impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult => lhs.rank <=> rhs.rank
 struct Book { entries: dict<str, Group> }
 struct Table { entries: dict<str, Ranked> }
@@ -92,12 +95,13 @@ const fn table(a: Table, b: Table) -> bool => a == b
 ",
     )]);
     let instances = typed(&program, LIMITS);
-    let float = |ty: &Type| *ty == Type::Scalar(Scalar::F64);
+    // TYPE-1: an `f64` is no member of a set, so the sets hold an `i64`.
+    let whole = |ty: &Type| *ty == Type::Scalar(Scalar::I64);
     for (name, found) in [("book", true), ("table", false)] {
         let compared = &signature(&program, "m", name).parameters[0];
         let plan = structural(&program, &instances, &compared.ty, (None, compared.at)).unwrap();
         assert_eq!(
-            finds_by(&program, &compared.ty, &plan, &float),
+            finds_by(&program, &compared.ty, &plan, &whole),
             found,
             "{name}"
         );
