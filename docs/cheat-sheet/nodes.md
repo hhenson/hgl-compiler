@@ -34,6 +34,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `valid()`, `modified()` | Select every temporal input. In `start` they reject with `input.lifecycle` if the node has a temporal input. `valid([])` and `modified([])` select none. With no temporal inputs an alarm handler reads `modified()` as false and `modified([])` as true | `valid`, `modified` | [TIME-3][time], [TIME-5][time] |
 | `cache seen: list<i64> = []` | As `state`, but made anew at each start and never recorded | `STATE`; for `state`, `RECORDABLE_STATE` | [TIME-6][time] |
 | `append(seen, price)`, `extend(seen, [price, price])` | One entry, or each of a list, put at the end of a `var`, `state` or `cache` | none | [LIST-1][list], [LIST-2][list] |
+| `append(steps, steps[0] + 1)`, `extend(steps, steps)` | The argument may read the list that grows. It is evaluated first: `[4]` becomes `[4, 5]`, then `[4, 5, 4, 5]` | none | [FN-15][fn], [LIST-1][list], [LIST-2][list] |
 | `inject scheduler`, `schedule(scheduler, 2us, tag: "poll")` | A wake after a duration or at a `datetime`; the tag's last one replaces it | `SCHEDULER`, `.schedule` | [CAP-4][cap] |
 | `schedule(scheduler, clock.evaluation_time, on_wall_clock: true)` | Outside `start`, drops the request and warns once per node start | `on_wall_clock` defaults to false | [TIME-8][time], [CAP-4][cap] |
 | `when scheduled() { return "woken" }` | The handler for that wake. Bare `scheduled` without a binding gives `name.unknown`. | `.is_scheduled_now` | [TIME-9][time], [UNIT-10][unit] |

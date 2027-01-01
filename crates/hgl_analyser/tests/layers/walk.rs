@@ -36,6 +36,7 @@ const STD_METHODS: &[&str] = &[
     "iter",
     "iter_mut",
     "into_iter",
+    "into_keys",
     "clone",
     "contains",
     "contains_key",
