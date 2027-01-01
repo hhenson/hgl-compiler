@@ -226,6 +226,7 @@ impl Wired {
             | Self::Child { .. }
             | Self::Made { .. }
             | Self::View { .. }
+            | Self::Unsized { .. }
             | Self::Constant { .. }
             | Self::Capture { .. }
             | Self::Captured { error: false, .. }

@@ -62,4 +62,4 @@ level. See the [checked payments desk example](../examples/payments-desk/README.
 
 ## Also not yet
 
-By topic: [values](cheat-sheet/values.md#also-not-yet) and [loops](cheat-sheet/loops.md#also-not-yet).
+By topic: [loops](cheat-sheet/loops.md#also-not-yet).

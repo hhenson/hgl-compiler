@@ -661,9 +661,10 @@ impl Checker {
                 self.child(space, "child", &capture.child, capture.inputs.len());
             }
             Wired::Captured { capture, .. } => self.operand(space, capture),
-            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
-                self.result(space, of)
-            }
+            Wired::Alias { of }
+            | Wired::Struct { of, .. }
+            | Wired::View { of, .. }
+            | Wired::Unsized { of, .. } => self.result(space, of),
             Wired::Call { call } => self.call(space, call),
             Wired::Ask { ask } => {
                 // MESH-9, condition 2: each option is fixed as the graph is

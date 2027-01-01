@@ -709,6 +709,10 @@ impl<'a> Printer<'a> {
                 let of = self.result(line, of);
                 format!("view {of} as {}", self.ty(ty))
             }
+            Wired::Unsized { of, from, ty } => {
+                let of = self.result(line, of);
+                format!("unsized {of}: {} as {}", self.ty(from), self.ty(ty))
+            }
         }
     }
 

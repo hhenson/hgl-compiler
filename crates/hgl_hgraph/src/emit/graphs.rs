@@ -1262,6 +1262,21 @@ impl<'a> Printer<'a> {
                     Some(emitter.widened_port(ty.omission_removed(), &port, &schema, at))
                 }
             }
+            Wired::Unsized { of, from, ty, .. } => {
+                let port = match of {
+                    Ok(from) => {
+                        self.operand_with_demand(emitter, scope, from, Demand::Projected)?
+                            .value
+                    }
+                    Err(error) => emitter.unwritten_wire(error),
+                };
+                let held = emitter.temporal_schema(from, at)?;
+                let schema = emitter.temporal_schema(ty, at)?;
+                Some(format!(
+                    "::{}::unsized_list<{schema}, {held}>({WIRING}, {port})",
+                    runtime::NAMESPACE
+                ))
+            }
             Wired::Child { parent, of, by, .. } => {
                 Some(self.child(emitter, scope, wire, parent, of, by))
             }

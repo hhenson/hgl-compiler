@@ -945,6 +945,51 @@ fn atomic_child_connection_widens_to_abstract_parent() {
     );
 }
 
+/// TYPE-10, GEN-5d: a fixed-size list given to an unsized temporal input is
+/// one step before the call, in a graph's body, for an input already held and
+/// for a parameter's default.
+#[test]
+fn a_fixed_list_grows_at_an_unsized_temporal_input() {
+    let program = program(&[(
+        "m.hgl",
+        "module m\n\
+         const L: list<i64, 2> = [4, 5]\n\
+         fn first(xs: list<i64> = L) -> i64 => xs[0]\n\
+         fn given(p: list<i64, 2>) -> i64 => first(p)\n\
+         fn left_out() -> i64 => first()\n",
+    )]);
+    let fixed = |ty: &Type| matches!(ty, Type::List { size: Some(_), .. });
+    let growing = |ty: &Type| matches!(ty, Type::List { size: None, .. });
+    let at = At::new(&program, "given", 0);
+    let run = wire::held_call(
+        &at.site(false, true),
+        returned(at.body),
+        Held {
+            given: &[0],
+            ..Held::default()
+        },
+    )
+    .unwrap();
+    for (steps, held) in [
+        (steps(&program, "given"), false),
+        (run.steps, true),
+        (steps(&program, "left_out"), false),
+    ] {
+        let grown = steps.iter().filter(|step| {
+            matches!(
+                step,
+                Step::Wire(Wire {
+                    what: Wired::Unsized { of: Ok(of), from, ty },
+                    ..
+                }) if fixed(from)
+                    && growing(ty)
+                    && matches!(of, Operand::Input { index: 0 }) == held
+            )
+        });
+        assert_eq!(grown.count(), 1, "{steps:#?}");
+    }
+}
+
 /// EXPR-34.9: the cast of a plain connection retains its input. The cast
 /// of an atomic input instead asks for a new whole value on every tick.
 #[test]

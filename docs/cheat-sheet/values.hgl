@@ -464,6 +464,14 @@ test hidden_window {
     assert b.n == 7
 }
 
+# TYPE-10: a node or a graph takes a fixed list as the growing one it declares.
+fn first_price(prices: list<f64>) -> f64 => prices[0]
+fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
+
+test a_fixed_list_at_an_unsized_input {
+    assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
+}
+
 # TYPE-9, TIME-9: a null withdraws each child until it publishes again.
 fn optional_first(rows: list<i64>?) -> i64 => rows[0]
 fn optional_entry(book: dict<str, i64>?) -> i64 => book["bid"]

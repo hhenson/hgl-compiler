@@ -465,9 +465,10 @@ impl<'p, 'd> Scan<'p, 'd> {
                 found
             }
             Wired::Captured { capture, .. } => self.mark_operand(capture),
-            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
-                self.mark_result(of)
-            }
+            Wired::Alias { of }
+            | Wired::Struct { of, .. }
+            | Wired::View { of, .. }
+            | Wired::Unsized { of, .. } => self.mark_result(of),
             Wired::Constant { value, .. } => self.mark_operand(value),
             Wired::Silent { .. } => false,
         }

@@ -158,6 +158,22 @@ TEST_CASE("a growing list made of connections has each once one is valid, and fo
                   });
 }
 
+TEST_CASE("a fixed list taken as an unsized one has its positions, each with its own validity (TYPE-10, TIME-9)") {
+    seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        using Fixed = hgraph::TSL<Item, 2>;
+        const auto fixed =
+            hglrt::detail::structural<Fixed>(wiring, {first(wiring).erased(), second(wiring).erased()});
+        hgraph::wire<ObserveList>(wiring, hglrt::unsized_list<hgraph::TSL<Item>, Fixed>(wiring, fixed));
+    });
+    CHECK(seen == std::vector<Seen>{
+                      {true, true, 2, {1}},
+                      {true, true, 2, {1, 2}},
+                      {true, true, 2, {2}},
+                      {false, false, 2, {}},
+                  });
+}
+
 TEST_CASE("a growing list made of no connection is the empty list, from the start (EXPR-17, FN-3)") {
     seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {

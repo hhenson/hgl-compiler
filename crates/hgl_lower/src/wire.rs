@@ -256,6 +256,19 @@ pub enum Wired {
         /// The type through which it is observed.
         ty: Type,
     },
+    /// A fixed-size list given to a temporal parameter of an unsized one
+    /// (TYPE-10, GEN-5d): a growing list whose positions are its own, each
+    /// with its own validity and ticks (TIME-9).
+    #[non_exhaustive]
+    Unsized {
+        /// The fixed-size list's connection, or its refusal.
+        of: Result<Operand, Unwritten>,
+        /// What is given: `list<T, N>`, or a `?` of it.
+        from: Type,
+        /// What the parameter takes: `list<T>`, or a `?` of it, to which a
+        /// list that is no null is widened in this step too (TYPE-14).
+        ty: Type,
+    },
 }
 
 /// A temporal call with its runtime inputs settled.

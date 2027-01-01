@@ -10,13 +10,6 @@ test values_of_a_dictionary {
     assert eval values_of(book: [{"a": 1, "b": 2}]) == [3]
 }
 
-fn first_price(prices: list<f64>) -> f64 => prices[0]
-fn opening(pair: list<f64, 2>) -> f64 => first_price(pair)
-
-test a_fixed_list_at_an_unsized_input {
-    assert eval opening(pair: [[1.0, 2.0]]) == [1.0]
-}
-
 # EXPR-17, UNIT-12, CTRL-15: exporting a temporal case binding is not yet supported (#1042).
 fn selected(xs: list<i64, 2>, flag: bool, route: i64) -> list<i64, 2> =>
     [for item in xs: {
