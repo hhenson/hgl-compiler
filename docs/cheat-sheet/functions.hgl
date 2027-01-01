@@ -601,3 +601,18 @@ fn pack_from_branch<T>(const input: T) -> bool {
 }
 # expect-error(type, "type.mismatch")
 fn incompatible_pack_branch() -> bool => pack_from_branch(1)
+
+# GEN-4, GEN-5. A candidate for connections is a node or a graph.
+operator filled_lots<T>(fill: T) -> i64
+impl fn filled_lots(fill: i64) -> i64 {
+    state total: i64 = 0
+    when {
+        total += fill
+        return total
+    }
+}
+impl fn filled_lots(fill: bool) -> i64 => 1
+fn filled_so_far(fill: i64) -> i64 => filled_lots(fill)
+test a_candidate_for_connections_keeps_state {
+    assert eval filled_so_far([2, _, 3]) == [2, _, 5]
+}

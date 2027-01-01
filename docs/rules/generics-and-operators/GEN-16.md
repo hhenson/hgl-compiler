@@ -53,3 +53,7 @@ hgraph: partial
 
 - Left: An operator requirement left without an executable answer is reported. Function
   law predicates are settled by the analyser (GEN-18).
+
+hgl-rust: partial
+
+- A graph or value instance calls the candidate that answers its requirement, also one of a module that its own does not import (#5303). Left: a call that would make two crates use each other, and one from core back into the program (#5308).

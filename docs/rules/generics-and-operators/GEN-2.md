@@ -80,4 +80,5 @@ hgl-rust: partial
 - Writes scalar temporal instances from lowering as separate functions in the
   declaring module, with a piece type for each node instance. Calls and crate
   dependencies name the concrete instance.
-- Left: other type arguments, callable specialization and lifted user value functions.
+- An instance takes any type that the target writes where the type stands (#5303).
+- Left: callable specialization and lifted user value functions.
