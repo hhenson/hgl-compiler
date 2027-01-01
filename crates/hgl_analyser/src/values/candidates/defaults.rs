@@ -1165,7 +1165,12 @@ impl Typer<'_> {
                 Some(crate::values::part_equalities::compare_constants),
             )
         });
-        read.constant.value = read.constant.value.substituted(&given);
+        read.constant.value = crate::constant::scalars_compared(
+            read.constant.value.substituted(&given),
+            self.env.program,
+            &self.constants,
+            crate::values::part_equalities::compare_constants,
+        );
         (!read.constant.value.names_one_of(&theirs)).then_some(read)
     }
 

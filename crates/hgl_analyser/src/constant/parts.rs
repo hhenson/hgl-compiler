@@ -724,6 +724,7 @@ pub(super) fn read_out(
             ConstantValue::Entry(boxed(of), Box::new(key), projection.clone())
         }
         ConstantValue::BoxRead(required, of) => return super::box_read(*required, part(of)),
+        ConstantValue::Compared(of) => return part(of).compared_operand(),
         ConstantValue::Boxed(ty, of, lifted) => {
             return super::box_value(ty.clone(), part(of), *lifted);
         }
@@ -734,6 +735,9 @@ pub(super) fn read_out(
                 return value;
             }
             let read = ConstantValue::Binary(*operator, left, right);
+            if let Some(value) = compare_scalars(&read, program, constants, select) {
+                return value;
+            }
             // TYPE-8, OPS-2: reading an operand drops its mark.
             return match value.required_boxes() {
                 Some(_) => read.with_required_boxes(),
@@ -848,6 +852,46 @@ fn compare(
                 failure => Some(failure),
             }
         }
+    }
+}
+
+/// GEN-5, OPS-12: what the comparison `held` of two scalars, or of two
+/// members of an enum, comes to by the candidate selected in the view of
+/// `constants`. `None` for any other value, and where an operand or the
+/// selection is not known.
+fn compare_scalars(
+    held: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CompareConstants>,
+) -> Option<ConstantValue> {
+    let (operator, left, right) = held.scoped_comparison()?;
+    if constants.defer_comparisons || [left, right].into_iter().any(super::needs_evaluation) {
+        return None;
+    }
+    let core = || Some(super::combined(operator, left, right));
+    // A null beside a `T`, and an `i64` beside an `f64`, whose candidates of
+    // core are exact: no candidate of the one type takes the two.
+    let (Some(ty), Some(other)) = (
+        super::given_type(program, left),
+        super::given_type(program, right),
+    ) else {
+        return core();
+    };
+    if ty != other {
+        return core();
+    }
+    let select = select?;
+    let view = constants.left_out.borrow().view();
+    let selections = super::ComparisonSelections::default();
+    let selected = program.comparisons.compare_scalars(&ty, || {
+        select(program, &ty, view, operator, [left, right], &selections)
+    })?;
+    match selected {
+        Comparison::Value(value) => Some(value),
+        Comparison::Failed => Some(super::computed::failing()),
+        Comparison::Deferred => None,
+        Comparison::Structural => core(),
     }
 }
 
@@ -2652,6 +2696,7 @@ pub(super) fn has_boolean_index(value: &ConstantValue) -> bool {
         ConstantValue::Field(base, _, _)
         | ConstantValue::Boxed(_, base, _)
         | ConstantValue::BoxRead(_, base)
+        | ConstantValue::Compared(base)
         | ConstantValue::Unary(_, base)
         | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
         ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {

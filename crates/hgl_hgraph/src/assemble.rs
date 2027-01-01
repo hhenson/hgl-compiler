@@ -414,22 +414,13 @@ pub(crate) fn output(
         // through nested layouts, even when they live in another part.
         let mut header_providers = BTreeSet::new();
         if !registrations.is_empty() {
-            let mut layouts = BTreeSet::new();
             let roots = defined
                 .iter()
                 .filter(|(_, _, piece)| piece.layout.is_some())
                 .map(|(used, _, _)| used.clone())
                 .chain(consumers().flat_map(|piece| piece.reach.uses.iter().cloned()))
                 .collect();
-            follow_uses(roots, &mut layouts, |used| {
-                let piece = &written[used.0].declarations[used.1];
-                piece
-                    .layout
-                    .as_ref()
-                    .map(|_| &piece.reach)
-                    .into_iter()
-                    .chain(registrations.get(used))
-            });
+            let layouts = reached_layouts(written, roots, &registrations);
             named.extend(registration_modules(
                 written,
                 index,
@@ -458,11 +449,27 @@ pub(crate) fn output(
                     .map(|(_, piece)| *piece),
             )
             .chain(application);
+        // TYPE-3, TYPE-4, TYPE-14: a null field can hide an applied parent
+        // inside a struct of another module. That module's header may never
+        // be read, so look through the layouts that the consumers reach.
+        let hidden = if generic_leaves.is_empty() {
+            BTreeSet::new()
+        } else {
+            let roots = production_consumers
+                .clone()
+                .flat_map(|piece| piece.reach.uses.iter().cloned())
+                .collect();
+            reached_layouts(written, roots, &registrations)
+        };
+        let hidden = hidden
+            .iter()
+            .map(|used| &written[used.0].declarations[used.1])
+            .filter(|piece| piece.layout.is_some());
         let mut leaf_roots = BTreeSet::new();
         let leaves = applied_leaves(
             program,
             written,
-            production_consumers,
+            production_consumers.chain(hidden),
             generic_leaves
                 .iter()
                 .copied()
@@ -1072,6 +1079,27 @@ fn follow_uses<'a, R: IntoIterator<Item = &'a Reach>>(
             reached.insert(used);
         }
     }
+}
+
+/// The declarations reached from `roots` through the fields of structs, and
+/// from a parent to the leaves that `registrations` has for it. A function
+/// is reached but not followed: its module's header has what it needs.
+fn reached_layouts(
+    written: &[Written],
+    roots: Vec<Used>,
+    registrations: &BTreeMap<Used, Reach>,
+) -> BTreeSet<Used> {
+    let mut layouts = BTreeSet::new();
+    follow_uses(roots, &mut layouts, |used| {
+        let piece = &written[used.0].declarations[used.1];
+        piece
+            .layout
+            .as_ref()
+            .map(|_| &piece.reach)
+            .into_iter()
+            .chain(registrations.get(used))
+    });
+    layouts
 }
 
 /// The generic leaf specializations of these consumers' applied parents.

@@ -15,7 +15,7 @@ use walkdir::WalkDir;
 
 mod sources;
 
-/// The crate whose tests `hgl-rust-cargo` builds and runs.
+/// The crate whose tests `hgl-rust-cargo` runs.
 const DRIVER: &str = "crates/hgl_rust_driver";
 
 /// A tree of files. Each path in and out of it is from its root.
@@ -203,6 +203,9 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     for folder in &crates {
         inputs.extend(crate_inputs(&tree, folder, folder == DRIVER));
     }
+    let plan = tree.table("recipe.toml");
+    let driver = step(&plan, "hgl-rust-cargo");
+    inputs.extend(named_by_command(&tree, driver["run"].as_str().unwrap()));
     // One of each kind, so that a search that finds nothing fails.
     for known in [
         "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
@@ -218,6 +221,7 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
         "runtime/rust/test_host/src/lib.rs",
         "runtime/rust/tests/common/mod.rs",
         "rust-toolchain.toml",
+        "scripts/pack/run-rust-driver-tests",
         "spec/hgl_core/hgl/core/core.hgl",
     ] {
         assert!(inputs.contains(known), "{known} was not found as an input");
@@ -230,9 +234,17 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     ] {
         assert!(!inputs.contains(other), "{other} was found as an input");
     }
-    let plan = tree.table("recipe.toml");
-    let filter = Filter::new(&step(&plan, "hgl-rust-cargo")["paths"]);
-    filter.covers("hgl-rust-cargo", &inputs);
+    Filter::new(&driver["paths"]).covers("hgl-rust-cargo", &inputs);
+
+    // #5593: the step runs the program of `test-programs`, which each of its builds has.
+    let programs = step(&plan, "test-programs");
+    assert_eq!(driver.get("on"), programs.get("on"));
+    assert!(programs.get("paths").is_none(), "test-programs has `paths`");
+    let needs = driver["needs"].as_array().unwrap();
+    let needed = needs
+        .iter()
+        .any(|n| n.as_str() == Some("step:test-programs"));
+    assert!(needed, "{needs:?}");
 }
 
 /// The commands of the eight runtime steps and of each build step that they
