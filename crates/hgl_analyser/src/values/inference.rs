@@ -1110,11 +1110,7 @@ impl<'a> Typer<'a> {
                 } else {
                     &readings.type_errors
                 };
-                for report in reports {
-                    if !self.results.diagnostics.as_slice().contains(report) {
-                        self.results.diagnostics.emit(report.clone());
-                    }
-                }
+                self.results.diagnostics.extend(reports.iter().cloned());
                 if value_slot {
                     *argument = Argument::Constant(Constant {
                         text: generic.name.clone(),
@@ -1176,11 +1172,7 @@ impl<'a> Typer<'a> {
                 .program
                 .contextual_type_reports_of(node.owner, node.used)
             {
-                for report in reports {
-                    if !self.results.diagnostics.as_slice().contains(report) {
-                        self.results.diagnostics.emit(report.clone());
-                    }
-                }
+                self.results.diagnostics.extend(reports.iter().cloned());
             }
             let expected = match &generic.kind {
                 GenericKind::Value(ty) => Some(substitute_within(ty, &map)),

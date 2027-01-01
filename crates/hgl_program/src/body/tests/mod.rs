@@ -7,8 +7,7 @@
 use std::sync::Arc;
 
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_lexer::lex;
-use hgl_parser::{Entry, Limits, SyntaxKind, parse};
+use hgl_parser::{Entry, Limits, SyntaxKind, parse_file};
 use hgl_source::{SourceMap, Span};
 
 use super::dump::{View, store as dump_store};
@@ -1513,11 +1512,9 @@ fn angle_overlap_charges_visits_to_a_wide_shared_argument() {
 
 fn silent_parse(sources: &SourceMap, file: hgl_source::FileId) -> hgl_parser::Parse {
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(sources, file, &mut diagnostics);
-    let tree = parse(
+    let tree = parse_file(
         sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::DEFAULT,
         &mut diagnostics,
