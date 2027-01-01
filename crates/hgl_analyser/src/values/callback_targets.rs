@@ -31,8 +31,9 @@ impl<'a> Typer<'a> {
         if node.lambda() {
             // A kept reading goes by the completed template, so one for
             // another candidate's types never stands for it (GEN-34).
-            let template = self.reflected_template(node, template, inputs);
-            return self.memoised_callback(node, &template);
+            // What is ambiguous stays unresolved, and the reading reports it.
+            let completed = self.reflected_template(node, template, inputs);
+            return self.memoised_callback(node, completed.as_deref().unwrap_or(template));
         }
         if (node.is_name() || node.reference())
             && let Some(name) = node.name()

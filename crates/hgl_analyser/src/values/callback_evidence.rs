@@ -1073,24 +1073,25 @@ impl<'a> Typer<'a> {
     /// `As[arg] in {Ps[arg], list<Ps[arg], N>}`, the arguments resolve
     /// those members, and they follow the template's own parameters here.
     /// It ends before the first input that stays unresolved, which the
-    /// reading of the function then reports.
+    /// reading of the function then reports. `None` where the arguments have
+    /// no one best interpretation together (GEN-34.6, GEN-34.7).
     pub(super) fn reflected_template<'t>(
         &mut self,
         function: &SourceUse,
         template: &'t FunctionType,
         inputs: &CallbackInputs<'_>,
-    ) -> Cow<'t, FunctionType> {
+    ) -> Option<Cow<'t, FunctionType>> {
         let fixed = template.parameters.len();
         let (Some(evidence), Some(supplied)) = (
             inputs.evidence.filter(|evidence| !evidence.is_empty()),
             inputs.supplied,
         ) else {
-            return Cow::Borrowed(template);
+            return Some(Cow::Borrowed(template));
         };
         let unwritten = matches!(function.term(), Term::Lambda { params, .. }
             if params.iter().skip(fixed).any(|parameter| parameter.annotation.is_none()));
         if template.named_pack.is_none() || !unwritten {
-            return Cow::Borrowed(template);
+            return Some(Cow::Borrowed(template));
         }
         // The reading of the function reports what its written types do.
         let mark = self.mark();
@@ -1134,9 +1135,7 @@ impl<'a> Typer<'a> {
             .collect();
         // GEN-34.3, GEN-34.6: one best interpretation of the whole call.
         // The split arguments of one map share its size or its key type.
-        let Ok(readings) = select_readings(&choices, |_, _| true) else {
-            return Cow::Borrowed(template);
-        };
+        let readings = select_readings(&choices, |_, _| true).ok()?;
         if let Some(inferred) = inputs.inferred {
             inferred.set(readings.iter().map(|reading| reading.ty.clone()).collect());
         }
@@ -1156,7 +1155,7 @@ impl<'a> Typer<'a> {
                     ty: ty?,
                 })
             }));
-        Cow::Owned(completed)
+        Some(Cow::Owned(completed))
     }
 
     /// The types that the `requires` offers the input `name` of an

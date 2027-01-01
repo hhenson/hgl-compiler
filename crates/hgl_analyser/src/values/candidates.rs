@@ -1860,8 +1860,14 @@ impl<'a> Typer<'a> {
                     law_inputs: &law_inputs,
                 };
                 let value = if anonymous {
-                    let completed =
-                        self.reflected_template(&source.ungrouped(), &template, &inputs);
+                    // GEN-34.7: a candidate whose alternatives are ambiguous
+                    // is no candidate of the call.
+                    let Some(completed) =
+                        self.reflected_template(&source.ungrouped(), &template, &inputs)
+                    else {
+                        self.take_back(mark, false);
+                        return None;
+                    };
                     // GEN-3, GEN-34.3: a `requires` that is false of the
                     // types resolved excludes the candidate. Its body is not
                     // read: a dictionary form would type `x` as the whole list,

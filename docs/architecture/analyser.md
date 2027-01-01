@@ -1040,7 +1040,8 @@ does not write from the call's arguments, by the same evidence that types a
 bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
 They complete the template before the body is read, so a kept reading goes
 by them. An operator reads it under each candidate. One whose `requires` is
-false of those types is left out first, without reading the body.
+false of those types, or whose alternatives are ambiguous (GEN-34.7), is left
+out first, without reading the body.
 
 Two readings stand for one another more widely than their state's
 equality. An operator call whose result is a closed scalar type that
@@ -1251,6 +1252,21 @@ typed body keeps blocks, `if`, the loops and `switch` as they are
 written. Not read yet: whether a `switch` label is a constant. The warning
 for a statement with no effect (ERR-10) is given once the program is typed
 (`warnings.rs`).
+
+`return case default:` in a `switch` returns `case` (CTRL-6). The parser keeps
+the other reading, a bare `return` and the label `case default:`, and the
+builder lists each such `return` in its owner (`label_returns`). Where an
+accepted program has one, `return_labels` has the builder make the store in
+which that `return` ends before the name, and has the passes read it. Only the
+file that holds it is built again. An accepted reading is warned of
+(`switch.return_value`).
+
+Each `return` is judged alone, with the others as they stand. Several ended
+together would show nothing of each: what one of them conflicts with can go away
+with any of the others. Its function is to the rest of the program what the item
+of a rejection case is (TST-13). So the bodies that it neither reaches nor
+changes are left unread, and all are read where a store key may have another
+type (TIME-12, `rejection_cases`).
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:
