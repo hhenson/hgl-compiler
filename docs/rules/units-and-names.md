@@ -181,7 +181,7 @@ parser: done
 
 analyser: partial
 
-- A struct constant named in a written type is its fields, as it is at a call and as a default: `W<C>` is the type `mk<C>()` gives for `-> W<s>`, and `W<S(a: 1, b: 2.0)>` (TYPE-3, GEN-13, #5275, `constant_comparisons`). One whose fields are not all known stays held by its name.
+- A struct constant named in a written type is its fields, as it is at a call and as a default: `W<C>` is the type `mk<C>()` gives for `-> W<s>`, and `W<S(a: 1, b: 2.0)>` (TYPE-3, GEN-13, #5275, `constant_comparisons`). So it is where another argument gives the parameter its struct type: the `C` of `W<S, C>` for `<T, const s: T>`, and of a field `W<T, C>` once `T` is known. One whose fields are not all known stays held by its name.
 - A constant with a child struct in the place of its abstract parent keeps its other parts known, and the value keeps the child's type (TYPE-3, #5275).
 - A field label in a folded struct argument reads no constant, including in nested braces. A constant holding a struct keeps its declaration reference, including through boxes and collections. A dynamic enum lookup by name can read the member numbers (TYPE-5, TYPE-7, `constant_values`, `constants`).
 - For an `expect` at a call, the constant reader runs value functions that loop over sets and dictionaries with whole keys (FN-20, CTRL-12, tested in `expected_calls.rs`).

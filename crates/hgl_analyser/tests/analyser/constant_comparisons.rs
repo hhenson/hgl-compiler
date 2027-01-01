@@ -778,3 +778,47 @@ fn graph(x: W<C>) -> i64 => tk<C>(x)
     let bad = format!("{shared}const fn bad() -> W<D> => mk<C>()\n");
     assert_eq!(codes(&bad), ["type/type.mismatch"]);
 }
+
+/// UNIT-13, GEN-13: so it is where another generic argument tells that the
+/// constant's place is a struct's, in a written type, at a call, and in a
+/// field that learns it from the arguments of its own struct.
+#[test]
+fn a_struct_constant_in_a_dependent_place_names_one_type() {
+    let shared = r#"
+struct S {
+    a: i64
+    b: f64
+}
+struct W<T, const s: T> { q: i64 }
+struct Holder<T> { w: W<T, C> }
+const C: S = S(a: 1, b: 2.0)
+const D: S = S(a: 1, b: 3.0)
+const fn mk<const s: S>() -> W<S, s> => W<S, s>(q: s.a)
+const fn any_of<T, const s: T>() -> W<T, s> => W<T, s>(q: 1)
+const fn inferred<const s: T, T>(x: T) -> W<T, s> => W<T, s>(q: 1)
+const fn made() -> W<S, C> => mk<C>()
+const fn written(x: W<S, C>) -> W<S, S(a: 1, b: 2.0)> => x
+const fn given() -> W<S, C> => any_of<S, C>()
+const fn learned(x: S) -> W<S, C> => inferred<C>(x)
+const fn bound() -> i64 {
+    let v: W<S, C> = mk<C>()
+    return v.q
+}
+const fn field() -> Holder<S> => Holder<S>(w: mk<C>())
+const fn named() -> Holder<S> => Holder<S>(w: made())
+const fn number() -> W<i64, 3> => any_of<i64, 3>()
+"#;
+    let checked = module(shared);
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    for bad in [
+        "const fn bad() -> W<S, D> => mk<C>()\n",
+        "const fn bad() -> W<S, D> => any_of<S, C>()\n",
+        "const fn bad() -> Holder<S> => Holder<S>(w: mk<D>())\n",
+    ] {
+        assert_eq!(
+            codes(&format!("{shared}{bad}")),
+            ["type/type.mismatch"],
+            "{bad}"
+        );
+    }
+}

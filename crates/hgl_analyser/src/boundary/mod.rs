@@ -252,7 +252,8 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     ("values/members.rs", [2, 0, 0, 0]),
     // ERR-12: a test proves its fact of the name its typed operand was read by.
     ("values/operands.rs", [1, 0, 0, 0]),
-    // EXPR-18: the place that a write replaces is read from its source.
+    // `x[i]` and a written call of `getitem_` select one callee, and only the
+    // first is a place.
     ("values/places.rs", [1, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
@@ -1188,18 +1189,14 @@ mod tests {
                         | "pack_branch_reports"
                         | "inferred_key_exprs",
                     )
-                    // A reading apart names each table of a program, to undo what
-                    // is written to it. Its `uses` are those of a requirement.
+                    // It names each field of `Program` once and reads none of these.
                     | (
                         "hgl_program/apart.rs",
-                        "uses"
+                        "unplanned_module_patterns"
+                        | "inferred_key_exprs"
                         | "runtime_store_keys"
-                        | "unplanned_module_patterns"
-                        | "pack_branch_reports"
-                        | "inferred_key_exprs",
+                        | "pack_branch_reports",
                     )
-                    // Its `uses` are those of the store keys, a list of its own.
-                    | ("store_keys.rs", "uses")
                     | ("read.rs", "annotation_slots")
                     | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
                         continue;
@@ -1263,11 +1260,16 @@ mod tests {
                 .iter()
                 .any(|(file, _)| file == "hgl_program/src/body.rs")
         );
+        let mut report = Vec::new();
         for (file, path) in files {
             let expected = rows.remove(row(&file).as_ref()).unwrap_or_default();
             let text = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(source_reads(&text), expected, "{file}");
+            let count = source_reads(&text);
+            if count != expected {
+                report.push(format!("{file}: {count:?}, and its row says {expected:?}"));
+            }
         }
+        assert!(report.is_empty(), "{}", report.join("\n"));
         assert!(rows.is_empty(), "missing readers {rows:?}");
     }
 

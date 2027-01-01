@@ -47,6 +47,8 @@ use crate::body::{
 };
 use crate::constant::Constants;
 use crate::program::{Binding, DependentPack, Module, Program, Served};
+use crate::substitution::{named_arguments, plain_struct};
+use crate::type_facts::names_parameter;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, DeltaInput, Detail, GenericParameter,
     InstantiationCheck, KeyTypeInput, NamedKind, StructType, Type, WrittenType,
@@ -346,15 +348,15 @@ fn for_each_published(program: &mut Program, visit: &mut dyn FnMut(Published<'_>
 /// field needs. Returns whether a struct's parents or fields changed, so that
 /// its members can be recomputed.
 pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
-    // The structs with a generic value parameter of a struct type. Most
-    // programs, and core, have none.
+    // The structs with a generic value parameter that can be of a struct
+    // type. Most programs, and core, have none.
     let takers: Takers = (program.modules.iter().enumerate())
         .flat_map(|(module, unit)| {
             (unit.details.iter().enumerate())
                 .map(move |(declaration, detail)| ((module, declaration), detail))
         })
         .filter_map(|(id, detail)| match detail {
-            Detail::Struct(read) if struct_slots(read).next().is_some() => Some((id, read.clone())),
+            Detail::Struct(read) if may_take_struct(read) => Some((id, read.clone())),
             _ => None,
         })
         .collect();
@@ -371,6 +373,30 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
         .map(|(value, slot)| crate::constant::struct_argument(value, slot, program, &constants))
         .collect::<Vec<_>>()
         .into_iter();
+    // GEN-13: an instance tells the other slots, and takes the fields then.
+    let open = (held.iter())
+        .filter(|(_, slot)| !plain_struct(slot))
+        .filter_map(|(value, _)| {
+            let mut value = value.clone();
+            let ConstantValue::Named {
+                module,
+                declaration,
+                alias,
+                ..
+            } = &mut value
+            else {
+                return None;
+            };
+            *alias = None;
+            let id = (*module, *declaration);
+            let Detail::Constant(own) = program.modules[id.0].details.get(id.1)? else {
+                return None;
+            };
+            let fields = crate::constant::struct_argument(&value, own, program, &constants)?;
+            Some((id, fields))
+        })
+        .collect();
+    program.struct_constants = open;
     // The same order as above: each answer meets the argument it was read for.
     for_each_struct_argument(program, &takers, &mut |constant, _| {
         let Some(Some(value)) = read.next() else {
@@ -381,27 +407,23 @@ pub(crate) fn normalize_struct_arguments(program: &mut Program) -> bool {
     })
 }
 
-/// The structs that take a struct constant, as they were declared.
+/// The structs that can take a struct constant, as they were declared.
 type Takers = HashMap<Id, StructType>;
 
-/// The generic value parameters of `read` of a struct type: each by its
-/// place, with that type.
-fn struct_slots(read: &StructType) -> impl Iterator<Item = (usize, &Type)> {
-    (read.generics.iter().enumerate()).filter_map(|(slot, generic)| match &generic.kind {
-        crate::types::GenericKind::Value(
-            ty @ Type::Named {
-                kind: NamedKind::Struct,
-                ..
-            },
-        ) => Some((slot, ty)),
-        _ => None,
+/// Whether a generic value parameter of `read` is of a struct type, or of one
+/// that its other arguments tell: the `s` of `<T, const s: T>`.
+fn may_take_struct(read: &StructType) -> bool {
+    read.generics.iter().any(|generic| {
+        matches!(&generic.kind, crate::types::GenericKind::Value(ty)
+            if plain_struct(ty) || names_parameter(ty))
     })
 }
 
 /// Calls `visit` with each constant held by its name that an application of
-/// one of `takers` gives a struct parameter, and that parameter's type. The
-/// answer says whether `visit` changed it. Returns whether a struct's layout
-/// changed.
+/// one of `takers` gives a struct parameter, and that parameter's type with
+/// the application's arguments in place. One whose type still names a
+/// parameter of the declaration around it is given too. The answer says
+/// whether `visit` changed it. Returns whether a struct's layout changed.
 fn for_each_struct_argument(
     program: &mut Program,
     takers: &Takers,
@@ -419,18 +441,16 @@ fn for_each_struct_argument(
             module,
             declaration,
             arguments,
+            widths,
             ..
         } = ty
             && let Some(read) = takers.get(&(*module, *declaration))
         {
-            for (slot, expected) in struct_slots(read) {
-                let taken = read.taken(slot, arguments.len());
-                for argument in &mut arguments[taken] {
-                    if let Argument::Constant(constant) = argument
-                        && matches!(constant.value, ConstantValue::Named { .. })
-                    {
-                        changed |= visit(constant, expected);
-                    }
+            for (place, slot) in named_arguments(read, arguments, widths.as_deref()) {
+                if let Argument::Constant(constant) = &mut arguments[place]
+                    && (plain_struct(&slot) || names_parameter(&slot))
+                {
+                    changed |= visit(constant, &slot);
                 }
             }
         }
