@@ -18,7 +18,7 @@ fn a_dictionary_or_list_out_is_read() {
     let file = write(
         &root,
         "demo.collection_out_reads.hgl",
-        include_str!("../fixtures/demo.collection_out_reads.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.collection_out_reads.hgl"),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
