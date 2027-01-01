@@ -876,8 +876,7 @@ impl<'c, 'a> Walker<'c, 'a> {
     /// The names a macro's arguments use, when the arguments are not expressions.
     /// `callee` says that `ts` stands in parentheses before a call's arguments, so a
     /// path that is all of it is called: `(path)()`.
-    /// `in_block` says that `ts` is all that a pair of braces holds.
-    fn scan_tokens(&mut self, ts: TokenStream, callee: bool, in_block: bool) {
+    fn scan_tokens(&mut self, ts: TokenStream, callee: bool) {
         let toks: Vec<TokenTree> = ts.into_iter().collect();
         let punct = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
         let parenthesis = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis);
@@ -886,9 +885,9 @@ impl<'c, 'a> Walker<'c, 'a> {
             match &toks[i] {
                 TokenTree::Group(g) => {
                     let called = parenthesis(toks.get(i))
-                        && starts_expression(&toks[..i], in_block)
+                        && starts_expression(&toks[..i])
                         && (parenthesis(toks.get(i + 1)) || callee && toks.len() == 1);
-                    self.scan_tokens(g.stream(), called, g.delimiter() == Delimiter::Brace);
+                    self.scan_tokens(g.stream(), called);
                     i += 1;
                 }
                 TokenTree::Ident(id) => {
@@ -933,8 +932,7 @@ impl<'c, 'a> Walker<'c, 'a> {
 
 /// Whether parentheses after the tokens `before` start an expression, `a > (path)()`.
 /// After a callee, `f(..)`, `f::<T>(..)` or `m!(..)`, they hold its arguments.
-/// `in_block` says that the tokens are all those of a pair of braces.
-fn starts_expression(before: &[TokenTree], in_block: bool) -> bool {
+fn starts_expression(before: &[TokenTree]) -> bool {
     let keyword = |t: &TokenTree| {
         matches!(t, TokenTree::Ident(id) if matches!(
             id.to_string().as_str(),
@@ -953,19 +951,17 @@ fn starts_expression(before: &[TokenTree], in_block: bool) -> bool {
             _ => true,
         },
         // A block before ends a statement or gives the callee, `{ f }(path)()`.
-        TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
-            ends_statement(before, in_block)
-        }
+        TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => ends_statement(before),
         other => keyword(other),
     }
 }
 
 /// Whether the block that ends `tokens` ends a statement, `while a {}`, and is no value,
 /// `let x = { f }`. The statements start at the last `=>`, or else with the tokens.
-/// A macro can take `{ f }` there as a value or as a statement. Without a sign of
-/// statements the answer is no: a door with a call missed fails, and one with a name
-/// taken for a call would pass.
-fn ends_statement(tokens: &[TokenTree], in_block: bool) -> bool {
+/// A macro can take `{ f }` there as a value or as a statement, also in braces of its
+/// own, `n!{ { f }(path)() }`. Without a statement before it the answer is no: a door
+/// with a call missed fails, and one with a name taken for a call would pass.
+fn ends_statement(tokens: &[TokenTree]) -> bool {
     let punct = |t: &TokenTree, c: char| matches!(t, TokenTree::Punct(p) if p.as_char() == c);
     let arrow = tokens
         .windows(2)
@@ -979,10 +975,9 @@ fn ends_statement(tokens: &[TokenTree], in_block: bool) -> bool {
         return false;
     };
     // `a;` can also be a part of the macro's own form, as in `[a; n]`.
-    let in_statements = in_block && start == 0
-        || earlier
-            .iter()
-            .any(|statement| !matches!(statement, syn::Stmt::Expr(_, Some(_))));
+    let in_statements = earlier
+        .iter()
+        .any(|statement| !matches!(statement, syn::Stmt::Expr(_, Some(_))));
     match last {
         syn::Stmt::Item(_) => true,
         // These have no value that could be called.
@@ -1204,7 +1199,7 @@ impl<'ast> Visit<'ast> for Walker<'_, '_> {
             }
             return;
         }
-        self.scan_tokens(m.tokens.clone(), false, false);
+        self.scan_tokens(m.tokens.clone(), false);
     }
 }
 
