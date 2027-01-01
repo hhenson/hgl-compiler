@@ -465,6 +465,17 @@ fn cleared_entry(price: f64) -> dict<i64, f64> {
     }
 }
 
+# TIME-7, CTRL-16. Each pass names an entry of its own.
+fn numbers_only<...Ps>(price: f64, sides: ...{Ps}) -> dict<str, f64> {
+    inject out
+    when valid(price) {
+        for side in arg_keys(Ps) {
+            if Ps[side] is str { invalidate(out[side]) } else { out[side] = price }
+        }
+    }
+}
+fn priced_sides(price: f64, note: str) -> dict<str, f64> => numbers_only(price, bid: note, ask: price)
+
 # END-4, END-11. A repeated clear wakes no reader.
 fn ask_available(price: f64) -> bool {
     let q = one_side(price)

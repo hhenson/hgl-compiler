@@ -1390,3 +1390,32 @@ fn a_pack_key_names_the_entry_of_its_own_pass() {
         assert!(!check(body, "f(x, a: x)").is_empty(), "{body}");
     }
 }
+
+/// TIME-7, TYPE-16, CTRL-16: a projected key is made from the key of its own
+/// pass, given as a field or worked out for one.
+#[test]
+fn a_projected_pack_key_names_the_entry_of_its_own_pass() {
+    let check = |body: &str, call: &str| {
+        rejected(&format!(
+            "struct Key {{ id: str }}\n\
+             fn f<...Ps>(x: i64, args: ...{{Ps}}) -> dict<Key with key {{.id}}, i64> {{\n\
+             inject out\nwhen valid(x) {{\n{body}\n}}\n}}\n\
+             fn g(x: i64) -> dict<Key with key {{.id}}, i64> => {call}\n"
+        ))
+    };
+    for id in ["k", "k + \"x\""] {
+        let same = format!(
+            "for k in arg_keys(Ps) {{\ninvalidate(out[Key(id: {id})])\nout[Key(id: {id})] = x\n}}"
+        );
+        assert!(!check(&same, "f(x, a: x)").is_empty(), "{same}");
+        // The write of one pass is not of the entry that another clears.
+        let apart = format!(
+            "for k in arg_keys(Ps) {{\nif k == \"a\" {{ invalidate(out[Key(id: {id})]) }} \
+             else {{ out[Key(id: {id})] = x }}\n}}"
+        );
+        assert!(check(&apart, "f(x, a: x, b: x)").is_empty(), "{apart}");
+    }
+    let fixed = "for k in arg_keys(Ps) { invalidate(out[Key(id: k)]) }\nout[Key(id: \"a\")] = x";
+    assert!(!check(fixed, "f(x, a: x)").is_empty());
+    assert!(check(fixed, "f(x, b: x)").is_empty());
+}

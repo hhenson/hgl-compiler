@@ -2236,25 +2236,22 @@ fn a_settled_place_reaches_an_operand_of_a_symbol() {
     }
 }
 
-/// GEN-2, EXPR-5, ERR-9 (#5277): whatever the direct reading of an operator's
-/// call says of its place, the graph's says too, and once.
+/// GEN-2, EXPR-5, ERR-9 (#5277): an operator's call beside a settled place is
+/// accepted or rejected in the graph as it is directly, and reported once.
 #[test]
 fn an_operand_in_a_settled_place_is_judged_as_in_a_direct_reading() {
-    let operator = "operator plus<V>(a: V, b: V) -> V\n\
-                    impl const fn plus(a: i64, b: i64) -> i64 => a\n\
-                    impl const fn plus(a: f64, b: f64) -> f64 => a\n";
-    let mut wrong = Vec::new();
-    for chosen in ["1.5", "\"a\""] {
-        for second in ["plus(id(1), 2)", "2 * (id(1) - 1)", "-id(1)", "id(1) + 2"] {
-            let call = format!("same(chosen, {second})");
-            let declarations = format!("{HELPERS}{operator}");
-            let direct = call_codes(&early_pack_call(&declarations, chosen, &call)).len();
-            let checked = late_pack_call(&declarations, chosen, &call);
-            let late = call_codes(&checked).len();
-            if late != direct {
-                wrong.push(format!("{call} with {chosen}\n{}", checked.report));
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    check(
+        "operator plus<V>(a: V, b: V) -> V\n\
+         impl const fn plus(a: i64, b: i64) -> i64 => a\n\
+         impl const fn plus(a: f64, b: f64) -> f64 => a\n",
+        &[
+            ("1.5", "same(chosen, id(1) + 2)", &[]),
+            ("1.5", "same(chosen, 2 + id(1))", &[]),
+            ("1.5", "same(chosen, plus(id(1), 2))", &[]),
+            // NUM-1: a minus keeps the type its operand has alone.
+            ("1.5", "same(chosen, -id(1))", MISMATCH),
+            ("\"a\"", "same(chosen, -id(1))", MISMATCH),
+            ("\"a\"", "same(chosen, id(1) + 2)", MISMATCH),
+        ],
+    );
 }

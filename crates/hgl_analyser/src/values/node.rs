@@ -13,7 +13,6 @@ use crate::body::{
     terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
     walk,
 };
-use crate::constant::ConstantSubstitution;
 use crate::declared::{same_type, substitute_within};
 use crate::layout_queries::LayoutChecks;
 use crate::values::operands::DeclarationOperands;
@@ -134,9 +133,9 @@ impl<'a> Typer<'a> {
             let node = invalidated::Node {
                 key: &|ty, index| {
                     let written = self.index_source(index, None)?;
-                    let value =
-                        self.constant_key(written, ty, Some(index), &mut keys.borrow_mut())?;
-                    let value = self.key_in_pass(value, (written, ty), index)?;
+                    let mut keys = keys.borrow_mut();
+                    keys.enter_pass(self.pass_keys(written, index)?);
+                    let value = self.constant_key(written, ty, Some(index), &mut keys)?;
                     let slot = value.key().and_then(|key| {
                         let mut slots = slots.borrow_mut();
                         let next = i64::try_from(slots.len()).ok()?;
@@ -190,18 +189,17 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// CTRL-16, GEN-17: the constant that `value`, the key written as
-    /// `written`, is in the pass of `arg_keys(Ps)` that `index` was read in.
+    /// CTRL-16, GEN-17: each loop name over `arg_keys(Ps)` in the key
+    /// `written`, with what it is in the pass that `index` was read in.
     /// The passes are over by now, and the source names the same binding in
     /// each. The expression holds the key of its own pass, as a literal.
     /// `None` where it does not say which key that is: the run then checks
     /// the write (TIME-7).
-    fn key_in_pass(
+    fn pass_keys(
         &self,
-        value: ConstantValue,
-        (written, ty): (Written<'_>, &Type),
+        written: Written<'_>,
         index: &Expr,
-    ) -> Option<ConstantValue> {
+    ) -> Option<Vec<(Location, ConstantValue)>> {
         let program = self.env.program;
         let mut keys: Vec<(Location, ConstantValue)> = Vec::new();
         for read in walk::references(written.body(), written.used) {
@@ -232,19 +230,7 @@ impl<'a> Typer<'a> {
             }
             keys.push((*name, key));
         }
-        if keys.is_empty() {
-            return Some(value);
-        }
-        // A projected key no longer shows the names it was made from.
-        if ty.any_part(&|part| matches!(part, Type::Keyed(..)), &|_| false) {
-            return None;
-        }
-        let value = value.substituted(&|at| {
-            keys.iter()
-                .find(|(name, _)| *name == at)
-                .map(|(_, key)| key.clone())
-        });
-        (!matches!(value, ConstantValue::Unevaluated)).then_some(value)
+        Some(keys)
     }
 
     /// TIME-7, GEN-7q.5: keep ordinary type parameters symbolic throughout

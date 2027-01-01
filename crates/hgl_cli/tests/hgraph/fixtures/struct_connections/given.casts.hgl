@@ -68,12 +68,31 @@ fn var_is_null(b: Square) -> bool {
     return round == null
 }
 
+# EXPR-34.9, FN-19: a null test of a cast of a pack's entry asks the struct.
+const fn present(const held: bool) -> i64 => if held { 1 } else { 0 }
+
+fn rounds(shapes: ...Shape{2}) -> i64 {
+    let first = shapes[0] as Round
+    var count = present(first != null) * 10
+    for shape in shapes {
+        let round = shape as Round
+        count = count + present(round != null)
+    }
+    return count
+}
+
+fn round_then_square(a: Round, b: Square) -> i64 => rounds(a, b)
+
+fn square_then_round(a: Round, b: Square) -> i64 => rounds(b, a)
+
 test the_cast_held_by_a_name {
     let a = Round(name: "a", radius: 2.0)
     let b = Square(name: "b", side: 3.0)
     assert eval by_let(a: [a]) == ["a"]
     assert eval by_var(side: [false, true, false], a: [a], b: [b]) == ["a", "none", "a"]
     assert eval var_is_null(b: [b]) == [true]
+    assert eval round_then_square(a: [a], b: [b]) == [11]
+    assert eval square_then_round(a: [a], b: [b]) == [1]
 }
 
 # EXPR-34.3: a generic graph can name a type that is no struct.
