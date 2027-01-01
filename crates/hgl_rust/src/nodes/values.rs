@@ -39,13 +39,15 @@ impl<'a> Writer<'a> {
     /// a dictionary of some have the engine's form instead where that is another: they hold
     /// a fixed list, which is a `Vec` in other value code. What holds such a value and has no
     /// form of the engine's, a list of them say, has none: a local and its element would be of
-    /// two Rust types.
+    /// two Rust types. A composite that [`converts`] has its ordinary form here too.
     pub(super) fn repr(&self, ty: &Type) -> Option<Repr> {
         let repr = Repr::of(self.lowered.program, ty)?;
         if self.node.is_none()
             // ERR-2, ERR-4. A connection carries these as an ordinary value has them.
             || matches!(repr, Repr::Checked(_) | Repr::Error)
-            || matches!(&repr, Repr::Elements(of) | Repr::Members(of) if matches!(**of, Repr::Scalar(_)))
+            || matches!(&repr, Repr::Members(of) if matches!(**of, Repr::Scalar(_)))
+            || repr.is_leaf_list()
+            || self.converts(ty)
         {
             return Some(repr);
         }
@@ -100,6 +102,11 @@ impl<'a> Writer<'a> {
         if composite && !self.composes(value) {
             let what = format!("this value of the type `{}`", value.ty);
             return self.missing(at, what);
+        }
+        // TYPE-10. One in its ordinary form is given that of the endpoint.
+        if composite && self.converts(&value.ty) && !self.engines(value) {
+            let given = self.fitted(value, None, depth);
+            return self.to_engine(&value.ty, given);
         }
         let repr = if composite {
             expected

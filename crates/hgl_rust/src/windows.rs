@@ -7,7 +7,7 @@
 //! writes arrivals directly or supplies them to a separate duration node
 //! that wakes as each value leaves (END-9).
 
-use crate::composites::{Shape, nullable_scalar};
+use crate::composites::{Shape, converts, nullable_scalar};
 use hgl_analyser::{ConstantValue, Program, Type};
 
 use crate::graphs::{CMP, scalar_type};
@@ -118,6 +118,8 @@ fn element_type(program: &Program, ty: &Type) -> Option<String> {
         }
         Type::Set(_) | Type::Dict { .. } => return None,
         _ if let Some(ty) = scalar(ty) => ty.to_owned(),
+        // What is read of a window is a list of its elements as they lie there.
+        _ if converts(program, ty) => return None,
         _ => Shape::of(program, ty)?.value(),
     })
 }

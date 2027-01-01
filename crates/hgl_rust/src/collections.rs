@@ -24,7 +24,7 @@
 //! one yet, nor is there one for a set of anything but scalars. A list of scalars that
 //! grows ([`listed`]) is a connection of a graph too, with a trace, and no node has one.
 
-use hgl_analyser::{Program, Type};
+use hgl_analyser::{Program, Scalar, Type};
 
 use crate::composites::{self, Shape};
 use crate::graphs::{CMP, scalar_type};
@@ -89,6 +89,15 @@ impl Keyed {
         };
         let made = self.made("Delta");
         format!("{made} {{ {property}: {given}, removed: {removed} }}")
+    }
+}
+
+/// COLL-7. Whether the engine can find two equal members or keys of a set or a dictionary of
+/// the type `ty` that is written out. It has no hash of an `f64`.
+pub(crate) fn hashed(ty: &Type) -> bool {
+    match ty {
+        Type::Set(key) | Type::Dict { key, .. } => **key != Type::Scalar(Scalar::F64),
+        _ => false,
     }
 }
 
@@ -157,6 +166,11 @@ impl Entries {
     /// The Rust type of a plain value of it.
     pub(crate) fn value(&self) -> String {
         format!("{PATH}::Entries<{}, {}>", self.key, self.shape.value())
+    }
+
+    /// The sequence read from or published to the endpoint, without a position index.
+    pub(crate) fn wholes(&self) -> String {
+        format!("::std::vec::Vec<({}, {})>", self.key, self.shape.value())
     }
 
     /// The Rust type of a change of it.

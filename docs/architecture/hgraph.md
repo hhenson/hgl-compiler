@@ -92,7 +92,7 @@ form, so that `hgl test --target hgraph` runs over any program to its end.
 | Application `demo.app` (UNIT-14) | In its module's unit, `::hglrt::application::Output application_()`, which runs its run statement once; `applications/app-demo-app.cpp`, an entry unit whose `main` is the library's host of that run, `::hglrt::application::main` (`apps`, `assemble`) |
 | Its `inject run_config{...}`, `inject global_state` and `put`s before its run statement (UNIT-14, RUN-6) | The function's first statements, in the order written: `const ::hglrt::RunConfig run_config = ...;` of the braces, which `hgl run` has written what starts it gives over, and a store of its own, `::hglrt::application::Store store_`, which the run gives its graph before the entry is wired |
 | `eval call`, `run call` (RUN-1, RUN-3) | `::hglrt::application::run<T, D>(store_, entry, bounds_, mode)`: the entry wires the call and core's `record` of its result under `"run.output"`, read with test eval's trace types (an atomic struct whole, a window by its arrival), as an eval's does; `run` of an entry with no result. The plan of the run statement (`hgl_lower::runs::Runs::application`) gives the arguments and defaults it holds, in the order written where that shows (EXPR-2), the entry's call, what is recorded and the mode; `bounds_` is each field of `run_config`, or `Bounds{}` where the application injects none (`lifecycle::run_bounds`). `eval` is a simulation, `run` in real time |
-| `let seen = capture(attempt, value)` (ERR-7, ERR-8) | A graph of its own for the call, a struct `captured_00_` in the graph's struct, whose `compose` takes each connection of the call as a port and each other argument as an `hgraph::Scalar`, and calls the callable; the library's `::hglrt::capture<captured_00_>(wiring_, value)`, which starts a fixed child with the parent and selects fresh instances of that child in a switch on restart. Each child runs `compiled::try_except_` and stops the failed part before returning to the parent (`<hglrt/capture.h>`), the child compiled for the shape of each connection it is given (`::hglrt::compile_shaped_child`, `<hglrt/boundary.h>`; `[bid, ask]` has a source for each position and no output for the whole): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
+| `let seen = capture(attempt, value)` (ERR-7, ERR-8) | A graph of its own for the call, a struct `captured_00_` in the graph's struct, whose `compose` takes each connection of the call as a port and each other argument as an `hgraph::Scalar`, and calls the callable; the library's `::hglrt::capture<captured_00_>(wiring_, value)`, which starts a fixed child with the parent and selects fresh instances of that child in a switch on restart. The switch, its key and what watches the arguments are in one child graph, so both hosts have the rank that the arguments give (TIME-2). Each child runs `compiled::try_except_` and stops the failed part before returning to the parent (`<hglrt/capture.h>`), the child compiled for the shape of each connection it is given (`::hglrt::compile_shaped_child`, `<hglrt/boundary.h>`; `[bid, ask]` has a source for each position and no output for the whole): a node of its own, which hgraph interns with no other, so that two given `0.0` and `-0.0` stay two |
 | `seen.value`, `seen.error` (ERR-7) | `::hglrt::captured_value(seen)`, `::hglrt::captured_error(seen)`: the ports of the boundary's fields |
 | A temporal value of `error`, of `result<T, error>` (ERR-2, ERR-4) | `TS<::hglrt::error>`, the SDK error fields plus private source locations; `TS<::hglrt::result<T>>`, registered with hgraph as an atomic; read, published, given as a constant and a trace's cell as a scalar is, each compared by its own equality, which excludes an error's provenance |
 | A result taken as its success value in a `when` (ERR-5, ERR-8, ERR-15) | Hold the result before the statement and call `::hglrt::raise(held.error())` on failure. The raised error keeps its context. |
@@ -413,8 +413,8 @@ library" below): its CMake project, configured with `HGL_HGRAPH_SDK`,
 `hglrt/hglrt.h`, the fixed include set, and `hglrt/host.h`, the test
 host's light header, which an entry unit includes alone; core's natives
 in `hglrt`, a native being defined where its name followed by `(` is in a
-header under `include/`, and core's enums its natives take where it
-declares an `enum class` of the name; and its test host,
+header under `include/`, and core's enums its natives take, which
+`runtime.rs` lists and a test holds to the headers; and its test host,
 `hglrt::testing`. An executable is run as `EXE RESULTS NAME...`, and the
 results are `start N`, `passed N`, `failed N LINE TEXT` and `unloaded N
 TEXT` (`hglrt/host.h`), read by `hgl_driver::results`, with LINE a line of
@@ -436,7 +436,9 @@ writes only what opens, serves, calls and closes it.
 
 A run that reaches a service composes in this order (SVC-11, SVC-22):
 
-1. The options of each `bind`, evaluated before the graph is built.
+1. The options of each `bind`, evaluated before the graph is built. The
+   graphs of a generic binding share them, and one that nothing uses has
+   them evaluated all the same.
 2. `Composing`, the run's set of instances. Each instance is opened with its
    types, its name and what crosses a feedback, as the plan says
    (SVC-23, SVC-24). `keys`, `requests` or the
@@ -970,7 +972,7 @@ edited and unrecorded databases.
 An export checks the database path against the sources on both cold and
 reused builds (#3550).
 
-The providers of the program's own native functions and adaptors
+The providers of the program's own native functions, adaptors and types (NATIVE-6)
 ([Providers](../hgraph-target.md#providers)) are `Output::providers`. The
 assembler writes `modules/check-MODULE.cpp` for each, which takes the address
 of each function its author defines, an adaptor's `make` and a native type's
@@ -1355,8 +1357,9 @@ Each new mapped reader gets a private scalar identifier after call lookup.
 This keeps the SDK from sharing a reader between fixed positions on the
 same wiring when their input ports coincide (FN-3).
 Only implementation units that instantiate `capture` include
-`<hgraph/types/subgraph_wiring.h>` for the typed `nested_<G>` call.
-It starts the initial child with the parent and lets teardown failures
+`<hgraph/types/subgraph_wiring.h>`. The library adds both hosts of a part itself
+(`capture_host_node`), as the selector they read must add no rank (TIME-2).
+The first one starts its child with the parent and lets teardown failures
 escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 
 | Header (`include/hglrt/`) | Holds | Rules |
@@ -1372,7 +1375,7 @@ escape before the next parent node runs (CRUN-1, ERR-8, ERR-17).
 | `composing.h` | `ComposedGraph`, the first statement of each graph's `compose`: it counts the graphs wired one inside another and fails with `graph.depth_limit` past `graph_depth_limit`, 512, or where half of the thread's stack is used; `compose` then calls the graph's body, `body_`, a function never inlined, so that the check is made before a large body takes its frame; `check_graph_body`, the body's first statement, checks the stack again with that frame taken, in a graph wired inside another, without counting it again; a stack the platform does not tell the size of is taken as 1 MiB from the thread's first graph | FN-3, RUN-4 |
 | `rounds.h` | `Round`, from which a call of a dispatch on a round takes its branches: `into` opens a table for a call that leads in, `on` is the table of the layout being wired, `branch` a branch that hgraph makes as it is chosen, from the table, and `lay_out` wires each layout once, one after another, before the run. Past the bound it fails with `graph.instance_limit`. A layout counts graph calls afresh (`CountedAfresh`, composing.h) and stands in no selection around the call (`WiredApart`, continuation.h). `lay_out` tells the graphs around which clients of services the layouts hold, also where a branch is wired again, and `reads` has a captured part around a call on the round watch the feeds that the layouts it can choose turn out to read. `signal_source` gives a `signal` over separate connections one source | GEN-39g, GEN-42, SVC-13, ERR-8, TYPE-12 |
 | `boundary.h` | `compile_shaped_child<G>`, a child graph compiled by hgraph for the shape of each connection it is given, with those connections: a structural one crosses position by position, and a result with no source is a connection that never ticks; `branch_inputs` and `compile_branch`, the same for the branches of a selection, which keep hgraph's one input for each connection where every one has a single output; `whole_input`, an input a map gives whole, whose parts its child can read where separate connections make it | CTRL-2, EXPR-2, EXPR-7, EXPR-9, EXPR-15, MAP-2, TIME-9 |
-| `capture.h` | `capture<G>` and `capture_with_restart<G>` retain results outside a switch with a per-instance selector (`src/capture.cpp`) around hgraph's `compiled::try_except_` of the graph the compiler writes for a captured call, compiled with `compile_shaped_child<G>` (boundary.h) and canonical errors, including when the child returns a dictionary key set; `captured_value`, `captured_error`; a `result` registered with hgraph as an atomic | ERR-2, ERR-4, ERR-7, ERR-8 |
+| `capture.h` | `capture<G>` and `capture_with_restart<G>` retain results outside two hosts, of the first part and of the switch between later ones, with a per-instance selector that adds no rank (`src/capture.cpp`), around hgraph's `compiled::try_except_` of the graph the compiler writes for a captured call, compiled with `compile_shaped_child<G>` (boundary.h) and canonical errors, including when the child returns a dictionary key set; `captured_value`, `captured_error`; a `result` registered with hgraph as an atomic | ERR-2, ERR-4, ERR-7, ERR-8, TIME-2 |
 | `checked.h` | Reads checked when they run: `unset_read`, `item` (a reference into a list that outlives the read, the element itself of one that ends with its statement); `detail::position_in`, the position an index has in what has so many elements, below zero from the end | TIME-1, ERR-14, EXPR-3 |
 | `scalar.h` | Core's natives of numbers and the ordered types: checked `i64` arithmetic, `f64` and mixed arithmetic, `sqrt` of `f64` (`sqrt_f64`), every division of numbers under each zero policy, exact numeric equality with tolerances, order and `compare_`, the Boolean forms; core's `ZeroPolicy` and `CmpResult` | NUM-1 to NUM-12, NUM-14, OPS-2, OPS-3, OPS-5 |
 | `temporal.h` | Core's natives of durations and instants: a duration's arithmetic, rounded and checked; a `datetime`, `civil_datetime`, `date` or `zoned_datetime` moved by a duration, and the duration between two; `date + time`; zoned equality; a zone's literals, checked against the provider's catalogue and a `zoned_datetime`'s offset against its zone, or found from it where none is written; the date and clock properties, `year_of` to `microsecond_of` | OPS-1, OPS-2, OPS-10, NUM-12, LEX-12, ERR-10, TYPE-2, IDX-8 |

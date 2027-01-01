@@ -295,7 +295,7 @@ fn cleared(id: str) -> dict<str, Quote> {
             "::forwarded(&quote);",
             "if let Some(temp2) = book.changes() {",
             "temp0.change(temp2, crate::at(28))?;",
-            "temp0.replace_wholes(temp2.into_vec(), crate::at(29))?;",
+            "temp0.replace_wholes(temp2, crate::at(29))?;",
             "temp0.invalidate_entry(",
         ],
     );
@@ -871,4 +871,32 @@ fn growing_state_and_editing_cache_use_indexed_values() {
         ],
     );
     assert!(!text.contains("self.m.clone()"), "{text}");
+}
+
+/// TYPE-10, TIME-1, TIME-7. A dictionary of structs with fixed lists converts
+/// the entry values on the sequence side of the index.
+#[test]
+fn a_dictionary_converts_rows_outside_the_index() {
+    let (text, said) = module(
+        "module m
+struct Book { levels: list<i64, 2> }
+fn copied(books: dict<i64, Book>) -> dict<i64, Book> {
+    when {
+        let snapshot = books
+        return snapshot
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "let snapshot: ::hgl_engine::collections::Entries<i64, ",
+            "::hgl_engine::collections::dict(::hgl_engine::composite::ordinary::<::std::vec::Vec<(i64, ",
+            "::hgl_engine::composite::engine::<::std::vec::Vec<(i64, ",
+            "(snapshot.clone()).into_vec()",
+            "temp0.replace_wholes(temp2, ",
+        ],
+    );
 }

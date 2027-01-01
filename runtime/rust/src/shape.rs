@@ -9,15 +9,16 @@
 //! function takes connections of several structs. The rule is the one that
 //! lowering asks too, [`structs::is`].
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::rc::Rc;
 
 use hgl_value_rules::structs;
 pub use hgl_value_rules::structs::UnknownStruct;
 
+use crate::composite::Both;
 use crate::memory::Stored;
 use crate::piece::{Fault, NodeDesc, Place};
-use crate::wiring::{Bring, NodeId, Wire, Wiring};
+use crate::wiring::{Bring, Connection, NodeId, Wire, Wiring};
 use crate::{Failure, Phase};
 
 /// A struct type as graph construction asks of it (TYPE-3). Two are the same
@@ -44,6 +45,13 @@ impl Eq for StructType {}
 #[derive(Clone, Copy)]
 pub struct Within(fn(Bring, &mut Wiring, NodeId) -> NodeId);
 
+/// What is done with the wires of a field that is a tuple or a list, by their type.
+#[derive(Clone, Copy)]
+pub struct Apart {
+    bring: fn(Bring, &mut Wiring, &dyn Any) -> Rc<dyn Any>,
+    nodes: fn(&dyn Any, &mut dyn FnMut(NodeId)),
+}
+
 /// One field of a [`StructWire`].
 #[derive(Clone)]
 pub enum StructPart {
@@ -51,6 +59,34 @@ pub enum StructPart {
     Wire(NodeId, TypeId, Within),
     /// A field that is a struct itself.
     Struct(StructWire),
+    /// A field that is a tuple or a list of a fixed length: the value of its wires, as
+    /// a graph has those of any other.
+    Parts(Rc<dyn Any>, Apart),
+}
+
+impl StructPart {
+    fn parts<C: Connection + 'static>(wires: C) -> Self {
+        fn held<C: 'static>(wires: &dyn Any) -> &C {
+            wires.downcast_ref().expect("made with these wires")
+        }
+        let apart = Apart {
+            bring: |how, wiring, wires| Rc::new(held::<C>(wires).bring(wiring, how)),
+            nodes: |wires, each| held::<C>(wires).nodes(each),
+        };
+        Self::Parts(Rc::new(wires), apart)
+    }
+}
+
+impl<C: Connection + 'static, const N: usize> From<[C; N]> for StructPart {
+    fn from(wires: [C; N]) -> Self {
+        Self::parts(wires)
+    }
+}
+
+impl<A: Connection + 'static, B: Connection + 'static> From<Both<A, B>> for StructPart {
+    fn from(wires: Both<A, B>) -> Self {
+        Self::parts(wires)
+    }
 }
 
 impl<T: Stored> From<Wire<T>> for StructPart {
@@ -156,6 +192,20 @@ impl StructWire {
         }
     }
 
+    /// The wires of the field `name`, a tuple or a list of a fixed length. Those of an
+    /// absent parent are `silent`'s (TIME-9). Panics as [`field`](Self::field).
+    pub fn parts<C: Clone + 'static>(&self, name: &str, silent: impl FnOnce() -> C) -> C {
+        let wires = match self.part(name) {
+            None if !self.present() => return silent(),
+            Some(StructPart::Parts(wires, _)) => wires.downcast_ref::<C>(),
+            _ => None,
+        };
+        match wires {
+            Some(wires) => wires.clone(),
+            None => panic!("the connection has no field `{name}` of these parts"),
+        }
+    }
+
     /// TIME-9. A struct field of an absent parent is itself absent. A present
     /// parent must have the declared field, as for [`field`](Self::field).
     #[must_use]
@@ -230,6 +280,9 @@ impl StructWire {
                 StructPart::Wire((within.0)(how, wiring, *node), *ty, *within)
             }
             StructPart::Struct(part) => StructPart::Struct(part.brought(wiring, how)),
+            StructPart::Parts(wires, apart) => {
+                StructPart::Parts((apart.bring)(how, wiring, &**wires), *apart)
+            }
         };
         Self(self.0.as_ref().map(|Held { ty, parts }| {
             let parts = parts.iter().map(|(name, part)| (*name, bring(part)));
@@ -244,6 +297,7 @@ impl StructWire {
             match part {
                 StructPart::Wire(node, ..) => each(*node),
                 StructPart::Struct(part) => part.each_node(each),
+                StructPart::Parts(wires, apart) => (apart.nodes)(&**wires, each),
             }
         }
     }
@@ -390,6 +444,47 @@ mod tests {
         let silent = wiring.replay::<f64>(vec![]);
         let read = null.or_silent(|| StructWire::new(&ROUND, [("radius", silent.into())]));
         assert!(read.field::<f64>("radius").node() == silent.node());
+    }
+
+    /// TYPE-5, TIME-9: a list and a tuple are fields by the value of their wires. A
+    /// write replaces one, and an absent struct gives the silent ones.
+    #[test]
+    fn a_field_can_have_parts() {
+        const BOOK: StructType = StructType {
+            name: "Book",
+            open: false,
+            parents: &[],
+        };
+        let mut wiring = Wiring::new();
+        let [one, two, three] = [1, 2, 3].map(|x| wiring.replay::<i64>(vec![(0, x)]));
+        let pair = |first, second| Both {
+            first,
+            rest: Both {
+                first: second,
+                rest: (),
+            },
+        };
+        let book = StructWire::new(
+            &BOOK,
+            [
+                ("levels", [one, two].into()),
+                ("best", pair(one, two).into()),
+            ],
+        );
+        let levels = |book: &StructWire| {
+            let wires = book.parts("levels", || unreachable!());
+            <[Wire<i64>; 2]>::map(wires, |wire| wire.node())
+        };
+        assert!(levels(&book) == [one.node(), two.node()]);
+        let best: Both<Wire<i64>, Both<Wire<i64>, ()>> = book.parts("best", || unreachable!());
+        assert!(best.rest.first.node() == two.node());
+        let mut nodes = Vec::new();
+        book.each_node(&mut |node| nodes.push(node));
+        assert!(nodes == [one, two, one, two].map(Wire::node));
+        let changed = book.with(&["levels"], [three, two]);
+        assert!(levels(&changed) == [three.node(), two.node()]);
+        let silent = StructWire::default().parts("levels", || [three; 2]);
+        assert!(silent[0].node() == three.node());
     }
 
     /// TIME-9a.2: the first open answer is the graph's failure.

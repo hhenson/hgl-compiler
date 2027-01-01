@@ -17,7 +17,7 @@ use hgl_lower::nodes::Role;
 
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
-use crate::collections::{Keyed, PATH};
+use crate::collections::{Keyed, PATH, hashed};
 use crate::program::place;
 
 impl Writer<'_> {
@@ -173,7 +173,7 @@ impl Writer<'_> {
         }
         match of {
             Collection::Set(members) => {
-                let members_of = self.repr(&value.ty);
+                let members_of = self.repr(&value.ty).filter(|_| hashed(&value.ty));
                 let Some(Repr::Members(ty)) = members_of else {
                     return self.unheld(value);
                 };
@@ -185,7 +185,7 @@ impl Writer<'_> {
                 format!("{PATH}::set::<{ty}>(::std::vec![{}])", members.join(", "))
             }
             Collection::Dict(entries) => {
-                let entries_of = self.repr(&value.ty);
+                let entries_of = self.repr(&value.ty).filter(|_| hashed(&value.ty));
                 let Some(Repr::Entries(key_ty, value_ty)) = entries_of else {
                     return self.unheld(value);
                 };

@@ -712,12 +712,8 @@ impl Writer<'_> {
                     return self.missing(value.at, what);
                 }
                 let from = self.value(value, DEPTH);
+                let from = self.to_engine(&value.ty, from);
                 let form = if delta { "Delta" } else { "Whole" };
-                let from = if delta {
-                    from
-                } else {
-                    format!("({from}).into_vec()")
-                };
                 format!("{COLLECTIONS}::EntriesEdit::{form}({from})")
             }
             Publishes::Value | Publishes::Arrival | Publishes::Listed => {

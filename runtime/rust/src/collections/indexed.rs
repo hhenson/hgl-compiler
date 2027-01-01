@@ -75,6 +75,23 @@ impl<K: Eq + Hash, E> Indexed<K, E> {
     }
 }
 
+// OPS-2, COLL-11. Atomic records compare members and entries independently
+// of insertion order. The index already has every key exactly once.
+impl<K: Eq + Hash> PartialEq for Members<K> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().all(|key| other.has(key))
+    }
+}
+
+impl<K: Eq + Hash, V: PartialEq> PartialEq for Entries<K, V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self
+                .iter()
+                .all(|(key, value)| entry(other, key) == Some(value))
+    }
+}
+
 impl<K: Eq + Hash> Members<K> {
     /// COLL-4. Remove a member if present.
     pub fn remove_member(&mut self, key: &K) {

@@ -116,6 +116,26 @@ impl Repr {
         })
     }
 
+    /// What is expected of a value that is written to a part of the shape `shape`.
+    pub(super) fn part(shape: &Shape) -> Self {
+        match shape {
+            Shape::Leaf(ty) => Self::Scalar(ty),
+            Shape::Nullable(ty) => Self::Optional(Box::new(Self::Scalar(ty))),
+            Shape::Members(_) | Shape::List(..) => Self::Composite,
+        }
+    }
+
+    /// Whether it is a list of scalars, of enums or of the nullables of those.
+    pub(super) fn is_leaf_list(&self) -> bool {
+        let Self::Elements(of) = self else {
+            return false;
+        };
+        match &**of {
+            Self::Optional(of) => matches!(**of, Self::Scalar(_)),
+            of => matches!(of, Self::Scalar(_)),
+        }
+    }
+
     /// The change of `of`, which has parts or is a dictionary of what has. Of a part that
     /// has parts itself the engine's change does not say whether it is null, so one
     /// with such a part has no form here.

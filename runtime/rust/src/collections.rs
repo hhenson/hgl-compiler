@@ -363,7 +363,7 @@ pub(crate) fn changed(properties: [(&str, Option<String>); 2]) -> String {
 }
 
 /// Texts in the order of their bytes, as a set and a dictionary promise none.
-fn sorted(mut texts: Vec<String>) -> Vec<String> {
+pub(crate) fn sorted(mut texts: Vec<String>) -> Vec<String> {
     texts.sort_unstable();
     texts
 }
