@@ -13,7 +13,8 @@ use super::{CapturedOutput, Fact, SourceUse};
 use crate::{
     declared::same_type,
     hir::{
-        Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Held, Local, LocalId, PackKey, Stmt, ValueCategory,
+        Expr, ExprKind, FIELD_LOOP_LOCAL_PREFIX, Held, HeldEntry, Local, LocalId, PackKey, Stmt,
+        ValueCategory,
     },
     program::LocalKind,
     substitution::EqualConstants,
@@ -619,12 +620,23 @@ impl Flow {
         self.aliases.insert(local, capability);
     }
 
-    /// The local holds the child endpoint `origin` (ERR-14). A second name of
-    /// a whole input that is recorded here has that input's own type.
+    /// The local holds the child endpoint `origin` (ERR-14).
     pub(super) fn record_child(&mut self, local: LocalId, origin: ChildOrigin) {
         if matches!(self.locals[local].ty, Type::Endpoint(_)) {
             Rc::make_mut(&mut self.locals)[local].holds = Some(Held::Child);
         }
+        self.bound_children.insert(local, origin);
+    }
+
+    /// The local holds `entry`, a whole entry of a pack of temporal inputs,
+    /// whose identity is `origin` (ERR-14, FN-19).
+    pub(super) fn record_held_entry(
+        &mut self,
+        local: LocalId,
+        entry: HeldEntry,
+        origin: ChildOrigin,
+    ) {
+        Rc::make_mut(&mut self.locals)[local].holds = Some(Held::Entry(entry));
         self.bound_children.insert(local, origin);
     }
 
