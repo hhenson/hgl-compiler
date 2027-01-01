@@ -12,7 +12,8 @@ use hgl_diagnostics::Location;
 
 use super::{
     CompareConstants, ConstantParts, ConstantSubstitution, Constants, Keyed, NoDefault, Repeated,
-    Unvalued, combined, constructed, fails, negated_or_not, parts, skipping, worked_out,
+    Unvalued, combined, constructed, fails, negated_or_not, parts, skipping, unsettled_comparison,
+    worked_out,
 };
 use crate::hir::UnaryOperator;
 use crate::program::Program;
@@ -44,7 +45,12 @@ pub(crate) fn unvalued_when_given(
     if fails_when_given(&read, &|_| None) {
         return Some(repeated().unwrap_or(Unvalued::Fails));
     }
-    repeated()
+    // GEN-8c: what waited for a parameter, `b && A == B`, can still hold a
+    // comparison that has no value once the parameter is given.
+    repeated().or_else(|| {
+        (select.is_some() && unsettled_comparison(&read.substituted(&|_| None), known.0, known.1))
+            .then_some(Unvalued::Unworked)
+    })
 }
 
 /// What a call has `found` for the generic value parameter declared at a
