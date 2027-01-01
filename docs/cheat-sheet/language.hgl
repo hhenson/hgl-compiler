@@ -354,6 +354,21 @@ const fn give_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> f64 =>
 const fn gap_to_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 =>
     give_named(gap, ask: asks[0], bid: 10.0)
 
+# FN-8b, GEN-17. The pack an operator returns has the order of the callback's inputs.
+operator cell_rows<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> list<tuple<...Ps>>
+impl const fn cell_rows<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> list<tuple<...Ps>> => []
+const fn bid_first<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true
+const fn rows_by_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> bool {
+    let rows = cell_rows(gap, ask: asks[0], bid: 10.0)
+    return bid_first(rows)
+}
+
+# FN-8b. The callback needs its bid.
+const fn without_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 {
+    # expect-error(type, "argument.missing")
+    return give_named(gap, ask: asks[0])
+}
+
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
@@ -607,6 +622,7 @@ test operators_and_packs {
     assert apply_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
     assert give_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
     assert gap_to_bid(price_gap, (10.5,)) == 0.5
+    assert rows_by_bid(price_gap, (10.5,))
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)
