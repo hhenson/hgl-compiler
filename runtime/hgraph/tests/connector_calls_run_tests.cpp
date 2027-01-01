@@ -43,7 +43,7 @@ struct Designate {
 
 // ---- A call in a child ------------------------------------------------------------
 
-/// `if open { wire{reset: again}(x) }`, its argument made outside the child.
+/// `if open { wire{reset: again}() }`, which sends nothing.
 struct Calling {
     static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> wake, Port<TS<i64>> again) {
         channels::reset(wiring, again, *Wire::current);
@@ -59,6 +59,14 @@ struct CallingWithin {
     }
 };
 
+/// `if open { wire(value) }`, its argument made outside the child.
+struct CallingGiven {
+    static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>> wake, Port<TS<i64>> value) {
+        channels::give(wiring, value, *Wire::current);
+        return channels::take<Form::plain, TS<i64>>(wiring, wake, *Wire::current);
+    }
+};
+
 /// The branch of no `else`.
 struct Silent {
     static Port<TS<i64>> compose(hgraph::Wiring& wiring, Port<TS<i64>>, Port<TS<i64>>) {
@@ -66,7 +74,8 @@ struct Silent {
     }
 };
 
-/// Wires `if open { Call }`, its result seen as `received`.
+/// Wires `if open { Call }`, its result seen as `received`. `Call` is given the
+/// wake and `again`.
 template <class Call>
 hgraph::WiringPortRef branch(hgraph::Wiring& wiring, const Port<TS<i64>>& open, const Port<TS<i64>>& wake,
                              const Port<TS<i64>>& again) {
@@ -95,14 +104,12 @@ TEST_CASE("SVC-40, CSVC-19: a call in a child sends as the child starts, and tak
         from = start;
         const auto wake = wire.wake(wiring);
         const auto open = plan(wiring, start, {{0us, 1}, {1us, 0}, {4us, 1}});
-        const auto again = plan(wiring, start, {{0us, 1}});
         if (within) {
-            branch<CallingWithin>(wiring, open, wake, again);
+            branch<CallingWithin>(wiring, open, wake, plan(wiring, start, {{0us, 1}}));
         } else {
             // It ticks once more while the call is not live, which sends nothing.
             const auto value = plan(wiring, start, {{0us, 7}, {2us, 7}});
-            const auto* beside = channels::give_beside(wiring, value, wire.channel);
-            wiring.add_rank_dependency(beside, branch<Calling>(wiring, open, wake, again).peered_node());
+            branch<CallingGiven>(wiring, open, wake, value);
         }
     });
     // What the first send brought waits for the child's second start.

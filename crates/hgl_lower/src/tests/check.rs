@@ -1031,7 +1031,7 @@ fn hook_call_checks_a_default_in_its_scope() {
         let Source::Default(scoped) = &mut call_of(value).arguments[1].source else {
             panic!("expected a default")
         };
-        scoped.body.locals.truncate(1);
+        scoped.locals.truncate(1);
     });
 }
 
