@@ -92,9 +92,7 @@ pub(crate) trait Divided: Send + Sync {
     }
 }
 
-/// The most dictionaries that a host splits, the one of explicit keys among them. The
-/// bits of [`Up::valid`] and of a host's `Member` have room for these.
-pub(crate) const MOST_SPLITS: usize = 4;
+pub(crate) use crate::roles::MOST_SPLITS;
 
 /// Those of one host. It is `None` where one was an entry itself and has left,
 /// and past their count.

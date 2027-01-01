@@ -21,6 +21,9 @@ use super::expressions::{ExpressionFit, ListEntry};
 use super::fit::{no_context, not_null, nullable, open, pending_box, widen_tail};
 use super::forms::{iterates, received_type};
 use super::held::held_type;
+use super::label_values::{
+    CaseLabels, Knows, configured_label, observed_labels, settled_by_instance, switch_coverage,
+};
 use super::lifting::{
     bound_by_loop, counted_when_built, fixed_list_extent, iteration_types, no_else_type,
     while_connection,
@@ -32,8 +35,7 @@ use super::read_results::Reports;
 
 use super::operands::ungrouped;
 use super::switch_judge::{
-    CaseLabels, Coverage, Knows, configured_label, enum_members, judge_switch, settled_by_instance,
-    settled_labels,
+    Coverage, Domain, Judgement, Named, Observed, enum_members, judge_switch,
 };
 use super::{BOOL, Fact, Typer, children};
 use crate::constant::Fault;
@@ -2587,9 +2589,8 @@ impl<'a> Typer<'a> {
         // ERR-3: hold the default exit apart until label coverage is known.
         let mut end_facts = Vec::new();
         let mut default_exit = None;
-        let mut seen: Vec<(ConstantValue, Location)> = Vec::new();
-        // The labels that reject for repeating one of `seen`.
-        let mut repeats = 0;
+        let declared = self.env.instance().is_empty();
+        let mut judged = Judgement::<ConstantValue>::new();
         // Whether each case's label is an implied member, `.buy`, whose
         // type is the selector's (TYPE-7).
         let mut implied = Vec::new();
@@ -2704,22 +2705,14 @@ impl<'a> Typer<'a> {
                     let value = constant.as_ref().and_then(|constant| {
                         children::label(self.env.program, constant, case_type)
                     });
-                    if let Some(constant) = constant {
-                        match seen
-                            .iter()
-                            // CTRL-6: "compared by resolved value", as the
-                            // selector's `==` compares them when the
-                            // program runs (`ConstantValue::equals`).
-                            .find(|(other, _)| other.equals(&constant) == Some(true))
-                        {
-                            Some((_, first)) => {
-                                repeats += 1;
-                                self.results
-                                    .diagnostics
-                                    .emit(duplicate_switch_label(label.at, *first));
-                            }
-                            None => seen.push((constant, label.at)),
-                        }
+                    let observed = Observed {
+                        at: label.at,
+                        named: constant.as_ref().and_then(Named::of),
+                        value: constant,
+                        waits: declared && settled_by_instance(&label, value.as_ref()),
+                    };
+                    if let Some(first) = judged.observe(observed) {
+                        (self.results.diagnostics).emit(duplicate_switch_label(label.at, first));
                     }
                     // ERR-3: the case the selector selects proves what
                     // its side of the selector proves in it (CTRL-6).
@@ -2749,7 +2742,7 @@ impl<'a> Typer<'a> {
                     // leave both sides it proves none; where they
                     // cover both it is unreachable and survives
                     // nothing.
-                    let (true_taken, false_taken) = bool_sides(&seen);
+                    let (true_taken, false_taken) = judged.sides();
                     let default_facts: &[Fact] = match (true_taken, false_taken) {
                         (false, true) => &when_true,
                         (true, false) => &when_false,
@@ -2769,39 +2762,26 @@ impl<'a> Typer<'a> {
                 _ => {}
             }
         }
-        // CTRL-6: without a named case the sole default stays in the
-        // flow even for an enum with no members.
-        let left_out = self
-            .values_left_out(&of, &seen)
-            .filter(|_| !cases.is_empty());
-        let covers = default.is_some() || left_out == Some(0);
+        let domain = Domain::of(self.env.program, &of);
+        let coverage = judged.coverage(domain);
+        let covers = default.is_some() || coverage == Coverage::Covered;
         // GEN-7: or they do in each instance that keeps its labels
         // distinct, which every instance judges for itself (I8). One that
         // repeats a label has rejected for it: the value that label leaves
         // out is no second error (ERR-9).
-        let declared = self.env.instance().is_empty();
-        let (true_taken, false_taken) = bool_sides(&seen);
+        let distinct =
+            !covers && (coverage == Coverage::Waits || !declared && judged.repeats_excuse(domain));
+        let (true_taken, false_taken) = judged.sides();
         // An enum or Boolean covered by the named cases never takes the
         // default, even though its body is checked (CTRL-6, ERR-3).
         // GEN-7 I8: pending labels must also be distinct in every valid
         // instance. A default already made the switch exhaustive above.
-        let covered = left_out == Some(0)
+        let covered = coverage == Coverage::Covered
             || true_taken && false_taken
             || default.is_some()
                 && declared
-                && left_out.is_some()
-                && judge_switch(self.env.program, &selector, &cases, Knows::Declaration)
-                    .coverage
+                && switch_coverage(self.env.program, &selector, &cases, Knows::Declaration)
                     .may_cover();
-        // `seen` counts a label of another enum too, which has rejected:
-        // the value it leaves out is no second error (ERR-9).
-        let waiting = if declared { settled_labels(&cases) } else { 0 };
-        let distinct = !covers
-            && match left_out.map(|left| Coverage::of(left, waiting)) {
-                Some(Coverage::Waits) => true,
-                Some(Coverage::NotCovered { left: Some(left) }) => !declared && repeats >= left,
-                _ => false,
-            };
         if distinct && declared {
             self.defer_use(node, Entry::ValueCheck, at);
         }
@@ -2823,7 +2803,7 @@ impl<'a> Typer<'a> {
         let default_may_exit = default.is_some() && !covered && !cases.is_empty();
         let pending_coverage = deferred
             && (!exhaustive || default_may_exit)
-            && self.switch_waits_for_instance(&cases, explicit, &seen);
+            && self.switch_waits_for_instance(&cases, explicit, &judged);
         let defer_default = default_may_exit && pending_coverage;
         if covers && provisional || defer_default {
             self.defer_use(node, Entry::ResultUse, at);
@@ -2900,20 +2880,6 @@ impl<'a> Typer<'a> {
         self.returning_statement(body.last()).map(<[_]>::to_vec)
     }
 
-    /// CTRL-6: how many values of `ty`, a `bool` or an enum, the labels in
-    /// `seen` do not name. `None` for a type labels cannot cover.
-    fn values_left_out(&self, ty: &Type, seen: &[(ConstantValue, Location)]) -> Option<usize> {
-        if *ty == Type::Scalar(Scalar::Bool) {
-            let (taken_true, taken_false) = bool_sides(seen);
-            return Some(usize::from(!taken_true) + usize::from(!taken_false));
-        }
-        let covered = seen
-            .iter()
-            .filter(|(label, _)| matches!(label, ConstantValue::Member(_)))
-            .count();
-        (self.enum_members(ty)).map(|members| members.saturating_sub(covered))
-    }
-
     /// CTRL-12, CTRL-15, GEN-7a D1: even with a default, explicit labels
     /// must agree on one selector type. A label whose type an instance
     /// selects cannot decide it here. On a conflict, no single type is
@@ -2957,7 +2923,7 @@ impl<'a> Typer<'a> {
         &self,
         cases: &[hir::Case],
         explicit: Option<&Type>,
-        seen: &[(ConstantValue, Location)],
+        judged: &Judgement<ConstantValue>,
     ) -> bool {
         let coverable = |case: &hir::Case| {
             !matches!(
@@ -2965,23 +2931,20 @@ impl<'a> Typer<'a> {
                 Some(Label::Int(_) | Label::Str(_) | Label::Float(_))
             ) && !matches!(case.label.ty, Type::Scalar(Scalar::I64 | Scalar::Str))
         };
-        // An implied member is counted once: among those `seen` names.
-        let named = |case: &hir::Case| {
-            (seen.iter()).any(|(label, at)| {
-                *at == case.label.at && matches!(label, ConstantValue::Member(_))
-            })
-        };
+        // An implied member is counted once: among those `judged` names.
+        let named = |case: &hir::Case| judged.names_member(case.label.at);
         let settled = (cases.iter())
             .filter(|case| {
-                case.label.ty == Type::Unknown && !named(case) || settled_by_instance(case)
+                case.label.ty == Type::Unknown && !named(case)
+                    || settled_by_instance(&case.label, case.value.as_ref())
             })
             .count();
         !self.env.signature.generics.is_empty()
             && self.env.instance().is_empty()
             && cases.iter().all(coverable)
             && explicit
-                .and_then(|ty| self.values_left_out(ty, seen))
-                .is_none_or(|left_out| settled >= left_out)
+                .and_then(|ty| Domain::of(self.env.program, ty))
+                .is_none_or(|domain| (judged.coverage_beside(Some(domain), settled)).may_cover())
     }
 
     /// The switches the return of a body that ends in `tail` waits for:
@@ -3115,8 +3078,9 @@ pub(crate) fn check_instance_switch_labels(
         else {
             return;
         };
-        for (label, first) in judge_switch(program, selector, cases, Knows::Instance).repeats {
-            let report = duplicate_switch_label(label, first);
+        let judged = judge_switch(observed_labels(program, selector, cases, Knows::Instance));
+        for (label, first) in judged.repeats() {
+            let report = duplicate_switch_label(*label, *first);
             if !diagnostics.as_slice().contains(&report) {
                 diagnostics.emit(report);
             }
@@ -3143,25 +3107,8 @@ pub(crate) fn resolve_placed_switch_labels(program: &Program, body: &mut hir::Bo
                 case.value = case.resolved_label(program, Knows::Instance);
             }
         }
-        *covered =
-            judge_switch(program, selector, cases, Knows::Instance).coverage == Coverage::Covered;
+        *covered = switch_coverage(program, selector, cases, Knows::Instance) == Coverage::Covered;
     });
-}
-
-/// CTRL-6: which sides of a `bool` selector the cases of a `switch`
-/// name, from the constants its labels read to. Both true of a `bool`
-/// selector only: a label of any other type's selector is no `bool`
-/// constant.
-fn bool_sides(seen: &[(ConstantValue, Location)]) -> (bool, bool) {
-    seen.iter().fold(
-        (false, false),
-        |(taken_true, taken_false), (constant, _)| {
-            (
-                taken_true || matches!(constant, ConstantValue::Bool(true)),
-                taken_false || matches!(constant, ConstantValue::Bool(false)),
-            )
-        },
-    )
 }
 
 /// CTRL-12, CTRL-15: the switch cannot select on this type.

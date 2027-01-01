@@ -299,7 +299,9 @@ mod instance_types;
 mod statements;
 // What the labels of a `switch` cover, and which repeat (CTRL-6).
 mod switch_judge;
-pub(crate) use switch_judge::{CaseLabels, Knows, judge_switch};
+// The values of those labels, as the judge takes them (GEN-13).
+mod label_values;
+pub(crate) use label_values::{CaseLabels, Knows, switch_coverage};
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
 mod tables;

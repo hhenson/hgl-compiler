@@ -27,7 +27,7 @@ use crate::hir::{
 use crate::program::{DeclarationKind, InterfaceKind, LocalKind, Program};
 use crate::services::kind_of;
 use crate::types::{ConstantValue, Type};
-use crate::values::{CaseLabels, ImmediateValues, Knows, judge_switch};
+use crate::values::{CaseLabels, ImmediateValues, Knows, switch_coverage};
 use crate::{codes, local_error};
 
 /// A channel: its module and its declaration there.
@@ -422,10 +422,7 @@ impl<'a> Count<'a> {
         }
 
         // CTRL-6: only uncovered values can reach the default or go unmatched.
-        if !judge_switch(self.program, selector, cases, knows)
-            .coverage
-            .may_cover()
-        {
+        if !switch_coverage(self.program, selector, cases, knows).may_cover() {
             possible.push(default.unwrap_or_default());
         }
         // UNIT-12, CTRL-11: each let has just one declaration. Its binding
