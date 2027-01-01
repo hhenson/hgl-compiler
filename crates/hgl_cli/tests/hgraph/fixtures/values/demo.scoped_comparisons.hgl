@@ -44,6 +44,19 @@ test scoped {
     assert !below<2>()
     assert guarded<2>() == 2
 
+    # OPS-2: each part of a collection compares by its own type's candidate.
+    assert ["a"] == ["b"]
+    assert flag<(["a"] == ["b"])>()
+    assert !(["a"] != ["b"])
+    assert !flag<(["a"] != ["b"])>()
+    assert ("a", 1.0) == ("b", 1.0)
+    assert flag<(("a", 1.0) == ("b", 1.0))>()
+    assert {1: "a"} == {1: "b"}
+    assert flag<({1: "a"} == {1: "b"})>()
+    # COLL-11: a key is found by its own equality.
+    assert {"a": 1} != {"b": 1}
+    assert flag<({"a": 1} != {"b": 1})>()
+
     # No candidate takes two `f64`.
     assert 1.0 < 2.0
     assert flag<(1.0 < 2.0)>()

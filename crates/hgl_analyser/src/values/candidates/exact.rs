@@ -294,8 +294,8 @@ impl<'a> Typer<'a> {
             } else {
                 (nodes.iter().copied()).find(|node| node.ungrouped().at() == argument.value.at)
             };
-            let alone = (owns.as_ref())
-                .map(|types| types.as_deref().and_then(field).unwrap_or(Type::Unknown));
+            let alone =
+                (owns.as_ref()).map(|types| types.as_deref().and_then(field).unwrap_or(Type::Hole));
             let entry = (&argument.value, alone.as_ref());
             order.and(self.entry_match(entry, node, &left, &right, widening))
         })
@@ -316,7 +316,7 @@ impl<'a> Typer<'a> {
         let integer = Type::Scalar(Scalar::I64);
         let alone = alone.map(|alone| if literal { &integer } else { alone });
         if constructed(entry) && (alone.is_some() || adapts(self.env.program, entry)) {
-            let known = alone.filter(|alone| !matches!(alone, Type::Unknown));
+            let known = alone.filter(|alone| !matches!(alone, Type::Unknown | Type::Hole));
             return outer_widening(known.unwrap_or(&entry.ty), expected);
         }
         let Some(alone) = alone.filter(|alone| whole(alone) && !aggregate(entry)) else {

@@ -2516,3 +2516,27 @@ const fn taken() -> i64 => pick(1, (1,)) #! type/generic.argument_count GEN-10
 "#,
     )]);
 }
+
+/// ERR-9, GEN-3, TYPE-10: a size that fails in one arm hides no `requires` that
+/// does not hold in another. That the `null` beside it does not fit the type at
+/// fault only follows from it, and is not told.
+#[test]
+fn a_failing_size_in_a_default_leaves_an_unmet_requirement_told() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Text<T> requires T == str { v: T }
+const fn unit<T>() -> i64 => 1
+const fn both<T, const N: i64>(x: T, n: i64 = (if T is i64 { unit<Text<T>>() } else { 0 }) + (if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    1
+} else {
+    0
+})) -> i64 => n
+const fn given() -> i64 => both<i64, 0>(1, 7)
+const fn other_arm() -> i64 => both<str, 0>("a")
+const fn size_fits() -> i64 => both<i64, 5>(1) #! constraint/requires.unmet GEN-3
+const fn taken() -> i64 => both<i64, 0>(1) #! constraint/requires.unmet GEN-3; type/constant.failure TYPE-10
+"#,
+    )]);
+}

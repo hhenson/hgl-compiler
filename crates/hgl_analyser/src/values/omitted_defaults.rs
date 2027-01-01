@@ -38,7 +38,7 @@ use crate::body::{OwnerId, Site};
 use crate::codes;
 use crate::declared::names_parameter;
 use crate::hir::{self, Callee, Expr, ExprKind, Node, Stmt};
-use crate::program::Program;
+use crate::program::{Home, Program, Typed};
 use crate::types::{Argument, Constant, ConstantValue, Detail, FieldRef, Parameter, Type};
 
 /// Visit the selected calls once the declaration pass has read every default.
@@ -88,14 +88,15 @@ pub(super) fn check(
             }
         }
         let mut visit = |value: &Expr| visit(value, None);
-        for body in module.statement_bodies() {
-            hir::walk_statements(&body.statements, &mut visit);
-        }
-        if let Some(run) = &module.run_body {
-            run.call.walk(&mut visit);
-        }
-        for constant in module.constants.iter().flatten() {
-            constant.value.walk(&mut visit);
+        for (home, typed) in module.typed() {
+            match (home, typed) {
+                // Read above, with the declaration's owner.
+                (Home::Declaration(_) | Home::Default(..) | Home::Expect(_), _) => {}
+                (_, Typed::Body(body)) => hir::walk_statements(&body.statements, &mut visit),
+                (_, Typed::Run(run)) => run.call.walk(&mut visit),
+                (_, Typed::Value(constant)) => constant.value.walk(&mut visit),
+                (_, Typed::Expectations(_)) => {}
+            }
         }
     }
     made
@@ -858,24 +859,24 @@ impl<'a> Defaults<'a> {
         let callee = (owner, given.test_candidates);
         let given = (generics, type_packs);
         let mut applied = Vec::new();
-        let mut arm_fault = false;
+        let mut faults = Diagnostics::new();
         // GEN-7j: a branch that a test of a type selects is judged where it is
-        // selected. ERR-9: what the reading says beside a fault in its types,
-        // as that a value does not fit one, follows from that fault.
+        // selected.
         if let Some(written) = written {
-            let mut faults = Diagnostics::new();
             applied = check_selected_arms(program, callee, written, given, &mut faults);
             if faults.has_errors() {
-                arm_fault = true;
-                reports = faults;
+                let arms = program.unjudged_branch_places(written.owner);
+                reports = without_consequences(&reports, &faults, &arms);
             }
         }
-        if !reports.has_errors() && default.names_generic_parameter(&own) {
+        let judged = !reports.has_errors() && !faults.has_errors();
+        if judged && default.names_generic_parameter(&own) {
             with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
                 typer.check_default_evaluation(written, default.value.at, parameter, generics);
             });
         }
-        if !reports.has_errors()
+        if judged
+            && !reports.has_errors()
             && let Some(written) = written
         {
             let default = (written, tables::unjudged_branches(program, written.owner));
@@ -888,23 +889,21 @@ impl<'a> Defaults<'a> {
                 containing.clone(),
             )
         };
-        self.tell(
-            &reports,
-            &Omission {
-                path: &path,
-                at,
-                field: false,
-                keeps_type_fault: !arm_fault && (parameter.configuration || generics.is_empty()),
-                // A fault of a type in an arm is told with the path to it.
-                pack_condition: pack_condition && !arm_fault,
-                extent: written.map(|node| Location {
-                    file: default.value.at.file,
-                    span: node.span(),
-                }),
-            },
-            diagnostics,
-        );
-        if !reports.has_errors() {
+        let omission = |arm_fault: bool| Omission {
+            path: &path,
+            at,
+            field: false,
+            keeps_type_fault: !arm_fault && (parameter.configuration || generics.is_empty()),
+            // A fault of a type in an arm is told with the path to it.
+            pack_condition: pack_condition && !arm_fault,
+            extent: written.map(|node| Location {
+                file: default.value.at.file,
+                span: node.span(),
+            }),
+        };
+        self.tell(&reports, &omission(false), diagnostics);
+        self.tell(&faults, &omission(true), diagnostics);
+        if !reports.has_errors() && !faults.has_errors() {
             // ERR-10, FN-7: a callback in an arm this call selects is typed
             // only here, not where the default is declared (CTRL-16).
             with_configuration_typer(program, (owner, tests), &mut reports, |typer| {
@@ -1010,6 +1009,34 @@ fn check_selected_arms(
     applied
 }
 
+/// ERR-9: what of `reports`, those of reading a default, is told beside
+/// `faults`, those of the types in its selected arms. The reading can tell such
+/// a fault itself, and in the same arm that a value does not fit the type at
+/// fault. Any other report has a cause of its own. `arms` is where the arms
+/// that a test of a type selects stand.
+fn without_consequences(
+    reports: &Diagnostics,
+    faults: &Diagnostics,
+    arms: &[Location],
+) -> Diagnostics {
+    let follows = |report: &Diagnostic| {
+        faults.as_slice().iter().any(|fault| {
+            if report.primary == fault.primary && report.code == fault.code {
+                return true;
+            }
+            // Arms nest, so the shortest around the fault is its own.
+            let arm = (arms.iter())
+                .filter(|&&arm| contains_location(arm, fault.primary))
+                .min_by_key(|arm| arm.span.end - arm.span.start);
+            report.code == Code::Catalogued(codes::TYPE_MISMATCH)
+                && arm.is_some_and(|&arm| contains_location(arm, report.primary))
+        })
+    };
+    let mut kept = Diagnostics::new();
+    kept.extend((reports.as_slice().iter().filter(|report| !follows(report))).cloned());
+    kept
+}
+
 /// CTRL-16: the parts of the default of `field` that [`check_written_types`]
 /// leaves unjudged. [`InstanceBranches`] reads no struct, so they are the arms
 /// that only an instance selects, and the body of each loop but an ordinary
@@ -1077,7 +1104,7 @@ impl OrdinaryLoop<'_> {
         }
         !matches!(
             self.sequence.ty,
-            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
         )
     }
 }

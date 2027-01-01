@@ -192,7 +192,7 @@ pub(in crate::values) fn check_branch_keys(
     // supplying an empty pack goes directly to InstanceBranches::of.
     let none = PackTypes::new(&[], &[]);
     let packs = match packs.bindings() {
-        [(_, pack)] if matches!(pack.types.as_slice(), [] | [Type::Unknown]) => &none,
+        [(_, pack)] if matches!(pack.types.as_slice(), [] | [Type::Unknown | Type::Hole]) => &none,
         _ => packs,
     };
     // GEN-8a, GEN-7e: after defaults and requires, an omitted type
@@ -1330,7 +1330,7 @@ impl BranchReader<'_> {
             };
             if matches!(
                 ty,
-                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
             ) {
                 return false;
             }
@@ -2086,9 +2086,11 @@ impl Typer<'_> {
 
 /// One instance of a callable, set up to read the types that its branches write.
 pub(in crate::values) struct BranchInstance<'a> {
+    /// The branches and the loop passes that the instance selects (CTRL-16).
     pub(in crate::values) branches: InstanceBranches,
     /// What the instance gives each generic parameter, by its declaration.
     pub(in crate::values) map: Vec<(Location, &'a Argument)>,
+    /// The types and the keys that the instance gives each type pack (GEN-10).
     pub(in crate::values) packs: PackTypes<'a>,
     /// The candidates in view of what it writes (TST-1).
     pub(in crate::values) scope: Option<crate::TestCandidateScope>,

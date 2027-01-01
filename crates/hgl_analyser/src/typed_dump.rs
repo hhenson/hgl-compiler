@@ -15,8 +15,8 @@
 //! written `@file:start..end`, the file's [`hgl_source::FileId`] and the
 //! byte span. A supplied file is written `sK`, where K is its zero-based
 //! position in the bundle, both in locations and in the module's file list.
-//! A payload is its derived `Debug` text, broken over lines where it is
-//! wider than [`WIDTH`]. Nothing printed is a pointer or the
+//! A payload is its derived `Debug` text, with a hole written as `Unknown`,
+//! broken over lines where it is wider than [`WIDTH`]. Nothing printed is a pointer or the
 //! iteration order of a hash table: the one hash map printed is sorted
 //! first, and every other record holds vectors, B-tree sets and plain
 //! values only.
@@ -253,7 +253,7 @@ fn dump_instances(out: &mut String, program: &Program) {
         .iter()
         // Those a target made after analysis are no analyser output.
         .filter(|instance| set.find(instance.key()).is_some_and(|id| set.analysed(id)))
-        .map(|instance| (format!("{:?}", instance.key()), instance))
+        .map(|instance| (holes_as_unknown(&format!("{:?}", instance.key())), instance))
         .collect();
     made.sort_by(|left, right| {
         (left.1.key().declaration, &left.0).cmp(&(right.1.key().declaration, &right.0))
@@ -331,7 +331,7 @@ pub fn dump_payload(label: &str, value: &dyn Debug) -> String {
 fn field(out: &mut String, label: &str, value: &dyn Debug) {
     // Keep ordinary named types in their existing dump form. The opening
     // quote of the name would be escaped inside a string literal.
-    let text = shorten_locations(&format!("{value:?}"))
+    let text = holes_as_unknown(&shorten_locations(&format!("{value:?}")))
         .replace(r#"Named { widths: None, name: ""#, r#"Named { name: ""#);
     let _ = writeln!(out, "  {label}:");
     layout(out, 2 * INDENT, &text);
@@ -364,6 +364,36 @@ fn shorten_locations(text: &str) -> String {
     replace_numbers(&located, &["Span { start: ", ", end: ", " }"], |numbers| {
         format!("{}..{}", numbers[0], numbers[1])
     })
+}
+
+/// Writes each `Type::Hole` as the `Unknown` that stood in its place before
+/// the two were told apart, so that the dumps of two revisions compare
+/// (#5676). Only the variant's own name is changed: a longer name that holds
+/// the word is kept, and so is quoted text.
+fn holes_as_unknown(text: &str) -> String {
+    const HOLE: &str = "Hole";
+    let bytes = text.as_bytes();
+    let in_name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    let mut out = String::with_capacity(text.len());
+    let (mut kept, mut index) = (0, 0);
+    while index < bytes.len() {
+        match bytes[index] {
+            quote @ (b'"' | b'\'') => index = skip_quoted(bytes, index, quote),
+            b'H' if bytes[index..].starts_with(HOLE.as_bytes())
+                && !bytes[..index].last().is_some_and(in_name)
+                && !bytes.get(index + HOLE.len()).is_some_and(in_name) =>
+            {
+                out.push_str(&text[kept..index]);
+                out.push_str("Unknown");
+                kept = index + HOLE.len();
+                index = kept - 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    out.push_str(&text[kept..]);
+    out
 }
 
 /// Replaces each occurrence of `parts` with decimal numbers between
@@ -497,7 +527,22 @@ fn skip_quoted(bytes: &[u8], open: usize, quote: u8) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{layout, shorten_locations};
+    use super::{dump_payload, holes_as_unknown, layout, shorten_locations};
+    use crate::Type;
+
+    /// #5676: a hole is dumped as an unknown, and no other text changes.
+    #[test]
+    fn a_hole_is_dumped_as_an_unknown() {
+        let held = |ty| Type::Set(Box::new(ty));
+        assert_ne!(held(Type::Hole), held(Type::Unknown));
+        assert_eq!(
+            dump_payload("type", &held(Type::Hole)),
+            dump_payload("type", &held(Type::Unknown))
+        );
+        let kept = r#"Hole2 { name: "a \" Hole", by: 'H', KeyHole, Hole_s }"#;
+        assert_eq!(holes_as_unknown(kept), kept);
+        assert_eq!(holes_as_unknown("(Hole, [Hole])"), "(Unknown, [Unknown])");
+    }
 
     /// A location and a span are written short, and a wide payload is
     /// broken at its brackets but not inside quoted text.

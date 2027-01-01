@@ -125,6 +125,26 @@ test written_value {
     assert read_units(count_units<4>) == 1
 }
 
+# GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
+struct Rated<const rate: f64> { lots: f64 }
+operator rated<N>(lots: f64) -> Rated<N>
+impl const fn rated<N>(lots: f64) -> Rated<N> => Rated<N>(lots: lots)
+test a_placed_value {
+    assert rated<1>(2.5) == Rated<1.0>(lots: 2.5)
+}
+const fn unrated<N>() -> Rated<N>? => null
+instantiate unrated<9223372036854775807 + 1>
+# expect-error(type, "type.mismatch")
+instantiate unrated<"high">
+# GEN-3c: `requires` gives the type that the request leaves out.
+const fn unrated_lots<const N: T, T>() -> i64 requires T == i64 => 1
+# expect-error(type, "type.mismatch")
+instantiate unrated_lots<"high">
+operator rated_lots<const N: T, T>() -> i64 requires T == i64
+impl const fn rated_lots<const N: T, T>() -> i64 requires T == i64 => 1
+# expect-error(type, "type.mismatch")
+instantiate rated_lots<"high">
+
 # GEN-5b, FN-15: the graph lifts only the candidate without var.
 operator advance_count<T>(value: T) -> i64
 impl const fn advance_count(var value: i64) -> i64 {
@@ -403,6 +423,14 @@ const fn first_two<...As>(args: ...As) -> i64
 # GEN-7c: `sizes` meets the condition of first_two, and 7 is an i64 too.
 const fn with_reserve<...Us{1:*}>(sizes: ...Us) -> i64
     requires each U in types(Us) { U == i64 } => first_two(7, ...sizes)
+
+# GEN-7c: each side of the `&&` is stated of every entry.
+const fn with_whole_reserve<...Us{1:*}>(sizes: ...Us) -> i64
+    requires each U in types(Us) { U in {i64, f64} && U == i64 } => first_two(7, ...sizes)
+
+test a_second_condition_beside_a_forwarded_pack {
+    assert with_whole_reserve(2) == 9
+}
 
 test an_entry_beside_a_forwarded_pack {
     assert with_reserve(2) == 9
