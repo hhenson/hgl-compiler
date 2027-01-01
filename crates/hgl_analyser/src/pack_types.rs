@@ -17,12 +17,14 @@ use crate::types::{
     Parameter, Signature, Type,
 };
 
-/// GEN-17a: `key` with its position `placed`. A name stays as it is.
-fn renumbered(key: &PackKey, placed: impl FnOnce(usize) -> usize) -> PackKey {
-    match key {
-        PackKey::Position(position) => PackKey::Position(placed(*position)),
-        name @ PackKey::Name(_) => name.clone(),
-    }
+/// GEN-17a: whether the positions in `keys` count the names before them, as
+/// those of inputs that a function type does not name do. The positions of a
+/// function's own pack count that pack's entries alone.
+fn counts_names(keys: &[PackKey]) -> bool {
+    keys.iter()
+        .enumerate()
+        .skip_while(|(_, key)| matches!(key, PackKey::Position(_)))
+        .any(|(index, key)| *key == PackKey::Position(index))
 }
 
 /// The position after the last one in `keys`, 0 where all are names.
@@ -174,33 +176,42 @@ impl<'p> PackTypes<'p> {
             if let (Some(receiving), Some(original)) = (&mut pack.reflected, &given.reflected) {
                 // The original fixed inputs and the reflected suffix are
                 // one sequence. GEN-17 takes the suffix left by this template.
-                // GEN-17a: a fixed input with no name is known by its
-                // position. Only positions in front move those of the
-                // suffix. Names do not count.
+                // GEN-17a: number what is left as a direct reflection does,
+                // after the fixed inputs are taken. An input with no name
+                // has its place among all that are left. An entry of the
+                // function's own pack has its place among those entries.
                 let prefix = &original.prefix;
-                let mut keys: Vec<_> = (prefix.iter().enumerate())
-                    .map(|(position, (key, _))| key.clone().unwrap_or(PackKey::Position(position)))
-                    .collect();
-                let before = next_position(&keys);
-                keys.extend(
-                    (given.keys.iter().take(given.types.len()))
-                        .map(|key| renumbered(key, |position| position + before)),
-                );
-                let suffix = keys[prefix.len()..].iter().cloned().map(Some);
+                let by_place =
+                    prefix.iter().any(|(key, _)| key.is_none()) || counts_names(&given.keys);
+                let suffix = given.keys.iter().map(|key| match key {
+                    PackKey::Position(_) if by_place => None,
+                    key => Some(key.clone()),
+                });
                 let mut inputs =
                     (prefix.iter().cloned()).chain(suffix.zip(given.types.iter().cloned()));
                 receiving.prefix = inputs.by_ref().take(receiving.fixed).collect();
-                pack.types = inputs.map(|(_, ty)| ty).collect();
-                let (fixed, left) = keys.split_at(receiving.fixed.min(keys.len()));
-                let before = next_position(fixed);
-                pack.keys = (left.iter())
-                    .map(|key| renumbered(key, |position| position.saturating_sub(before)))
-                    .collect();
+                let mut entries = 0;
+                (pack.keys, pack.types) = inputs
+                    .enumerate()
+                    .map(|(place, (key, ty))| {
+                        let key = match key {
+                            Some(name @ PackKey::Name(_)) => name,
+                            _ if by_place => PackKey::Position(place),
+                            _ => {
+                                entries += 1;
+                                PackKey::Position(entries - 1)
+                            }
+                        };
+                        (key, ty)
+                    })
+                    .unzip();
             } else {
+                // GEN-17a: two entries never have one position.
                 let before = next_position(&pack.keys);
-                pack.keys.extend(
-                    (given.keys.iter()).map(|key| renumbered(key, |position| position + before)),
-                );
+                pack.keys.extend(given.keys.iter().map(|key| match key {
+                    PackKey::Position(position) => PackKey::Position(position + before),
+                    name @ PackKey::Name(_) => name.clone(),
+                }));
                 pack.types.extend(given.types.iter().cloned());
             }
             pack.forwarded_from = given.forwarded_from;

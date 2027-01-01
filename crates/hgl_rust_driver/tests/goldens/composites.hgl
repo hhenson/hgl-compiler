@@ -177,4 +177,45 @@ test a_tuple_position {
     assert eval second_seen([1.0, 3.0, 2.0, 1.0, 5.0]) == [_, true, false, _, true]
 }
 
-# eval-run: compiler, 14 tests: parts of structs, tuples and fixed lists, by one record for both targets
+# TYPE-3, TYPE-5, TYPE-9, TYPE-14: an application of a generic struct, and a field of each kind.
+struct Packet<T> { value: T }
+enum Side { buy, sell }
+struct Ticket {
+    side: Side
+    note: str?
+    levels: list<i64, 2>
+    best: tuple<i64, bool>
+}
+fn same_number(p: Packet<i64>) -> Packet<i64> => p
+fn same_text(p: Packet<str?>) -> Packet<str?> => p
+test generic_structs {
+    assert eval same_number([Packet<i64>(value: 1), delta<Packet<i64>>(value: 2)]) == [Packet<i64>(value: 1), Packet<i64>(value: 2)]
+    assert eval same_text([Packet<str?>(value: null), delta<Packet<str?>>(value: "a")]) == [Packet<str?>(value: null), delta<Packet<str?>>(value: "a")]
+}
+
+fn same_ticket(t: Ticket) -> Ticket => t
+fn ticket(x: i64) -> Ticket {
+    when { return Ticket(side: Side.sell, note: null, levels: [x, x + 1], best: (x, true)) }
+}
+fn second(t: Ticket) -> i64 { when valid(t.levels[1]) { return t.levels[1] } }
+fn seconds(x: i64) -> i64 => second(ticket(x))
+fn first(t: Ticket) -> i64 => t.levels[0]
+fn firsts(x: i64) -> i64 => first(ticket(x))
+# TIME-1, TIME-9: an optional field that has no value is null in the whole.
+fn no_note(t: Ticket) -> bool { when all_valid(t) { return t.note == null } }
+test fields_of_each_kind {
+    assert eval ticket([1]) == [Ticket(side: Side.sell, note: null, levels: [1, 2], best: (1, true))]
+    assert eval same_ticket([delta<Ticket>(levels: delta<list<i64, 2>>(updated: {1: 5}))]) == [delta<Ticket>(levels: delta<list<i64, 2>>(updated: {1: 5}))]
+    assert eval seconds([1, 2]) == [2, 3]
+    assert eval firsts([1, 2]) == [1, 2]
+    assert eval no_note([delta<Ticket>(side: Side.buy, levels: delta<list<i64, 2>>(updated: {0: 1, 1: 2}), best: delta<tuple<i64, bool>>(updated: (3, false)))]) == [true]
+}
+
+fn same_whole(t: atomic<Ticket>) -> atomic<Ticket> { when { return t } }
+fn third(t: atomic<Ticket>) -> i64 { when { return t.levels[1] } }
+test an_atomic_with_a_list {
+    assert eval same_whole([Ticket(side: Side.buy, levels: [1, 2], best: (3, false))]) == [Ticket(side: Side.buy, note: null, levels: [1, 2], best: (3, false))]
+    assert eval third([Ticket(side: Side.buy, levels: [1, 2], best: (3, false))]) == [2]
+}
+
+# eval-run: compiler, 17 tests: parts of structs, tuples and fixed lists, by one record for both targets

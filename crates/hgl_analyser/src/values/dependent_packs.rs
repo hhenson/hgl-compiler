@@ -1657,7 +1657,8 @@ mod tests {
     #[test]
     fn a_forwarded_sequence_keeps_its_keys_in_order() {
         // GEN-17a.2 (#5283): `total(scale: f64, values: ...f64)` has the
-        // keys `scale, 0, 1, 2`, and only a position moves a position.
+        // keys `scale, 0, 1, 2`. An input with no name is numbered as in
+        // `reflect`, after the fixed inputs are taken.
         let program = analyse_callback(
             "module m\nconst fn relay<...Us>(g: const fn(...{Us}) -> bool) -> bool => true\n",
         );
@@ -1699,6 +1700,28 @@ mod tests {
             (vec![None], &[at(0)][..], 0, &[at(0), at(1)][..]),
             (vec![None], &[at(0)][..], 1, &[at(0)][..]),
             (vec![], &[at(0), at(1)][..], 1, &[at(0)][..]),
+            // Its position counts the names left before it, not those taken.
+            (
+                vec![Some(name()), None],
+                &mixed[..0],
+                0,
+                &[name(), at(1)][..],
+            ),
+            (vec![Some(name()), None], &mixed[..0], 1, &[at(0)][..]),
+            (
+                vec![None, Some(name())],
+                &[at(0)][..],
+                0,
+                &[at(0), name(), at(2)][..],
+            ),
+            (
+                vec![None, Some(name())],
+                &[at(0)][..],
+                1,
+                &[name(), at(1)][..],
+            ),
+            (vec![None], &[name(), at(1)][..], 1, &[name(), at(1)][..]),
+            (vec![], &[name(), at(1)][..], 1, &[at(0)][..]),
         ] {
             let mut given = keyed(keys);
             given.reflected = reflected(prefix.len(), &prefix);

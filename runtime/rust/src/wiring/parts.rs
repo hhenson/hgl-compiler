@@ -20,7 +20,6 @@ use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::stored::registered;
 use crate::table::EntryId;
 use crate::table::endpoint::{Dict, Key};
-use crate::types::Value;
 
 /// The connections of one output's leaves, in order. It is `pub` only because
 /// [`Placed`] names it.
@@ -91,7 +90,7 @@ impl Wiring {
     }
 
     /// Adds the node that follows the leaf `nth` of an entry, a `T`.
-    pub(crate) fn entry_leaf<K: Key, P: EntryParts, T: Stored + Default + Value>(
+    pub(crate) fn entry_leaf<K: Key, P: EntryParts, T: Stored + Default + Clone>(
         &mut self,
         on: (Wire<Dict<K, InPlace<P>>>, Wire<K>),
         nth: u32,
@@ -147,7 +146,7 @@ registered! {
     [K: Key, P: EntryParts, T: Stored] EntryLeaf<K, P, T> { Self { had, of } }
 }
 
-impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, P, T> {
+impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, P, T> {
     const DESC: &'static NodeDesc = &NodeDesc {
         name: "entry part",
         at: Place {
