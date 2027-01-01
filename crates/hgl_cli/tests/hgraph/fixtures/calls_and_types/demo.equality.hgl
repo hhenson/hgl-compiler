@@ -9,6 +9,12 @@ const fn dependent<const N: i64, const M: i64 = N>() -> i64 requires N == 3 => M
 const fn sized_dependent<const N: i64 = 2, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == 3 => M
 const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>(items: list<i64, M>) -> i64 requires N == K && K == 3 => M
 const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, M>) -> i64 requires N == 3 => M
+# GEN-3c, GEN-10b, EXPR-7. The index selects the value, and in a tuple its type.
+const fn listed<const M: i64, const K: i64>() -> i64 requires K == [7, 9][M] => K
+const fn placed<const M: i64, const K: i64>() -> i64 requires K == (true, 5)[M] => K
+const fn by_width<const N: i64, const K: i64, ...Ts>(items: ...Ts) -> i64
+    requires any T in types(Ts) { T == list<i64, N> } && N in {1, 2, 3}
+        && K == [10, 20, 30][N - 1] => K
 test inferred { assert pinned() == 3 }
 test linked { assert linked() == 3 }
 test sized { assert sized([1, 2, 3]) == 3 }
@@ -16,6 +22,12 @@ test dependent { assert dependent() == 3 }
 test sized_dependent { assert sized_dependent([1, 2, 3]) == 3 }
 test chained { assert chained([1, 2, 3]) == 3 }
 test pair { assert pair([1, 2, 3], [1, 2, 3]) == 3 }
+test listed { assert listed<1>() == 9 && listed<-2>() == 7 }
+test placed { assert placed<1>() == 5 }
+test by_width {
+    let items: list<i64, 2> = [1, 2]
+    assert by_width(true, items) == 20
+}
 test bound {
     let inferred = fixed()
     assert type(inferred) == type(0)
