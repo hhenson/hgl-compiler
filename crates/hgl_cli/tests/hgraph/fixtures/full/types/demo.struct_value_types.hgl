@@ -1,0 +1,63 @@
+# GEN-2, GEN-8, GEN-13a, UNIT-13: a struct type whose value argument is a
+# struct, or has the type of another parameter (#5353, #5835).
+module demo.struct_value_types
+
+struct Pair {
+    a: i64
+    b: f64
+}
+struct Kept<const s: Pair> { q: i64 }
+struct Around<const s: Pair> { inner: Kept<s> }
+struct Maybe<const s: Pair?> { q: i64 }
+const C: Pair = Pair(a: 1, b: 2.0)
+const SAME: Pair = Pair(b: 2.0, a: 1)
+const fn make<const s: Pair>() -> Kept<s> => Kept<s>(q: s.a + 6)
+const fn kept(x: Kept<C>) -> Kept<Pair(a: 1, b: 2.0)> => x
+
+test a_named_struct_value {
+    let held: Kept<C> = make<C>()
+    assert held.q == 7
+    assert held == make<Pair(a: 1, b: 2.0)>()
+    assert held == make<SAME>()
+    assert kept(held) == held
+}
+
+test other_values_are_other_types {
+    assert type(Kept<C>(q: 1)) == type(Kept<SAME>(q: 1))
+    assert type(Kept<C>(q: 1)) != type(Kept<Pair(a: 2, b: 2.0)>(q: 1))
+    assert make<Pair(a: 2, b: 2.0)>().q == 8
+}
+
+test passed_on_and_nullable {
+    assert Around<C>(inner: make<C>()).inner.q == 7
+    assert Maybe<C>(q: 1).q + Maybe<null>(q: 2).q == 3
+}
+
+# UNIT-13: the name of the constant and its fields name one type.
+struct LotSize { size: i64 }
+struct SizedLots<const size: LotSize> { v: i64 }
+const ROUND_LOT: LotSize = LotSize(size: 100)
+const fn round_lots(x: SizedLots<ROUND_LOT>) -> SizedLots<LotSize(size: 100)> => x
+
+test one_type {
+    assert round_lots(SizedLots<ROUND_LOT>(v: 3)).v == 3
+}
+
+struct Rated<T, const rate: T> { lots: T }
+struct RatedPair<T, const rate: T> { inner: Rated<T, rate> }
+operator rated<N>(lots: f64) -> Rated<f64, N>
+impl const fn rated<N>(lots: f64) -> Rated<f64, N> => Rated<f64, N>(lots: lots)
+
+# EXPR-5: the 1 of a rate of type f64 is 1.0.
+test a_value_of_another_parameters_type {
+    assert rated<1>(2.5) == Rated<f64, 1.0>(lots: 2.5)
+    assert rated<1>(2.5) == Rated<f64, 1>(lots: 2.5)
+    assert Rated<i64, 1>(lots: 2).lots == 2
+    assert Rated<str, "x">(lots: "y").lots == "y"
+    assert Rated<Pair, C>(lots: C).lots.a == 1
+}
+
+test one_passed_on {
+    let whole = RatedPair<f64, 1.0>(inner: rated<1>(2.5))
+    assert whole.inner.lots == 2.5
+}

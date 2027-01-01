@@ -16,11 +16,12 @@ use crate::body::{
     origin::TokenRole,
     terms::{Aggregate, CoreName, Head, Operand, Policy, Primitive},
 };
+use crate::near_names::{among_call, among_unwritten};
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Code, Location};
+use hgl_diagnostics::{Category, Code, Location, Section};
 use hgl_source::Span;
 use std::collections::HashSet;
 
@@ -662,16 +663,21 @@ impl<'a> Typer<'a> {
         for (name, value) in config.configuration() {
             let text = name.text.as_ref();
             if !matches!(text, "abs" | "rel") {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    Location::new(self.env.file, name.span),
-                    format!(
-                        "`{}` has no trace comparison option `{text}`",
-                        operator.symbol()
-                    ),
-                    "TST-4",
-                ));
+                let of = format!("`{}`", operator.symbol());
+                let call = (config.owner, config.used);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        Location::new(self.env.file, name.span),
+                        format!(
+                            "`{}` has no trace comparison option `{text}`",
+                            operator.symbol()
+                        ),
+                        "TST-4",
+                    )
+                    .seeking(text, among_unwritten(of, "an option", ["abs", "rel"], call)),
+                );
             } else if !names.insert(name.text.clone()) {
                 self.results.diagnostics.emit(error(
                     Category::Name,
@@ -2433,13 +2439,19 @@ impl<'a> Typer<'a> {
             let operand =
                 key.public_parameter(public).is_some() && !matches!(key, Key::Configuration(_));
             if key.public_parameter(public).is_none() && !options.accepts_name(&key) {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::ARGUMENT_UNKNOWN,
-                    at,
-                    format!("`{symbol}` has no option `{text}`"),
-                    "EXPR-10",
-                ));
+                let callee = (operator.module, operator.declaration);
+                let call = (config.owner, config.used);
+                let near = among_call(symbol, Some(callee), call, Section::Configuration);
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::ARGUMENT_UNKNOWN,
+                        at,
+                        format!("`{symbol}` has no option `{text}`"),
+                        "EXPR-10",
+                    )
+                    .seeking(text, near),
+                );
             } else if operand || !names.insert(text.to_string()) {
                 self.results.diagnostics.emit(error(
                     Category::Name,
