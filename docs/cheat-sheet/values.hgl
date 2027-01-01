@@ -1018,7 +1018,8 @@ struct Square : Shape { side: f64 }
 # EXPR-34, TYPE-14, FN-12: omission leaves the held shape intact.
 fn hook_radius<T>(shape: atomic<T>?) -> f64 requires T is Shape {
     when valid(shape) {
-        if shape is Round { return shape.radius }
+        let held: Shape? = shape
+        if held is Round { return held.radius }
         return 0.0
     }
 }
