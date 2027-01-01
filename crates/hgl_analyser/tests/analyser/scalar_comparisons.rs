@@ -481,11 +481,18 @@ const fn held(x: Bare{applied}) -> i64 {{
 }
 
 /// GEN-7l, ERR-9, OPS-12: the declared candidate decides which entry a size
-/// reads, and the size fails with the one it takes. A size admits no `if`
-/// (UNIT-13), so a dictionary selects here.
+/// reads, and the size fails with the one it takes, or where there is none
+/// (EXPR-7). A size admits no `if` (UNIT-13), so a dictionary selects here.
 #[test]
 fn a_size_that_a_scoped_comparison_selects_reports_its_failure() {
-    let size = "(1 // WIDTHS[N > Tone.light])";
+    let size = "PRESENT[N > Tone.light]";
+    let window = |size: &str| {
+        format!(
+            "struct Recent<const N: Tone> {{ ticks: rolling_window<i64, {size}> }}
+fn calls(x: Recent<Tone.dark>) {{}}
+"
+        )
+    };
     let other: Vec<_> = [
         format!(
             "native const fn sized<const N: Tone>() -> list<i64, {size}>
@@ -500,17 +507,15 @@ const fn calls() -> i64 {{
 fn calls(x: Row<Tone.dark>) {{}}
 "
         ),
-        format!(
-            "struct Recent<const N: Tone> {{ ticks: rolling_window<i64, {size}> }}
-fn calls(x: Recent<Tone.dark>) {{}}
-"
-        ),
+        window(size),
+        window("(1 // WIDTHS[N > Tone.light])"),
     ]
     .iter()
     .flat_map(|text| {
         [("less", ""), ("greater", "type/constant.failure")].map(|(outcome, expected)| {
             let found = codes(&format!(
                 "const WIDTHS: dict<bool, i64> = {{true: 0, false: 1}}
+const PRESENT: dict<bool, i64> = {{false: 1}}
 impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .{outcome}
 {text}"
             ));
