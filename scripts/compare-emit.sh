@@ -9,8 +9,12 @@
 #
 #   scripts/compare-emit.sh BASE_HGL NEW_HGL OUT_DIR
 #
+# It emits HGL_EMIT_JOBS programs at a time, by default one for each processor
+# and at most 16. Each program has its own output directory, in `files` of
+# OUT_DIR/base and OUT_DIR/new, and its own log, in `logs` beside it.
+#
 # Exits 0 where every file is the same and every group has at least one
-# program. Wrap it in a memory cap if wanted.
+# program. Wrap it in a memory cap if wanted: more programs at a time need more.
 set -uo pipefail
 
 if [ "$#" -ne 3 ]; then
@@ -29,6 +33,20 @@ for bin in "$base" "$new"; do
     exit 2
   fi
 done
+
+jobs=${HGL_EMIT_JOBS:-}
+if [ -z "$jobs" ]; then
+  jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || jobs=1
+  case $jobs in '' | *[!0-9]* | 0) jobs=1 ;; esac
+  if [ "$jobs" -gt 16 ]; then jobs=16; fi
+fi
+# `xargs -P 0` would be as many as it can start, so 0 is refused too.
+case $jobs in
+  *[!0-9]* | 0*)
+    echo "compare-emit: HGL_EMIT_JOBS is not a number from 1: $jobs" >&2
+    exit 2
+    ;;
+esac
 
 require_nonempty() {
   local group=$1 count=$2
@@ -71,28 +89,47 @@ require_nonempty "spec/hgl_core/hgl" "${#core_dirs[@]}"
 file_programs=("${core_tests[@]}" "${crate_fixtures[@]}")
 dir_programs=("${example_dirs[@]}" "${core_dirs[@]}")
 
+# One program, in a shell of its own that `xargs` starts with the arguments
+# HGL DIR SRC PREFIX PROGRAM. Its text is passed with `-c`: bash versions
+# export functions under different names, and "$BASH" need not be PATH's bash.
+# Logs have a folder of their own: an example may be named like another's log.
+# `set -C` refuses a log that is already there, so two programs whose names
+# give the same output directory are an error and never mix their output.
+# shellcheck disable=SC2016 # expanded by the shell that runs it
+emit_one='
+  # Pattern substitution, not $(...): command substitution would strip
+  # trailing newlines, so two names could share one output directory.
+  name=$4${5//\//_}
+  log=$2/logs/$name.log
+  set -C
+  : > "$log" || exit 1
+  "$1" emit --out "$2/files/$name" "$3/$5" >> "$log" 2>&1
+  # A line of its own, also after output that does not end its last line.
+  printf "\nexit %d\n" "$?" >> "$log"
+'
+
+# Emits the programs named after HGL DIR PREFIX, $jobs at a time. The program
+# is the last argument (`-n 1`) and not `-I {}`, which macOS's xargs leaves
+# unreplaced in an argument that would grow past 255 bytes.
+emit_group() {
+  local hgl=$1 dir=$2 prefix=$3
+  shift 3
+  printf '%s\0' "$@" \
+    | xargs -0 -n 1 -P "$jobs" "$BASH" -c "$emit_one" emit_one "$hgl" "$dir" "$src" "$prefix"
+}
+
 emit_all() {
-  local hgl=$1 dir=$2 n=0 f d name exit_code
+  local hgl=$1 dir=$2
   rm -rf "$dir"
-  mkdir -p "$dir"
-  for f in "${file_programs[@]}"; do
-    # Pattern substitution, not $(...): command substitution would strip
-    # trailing newlines, so two names could share one output directory.
-    d="$dir/${f//\//_}"
-    "$hgl" emit --out "$d" "$src/$f" > "$d.log" 2>&1
-    exit_code=$?
-    printf 'exit %d\n' "$exit_code" >> "$d.log"
-    n=$((n + 1))
-  done
-  for f in "${dir_programs[@]}"; do
-    name=${f%/}
-    d="$dir/dir_${name//\//_}"
-    "$hgl" emit --out "$d" "$src/$f" > "$d.log" 2>&1
-    exit_code=$?
-    printf 'exit %d\n' "$exit_code" >> "$d.log"
-    n=$((n + 1))
-  done
-  echo "$n programs emitted with $hgl"
+  mkdir -p "$dir/files" "$dir/logs"
+  # A program that `hgl` refuses is in its log. A failure here is one that left
+  # no log, on both sides perhaps, which the diff would not show.
+  if ! emit_group "$hgl" "$dir" "" "${file_programs[@]}" \
+    || ! emit_group "$hgl" "$dir" dir_ "${dir_programs[@]}"; then
+    echo "compare-emit: not every program was emitted and logged with $hgl" >&2
+    exit 1
+  fi
+  echo "$(( ${#file_programs[@]} + ${#dir_programs[@]} )) programs emitted with $hgl"
 }
 
 emit_all "$base" "$out/base"
