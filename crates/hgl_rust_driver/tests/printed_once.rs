@@ -3,27 +3,20 @@
 //! transpiler writes for `printed_once.hgl` beside it.
 
 // What the head of a generated crate allows, and its style is not checked.
-#![allow(
-    dead_code,
-    non_snake_case,
-    unreachable_code,
-    unused_assignments,
-    unused_mut,
-    unused_variables,
-    missing_docs,
-    clippy::all
-)]
+#![allow(unused, non_snake_case, missing_docs, clippy::all)]
 
 use std::process::Command;
 
-// It names its own functions from the root of its crate, which is this one.
-include!("goldens/printed_once/printed_once.txt");
+use hgl_engine::Wiring;
+
+// Each crate of the program is a module here, and names the others from this root.
+include!("goldens/printed_once/printed_once.rs");
 
 /// Set in the process that wires the graph.
 const WIRES: &str = "HGL_TEST_PRINTED_ONCE";
 
-/// CTRL-5, FN-3, OUT-1, #5776: what follows the early `return` prints once as the graph is
-/// built, though two branches have a copy of it, and after the work of both.
+/// CTRL-5, FN-3, DBG-2, #5776: a `debug_print` after the early `return` prints once as the
+/// graph is built, though two branches have a copy of it, and after the work of both.
 #[test]
 fn a_generated_graph_prints_once_and_in_order() {
     let ran = Command::new(std::env::current_exe().unwrap())
@@ -49,7 +42,7 @@ fn wires_the_graph() {
     let mut wiring = Wiring::new();
     let ended = wiring.replay(vec![(0, false)]);
     let x = wiring.replay(vec![(0, 7_i64)]);
-    let result = copied(&mut wiring, ended, x);
+    let result = m::copied(&mut wiring, ended, x);
     assert!(wiring.failure().is_none());
     wiring.result(result);
     let _plan = wiring.plan();
