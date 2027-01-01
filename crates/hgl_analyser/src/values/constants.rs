@@ -99,6 +99,43 @@ pub(super) fn equal_operands(
     crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
 }
 
+/// EXPR-7: a known index in the `requires` `condition` that is outside the
+/// tuple written before it, with `given` in place of the declaration's generic
+/// parameters.
+pub(super) fn requirement_tuple_index(
+    condition: &SourceUse,
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    (program, constants): (&Program, &Constants),
+) -> Option<crate::constant::OutsideTuple> {
+    let scope = Scope {
+        program,
+        file: condition.at().file,
+        parameter: &|at| given_value_type(generics, given, at),
+        arguments: given,
+        type_packs: &[],
+        present: &[],
+        constants,
+    };
+    crate::constant::outside_literal_tuple((condition.owner, condition.used), &scope)
+}
+
+/// EXPR-7: the rejection of an index at `at` that selects no element of a
+/// tuple of `length` elements, `None` where a pack's length can vary.
+pub(super) fn outside_tuple(at: Location, length: Option<u64>) -> hgl_diagnostics::Diagnostic {
+    let why = match length {
+        None => "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string(),
+        // EXPR-8: no index selects an element of the empty
+        // tuple; the range `0 to 0` would misdescribe it.
+        Some(0) => "the empty tuple has no elements; no index selects one".to_string(),
+        Some(len) => format!(
+            "a tuple's index is a constant, here one of -{len} to {}: it selects the element's type",
+            len - 1
+        ),
+    };
+    error(Category::Type, codes::TUPLE_INDEX, at, why, "EXPR-7")
+}
+
 /// The report of a required constant at `at`, which `what` names, whose
 /// evaluation fails (ERR-9).
 fn failed_constant(at: Location, what: &str) -> hgl_diagnostics::Diagnostic {
@@ -1422,22 +1459,10 @@ impl<'a> Typer<'a> {
                 "FN-3",
             ));
         } else if report {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TUPLE_INDEX,
-                index.at,
-                match exact_tuple_length(self.env.program, elements) {
-                    None => "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string(),
-                    // EXPR-8: no index selects an element of the empty
-                    // tuple; the range `0 to 0` would misdescribe it.
-                    Some(0) => "the empty tuple has no elements; no index selects one".to_string(),
-                    Some(len) => format!(
-                        "a tuple's index is a constant, here one of -{len} to {}: it selects the element's type",
-                        len - 1
-                    ),
-                },
-                "EXPR-7",
-            ));
+            let length = exact_tuple_length(self.env.program, elements);
+            self.results
+                .diagnostics
+                .emit(outside_tuple(index.at, length));
         }
         Type::Unknown
     }

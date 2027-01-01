@@ -128,7 +128,10 @@ impl<V: Value + PartialEq> ListRecord<V> {
 impl<V: Value> ListRecord<V> {
     /// The text of the change, and that of what the list holds.
     pub(super) fn texts(&self) -> (String, Option<String>) {
-        (self.change.to_text(), self.held.as_ref().map(Value::text))
+        (
+            self.change.to_text(),
+            self.held.as_ref().map(Value::literal),
+        )
     }
 }
 
@@ -141,7 +144,7 @@ impl<V: Value> ListEdit<V> {
     /// Its text in the message of a comparison that fails.
     pub fn to_text(&self) -> String {
         match self {
-            Self::Whole(elements) => elements.text(),
+            Self::Whole(elements) => elements.literal(),
             Self::Delta(delta) => delta.to_text(),
         }
     }
@@ -153,11 +156,7 @@ impl<V: Value> ListDelta<V> {
         let updated: Vec<_> = self
             .updated
             .iter()
-            .map(|(position, value)| {
-                let mut text = format!("{position}: ");
-                value.write_text(&mut text, true);
-                text
-            })
+            .map(|(position, value)| format!("{position}: {}", value.literal()))
             .collect();
         let removed: Vec<_> = self.removed.iter().map(ToString::to_string).collect();
         let updated = (!updated.is_empty()).then(|| dict_literal(&updated));

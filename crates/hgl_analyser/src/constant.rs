@@ -101,10 +101,8 @@ pub(crate) use computed::{
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
-pub(crate) use parts::{ConstantParts, position};
-use scalars::{
-    displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
-};
+pub(crate) use parts::{ConstantParts, OutsideTuple, outside_literal_tuple, position};
+use scalars::{constant_arithmetic, one_type};
 pub(crate) use scalars::{negated_or_not, ordered};
 
 // ---- What a reading is given ----
@@ -4652,125 +4650,6 @@ pub(crate) fn combined(
                 })
             }),
         _ => return constant_arithmetic(operator, left, right),
-    };
-    worked_out.unwrap_or(V::Unevaluated)
-}
-
-/// Fold arithmetic and string concatenation after both operands are known.
-fn constant_arithmetic(
-    operator: BinaryOperator,
-    left: &ConstantValue,
-    right: &ConstantValue,
-) -> ConstantValue {
-    use BinaryOperator as Op;
-    use ConstantValue as V;
-    let worked_out = match (operator, left, right) {
-        // NUM-1: "For i64 operands, `+`, `-`, `*`, `//`, and `%` return
-        // i64"; NUM-2: one that does not fit is an error, and no value.
-        // "Integer floor division rounds toward negative infinity;
-        // modulo has the divisor's sign when nonzero." A zero divisor of
-        // two `i64` fails under the default `.fail` (NUM-12). `ok` makes
-        // each fault a `None`: which one it was is not told here.
-        (Op::Add, V::Int(left), V::Int(right)) => rules::add(*left, *right).ok().map(V::Int),
-        (Op::Subtract, V::Int(left), V::Int(right)) => {
-            rules::subtract(*left, *right).ok().map(V::Int)
-        }
-        (Op::Multiply, V::Int(left), V::Int(right)) => {
-            rules::multiply(*left, *right).ok().map(V::Int)
-        }
-        (Op::FloorDivide, V::Int(left), V::Int(right)) => {
-            rules::floor_divide(*left, *right).ok().map(V::Int)
-        }
-        (Op::Modulo, V::Int(left), V::Int(right)) => rules::modulo(*left, *right).ok().map(V::Int),
-        // NUM-3: `/` of numbers is true division, an `f64`, under the
-        // `ieee` zero policy by default: a finite nonzero numerator by a
-        // zero is a signed infinity, and zero by zero a NaN, which is a
-        // constant, the same as any NaN constant (UNIT-13).
-        (Op::Divide, V::Int(left), V::Int(right)) => float(rules::divide(*left, *right)),
-        // NUM-1, NUM-2: round only the result of mixed +, -, * and /.
-        (Op::Add, V::Int(n), V::Float(x)) | (Op::Add, V::Float(x), V::Int(n)) => {
-            float(rules::mixed::add(*n, *x))
-        }
-        (Op::Subtract, V::Int(n), V::Float(x)) => float(rules::mixed::subtract(*n, *x)),
-        (Op::Subtract, V::Float(x), V::Int(n)) => float(rules::mixed::subtract_from(*x, *n)),
-        (Op::Multiply, V::Int(n), V::Float(x)) | (Op::Multiply, V::Float(x), V::Int(n)) => {
-            float(rules::mixed::multiply(*n, *x))
-        }
-        (Op::Divide, V::Int(n), V::Float(x)) => float(rules::mixed::divide(*n, *x)),
-        (Op::Divide, V::Float(x), V::Int(n)) => float(rules::mixed::divide_by(*x, *n)),
-        (Op::FloorDivide | Op::Modulo, V::Int(whole), V::Float(_)) => {
-            return combined(operator, &V::Float(*whole as f64), right);
-        }
-        (Op::FloorDivide | Op::Modulo, V::Float(_), V::Int(whole)) => {
-            return combined(operator, left, &V::Float(*whole as f64));
-        }
-        // NUM-1, NUM-12: the default IEEE policy includes zero and infinities.
-        (Op::FloorDivide | Op::Modulo, V::Float(left), V::Float(right)) => float(match operator {
-            Op::FloorDivide => rules::floor_divide_f64(*left, *right),
-            _ => rules::modulo_f64(*left, *right),
-        }),
-        (Op::Add, V::Float(left), V::Float(right)) => float(left + right),
-        (Op::Subtract, V::Float(left), V::Float(right)) => float(left - right),
-        (Op::Multiply, V::Float(left), V::Float(right)) => float(left * right),
-        (Op::Divide, V::Float(left), V::Float(right)) => float(left / right),
-        // OPS-1: durations add and subtract, and a duration times an
-        // `i64`, in either order, is a duration. OPS-10: one outside the
-        // type's range is an error.
-        (Op::Add, V::Duration(left), V::Duration(right)) => {
-            left.checked_add(*right).map(V::Duration)
-        }
-        (Op::Subtract, V::Duration(left), V::Duration(right)) => {
-            left.checked_sub(*right).map(V::Duration)
-        }
-        (Op::Multiply, V::Duration(left), V::Int(right))
-        | (Op::Multiply, V::Int(right), V::Duration(left)) => {
-            left.checked_mul(*right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Int(right)) => {
-            rounded_quotient(*left, *right).map(V::Duration)
-        }
-        // OPS-1, OPS-10: by an `f64` the same, from the exact value the
-        // `f64` holds. The ratio of two durations is an `f64` (NUM-3),
-        // under the `ieee` zero policy by default (NUM-12).
-        (Op::Multiply, V::Duration(left), V::Float(right))
-        | (Op::Multiply, V::Float(right), V::Duration(left)) => {
-            scaled_duration(*left, *right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Float(right)) => {
-            divided_duration(*left, *right).map(V::Duration)
-        }
-        (Op::Divide, V::Duration(left), V::Duration(right)) => float(rules::divide(*left, *right)),
-        // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
-        // "the duration left by the floor of their quotient" (OPS-13):
-        // the count of microseconds two `i64` counts give.
-        (Op::FloorDivide, V::Duration(left), V::Duration(right)) => {
-            return combined(operator, &V::Int(*left), &V::Int(*right));
-        }
-        (Op::Modulo, V::Duration(left), V::Duration(right)) => {
-            match combined(operator, &V::Int(*left), &V::Int(*right)) {
-                V::Int(count) => Some(V::Duration(count)),
-                _ => None,
-            }
-        }
-        // OPS-10: a duration displaces a date from civil midnight.
-        (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(micros))
-        | (Op::Add, V::Duration(micros), V::Temporal(date))
-            if temporal_type(date) == Scalar::Date =>
-        {
-            displaced_date(date, *micros, operator).map(V::Temporal)
-        }
-        // TEN-2: "A sum, a difference, a negation, and a scaling apply
-        // to each count. The operands of a sum or a difference are of
-        // one form".
-        (Op::Add, V::Tenor(left), V::Tenor(right)) => left.plus(*right).ok().map(V::Tenor),
-        (Op::Subtract, V::Tenor(left), V::Tenor(right)) => left.minus(*right).ok().map(V::Tenor),
-        (Op::Multiply, V::Tenor(tenor), V::Int(factor))
-        | (Op::Multiply, V::Int(factor), V::Tenor(tenor)) => {
-            tenor.times(*factor).ok().map(V::Tenor)
-        }
-        // OPS-1: "`+` | `str` and `str` | `str`".
-        (Op::Add, V::Str(left), V::Str(right)) => Some(V::Str(format!("{left}{right}"))),
-        _ => None,
     };
     worked_out.unwrap_or(V::Unevaluated)
 }

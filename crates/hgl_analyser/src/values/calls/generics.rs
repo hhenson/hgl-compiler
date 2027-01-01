@@ -569,6 +569,19 @@ impl<'a> Typer<'a> {
             self.env.file,
             Span::new(name.span.start, call.list.span().end),
         );
+        // EXPR-7: an index that this call puts outside a tuple selects no
+        // type. What it leaves unresolved follows from that (ERR-9).
+        if judged && let Some(report) = self.outside_written_tuple(at, callee, generics, found) {
+            if let Some(report) = report {
+                self.results.diagnostics.emit(report);
+            }
+            return Judgement {
+                judged,
+                resolved: unresolved.is_empty(),
+                reports_unresolved: false,
+                invalid_positions: true,
+            };
+        }
         let requires_rejects = judged
             && !unresolved.is_empty()
             && self.pack_requires_rejects(at, callee, found, &packs.known);

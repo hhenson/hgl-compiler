@@ -1563,12 +1563,17 @@ fn a_reached_core_refusal_is_reported() {
     let (out, said) = written(&[(
         "m.hgl",
         "module m
-export fn keep(xs: list<i64>) { null_sink(xs) }
-fn again(xs: list<i64>) { keep(xs) }
-test t { eval again([[1]]) }
+export fn keep(xs: dict<str, i64>) { null_sink(map(row, xs)) }
+fn row(x: i64) -> dict<i64, i64> { inject out
+    when { out[x] = x } }
+fn again(xs: dict<str, i64>) { keep(xs) }
+test t { eval again([{\"a\": 1}]) }
 ",
     )]);
-    assert_eq!(said, ["2: the type `list<i64>` of the input `value`"]);
+    assert_eq!(
+        said,
+        ["2: the type `dict<str, dict<i64, i64>>` of the input `value`"]
+    );
     assert!(out.tests[0].blocked.is_some());
 }
 

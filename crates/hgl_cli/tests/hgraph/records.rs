@@ -636,3 +636,15 @@ fn entry_parts_on_the_sdk() {
         golden_on_the_sdk("entries", "", 0);
     }
 }
+
+/// TST-4, TYPE-2, LEX-11, LEX-12. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn temporal_records_on_the_sdk() {
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/temporal_records");
+        let [source, record] = ["temporal_records.hgl", "hgraph.txt"].map(|file| root.join(file));
+        same_record_on_the_sdk("temporal_records", (&source, &record), "", 0);
+    }
+}

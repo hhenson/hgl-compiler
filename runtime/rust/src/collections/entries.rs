@@ -136,8 +136,7 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
 
 /// `"VOD": Quote(..)`
 fn entry_text<K: Value>(key: &K, entry: &str) -> String {
-    let mut text = String::new();
-    key.write_text(&mut text, true);
+    let mut text = key.literal();
     text.push_str(": ");
     text.push_str(entry);
     text
