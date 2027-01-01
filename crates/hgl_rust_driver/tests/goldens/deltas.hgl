@@ -78,7 +78,7 @@ test a_written_change {
 
 # ERR-14, TYPE-16a, TYPE-16g: a checked read tells a published null from silence, and a `result`
 # publishes itself, a failure too.
-fn heard(x: i64?, tick: i64) -> bool {
+fn heard(tick: i64, x: i64?) -> bool {
     when modified(tick) && valid(x) {
         let got: result<delta<i64?>, error> = delta_value(x)
         return is_ok(got)
@@ -94,7 +94,7 @@ fn passed(r: result<i64, error>) -> result<i64, error> { when { return delta_val
 fn failed(r: result<i64, error>) -> bool { when { return is_err(r) } }
 fn relayed(x: i64) -> bool => failed(passed(outcome(x)))
 test a_checked_delta {
-    assert eval heard([2, null, _], [1, 2, 3]) == [true, true, false]
+    assert eval heard([1, 2, 3], [2, null, _]) == [true, true, false]
     assert eval relayed([1, -1, -1]) == [false, true, true]
 }
 

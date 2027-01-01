@@ -719,7 +719,7 @@ fn checked(x: i64, t: i64) -> bool {
         return is_ok(got)
     }
 }
-fn heard(x: i64?, t: i64) -> bool {
+fn heard(t: i64, x: i64?) -> bool {
     when modified(t) && valid(x) {
         let got: result<delta<i64?>, error> = delta_value(x)
         return is_ok(got)
