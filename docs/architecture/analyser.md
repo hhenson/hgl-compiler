@@ -1250,9 +1250,18 @@ the other reading, a bare `return` and the label `case default:`, and the
 builder lists each such `return` in its owner (`label_returns`). Where an
 accepted program has one, `return_labels` has the builder make the store in
 which the `return`s end before the name, and has the passes read it. Only the
-files that hold one are built again. One analysis judges one `return` of every
-owner. If it has errors, the owners whose own errors they are leave, and the
-rest are judged again. An accepted reading is warned of (`switch.return_value`).
+files that hold one are built again.
+
+The warning is about each `return` alone, with the others as they stand. One
+analysis can still serve many: where it has no error, none of them has one
+alone, unless ending one takes away what another conflicts with. So any two
+`return`s of one `switch` are each judged without the other at least once,
+which takes two analyses for each binary digit of their number. A `return`
+before a label that uses a declared name is judged alone. Where several have an
+error together, two of them can conflict only with one another, so they are
+judged again in halves. Only an error of the reading itself, of its label or its
+bare `return`, rejects one at once. An accepted reading is warned of
+(`switch.return_value`).
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:

@@ -9,6 +9,7 @@
 //! `iadd_`).
 
 use hgl_parser::{HasSpan, SyntaxKind, SyntaxNode};
+use hgl_source::Span;
 
 use super::super::origin::{TokenRole, TokenSite};
 use super::super::owner::LabelReturn;
@@ -218,7 +219,13 @@ impl Lower<'_> {
             && let Some(value) = value
         {
             let name = self.body.origin(value.at).span;
-            self.body.label_returns.push(LabelReturn { name, label });
+            self.body.label_returns.push(LabelReturn {
+                name,
+                label: label.text,
+                read: Span::new(node.span().start, label.end),
+                plain: label.plain,
+                within: label.within,
+            });
         }
         let target = self.return_scope();
         self.set(id, Term::Leave { target, value });

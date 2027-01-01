@@ -79,6 +79,7 @@ impl Comparisons {
         limits: Limits,
         trials: Trials,
         labels: crate::return_labels::Labels,
+        tree: &GreenNode,
     ) -> Self {
         let mut readings = Self::default();
         let span = |start, end: usize| Span::new(input.span(start).start, input.span(end - 1).end);
@@ -100,16 +101,27 @@ impl Comparisons {
                     .insert((outer, comma_list), (fragment, trial.may_split()));
             }
         }
+        if labels.is_empty() {
+            return readings;
+        }
+        let root = SyntaxNode::new_root(tree.clone());
         for (name, events) in labels {
+            let mut reports = Vec::new();
             let fragment = event::replay(
                 input,
                 &events,
                 limits.tree_depth,
                 Some(name),
                 file,
-                &mut Vec::new(),
+                &mut reports,
             );
-            readings.2.insert(input.span(name), fragment);
+            // CTRL-6: a label deeper than a tree may be is no other reading.
+            let name = input.span(name);
+            if reports.is_empty()
+                && crate::return_labels::fits(&root, name, &fragment, limits.tree_depth)
+            {
+                readings.2.insert(name, fragment);
+            }
         }
         readings
     }

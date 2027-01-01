@@ -817,7 +817,7 @@ fn the_other_reading_of_a_return_before_a_label_is_kept() {
         found.map(|(name, label)| {
             let ended = with_returns_ended(&root, &[&comparisons], &[name]);
             assert_eq!(ended.text().to_string(), text);
-            (label, hgl_parser::outline(&ended))
+            (label.text, hgl_parser::outline(&ended))
         })
     };
     for (text, label, same) in [
@@ -845,6 +845,101 @@ fn the_other_reading_of_a_return_before_a_label_is_kept() {
         "switch x { case 1: return case }",
     ] {
         assert_eq!(other(text), None, "{text}");
+    }
+}
+
+/// CTRL-6: several `return`s can end before their names in one tree: two that
+/// follow one another, and one in a `switch` inside an arm of another.
+#[test]
+fn several_returns_end_before_their_names() {
+    use hgl_parser::{HasSpan, with_returns_ended};
+
+    for (text, same) in [
+        (
+            "switch x { case 1: return case case -1: return case default: return 0 }",
+            "switch x { case 1: return\ncase case -1: return\ncase default: return 0 }",
+        ),
+        (
+            "switch x { case 1: switch y { case 2: return case default: {} } return case default: return 0 }",
+            "switch x { case 1: switch y { case 2: return\ncase default: {} } return\ncase default: return 0 }",
+        ),
+    ] {
+        // Two statements on one line are no matter here.
+        let text = text.replace("} return", "}\nreturn");
+        let same = same.replace("} return", "}\nreturn");
+        let parsed = run(Entry::Statements, &text);
+        assert_eq!(parsed.findings, [], "{text}");
+        let kept = &parsed.comparisons;
+        let found = parsed.tree.descendants().filter_map(|node| {
+            let label = kept.label_after(&node)?;
+            assert!(label.plain && label.within == parsed.tree.first_child()?.span());
+            Some(node.first_child()?.span())
+        });
+        let names: Vec<_> = found.collect();
+        assert_eq!(names.len(), 2, "{text}");
+        let ended = with_returns_ended(&parsed.tree, &[kept], &names);
+        assert_eq!(ended.text().to_string(), text);
+        let same = statements(&same);
+        let outline = hgl_parser::outline(&ended);
+        assert!(outline.contains(&same), "{outline}\n{same}");
+    }
+}
+
+/// CTRL-6: a label that uses a declared name is not plain.
+#[test]
+fn a_label_after_a_return_says_whether_it_uses_a_name() {
+    for (label, plain) in [
+        ("default", true),
+        ("case -1", true),
+        ("case (2)", true),
+        ("case .buy", true),
+        ("case -LIMIT", false),
+        ("case (f(1))", false),
+    ] {
+        let text = format!("switch x {{ case 1: return case {label}: return 0 }}");
+        let parsed = run(Entry::Statements, &text);
+        assert_eq!(parsed.findings, [], "{text}");
+        let mut nodes = parsed.tree.descendants();
+        let found = nodes.find_map(|node| parsed.comparisons.label_after(&node));
+        assert_eq!(found.expect(&text).plain, plain, "{text}");
+    }
+}
+
+/// CTRL-6: the label that `case` would begin can nest deeper than the one
+/// there. It is kept only where the tree with it is within the limit.
+#[test]
+fn a_label_too_deep_for_the_tree_is_no_other_reading() {
+    use common::run_within;
+    use hgl_parser::{HasSpan, Limits, SyntaxNode, with_returns_ended};
+
+    fn depth(node: &SyntaxNode) -> usize {
+        1 + node
+            .children()
+            .map(|child| depth(&child))
+            .max()
+            .unwrap_or(0)
+    }
+    let text = "switch x { case 1: return case case (2): return 0 default: return 0 }";
+    let name = |parsed: &common::Outcome| {
+        let mut nodes = parsed.tree.descendants();
+        nodes.find_map(|node| {
+            parsed.comparisons.label_after(&node)?;
+            Some(node.first_child()?.span())
+        })
+    };
+    let parsed = run(Entry::Statements, text);
+    let kept = name(&parsed).expect("another reading");
+    let ended = with_returns_ended(&parsed.tree, &[&parsed.comparisons], &[kept]);
+    let needed = depth(&ended);
+    assert!(needed > depth(&parsed.tree));
+    for (tree_depth, expected) in [(needed, Some(kept)), (needed - 1, None)] {
+        let limits = Limits {
+            tree_depth,
+            ..Limits::DEFAULT
+        };
+        let parsed = run_within(limits, Entry::Statements, text);
+        assert_eq!(parsed.findings, [], "{tree_depth}");
+        assert_eq!(name(&parsed), expected, "{tree_depth}");
     }
 }
 

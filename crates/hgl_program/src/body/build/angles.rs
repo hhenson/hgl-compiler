@@ -84,7 +84,7 @@ impl<'a> Angles<'a> {
 
     /// CTRL-6: the label after the `return` at `node`, where the parser kept
     /// another reading of it.
-    pub(super) fn label_after(&self, node: &SyntaxNode) -> Option<String> {
+    pub(super) fn label_after(&self, node: &SyntaxNode) -> Option<hgl_parser::LabelAfter> {
         self.trials.label_after(node)
     }
 

@@ -14,7 +14,7 @@ fn core() -> impl Iterator<Item = (&'static str, String)> {
 /// The C++ of `user` and what is reported, with the bundled core after each
 /// replacement of `patches`, a part `extra` of it, and a runtime that has
 /// `supplied` beside what the bundled one has.
-fn emitted(
+pub(super) fn emitted(
     patches: &[(&str, &str)],
     extra: &str,
     user: &str,

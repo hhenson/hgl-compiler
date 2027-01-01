@@ -83,7 +83,7 @@ use hgl_source::{FileId, SourceMap};
 pub use grammar::allows_last_comma;
 pub use grammar::expressions::binary_tier;
 pub use kind::SyntaxKind;
-pub use return_labels::with_returns_ended;
+pub use return_labels::{LabelAfter, with_returns_ended};
 pub use tree::{
     HasSpan, HglLanguage, Parse, SyntaxElement, SyntaxNode, SyntaxToken, dump, outline,
 };
@@ -232,6 +232,6 @@ fn parse_among(
     for report in reports {
         diagnostics.emit(report);
     }
-    let comparisons = Comparisons::build(&input, file, limits, trials, labels);
+    let comparisons = Comparisons::build(&input, file, limits, trials, labels, &green);
     Parse::new(green, comparisons, has_errors)
 }

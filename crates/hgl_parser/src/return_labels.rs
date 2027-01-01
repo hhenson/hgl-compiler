@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use hgl_source::Span;
-use rowan::{GreenNode, NodeOrToken, TextRange};
+use rowan::{GreenNode, GreenToken, NodeOrToken, TextRange, WalkEvent};
 
 use crate::event::Event;
 use crate::{Comparisons, HasSpan, SyntaxKind as K, SyntaxNode};
@@ -17,43 +17,78 @@ use crate::{Comparisons, HasSpan, SyntaxKind as K, SyntaxNode};
 /// The events of each label kept, by the significant token of its `case`.
 pub(crate) type Labels = HashMap<usize, Vec<Event>>;
 
+/// What a `return` with a second reading stands before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelAfter {
+    /// The label after it, as it stands with its colon.
+    pub text: String,
+    /// Where that colon ends.
+    pub end: u32,
+    /// The label is `default:`, or a `case` of nothing but literals, signs,
+    /// parentheses and an enum's member: reading it uses nothing that is
+    /// declared.
+    pub plain: bool,
+    /// The outermost `switch` or anonymous function around the `return`.
+    pub within: Span,
+}
+
 impl Comparisons {
-    /// The label after `returned`, as it stands with its colon, where
-    /// `returned` is a `return` with a second reading.
-    pub fn label_after(&self, returned: &SyntaxNode) -> Option<String> {
+    /// What follows `returned`, where it is a `return` with a second reading.
+    pub fn label_after(&self, returned: &SyntaxNode) -> Option<LabelAfter> {
         if self.2.is_empty() || returned.kind() != K::ReturnStmt {
             return None;
         }
         self.2.get(&returned.first_child()?.span())?;
         let next = returned.parent()?.next_sibling()?;
         let colon = colon_of(&next)?;
-        let children = next.children_with_tokens().take(colon + 1);
-        Some(children.map(|child| child.to_string()).collect())
+        let parts: Vec<_> = next.children_with_tokens().take(colon + 1).collect();
+        let plain = (parts.iter().filter_map(|part| part.as_node()))
+            .flat_map(|value| value.descendants())
+            .all(|node| {
+                let kind = node.kind();
+                matches!(
+                    kind,
+                    K::Literal | K::UnaryExpr | K::ParenExpr | K::ImpliedMember
+                )
+            });
+        let around = returned.ancestors();
+        let within = around
+            .filter(|node| matches!(node.kind(), K::SwitchStmt | K::FnExpr))
+            .last()?;
+        Some(LabelAfter {
+            text: parts.iter().map(|part| part.to_string()).collect(),
+            end: parts.last()?.text_range().end().into(),
+            plain,
+            within: within.span(),
+        })
     }
 }
 
-/// The tree of `root` with each `return` that takes a name of `names` ended
-/// before it, and the name begin the next label. `readings` are those of the
-/// files and examples in the tree. A name with no second reading changes
-/// nothing. No `switch` that holds one of the `return`s stands in another.
-pub fn with_returns_ended(
-    root: &SyntaxNode,
-    readings: &[&Comparisons],
-    names: &[Span],
-) -> SyntaxNode {
-    let mut edits: Vec<(SyntaxNode, GreenNode)> = names
-        .iter()
-        .filter_map(|name| {
-            let label = readings.iter().find_map(|kept| kept.2.get(name))?;
-            ended(root, *name, label)
-        })
-        .collect();
-    edits.sort_by_key(|(switch, _)| switch.text_range().start());
-    SyntaxNode::new_root(rebuilt(root, &edits))
+/// Whether the label in `fragment`, which the name at `name` would begin,
+/// stands in the tree of `root` at most `limit` nodes deep
+/// ([`crate::Limits::tree_depth`]).
+pub(crate) fn fits(root: &SyntaxNode, name: Span, fragment: &GreenNode, limit: usize) -> bool {
+    let Some(arm) = returned_at(root, name).and_then(|returned| returned.parent()) else {
+        return false;
+    };
+    // The fragment's own root stands where the `switch` does.
+    let around = arm.ancestors().count() - 1;
+    let mut depth = 0;
+    let mut height = 0;
+    for event in SyntaxNode::new_root(fragment.clone()).preorder() {
+        match event {
+            WalkEvent::Enter(_) => {
+                depth += 1;
+                height = height.max(depth);
+            }
+            WalkEvent::Leave(_) => depth -= 1,
+        }
+    }
+    around + height - 1 <= limit
 }
 
-/// The `switch` around the `return` that takes `name`, and what replaces it.
-fn ended(root: &SyntaxNode, name: Span, label: &GreenNode) -> Option<(SyntaxNode, GreenNode)> {
+/// The `return` of `root` that takes the name at `name`.
+fn returned_at(root: &SyntaxNode, name: Span) -> Option<SyntaxNode> {
     let range = TextRange::new(name.start.into(), name.end.into());
     if !root.text_range().contains_range(range) {
         return None;
@@ -62,39 +97,46 @@ fn ended(root: &SyntaxNode, name: Span, label: &GreenNode) -> Option<(SyntaxNode
         NodeOrToken::Node(node) => node,
         NodeOrToken::Token(token) => token.parent()?,
     };
-    let returned = inner.ancestors().find(|node| {
+    inner.ancestors().find(|node| {
         node.kind() == K::ReturnStmt && node.first_child().is_some_and(|value| value.span() == name)
-    })?;
-    let arm = returned.parent()?;
-    let next = arm.next_sibling()?;
-    let switch = arm.parent()?;
-    let colon = colon_of(&next)?;
+    })
+}
 
-    // `return` alone stays in its arm. The space after it goes between the
-    // two arms, and the kept label runs from the name to the colon.
-    let parts = returned.green().to_owned();
-    let mut parts = parts.children().map(|part| part.to_owned());
-    let keyword = parts.next()?;
-    let space = parts.take_while(|part| part.as_token().is_some());
-    let bare = GreenNode::new(returned.green().kind(), [keyword]);
-    let arm_green = arm.green().replace_child(returned.index(), bare.into());
-    let label = label.children().find_map(|part| part.into_node())?;
-    let next_green = next.green().to_owned();
-    let next_children: Vec<_> = label
-        .children()
-        .chain(next_green.children().skip(colon + 1))
-        .map(|part| part.to_owned())
+/// A `return` that ends before its name.
+struct Ended {
+    returned: SyntaxNode,
+    /// The arm whose label the name begins.
+    next: SyntaxNode,
+    /// That label, from the name to its colon.
+    label: GreenNode,
+}
+
+/// The tree of `root` with each `return` that takes a name of `names` ended
+/// before it, and the name begin the next label. `readings` are those of the
+/// files and examples in the tree. A name with no second reading changes
+/// nothing.
+pub fn with_returns_ended(
+    root: &SyntaxNode,
+    readings: &[&Comparisons],
+    names: &[Span],
+) -> SyntaxNode {
+    let mut ended: Vec<Ended> = names
+        .iter()
+        .filter_map(|name| {
+            let fragment = readings.iter().find_map(|kept| kept.2.get(name))?;
+            let label = fragment.children().find_map(|part| part.into_node())?;
+            let returned = returned_at(root, *name)?;
+            let next = returned.parent()?.next_sibling()?;
+            colon_of(&next)?;
+            Some(Ended {
+                returned,
+                next,
+                label: label.to_owned(),
+            })
+        })
         .collect();
-
-    let switch_green = switch.green().to_owned();
-    let before = switch_green.children().take(arm.index());
-    let after = switch_green.children().skip(next.index() + 1);
-    let mut children: Vec<_> = before.map(|part| part.to_owned()).collect();
-    children.push(arm_green.into());
-    children.extend(space);
-    children.push(GreenNode::new(label.kind(), next_children).into());
-    children.extend(after.map(|part| part.to_owned()));
-    Some((switch, GreenNode::new(switch_green.kind(), children)))
+    ended.sort_by_key(|ended| ended.returned.text_range().start());
+    SyntaxNode::new_root(rebuilt(root, &ended))
 }
 
 /// The position of the colon of the label `arm`.
@@ -103,26 +145,68 @@ fn colon_of(arm: &SyntaxNode) -> Option<usize> {
         .position(|child| child.kind() == K::Colon)
 }
 
-/// `node` with each of `edits` in its place. They are in order and apart. One
-/// walk makes them all, so that their number does not multiply the work.
-fn rebuilt(node: &SyntaxNode, edits: &[(SyntaxNode, GreenNode)]) -> GreenNode {
-    if let [(edited, green)] = edits
-        && edited == node
-    {
-        return green.clone();
-    }
-    let mut rest = edits;
+/// `node` with the `return`s of `ended`, which are in it and in order.
+fn rebuilt(node: &SyntaxNode, ended: &[Ended]) -> GreenNode {
+    GreenNode::new(node.green().kind(), children_from(node, 0, ended))
+}
+
+/// The children of `node` from position `first`, with the `return`s of
+/// `ended`. One walk makes all of them, so that their number does not multiply
+/// the work.
+fn children_from(
+    node: &SyntaxNode,
+    first: usize,
+    ended: &[Ended],
+) -> Vec<NodeOrToken<GreenNode, GreenToken>> {
+    let mut rest = ended;
     let mut children = Vec::new();
-    for child in node.children_with_tokens() {
+    // The `return` whose name has begun the next label: the label kept holds
+    // all up to that label's colon.
+    let mut begun: Option<&Ended> = None;
+    for child in node.children_with_tokens().skip(first) {
         let end = child.text_range().end();
-        let inside = rest.partition_point(|(edited, _)| edited.text_range().start() < end);
-        let (edits, later) = rest.split_at(inside);
+        let count = rest.partition_point(|ended| ended.returned.text_range().start() < end);
+        let (inside, later) = rest.split_at(count);
         rest = later;
-        children.push(match child {
-            NodeOrToken::Node(child) if !edits.is_empty() => rebuilt(&child, edits).into(),
-            NodeOrToken::Node(child) => child.green().to_owned().into(),
-            NodeOrToken::Token(token) => token.green().to_owned().into(),
-        });
+        let child = match child {
+            NodeOrToken::Node(child) => child,
+            NodeOrToken::Token(token) => {
+                if begun.is_none() {
+                    children.push(token.green().to_owned().into());
+                }
+                continue;
+            }
+        };
+        if let [ended] = inside
+            && ended.returned == child
+        {
+            // `return` alone stays in its arm.
+            let keyword = child.first_token().expect("`return` has its keyword");
+            let keyword = keyword.green().to_owned().into();
+            children.push(GreenNode::new(child.green().kind(), [keyword]).into());
+            continue;
+        }
+        if let Some(before) = begun.take() {
+            debug_assert_eq!(before.next, child);
+            let label = &before.label;
+            let mut arm: Vec<_> = label.children().map(|part| part.to_owned()).collect();
+            let colon = colon_of(&child).expect("a label has its colon");
+            arm.extend(children_from(&child, colon + 1, inside));
+            children.push(GreenNode::new(label.kind(), arm).into());
+        } else if inside.is_empty() {
+            children.push(child.green().to_owned().into());
+        } else {
+            children.push(rebuilt(&child, inside).into());
+        }
+        if let Some(last) = inside.last()
+            && last.returned.parent().as_ref() == Some(&child)
+        {
+            // The space between `return` and the name stands between the arms.
+            let parts = last.returned.children_with_tokens().skip(1);
+            let space = parts.map_while(|part| part.into_token());
+            children.extend(space.map(|token| token.green().to_owned().into()));
+            begun = Some(last);
+        }
     }
-    GreenNode::new(node.green().kind(), children)
+    children
 }

@@ -15,8 +15,7 @@ use crate::ParsedFile;
 
 impl BodyStore {
     /// This store with each `return` that takes a name of `ended` ended before
-    /// it. `files` are what the store was built from, in any order. One owner
-    /// has at most one of the names: two in one `switch` change one another.
+    /// it. `files` are what the store was built from, in any order.
     ///
     /// Owners keep their IDs, and every byte its position.
     pub fn with_returns_ended(&self, files: &[ParsedFile], ended: &[Location]) -> BodyStore {
@@ -85,5 +84,5 @@ fn same_node(root: &SyntaxNode, node: &SyntaxNode) -> SyntaxNode {
                 .ancestors()
                 .find(|found| found.kind() == node.kind() && found.span() == span)
         })
-        .expect("only a `switch` is replaced")
+        .expect("only a `switch` changes")
 }
