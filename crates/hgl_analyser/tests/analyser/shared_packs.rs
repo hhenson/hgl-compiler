@@ -1422,6 +1422,137 @@ fn an_operator_callback_can_forward_the_same_pack() {
             rejects(&program(arguments), "operator/operator.no_candidate");
         }
     }
+    // GEN-7e (#5283): a call that makes the instance is accepted too.
+    accepts(&format!(
+        "{}export const fn call() -> bool => probe(ints)\n",
+        program("sample(g, g)")
+    ));
+}
+
+/// `osam` as an operator over `inputs`, with a `wrapper` of it and a call
+/// of the wrapper, which makes its instance. `kind` is `const fn` or `fn`.
+fn forwarding_wrapper(kind: &str, inputs: &str, wrapper: &str, call: &str) -> String {
+    let implementation = if kind == "fn" {
+        "fn osam<...Ps>(INPUTS) -> f64 => f(...xs)"
+    } else {
+        "const fn osam<...Ps>(INPUTS) -> f64 => 1.0"
+    };
+    let implementation = implementation.replace("INPUTS", inputs);
+    format!(
+        "module m\noperator osam<...Ps>({inputs}) -> f64\nimpl {implementation}\n{kind} orel{wrapper}\n{call}\n"
+    )
+}
+
+#[test]
+fn an_instance_forwards_its_callback_and_its_arguments_to_an_operator() {
+    // GEN-7e, GEN-17 (#5283): each instance selects as the same call
+    // written with its types does. Its values have concrete types, and the
+    // pack of its callback is the one that the instance gives.
+    let one = "export const fn call() -> f64 => orel(fn(a: i64) -> f64 => 1.0, 5)";
+    let tuple = "export const fn call() -> f64 => orel(fn(a: i64) -> f64 => 1.0, (5,))";
+    let scaled = "export const fn call() -> f64 => orel(fn(s: f64, a: i64) -> f64 => s, 5)";
+    let values = "f: const fn(...{Ps}) -> f64, xs: ...Ps";
+    let whole = "f: const fn(...{Ps}) -> f64, xs: tuple<...Ps>";
+    let first = "xs: tuple<...Ps>, f: const fn(...{Ps}) -> f64";
+    for (inputs, wrapper, call) in [
+        (
+            values,
+            "<...Us>(g: const fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, ...rest)",
+            one,
+        ),
+        (
+            values,
+            "<...Us>(g: const fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, ...rest)",
+            "export const fn call() -> f64 => orel(fn(a: i64, b: str) -> f64 => 1.0, 5, \"x\")",
+        ),
+        (
+            values,
+            "<...Us>(g: const fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, ...rest)",
+            "export const fn call() -> f64 => orel(fn() -> f64 => 1.0)",
+        ),
+        (
+            whole,
+            "<...Us>(g: const fn(...{Us}) -> f64, rest: tuple<...Us>) -> f64 => osam(g, rest)",
+            tuple,
+        ),
+        (
+            first,
+            "<...Us>(g: const fn(...{Us}) -> f64, rest: tuple<...Us>) -> f64 => osam(rest, g)",
+            tuple,
+        ),
+        (
+            values,
+            "<...Us>(g: const fn(f64, ...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, 2.0, ...rest)",
+            scaled,
+        ),
+        (
+            values,
+            "<...Us{1}>(g: const fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, rest[0])",
+            one,
+        ),
+        (
+            whole,
+            "<...Us{1}>(g: const fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, (rest[0],))",
+            one,
+        ),
+    ] {
+        accepts(&forwarding_wrapper("const fn", inputs, wrapper, call));
+    }
+}
+
+#[test]
+fn an_instance_forwards_unnamed_callback_inputs_to_an_operator() {
+    // GEN-17, GEN-7e (#5283): `h` names no input, so each is known by its
+    // position. None is lost where `orel` leaves one before its own pack.
+    accepts(&forwarding_wrapper(
+        "const fn",
+        "f: const fn(...{Ps}) -> f64, xs: ...Ps",
+        "<...Us>(g: const fn(f64, ...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, 2.0, ...rest)",
+        "const fn middle(h: const fn(f64, i64) -> f64) -> f64 => orel(h, 5)\nexport const fn call() -> f64 => middle(fn(s: f64, a: i64) -> f64 => s)",
+    ));
+}
+
+#[test]
+fn a_temporal_instance_forwards_its_callback_and_its_arguments_to_an_operator() {
+    // GEN-7e, GEN-17 (#5283): the same for `fn`s, whose body reads the spread.
+    accepts(&forwarding_wrapper(
+        "fn",
+        "f: fn(...{Ps}) -> f64, xs: ...Ps",
+        "<...Us>(g: fn(...{Us}) -> f64, rest: ...Us) -> f64 => osam(g, ...rest)",
+        "fn same(a: f64) -> f64 => a\nexport fn call(x: f64) -> f64 => orel(same, x)",
+    ));
+}
+
+#[test]
+fn an_instance_gives_an_operator_the_keys_of_its_callback() {
+    // GEN-7e, GEN-17a (#5283): the candidate asks for the name that only
+    // the instance's callback gives.
+    let program = |name: &str| {
+        format!(
+            "module m\noperator osam<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...Ps) -> bool\nimpl const fn osam<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...Ps) -> bool\n    requires \"a\" in arg_keys(Ps) => true\nconst fn orel<...Us>(g: const fn(...{{Us}}) -> f64, rest: ...Us) -> bool\n    requires \"a\" in arg_keys(Us) => osam(g, ...rest)\nexport const fn call() -> bool => orel(fn({name}: i64) -> f64 => 1.0, 5)\n"
+        )
+    };
+    accepts(&program("a"));
+    rejects(&program("b"), "constraint/requires.unmet");
+}
+
+#[test]
+fn a_function_call_beside_an_operator_call_is_checked_in_the_instance() {
+    // GEN-7e, GEN-7a.1 (#5283): the operator's spread has the instance read
+    // the whole body again, the calls of plain functions in it included.
+    let program = |call: &str| {
+        format!(
+            "module m\noperator osam<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...Ps) -> bool\nimpl const fn osam<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...Ps) -> bool => true\nconst fn listed<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...Ps) -> bool => true\nconst fn whole<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: tuple<...Ps>) -> bool => true\nconst fn orel<...Us{{1}}>(g: const fn(...{{Us}}) -> f64, pair: tuple<...Us>, rest: ...Us) -> bool => osam(g, ...rest) && {call}\nexport const fn call() -> bool => orel(fn(a: i64) -> f64 => 1.0, (5,), 5)\n"
+        )
+    };
+    for call in [
+        "listed(g, rest[0])",
+        "listed(g, ...rest)",
+        "whole(g, pair)",
+        "whole(g, (rest[0],))",
+    ] {
+        accepts(&program(call));
+    }
 }
 
 #[test]

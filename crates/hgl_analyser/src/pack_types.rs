@@ -17,6 +17,15 @@ use crate::types::{
     Parameter, Signature, Type,
 };
 
+/// The key of the entry at `position` of a pack: its name, or else the
+/// position, whatever position it had in the pack that it comes from.
+fn key_at(position: usize, key: Option<PackKey>) -> PackKey {
+    match key {
+        Some(name @ PackKey::Name(_)) => name,
+        _ => PackKey::Position(position),
+    }
+}
+
 /// Generic type packs read in the scope of one specialization.
 pub(crate) struct PackTypes<'p> {
     packs: Vec<(Location, &'p TypePackArgument)>,
@@ -166,9 +175,19 @@ impl<'p> PackTypes<'p> {
                         .map(|(key, ty)| (Some(key), ty)),
                 );
                 receiving.prefix = inputs.by_ref().take(receiving.fixed).collect();
-                (pack.keys, pack.types) = inputs.filter_map(|(key, ty)| Some((key?, ty))).unzip();
+                // GEN-17: an input with no name is reached by its position
+                // in this suffix, which can begin before the given one.
+                (pack.keys, pack.types) = inputs
+                    .enumerate()
+                    .map(|(position, (key, ty))| (key_at(position, key), ty))
+                    .unzip();
             } else {
-                pack.keys.extend(given.keys.iter().cloned());
+                let start = pack.keys.len();
+                pack.keys.extend(
+                    (start..)
+                        .zip(&given.keys)
+                        .map(|(position, key)| key_at(position, Some(key.clone()))),
+                );
                 pack.types.extend(given.types.iter().cloned());
             }
             pack.forwarded_from = given.forwarded_from;

@@ -814,6 +814,10 @@ impl Typer<'_> {
         let Some(named) = names_pack(own.iter().map(|own| &own.ty), source) else {
             return false;
         };
+        // GEN-7e: an instance has the keys themselves, so none are to come.
+        if self.instance_pack(source).is_some() {
+            return false;
+        }
         let whole = reflected.types.is_empty()
             && reflected.forwarded_from == Some(source)
             && (reflected.reflected.as_ref())
@@ -2140,8 +2144,19 @@ impl Typer<'_> {
             .collect()
     }
 
+    /// GEN-7e: what this instance gives the caller's pack at `source`, where
+    /// the reading is of an instance and knows all of it.
+    fn instance_pack(&self, source: Location) -> Option<&TypePackArgument> {
+        let packs = self.env.inputs.type_packs?;
+        let (_, given) = packs.bindings().iter().find(|(at, _)| *at == source)?;
+        (given.forwarded_from.is_none() && !given.infer_from_arguments).then_some(*given)
+    }
+
     /// GEN-7a.1, GEN-17: a stated tuple equality supplies the remaining
-    /// input types. Keep the forwarding location for the width check.
+    /// input types, and so does the instance that the body is read for
+    /// (GEN-7e). Values of an instance have their concrete types and prove
+    /// no symbolic member, so without this none could match the callback.
+    /// Keep the forwarding location for the width check.
     fn complete_reflection(
         &self,
         pack: &mut Cow<'_, TypePackArgument>,
@@ -2149,6 +2164,26 @@ impl Typer<'_> {
         key_source: Option<Location>,
     ) -> (u64, Option<u64>) {
         let range = self.reflection_range(pack, own);
+        if let Some(source) = pack.forwarded_from
+            && let Some(packs) = self.env.inputs.type_packs
+            && let Some(given) = self.instance_pack(source)
+        {
+            let pack = pack.to_mut();
+            // FN-17: the callback's own type decides its fixed inputs. The
+            // function given for it can take a wider type there.
+            let mut types = std::mem::take(&mut pack.types);
+            types.extend(given.types.iter().cloned());
+            packs.place_forwarded(pack);
+            // A function that takes the fixed inputs in a pack of its own
+            // has no name for each of them.
+            if pack.keys.len() != types.len() {
+                pack.keys = (0..types.len()).map(PackKey::Position).collect();
+            }
+            let count = types.len() as u64;
+            pack.types = types;
+            pack.forwarded_from = Some(source);
+            return intersect(range, (count, Some(count)));
+        }
         let Some(entries) = pack.forwarded_from.and_then(|at| self.stated_entries(at)) else {
             return range;
         };

@@ -98,6 +98,7 @@ pub(crate) fn select_in_instance(
                     .zip(generics.iter().cloned())
                     .collect(),
             ),
+            type_packs: Some(packs),
             ..Default::default()
         },
         ..super::Env::new(
