@@ -82,8 +82,8 @@ struct Window {
 /// did. hgraph replaces the samples of a window it is given whole, all at
 /// the present time: no arrival is in its delta, and a window of a duration
 /// is not all valid after it. What changed, `delta_value(book)`, is
-/// published as the arrival it is. Passing an input on will be that change
-/// (hgl-compiler#2417). An instance of core's `replay` is not reported: the
+/// published as the arrival it is. A direct input of the result type passes
+/// on that change (#5171). An instance of core's `replay` is not reported: the
 /// library gives it the change that each cell of a trace makes (TST-9).
 pub(super) fn refuses_whole(emitter: &mut Emitter, given: &Expr) -> bool {
     refuse_window(

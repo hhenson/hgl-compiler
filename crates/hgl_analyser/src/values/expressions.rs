@@ -914,9 +914,11 @@ impl<'a> Typer<'a> {
                 Type::Nullable(_) => self.proved_again(&value),
                 _ => None,
             };
-            if self.modes.naming() != Some(at)
+            // TIME-9, ERR-12. Naming q keeps its nullable endpoint. Naming
+            // q.bid still crosses the proved payload on the way to bid.
+            if let Some(ty) = proved
                 && self.modes.binding_child() != Some(at)
-                && let Some(ty) = proved
+                && (self.modes.naming() != Some(at) || self.continues_chain(node.view(), &value.ty))
             {
                 return Expr {
                     ty,

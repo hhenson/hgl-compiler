@@ -169,7 +169,13 @@ fn a_saved_result_given_to_a_lifted_call_has_the_call_s_consumer() {
         for node in tells {
             let eval = node.split("static void eval(").nth(1).unwrap();
             let input = eval.split("InputValidity").next().unwrap();
-            assert!(input.contains("::hgraph::Optional<"), "{input} in\n{unit}");
+            // TYPE-9, ERR-15. A nullable struct retains its children.
+            let schema = if ty == "Point" {
+                "::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Point_hgl>>"
+            } else {
+                "::hgraph::Optional<::hgraph::Int>"
+            };
+            assert!(input.contains(schema), "{input} in\n{unit}");
         }
     }
 }

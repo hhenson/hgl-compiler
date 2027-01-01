@@ -110,7 +110,8 @@ pub struct Statement {
     /// The action at this point in the block.
     pub kind: StatementKind,
     /// What a typed statement of a hook does, for a target that reads no typed
-    /// tree: a `var`, its assignment or a loop (CTRL-12, EXPR-3), and a write or an
+    /// tree: a `var`, its assignment, a mutating native call or a loop
+    /// (CTRL-12, EXPR-3, FN-15), and a write or an
     /// `invalidate` of a collection or part of the result (TIME-7, END-11).
     /// Of a value function or a test, an assignment to a part of a local (EXPR-3).
     /// `None` for one that is lowered, and for a form that has no such plan yet.
