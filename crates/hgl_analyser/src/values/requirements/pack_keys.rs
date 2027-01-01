@@ -4,10 +4,13 @@
 //! caller's own `requires` states (GEN-7c, GEN-10).
 
 use super::constants::one_of;
-use super::{ConstraintKey, PackScope, conjoined_terms, guaranteed_member, pack_view};
+use super::{
+    ConstraintKey, PackScope, conjoined_terms, field_types, field_view, guaranteed_member,
+    named_subject, pack_view,
+};
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
-use crate::body::walk;
+use crate::body::{TermId, walk};
 use crate::constant::{Constants, OutsideTuple, literal_tuple_reads};
 use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, PendingPackKeys, TypePackArgument};
@@ -23,6 +26,7 @@ use crate::values::pack_lengths::{keyed_by_name, pack_lengths};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::{BOOL, SourceUse, Typer};
 use hgl_diagnostics::Location;
+use std::collections::{HashMap, HashSet};
 
 /// What a declaration says of the entries of a type pack of its own.
 #[derive(Default)]
@@ -303,8 +307,8 @@ pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
 /// GEN-17a). A tuple's index selects a type, so a key counts also where an
 /// earlier one settles the quantifier, or another operand settles its pass.
 ///
-/// Each read is tried with the keys that it names alone: a quantifier around
-/// it that it does not name cannot change its index.
+/// Each read is tried with the keys that it names alone: another quantifier
+/// around it changes its index in no pass, and matters only where it has none.
 pub(super) fn outside_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
@@ -312,73 +316,165 @@ pub(super) fn outside_tuple_index(
     constants: (&Program, &Constants),
 ) -> Option<OutsideTuple> {
     requirement_tuple_index(condition, generics, given, constants).or_else(|| {
-        literal_tuple_reads(constants.0, (condition.owner, condition.used))
+        let program = constants.0;
+        let reads = literal_tuple_reads(program, (condition.owner, condition.used));
+        if reads.is_empty() {
+            return None;
+        }
+        let passes = Passes::of(program, condition, (generics, given, packs));
+        reads
             .into_iter()
+            .filter(|read| !passes.unvisited.contains(&read.term))
             .find_map(|read| {
                 let read = condition.to(read);
-                let keys = keys_named(constants.0, condition, &read, (generics, packs));
+                let keys = passes.keys_named(program, &read);
                 // One that names no key is judged above.
-                (!keys.is_empty())
-                    .then(|| outside_with_keys(&read, generics, (given, &keys), constants))?
+                if keys.is_empty() {
+                    return None;
+                }
+                outside_with_keys(&read, generics, (given, &keys), constants)
             })
     })
 }
 
 /// A quantifier's key, by where it is declared, and the values it takes.
-type KeyValues = (Location, Vec<Argument>);
+type KeyValues<'a> = (Location, &'a [Argument]);
 
-/// The keys that `read` names of the quantifiers in `condition` around it. One
-/// whose pack is not known is left out, and its index is not told.
-fn keys_named(
-    program: &Program,
-    condition: &SourceUse,
-    read: &SourceUse,
-    of: (&[GenericParameter], &[TypePackArgument]),
-) -> Vec<KeyValues> {
-    let mut named: Vec<KeyValues> = Vec::new();
-    for name in walk::references(read.body(), read.used) {
-        if let Some(Binding::Local { at, .. }) = program.binding_of(read.owner, name)
-            && named.iter().all(|(known, _)| known != at)
-            && let Some(values) = condition
-                .operations()
-                .find(|node| binds_at(node) == Some(*at))
-                .and_then(|node| key_values(program, &node, of))
-        {
-            named.push((*at, values));
+/// A declaration's generic parameters, and the argument and the types of each
+/// pack that a call or an application gives for them.
+type Supplied<'a> = (
+    &'a [GenericParameter],
+    &'a [(Location, &'a Argument)],
+    &'a [TypePackArgument],
+);
+
+/// The passes that the quantifiers of one condition are known to make, read
+/// once for all the reads in it (GEN-10a).
+#[derive(Default)]
+struct Passes {
+    /// What each quantifier's name stands for, by where it is declared: a key
+    /// of `arg_keys`, or a type of `types` or `field_types`.
+    members: HashMap<Location, Vec<Argument>>,
+    /// What is written in the body of a quantifier that is known to make no
+    /// pass, or not known to make one: the instance judges that (GEN-7).
+    unvisited: HashSet<TermId>,
+}
+
+impl Passes {
+    /// The passes of the quantifiers in `condition`, with what a call or an
+    /// application gives its generic parameters.
+    fn of(program: &Program, condition: &SourceUse, given: Supplied<'_>) -> Self {
+        let mut passes = Self::default();
+        // An outer quantifier is written before one in its body, whose
+        // domain can name what the outer one binds.
+        for node in condition.operations() {
+            if node.quantifier().is_none() || passes.unvisited.contains(&node.used.term) {
+                continue;
+            }
+            let members = passes.members_of(program, &node, given);
+            if members.is_empty()
+                && let Some(body) = node.iteration_body()
+            {
+                let written = body.operations().map(|inner| inner.used.term);
+                passes.unvisited.extend(written);
+            } else if let Some(name) = node.quantifier_name() {
+                let at = Location::new(node.at().file, name.span);
+                passes.members.insert(at, members);
+            }
         }
+        passes
     }
-    named
+
+    /// What the quantifier `node` is known to visit: none for a domain that is
+    /// empty, or not known.
+    fn members_of(
+        &self,
+        program: &Program,
+        node: &SourceUse,
+        (generics, given, packs): Supplied<'_>,
+    ) -> Vec<Argument> {
+        let Some(domain) = node.iteration_domain() else {
+            return Vec::new();
+        };
+        if let Some((_, subject)) = field_view(domain.clone()) {
+            return self.fields_of(program, &subject, given);
+        }
+        let Some((view, pack)) = pack_view(domain) else {
+            return Vec::new();
+        };
+        // A program's own `arg_keys` or `types` is no pack view.
+        if program.binding_of(view.owner, view.used).is_some() {
+            return Vec::new();
+        }
+        let declared = declared_at(program, &pack);
+        let slot = (generics.iter()).position(|generic| Some(generic.at) == declared);
+        let Some(pack) = packs.iter().find(|pack| Some(pack.parameter) == slot) else {
+            return Vec::new();
+        };
+        if view.bare_name() == Some("arg_keys") {
+            return known_keys(pack);
+        }
+        // A pack of the caller's among the types may be empty.
+        let fixed = |ty: &&Type| pack.element_source(ty).0.is_none();
+        let types = pack.types.iter().filter(fixed);
+        types.cloned().map(Argument::Type).collect()
+    }
+
+    /// GEN-10: the types of the fields of each type that `subject` stands for:
+    /// one that an enclosing quantifier binds, a generic parameter's, or the
+    /// struct it names.
+    fn fields_of(
+        &self,
+        program: &Program,
+        subject: &SourceUse,
+        given: &[(Location, &Argument)],
+    ) -> Vec<Argument> {
+        let subjects: Vec<Type> = match declared_at(program, subject) {
+            Some(at) => {
+                let bound = self.members.get(&at).into_iter().flatten();
+                let own = given.iter().filter(|(own, _)| *own == at);
+                bound
+                    .chain(own.map(|(_, argument)| *argument))
+                    .filter_map(|argument| match argument {
+                        Argument::Type(ty) => Some(ty.clone()),
+                        Argument::Constant(_) | Argument::NoResult => None,
+                    })
+                    .collect()
+            }
+            None => named_subject(program, subject).into_iter().collect(),
+        };
+        let fields = |ty: &Type| field_types(program, ty).flatten().unwrap_or_default();
+        let types = subjects.iter().flat_map(fields);
+        types.map(Argument::Type).collect()
+    }
+
+    /// The keys that `read` names, each with its values. A type that a
+    /// quantifier binds is no key.
+    fn keys_named(&self, program: &Program, read: &SourceUse) -> Vec<KeyValues<'_>> {
+        let mut named: Vec<KeyValues<'_>> = Vec::new();
+        for name in walk::references(read.body(), read.used) {
+            if let Some(Binding::Local { at, .. }) = program.binding_of(read.owner, name)
+                && named.iter().all(|(known, _)| known != at)
+                && let Some(values) = self.members.get(at)
+                && matches!(values.first(), Some(Argument::Constant(_)))
+            {
+                named.push((*at, values));
+            }
+        }
+        named
+    }
 }
 
-/// Where the quantifier `node` declares its name.
-fn binds_at(node: &SourceUse) -> Option<Location> {
-    node.quantifier()?;
-    Some(Location::new(node.at().file, node.quantifier_name()?.span))
-}
-
-/// GEN-17a: the keys that the quantifier `node` visits. `None` for one that is
-/// over no `arg_keys` view, or over that of a pack that is not known.
-fn key_values(
-    program: &Program,
-    node: &SourceUse,
-    (generics, packs): (&[GenericParameter], &[TypePackArgument]),
-) -> Option<Vec<Argument>> {
-    let (view, pack) = pack_view(node.iteration_domain()?)?;
-    // A program's own `arg_keys` is no pack view.
-    if view.bare_name() != Some("arg_keys") || program.binding_of(view.owner, view.used).is_some() {
-        return None;
-    }
-    let declared = declared_at(program, &pack)?;
-    let slot = generics.iter().position(|generic| generic.at == declared)?;
-    let pack = packs.iter().find(|pack| pack.parameter == slot)?;
-    // A key that only an instance settles is judged there (GEN-7).
+/// GEN-17a: the keys of `pack` that are known at the call. One that only an
+/// instance settles is judged there (GEN-7).
+fn known_keys(pack: &TypePackArgument) -> Vec<Argument> {
     let keys: &[PackKey] = if exact(pack) {
         &pack.keys
     } else {
         reflected_prefix(pack)
     };
     keys.iter()
-        .map(|key| {
+        .filter_map(|key| {
             let value = match key {
                 PackKey::Name(name) => ConstantValue::Str(name.clone()),
                 PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
@@ -397,7 +493,7 @@ fn key_values(
 fn outside_with_keys(
     read: &SourceUse,
     generics: &[GenericParameter],
-    (given, keys): (&[(Location, &Argument)], &[KeyValues]),
+    (given, keys): (&[(Location, &Argument)], &[KeyValues<'_>]),
     constants: (&Program, &Constants),
 ) -> Option<OutsideTuple> {
     let Some(((at, values), rest)) = keys.split_first() else {

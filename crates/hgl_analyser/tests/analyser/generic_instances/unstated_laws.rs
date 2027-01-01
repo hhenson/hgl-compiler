@@ -502,6 +502,47 @@ fn a_tuple_read_is_tried_with_the_keys_it_names_alone() {
     }
 }
 
+/// EXPR-7, GEN-10a: a read in the body of a quantifier that visits nothing is
+/// in no pass, so a key of an outer one puts no index outside there. With one
+/// pass it does (#5777).
+#[test]
+fn a_tuple_read_in_no_pass_is_not_reported() {
+    let read = "(7, 9)[p] == 7";
+    for (inner, none, one) in [
+        (
+            format!("each q in arg_keys(Bs) {{ {read} }}"),
+            "(), 1",
+            "(1,), 1",
+        ),
+        (
+            format!("each T in types(Bs) {{ {read} }}"),
+            "(), 1",
+            "(1,), 1",
+        ),
+        (
+            format!("p == p || any F in field_types(S) {{ {read} }}"),
+            "(), 1",
+            "(), Row(v: 1)",
+        ),
+        (
+            format!("p == p || any T in types(Bs) {{ any F in field_types(T) {{ {read} }} }}"),
+            "(1,), 1",
+            "(Row(v: 1),), 1",
+        ),
+    ] {
+        for (arguments, expected) in [(none, vec![]), (one, vec!["type/tuple.index"])] {
+            let source = format!(
+                "struct Row {{ v: i64 }}\n\
+                 const fn f<S, ...As, ...Bs>(a: tuple<...As>, b: tuple<...Bs>, s: S) -> i64 \
+                 requires each p in arg_keys(As) {{ {inner} }} => 1\n\
+                 const fn e() -> i64 => f((1, 2, 3), {arguments})\n"
+            );
+            let (codes, report) = reported(&source);
+            assert_eq!(codes, expected, "{source}: {report}");
+        }
+    }
+}
+
 /// EXPR-7, GEN-10b, GEN-10d, GEN-17a: the same where the equality binds a
 /// generic parameter, for a struct's pack, and for the positions that a
 /// callback's own pack has in a named pack (#5777).
