@@ -2218,3 +2218,35 @@ fn a_partial_tuple_can_widen_the_same_parameter_twice() {
         )],
     );
 }
+
+/// GEN-2, GEN-5, EXPR-5, EXPR-9 (#5298): the settled place reaches an
+/// operator's call, by symbol or by name, as the direct reading has it. The
+/// literal in it is then the candidate's `f64`.
+#[test]
+fn a_late_place_reaches_an_operator_call() {
+    let operator = "operator scaled<V>(value: V, by: V) -> V\n\
+        impl const fn scaled(value: i64, by: i64) -> i64 => value\n\
+        impl const fn scaled(value: f64, by: f64) -> f64 => value\n";
+    for (second, codes) in [
+        ("id(1) + 2", &[][..]),
+        ("2 * id(1)", &[]),
+        ("id(1) + 2 + 3", &[]),
+        ("{ id(1) + 2 }", &[]),
+        ("if true { id(1) + 2 } else { 3 }", &[]),
+        ("scaled(1, 2)", &[]),
+        // No literal takes the place: this is an `i64` wherever it stands.
+        ("id(1) + id(2)", MISMATCH),
+        ("id(1) == 1", MISMATCH),
+    ] {
+        for expression in [
+            format!("Two(first: chosen, second: {second})"),
+            format!("{{1: chosen, 2: {second}}}"),
+            format!("same(chosen, {second})"),
+        ] {
+            check(
+                &format!("{operator}{PLACES}const fn holds<V>(value: V) -> bool => true"),
+                &[("1.5", &format!("holds({expression})"), codes)],
+            );
+        }
+    }
+}

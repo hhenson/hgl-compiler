@@ -441,3 +441,94 @@ fn nested_callbacks_are_judged_within_the_construct_reading_allowance() {
         worker.join().expect("the analyser fits the stack");
     }
 }
+
+/// Calls nested `depth` deep through a pack declared for a function (FN-8).
+/// `HELD` in `entry` is the call inside.
+fn nested_dependent_calls(depth: usize, entry: &str) -> String {
+    let nested = (0..depth).fold("x".to_string(), |held, _| {
+        format!("pick(taken, 1, {})", entry.replace("HELD", &held))
+    });
+    let taken = if entry == "HELD" { "i64" } else { "list<i64>" };
+    format!(
+        "module m\n\
+         const fn pick<R, ...Ps, ...As>(g: const fn(...{{Ps}}) -> R, args: ...{{As for g}}) -> R \
+         => g(...args)\n\
+         const fn taken(f: i64, x: {taken}) -> i64 => f\n\
+         const fn nested(x: i64) -> i64 => {nested}\n"
+    )
+}
+
+/// Dictionaries nested `depth` deep around a value that settles in the
+/// instance of a generic graph (EXPR-9, GEN-7).
+fn nested_late_dictionaries(depth: usize) -> String {
+    let nested = (0..depth).fold("late".to_string(), |held, _| format!("{{1: {held}}}"));
+    format!(
+        "module m\n\
+         operator predicate<T>(input: T) -> bool\n\
+         impl const fn predicate<T>(input: T) -> bool => true\n\
+         impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
+         fn wrapper<T>(const input: T) -> bool {{\n\
+         let late = if predicate(input) {{ 1.5 }}\n\
+         let kept = {nested}\n\
+         return true\n}}\n\
+         fn run_it() -> bool => wrapper(1)\n"
+    )
+}
+
+/// EXPR-5, FN-8 (#5298): an entry of a pack declared for a function that has a
+/// type of its own is read once. Two readings at each of 40 levels would not
+/// end in the life of the test.
+#[test]
+fn calls_nested_in_a_pack_for_a_function_are_read_once() {
+    assert_eq!(on_sized_stack(nested_dependent_calls(40, "HELD")), [""; 0]);
+}
+
+/// EXPR-5, FN-8 (#5298): an entry that is typed by its place is read again, and
+/// the construct's allowance bounds how often.
+#[test]
+fn lists_nested_in_a_pack_for_a_function_spend_the_allowance() {
+    assert_eq!(on_sized_stack(nested_dependent_calls(4, "[HELD]")), [""; 0]);
+    assert_eq!(
+        on_sized_stack(nested_dependent_calls(40, "[HELD]")),
+        ["m.hgl:4:35 type/reading.limit EXPR-5"]
+    );
+}
+
+/// EXPR-5, EXPR-9 (#5298): a dictionary whose types are still open reads each
+/// entry once, at any depth.
+#[test]
+fn dictionaries_nested_around_a_late_value_are_read_once() {
+    assert_eq!(on_sized_stack(nested_late_dictionaries(40)), [""; 0]);
+}
+
+/// TEMPORARY (#5298): the time of both nestings before and after the change.
+#[test]
+fn temporary_times_of_both_nestings() {
+    use std::io::Write;
+    let time = |before: bool, text: String| {
+        std::thread::Builder::new()
+            .stack_size(hgl_analyser::stack_size(hgl_parser::Limits::default()))
+            .spawn(move || {
+                hgl_program::BEFORE_5298.set(before);
+                let started = std::time::Instant::now();
+                let found = check(&[("m.hgl", &text)]).summary();
+                (started.elapsed(), found)
+            })
+            .expect("a thread starts")
+    };
+    for depth in [12, 16, 20] {
+        let runs = [true, false].map(|before| {
+            [
+                nested_dependent_calls(depth, "HELD"),
+                nested_late_dictionaries(depth),
+            ]
+            .map(|text| time(before, text))
+        });
+        let [before, after] = runs.map(|run| run.map(|thread| thread.join().expect("it ends")));
+        let line = format!("TIMES {depth}: before {before:?} after {after:?}\n");
+        // Not `eprintln!`: the harness would hide it where the test passes.
+        std::io::stderr()
+            .write_all(line.as_bytes())
+            .expect("stderr");
+    }
+}

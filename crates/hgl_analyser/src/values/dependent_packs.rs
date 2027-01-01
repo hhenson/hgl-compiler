@@ -12,8 +12,10 @@ use hgl_diagnostics::{Category, Location};
 
 use super::arguments::given_none;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
-use super::candidates::Given;
-use super::inference::{Places, pack_bounds};
+use super::candidates::{Given, typed_by_place};
+use super::fit::whole;
+use super::inference::{Places, mentions, pack_bounds};
+use super::operands::has_ordered_block;
 use super::slots::{Assigned, Takes, must_be_given};
 use super::unification::type_pack;
 use super::{Candidate, Typer};
@@ -406,36 +408,10 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let mut supplied = Vec::new();
+            let mut kept = Vec::new();
             let mut excluded = Vec::new();
             if let Some((slot, declaration)) = for_this {
-                let mark = self.mark();
-                supplied.extend(
-                    assigned
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, entry)| entry.slot == Some(slot))
-                        .map(|(position, entry)| {
-                            let value = match &entry.forwarded {
-                                Some((_, value)) => value.clone(),
-                                None if entry.value.ungrouped().lambda() => Expr::unsettled(
-                                    ExprKind::Unread,
-                                    Type::Unknown,
-                                    entry.value.at(),
-                                ),
-                                None => {
-                                    self.argument(
-                                        Some(slot),
-                                        &entry.value,
-                                        Some((&places.slots[slot], false)),
-                                        Takes::Parameters,
-                                    )
-                                    .value
-                                }
-                            };
-                            (position, value)
-                        }),
-                );
-                self.take_back(mark, false);
+                (supplied, kept) = self.read_dependent_entries((slot, places), assigned);
                 excluded = pack_exclusions(declaration, map);
             }
             let arguments: Vec<_> = supplied
@@ -662,9 +638,102 @@ impl<'a> Typer<'a> {
                 callback.kind = ExprKind::Unread;
             }
             values[position] = Some(callback);
+            for (entry, value) in kept {
+                values[entry].get_or_insert(value);
+            }
         }
         packs.sort_by_key(|pack| pack.parameter);
         (packs, rejected, (deferred, owned))
+    }
+
+    /// FN-8, GEN-17: reads the entries of the pack at `slot`, which is declared
+    /// for a callback, for the types that select the callback. Gives each with
+    /// its position among `assigned`, and again those that are not read again in
+    /// their place.
+    ///
+    /// EXPR-5: an entry that has its whole type, which does not turn on its
+    /// place, stands as it is read, as an ordinary argument does. So calls that
+    /// nest in such packs are read once. Any other is taken back and read again
+    /// where the key it takes is known, which the construct's allowance bounds.
+    fn read_dependent_entries(
+        &mut self,
+        (slot, places): (usize, &Places),
+        assigned: &[Assigned],
+    ) -> (Vec<(usize, Expr)>, Vec<(usize, Expr)>) {
+        // The pack takes each entry's own type, unless the call writes the
+        // types or another argument says what they are.
+        let before = hgl_program::BEFORE_5298.get(); // TEMPORARY (#5298)
+        let own_types = !before
+            && places.written_pack.is_none()
+            && !matches!(
+                places.patterns[slot],
+                Type::Trace { .. } | Type::Endpoint(_)
+            )
+            && places.slots[slot].type_pack.is_some_and(|generic| {
+                let at = places.generics[generic].at;
+                (places.patterns.iter().enumerate())
+                    .all(|(index, pattern)| index == slot || !mentions(pattern, &[at]))
+            });
+        // CTRL-10: a block may assign what a later entry reads, so with one all
+        // are read in turn and taken back together.
+        let ordered = assigned
+            .iter()
+            .any(|entry| has_ordered_block(&entry.value))
+            .then(|| self.mark());
+        let mut supplied = Vec::new();
+        let mut kept = Vec::new();
+        let mut again = Vec::new();
+        for (position, entry) in assigned.iter().enumerate() {
+            if entry.slot != Some(slot) {
+                continue;
+            }
+            let node = &entry.value;
+            if let Some((_, value)) = &entry.forwarded {
+                supplied.push((position, value.clone()));
+                continue;
+            }
+            if node.ungrouped().lambda() {
+                let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+                supplied.push((position, unread));
+                continue;
+            }
+            let mark = ordered.is_none().then(|| self.mark());
+            let reported = self.results.diagnostics.len();
+            let place = Some((&places.slots[slot], false));
+            let value = self
+                .argument(Some(slot), node, place, Takes::Parameters)
+                .value;
+            let function =
+                matches!(value.ty, Type::Function(_)) || self.deferred_pack_function(node);
+            let stands = own_types
+                && mark.is_some()
+                && !function
+                && self.results.diagnostics.len() == reported
+                && whole(&value.ty)
+                && !typed_by_place(node);
+            if stands {
+                kept.push((position, value.clone()));
+            } else {
+                if let Some(mark) = mark {
+                    self.take_back(mark, false);
+                }
+                if !function {
+                    again.push((position, value.ty.clone()));
+                }
+            }
+            supplied.push((position, value));
+        }
+        if let Some(mark) = ordered {
+            self.take_back(mark, false);
+        }
+        for (position, ty) in again {
+            // The call is rejected with the report of the spent allowance.
+            if !before && !self.may_reread() {
+                let at = assigned[position].value.at();
+                kept.push((position, Expr::unsettled(ExprKind::Unread, ty, at)));
+            }
+        }
+        (supplied, kept)
     }
 
     /// Gives each entry the call `list` writes to its parameter of `signature`,
