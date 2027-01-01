@@ -139,11 +139,12 @@ the workspace's path and the compiler's errors.
 
 ## Preparing providers
 
-`hgl prepare [--target NAME]` writes what the author of the project's native
-value functions and native adaptors implements for a target (NATIVE-4,
-NATIVE-7, SVC-30), under
-`native/NAME/` beside `hgl.toml`. It finds the project as `build` does and
-reads the same roots, checks the program, and needs no C++ compiler and no
+`hgl prepare [--target NAME]` writes the provider files for the project's
+native value functions, adaptors and types (NATIVE-4, NATIVE-6, NATIVE-7,
+SVC-30) under `native/NAME/` beside `hgl.toml`.
+A module declaring only `native type Wire { number: i64 }` gets a provider
+too. The command finds the project as `build` does, reads the same roots,
+checks the program, and needs no C++ compiler and no
 SDK. [Providers](../hgraph-target.md#providers) says what the files hold.
 
 ```text
