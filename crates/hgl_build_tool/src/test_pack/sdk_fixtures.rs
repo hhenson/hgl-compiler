@@ -403,8 +403,12 @@ fn run_in_time<W: Write>(
             outcome.late.extend(paths);
             continue;
         }
-        for path in &paths {
+        if let [path] = paths.as_slice() {
             writeln!(out, "Running {}", path.display())?;
+        } else {
+            for path in &paths {
+                writeln!(out, "Selecting {} for a fixture batch", path.display())?;
+            }
         }
         let FixtureRun { code, isolated } = execute(&cases, out)?;
         if let Some(&last) = isolated.last()
@@ -663,7 +667,12 @@ esac
         assert_eq!(outcome.ran, 2);
         assert_eq!(outcome.late, [Path::new(FIXTURES).join("calls/slow.hgl")]);
         assert_eq!(outcome.conclude(false, &mut out)?, 1);
-        assert!(String::from_utf8(out)?.contains("calls/bad.hgl failed"));
+        let log = String::from_utf8(out)?;
+        assert!(log.contains("calls/bad.hgl failed"));
+        let slow = format!("{FIXTURES}/calls/slow.hgl");
+        assert!(log.contains(&format!("Selecting {slow} for a fixture batch")));
+        let running = format!("Running {slow}");
+        assert_eq!(log.lines().filter(|line| *line == running).count(), 1);
         Ok(())
     }
 
