@@ -90,8 +90,9 @@ test a_property_read_at_once {
 /// The laws of an evaluation (S1 to S7) on generated code: a write after a removal
 /// (END-5) and after an `invalidate` of another key, of the same one and of the
 /// whole (END-4, END-11), a failure between two writes (ERR-5), and the time of an
-/// entry of `out`, which the node's own write does not move (END-6, TIME-9). The hgraph
-/// target writes no `invalidate` of an entry, so its record is left out.
+/// entry of `out` that is removed and written again, which stays the one from before
+/// (END-6, TIME-9). The hgraph target writes no `invalidate` of an entry, so its record
+/// is left out.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn an_evaluation_keeps_its_laws_in_generated_code() {
@@ -125,18 +126,19 @@ fn emptied(x: i64) -> dict<i64, i64> {
 }
 fn alive(book: dict<i64, i64>) -> bool { when valid([]) { return valid(book) } }
 fn watched(x: i64) -> bool => alive(emptied(x))
-fn opened(id: str, x: i64) -> dict<str, i64> {
+fn dated(id: str, x: i64) -> dict<str, i64> {
     inject out
     when {
+        out = delta<dict<str, i64>>(removed: {id,})
         out[id] = x
-        if last_modified(out[id]) == null { out[\"new\"] = x }
+        if last_modified(out[id]) != null { out[id] = x + 10 }
     }
 }
-test an_own_write_does_not_move_the_time {
-    assert eval opened([\"a\", \"a\", \"b\"], [1, 2, 3]) == [
-        {\"a\": 1, \"new\": 1},
-        delta<dict<str, i64>>(updated: {\"a\": 2}),
-        delta<dict<str, i64>>(updated: {\"b\": 3, \"new\": 3}),
+test a_restored_entry_keeps_its_time_from_before {
+    assert eval dated([\"a\", \"a\", \"b\"], [1, 2, 3]) == [
+        {\"a\": 1},
+        delta<dict<str, i64>>(updated: {\"a\": 12}),
+        delta<dict<str, i64>>(updated: {\"b\": 3}),
     ]
 }
 test removed_and_added_again {
