@@ -2,18 +2,21 @@
 
 analyser: partial
 
-- For FN-20, `len` counts characters of a `str`, list entries, distinct set members and dictionary keys (`known_constants.rs`, tested in `expected_calls.rs`). Projected keys and `bytes` remain unsupported.
+- For FN-20, `len` counts characters of a `str`, list entries, distinct set members and dictionary keys (`known_constants.rs`, tested in `expected_calls.rs`). The same reader handles Core's private `_list_len`, `_set_len` and `_dict_len` (#5147). Projected keys and `bytes` remain unsupported.
 
 hgraph: done
 
 - `len` of a list, a list of a fixed size, a set, a dictionary, a `str` and a `bytes` (#1337).
+- The three private collection lengths bind the same size providers, including
+  the window view for lifted list length (#5147).
 
 hgl-rust: partial
 
 - The shared cases check `len` of text in Unicode code points and bytes in
   octets. Emission for these types waits.
-- Value code reads the length of a list and of a window (#4507). A lifted `len`, and
-  that of a set or dictionary, still wait.
+- Value code reads the length of lists, windows, sets and dictionaries. The
+  three private collection lengths use the same readers (#5147). List length
+  lifts over windows. Other lifted collection lengths still wait.
 
 ## COLL-2
 
