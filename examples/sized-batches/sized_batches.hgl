@@ -511,8 +511,8 @@ test a_missing_pair_clears_the_opening_reading {
 
 /** The smoothing span for a batch of one, two or three readings (GEN-3c, EXPR-7). */
 const fn smoothing_span<const N: i64, const Span: i64, ...Ts>(batches: ...Ts) -> i64
-    requires any T in types(Ts) { T == list<f64, N> } && N in {1, 2, 3}
-        && Span == [1, 5, 20][N - 1] => Span
+    requires any T in types(Ts) { T == list<f64, N> } && N in {1, 2, 3} && Span == [1, 5, 20][N - 1]
+    => Span
 
 test the_batch_width_selects_its_smoothing_span {
     let pair: list<f64, 2> = [2.0, 5.0]

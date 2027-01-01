@@ -187,7 +187,8 @@ struct, by its own `convert`. In a graph both take scalars, with `require_valid`
 list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
 result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
 call the program's; in a graph, a call with a `trigger` or with no connection, and a dictionary whose entries are or
-hold a fixed list; the text of an `error`, a result, a `Type` or a tenor; and every zone.
+hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection, as value code alone writes
+its text; and every zone.
 
 Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,
 #5200). Left is one that holds a change.

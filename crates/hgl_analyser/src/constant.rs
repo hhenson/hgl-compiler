@@ -93,6 +93,7 @@ mod configuration;
 mod left_out;
 mod operator_calls;
 mod parts;
+mod refusals;
 mod scalars;
 pub(crate) use computed::{
     computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
@@ -102,7 +103,10 @@ pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
 pub(crate) use parts::{ConstantParts, OutsideTuple, outside_literal_tuple, position};
-use scalars::{constant_arithmetic, one_type};
+pub(crate) use refusals::{NoDefault, Refused, Repeated, Unvalued, unknown_reason};
+use scalars::{
+    displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
+};
 pub(crate) use scalars::{negated_or_not, ordered};
 
 // ---- What a reading is given ----
@@ -4654,6 +4658,125 @@ pub(crate) fn combined(
     worked_out.unwrap_or(V::Unevaluated)
 }
 
+/// Fold arithmetic and string concatenation after both operands are known.
+fn constant_arithmetic(
+    operator: BinaryOperator,
+    left: &ConstantValue,
+    right: &ConstantValue,
+) -> ConstantValue {
+    use BinaryOperator as Op;
+    use ConstantValue as V;
+    let worked_out = match (operator, left, right) {
+        // NUM-1: "For i64 operands, `+`, `-`, `*`, `//`, and `%` return
+        // i64"; NUM-2: one that does not fit is an error, and no value.
+        // "Integer floor division rounds toward negative infinity;
+        // modulo has the divisor's sign when nonzero." A zero divisor of
+        // two `i64` fails under the default `.fail` (NUM-12). `ok` makes
+        // each fault a `None`: which one it was is not told here.
+        (Op::Add, V::Int(left), V::Int(right)) => rules::add(*left, *right).ok().map(V::Int),
+        (Op::Subtract, V::Int(left), V::Int(right)) => {
+            rules::subtract(*left, *right).ok().map(V::Int)
+        }
+        (Op::Multiply, V::Int(left), V::Int(right)) => {
+            rules::multiply(*left, *right).ok().map(V::Int)
+        }
+        (Op::FloorDivide, V::Int(left), V::Int(right)) => {
+            rules::floor_divide(*left, *right).ok().map(V::Int)
+        }
+        (Op::Modulo, V::Int(left), V::Int(right)) => rules::modulo(*left, *right).ok().map(V::Int),
+        // NUM-3: `/` of numbers is true division, an `f64`, under the
+        // `ieee` zero policy by default: a finite nonzero numerator by a
+        // zero is a signed infinity, and zero by zero a NaN, which is a
+        // constant, the same as any NaN constant (UNIT-13).
+        (Op::Divide, V::Int(left), V::Int(right)) => float(rules::divide(*left, *right)),
+        // NUM-1, NUM-2: round only the result of mixed +, -, * and /.
+        (Op::Add, V::Int(n), V::Float(x)) | (Op::Add, V::Float(x), V::Int(n)) => {
+            float(rules::mixed::add(*n, *x))
+        }
+        (Op::Subtract, V::Int(n), V::Float(x)) => float(rules::mixed::subtract(*n, *x)),
+        (Op::Subtract, V::Float(x), V::Int(n)) => float(rules::mixed::subtract_from(*x, *n)),
+        (Op::Multiply, V::Int(n), V::Float(x)) | (Op::Multiply, V::Float(x), V::Int(n)) => {
+            float(rules::mixed::multiply(*n, *x))
+        }
+        (Op::Divide, V::Int(n), V::Float(x)) => float(rules::mixed::divide(*n, *x)),
+        (Op::Divide, V::Float(x), V::Int(n)) => float(rules::mixed::divide_by(*x, *n)),
+        (Op::FloorDivide | Op::Modulo, V::Int(whole), V::Float(_)) => {
+            return combined(operator, &V::Float(*whole as f64), right);
+        }
+        (Op::FloorDivide | Op::Modulo, V::Float(_), V::Int(whole)) => {
+            return combined(operator, left, &V::Float(*whole as f64));
+        }
+        // NUM-1, NUM-12: the default IEEE policy includes zero and infinities.
+        (Op::FloorDivide | Op::Modulo, V::Float(left), V::Float(right)) => float(match operator {
+            Op::FloorDivide => rules::floor_divide_f64(*left, *right),
+            _ => rules::modulo_f64(*left, *right),
+        }),
+        (Op::Add, V::Float(left), V::Float(right)) => float(left + right),
+        (Op::Subtract, V::Float(left), V::Float(right)) => float(left - right),
+        (Op::Multiply, V::Float(left), V::Float(right)) => float(left * right),
+        (Op::Divide, V::Float(left), V::Float(right)) => float(left / right),
+        // OPS-1: durations add and subtract, and a duration times an
+        // `i64`, in either order, is a duration. OPS-10: one outside the
+        // type's range is an error.
+        (Op::Add, V::Duration(left), V::Duration(right)) => {
+            left.checked_add(*right).map(V::Duration)
+        }
+        (Op::Subtract, V::Duration(left), V::Duration(right)) => {
+            left.checked_sub(*right).map(V::Duration)
+        }
+        (Op::Multiply, V::Duration(left), V::Int(right))
+        | (Op::Multiply, V::Int(right), V::Duration(left)) => {
+            left.checked_mul(*right).map(V::Duration)
+        }
+        (Op::Divide, V::Duration(left), V::Int(right)) => {
+            rounded_quotient(*left, *right).map(V::Duration)
+        }
+        // OPS-1, OPS-10: by an `f64` the same, from the exact value the
+        // `f64` holds. The ratio of two durations is an `f64` (NUM-3),
+        // under the `ieee` zero policy by default (NUM-12).
+        (Op::Multiply, V::Duration(left), V::Float(right))
+        | (Op::Multiply, V::Float(right), V::Duration(left)) => {
+            scaled_duration(*left, *right).map(V::Duration)
+        }
+        (Op::Divide, V::Duration(left), V::Float(right)) => {
+            divided_duration(*left, *right).map(V::Duration)
+        }
+        (Op::Divide, V::Duration(left), V::Duration(right)) => float(rules::divide(*left, *right)),
+        // OPS-1: `//` of two durations is an `i64`, and `%` a duration,
+        // "the duration left by the floor of their quotient" (OPS-13):
+        // the count of microseconds two `i64` counts give.
+        (Op::FloorDivide, V::Duration(left), V::Duration(right)) => {
+            return combined(operator, &V::Int(*left), &V::Int(*right));
+        }
+        (Op::Modulo, V::Duration(left), V::Duration(right)) => {
+            match combined(operator, &V::Int(*left), &V::Int(*right)) {
+                V::Int(count) => Some(V::Duration(count)),
+                _ => None,
+            }
+        }
+        // OPS-10: a duration displaces a date from civil midnight.
+        (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(micros))
+        | (Op::Add, V::Duration(micros), V::Temporal(date))
+            if temporal_type(date) == Scalar::Date =>
+        {
+            displaced_date(date, *micros, operator).map(V::Temporal)
+        }
+        // TEN-2: "A sum, a difference, a negation, and a scaling apply
+        // to each count. The operands of a sum or a difference are of
+        // one form".
+        (Op::Add, V::Tenor(left), V::Tenor(right)) => left.plus(*right).ok().map(V::Tenor),
+        (Op::Subtract, V::Tenor(left), V::Tenor(right)) => left.minus(*right).ok().map(V::Tenor),
+        (Op::Multiply, V::Tenor(tenor), V::Int(factor))
+        | (Op::Multiply, V::Int(factor), V::Tenor(tenor)) => {
+            tenor.times(*factor).ok().map(V::Tenor)
+        }
+        // OPS-1: "`+` | `str` and `str` | `str`".
+        (Op::Add, V::Str(left), V::Str(right)) => Some(V::Str(format!("{left}{right}"))),
+        _ => None,
+    };
+    worked_out.unwrap_or(V::Unevaluated)
+}
+
 /// True when `value` contains a `type(...)` query deferred from `read`
 /// until declaration details, struct fields, and body locals exist (TYPE-18).
 pub(crate) fn has_deferred_type_query(value: &ConstantValue) -> bool {
@@ -4760,200 +4883,6 @@ pub(crate) fn braces_lost(untyped: &ConstantValue, typed: &ConstantValue) -> boo
 pub(crate) fn contains_unknown(value: &ConstantValue) -> bool {
     contains_query(value, &|part| matches!(part, ConstantValue::Unknown))
 }
-
-/// Why the constant written at `used` of `owner`, which is not
-/// [`worked_out`], is no compile-time constant, for a report.
-pub(crate) fn unknown_reason(
-    program: &Program,
-    used: (OwnerId, Use),
-    constants: &Constants,
-) -> &'static str {
-    if constants.reads_left_out(program, used) {
-        LEFT_OUT
-    } else {
-        "this compiler does not work out its value"
-    }
-}
-
-/// Why what a call gives a generic value parameter is refused (GEN-8:
-/// "a compile-time constant ... Any other rejects").
-#[derive(Clone, Copy)]
-pub(crate) enum Refused {
-    /// It is no compile-time constant, for this reason.
-    NoConstant(&'static str),
-    /// It is one, and evaluating it fails (ERR-9).
-    Fails,
-}
-
-impl Refused {
-    /// Why the constant read at `used`, which is not [`worked_out`], is
-    /// refused. `failed` says whether evaluating it fails.
-    pub(crate) fn unvalued(
-        program: &Program,
-        used: (OwnerId, Use),
-        failed: bool,
-        constants: &Constants,
-    ) -> Self {
-        if failed {
-            Refused::Fails
-        } else {
-            Refused::NoConstant(unknown_reason(program, used, constants))
-        }
-    }
-
-    /// The report of the argument at `at`, given to `place`: `` `n` ``.
-    pub(crate) fn report(self, at: Location, place: &str) -> Diagnostic {
-        let (code, why) = match self {
-            Refused::NoConstant(why) => (
-                codes::GENERIC_ARGUMENT_CONSTANT,
-                format!("this is no compile-time constant: {why}"),
-            ),
-            Refused::Fails => (codes::CONSTANT_FAILURE, format!("evaluating this {FAILS}")),
-        };
-        let message = format!("{place} is a generic value parameter, and {why}");
-        crate::error(Category::Type, code, at, message, "GEN-8")
-    }
-}
-
-/// Why an argument has no value for the call that gives its parameters
-/// theirs ([`unvalued_when_given`]).
-#[derive(Clone)]
-pub(crate) enum Unvalued {
-    /// Its evaluation fails (ERR-9).
-    Fails,
-    /// A set or a dictionary in it repeats a member or a key.
-    Repeats(Repeated),
-    /// This compiler does not work it out.
-    Unworked,
-}
-
-impl Unvalued {
-    /// The code of the report, and why, after what is given.
-    pub(crate) fn for_a_call(&self) -> (&'static str, String) {
-        match self {
-            Self::Fails => (
-                codes::CONSTANT_FAILURE,
-                format!("evaluated for this call, {FAILS}"),
-            ),
-            Self::Repeats(repeated) => repeated.for_a_call(),
-            Self::Unworked => (
-                codes::GENERIC_ARGUMENT_CONSTANT,
-                "is no compile-time constant for this call: this compiler does not work out its \
-                 value"
-                    .to_string(),
-            ),
-        }
-    }
-
-    /// `report`, with the places of a repeated member or key.
-    pub(crate) fn placed_in(&self, report: Diagnostic) -> Diagnostic {
-        match self {
-            Self::Repeats(repeated) => repeated.placed_in(report),
-            Self::Fails | Self::Unworked => report,
-        }
-    }
-}
-
-/// EXPR-9, GEN-7l: a member or a key which is the same constant as one
-/// before it with what a call gives a generic value parameter.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Repeated {
-    kind: Keyed,
-    /// Where the first and the second are written.
-    places: (Location, Location),
-}
-
-impl Repeated {
-    /// What `fault` says is repeated, where it says so: of a default whose
-    /// type the call decides, `1` and `1.0` as two `f64` (EXPR-5).
-    pub(crate) fn of(fault: &Fault) -> Option<Self> {
-        let &Fault::Duplicate { kind, first, again } = fault else {
-            return None;
-        };
-        Some(Self {
-            kind,
-            places: (first, again),
-        })
-    }
-
-    /// The code of the report, and why, after what is given.
-    pub(crate) fn for_a_call(&self) -> (&'static str, String) {
-        let (code, what) = match self.kind {
-            Keyed::Member => (codes::SET_DUPLICATE_MEMBER, "a member of the set"),
-            Keyed::Key => (codes::DICT_DUPLICATE_KEY, "a key of the dictionary"),
-        };
-        let why = format!("for this call repeats {what}, which EXPR-9 rejects");
-        (code, why)
-    }
-
-    /// The rejection at `at` of what leaves the generic value parameter
-    /// `name` to its default, `text`, which repeats one so (GEN-2d).
-    pub(crate) fn default_report(&self, name: &str, text: &str, at: Location) -> Diagnostic {
-        let (code, why) = self.for_a_call();
-        let message = format!("this leaves `{name}` to its default, and `{text}` {why}");
-        self.placed_in(crate::error(Category::Type, code, at, message, "GEN-8"))
-    }
-
-    /// `report`, with both places.
-    pub(crate) fn placed_in(&self, report: Diagnostic) -> Diagnostic {
-        let (first, again) = self.places;
-        report
-            .with_related(again, "this is the same constant as an earlier one")
-            .with_related(first, "first written here")
-    }
-}
-
-/// Why the default of a generic value parameter gives what takes it no
-/// compile-time constant (GEN-2d, item 7).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum NoDefault {
-    /// Evaluating it fails (NUM-2, NUM-12).
-    Fails,
-    /// A set or a dictionary in it repeats a member or a key (EXPR-9).
-    Repeats(Repeated),
-    /// It reads a zoned datetime with no offset (LEX-12).
-    LeftOut,
-    /// This compiler does not work it out.
-    Unknown,
-}
-
-impl NoDefault {
-    /// The report at `at`, the name of what leaves the parameter `name` to
-    /// its default, written `text`. `taker` is what takes it: `call`, or
-    /// `type` for a struct written without its arguments.
-    pub(crate) fn report(
-        self,
-        (name, text): (&str, &str),
-        taker: &str,
-        at: Location,
-    ) -> Diagnostic {
-        let why = match self {
-            Self::Fails => format!(
-                "fails when it is evaluated for this {taker}: an operation in it is out of its \
-                 type's range, divides by zero, names no member of its enum, or reads what a \
-                 list or a dictionary does not hold"
-            ),
-            Self::Repeats(repeated) => return repeated.default_report(name, text, at),
-            Self::LeftOut => {
-                format!("gives no compile-time constant for this {taker}: {LEFT_OUT}")
-            }
-            Self::Unknown => format!("gives no compile-time constant for this {taker}"),
-        };
-        crate::error(
-            Category::Type,
-            codes::GENERIC_ARGUMENT_CONSTANT,
-            at,
-            format!("this leaves `{name}` to its default, `{text}`, which {why}"),
-            "GEN-8",
-        )
-    }
-}
-
-/// How evaluating a constant can fail, for a report.
-const FAILS: &str = "fails: an operation in it is out of its type's range, divides by zero, names \
-                     no member of its enum, reads what a list, a text, a `bytes` or a \
-                     dictionary does not hold, or repeats a member of a set or a key of a \
-                     dictionary";
 
 /// EXPR-6: the left operand with which `operator`, `&&` or `||`, does not
 /// evaluate its right one. `None` for any other operator.

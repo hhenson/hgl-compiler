@@ -240,7 +240,8 @@ test composes {
 /// TIME-7, TIME-10, TYPE-5, TYPE-16, END-4, END-11, COLL-1, COLL-2: an entry of parts in
 /// the places that the golden program leaves out. A struct in a struct, a change that a
 /// node makes, an input and a part of one passed on, an entry that a graph gives to
-/// another node, one that moves with its key, an `invalidate`, and a text.
+/// another node, one that moves with its key, an `invalidate`, and a text. TIME-1: `len` and
+/// `has` read the dictionary whole, so they fail where an entry has a part with no value.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn entries_of_parts_compile_in_the_other_places() {
@@ -337,8 +338,11 @@ fn last_of(x: i64) -> i64 {
 fn told(book: dict<str, Quote>, id: str) -> str {
     when {
         let one: bool = valid(book[id])
-        return format(\"{} {} {} {}\", len(book), has(book, id), one, all_valid(book[id]))
+        return format(\"{} {}\", one, all_valid(book[id]))
     }
+}
+fn sized(book: dict<str, Quote>, id: str) -> str {
+    when { return format(\"{} {}\", len(book), has(book, id)) }
 }
 test changes_of_parts {
     assert eval lined([\"a\", \"a\", \"a\", \"a\", \"b\"], [1, 2, 3, 4, 5]) == [
@@ -403,8 +407,12 @@ test whole_values {
 }
 test asked {
     assert eval told([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)}), {\"a\": Quote(bid: 1, ask: 1)}], [\"a\", _, \"b\"]) == [
-        \"1 true true false\", \"1 true true true\", \"1 false false false\",
+        \"true false\", \"true true\", \"false false\",
     ]
+    assert eval sized([{\"a\": Quote(bid: 1, ask: 1)}], [\"a\", \"b\"]) == [\"1 true\", \"1 false\"]
+    assert raises(\"value.unset_read\") {
+        eval sized([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(bid: 1)})], [\"a\"])
+    }
 }
 ",
     );
