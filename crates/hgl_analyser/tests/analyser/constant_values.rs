@@ -4483,6 +4483,37 @@ fn a_field_fails_as_the_type_its_own_parameter_takes() {
     }
 }
 
+/// CTRL-10, ERR-9: a guard that fails is evaluated once. `d` makes 2801 calls,
+/// which fit in the limit of 4096 once and not twice.
+#[test]
+fn a_costly_guard_that_fails_is_not_evaluated_again() {
+    let seven = |name: &str| vec![format!("{name}()"); 7].join(" + ");
+    let shared = format!(
+        "struct Hold<T> {{\n    v: tuple<T, f64>\n    keep: i64\n}}\n\
+         const fn z() -> i64 => 0\n\
+         const fn a() -> i64 => {}\n\
+         const fn b() -> i64 => {}\n\
+         const fn c() -> i64 => {}\n\
+         const fn d() -> i64 => {}\n",
+        seven("z"),
+        seven("a"),
+        seven("b"),
+        seven("c"),
+    );
+    for (guard, findings) in [
+        ("d() + (1 // 0) == 0", &["11 constant.failure"][..]),
+        ("d() == 0", &[][..]),
+    ] {
+        expect(
+            &format!(
+                "{shared}const X: i64 = \
+                 Hold(v: if {guard} {{ (7, 0.5) }} else {{ (7, 1.5) }}, keep: 1).keep\n"
+            ),
+            findings,
+        );
+    }
+}
+
 /// TYPE-4, UNIT-13: what a parent's parameters are given is read once for each
 /// parent, though each argument names what the next gives.
 #[test]

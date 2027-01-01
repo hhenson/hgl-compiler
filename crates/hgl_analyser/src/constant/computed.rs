@@ -726,11 +726,15 @@ fn fields_fail(
     waiting: &mut Vec<ConstantValue>,
 ) -> bool {
     let mut places = Vec::new();
+    let mut guard_fails = false;
     for (field, ty) in written.fields {
         // One whose type is not known here is not judged.
         if let Some(ty) = ty {
-            parts::typed_parts(field, ty, scope, &mut places);
+            guard_fails |= parts::typed_parts(field, ty, scope, &mut places);
         }
+    }
+    if alone && guard_fails {
+        return true;
     }
     (0..places.len()).any(|index| {
         let (at, ty) = &places[index];
@@ -757,9 +761,11 @@ fn open_fails(
         return fails_within(*at, None, true, scope, waiting);
     }
     // `tuple<T, f64>` says what a part is. One that is not written here, as
-    // where an `if` is not decided, is not judged; a guard still can fail.
+    // where an `if` is not decided, is not judged. `typed_parts` has told of a
+    // guard that fails; one that waits for an instance is added here.
     if ty.any_part(&|part| *part == float, &|_| false) {
-        return matches!(chosen(*at, scope, waiting), Some(Chosen::Fails));
+        chosen(*at, scope, waiting);
+        return false;
     }
     let may_be_float = places.iter().enumerate().any(|(other, (at, given))| {
         other != index

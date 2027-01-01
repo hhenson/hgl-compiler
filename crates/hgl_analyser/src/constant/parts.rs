@@ -1873,18 +1873,23 @@ fn applied_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
 /// Adds to `places` the expression `at`, given to a place of the type `ty`.
 /// Where a generic parameter leaves a part of that type open, and `at` writes
 /// the parts, itself or in the arm of an `if` that is taken, each is added with
-/// its own type instead.
+/// its own type instead. Returns whether a guard of such an `if` fails: to
+/// evaluate it again could pass the limits, and lose that (CTRL-10, ERR-9).
 pub(super) fn typed_parts<'s>(
     at: At<'s>,
     ty: Type,
     scope: &Scope<'s>,
     places: &mut Vec<(At<'s>, Type)>,
-) {
+) -> bool {
     let at = constructor(at.to(walk::ungrouped(at.body, at.used)));
     let whole = super::unknown(super::non_null(&ty)) || !names_a_type(&ty);
-    // A guard that waits for an instance is met again where `at` is judged.
-    if !whole && let Some(Chosen::Arm(taken)) = chosen(at, scope, &mut Vec::new()) {
-        return typed_parts(taken, ty, scope, places);
+    if !whole {
+        // A guard that waits for an instance is met again where `at` is judged.
+        match chosen(at, scope, &mut Vec::new()) {
+            Some(Chosen::Fails) => return true,
+            Some(Chosen::Arm(taken)) => return typed_parts(taken, ty, scope, places),
+            Some(Chosen::Open) | None => {}
+        }
     }
     let inside = (!whole)
         .then(|| {
@@ -1897,13 +1902,15 @@ pub(super) fn typed_parts<'s>(
         .flatten();
     let Some(inside) = inside else {
         places.push((at, ty));
-        return;
+        return false;
     };
+    let mut fails = false;
     for (part, ty) in inside {
         if let Some(ty) = ty {
-            typed_parts(part, ty, scope, places);
+            fails |= typed_parts(part, ty, scope, places);
         }
     }
+    fails
 }
 
 /// Whether a generic parameter decides a type in `ty`, and not a size alone.
