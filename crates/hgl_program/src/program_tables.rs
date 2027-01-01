@@ -707,7 +707,7 @@ pub struct ConstantComparisons {
     /// The candidates outside core, in every view, of each comparison operator
     /// of core that was asked for.
     outside: RefCell<HashMap<(usize, usize), Declared>>,
-    /// The types of the scalars being compared, one inside another.
+    /// The types being compared, one inside another.
     comparing: RefCell<Vec<Type>>,
 }
 
@@ -715,6 +715,15 @@ impl ConstantComparisons {
     /// Keep what is selected from now on.
     pub fn settle(&mut self) {
         self.settled = true;
+    }
+
+    /// Drop what is kept, and keep nothing until [`Self::settle`] is called
+    /// again: the declarations are about to change.
+    pub fn forget(&mut self) {
+        self.settled = false;
+        self.selected.get_mut().clear();
+        self.declared.get_mut().clear();
+        self.outside.get_mut().clear();
     }
 
     /// The candidates of core's `operator`, a comparison, that the program
@@ -735,10 +744,10 @@ impl ConstantComparisons {
         })
     }
 
-    /// What `compare` gives for two scalars of `ty`. `None` while two of that
+    /// What `compare` gives for two values of `ty`. `None` while two of that
     /// type are being compared: a `requires` of a candidate may compare two
     /// (GEN-3), and its own selection would ask for it again without end.
-    pub fn compare_scalars<R>(&self, ty: &Type, compare: impl FnOnce() -> R) -> Option<R> {
+    pub fn compare_once<R>(&self, ty: &Type, compare: impl FnOnce() -> R) -> Option<R> {
         if self.comparing.borrow().contains(ty) {
             return None;
         }

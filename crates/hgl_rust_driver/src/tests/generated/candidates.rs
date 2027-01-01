@@ -31,7 +31,7 @@ fn the_candidate_selected_is_the_one_that_runs() {
 }
 
 /// OPS-9, END-4, FILT-2, SET-1, OPS-17: an operand that is lost gives way to the other, a null
-/// does too, `not_null` drops one, a key set ticks with its members alone, and a window takes each arrival.
+/// does too, `not_null` drops one and keeps its value, a key set ticks with its members alone, and a window takes each arrival.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_candidates_of_core_run() {
@@ -50,6 +50,13 @@ fn less(a: i64?, b: i64?) -> i64 => made(a) -{invalid: .identity} made(b)
 fn of_nullables(a: i64?, b: i64?) -> i64? => a +{invalid: .identity} b
 fn members(book: dict<str, i64>) -> set<str> => keys(book)
 fn present(x: i64?) -> i64 => not_null(x)
+fn held(x: i64, tick: i64?) -> i64 {
+    when valid(tick) {
+        if valid(x) { return x }
+        return -1
+    }
+}
+fn kept(x: i64?) -> i64 => held(not_null(x), x)
 const fn count(xs: list<f64>) -> i64 => len(xs)
 fn recent(x: f64) -> i64 => count(convert<rolling_window<f64, 2>>(x))
 fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
@@ -57,6 +64,7 @@ test sums { assert eval sum([7, _, null, _], [_, 2, _, null]) == [7, 9, 2, _] }
 test differences { assert eval less([7, _, null, _], [_, 2, _, null]) == [7, 5, -2, _] }
 test nulls { assert eval of_nullables([null, 1, null], [5, _, null]) == [5, 6, null] }
 test no_nulls { assert eval present([null, 5, null, 7]) == [_, 5, _, 7] }
+test kept_over_a_null { assert eval kept([null, 5, null, 7]) == [-1, 5, 5, 7] }
 test key_sets {
     assert eval members([
         {\"a\": 1},

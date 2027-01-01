@@ -11,10 +11,7 @@ use super::*;
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn signals_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/signals/signals.hgl"),
-        include_str!("../../../tests/goldens/signals/signals.txt"),
-    );
+    matches_its_record("signals/signals.txt");
 }
 
 /// DBG-8, FMT-8: `debug_print` writes at each tick of its trigger and at no other, with the
@@ -22,8 +19,8 @@ fn signals_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_trigger_writes_its_lines() {
-    let source = include_str!("../../../tests/goldens/signals/signals.hgl");
-    let output = streams(source, "demo.signals::texts_of_a_trigger");
+    let source = inventory::of("signals/signals.txt").source();
+    let output = streams(&source, "demo.signals::texts_of_a_trigger");
     assert_eq!(output.stdout, b"at *2\nat 2\n", "{output:?}");
 }
 
@@ -34,8 +31,8 @@ fn a_trigger_writes_its_lines() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn equal_reads_of_a_property_feed_one_sink() {
-    let source = include_str!("../../../tests/goldens/signals/signals.hgl");
-    let output = streams(source, "demo.signals::equal_reads_feed_one_sink");
+    let source = inventory::of("signals/signals.txt").source();
+    let output = streams(&source, "demo.signals::equal_reads_feed_one_sink");
     assert_eq!(output.stdout, b"1 2\n2 2\n", "{output:?}");
 }
 

@@ -113,7 +113,9 @@ impl Publishes {
             Self::Arrival => "temp0.arrive(temp2);".to_owned(),
             Self::Listed => "if let Some(temp2) = temp2 { temp0.arrive(temp2); }".to_owned(),
             Self::Parts { late: false, .. } => "temp0.publish(temp2, temp3)?;".to_owned(),
-            Self::Parts { late: true, .. } => "temp0.publish(temp2.take()?, temp3)?;".to_owned(),
+            Self::Parts { late: true, .. } => {
+                "temp0.publish(temp2.take(temp3)?, temp3)?;".to_owned()
+            }
             Self::Keyed(keyed) => either(&keyed.made("Edit"), "replace", "apply"),
             Self::Entries(_) => either(
                 &format!("{COLLECTIONS}::EntriesEdit"),
@@ -155,9 +157,10 @@ pub(super) fn source(
         unreachable!("a source has a callable signature");
     };
     let signature = instance.map_or(signature, |instance| &instance.signature);
+    let home = names.home(node.of.declaration, instance);
     let mut writer = Writer {
         node: Some(node),
-        ..Writer::ordinary(lowered, names, module, &node.locals)
+        ..Writer::ordinary(lowered, names, home, &node.locals)
     };
     // Blocks that stand beside each other share the scope of a stage, and a local that
     // outlives one is a field: each has a name of its own.
@@ -252,10 +255,11 @@ pub(super) fn source(
         Some(_) => (format!("Node_{function}"), ", non_camel_case_types"),
         None => ("Node".to_owned(), ""),
     };
-    let visibility = if declared.exported { "pub " } else { "" };
+    let public = declared.exported || names.is_opened(node.of.declaration, instance);
+    let visibility = if public { "pub " } else { "" };
     let parameters = parameters.join(", ");
     let (result, out) = (&wired.result, &wired.out);
-    let desc = place(lowered, module, node.at);
+    let desc = place(lowered, home, node.at);
     let name = &declared.name;
     // TIME-6. A first value can read a setting.
     let before = if first.is_empty() { "" } else { given.as_str() };
@@ -274,7 +278,9 @@ pub(super) fn source(
     let wires = match key {
         // FN-3. The bits of a text do not fit the key of a written node.
         Some(key) => {
-            let path = format!("source:{}:{function}", unit.path);
+            // The crate and the name in it tell one source from another.
+            let path = &lowered.program.modules[home].path;
+            let path = format!("source:{path}:{function}");
             format!(
                 "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>\
                  ({path:?}, {const_values}, (), [], settings_key) }}"
