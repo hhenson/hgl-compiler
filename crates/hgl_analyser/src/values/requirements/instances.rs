@@ -313,9 +313,7 @@ impl InstanceChain<'_> {
                 // TYPE-18 requires the declared name as primary, even
                 // when GEN-13 determines its kind at a making call.
                 let report = line_reports::with_making_calls(report, &paths);
-                if !diagnostics.as_slice().contains(&report) {
-                    diagnostics.emit(report);
-                }
+                diagnostics.emit(report);
             }
         }
         rejects
@@ -695,10 +693,7 @@ pub(crate) fn emit_labeled_instance_report(
     for (at, paths) in groups {
         let mut here = report.clone().with_related(report.primary, source);
         here.primary = at;
-        here = naming_instances(here, paths.into_iter().flatten());
-        if !diagnostics.as_slice().contains(&here) {
-            diagnostics.emit(here);
-        }
+        diagnostics.emit(naming_instances(here, paths.into_iter().flatten()));
     }
 }
 

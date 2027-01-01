@@ -2527,10 +2527,11 @@ pub(super) fn key_name(key: &PackKey) -> Option<&str> {
 ///
 /// Where the keys have none of the names, the callback gave the pack names of
 /// its own and the call wrote others for an ordinary named pack. The arguments
-/// then stand in the order written. The specification does not say how two such
-/// sets of names bind (FN-8, GEN-17; #5669): this keeps what was accepted. A
-/// pack declared `for` the callback has rejected such names before
-/// (`argument.unknown`, FN-8b).
+/// then stand in the order written. The pinned specification does not say how
+/// two such sets of names bind (FN-8, GEN-17). By a ruling on #5669 this stays
+/// as it was accepted until the rule of hgl_spec#748 is pinned, which admits
+/// the callback's own names alone. A pack declared `for` the callback has
+/// rejected such names before (`argument.unknown`, FN-8b).
 pub(super) fn entries_by_name<'n>(
     keys: &[PackKey],
     names: impl Iterator<Item = Option<&'n str>>,

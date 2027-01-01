@@ -10,10 +10,9 @@ mod common;
 
 use common::{Outcome, entry_for, run};
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::lex;
 use hgl_parser::ast::{AstNode, SliceExpr};
 use hgl_parser::documentation::parse_examples;
-use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, outline, parse};
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, outline, parse_file};
 use hgl_source::SourceMap;
 
 /// Parses `text`, which the grammar accepts.
@@ -658,9 +657,8 @@ fn a_documentation_example_sees_the_aliases_of_its_file() {
     let file = sources.add("docs.hgl", text).unwrap();
     let mut diagnostics = Diagnostics::new();
     let limits = Limits::default();
-    let tokens = lex(&sources, file, &mut diagnostics);
     let entry = Entry::SourceFile;
-    let root = parse(&sources, file, &tokens, entry, limits, &mut diagnostics).syntax();
+    let root = parse_file(&sources, file, entry, limits, &mut diagnostics).syntax();
     let examples = parse_examples(&sources, file, &root, limits, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let tree = outline(&examples[0].test);
@@ -710,16 +708,8 @@ fn a_slice_is_never_assigned() {
         let mut sources = SourceMap::new();
         let file = sources.add("test.hgl", text).unwrap();
         let mut diagnostics = Diagnostics::new();
-        let tokens = lex(&sources, file, &mut diagnostics);
         let entry = Entry::Statements;
-        parse(
-            &sources,
-            file,
-            &tokens,
-            entry,
-            Limits::default(),
-            &mut diagnostics,
-        );
+        parse_file(&sources, file, entry, Limits::default(), &mut diagnostics);
         let starts: Vec<u32> = diagnostics
             .as_slice()
             .iter()
