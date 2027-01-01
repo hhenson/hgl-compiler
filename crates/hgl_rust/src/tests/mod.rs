@@ -3,6 +3,7 @@
 //! of them with Cargo.
 
 mod branches;
+mod captures;
 mod collections;
 mod composites;
 mod format;

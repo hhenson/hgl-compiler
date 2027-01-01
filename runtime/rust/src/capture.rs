@@ -1,77 +1,26 @@
 //! ERR-8. Only the host's two outputs and its place in the parent's
 //! wake queue outlive an attempt. A failed part cannot be resumed.
 
+use crate::branch::{BranchResult, Told};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
-use crate::memory::{Called, Frame, Link, Lower, Node, Off, Stamped};
+use crate::memory::{Called, Frame, Lower, Node, Off, Stamped};
 use crate::outer::{Source, Tell};
 use crate::publications::Publications;
 use crate::stored::registered;
 use crate::views::{Evaluation, News};
 use crate::whole::{self, Whole, find, up};
 use crate::{
-    Cx, Dict, Failure, Fault, In, InstanceId, Key, NEVER, NodeDesc, Out, Phase, Plan, Stored, Time,
-    Wakes,
+    CapturedError, Cx, Failure, InstanceId, NEVER, NodeDesc, Out, Phase, Plan, Time, Wakes,
 };
 
-/// An evaluation failure with its original site, member path and time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CapturedError {
-    /// The node and operation that failed.
-    pub failure: Box<Failure>,
-    /// The cycle of the failure, even when sampled by a later part.
-    pub evaluation_time: Time,
-}
-
-registered! {
-    [] CapturedError { Self { failure, evaluation_time } }
-}
-
-impl Default for CapturedError {
-    fn default() -> Self {
-        const EMPTY: &NodeDesc = &NodeDesc {
-            name: "",
-            at: crate::Place { file: "", line: 0 },
-        };
-        Self {
-            failure: Box::new(Failure::new(Fault::new("", EMPTY.at), EMPTY, Phase::Run)),
-            evaluation_time: NEVER,
-        }
-    }
-}
-
-/// A result that a capture can retain independently of its child frame.
-pub trait CaptureValue: Stored + Default {
-    /// Copy a publication to the host. `ticked` says that its value changed, and
-    /// not only keys. Return whether keys alone changed.
-    #[doc(hidden)]
-    fn retain(input: In<'_, Self>, ticked: bool, out: &mut Out<'_, Self>, replace: bool) -> bool;
-}
-
-impl<T: Stored + Default + Clone> CaptureValue for T {
-    fn retain(input: In<'_, Self>, _: bool, out: &mut Out<'_, Self>, _: bool) -> bool {
-        if let Some(value) = input.value() {
-            out.write(value.clone());
-        } else {
-            out.invalidate();
-        }
-        false
-    }
-}
-
-impl<K: Key, V: Stored + Clone> CaptureValue for Dict<K, V> {
-    fn retain(input: In<'_, Self>, ticked: bool, out: &mut Out<'_, Self>, replace: bool) -> bool {
-        out.retain_dict(input, ticked, replace) == News::Keys
-    }
-}
-
-pub(crate) struct Host<V> {
+pub(crate) struct Host<V: BranchResult> {
     pub(crate) desc: &'static NodeDesc,
     pub(crate) at: Off<Node<V, Node<CapturedError, State>>>,
     pub(crate) restart: bool,
     pub(crate) plan: Plan,
-    pub(crate) result: Option<Link<V>>,
+    pub(crate) result: Option<V::Links>,
     pub(crate) ports: Box<[(Source, Tell, Option<Tell>)]>,
     pub(crate) errors: usize,
     pub(crate) splitters: usize,
@@ -100,7 +49,7 @@ struct Part {
     copied: bool,
 }
 
-impl<V: CaptureValue> Host<V> {
+impl<V: BranchResult> Host<V> {
     fn start(
         &self,
         host: Lower<'_>,
@@ -156,7 +105,7 @@ impl<V: CaptureValue> Host<V> {
         part: &mut Part,
         cx: &Cx<'_>,
         out: &mut Out<'_, V>,
-        news: &mut News,
+        told: &mut Told,
     ) -> Result<Walked, Box<Failure>> {
         let child = Whole {
             region: &mut part.frame,
@@ -172,19 +121,16 @@ impl<V: CaptureValue> Host<V> {
             cx,
             self.ports.iter().map(|(source, tell, _)| (*source, tell)),
             |gave| {
-                let Some(result) = self.result else {
+                let Some(result) = &self.result else {
                     return;
                 };
-                let (input, event) = gave.of(result);
-                if event != News::None && (!part.replacing || input.valid()) {
-                    let keys = V::retain(input, event == News::Value, out, !part.copied);
+                let (happened, valid) = V::told(result, gave);
+                // ERR-8.5. What an ended part gave stays until the new one has a value.
+                if happened && (!part.replacing || valid) {
+                    let gave = gave.entering(!part.copied);
+                    V::retain(result, &gave, self.at.link(), out, told);
                     part.copied = true;
                     part.replacing = false;
-                    if out.changed() {
-                        *news = News::Value;
-                    } else if keys {
-                        *news = News::Keys;
-                    }
                 }
             },
         )
@@ -230,13 +176,16 @@ impl<V: CaptureValue> Host<V> {
         if !part.walking {
             state.wakes.before(now);
         }
-        let mut news = News::None;
+        let mut told = Told::new(cx.report().is_some());
         let walked = {
             let mut out = Evaluation::new(&mut node.out, now);
             out.mesh_result(&host, self.at.link());
-            self.walk(host, part, cx, &mut out, &mut news)
+            self.walk(host, part, cx, &mut out, &mut told)
         };
-        if news != News::None {
+        let news = told.news;
+        if V::PARTS {
+            cx.record_parts(&told.parts);
+        } else if news != News::None {
             cx.record(self.at.link(), news);
         }
         let mut first = self.errors;
@@ -253,10 +202,7 @@ impl<V: CaptureValue> Host<V> {
                 }
                 let mut error = Out::new(error, now);
                 error.mesh_result(&host, self.at.second());
-                error.write(CapturedError {
-                    failure,
-                    evaluation_time: now,
-                });
+                error.write(CapturedError::caught(failure, now));
                 cx.record(self.at.second(), News::Value);
                 first = 0;
             }
@@ -275,7 +221,7 @@ impl<V: CaptureValue> Host<V> {
     }
 }
 
-impl<V: CaptureValue> Called for Host<V> {
+impl<V: BranchResult> Called for Host<V> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
         match job {
             Job::Init(start) => start.make(

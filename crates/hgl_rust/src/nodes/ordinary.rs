@@ -319,13 +319,13 @@ impl Writer<'_> {
         let (module, declaration) = of.declaration;
         let name = &self.lowered.program.modules[module].declarations[declaration].name;
         // It takes the two parts as they are, and no option (OPS-2).
-        let path = self.selected(of.declaration, of.instance, at, |writer, function| {
+        let selected = self.selected(of.declaration, of.instance, at, |writer, function| {
             let part = writer.repr(&of.ty);
             let mut parameters = function.locals.iter().take(function.parameters);
             function.parameters == 2 && parameters.all(|given| writer.repr(&given.ty) == part)
         });
-        let path = match path {
-            Ok(path) => path,
+        let (path, placed) = match selected {
+            Ok(selected) => selected,
             Err(Uncalled::Declined) => return String::new(),
             Err(Uncalled::Unlowered) => {
                 return self.missing(at, format!("the `{name}` of a part"));
@@ -337,7 +337,7 @@ impl Writer<'_> {
                 );
             }
         };
-        let called = format!("{path}({left}.clone(), {right}.clone())?");
+        let called = format!("{path}({left}.clone(), {right}.clone()){placed}?");
         if of.outcome {
             format!("({called} == {CMP}::Equivalent)")
         } else {

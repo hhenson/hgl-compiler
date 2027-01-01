@@ -1437,16 +1437,28 @@ impl Family for Structs {
             return true;
         }
         let ty = child_type(emitter, scope, place);
-        if super::windows::refuses_whole(emitter, value) {
+        let passed = emitter.passed_on(scope, value, &ty);
+        if passed.is_none() && super::windows::refuses_whole(emitter, value) {
             return true;
         }
-        let written = emitter.expression(scope, value);
+        let indent = INDENT.repeat(depth);
+        let written = match &passed {
+            Some(passed) => {
+                let given = names::temporary("given", emitter.temporary());
+                text.push_str(&format!("{indent}{}\n{INDENT}", passed.opened(&given)));
+                given
+            }
+            None => emitter.expression(scope, value),
+        };
         let written = match super::endpoints::constant_path(place) {
             Some(path) => emitter.admitted_part(&view, &path, &written),
             None => emitter.admitted(&view, &written),
         };
         let published = emitter.temporal_publish(&ty, &view, &written, *at);
-        text.push_str(&format!("{}{published}\n", INDENT.repeat(depth)));
+        text.push_str(&format!("{indent}{published}\n"));
+        if passed.is_some() {
+            text.push_str(&format!("{indent}}});\n"));
+        }
         true
     }
 }

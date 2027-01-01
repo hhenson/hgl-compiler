@@ -431,6 +431,20 @@ export const fn changed_fields<S>(before: S, after: S) -> str
 }
 ```
 
+A change to one fee marks the whole field. The value comparison reads
+the list held by the atomic field ([TYPE-12][types], [GEN-16][generics]).
+
+```hgl
+# GEN-10, TYPE-12. Audit the whole list of fees as one field.
+struct Fees { amounts: atomic<list<i64>> }
+
+test audit_fees {
+    let before = Fees(amounts: [10, 20])
+    let after = Fees(amounts: [10, 25])
+    assert changed_fields(before, after) == "amounts;"
+}
+```
+
 An audit export excludes binary columns. The outer `each` guarantees
 that each record meets the inner requirement of `columns`
 ([GEN-7][generics], [GEN-10][generics]). Two amounts give four columns.

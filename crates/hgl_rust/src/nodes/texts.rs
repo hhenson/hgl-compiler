@@ -187,13 +187,13 @@ impl Writer<'_> {
     /// OPS-4. A call of the function that gives the text of `value`.
     fn declared_text(&mut self, of: &Declared, value: &Spot, at: Location) -> String {
         // It takes the value as it is, and no option.
-        let path = self.selected(of.declaration, of.instance, at, |writer, function| {
+        let selected = self.selected(of.declaration, of.instance, at, |writer, function| {
             let held = writer.repr(&of.ty);
             let taken = function.locals.first().map(|given| writer.repr(&given.ty));
             function.parameters == 1 && held.is_some() && taken == Some(held)
         });
-        match path {
-            Ok(path) => format!("temp2.push_str(&{path}({}.clone())?); ", value.text),
+        match selected {
+            Ok((path, _)) => format!("temp2.push_str(&{path}({}.clone())?); ", value.text),
             Err(Uncalled::Declined) => String::new(),
             Err(Uncalled::Unlowered | Uncalled::Unfit) => self.no_text(&of.ty, at),
         }

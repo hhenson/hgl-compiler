@@ -945,10 +945,15 @@ fn an_input_that_is_not_passed_on_rejects() {
         );
     }
     // Each read of these is guarded, for the check of a whole read (TIME-1).
-    // A window is not passed on yet (#2417).
     for (inputs, result, value, input) in [
         ("quote: Quote", "Quote?", "quote", "quote"),
         ("quotes: list<Quote, 2>", "Quote", "quotes[0]", "quotes[0]"),
+        (
+            "prices: rolling_window<i64, 3>",
+            "rolling_window<i64, 3>",
+            "prices",
+            "prices",
+        ),
     ] {
         let body = format!("invalidate(out)\nif all_valid({input}) {{ return {value} }}");
         assert_eq!(in_handler(inputs, result, &body), [0; 0], "{value}");
