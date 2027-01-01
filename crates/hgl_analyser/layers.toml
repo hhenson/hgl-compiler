@@ -288,6 +288,7 @@ results_writers = 1
 "core_base" = 17
 "pipeline" = 17
 "rejection_cases" = 17
+"return_labels" = 17
 
 # Each dependency of a unit on a unit in a higher layer, with its uses. A row
 # is written by the unit that has it, to the unit it uses.
