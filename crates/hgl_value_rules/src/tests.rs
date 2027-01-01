@@ -4,6 +4,8 @@
 use super::*;
 
 mod numbers;
+/// The calls that wiring makes once.
+mod once;
 /// What a slice takes.
 mod slices;
 /// Which struct is held.

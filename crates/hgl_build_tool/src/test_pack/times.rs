@@ -460,10 +460,16 @@ impl InnerHarnesses {
     /// program is its own, and no such line follows it.
     fn line(&mut self, text: &[u8], before: Option<[usize; 3]>, headings: &mut [Heading]) {
         // A harness that died has no summary. So the one that ended is the last
-        // with as many tests, and those that began after it died.
-        if let Some(counts) = before
+        // with as many tests, and those that began after it died. One with a
+        // failed test has printed two headings: of the output and of the list.
+        // A harness that died inside that output began after the first of them.
+        if let Some(counts @ [_, failed, _]) = before
             && let ran = counts.iter().sum::<usize>()
-            && let Some(at) = self.0.iter().rposition(|(tests, _)| *tests == ran)
+            && let own = if failed == 0 { 0 } else { 2 }
+            && let Some(at) = self
+                .0
+                .iter()
+                .rposition(|&(tests, earlier)| tests == ran && headings.len() >= earlier + own)
             && at > 0
         {
             for heading in &mut headings[self.0[at].1..] {
@@ -1135,7 +1141,7 @@ test result: FAILED. 1 passed; 1 failed; finished in 3.00s
     /// look like an entry, and the last one can begin with `ok`.
     #[test]
     fn a_failure_message_does_not_hide_a_later_outer_result() {
-        let log = |[inner, inside]: [&str; 2], x: &str, same: &str| {
+        let log = |[inner, inside, said]: [&str; 3], x: &str, same: &str| {
             let passed = inside.matches("test ").count();
             let tests = passed + 1;
             format!(
@@ -1147,7 +1153,7 @@ test same ... running {tests} tests
 failures:
 
 ---- {inner} stdout ----
-said
+{said}
 
 failures:
     {inner}
@@ -1181,9 +1187,14 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
             // A harness of its own in the inner one, that died with no summary.
             let died = "test other ... running 7 tests\nok <6.000s>\n";
             // The inner failed test can have the name of the outer one (#5943).
-            for inner in ["inner", "x"] {
+            // Its output can have the first line of a harness with as many tests.
+            let said = ["said", "running 1 test", "running 2 tests"];
+            for (inner, said) in ["inner", "x"]
+                .into_iter()
+                .flat_map(|n| said.map(|s| (n, s)))
+            {
                 for inside in ["", other, died] {
-                    let inside = [inner, inside];
+                    let inside = [inner, inside, said];
                     let timed = log(inside, " <0.002s>", " <6.000s>");
                     let (plain, tests) = printed_after(true, timed.as_bytes(), &results);
                     assert_eq!(tests, named(&[("x", "0.002"), ("same", "6.000")]));

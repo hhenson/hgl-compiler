@@ -365,7 +365,8 @@ impl<'ast> Visit<'ast> for EditedFunctions<'_> {
     // A macro's tokens are not parsed. Where it makes a test of a name that
     // it is given, libtest reports the name's place among these tokens.
     fn visit_macro(&mut self, item: &'ast syn::Macro) {
-        self.names(item.tokens.clone());
+        let close = item.delimiter.span().close().start().line;
+        self.names(item.tokens.clone(), close);
     }
 }
 
@@ -391,7 +392,9 @@ impl EditedFunctions<'_> {
     /// can be that of its test, and the lines after it the test's body. A row
     /// ends at a `;`, or at a body in braces with a name or an attribute right
     /// after it. A comma ends none, as it also stands between a name and its body.
-    fn names(&mut self, tokens: TokenStream) {
+    /// A row that none of these ends goes on to the line `close` of the closing
+    /// delimiter, as its last argument can be deleted.
+    fn names(&mut self, tokens: TokenStream, close: usize) {
         let mut row = Row::default();
         let mut after_body = false;
         for token in tokens {
@@ -410,7 +413,7 @@ impl EditedFunctions<'_> {
             match token {
                 TokenTree::Group(group) => {
                     after_body = group.delimiter() == Delimiter::Brace;
-                    self.names(group.stream());
+                    self.names(group.stream(), group.span_close().start().line);
                 }
                 TokenTree::Ident(name) => row.names.push(name),
                 TokenTree::Punct(sign) if sign.as_char() == ';' => {
@@ -418,6 +421,9 @@ impl EditedFunctions<'_> {
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
+        }
+        if !after_body {
+            row.last = close;
         }
         self.take_row(row);
     }
@@ -1418,7 +1424,9 @@ mod tests {
             "ignored_case!(price, {\n    check(1);\n});\nignored_case!(other, 1);\n\
              rows! {\n    fn first() {\n        check(1);\n    }\n    #[ignore]\n    \
              fn second() {\n        check(2);\n    }\n    third: check(\n        3\n    );\n    \
-             fourth: if yes() {\n        1\n    } else {\n        2\n    };\n}\n",
+             fourth: if yes() {\n        1\n    } else {\n        2\n    };\n}\n\
+             ignored_case!(\n    fifth,\n    1,\n);\n\
+             rows! {\n    (sixth,\n        1,\n    );\n    fn seventh() {\n    }\n}\n",
         )?;
         let tests = [
             (1, "price"),
@@ -1427,6 +1435,9 @@ mod tests {
             (10, "second"),
             (13, "third"),
             (16, "fourth"),
+            (23, "fifth"),
+            (27, "sixth"),
+            (30, "seventh"),
         ];
         for (hunk, edited) in [
             ("@@ -2 +2 @@\n", "price"),
@@ -1437,6 +1448,11 @@ mod tests {
             ("@@ -11 +11 @@\n", "second"),
             ("@@ -14 +14 @@\n", "third"),
             ("@@ -19 +19 @@\n", "fourth"),
+            // The last argument, before the closing delimiter.
+            ("@@ -25 +24,0 @@\n", "fifth"),
+            ("@@ -29 +28,0 @@\n", "sixth"),
+            // Another row, after the last one that is left.
+            ("@@ -32 +31,0 @@\n", ""),
         ] {
             let file = ChangedFile {
                 hunks: hunks(hunk.as_bytes())?,
