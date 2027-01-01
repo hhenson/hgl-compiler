@@ -263,6 +263,50 @@ fn first_text(tokens: TokenStream) -> Option<String> {
     text_of(arguments.first()?)
 }
 
+/// Whether Rust text names the module `name`: as a part of a path, or anywhere in an import.
+/// It reads tokens, so neither layout nor a macro hides one, and a comment or a string is none.
+/// A path into another crate that has such a part counts too: this may say yes too often.
+pub(super) fn uses_module(text: &str, name: &str) -> bool {
+    let tokens = text.parse::<TokenStream>();
+    has_module(
+        tokens.unwrap_or_else(|error| panic!("{error}")),
+        name,
+        false,
+    )
+}
+
+/// [`uses_module`] for the tokens of one group. `import` is whether the group is in a `use`.
+fn has_module(tokens: TokenStream, name: &str, import: bool) -> bool {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let colon = |index: usize| match tokens.get(index) {
+        Some(TokenTree::Punct(mark)) => mark.as_char() == ':',
+        _ => false,
+    };
+    let in_path = |index: usize| {
+        let before = index >= 2 && colon(index - 2) && colon(index - 1);
+        before || colon(index + 1) && colon(index + 2)
+    };
+    let mut importing = import;
+    for (index, token) in tokens.iter().enumerate() {
+        let found = match token {
+            TokenTree::Ident(word) => {
+                importing |= word == "use";
+                plain(word) == name && (importing || in_path(index))
+            }
+            TokenTree::Group(group) => has_module(group.stream(), name, importing),
+            TokenTree::Punct(mark) => {
+                importing &= import || mark.as_char() != ';';
+                false
+            }
+            TokenTree::Literal(_) => false,
+        };
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
 /// A name as Rust compares it: `r#include_str` is `include_str`.
 fn plain(name: &syn::Ident) -> String {
     let name = name.to_string();

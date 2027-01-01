@@ -407,14 +407,6 @@ fn a_change_runs_each_rust_case_that_it_can_reach() {
         }
     }
 
-    // What a single change reads of other folders starts its step too.
-    let own = Filter::new(&step(&plan, "pr-rust-cases")["paths"]);
-    let fixtures = ["crates/hgl_cli/tests/", "docs/", "examples/", "runtime/"];
-    let fixtures = inputs
-        .iter()
-        .filter(|path| fixtures.iter().any(|folder| path.starts_with(folder)));
-    own.covers("pr-rust-cases", &fixtures.cloned().collect());
-
     // A module's filter names its tests alone, as long as no other file uses it. Any other path
     // below the folder runs every case.
     let folder = "crates/hgl_rust_driver/src/tests/generated/";
@@ -428,23 +420,10 @@ fn a_change_runs_each_rust_case_that_it_can_reach() {
         modules += 1;
         for reader in readers.iter().filter(|reader| **reader != file) {
             let text = tree.text(reader);
-            assert!(!uses_module(&text, name), "{reader} uses {name}");
+            assert!(!sources::uses_module(&text, name), "{reader} uses {name}");
         }
     }
     assert!(modules > 0);
-}
-
-/// Whether the Rust text names the module `name` of the driver's generated tests: in a path, or
-/// in an import from a parent. `use super::*` brings the name in too, so a path may begin with
-/// it. Comment lines and string literals do not count.
-fn uses_module(text: &str, name: &str) -> bool {
-    let strings = r##"(?s)r#+".*?"#+|'"'|"(?:[^"\\]|\\.)*""##;
-    let code = Regex::new(r"(?m)^\s*//.*$").unwrap().replace_all(text, "");
-    let code = Regex::new(strings).unwrap().replace_all(&code, "0");
-    let root = "(?:super|self|crate|tests|generated)";
-    let used =
-        format!(r"(?:^|[^:\w]){name}::|\b{root}::{name}\b|\buse\s+{root}::[^;]*\b{name}\b[^;]*;");
-    Regex::new(&used).unwrap().is_match(&code)
 }
 
 #[test]
@@ -458,8 +437,13 @@ fn each_way_to_use_a_module_is_found() {
         "use super::maps::helper;",
         "use super::{hooks, maps};",
         "use crate::tests::generated::{\n    hooks,\n    maps as other,\n};",
+        "use super :: maps as other; other::helper();",
+        "use maps as other;",
+        "fn test() { super /* here */ ::\n maps :: helper() }",
+        "use super as parent; parent::maps::helper();",
+        "assert!(r#maps::helper());",
     ] {
-        assert!(uses_module(used, "maps"), "{used}");
+        assert!(sources::uses_module(used, "maps"), "{used}");
     }
     for other in [
         "// maps::helper is not used",
@@ -467,12 +451,12 @@ fn each_way_to_use_a_module_is_found() {
         "mod maps;",
         "use super::*;",
         "bitmaps::helper();",
-        "hgl_engine::maps::helper();",
+        "use super::hooks; let maps = maps(0);",
         "run(\"maps::a_case\");",
         "text(\"test maps::a_case\")",
         "format!(\"bench.maps::{test}\")",
     ] {
-        assert!(!uses_module(other, "maps"), "{other}");
+        assert!(!sources::uses_module(other, "maps"), "{other}");
     }
 }
 

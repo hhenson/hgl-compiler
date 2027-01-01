@@ -270,30 +270,18 @@ fn changed_runtime_tests_are_those_added_or_edited() {
 /// differs, and never fails the step, also where it cannot compare.
 #[test]
 fn compare_emit_with_base_informs_and_never_fails() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let root = repository::repository().unwrap();
     let root = root.path();
     let other = tempfile::tempdir().unwrap();
-    let write = |path: &str, text: &str| {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    };
-    let program = |path: &Path, text: &str| {
-        let mode = std::fs::Permissions::from_mode(0o755);
-        executable::publish_executable(path, text.as_bytes(), mode);
-    };
     // Each commit has a stand-in for the `hgl` that it builds to, and one for
     // Cargo names the file as built.
     let commit = |branch: &str, hgl: &str| {
-        program(&root.join("hgl"), &format!("#!/bin/sh\n{hgl}"));
+        branches::program(&root.join("hgl"), hgl);
         branches::commit(root, branch);
     };
-    program(
+    branches::program(
         &other.path().join("bin/cargo"),
-        r#"#!/bin/sh
-if grep -q 'does not build' hgl; then echo 'error: no' >&2; exit 101; fi
+        r#"if grep -q 'does not build' hgl; then echo 'error: no' >&2; exit 101; fi
 printf '{"executable":null}\n{"reason":"x","executable":"%s/hgl","fresh":true}\n' "$PWD"
 "#,
     );
@@ -303,13 +291,9 @@ printf '{"executable":null}\n{"reason":"x","executable":"%s/hgl","fresh":true}\n
         "crates/a/fixtures/two.hgl",
         "examples/three/main.hgl",
     ] {
-        write(path, "module m\n");
+        branches::write(root, path, "module m\n");
     }
-    let compare = "scripts/compare-emit.sh";
-    write(
-        compare,
-        &std::fs::read_to_string(workspace().join(compare)).unwrap(),
-    );
+    branches::stage(root, "scripts/compare-emit.sh");
     // `hgl emit --out DIRECTORY PROGRAM`. The directory of one program stays empty.
     let emits = r#"mkdir -p "$3"
 case $4 in */three) ;; *) seq 1 30 > "$3/main.cpp" ;; esac
@@ -325,14 +309,10 @@ esac
     commit("base", emits);
     commit("same", &format!("# Another text.\n{emits}"));
     let run = |base: Option<&str>, seconds: &str| {
-        let path = std::env::var("PATH").unwrap();
         let mut command = shell();
+        branches::programs_first(&mut command, &other.path().join("bin"));
         command
             .arg(workspace().join("scripts/compare-emit-with-base.sh"))
-            .env(
-                "PATH",
-                format!("{}:{path}", other.path().join("bin").display()),
-            )
             .env("HGL_AI_BUILD_DIR", other.path().join("build"))
             .env("HGL_COMPARE_SECONDS", seconds)
             .env("HGL_EMIT_JOBS", "2");
@@ -383,33 +363,19 @@ esac
 /// fits no test, so a module that lost its last ignored test has every case run.
 #[test]
 fn a_selection_without_a_test_runs_every_rust_case() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let root = repository::repository().unwrap();
     let root = root.path();
     let other = tempfile::tempdir().unwrap();
-    let write = |path: &str, text: &str| {
-        let path = root.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    };
-    executable::publish_executable(
+    branches::program(
         &other.path().join("bin/cargo"),
-        r#"#!/bin/sh
-all="$*"
+        r#"all="$*"
 case $all in
   *--list) printf 'tests::packs::two: test\ntests::generated::maps::one: test\n' ;;
   *--ignored*) echo "ran:${all##*--ignored}" ;;
 esac
-"#
-        .as_bytes(),
-        std::fs::Permissions::from_mode(0o755),
+"#,
     );
-    let script = "scripts/rust-cases-of-change";
-    write(
-        script,
-        &std::fs::read_to_string(workspace().join(script)).unwrap(),
-    );
+    branches::stage(root, "scripts/rust-cases-of-change");
     branches::commit(root, "base");
 
     let recipe = std::fs::read_to_string(workspace().join("recipe.toml")).unwrap();
@@ -418,18 +384,16 @@ esac
     let step = steps
         .find(|step| step["name"].as_str() == Some("pr-rust-cases"))
         .unwrap();
-    let path = std::env::var("PATH").unwrap();
-    let path = format!("{}:{path}", other.path().join("bin").display());
     let run = |base: Option<&str>| {
         let mut command = Command::new("/bin/sh");
+        branches::programs_first(&mut command, &other.path().join("bin"));
         command
             .args(["-c", step["run"].as_str().unwrap()])
-            .env("PATH", &path)
             .env("HGL_AI_BUILD_DIR", other.path());
         branches::output(&mut command, root, base)
     };
     let module = |name: &str| format!("crates/hgl_rust_driver/src/tests/generated/{name}.rs");
-    write(&module("maps"), "");
+    branches::write(root, &module("maps"), "");
     branches::commit(root, "maps");
     let said = run(Some("base"));
     assert!(said.contains("\ntests::packs::two: test\n"), "{said}");
@@ -440,7 +404,7 @@ esac
     assert_eq!(run(None), "ran:\n");
 
     // One filter that fits no test is enough, also beside one that fits.
-    write(&module("hooks"), "");
+    branches::write(root, &module("hooks"), "");
     branches::commit(root, "hooks");
     for base in ["base", "maps"] {
         let said = run(Some(base));

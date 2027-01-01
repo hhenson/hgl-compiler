@@ -3,9 +3,9 @@
 
 use super::InstanceKey;
 use crate::common::members::Act::Set;
-use crate::common::members::{Both, Div, MAP, dict, drive, said};
+use crate::common::members::{Both, Div, MAP, dict, said};
 use crate::common::refs::{row, shows};
-use crate::{Dict, In, Join, Wiring, trial};
+use crate::{Dict, In, Join, Wiring, Work, trial, trial::drive_working};
 
 fn id() -> InstanceKey {
     InstanceKey::default()
@@ -68,23 +68,26 @@ fn a_tick_reaches_the_asker_of_its_member_alone() {
     );
     w.result(prices);
     let mut reached = Vec::new();
-    drive(
+    let mut sofar = Work::default();
+    drive_working(
         w,
         |_| {
             trial::counts();
         },
-        |time, prices: In<'_, Dict<i64, i64>>| {
-            let counts = trial::counts();
+        |work, time, prices: In<'_, Dict<i64, i64>>| {
+            let members = work.members_visited - sofar.members_visited;
+            let nodes = work.evaluated - sofar.evaluated;
+            sofar = work;
             let first = prices.get(0).and_then(|price| price.value()).copied();
-            reached.push((time, first, counts.members));
+            reached.push((time, first, members));
             if time == 2 {
                 // The source, the mesh, the map, its asker and the gather.
-                assert_eq!((counts.nodes, counts.told), (5, 0));
+                assert_eq!((nodes, trial::counts().told), (5, 0));
             }
         },
     )
     .unwrap();
-    let all = n as usize;
+    let all = n as u64;
     assert_eq!(
         reached,
         [(0, None, all), (1, Some(7), all), (2, Some(8), 1)]

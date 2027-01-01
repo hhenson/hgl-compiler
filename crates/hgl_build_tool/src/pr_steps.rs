@@ -1,5 +1,6 @@
 //! Generate the pull-request pack steps (#4900), shared native gate paths (#5141) and the
-//! engine paths of `test-changed` (#5418), and the macOS copy of `runtime-changed-test` (#5426).
+//! engine paths of `test-changed` (#5418), the fixture paths of `pr-rust-cases` (#5510), and the
+//! macOS copy of `runtime-changed-test` (#5426).
 //! The farm reads static TOML, so generation happens when editing the recipes.
 
 use std::fs;
@@ -26,6 +27,9 @@ const PATHS_END: &str = "# End of generated paths.";
 const ENGINE: &str = "runtime/rust/";
 const ENGINE_BEGIN: &str = "    # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.\n";
 const ENGINE_END: &str = "    # End of generated engine paths.\n";
+const FIXTURES_BEGIN: &str =
+    "    # Generated fixture paths from hgl-rust-cargo by hgl_build_tool generate-pr-steps.\n";
+const FIXTURES_END: &str = "    # End of generated fixture paths.\n";
 const GATE_CONSUMERS: &[&str] = &[
     "gate-sdk",
     "sdk-integration",
@@ -46,9 +50,10 @@ pub(crate) fn write() -> Result<()> {
 }
 
 fn generate(build: &str, tests: &str) -> Result<(String, String)> {
-    let tests = engine_paths(build, &gate_paths(tests)?)?;
+    let build = fixture_paths(build)?;
+    let tests = engine_paths(&build, &gate_paths(tests)?)?;
     let tests = macos_runtime(&variants(&tests, CHECKS)?)?;
-    Ok((variants(build, &[PRODUCER])?, tests))
+    Ok((variants(&build, &[PRODUCER])?, tests))
 }
 
 /// Add `macos-runtime-changed-test`, the copy of `runtime-changed-test` for macOS, as the last
@@ -151,30 +156,48 @@ fn gate_paths(input: &str) -> Result<String> {
 fn engine_paths(build: &str, tests: &str) -> Result<String> {
     let recipe: toml::Value = toml::from_str(build)?;
     let plan: toml::Value = toml::from_str(tests)?;
-    let gate = plan["step"]
-        .as_array()
-        .and_then(|steps| {
-            steps
-                .iter()
-                .find(|step| step["name"].as_str() == Some("gate-core"))
-        })
-        .and_then(|step| step["paths"].as_array())
-        .ok_or("missing gate-core paths")?;
+    let gate = paths_of(&plan, "gate-core")?;
     let inert = recipe["inert"].as_array().ok_or("missing inert paths")?;
-    let lines: String = gate
+    let paths = gate.iter().chain(inert).filter_map(toml::Value::as_str);
+    let paths = paths.filter(|path| path.starts_with(ENGINE));
+    between(tests, ENGINE_BEGIN, ENGINE_END, paths)
+}
+
+/// Give `pr-rust-cases` the paths of `hgl-rust-cargo` that are no source of a crate or of the
+/// Rust engine: the programs and texts of other folders that the driver's tests read.
+fn fixture_paths(build: &str) -> Result<String> {
+    let recipe: toml::Value = toml::from_str(build)?;
+    let paths = paths_of(&recipe, "hgl-rust-cargo")?.iter();
+    let paths = paths.filter_map(toml::Value::as_str).filter(|path| {
+        let folders = ["docs/", "examples/", "runtime/hgraph/"];
+        folders.iter().any(|folder| path.starts_with(folder))
+            || path.starts_with("crates/") && path.contains("/tests/")
+    });
+    between(build, FIXTURES_BEGIN, FIXTURES_END, paths)
+}
+
+/// The `paths` of the step `name`.
+fn paths_of<'a>(plan: &'a toml::Value, name: &str) -> Result<&'a Vec<toml::Value>> {
+    let steps = plan["step"].as_array().ok_or("expected recipe steps")?;
+    let step = steps
         .iter()
-        .chain(inert)
-        .filter_map(toml::Value::as_str)
-        .filter(|path| path.starts_with(ENGINE))
-        .map(|path| format!("    \"{path}\",\n"))
-        .collect();
-    let (before, generated) = tests
-        .split_once(ENGINE_BEGIN)
-        .ok_or("missing generated engine paths marker")?;
-    let (_, after) = generated
-        .split_once(ENGINE_END)
-        .ok_or("unterminated generated engine paths")?;
-    Ok(format!("{before}{ENGINE_BEGIN}{lines}{ENGINE_END}{after}"))
+        .find(|step| step["name"].as_str() == Some(name));
+    let paths = step.and_then(|step| step.get("paths")?.as_array());
+    Ok(paths.ok_or_else(|| format!("missing {name} paths"))?)
+}
+
+/// `text` with these paths, one on each line, between the two marker lines.
+fn between<'a>(
+    text: &str,
+    begin: &str,
+    end: &str,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<String> {
+    let lines: String = paths.map(|path| format!("    \"{path}\",\n")).collect();
+    let missing = |marker: &str| format!("missing the line: {}", marker.trim());
+    let (before, generated) = text.split_once(begin).ok_or_else(|| missing(begin))?;
+    let (_, after) = generated.split_once(end).ok_or_else(|| missing(end))?;
+    Ok(format!("{before}{begin}{lines}{end}{after}"))
 }
 
 // Preserve the recipe's inline tables, shell quoting and multiline arrays.
