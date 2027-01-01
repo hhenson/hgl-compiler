@@ -278,4 +278,3 @@ TEST_CASE("a test that cannot be stopped ends the process at its limit and grace
     CHECK(lines[1].starts_with("failed 0 "));
     CHECK(lines[1].ends_with(" timed out: it was still running after its limit of 50ms"));
 }
-// Probe for #5317: removed before Ready.
