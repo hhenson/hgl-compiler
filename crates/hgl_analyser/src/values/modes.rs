@@ -45,6 +45,9 @@ pub(super) struct Modes {
     relay: Option<Rc<(Location, Type)>>,
     /// In composition, temporal parameters are connections (FN-3).
     graph: bool,
+    /// A generic value argument or a `switch` label: it must be a compile-time
+    /// constant, which is no composition wherever it stands (FN-7, UNIT-13).
+    compile_time: bool,
     /// Value code selecting among all operator candidates (GEN-5, TST-3, UNIT-14).
     value_code: bool,
     /// The statements of a source that can yield (SOURCE-1).
@@ -167,6 +170,8 @@ impl Modes {
         Position(|modes| &mut modes.skipped);
     /// Composition, or outside it (FN-3).
     pub(super) const GRAPH: Position<bool> = Position(|modes| &mut modes.graph);
+    /// An expression that must be a compile-time constant (UNIT-13).
+    pub(super) const COMPILE_TIME: Position<bool> = Position(|modes| &mut modes.compile_time);
     /// Value code, or outside it (GEN-5).
     pub(super) const VALUE_CODE: Position<bool> = Position(|modes| &mut modes.value_code);
     /// Another hook, or none.
@@ -259,6 +264,11 @@ impl Modes {
     /// In composition (FN-3).
     pub(super) fn graph(&self) -> bool {
         self.graph
+    }
+
+    /// In an expression that must be a compile-time constant (UNIT-13).
+    pub(super) fn compile_time(&self) -> bool {
+        self.compile_time
     }
 
     /// In value code that selects among all candidates (GEN-5).

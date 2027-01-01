@@ -141,6 +141,12 @@ test unselected_unequal { assert eval unequal([false], [5], box(), box()) == [5]
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     for (test, reason) in [
         (
             "unselected_zone",

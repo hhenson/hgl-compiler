@@ -91,6 +91,7 @@ pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
 use finite::FiniteDomains;
+pub(in crate::values) use finite::admitted_identities;
 pub(in crate::values) use instances::unmet_reported;
 pub(in crate::values) use instances::{
     Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
@@ -156,13 +157,14 @@ use facts::{
     CategorySubject, category_facts, conjoined_relations, guaranteed_member, implied_terms,
 };
 pub(super) use facts::{EachMemberSet, category_holds, each_member_sets, result_sets};
-pub(super) use holds::{
-    CandidateOption, Condition, GuardFacts, LawAnswer, given_law_unmet, holds, required,
-};
 use holds::{
-    ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered, constraint_constant,
-    constraint_key, declared_value_type, holds_with_packs, law_unknown, queried_parameter,
-    requires_holds,
+    AskedArguments, ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered,
+    constraint_constant, constraint_key, holds_with_packs, law_unknown, queried_parameter,
+    requires_holds, with_open_values,
+};
+pub(super) use holds::{
+    CandidateOption, Condition, GuardFacts, LawAnswer, declared_value_type, given_law_unmet, holds,
+    queried_values, required,
 };
 use named_operators::{
     Read, Requirement, RequirementType, Stating, names_operator, read_requirement, required_calls,
@@ -1637,6 +1639,21 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             }
             for call in clause.operations().filter(|node| node.constraint_call()) {
                 if named_operator(program, &call).is_none() {
+                    // GEN-25: a modifier asks how a candidate takes an
+                    // argument, and a law has no candidate.
+                    if crate::laws::requirement(module, (call.owner, call.body()), call.used)
+                        .is_some()
+                    {
+                        for (_, word) in options::written_marks(&call).flatten() {
+                            diagnostics.emit(crate::local_error(
+                                Category::Constraint,
+                                codes::local::REQUIREMENT_CALLEE,
+                                Location::new(file, word.span),
+                                format!("a law predicate takes no `{}`", word.text),
+                                "GEN-25",
+                            ));
+                        }
+                    }
                     // GEN-16a, GEN-18: a law takes no options, even empty
                     // braces. Keep its argument in the law's value scope.
                     if call.configured()

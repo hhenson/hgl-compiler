@@ -1,0 +1,393 @@
+module demo.cancelled_lists
+
+# eval-run: compiler, 25 tests: one net change of a list that grows, its length among it
+# TIME-7, TYPE-16e, END-3 to END-6, ERR-8. The first three tests and the two of a
+# vacant list are for Core (hgl_core#601, hgl_core#639).
+fn change_tail(step: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 1 { return [10, 20] }
+        if step == 2 {
+            out = delta<list<i64>>(updated: {3: 40})
+            return delta<list<i64>>(size_modified: -2)
+        }
+        if step == 3 {
+            out = delta<list<i64>>(size_modified: -1)
+            return delta<list<i64>>(updated: {1: 20})
+        }
+        if step == 4 {
+            out = delta<list<i64>>(size_modified: -1)
+            return delta<list<i64>>(size_modified: 2)
+        }
+    }
+}
+
+fn tail_publication_time(probe: i64, xs: list<i64>) -> datetime? {
+    when modified(probe) && valid([]) { return last_modified(xs) }
+}
+
+fn after_tail_writes(step: i64) -> datetime? => tail_publication_time(step, change_tail(step))
+
+test a_restored_length_can_leave_a_repeat_a_loss_or_no_change {
+    let t = earliest_start
+    assert eval change_tail(step: [1, 2, 3, 4]) == [
+        [10, 20], _, delta<list<i64>>(updated: {1: 20}), delta<list<i64>>(removed: {1,}),
+    ]
+    assert eval after_tail_writes(step: [1, 2, 3, 4]) == [t, t, t + 2us, t + 3us]
+}
+
+fn count_tail_visits(x: i64, pulse: i64) -> i64 {
+    state visits: i64 = 0
+    when modified(pulse) && valid(pulse) {
+        visits += 1
+        if valid(x) { return visits * 100 + x }
+        return visits * 100
+    }
+}
+
+fn after_tail_pulse(step: i64) -> i64 => map(count_tail_visits, change_tail(step), step)[1]
+
+test restoring_the_length_in_one_evaluation_keeps_the_child {
+    assert eval after_tail_pulse(step: [1, 3, 4, 1]) == [120, 220, 300, 420]
+}
+
+# The same writes with a failure just after each pair. The captured part ends there, and
+# a later input starts a new one with a list of its own (ERR-8), so each pair has its run.
+fn failing_tail(step: i64, d: i64) -> list<i64> {
+    inject out
+    when {
+        if step == 1 { out = [10, 20] }
+        if step == 2 {
+            out = delta<list<i64>>(updated: {3: 40})
+            out = delta<list<i64>>(size_modified: -2)
+        }
+        if step == 3 {
+            out = delta<list<i64>>(size_modified: -1)
+            out = delta<list<i64>>(updated: {1: 20})
+        }
+        if step == 4 {
+            out = delta<list<i64>>(size_modified: -1)
+            out = delta<list<i64>>(size_modified: 2)
+        }
+        if step == 5 {
+            out = delta<list<i64>>(updated: {2: 30})
+            out = delta<list<i64>>(removed: {2,})
+        }
+        if 12 // d == 5 { out = [] }
+    }
+}
+
+fn outcome(xs: list<i64>, e: error) -> str {
+    when valid([]) {
+        if modified(e) {
+            if e.code != "numeric.division_by_zero" { return "other" }
+            if !modified(xs) { return "error only" }
+            if delta_value(xs) == delta<list<i64>>(updated: {1: 20}) { return "error and repeat" }
+            if delta_value(xs) == delta<list<i64>>(removed: {1,}) { return "error and loss" }
+            return "wrong delta"
+        }
+        if !modified(xs) { return "quiet" }
+        return "tick"
+    }
+}
+
+fn observed(step: i64, d: i64) -> str {
+    let p = capture(failing_tail, step, d)
+    return outcome(p.value, p.error)
+}
+
+test a_failure_follows_the_net_change {
+    assert eval observed([1, 2], [3, 0]) == ["tick", "error only"]
+    assert eval observed([1, 3], [3, 0]) == ["tick", "error and repeat"]
+    assert eval observed([1, 4], [3, 0]) == ["tick", "error and loss"]
+}
+test a_failure_after_a_length_alone_comes_alone { assert eval observed([5], [0]) == ["error only"] }
+
+# TYPE-16h: a list with no value keeps its length, and the map over it its children.
+fn vacant(cmd: i64) -> list<i64> {
+    inject out
+    when {
+        if cmd == 1 {
+            out = delta<list<i64>>(updated: {2: 30})
+            out = delta<list<i64>>(removed: {2,})
+        }
+        if cmd == 2 { return delta<list<i64>>() }
+        if cmd == 3 { return delta<list<i64>>(updated: {0: 7}) }
+        if cmd == 4 { return delta<list<i64>>(size_modified: -3) }
+        if cmd == 5 { invalidate(out) }
+        if cmd == 6 {
+            out = delta<list<i64>>(size_modified: 1)
+            out = delta<list<i64>>(size_modified: -1)
+        }
+        if cmd == 7 { out = delta<list<i64>>(size_modified: 2) }
+    }
+}
+fn see(xs: list<i64>) -> str {
+    when valid([]) {
+        if modified(xs) { return "tick" }
+        if valid(xs) { return "held" }
+        return "invalid"
+    }
+}
+fn r_vacant(cmd: i64) -> str => see(vacant(cmd))
+fn on_entry(key: i64, x: i64) -> i64 {
+    when modified(key) && valid(key) { return key }
+}
+fn second_key(cmd: i64) -> i64 => map(on_entry, vacant(cmd))[1]
+
+test a_fresh_list_written_and_emptied_keeps_its_length {
+    assert eval r_vacant([1, 2, 3]) == [_, _, "tick"]
+    assert eval vacant([1, 2, 3]) == [_, _, delta<list<i64>>(updated: {0: 7})]
+}
+# TYPE-16e: a shrink names the positions that it drops, with a value or not.
+test a_vacant_list_shrunk_to_nothing_is_empty {
+    assert eval vacant([1, 4, 4]) == [_, delta<list<i64>>(removed: {0, 1, 2}, size_modified: 0), _]
+}
+test a_list_that_grew_and_shrank_to_nothing_is_empty { assert eval r_vacant([6, 6]) == ["tick", _] }
+test a_clear_takes_the_length_of_a_vacant_list {
+    assert eval vacant([1, 5, 2]) == [_, _, []]
+}
+test a_vacant_position_starts_its_child { assert eval second_key([0, 1, 2, 5, 7]) == [_, 1, _, _, 1] }
+
+fn second_position_count(xs: list<i64>, pulse: i64) -> i64 =>
+    map(count_tail_visits, xs, pulse)[1]
+test a_position_keeps_its_child_while_the_list_has_no_values {
+    assert eval second_position_count(xs: [
+        _, delta<list<i64>>(size_modified: 3), _, [10, 20],
+        delta<list<i64>>(removed: {0, 1}), _, delta<list<i64>>(size_modified: -1), [10, 20],
+    ], pulse: [0, 1, 2, 3, 4, 5, 6, 7]) == [_, 100, 200, 320, 400, 500, _, 120]
+}
+fn second_position_key(xs: list<i64>) -> i64 => map(on_entry, xs)[1]
+test a_vacant_list_position_gets_its_key_on_entry {
+    assert eval second_position_key(xs: [
+        _, delta<list<i64>>(size_modified: 2), _, [10, 20],
+        delta<list<i64>>(removed: {0, 1}), delta<list<i64>>(size_modified: 1), [10, 20],
+    ]) == [_, 1, _, _, _, _, 1]
+}
+
+# TIME-1, TIME-7, END-11: single positions, a whole value, a clear, and what is read.
+struct Pair {
+    a: i64
+    b: i64
+}
+fn rows(cmd: i64) -> list<Pair> {
+    inject out
+    when {
+        if cmd == 1 { out = [Pair(a: 1, b: 2), Pair(a: 3, b: 4)] }
+        if cmd == 2 {
+            out[3].a = 9
+            out[0].b = 5
+            out = delta<list<Pair>>(size_modified: -2)
+            out[0].b = 6
+        }
+        # Dropped, and given again in part: a new one (TYPE-16i).
+        if cmd == 3 {
+            out = delta<list<Pair>>(size_modified: -1)
+            out[1].a = 8
+        }
+        if cmd == 4 {
+            out[0] = Pair(a: 7, b: 7)
+            invalidate(out[1].a)
+            invalidate(out[1].b)
+        }
+    }
+}
+test positions_and_lengths_meet {
+    assert eval rows([1, 2]) == [[Pair(a: 1, b: 2), Pair(a: 3, b: 4)], delta<list<Pair>>(updated: {0: delta<Pair>(b: 6)})]
+}
+test a_position_given_again_in_part_has_lost_the_rest {
+    assert eval rows([1, 3]) ==
+        [[Pair(a: 1, b: 2), Pair(a: 3, b: 4)], delta<list<Pair>>(updated: {1: delta<Pair>(a: 8, removed: {"b",})})]
+}
+test a_position_that_loses_every_field_is_lost {
+    assert eval rows([1, 4]) ==
+        [[Pair(a: 1, b: 2), Pair(a: 3, b: 4)], delta<list<Pair>>(updated: {0: delta<Pair>(a: 7, b: 7)}, removed: {1,})]
+}
+
+fn reads(cmd: i64) -> list<i64> {
+    inject out
+    when {
+        out[1] = cmd
+        if !valid(out[0]) { out[0] = 5 }
+        if len(out) == 2 { out[-1] = cmd + 1 }
+        out = delta<list<i64>>(size_modified: -1)
+        if !valid(out[1]) { out[1] = 3 }
+    }
+}
+test a_handler_reads_the_length_so_far { assert eval reads([1]) == [[5, 3]] }
+
+# A list in a field, in a list and in an entry.
+struct Grown {
+    xs: list<i64>
+    tag: i64
+}
+fn grown(cmd: i64) -> Grown {
+    inject out
+    when {
+        if cmd == 1 {
+            out.xs = delta<list<i64>>(size_modified: 3)
+            out.xs = delta<list<i64>>(updated: {1: 4})
+            out.xs = delta<list<i64>>(removed: {1,})
+            out.tag = 1
+        }
+        if cmd == 2 { out.xs[1] = 5 }
+        if cmd == 3 {
+            out.tag = 2
+            invalidate(out.tag)
+            out.xs = delta<list<i64>>(removed: {1,})
+        }
+        if cmd == 4 { invalidate(out) }
+    }
+}
+test a_sibling_ticks_and_the_length_stays {
+    assert eval grown([1, 2]) == [delta<Grown>(tag: 1), delta<Grown>(xs: delta<list<i64>>(updated: {1: 5}))]
+}
+test a_length_outlives_the_last_value_around_it {
+    assert eval grown([1, 2, 3, 2]) == [
+        delta<Grown>(tag: 1), delta<Grown>(xs: delta<list<i64>>(updated: {1: 5})),
+        _, delta<Grown>(xs: delta<list<i64>>(updated: {1: 5})),
+    ]
+}
+test a_clear_takes_the_length_in_a_field {
+    assert eval grown([1, 4, 2]) ==
+        [delta<Grown>(tag: 1), _, delta<Grown>(xs: delta<list<i64>>(updated: {1: 5}, size_modified: 2))]
+}
+
+fn nested(cmd: i64) -> list<list<i64>> {
+    inject out
+    when {
+        if cmd == 1 { out = [[1, 2], []] }
+        if cmd == 2 {
+            out = delta<list<list<i64>>>(size_modified: -1)
+            out[1] = []
+        }
+        if cmd == 3 {
+            out[0][3] = 9
+            out[0] = delta<list<i64>>(size_modified: -2)
+            out[2][0] = 1
+            out = delta<list<list<i64>>>(size_modified: 2)
+        }
+    }
+}
+test an_empty_position_given_back_is_quiet { assert eval nested([1, 2, 3]) == [[[1, 2], []], _, _] }
+
+fn book(cmd: i64, at: i64) -> dict<str, list<i64>> {
+    inject out
+    when {
+        if cmd == 1 { out = {"k": [1, 2]} }
+        if cmd == 2 {
+            out["k"][3] = 7
+            out["k"] = delta<list<i64>>(size_modified: -2)
+        }
+        if cmd == 3 {
+            out = delta<dict<str, list<i64>>>(removed: {"k",})
+            out["k"][0] = 9
+        }
+        # ERR-8, TYPE-16f: the delta names a position outside the length that it gives.
+        if cmd == 4 {
+            out["k"][0] = 8
+            out = delta<dict<str, list<i64>>>(updated: {
+                "k": delta<list<i64>>(updated: {at: 6}, size_modified: -1),
+                "a": delta<list<i64>>(updated: {0: 1}),
+            })
+        }
+    }
+}
+test a_list_in_an_entry {
+    assert eval book([1, 2, 3], [0]) == [
+        {"k": [1, 2]}, _,
+        delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: 9}, removed: {1,}, size_modified: 1)}),
+    ]
+}
+fn kept_book(cmd: i64, at: i64) -> dict<str, list<i64>> => capture(book, cmd, at).value
+test a_failed_write_of_a_list_leaves_the_ones_before {
+    assert eval kept_book([1, 4], [1]) ==
+        [{"k": [1, 2]}, delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: 8})})]
+}
+
+# TIME-1, TIME-7: a position of a list in an entry is read alone, with the writes so far,
+# while the one before it has no value.
+fn position_read(x: i64) -> dict<str, list<i64>> {
+    inject out
+    when {
+        out["c"][1] = 99
+        out["c"][1] = x
+        if valid(out["c"][1]) && !valid(out["c"][0]) { out["d"][0] = out["c"][1] + 1 }
+    }
+}
+test a_handler_reads_a_position_in_an_entry {
+    assert eval position_read([1, 2]) == [
+        delta<dict<str, list<i64>>>(updated: {
+            "c": delta<list<i64>>(updated: {1: 1}, size_modified: 2),
+            "d": delta<list<i64>>(updated: {0: 2}, size_modified: 1),
+        }),
+        delta<dict<str, list<i64>>>(updated: {
+            "c": delta<list<i64>>(updated: {1: 2}), "d": delta<list<i64>>(updated: {0: 3}),
+        }),
+    ]
+}
+
+# TIME-7: two deltas of an entry whose field is a dictionary of lists that grow.
+struct Desk {
+    levels: dict<str, list<i64>>
+    tag: i64
+}
+fn desks(x: i64) -> dict<str, Desk> {
+    inject out
+    when {
+        out = delta<dict<str, Desk>>(updated: {
+            "d": delta<Desk>(levels: delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: 99})})),
+        })
+        out = delta<dict<str, Desk>>(updated: {
+            "d": delta<Desk>(
+                levels: delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: x})}), tag: x,
+            ),
+        })
+    }
+}
+test a_dictionary_of_lists_in_an_entry_takes_two_deltas {
+    assert eval desks([1, 2]) == [
+        delta<dict<str, Desk>>(updated: {
+            "d": delta<Desk>(
+                levels: delta<dict<str, list<i64>>>(updated: {
+                    "k": delta<list<i64>>(updated: {0: 1}, size_modified: 1),
+                }),
+                tag: 1,
+            ),
+        }),
+        delta<dict<str, Desk>>(updated: {
+            "d": delta<Desk>(
+                levels: delta<dict<str, list<i64>>>(updated: {"k": delta<list<i64>>(updated: {0: 2})}), tag: 2,
+            ),
+        }),
+    ]
+}
+
+# END-11: a position that the list has not is no place to clear, so the list stays unset.
+fn clears_missing(x: i64) -> list<i64> {
+    inject out
+    when {
+        invalidate(out[5])
+        invalidate(out[6])
+        if valid(out) { out[0] = x }
+    }
+}
+test clearing_missing_positions_leaves_a_list_unset { assert eval clears_missing([1, 2]) == [_, _] }
+
+# END-7, TIME-9: the entry "a" has a length and no value, so not every entry is valid.
+fn beside_vacant(cmd: i64) -> dict<str, list<i64>> {
+    inject out
+    when {
+        if cmd == 1 {
+            out["a"][1] = 5
+            out["a"] = delta<list<i64>>(removed: {1,})
+        }
+        if cmd == 2 {
+            out["b"][0] = 1
+            if all_valid(out) { out["b"][1] = 2 }
+        }
+    }
+}
+fn count_held(xs: list<i64>) -> i64 => len(xs)
+fn beside_count(cmd: i64) -> i64 => count_held(beside_vacant(cmd)["b"])
+test a_vacant_entry_held_before_is_not_valid { assert eval beside_count([1, 2]) == [_, 1] }

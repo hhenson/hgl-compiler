@@ -1,5 +1,5 @@
-//! The evaluation of a node whose result has parts: a struct, a tuple, a fixed
-//! list, or a nullable of one of these or of a collection (TIME-7, END-5). Part
+//! The evaluation of a node whose result has parts: a struct, a tuple, a list, or a
+//! nullable of one of these or of a collection (TIME-7, END-5). Part
 //! of the transpiler, the last stage.
 //!
 //! | HGL | C++ |
@@ -10,39 +10,20 @@
 //! hgraph's views take (`hglrt/part_writes.h`). A node that writes once has none
 //! and publishes at the write. The design is in `docs/design/delta-builder.md`.
 //!
-//! [`holds_writes`] says which results an evaluation can hold, a dictionary whose
-//! entries have parts among them, whose evaluation is the `keyed` family's.
+//! A dictionary whose entries have parts is the `keyed` family's, and a window that is
+//! the whole result the `windows` family's.
 
-use hgl_analyser::{Program, Type};
+use hgl_analyser::Type;
 use hgl_lower::nodes::When;
-use hgl_lower::types::{fixed_list_size, has_members};
+use hgl_lower::types::has_members;
 
 use super::Emitter;
 use super::forms::Family;
-use super::nullables::holds_part;
 use super::structs::has_parts;
 
 /// The family of the evaluations of results with parts. It writes nothing else of
 /// them: their forms are the `structs`, `lists` and `nullables` families'.
 pub(super) struct Parts;
-
-/// True where one evaluation can hold its writes of a result of `ty` and give
-/// hgraph their net change (TIME-7). A growing list, a window, and what has one
-/// in it at any depth, still publish each write as it is made (#2026, A4). Any
-/// other part is one endpoint, a distinct delta among them (TYPE-16b), or has
-/// parts or keys of its own.
-pub(super) fn holds_writes(program: &Program, ty: &Type) -> bool {
-    !holds_part(
-        program,
-        ty,
-        &|part| match part {
-            Type::RollingWindow { .. } => true,
-            Type::List { size, .. } => fixed_list_size(size.as_ref()).is_none(),
-            _ => false,
-        },
-        &mut Vec::new(),
-    )
-}
 
 impl Family for Parts {
     // TIME-7, END-5: one net change, given when the handlers have ended, before a
@@ -56,10 +37,10 @@ impl Family for Parts {
     ) -> Option<String> {
         let parted = match ty {
             Type::Nullable(inner) => has_members(inner),
-            Type::List { size, .. } => fixed_list_size(size.as_ref()).is_some(),
+            Type::List { .. } => true,
             _ => has_parts(emitter, ty),
         };
-        (parted && holds_writes(emitter.program, ty)).then_some(())?;
+        parted.then_some(())?;
         emitter
             .temporal
             .as_ref()?

@@ -6,6 +6,7 @@ use super::packs::CandidateCall;
 use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
+use crate::values::requirements::LawAnswer;
 use crate::values::unification::{
     incomplete, infer_candidate_result, infer_keeping_whole_packs, infer_place_with_parts,
     infer_with_parts, mentions_any,
@@ -405,18 +406,22 @@ impl<'a> Typer<'a> {
     }
 
     /// True when `part` of the `requires` of `callee` is false whatever
-    /// its quantifiers come to, each being left untold (GEN-15).
+    /// its quantifiers come to, each being left untold (GEN-15). `value_types`
+    /// is that of [`Typer::condition_part_with_reads`].
     pub(in crate::values) fn condition_refuses(
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
-        laws: &[(crate::body::Site, Option<bool>)],
+        (laws, value_types): (&[LawAnswer], &[(usize, Type)]),
         part: &SourceUse,
     ) -> bool {
         let part = part.condition_term();
         // A part with no quantifier is judged as it is written.
         if part.operations().all(|node| node.quantifier().is_none()) {
-            return self.condition_part_holds(callee, generics, (laws, &[]), &part) == Some(false);
+            let facts = (laws, &[][..]);
+            let types = (None, value_types);
+            return self.condition_part_with_reads(callee, generics, facts, &part, types)
+                == Some(false);
         }
         let both = match part.predicate() {
             Some(Predicate::And) => true,
@@ -429,9 +434,9 @@ impl<'a> Typer<'a> {
             .filter_map(|slot| part.operand(slot));
         // A conjunction is refused by either side, a disjunction by both.
         if both {
-            sides.any(|side| self.condition_refuses(callee, generics, laws, &side))
+            sides.any(|side| self.condition_refuses(callee, generics, (laws, value_types), &side))
         } else {
-            sides.all(|side| self.condition_refuses(callee, generics, laws, &side))
+            sides.all(|side| self.condition_refuses(callee, generics, (laws, value_types), &side))
         }
     }
 }

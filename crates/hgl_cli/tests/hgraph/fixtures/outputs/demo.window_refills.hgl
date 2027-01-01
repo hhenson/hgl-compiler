@@ -1,0 +1,67 @@
+module demo.window_refills
+
+# eval-run: compiler, 12 tests: a dropped window that is filled again on both exits
+# ERR-8, TYPE-16: a window dropped and filled again before a failure.
+# At 3us 30 starts a new part, whose window takes the place of the one held, with its exits.
+fn prices(x: i64, kind: i64, d: i64) -> list<rolling_window<i64, 2us, 0s>> {
+    inject out
+    when {
+        if x == 20 {
+            if kind == 1 { out = delta<list<rolling_window<i64, 2us, 0s>>>(size_modified: -1) }
+            if kind == 2 { out = delta<list<rolling_window<i64, 2us, 0s>>>(removed: {0,}) }
+            out = delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: 20})
+            if 12 // d == 1 { return delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: 99}) }
+        } else {
+            return delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: x})
+        }
+    }
+}
+
+fn report(xs: list<rolling_window<i64, 2us, 0s>>, e: error) -> str {
+    when valid([]) {
+        if modified(e) {
+            if e.code != "numeric.division_by_zero" { return "other" }
+            if !modified(xs) { return "error only" }
+            if delta_value(xs) == delta<list<rolling_window<i64, 2us, 0s>>>(updated: {0: 20}) { return "refill" }
+            return "wrong delta"
+        }
+        if modified(xs) { return "ok" }
+        return "quiet"
+    }
+}
+
+fn values(w: rolling_window<i64, 2us, 0s>) -> list<i64> {
+    when valid([]) {
+        if all_valid(w) { return w }
+        return []
+    }
+}
+
+fn events(w: rolling_window<i64, 2us, 0s>) -> tuple<i64?, i64?> {
+    when valid(w) {
+        let arrived: i64? = delta_value(w)
+        let expired: result<i64, error> = removed_value(w)
+        if is_ok(expired) { return (arrived, expired.value) }
+        return (arrived, null)
+    }
+}
+
+fn pair(x: i64, k: i64, d: i64) -> str {
+    let p = capture(prices, x, k, d)
+    return report(p.value, p.error)
+}
+fn held(x: i64, k: i64, d: i64) -> list<i64> => values(capture(prices, x, k, d).value[0])
+fn seen(x: i64, k: i64, d: i64) -> tuple<i64?, i64?> => events(capture(prices, x, k, d).value[0])
+
+test append_error { assert eval pair([10, 20], [0], [0]) == ["ok", "refill", _, "ok", "ok"] }
+test shrink_error { assert eval pair([10, 20], [1], [0]) == ["ok", "refill", _, _, "ok"] }
+test remove_error { assert eval pair([10, 20], [2], [0]) == ["ok", "refill", _, _, "ok"] }
+test append_live { assert eval held([10, 20], [0], [0]) == [[10], [10, 20], _, [20], []] }
+test shrink_live { assert eval held([10, 20], [1], [0]) == [[10], [20], _, _, []] }
+test remove_live { assert eval held([10, 20], [2], [0]) == [[10], [20], _, _, []] }
+test append_next { assert eval seen([10, 20, _, 30], [0], [0]) == [(null, null), (20, null), _, (30, null), _, _, (null, 30)] }
+test shrink_next { assert eval seen([10, 20, _, 30], [1], [0]) == [(null, null), (20, null), _, (30, null), _, _, (null, 30)] }
+test remove_next { assert eval seen([10, 20, _, 30], [2], [0]) == [(null, null), (20, null), _, (30, null), _, _, (null, 30)] }
+test append_success { assert eval held([10, 20], [0], [3]) == [[10], [10, 20], _, [20], []] }
+test shrink_success { assert eval held([10, 20], [1], [3]) == [[10], [20], _, _, []] }
+test remove_success { assert eval held([10, 20], [2], [3]) == [[10], [20], _, _, []] }

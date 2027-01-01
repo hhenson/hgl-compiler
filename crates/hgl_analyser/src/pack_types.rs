@@ -17,6 +17,26 @@ use crate::types::{
     Parameter, Signature, Type,
 };
 
+/// GEN-17a: whether the positions in `keys` count the names before them, as
+/// those of inputs that a function type does not name do. Only for a pack
+/// that values or a tuple captured, which has no record of its reflection:
+/// the keys `a, 1` prove it, and `0` after a name that was taken does not.
+fn counts_names(keys: &[PackKey]) -> bool {
+    keys.iter()
+        .enumerate()
+        .skip_while(|(_, key)| matches!(key, PackKey::Position(_)))
+        .any(|(index, key)| *key == PackKey::Position(index))
+}
+
+/// The position after the last one in `keys`, 0 where all are names.
+fn next_position(keys: &[PackKey]) -> usize {
+    let positions = keys.iter().filter_map(|key| match key {
+        PackKey::Position(position) => Some(position + 1),
+        PackKey::Name(_) => None,
+    });
+    positions.max().unwrap_or(0)
+}
+
 /// Generic type packs read in the scope of one specialization.
 pub(crate) struct PackTypes<'p> {
     packs: Vec<(Location, &'p TypePackArgument)>,
@@ -157,18 +177,44 @@ impl<'p> PackTypes<'p> {
             if let (Some(receiving), Some(original)) = (&mut pack.reflected, &given.reflected) {
                 // The original fixed inputs and the reflected suffix are
                 // one sequence. GEN-17 takes the suffix left by this template.
-                let mut inputs = original.prefix.iter().cloned().chain(
-                    given
-                        .keys
-                        .iter()
-                        .cloned()
-                        .zip(given.types.iter().cloned())
-                        .map(|(key, ty)| (Some(key), ty)),
-                );
+                // GEN-17a: number what is left as a direct reflection does,
+                // after the fixed inputs are taken. An input with no name
+                // has its place among all that are left. An entry of the
+                // function's own pack has its place among those entries.
+                let by_place = original.numbered_by_place;
+                let suffix = given.keys.iter().map(|key| match key {
+                    PackKey::Position(_) if by_place => None,
+                    key => Some(key.clone()),
+                });
+                let mut inputs = (original.prefix.iter().cloned())
+                    .chain(suffix.zip(given.types.iter().cloned()));
+                receiving.numbered_by_place = by_place;
                 receiving.prefix = inputs.by_ref().take(receiving.fixed).collect();
-                (pack.keys, pack.types) = inputs.filter_map(|(key, ty)| Some((key?, ty))).unzip();
+                let mut entries = 0;
+                (pack.keys, pack.types) = inputs
+                    .enumerate()
+                    .map(|(place, (key, ty))| {
+                        let key = match key {
+                            Some(name @ PackKey::Name(_)) => name,
+                            _ if by_place => PackKey::Position(place),
+                            _ => {
+                                entries += 1;
+                                PackKey::Position(entries - 1)
+                            }
+                        };
+                        (key, ty)
+                    })
+                    .unzip();
             } else {
-                pack.keys.extend(given.keys.iter().cloned());
+                if let Some(receiving) = &mut pack.reflected {
+                    receiving.numbered_by_place |= counts_names(&given.keys);
+                }
+                // GEN-17a: two entries never have one position.
+                let before = next_position(&pack.keys);
+                pack.keys.extend(given.keys.iter().map(|key| match key {
+                    PackKey::Position(position) => PackKey::Position(position + before),
+                    name @ PackKey::Name(_) => name.clone(),
+                }));
                 pack.types.extend(given.types.iter().cloned());
             }
             pack.forwarded_from = given.forwarded_from;
