@@ -44,6 +44,8 @@ test scoped {
     assert flag<((1, Marker.ready) == (1, Marker.ready))>()
     assert ("a", "c") == ("b", "d")
     assert flag<(("a", "c") == ("b", "d"))>()
+    assert flag<(("a", null) == ("b", null))>()
+    assert flag<([("a", null)] == [("b", null)])>()
 
     assert Tone.dark < Tone.dark
     assert flag<(Tone.dark < Tone.dark)>()

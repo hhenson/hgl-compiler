@@ -2450,13 +2450,79 @@ pub(crate) fn for_each_part(ty: &mut Type, visit: &mut dyn FnMut(TypePart<'_>)) 
     }
 }
 
+/// What a match may bind of the generic parameters it meets (GEN-2b). The
+/// default lets it bind each.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MayBind<'a> {
+    /// The parameters that this match may not bind: an earlier argument has
+    /// the first word on each, once its type settles (GEN-2, GEN-12).
+    pub(crate) withheld: &'a [Location],
+    /// The parameters whose names say nothing. A constant that names one is
+    /// an echo of the place it was read in, and binds nothing (GEN-2, GEN-7).
+    pub(crate) unsaid: &'a [Location],
+}
+
+/// The bindings of one match, while it is made.
+pub(crate) struct Finding<'f> {
+    /// What is known of each generic parameter.
+    entries: &'f mut [Option<Argument>],
+    /// What this match may add to it.
+    may: MayBind<'f>,
+    /// The width of each pack that was captured and may not be bound, by its
+    /// position. It still says where the other types of a tuple stand (GEN-10).
+    widths: Vec<(usize, usize)>,
+}
+
+impl<'f> Finding<'f> {
+    /// Starts from `entries`. Of those, the match changes only the open ones.
+    pub(crate) fn new(entries: &'f mut [Option<Argument>], may: MayBind<'f>) -> Self {
+        Finding {
+            entries,
+            may,
+            widths: Vec::new(),
+        }
+    }
+
+    /// How many types the pack at `index` has, where that is known.
+    fn width(&self, index: usize) -> Option<usize> {
+        if let Some(Argument::Type(Type::Tuple(types))) = &self.entries[index] {
+            return Some(types.len());
+        }
+        let mut captured = self.widths.iter();
+        captured
+            .find(|(pack, _)| *pack == index)
+            .map(|(_, width)| *width)
+    }
+
+    /// Binds the parameter at `index`, where it is open and this match may.
+    fn bind(&mut self, index: usize, argument: Argument, generics: &[GenericParameter]) {
+        if self.entries[index].is_some() {
+            return;
+        }
+        if self.may.withheld.contains(&generics[index].at) {
+            if let Argument::Type(Type::Tuple(types)) = &argument
+                && matches!(generics[index].kind, GenericKind::Pack { .. })
+                && self.width(index).is_none()
+            {
+                self.widths.push((index, types.len()));
+            }
+            return;
+        }
+        let echo = matches!(&argument, Argument::Constant(constant)
+            if constant.value.names_one_of(self.may.unsaid));
+        if !echo {
+            self.entries[index] = Some(argument);
+        }
+    }
+}
+
 /// Visit matching positions without letting an ordinary occurrence
 /// bind the parameter before its collection key (GEN-2b.8).
 pub(crate) fn collect_key_bindings(
     pattern: &Type,
     actual: &Type,
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
     in_key: bool,
 ) {
     match (pattern, actual) {
@@ -2526,7 +2592,9 @@ pub(crate) fn collect_key_bindings(
             collect_key_bindings(item, value, generics, found, false)
         }
         (Type::Parameter { .. }, _) if in_key => {
-            infer_with_parts(pattern, actual, generics, found, &mut |_, _| {})
+            let mut ignored = |_: Location, _: &Type| {};
+            let notes = &mut InferenceNotes::Partial(&mut ignored);
+            infer_noting(pattern, actual, generics, found, notes);
         }
         _ => {}
     }
@@ -2581,10 +2649,35 @@ pub(crate) fn infer(
     generics: &[GenericParameter],
     found: &mut [Option<Argument>],
 ) {
+    infer_allowed(pattern, actual, generics, MayBind::default(), found);
+}
+
+/// [`infer`], where the match binds only what `may` lets it. What it may
+/// not bind stays open in `found`.
+pub(crate) fn infer_allowed(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    may: MayBind<'_>,
+    found: &mut [Option<Argument>],
+) {
+    infer_keys_first(pattern, actual, generics, &mut Finding::new(found, may));
+}
+
+/// Matches the keys of collections, whose parts a plain occurrence lacks,
+/// before the whole type (GEN-2b.8).
+fn infer_keys_first(
+    pattern: &Type,
+    actual: &Type,
+    generics: &[GenericParameter],
+    found: &mut Finding<'_>,
+) {
     if actual.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
         collect_key_bindings(pattern, actual, generics, found, false);
     }
-    infer_with_parts(pattern, actual, generics, found, &mut |_, _| {});
+    let mut ignored = |_: Location, _: &Type| {};
+    let notes = &mut InferenceNotes::Partial(&mut ignored);
+    infer_noting(pattern, actual, generics, found, notes);
 }
 
 /// GEN-2, FN-17d: a partial type never decides an argument. A callback
@@ -2602,7 +2695,7 @@ pub(crate) fn infer_with_parts(
         pattern,
         actual,
         generics,
-        found,
+        &mut Finding::new(found, MayBind::default()),
         &mut InferenceNotes::Partial(partial),
     );
 }
@@ -2621,7 +2714,7 @@ pub(crate) fn infer_type_occurrences(
         pattern,
         actual,
         generics,
-        found,
+        &mut Finding::new(found, MayBind::default()),
         &mut InferenceNotes::Complete(visit),
     );
 }
@@ -2637,7 +2730,7 @@ fn infer_noting(
     pattern: &Type,
     actual: &Type,
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
     notes: &mut InferenceNotes<'_>,
 ) {
     match (pattern, actual) {
@@ -2898,14 +2991,11 @@ fn infer_tuple(
     patterns: &[Type],
     actuals: &[Type],
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
     notes: &mut InferenceNotes<'_>,
 ) {
     let pack = |ty: &Type| expanded_pack(ty, generics);
-    let width = |index| match &found[index] {
-        Some(Argument::Type(Type::Tuple(types))) => Some(types.len()),
-        _ => None,
-    };
+    let width = |index| found.width(index);
     let count = match tuple_split(patterns, actuals.len(), pack, width) {
         TupleSplit::Known => 0,
         TupleSplit::Inferred { width, .. } => width,
@@ -2914,10 +3004,7 @@ fn infer_tuple(
     let mut position = 0;
     for pattern in patterns {
         if let Some(index) = pack(pattern) {
-            let length = match &found[index] {
-                Some(Argument::Type(Type::Tuple(types))) => types.len(),
-                _ => count,
-            };
+            let length = found.width(index).unwrap_or(count);
             let Some(types) = actuals.get(position..position + length) else {
                 return;
             };
@@ -2958,9 +3045,7 @@ fn infer_tuple(
                 if let InferenceNotes::Partial(note) = notes {
                     note(generics[index].at, &tuple);
                 }
-                if found[index].is_none() {
-                    found[index] = Some(Argument::Type(tuple));
-                }
+                found.bind(index, Argument::Type(tuple), generics);
             }
             position += length;
         } else {
@@ -2983,7 +3068,7 @@ fn infer_each(
     actual: &Type,
     (pack, length): (usize, usize),
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
     notes: &mut InferenceNotes<'_>,
 ) -> Option<Type> {
     // GEN-30, condition 2: an expansion of the pack written inside its
@@ -2994,19 +3079,32 @@ fn infer_each(
     let pattern = with_inner_expansions(pattern, generics[pack].at, &vec![Type::Unknown; length])?;
     let mut each = generics.to_vec();
     each[pack].kind = GenericKind::Type;
-    let mut local = found.to_vec();
-    local[pack] = None;
+    let mut entries = found.entries.to_vec();
+    entries[pack] = None;
+    // In the pattern the pack is one type, which this match is made to find.
+    let withheld: Vec<Location> = (found.may.withheld.iter().copied())
+        .filter(|at| *at != generics[pack].at)
+        .collect();
+    let mut local = Finding {
+        entries: &mut entries,
+        may: MayBind {
+            withheld: &withheld,
+            ..found.may
+        },
+        widths: found.widths.clone(),
+    };
     // GEN-31: the expansion's local bindings stay local, but each
     // occurrence of another type parameter can still supply a parent.
     match notes {
         InferenceNotes::Complete(_) => infer_noting(&pattern, actual, &each, &mut local, notes),
-        InferenceNotes::Partial(_) => infer(&pattern, actual, &each, &mut local),
+        InferenceNotes::Partial(_) => infer_keys_first(&pattern, actual, &each, &mut local),
     }
-    let element = match local[pack].take() {
+    found.widths = local.widths;
+    let element = match entries[pack].take() {
         Some(Argument::Type(ty)) => Some(ty),
         _ => None,
     };
-    for (slot, value) in found.iter_mut().zip(local) {
+    for (slot, value) in found.entries.iter_mut().zip(entries) {
         if slot.is_none() {
             *slot = value;
         }
@@ -3030,7 +3128,7 @@ fn infer_value(
     pattern: &ConstantValue,
     actual: &Constant,
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
 ) {
     if matches!(pattern, ConstantValue::BoxRead(true, _))
         && matches!(actual.value, ConstantValue::Null)
@@ -3075,24 +3173,18 @@ fn infer_constant(
     pattern: &Constant,
     actual: &Constant,
     generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
+    found: &mut Finding<'_>,
 ) {
     infer_value(&pattern.value, actual, generics, found);
 }
 
 /// Record the first complete binding at this parameter (GEN-2).
-fn find(
-    at: Location,
-    argument: Argument,
-    generics: &[GenericParameter],
-    found: &mut [Option<Argument>],
-) {
+fn find(at: Location, argument: Argument, generics: &[GenericParameter], found: &mut Finding<'_>) {
     let position = generics.iter().position(|generic| generic.at == at);
     if let Some(position) = position
-        && found[position].is_none()
         && (!matches!(argument, Argument::NoResult) || generics[position].result_only)
     {
-        found[position] = Some(argument);
+        found.bind(position, argument, generics);
     }
 }
 
@@ -3481,6 +3573,145 @@ mod tests {
             element: Box::new(Type::Scalar(Scalar::I64)),
             size: Some(constant(size)),
         }
+    }
+
+    /// The generic parameter that `value` names, declared as `kind`.
+    fn declared(value: &ConstantValue, kind: GenericKind) -> GenericParameter {
+        let ConstantValue::Parameter { at, name } = value else {
+            panic!("{value:?} names no parameter");
+        };
+        GenericParameter {
+            name: name.clone(),
+            at: *at,
+            kind,
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        }
+    }
+
+    /// The type that names `generic`.
+    fn named(generic: &GenericParameter) -> Type {
+        Type::Parameter {
+            at: generic.at,
+            name: generic.name.clone(),
+        }
+    }
+
+    /// GEN-1: a result-only parameter can still turn out to give no result while
+    /// its argument is unsolved, and no longer once that is a type.
+    #[test]
+    fn an_unsolved_result_can_still_be_none() {
+        let result = declared(&parameter("t", 0), GenericKind::Type);
+        let function = |result| crate::types::FunctionType {
+            value: true,
+            parameters: Vec::new(),
+            named_pack: None,
+            result: Some(result),
+            result_admits_none: true,
+            reference: false,
+        };
+        let admits_none = |result: Type, map: &[(Location, &Argument)]| {
+            let template = Type::Function(Box::new(function(result)));
+            match substitute_with_members(&template, map, &|_, _, _| None, 1) {
+                Type::Function(function) => function.result_admits_none,
+                other => panic!("{other:?} is no function"),
+            }
+        };
+        for unsolved in [Type::Unknown, Type::Hole] {
+            assert!(admits_none(unsolved.clone(), &[]), "{unsolved:?}");
+            let argument = Argument::Type(unsolved);
+            assert!(
+                admits_none(named(&result), &[(result.at, &argument)]),
+                "{argument:?}"
+            );
+        }
+        let known = Argument::Type(Type::Scalar(Scalar::I64));
+        assert!(!admits_none(named(&result), &[(result.at, &known)]));
+    }
+
+    /// GEN-2, GEN-12: a match leaves open what an earlier argument is still to
+    /// decide, and binds what stands beside it.
+    #[test]
+    fn a_match_binds_only_the_parameters_it_may() {
+        let generics = [
+            declared(&parameter("t", 0), GenericKind::Type),
+            declared(&parameter("u", 2), GenericKind::Type),
+        ];
+        let pattern = Type::Tuple(generics.iter().map(named).collect());
+        let (whole, flag) = (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::Bool));
+        let actual = Type::Tuple(vec![whole.clone(), flag.clone()]);
+        let withheld = [generics[0].at];
+        let may = MayBind {
+            withheld: &withheld,
+            unsaid: &[],
+        };
+        let mut found = vec![None; 2];
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
+        assert_eq!(found, [None, Some(Argument::Type(flag.clone()))]);
+
+        // What is bound already stays as it is.
+        let mut found = vec![Some(Argument::Type(flag.clone())), None];
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
+        let flag = Some(Argument::Type(flag));
+        assert_eq!(found, [flag.clone(), flag]);
+    }
+
+    /// GEN-2, GEN-10: the width of a pack that a match may not bind still says
+    /// where the types of another pack start.
+    #[test]
+    fn a_withheld_pack_still_divides_a_tuple() {
+        let pack = || GenericKind::Pack {
+            minimum: 0,
+            maximum: None,
+        };
+        let generics = [
+            declared(&parameter("ts", 0), pack()),
+            declared(&parameter("us", 2), pack()),
+        ];
+        let [first, second] = generics.each_ref().map(named);
+        let pattern = Type::Tuple(vec![
+            Type::Tuple(vec![first.clone()]),
+            Type::Tuple(vec![first, second]),
+        ]);
+        let (whole, flag) = (Type::Scalar(Scalar::I64), Type::Scalar(Scalar::Bool));
+        let actual = Type::Tuple(vec![
+            Type::Tuple(vec![whole.clone()]),
+            Type::Tuple(vec![whole, flag.clone()]),
+        ]);
+        let withheld = [generics[0].at];
+        let may = MayBind {
+            withheld: &withheld,
+            unsaid: &[],
+        };
+        let mut found = vec![None; 2];
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
+        let rest = Argument::Type(Type::Tuple(vec![flag]));
+        assert_eq!(found, [None, Some(rest)]);
+    }
+
+    /// GEN-2, GEN-7: a size that names the callee's own parameter is an echo
+    /// of a provisional place. One of the caller's is evidence.
+    #[test]
+    fn a_size_that_echoes_the_callee_binds_nothing() {
+        let (n, m) = (parameter("n", 0), parameter("m", 2));
+        let generics = [declared(&n, GenericKind::Value(Type::Scalar(Scalar::I64)))];
+        let unsaid = [generics[0].at];
+        let may = MayBind {
+            withheld: &[],
+            unsaid: &unsaid,
+        };
+        let pattern = sized(n.clone());
+        let mut found = vec![None];
+        infer_allowed(&pattern, &sized(n.clone()), &generics, may, &mut found);
+        assert_eq!(found, [None]);
+
+        // The echo does not use up the match: what follows it still binds.
+        let pattern = Type::Tuple(vec![pattern.clone(), pattern]);
+        let actual = Type::Tuple(vec![sized(n), sized(m.clone())]);
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
+        assert_eq!(found, [Some(Argument::Constant(constant(m)))]);
     }
 
     /// GEN-7, D1 and TYPE-18: a rule reaches the constants of a type held as

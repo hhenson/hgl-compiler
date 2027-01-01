@@ -2291,6 +2291,19 @@ fn is_unresolved_generic(generic: &GenericParameter, argument: &Argument) -> boo
     }
 }
 
+/// The type that `argument` gives the parameter `generic`: the parameter itself
+/// while the type is not known. `None` for a constant or a pack.
+fn argument_type(generic: &GenericParameter, argument: &Argument) -> Option<Type> {
+    match argument {
+        Argument::Type(Type::Unknown | Type::Hole) => Some(Type::Parameter {
+            name: generic.name.clone(),
+            at: generic.at,
+        }),
+        Argument::Type(ty) => Some(ty.clone()),
+        _ => None,
+    }
+}
+
 fn argument_mentions(argument: &Argument, targets: &[Location]) -> bool {
     match argument {
         Argument::Type(ty) => mentions(ty, targets),
@@ -2640,14 +2653,7 @@ impl<'a> DomainContext<'a> {
 
     fn written_type(&self, node: &SourceUse) -> Option<Type> {
         if let Some(index) = self.generic_index(node) {
-            return match &self.arguments[index] {
-                Argument::Type(ty) if !matches!(ty, Type::Unknown | Type::Hole) => Some(ty.clone()),
-                Argument::Type(Type::Unknown | Type::Hole) => Some(Type::Parameter {
-                    name: self.public.generics[index].name.clone(),
-                    at: self.public.generics[index].at,
-                }),
-                _ => None,
-            };
+            return argument_type(&self.public.generics[index], &self.arguments[index]);
         }
         let read = self.typer.env.program.written_of(node.owner, node.used)?;
         let ty = substitute_within(&read.ty, &self.resolved_map);
@@ -3068,4 +3074,38 @@ fn next_witness_generic_choices(
     }
 
     fallback.map(|(index, choices, _)| (index, choices))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Scalar;
+    use hgl_source::{SourceMap, Span};
+
+    /// A parameter whose type is still to be inferred is read as itself, as one
+    /// whose type was reported is.
+    #[test]
+    fn an_unsolved_argument_is_read_as_its_parameter() {
+        let file = SourceMap::new().add("m.hgl", "T").unwrap();
+        let generic = GenericParameter {
+            name: "T".into(),
+            at: Location::new(file, Span::new(0, 1)),
+            kind: GenericKind::Type,
+            inferred_list_size: false,
+            stated_types: None,
+            result_only: false,
+            keyed_by_name: false,
+        };
+        let own = Type::Parameter {
+            name: "T".into(),
+            at: generic.at,
+        };
+        for unsolved in [Type::Unknown, Type::Hole] {
+            let read = argument_type(&generic, &Argument::Type(unsolved));
+            assert_eq!(read, Some(own.clone()));
+        }
+        let known = Type::Scalar(Scalar::I64);
+        let read = argument_type(&generic, &Argument::Type(known.clone()));
+        assert_eq!(read, Some(known));
+    }
 }

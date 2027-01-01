@@ -22,7 +22,7 @@ use hgl_source::FileId;
 use crate::TestCandidateScope;
 use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
-    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Policy, Primitive, Role,
+    Binder, CoreName, Head, Input, Literal, Match, NameKey, Operand, Policy, Primitive, Role,
     TypeConstructor,
 };
 use crate::body::walk;
@@ -236,6 +236,20 @@ pub(super) fn may_compare(
     operands: [&Type; 2],
     candidates: &Candidates,
 ) -> bool {
+    candidate_takes(program, equality, candidates, &|side, of, used| {
+        written_type(program, of, used).is_none_or(|taken| may_take(taken.shape, operands[side]))
+    })
+}
+
+/// Whether one of the `candidates` declared outside core that a plain `a <=> b`
+/// may call, or a plain `a == b` for an `equality`, takes the two operands.
+/// `takes` says it of one of them, by its side and the type written for it.
+fn candidate_takes(
+    program: &Program,
+    equality: bool,
+    candidates: &Candidates,
+    takes: &dyn Fn(usize, (OwnerId, &OwnerBody), Use) -> bool,
+) -> bool {
     let name = match equality {
         // `ne_` and `eq_`, and `compare_` beside them.
         true => BinaryOperator::NotEqual,
@@ -251,17 +265,84 @@ pub(super) fn may_compare(
                     return true;
                 };
                 let body = program.body_tree.owner(of);
-                let parameters = &body.declaration.parameters;
-                let alone = takes_operands_alone(program, operator, (of, body));
-                alone
-                    && parameters.iter().zip(operands).all(|(parameter, ty)| {
-                        let taken = parameter
-                            .annotation
-                            .and_then(|used| written_type(program, (of, body), used));
-                        taken.is_none_or(|taken| may_take(taken.shape, ty))
+                let parameters = body.declaration.parameters.iter().take(2);
+                takes_operands_alone(program, operator, (of, body))
+                    && parameters.enumerate().all(|(side, parameter)| {
+                        (parameter.annotation).is_none_or(|used| takes(side, (of, body), used))
                     })
             })
     })
+}
+
+/// OPS-12, TST-1: whether one of the `candidates` that a view sees may be the
+/// one selected for `==` of the collections `operands`, whose type a `null` or
+/// an empty list in them leaves open.
+pub(super) fn may_take_whole(
+    program: &Program,
+    operands: [&ConstantValue; 2],
+    candidates: &Candidates,
+) -> bool {
+    candidate_takes(program, true, candidates, &|side, of, used| {
+        may_hold(program, of, used, operands[side])
+    })
+}
+
+/// Whether a parameter of the written type `used` may take the constant
+/// `value`, by what is known of its parts. A type not told apart here may.
+fn may_hold(
+    program: &Program,
+    of: (OwnerId, &OwnerBody),
+    used: Use,
+    value: &ConstantValue,
+) -> bool {
+    use ConstantValue as V;
+    use TypeConstructor as Of;
+    let (_, body) = of;
+    let used = walk::own(body, used);
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Type(constructor)),
+        inputs,
+    } = body.term(used.term)
+    else {
+        let Some(taken) = written_type(program, of, used) else {
+            return true;
+        };
+        // EXPR-5: an integer literal can be read as an `f64`.
+        return match (taken.shape, value) {
+            (Shape::Scalar(Scalar::F64), V::Int(_)) => true,
+            (_, V::Null) => false,
+            (shape, V::List(_) | V::Tuple(_) | V::Set(..) | V::StringSet(_) | V::Dict(..)) => {
+                matches!(shape, Shape::Collection(_))
+            }
+            (shape, value) => {
+                super::given_type(program, value).is_none_or(|ty| may_take(shape, &ty))
+            }
+        };
+    };
+    let holds = |input: usize, value: &V| {
+        (inputs.get(input)).is_none_or(|input| may_hold(program, of, input.value, value))
+    };
+    // GEN-10: a pack stands for any number of types.
+    let pack = || inputs.iter().any(Input::is_expansion);
+    match (constructor, value) {
+        (Of::Nullable, V::Null) => true,
+        (Of::Nullable, value) => holds(0, value),
+        (Of::Tuple, V::Tuple(values)) => {
+            pack()
+                || inputs.len() == values.len()
+                    && values
+                        .iter()
+                        .enumerate()
+                        .all(|(at, value)| holds(at, value))
+        }
+        (Of::List, V::List(values)) => values.iter().all(|value| holds(0, value)),
+        (Of::Dict, V::Dict(..)) => {
+            (value.entries()).all(|(key, value)| holds(0, key) && holds(1, value))
+        }
+        (Of::Set, V::Set(..) | V::StringSet(_)) => true,
+        (Of::Tuple | Of::List | Of::Dict | Of::Set, _) => false,
+        _ => true,
+    }
 }
 
 /// GEN-6f: whether a plain `a == b` or `a <=> b`, which gives two operands and
@@ -420,12 +501,16 @@ fn declared_outside(program: &Program, (module, declaration): Id) -> Arc<[Id]> {
     })
 }
 
-/// OPS-12: whether a comparison declared outside core may take the list or the
-/// tuple `value` whole, and so decide without its positions.
-pub(super) fn may_compare_whole(program: &Program, value: &ConstantValue) -> bool {
+/// OPS-12: whether a comparison declared outside core, in any view, may take
+/// the collection `value` whole, and so decide without its positions.
+fn may_compare_whole(program: &Program, value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Tuple(_) => collection_may_compare(program, TypeConstructor::Tuple),
         ConstantValue::List(_) => collection_may_compare(program, TypeConstructor::List),
+        ConstantValue::Dict(..) => collection_may_compare(program, TypeConstructor::Dict),
+        ConstantValue::Set(..) | ConstantValue::StringSet(_) => {
+            collection_may_compare(program, TypeConstructor::Set)
+        }
         _ => false,
     }
 }
@@ -455,6 +540,11 @@ pub(super) fn positions_may_compare(program: &Program, value: &ConstantValue) ->
             may_compare_whole(program, value)
                 || (values.iter()).any(|value| positions_may_compare(program, value))
         }
+        ConstantValue::Dict(..) => {
+            may_compare_whole(program, value)
+                || (value.entries()).any(|(_, value)| positions_may_compare(program, value))
+        }
+        ConstantValue::Set(..) | ConstantValue::StringSet(_) => may_compare_whole(program, value),
         value => match super::ordinary_type(program, value) {
             Some(ty) => position_may_compare(program, Some(&ty)),
             // An instance gives this one.
@@ -476,6 +566,11 @@ pub(super) fn type_may_compare(program: &Program, ty: &Type) -> bool {
             collection_may_compare(program, TypeConstructor::List)
                 || type_may_compare(program, element)
         }
+        Type::Dict { value, .. } => {
+            collection_may_compare(program, TypeConstructor::Dict)
+                || type_may_compare(program, value)
+        }
+        Type::Set(_) => collection_may_compare(program, TypeConstructor::Set),
         ty => position_may_compare(program, Some(ty).filter(|ty| !super::unknown(ty))),
     }
 }

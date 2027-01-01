@@ -142,7 +142,12 @@ struct OptionalBookWriter {
         CHECK_FALSE(out[str{"absent"}].valid());
         CHECK(hglrt::fn_all_valid(out));
         hglrt::KeyedEvaluation<decltype(out)> staged{out};
-        staged.run([](auto& staged_out) { CHECK(hglrt::fn_all_valid(staged_out)); });
+        staged.run([](auto& staged_out) {
+            CHECK(hglrt::fn_all_valid(staged_out));
+            // FN-15, TIME-7: a call is lent the evaluation, which holds the writes.
+            const hglrt::Invalidation invalidated;
+            CHECK(invalidated.lend(staged_out, [&] { return hglrt::fn_valid(staged_out); }));
+        });
     }
 };
 

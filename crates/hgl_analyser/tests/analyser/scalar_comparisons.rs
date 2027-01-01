@@ -391,8 +391,8 @@ const SAME_TEXT: &str = "enum Marker { ready }
 impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent
 ";
 
-/// OPS-2, OPS-14: `==` of two tuples, and of two lists, compares each position
-/// by the `==` of its own type, whether or not every position has a `compare_`.
+/// OPS-2: the two strings at a position compare by the declared candidate, and
+/// the tuple has the answer though its other position has no `compare_`.
 #[test]
 fn a_position_compares_by_the_declared_candidate() {
     holds(
@@ -400,37 +400,7 @@ fn a_position_compares_by_the_declared_candidate() {
         &[
             ("(\"a\", Marker.ready) == (\"b\", Marker.ready)", true),
             ("(\"a\", Marker.ready) != (\"b\", Marker.ready)", false),
-            (
-                "((\"a\", 1), Marker.ready) == ((\"b\", 1), Marker.ready)",
-                true,
-            ),
-            (
-                "((\"a\", 1), Marker.ready) == ((\"b\", 2), Marker.ready)",
-                false,
-            ),
             ("[(\"a\", Marker.ready)] == [(\"b\", Marker.ready)]", true),
-            // Every position has a `compare_`, and so has the tuple.
-            ("(\"a\", 1) == (\"b\", 1)", true),
-            ("(\"a\", 1) == (\"b\", 2)", false),
-            ("[\"a\"] == [\"b\"]", true),
-            ("[\"a\"] == [\"b\", \"c\"]", false),
-            // No candidate takes these.
-            ("(1, Marker.ready) == (1, Marker.ready)", true),
-            ("(1, Marker.ready) == (2, Marker.ready)", false),
-        ],
-    );
-}
-
-/// OPS-2, OPS-12: core's own `==` of two numbers is that of a position too.
-/// The `compare_` that core has for a tuple asks each position's instead.
-#[test]
-fn a_number_at_a_position_compares_as_its_tuple_does() {
-    holds(
-        &format!("enum Marker {{ ready }}\n{GREATER}"),
-        &[
-            ("(1, Marker.ready) == (1, Marker.ready)", true),
-            ("(1, Marker.ready) == (2, Marker.ready)", false),
-            ("(1, 2) == (1, 2)", false),
         ],
     );
 }
@@ -461,9 +431,50 @@ fn a_position_compares_where_the_type_of_the_tuple_is_open() {
         SAME_TEXT,
         &[
             ("(\"a\", null) == (\"b\", null)", true),
+            ("(\"a\", null) != (\"b\", null)", false),
             ("((\"a\", null), 1) == ((\"b\", null), 2)", false),
+            ("[(\"a\", null)] == [(\"b\", null)]", true),
+            ("[(\"a\", null)] == [(\"b\", null), (\"c\", null)]", false),
+            // A dictionary at a position compares its values.
+            (
+                "(\"a\", null, {\"k\": 1}) == (\"b\", null, {\"k\": 1})",
+                true,
+            ),
+            (
+                "(\"a\", null, {\"k\": 1}) == (\"b\", null, {\"k\": 2})",
+                false,
+            ),
+            (
+                "(1, null, {\"k\": \"a\"}) == (1, null, {\"k\": \"b\"})",
+                true,
+            ),
+            (
+                "(1, {\"k\": (\"a\", null)}) == (1, {\"k\": (\"b\", null)})",
+                true,
+            ),
+            (
+                "(1, {\"k\": (\"a\", null)}) == (1, {\"j\": (\"a\", null)})",
+                false,
+            ),
         ],
     );
+    // OPS-12: core's own `==` of two numbers is that of a position too.
+    holds(
+        GREATER,
+        &[
+            ("(1, null) == (1, null)", true),
+            ("(1, null) == (2, null)", false),
+        ],
+    );
+    // OPS-14: an empty list does not say whether the tuple has an order, whose
+    // answer for a number is another. It is no guess.
+    let empty = "const fn calls() -> i64 {
+    let x = flag<((1, []) == (1, []))>()
+    return 1
+}
+";
+    let checked = case(&format!("{GREATER}{empty}"));
+    assert!(checked.rejected, "{}", checked.report);
     let checked = case(&format!(
         "{SAME_TEXT}const fn only<const P: tuple<str, Marker>>() -> bool
     requires P == (\"b\", Marker.ready) => true
@@ -492,5 +503,44 @@ test scoped {
     assert!(
         !keys.is_empty() && keys.iter().all(|key| key.contains("true")),
         "{keys:?}"
+    );
+}
+
+/// OPS-12, TST-1: a `compare_` of two tuples decides for an open type only where
+/// its view sees it and the known positions may be of its type.
+#[test]
+fn a_candidate_for_another_tuple_leaves_the_positions_to_decide() {
+    let open = [("(\"a\", null) == (\"b\", null)", true)];
+    let pair = |ty: &str| {
+        format!("impl const fn compare_(lhs: {ty}, rhs: {ty}) -> CmpResult => .equivalent\n")
+    };
+    holds(&format!("{SAME_TEXT}{}", pair("tuple<i64, i64>")), &open);
+    holds(&format!("{SAME_TEXT}{}", pair("tuple<str, i64>")), &open);
+    holds(
+        &format!("{SAME_TEXT}{}", pair("tuple<str, i64?, bool>")),
+        &open,
+    );
+    let of_test = |ty: &str| {
+        format!(
+            "{SAME_TEXT}test scoped {{\n    {}    assert 1 == 1\n}}\n",
+            pair(ty)
+        )
+    };
+    holds(&of_test("tuple<i64, i64>"), &open);
+    holds(&of_test("tuple<str, i64?>"), &open);
+
+    // This one may be selected, and the `null` does not say whether it is.
+    let text = format!(
+        "{SAME_TEXT}{}const fn calls() -> Truth<true> => flag<((\"a\", null) == (\"b\", null))>()\n",
+        pair("tuple<str, i64?>")
+    );
+    let checked = case(&text);
+    let codes: Vec<_> = (checked.findings.iter())
+        .map(|found| found.code.as_str())
+        .collect();
+    assert!(
+        codes.contains(&"type/generic.argument_constant"),
+        "{}",
+        checked.report
     );
 }

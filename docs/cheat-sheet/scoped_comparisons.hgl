@@ -12,4 +12,5 @@ test scoped_constant_comparison {
     assert flag<(1 == 1)>()
     # OPS-2: each position has its own equality.
     assert flag<(("a", Marker.ready) == ("b", Marker.ready))>()
+    assert flag<([("a", null)] == [("b", null)])>()
 }
