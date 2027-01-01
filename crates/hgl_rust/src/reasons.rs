@@ -1,8 +1,9 @@
 //! Named refusals of the hgl-rust transpiler: the forms it does not write yet.
 //!
 //! A site refuses with one of them through `Writer::decline_for`, and the report carries the
-//! name with the text ([`hgl_lower::reasons::Reason::report`]). `graphs.rs`, `graphs::test_body`,
-//! `nodes::parts` and `nodes::capabilities` refuse so. The others still give free text.
+//! name with the text ([`hgl_lower::reasons::Reason::report`]). `graphs.rs`, `graphs::loops`,
+//! `graphs::test_body`, `nodes::parts` and `nodes::capabilities` refuse so. The others still
+//! give free text.
 
 // A text has one `{}` at most, which the site's detail fills (`Reason::form`).
 hgl_lower::refusal_catalogue! {
@@ -29,8 +30,8 @@ hgl_lower::refusal_catalogue! {
     EVAL_ARGUMENT = "an unrecognized `eval` argument form", Some("CEVAL-1"), None;
     EVAL_PLAN = "an `eval` without a run plan", Some("CEVAL-1"), None;
     EXPECT_LINE = "an `expect` line", Some("FN-20"), None;
-    FOR_COLLECTION = "a `for` loop over an ordinary collection in a graph", Some("CTRL-15"), None;
-    FOR_CONNECTION = "a `for` loop over a list connection in a graph", Some("CTRL-15"), None;
+    FOR_COLLECTION = "a `for` loop over an ordinary `{}` in a graph", Some("CTRL-15"), None;
+    FOR_CONNECTION = "a `for` loop over a list connection without a single binding", Some("CTRL-15"), None;
     IMPLICIT_ARGUMENT = "the implicit argument {}", Some("FN-6"), None;
     INPUT_FALLBACK = "the input {} with a fallback value", Some("FN-11"), None;
     INPUT_HOLDS_BACK = "the input {} that can hold back the call", Some("FN-11"), None;
@@ -96,7 +97,6 @@ hgl_lower::refusal_catalogue! {
     TRACE_TYPE = "a trace of the type `{}`", Some("TST-5"), None;
     TRACE_UNWRITTEN = "a trace that is not written out", Some("CEVAL-2"), None;
     VALUE_TYPE = "the type `{}`", Some("TYPE-1"), None;
-    WHILE_LOOP = "a `while` loop in a graph", Some("CTRL-12"), None;
 }
 
 /// [`hgl_lower::reasons::Reason::form`] fills the first place alone.

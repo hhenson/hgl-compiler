@@ -504,13 +504,8 @@ impl Writer<'_> {
         // TYPE-10. Convert the values in the endpoint sequence before building an
         // index on read, and after dropping it on publication.
         if let Type::Dict { value, .. } = ty {
-            let entries = self.entries(ty)?;
-            let key = entries.key;
             let value = ordinary_type(program, value)?;
-            return Some([
-                entries.wholes(),
-                format!("::std::vec::Vec<({key}, {value})>"),
-            ]);
+            return Some(self.entries(ty)?.sequences(&value));
         }
         Some([self.shape(ty)?.value(), ordinary_type(program, ty)?])
     }

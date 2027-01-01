@@ -12,7 +12,9 @@ fn the_abstract_parent_candidate_is_written_as_its_provider() {
     write(
         &root,
         "audit.parent_order.hgl",
-        include_str!("fixtures/full/types/audit.parent_order.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/types/audit.parent_order.hgl"
+        ),
     );
     let out = root.join("out");
     let output = hgl_in(

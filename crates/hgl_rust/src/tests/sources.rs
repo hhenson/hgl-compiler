@@ -146,7 +146,7 @@ fn stored(const key: str) -> i64 {
     { yield 1us: if has(global_state, key) { 1 } else { 0 } }
 }
 fn listed(const n: i64) -> list<i64> { yield 1us: [n] }
-fn replayed(const items: list<i64>) -> i64 { for item in items { yield 1us: item } }
+fn replayed(const items: set<i64>) -> i64 { for item in items { yield 1us: item } }
 fn kept() -> i64 {
     state seen: any = 1
     { yield 1us: 1 }
@@ -167,7 +167,7 @@ fn opened() -> datetime {
                 "3: a store key that the node's settings give"
             ),
             (None, "6: the type `list<i64>` of the result"),
-            (None, "7: the type `list<i64>` of the setting"),
+            (None, "7: the type `set<i64>` of the setting"),
             (None, "9: the `state` cell `seen`"),
             (
                 Some("CELL_CAPABILITY"),
