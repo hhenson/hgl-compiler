@@ -5,6 +5,7 @@
 
 #include <hglrt/keyed.h>
 
+#include <optional>
 #include <vector>
 
 namespace hglrt::keyed_detail {
@@ -47,10 +48,16 @@ void withdraw_entry(const hgraph::TSOutputView& entry);
 /// a value are left to the caller.
 void forward_silent_keys(const hgraph::TSOutputView& target, const hgraph::TSInputView& source);
 
-/// END-9: whether a value left `source` in the cycle, by displacement or by age,
-/// for a reader that follows it. A sample has no departure (CTRL-2, TYPE-11),
-/// and what a clear discarded is not brought back (END-4).
-bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now);
+/// The samples of a window, oldest first, and when each arrived.
+struct WindowHistory {
+    hgraph::Value values;
+    std::vector<hgraph::DateTime> times;
+};
+
+/// What `source` held before this cycle's arrival: first the value that left in
+/// the cycle, if one did, or the arrival takes nothing out of a copy. It has no
+/// value that a sample or a clear hides. None where it held nothing.
+std::optional<WindowHistory> prior_samples(const hgraph::TSWInputView& source, hgraph::DateTime now);
 
 /// Give the empty window `target` the samples `values`, which arrived at
 /// `times`, with no tick: what an arrival written next is added to.

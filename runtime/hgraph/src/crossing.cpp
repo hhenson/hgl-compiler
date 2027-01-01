@@ -43,26 +43,6 @@ hgraph::Value values_of(const hgraph::TSWDataView& window, std::vector<hgraph::D
     return values.build();
 }
 
-/// Gives `arrival` what `window` held before the value that arrives, each time as
-/// it is for the far side. END-9: what left in the cycle comes first, or the far
-/// arrival takes nothing out. All times move by the one step that the delivery
-/// is later, so the same value is due to leave there, and no other.
-void add_history(Crossing& arrival, const hgraph::TSWInputView& window, hgraph::DateTime now) {
-    const auto data = window.data_view();
-    hgraph::ListBuilder values{data.layout().element_binding};
-    if (keyed_detail::has_departure(window, now)) {
-        values.push_back(data.removed_value(now));
-        arrival.times.push_back(*data.removed_value_times(now).begin() + hgraph::MIN_TD);
-    }
-    for (std::size_t i = 0; i + 1 < data.size(); ++i) {
-        values.push_back(data.at(i));
-        arrival.times.push_back(data.time_at(i) + hgraph::MIN_TD);
-    }
-    if (!arrival.times.empty()) {
-        arrival.history = values.build();
-    }
-}
-
 /// SET-1: a part with no value, and the keys that its dictionaries hold, at any
 /// depth.
 Crossing without_value(const hgraph::TSInputView& near) {
@@ -93,7 +73,16 @@ std::optional<Crossing> capture_window(const hgraph::TSInputView& near, Far far,
         arrival.restart = data.cleared(near.evaluation_time());
         // A child that returns can bring what its window held with it (MAP-10).
         if (!holds(far)) {
-            add_history(arrival, window, near.evaluation_time());
+            if (auto prior = keyed_detail::prior_samples(window, near.evaluation_time())) {
+                // END-9: every time moves by the one step that the delivery is
+                // later, so the value that left here is due to leave there, and
+                // no other.
+                for (auto& time : prior->times) {
+                    time = time + hgraph::MIN_TD;
+                }
+                arrival.history = std::move(prior->values);
+                arrival.times = std::move(prior->times);
+            }
         }
         return arrival;
     }
