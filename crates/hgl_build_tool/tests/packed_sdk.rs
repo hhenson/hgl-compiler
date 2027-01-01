@@ -531,7 +531,8 @@ impl Steps {
         let Some(root) = plain_folder(&places) else {
             // Not by `eprintln!`, which a test that passes does not show.
             let why = "no folder for temporary files has a plain path";
-            writeln!(std::io::stderr(), "left out: {case}: {why}: {places:?}").unwrap();
+            let mut shown = std::io::stderr();
+            writeln!(shown, "left out: {case}: {why}: {places:?}").unwrap();
             return None;
         };
         let path = root.path();
