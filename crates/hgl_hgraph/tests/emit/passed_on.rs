@@ -20,6 +20,7 @@ fn unit(node: &str) -> String {
 /// and to the nullable of it.
 #[test]
 fn an_input_is_passed_on_by_its_name() {
+    // Under diagnosis (#5369).
     for ty in [
         "Quote",
         "tuple<i64, str>",

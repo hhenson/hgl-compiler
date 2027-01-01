@@ -470,6 +470,7 @@ fn a_nullable_tuple_compares_by_its_positions_selected_equality_in_a_graph() {
 /// struct is wired as a cast is, which keeps the struct given.
 #[test]
 fn a_composite_connection_is_widened_to_its_nullable() {
+    // Under diagnosis (#5369).
     let unit = super::module(concat!(
         "module m\n",
         "struct Quote {\n",

@@ -1253,6 +1253,7 @@ test t { assert !hit<i64?>(7) }
 /// #2501).
 #[test]
 fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
+    // Under diagnosis (#5369).
     let program = |callback: &str| {
         format!(
             "module m\n\

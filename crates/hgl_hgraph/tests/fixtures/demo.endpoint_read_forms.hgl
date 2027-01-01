@@ -15,7 +15,9 @@ fn partial_pairs(step: i64) -> list<tuple<i64, i64>, 2> {
 fn read_pair(pairs: list<tuple<i64, i64>, 2>, position: i64) -> tuple<i64, i64> {
     when {
         let child = pairs[position]
-        return child # consuming read
+        # TIME-7, ERR-14: `return child` would pass the delta on and read no value.
+        var held = child # consuming read
+        return held
     }
 }
 
