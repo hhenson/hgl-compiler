@@ -1810,6 +1810,7 @@ fn late_graph_constructor_gives_a_nested_call_its_place() {
 /// The struct of two fields and the calls that the cases below read.
 const PLACES: &str = "\
 const fn lost<V, W>(a: V) -> W? => null
+const fn no_entries<W>() -> list<W> => []
 struct Two<V> {
     first: V
     second: V
@@ -1886,10 +1887,12 @@ fn a_late_place_decides_open_results_and_disagreeing_branches() {
     }
 }
 
-/// GEN-8, EXPR-9 (#4693, #5295): an open result cannot be its own witness.
+/// GEN-8, EXPR-9 (#4693, #5295): an open result cannot be its own witness. The
+/// set holds a call that is never null: a nullable element is a fault of its
+/// own, whatever its type is (TYPE-14).
 #[test]
 fn a_collection_without_a_result_witness_reports_the_missing_type() {
-    for entries in ["{1: lost(1)}", "[lost(1)]", "{lost(1),}"] {
+    for entries in ["{1: lost(1)}", "[lost(1)]", "{no_entries(),}"] {
         for checked in both_readings(&[("1.5", &format!("let d = {entries}"))]) {
             assert_unresolved(&checked, "W");
         }
