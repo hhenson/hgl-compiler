@@ -644,6 +644,10 @@ pub type CompareConstants = fn(
 pub enum ComparisonSelection {
     /// Core structural equality compares each part.
     Structural,
+    /// [`Comparison::Ordered`], with no body of core to run.
+    Ordered,
+    /// [`Comparison::NoOrder`].
+    NoOrder,
     /// A selected compare_ candidate and the site of the comparison probe.
     Selected(Answer, Location),
 }
@@ -663,6 +667,12 @@ pub struct ComparisonSelections {
 pub enum Comparison {
     /// Core equality may compare the fields directly.
     Structural,
+    /// OPS-14: core's order decides, and its outcome is not worked out here.
+    /// Two are equivalent where each part is, by its own order where it has
+    /// one, and a value without parts where the two are equal.
+    Ordered,
+    /// OPS-14: the type has no order, so as a part it counts by its `==`.
+    NoOrder,
     /// The selected candidate returned a value.
     Value(ConstantValue),
     /// The selected candidate failed during evaluation (ERR-9).

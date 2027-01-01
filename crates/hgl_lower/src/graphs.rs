@@ -534,7 +534,7 @@ fn outside_writes(
         Node::Statement(Stmt::For { names, .. }) => declared.extend(names),
         Node::Statement(Stmt::Assign { local, .. }) => assigned.push(*local),
         Node::Statement(Stmt::AssignPlace { place, .. }) => {
-            if let Some(local) = place.place_root().local_read() {
+            if let Some(local) = place.assigned_root().local_read() {
                 assigned.push(local);
             }
         }

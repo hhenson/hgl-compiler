@@ -20,6 +20,21 @@ test abstract_structs {
     assert flag<(R == R)>()
 }
 
+# TYPE-3, OPS-14: a constant compares as the type it is declared with. The
+# fields of two shapes decide, whatever `compare_` the struct they hold has.
+struct Disc : Shape { radius: f64 }
+impl const fn compare_(lhs: Disc, rhs: Disc) -> CmpResult => lhs.area <=> rhs.area
+const D1: Disc = Disc(area: 1.0, radius: 2.0)
+const D2: Disc = Disc(area: 1.0, radius: 3.0)
+const P1: Shape = D1
+const P2: Shape = D2
+
+test constants_declared_as_the_parent {
+    assert D1 == D2 && P1 != P2
+    assert flag<(D1 == D2)>()
+    assert flag<(P1 != P2)>()
+}
+
 # TYPE-3: a child in its parent's place leaves the rest of the constant known.
 struct Hold {
     s: Shape

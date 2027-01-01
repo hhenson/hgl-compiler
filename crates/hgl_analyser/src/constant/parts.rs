@@ -395,6 +395,8 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // A part whose type is not known here cannot be held to its place's.
     let (ty, place) =
         type_of_read(declared(base, scope), &mut steps, scope).ok_or(Fault::NotConstant)?;
+    // GEN-8: a followed call has given the `T` of `xs: list<T>` its type.
+    let ty = super::computed::with_given(ty, scope.arguments, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
         return Err(Fault::NotConstant);
     }
@@ -607,6 +609,17 @@ fn compare(
         return None;
     }
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
+    // OPS-12: an equality held as `(a <=> b) == .equivalent`, whose order has no
+    // value yet, can still have one ([`super::ordered_equality`]).
+    let operands = match operands {
+        [
+            ConstantValue::Binary(BinaryOperator::Compare, left, right),
+            ConstantValue::Member(outcome),
+        ] if equality && outcome.name == "equivalent" && super::plain_sequences(left, right) => {
+            [&**left, &**right]
+        }
+        _ => operands,
+    };
     let [left, right] = operands;
     // TYPE-14, OPS-2: a test against `null` selects no candidate.
     if let (ConstantValue::Null, tested) | (tested, ConstantValue::Null) = (left, right) {
@@ -615,7 +628,9 @@ fn compare(
             matches!(absent, ConstantValue::Null) == (operator == BinaryOperator::Equal),
         ));
     }
-    let types = operands.map(|operand| super::given_type(program, operand));
+    // TYPE-3, OPS-14: a constant declared as its parent is compared as one,
+    // also where it names a constant of the child.
+    let types = operands.map(|operand| super::written_type_of(program, operand));
     let [Some(left_type), Some(right_type)] = types else {
         return None;
     };
@@ -651,12 +666,14 @@ fn compare(
     match selected {
         Comparison::Value(value) => Some(value),
         Comparison::Failed => Some(super::computed::failing()),
-        Comparison::Deferred => None,
-        Comparison::Structural => {
+        Comparison::Deferred | Comparison::NoOrder => None,
+        Comparison::Ordered if !equality => None,
+        Comparison::Structural | Comparison::Ordered => {
+            let ordered = matches!(selected, Comparison::Ordered);
             let mut steps = super::computed::STEPS;
             let result = equal_fields(
                 (program, constants, field_selection),
-                &ty,
+                (&ty, ordered),
                 [left, right],
                 DEPTH,
                 &mut steps,
@@ -963,34 +980,57 @@ fn decided(part: ConstantValue) -> Option<ConstantValue> {
 }
 
 /// GEN-7l, NUM-5: project through nested structs before reading the leaves.
+/// Two values of `ty` compare by the order of their parts where `ordered`,
+/// and else by the `==` of each.
 fn equal_fields(
     known: (&Program, &Constants, Option<FieldSelection<'_>>),
-    ty: &Type,
+    (ty, ordered): (&Type, bool),
     pair: [&ConstantValue; 2],
     depth: usize,
     steps: &mut usize,
 ) -> Option<ConstantValue> {
     let (program, constants, selection) = known;
     let depth = depth.checked_sub(1)?;
+    let whole = ty;
+    let open = |operand: &ConstantValue| opened(operand, program, constants);
     let mut compare_part = |ty: &Type, operands: [&ConstantValue; 2]| {
         *steps = steps.checked_sub(1)?;
-        match selection.map_or(Comparison::Structural, |(select, view, selections)| {
-            select(
-                program,
-                ty,
-                view,
-                BinaryOperator::Equal,
-                operands,
-                selections,
-            )
-        }) {
+        // TYPE-9: a field compares as the value it holds.
+        let ty = match ty {
+            Type::Atomic(held) => held,
+            _ => ty,
+        };
+        let by = |operator, operands: [&ConstantValue; 2]| {
+            selection.map_or(Comparison::Structural, |(select, view, selections)| {
+                select(program, ty, view, operator, operands, selections)
+            })
+        };
+        // OPS-14: a part counts by its order, and by its `==` where it has
+        // none. A dictionary's order asks for the `==` of its values.
+        if ordered && selection.is_some() && !matches!(whole, Type::Dict { .. }) {
+            let read = operands.map(|operand| open(operand).unwrap_or_else(|| operand.clone()));
+            match by(BinaryOperator::Compare, [&read[0], &read[1]]) {
+                Comparison::Value(ConstantValue::Member(outcome)) => {
+                    return Some(ConstantValue::Bool(outcome.name == "equivalent"));
+                }
+                Comparison::Failed => return Some(super::computed::failing()),
+                Comparison::Ordered => {
+                    return equal_fields(known, (ty, true), operands, depth, steps);
+                }
+                Comparison::NoOrder => {}
+                Comparison::Value(_) | Comparison::Structural | Comparison::Deferred => {
+                    return None;
+                }
+            }
+        }
+        match by(BinaryOperator::Equal, operands) {
             Comparison::Value(value) => Some(value),
             Comparison::Failed => Some(super::computed::failing()),
-            Comparison::Deferred => None,
-            Comparison::Structural => equal_fields(known, ty, operands, depth, steps),
+            Comparison::Deferred | Comparison::NoOrder => None,
+            Comparison::Structural => equal_fields(known, (ty, false), operands, depth, steps),
+            Comparison::Ordered => equal_fields(known, (ty, true), operands, depth, steps),
         }
     };
-    let open = |operand: &ConstantValue| opened(operand, program, constants);
     // OPS-2, TYPE-14: two nulls are equal, one is unequal to a payload, and
     // two payloads have the equality of their own type.
     if let Type::Nullable(inner) = ty {
@@ -1005,8 +1045,7 @@ fn equal_fields(
         let [left, right] = pair.map(open);
         return equal_entries(&left?, &right?, &mut |pair| compare_part(of, pair));
     }
-    // OPS-2, OPS-14: when the collection has structural equality,
-    // select equality separately for each corresponding position.
+    // OPS-2, OPS-14: select separately for each corresponding position.
     if matches!(ty, Type::Tuple(_) | Type::List { .. }) {
         let [left, right] = pair.map(open);
         let (left, right) = match (ty, left?, right?) {
@@ -1071,7 +1110,7 @@ fn equal_fields(
             return None;
         };
         return match same_type(one, other)? {
-            true => equal_fields(known, one, [&left, &right], depth, steps),
+            true => equal_fields(known, (one, ordered), [&left, &right], depth, steps),
             false => Some(ConstantValue::Bool(false)),
         };
     }
@@ -1437,7 +1476,7 @@ fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
 }
 
 /// True where `ty` names a generic parameter.
-fn names_parameter(ty: &Type) -> bool {
+pub(super) fn names_parameter(ty: &Type) -> bool {
     ty.any_part(
         &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
         &|constant| symbolic(&constant.value),
@@ -1853,7 +1892,10 @@ pub(super) fn inline_struct<'s>(
             head: Head::Callable(_),
             inputs,
         } => {
+            // GEN-8: in a function a call gives T, `Box<T>(value: x)` is of
+            // the type it gives.
             let ty = applied_struct(at, scope)?;
+            let ty = super::computed::with_given(ty, scope.arguments, scope)?;
             let mut fields = Vec::new();
             for input in inputs {
                 match &input.role {

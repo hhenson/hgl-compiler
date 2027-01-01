@@ -245,13 +245,9 @@ const NAN: M = M(amount: 0.0 / 0.0, note: "a")
     }
 }
 
-/// GEN-8c: a comparison whose value the compiler does not work out is an
-/// error at the argument.
-#[test]
-fn a_comparison_with_no_value_is_reported_at_the_argument() {
-    let text = format!(
-        "{SHARED}{}",
-        r#"
+/// A comparison, `M1 == M2`, whose value the compiler does not work out, with
+/// functions that take it as a generic argument.
+const UNREAD: &str = r#"
 struct M { at: datetime }
 impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
     if lhs.at + 1s == rhs.at { .equivalent } else { .less }
@@ -259,8 +255,13 @@ const M1: M = M(at: @2026-01-01T00:00Z)
 const M2: M = M(at: @2026-01-01T00:00Z)
 const fn told<const same: bool>() -> bool => same
 const fn first<const all: list<bool>>() -> bool => all[0]
-"#
-    );
+"#;
+
+/// GEN-8c: a comparison whose value the compiler does not work out is an
+/// error at the argument.
+#[test]
+fn a_comparison_with_no_value_is_reported_at_the_argument() {
+    let text = format!("{SHARED}{UNREAD}");
     for call in [
         "told<(M1 == M2)>()",
         "told(same: M1 == M2)",
@@ -276,18 +277,7 @@ const fn first<const all: list<bool>>() -> bool => all[0]
 /// and a comparison that waited with it is reported for the call that gives it.
 #[test]
 fn a_comparison_beside_a_parameter_is_reported() {
-    let text = format!(
-        "{SHARED}{}",
-        r#"
-struct M { at: datetime }
-impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
-    if lhs.at + 1s == rhs.at { .equivalent } else { .less }
-const M1: M = M(at: @2026-01-01T00:00Z)
-const M2: M = M(at: @2026-01-01T00:00Z)
-const fn told<const same: bool>() -> bool => same
-const fn first<const all: list<bool>>() -> bool => all[0]
-"#
-    );
+    let text = format!("{SHARED}{UNREAD}");
     let outer = |body: &str, given: &str| {
         format!(
             "{text}const fn outer<const b: bool>() -> bool => {body}\n\
@@ -321,6 +311,83 @@ test scoped {
 "#
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// OPS-14, TST-1: two values of an abstract struct, a list or a tuple are equal
+/// where each part is equivalent by its order, which a program can declare
+/// apart from the part's `==`. A part with no order, as a nullable one or a
+/// dictionary's value, counts by its `==` (OPS-2).
+#[test]
+fn an_ordered_part_counts_by_its_order() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        r#"
+abstract struct Base { n: i64 }
+struct Child : Base { m: i64 }
+abstract struct Named { name: str }
+struct Inner { n: i64 }
+struct Loose { n: i64? }
+struct Holds : Named { inner: Inner }
+struct Parts : Named {
+    loose: Loose
+    counts: dict<str, i64>
+}
+struct Plain { n: i64 }
+const A: Base = Child(n: 1, m: 1)
+const H: Named = Holds(name: "a", inner: Inner(n: 1))
+const P: Named = Parts(name: "a", loose: Loose(n: 1), counts: {"k": 1})
+const L: list<i64> = [1]
+const NONE: list<i64> = []
+const T: tuple<str, i64> = ("a", 1)
+const LA: list<Base> = [A]
+const D: dict<str, i64> = {"k": 1}
+const S: Plain = Plain(n: 1)
+const fn holds(x: Flag<true>) -> bool => true
+const fn outside() -> Flag<true> => flag<(A == A && H == H && L == L && T == T && LA == LA)>()
+test scoped {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less
+    assert holds(flag<(A != A)>())
+    assert holds(flag<(H != H)>())
+    assert holds(flag<(L != L)>())
+    assert holds(flag<(T != T)>())
+    assert holds(flag<(LA != LA)>())
+    assert holds(flag<(NONE == NONE)>())
+    assert holds(flag<(P == P)>())
+    assert holds(flag<(D == D)>())
+    assert holds(flag<(S == S)>())
+}
+"#
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TYPE-3, OPS-14: a constant is compared as the type it is declared with, also
+/// where it names a constant of another. Two values of an abstract struct
+/// compare by their fields, whatever `compare_` the struct they hold has.
+#[test]
+fn a_constant_that_names_a_child_compares_as_its_parent() {
+    compare(
+        &format!(
+            "{SHAPES}{}",
+            r#"
+impl const fn compare_(lhs: Round, rhs: Round) -> CmpResult => lhs.area <=> rhs.area
+const C: Round = Round(area: 1.0, radius: 2.0)
+const D: Round = Round(area: 1.0, radius: 3.0)
+const A: Shape = C
+const B: Shape = D
+const AGAIN: Shape = A
+const M: Round? = C
+"#
+        ),
+        &[
+            "C == D",
+            "A != B",
+            "A == AGAIN",
+            "(A, 1) != (B, 1)",
+            "M == D",
+        ],
+        &["A == B", "AGAIN == B", "C != D"],
+    );
 }
 
 /// GEN-5, TST-1: a candidate that a test declares counts in every test of its

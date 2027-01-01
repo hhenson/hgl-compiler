@@ -179,6 +179,14 @@ pub(crate) fn compare_constants(
     operands: [&crate::ConstantValue; 2],
     selections: &ComparisonSelections,
 ) -> Comparison {
+    // TYPE-9, OPS-14: a part is ordered as the value it holds.
+    let held;
+    let ty = if operator == BinaryOperator::Compare {
+        held = super::held::held_type(program, ty);
+        &held
+    } else {
+        ty
+    };
     let cached = selections
         .answers
         .borrow()
@@ -193,6 +201,16 @@ pub(crate) fn compare_constants(
             (program.comparisons).keep(scope, operator, (&key, ty), &selected);
             Some(selected)
         });
+        // A later reading can still find a candidate: this is not kept.
+        let selected = selected.or_else(|| {
+            let ordered = (operator == BinaryOperator::Compare)
+                .then(|| super::part_orders::has_order(program, ty, scope))??;
+            Some(Arc::new(if ordered {
+                ComparisonSelection::Ordered
+            } else {
+                ComparisonSelection::NoOrder
+            }))
+        });
         selections
             .answers
             .borrow_mut()
@@ -201,9 +219,18 @@ pub(crate) fn compare_constants(
     });
     match selected.as_deref() {
         Some(ComparisonSelection::Structural) => Comparison::Structural,
+        Some(ComparisonSelection::Ordered) => Comparison::Ordered,
+        Some(ComparisonSelection::NoOrder) => Comparison::NoOrder,
         Some(ComparisonSelection::Selected(compare, at)) => {
-            evaluate_comparison(program, (compare, *at), ty, scope, operator, operands)
-                .unwrap_or(Comparison::Deferred)
+            let of_core = matches!(compare, Answer::Candidate { module, .. }
+                if Some(*module) == program.core());
+            evaluate_comparison(program, (compare, *at), ty, scope, operator, operands).unwrap_or(
+                if of_core && operator == BinaryOperator::Compare {
+                    Comparison::Ordered
+                } else {
+                    Comparison::Deferred
+                },
+            )
         }
         None => Comparison::Deferred,
     }
@@ -224,7 +251,12 @@ fn select_comparison(
     });
     let _apart = program.read_apart();
     let equality = matches!(operator, BinaryOperator::Equal | BinaryOperator::NotEqual);
-    if equality && core_equality(program, ty, scope, operator) {
+    // OPS-14: core compares two values typed as an abstract struct by the
+    // order of their fields, which a program can declare.
+    if equality
+        && super::requirements::abstract_struct(program, ty) != Some(true)
+        && core_equality(program, ty, scope, operator)
+    {
         return Some(ComparisonSelection::Structural);
     }
     let name = if operator == BinaryOperator::Compare {
@@ -262,7 +294,7 @@ fn select_comparison(
         &answer
     };
     if equality && compares_parts(program, compare, ty) {
-        return Some(ComparisonSelection::Structural);
+        return Some(ComparisonSelection::Ordered);
     }
     // No candidate yet: a later reading can still find one, so this is no
     // selection to keep.
@@ -275,7 +307,7 @@ fn select_comparison(
 
 /// OPS-12, OPS-14: whether `compare`, selected for `==` of two values of `ty`,
 /// is core's own `compare_` of a composite: two are then equal where their
-/// parts are, each by what its own type selects. That needs no body of core,
+/// parts are equivalent ([`Comparison::Ordered`]). That needs no body of core,
 /// which is not typed yet where a constant is first read. A set finds its
 /// members by key (COLL-11), and is none.
 fn compares_parts(program: &Program, compare: &Answer, ty: &Type) -> bool {

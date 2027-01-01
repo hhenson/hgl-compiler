@@ -1504,6 +1504,9 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
     if let Some(read) = parts::inline_struct(parts::constructor(at), expected, scope) {
         return read;
     }
+    // GEN-14: `count<K>(3)` is written as two comparisons are. Resolution has
+    // left one of the readings.
+    let at = parts::constructor(at).own();
     if let Term::Select {
         subject: None,
         arms,
@@ -1615,6 +1618,17 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         // TYPE-10: "`unbounded` is the size sentinel."
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
+        // GEN-8: `count<i64>(3)`, a call with written generic arguments.
+        _ if matches!(
+            at.term(),
+            Term::Apply {
+                head: Head::Callable(_),
+                ..
+            }
+        ) =>
+        {
+            computed::call(at, scope)
+        }
         _ => Err(Fault::NotConstant),
     }
 }
@@ -1978,15 +1992,21 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
                 if parameter == at
                     && let Argument::Constant(given) = argument
                 {
-                    Some(given.value.clone())
+                    Some(&given.value)
                 } else {
                     None
                 }
             });
-            let value = given.unwrap_or_else(|| ConstantValue::Parameter {
-                name: name.text.to_string(),
-                at: *at,
-            });
+            let value = match given {
+                Some(given) => {
+                    computed::copies(given, scope)?;
+                    given.clone()
+                }
+                None => ConstantValue::Parameter {
+                    name: name.text.to_string(),
+                    at: *at,
+                },
+            };
             Ok(Typed::of(value, (scope.parameter)(*at)))
         }
         // CTRL-16: the scope supplies a concrete field name or a range's
@@ -2117,7 +2137,7 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
             continue;
         }
         // What it names is known, or is in a cycle with it.
-        let read = constant_expression(scope, top);
+        let read = computed::by_name(scope, || constant_expression(scope, top));
         constants.known.borrow_mut().insert(top, read);
         constants
             .following
@@ -2755,50 +2775,54 @@ pub(crate) fn ordinary_type(program: &Program, value: &ConstantValue) -> Option<
 /// list of one type of element, of a tuple, of a `Type`, and of a module's
 /// constant. `None` where the constant does not say.
 pub(crate) fn given_type(program: &Program, value: &ConstantValue) -> Option<Type> {
+    type_by(program, value, false)
+}
+
+/// TYPE-3, UNIT-13: [`given_type`] with each name of a constant of the type
+/// its own declaration has: `const A: Shape = C` is a `Shape`, though the
+/// constant `C` that it names is a `Round`.
+fn written_type_of(program: &Program, value: &ConstantValue) -> Option<Type> {
+    type_by(program, value, true)
+}
+
+/// The type of `value`: [`written_type_of`] where `written`, or
+/// [`given_type`].
+fn type_by(program: &Program, value: &ConstantValue, written: bool) -> Option<Type> {
+    let of = |value| type_by(program, value, written);
     Some(match value {
         ConstantValue::PackKeyMembership { .. } => Type::Scalar(Scalar::Bool),
         ConstantValue::Type(_) | ConstantValue::InstanceTypeQuery { .. } => Type::TypeValue,
         ConstantValue::Struct(ty, _) => (**ty).clone(),
-        ConstantValue::Tuple(values) => Type::Tuple(
-            values
-                .iter()
-                .map(|value| given_type(program, value))
-                .collect::<Option<_>>()?,
-        ),
-        ConstantValue::List(values) => Type::list(one_given_type(program, values.iter())?, None),
+        ConstantValue::Tuple(values) => Type::Tuple(values.iter().map(of).collect::<Option<_>>()?),
+        ConstantValue::List(values) => Type::list(shared_type(values.iter().map(of))?, None),
         ConstantValue::StringSet(_) => Type::Set(Box::new(Type::Scalar(Scalar::Str))),
-        ConstantValue::Set(values, _) => {
-            Type::Set(Box::new(one_given_type(program, values.iter())?))
-        }
+        ConstantValue::Set(values, _) => Type::Set(Box::new(shared_type(values.iter().map(of))?)),
         ConstantValue::Dict(_, _) => Type::Dict {
-            key: Box::new(one_given_type(
-                program,
-                value.entries().map(|entry| entry.0),
-            )?),
-            value: Box::new(one_given_type(
-                program,
-                value.entries().map(|entry| entry.1),
-            )?),
+            key: Box::new(shared_type(value.entries().map(|entry| of(entry.0)))?),
+            value: Box::new(shared_type(value.entries().map(|entry| of(entry.1)))?),
         },
         ConstantValue::Octets { .. } => Type::Scalar(Scalar::Bytes),
         ConstantValue::Named {
             module,
             declaration,
+            alias,
             ..
-        } => match program.modules[*module].details.get(*declaration)? {
-            Detail::Constant(ty) => ty.clone(),
-            _ => return None,
-        },
+        } => {
+            let (module, declaration) = match alias {
+                Some(alias) if written => **alias,
+                _ => (*module, *declaration),
+            };
+            match program.modules[module].details.get(declaration)? {
+                Detail::Constant(ty) => ty.clone(),
+                _ => return None,
+            }
+        }
         _ => return ordinary_type(program, value),
     })
 }
 
-/// The one [`given_type`] all of `values` are of. `None` for no values.
-fn one_given_type<'v>(
-    program: &Program,
-    values: impl Iterator<Item = &'v ConstantValue>,
-) -> Option<Type> {
-    let mut types = values.map(|value| given_type(program, value));
+/// The one type that all of `types` are. `None` for no types.
+fn shared_type(mut types: impl Iterator<Item = Option<Type>>) -> Option<Type> {
     let first = types.next()??;
     (types.all(|ty| ty.as_ref() == Some(&first))).then_some(first)
 }
@@ -3887,7 +3911,17 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
             ..Typed::of(value, Some(boolean))
         });
     }
+    let by_order = equality
+        .then(|| ordered_equality(operator, &left, &right, scope))
+        .flatten();
+    // OPS-14: a `<=>` written of two collections is for the typing pass.
+    let unread = operator == BinaryOperator::Compare && plain_sequences(&left.value, &right.value);
     let mut read = fold_binary(operator, left, right);
+    match by_order {
+        Some(value) if !read.failed => read.value = value,
+        _ if unread => read.value = ConstantValue::Unevaluated,
+        _ => {}
+    }
     if required {
         read.value = read.value.with_required_boxes();
     }
@@ -3917,11 +3951,7 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
             Ordering::Greater => "greater",
         }
     };
-    let core = program.core()?;
-    let declaration = (program.modules[core].declarations.iter()).position(|declared| {
-        declared.kind == DeclarationKind::Enum && declared.name == "CmpResult"
-    })?;
-    let of = (core, declaration);
+    let of = comparison_result(program)?;
     let types = (given_type(program, left)?, given_type(program, right)?);
     let declared = may_compare(
         program,
@@ -3938,6 +3968,109 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
         member_named(program, of, name).ok()?
     };
     Some(Typed::of(value, Some(enum_type(program, of))))
+}
+
+/// OPS-12, OPS-14: two lists or tuples with an order are equal where `<=>` of
+/// them is `equivalent`. Where a program declares a `compare_` that may take a
+/// scalar in them, `==` or `!=` is held as that for the typing pass, as
+/// [`scalar_outcome`] holds `<=>`. One that only a part of has an order is
+/// [`ConstantValue::Unevaluated`]. `None` where no such `compare_` is asked.
+fn ordered_equality(
+    operator: BinaryOperator,
+    left: &Typed,
+    right: &Typed,
+    scope: &Scope,
+) -> Option<ConstantValue> {
+    use ConstantValue as V;
+    let program = scope.program;
+    let sequences = match (&left.value, &right.value) {
+        (V::List(left), V::List(right)) | (V::Tuple(left), V::Tuple(right)) => {
+            // Length decides first, and two empty lists have no part.
+            if left.len() != right.len() || left.is_empty() {
+                return None;
+            }
+            true
+        }
+        (V::Dict(..), V::Dict(..)) => false,
+        _ => return None,
+    };
+    // Those with a struct are held already, by their own types.
+    if [left, right]
+        .iter()
+        .any(|read| has_comparison_operand(&read.value))
+    {
+        return None;
+    }
+    let ty = (left.ty.clone()).or_else(|| given_type(program, &left.value))?;
+    let view = scope.constants.left_out.borrow();
+    let candidates = view.candidates();
+    let declared = |ty: &Type| may_compare(program, [ty, ty], candidates);
+    if !asks_an_order(&ty, false, &declared) {
+        return None;
+    }
+    if !sequences || !has_ordered_parts(&ty) {
+        return Some(V::Unevaluated);
+    }
+    let outcome = V::Binary(
+        BinaryOperator::Compare,
+        Box::new(left.value.clone()),
+        Box::new(right.value.clone()),
+    );
+    let equivalent = member_named(program, comparison_result(program)?, "equivalent").ok()?;
+    Some(V::Binary(operator, Box::new(outcome), Box::new(equivalent)))
+}
+
+/// OPS-2, OPS-14: whether `==` of two values of `ty` compares two scalars for
+/// which a `compare_` is `declared` by their order: those `within` a list or a
+/// tuple that has one. A nullable part and a dictionary's value count by `==`.
+fn asks_an_order(ty: &Type, within: bool, declared: &dyn Fn(&Type) -> bool) -> bool {
+    match ty {
+        Type::Scalar(_) => within && declared(ty),
+        Type::List { element, .. } => asks_an_order(element, has_ordered_parts(ty), declared),
+        Type::Tuple(parts) => {
+            let within = has_ordered_parts(ty);
+            parts
+                .iter()
+                .any(|part| asks_an_order(part, within, declared))
+        }
+        Type::Nullable(part) | Type::Dict { value: part, .. } => {
+            asks_an_order(part, false, declared)
+        }
+        _ => false,
+    }
+}
+
+/// OPS-14: whether `ty`, which holds no struct, has an order in core: each
+/// part of a list or a tuple needs one.
+fn has_ordered_parts(ty: &Type) -> bool {
+    match ty {
+        Type::Scalar(scalar) => *scalar != Scalar::Any,
+        Type::List { element, .. } => has_ordered_parts(element),
+        Type::Tuple(parts) => parts.iter().all(has_ordered_parts),
+        Type::Set(_) | Type::Dict { .. } => true,
+        _ => false,
+    }
+}
+
+/// Whether the two are lists, or tuples, whose parts are all known and hold no
+/// struct.
+fn plain_sequences(left: &ConstantValue, right: &ConstantValue) -> bool {
+    use ConstantValue as V;
+    matches!(
+        (left, right),
+        (V::List(_), V::List(_)) | (V::Tuple(_), V::Tuple(_))
+    ) && ![left, right]
+        .into_iter()
+        .any(|value| needs_evaluation(value) || has_comparison_operand(value))
+}
+
+/// Core's `CmpResult`, by its module and declaration.
+fn comparison_result(program: &Program) -> Option<(usize, usize)> {
+    let core = program.core()?;
+    let declaration = (program.modules[core].declarations.iter()).position(|declared| {
+        declared.kind == DeclarationKind::Enum && declared.name == "CmpResult"
+    })?;
+    Some((core, declaration))
 }
 
 /// `read`, an operation that core's operators do not take. A candidate that a
@@ -4614,8 +4747,12 @@ pub(crate) fn combined(
         return V::Bool(operator == Op::NotEqual);
     }
     // GEN-5, OPS-12: `<=>` has the value that its selected candidate gives,
-    // which a fold without a scope cannot know ([`scalar_outcome`]).
-    if operator == Op::Compare && (number(left) && number(right) || ordered(left, right).is_some())
+    // which a fold without a scope cannot know ([`scalar_outcome`],
+    // [`ordered_equality`]).
+    if operator == Op::Compare
+        && (number(left) && number(right)
+            || ordered(left, right).is_some()
+            || plain_sequences(left, right))
     {
         return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
     }
