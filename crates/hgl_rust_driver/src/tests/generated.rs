@@ -335,6 +335,8 @@ fn the_record_fixtures_are_written_whole() {
     });
     files.sort();
     assert!(!files.is_empty());
+    files.push(goldens.join("captures/captures.hgl"));
+    files.push(goldens.join("format/format.hgl"));
     files.push(goldens.join("temporal_records/temporal_records.hgl"));
     // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
     files.push(
@@ -411,8 +413,8 @@ fn record_fixtures_match_hgraph() {
         (
             "format.hgl",
             "desk.text",
-            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format.hgl"),
-            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format/format.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format/format.txt"),
         ),
         // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
         // of each and publishes, and a graph that follows one entry. The test
@@ -1191,6 +1193,24 @@ test siblings { assert eval many([7]) == [7] }
     assert_eq!(outcomes[1], CaseOutcome::Passed);
 }
 
+/// FN-3, RUN-4. A program nested 100 deep is within the bound, built with no optimisation.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_program_nested_100_deep_runs() {
+    let mut source = String::from(
+        "module m\nfn n0(x: i64) -> i64 => x\ntest nested { assert eval n99([7]) == [7] }\n",
+    );
+    for graph in 1..100 {
+        let called = graph - 1;
+        source.push_str(&format!("fn n{graph}(x: i64) -> i64 => n{called}(x)\n"));
+    }
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, &source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
 /// A lifted value function with a condition of its own, and one that makes text of a part
 /// that has one.
 const LIFTED_EXPECT: &str = r#"module m
@@ -1320,7 +1340,7 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let mut output = Checked::from_source(directory.path(), source).output;
     if grow_stack {
         // Leave 256 KiB live at each level. Without the growth check,
-        // the probe's 8 MiB stack runs out before the 64-call limit.
+        // the probe's stack runs out before the limit of 512 calls.
         let text = &mut emitted(&mut output, "crates/wide/src/lib.rs").text;
         let start = text.find("pub fn again(").unwrap();
         let body = start + text[start..].find('{').unwrap() + 1;
@@ -1337,8 +1357,10 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let probe = format!(
         r#"
 fn main() {{
-    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {{
-        let mut wiring = hgl_engine::Wiring::new();
+    let settings = hgl_engine::Settings::default();
+    let stack = settings.host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(move || {{
+        let mut wiring = hgl_engine::Wiring::with(settings);
         let x = wiring.replay(vec![(0, 1_i64)]);
         let row = [x; 1024];
         wide::again(&mut wiring, x{rows});
@@ -1383,7 +1405,7 @@ test depth { eval copied([1], [false], [7]) }
         r#"
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 65);
+        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 513);
     "#,
     );
     run_probe(
@@ -1391,14 +1413,18 @@ test depth { eval copied([1], [false], [7]) }
         &mut output,
         r#"
 fn main() {
-    let mut wiring = hgl_engine::Wiring::new();
-    let n = wiring.replay(vec![(0, 1_i64)]);
-    let ended = wiring.replay(vec![(0, false)]);
-    let x = wiring.replay(vec![(0, 7_i64)]);
-    m::copied(&mut wiring, n, ended, x);
-    let failure = wiring.failure().unwrap();
-    assert_eq!(failure.code, "graph.depth_limit");
-    assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    let settings = hgl_engine::Settings::default();
+    let stack = settings.host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(move || {
+        let mut wiring = hgl_engine::Wiring::with(settings);
+        let n = wiring.replay(vec![(0, 1_i64)]);
+        let ended = wiring.replay(vec![(0, false)]);
+        let x = wiring.replay(vec![(0, 7_i64)]);
+        m::copied(&mut wiring, n, ended, x);
+        let failure = wiring.failure().unwrap();
+        assert_eq!(failure.code, "graph.depth_limit");
+        assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    }).unwrap().join().unwrap();
 }
 "#,
     );

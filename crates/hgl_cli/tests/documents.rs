@@ -514,12 +514,15 @@ fn written(source: &Path, file: &str) -> Vec<WrittenCase> {
 }
 
 /// The target refuses each test of this source before a build, so that none
-/// needs the SDK.
+/// needs the SDK. The source stands alone here: an error in another one of the
+/// sheet is for that one's tests.
 #[test]
 fn the_cheat_sheets_refused_tests_are_refused_for_a_form() {
-    let sheet = cheat_sheet();
+    let root = scratch("refused-sources");
     let file = "not_yet_run.hgl";
-    let cases = written(&sheet.sources.join(file), file);
+    let source = write(&root, file, &read_text(&cheat_sheet().sources.join(file)));
+    let sheet = Checked::new(cheat_sheet().document, &root);
+    let cases = written(Path::new(&source), file);
     assert!(!cases.is_empty());
     assert_none(run_cases(&sheet, &scratch("refused-tests"), &cases));
 }
