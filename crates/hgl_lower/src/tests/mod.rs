@@ -34,6 +34,7 @@ mod service_timing;
 mod services;
 mod simple;
 mod sinks;
+mod sources;
 mod store;
 mod types;
 mod writes;
