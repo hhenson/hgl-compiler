@@ -25,13 +25,14 @@ use crate::hir::{
     self, Answer, BinaryOperator, Callee, Expr, ExprKind, Form, TypePackArgument, Value,
     ValueCategory,
 };
-use crate::instance_set::TypeKey;
+use crate::instance_set::{TypeKey, called_or_referenced, walk_body_calls};
 use crate::layout_queries::LayoutChecks;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
 use std::sync::Arc;
 
-use crate::program::{CollectionComparison, Equality};
+use crate::program::{CollectionComparison, Equality, OperatorRef};
+use crate::test_candidates::operator_candidates;
 use crate::types::{Argument, Detail, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
@@ -304,6 +305,9 @@ fn evaluate_comparison(
     operands: [&crate::ConstantValue; 2],
 ) -> Option<Comparison> {
     use crate::known_constants::{Evaluated, Reader, comparison_call};
+    if scope.is_some_and(|view| selects_otherwise(program, compare, view)) {
+        return None;
+    }
     let [left, right] = operands.map(|value| {
         Some(Expr::unsettled(
             program.constant(value, ty, at)?,
@@ -362,6 +366,196 @@ fn evaluate_comparison(
     }
     let value = crate::known_constants::comparison_truth(operator, &outcome)?;
     Some(Comparison::Value(crate::ConstantValue::Bool(value)))
+}
+
+/// GEN-5, TST-1, UNIT-14: whether a body that `compare` runs may select
+/// another candidate in `view` than where it is declared, which is how it was
+/// read. The program runs it as `view` has it, so that reading tells no value.
+fn selects_otherwise(program: &Program, compare: &Answer, view: TestCandidateScope) -> bool {
+    let _apart = program.read_apart();
+    let mut seen = Vec::new();
+    let mut waiting = Vec::new();
+    answer_bodies(std::slice::from_ref(compare), &mut waiting);
+    while let Some(id) = waiting.pop() {
+        if seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        let unit = &program.modules[id.0];
+        let read = TestCandidateScope::of(program, unit, unit.declarations[id.1].test_only);
+        let mut varies = false;
+        let mut visit = |value: &Expr| {
+            let Some(callee) = called_or_referenced(value) else {
+                return;
+            };
+            waiting.extend(callee.declaration());
+            answer_bodies(callee.requirements(), &mut waiting);
+            varies |=
+                read != Some(view) && call_varies(program, (value, callee), [read, Some(view)]);
+        };
+        if let Some(Some(body)) = unit.bodies.get(id.1) {
+            walk_body_calls(body, &mut visit);
+        }
+        if let Some(lines) = unit.expectations.get(id.1) {
+            walk_body_calls(&lines.as_body(), &mut visit);
+        }
+        for default in unit.defaults.get(id.1).into_iter().flatten().flatten() {
+            walk_body_calls(&default.clone().into_body(), &mut visit);
+        }
+        if varies {
+            return true;
+        }
+    }
+    false
+}
+
+/// The candidates of `answers` and of what answers their own requirements.
+fn answer_bodies(answers: &[Answer], found: &mut Vec<(usize, usize)>) {
+    for answer in answers {
+        if let Answer::Candidate {
+            module,
+            declaration,
+            requirements,
+            ..
+        } = answer
+        {
+            found.push((*module, *declaration));
+            answer_bodies(requirements, found);
+        }
+    }
+}
+
+/// Whether the call `value` of `callee`, or an answer to a requirement of it,
+/// may select otherwise in the second of `views` than in the first.
+fn call_varies(
+    program: &Program,
+    (value, callee): (&Expr, &Callee),
+    views: [Option<TestCandidateScope>; 2],
+) -> bool {
+    if answers_vary(program, callee.requirements(), views) {
+        return true;
+    }
+    let Callee::Candidate {
+        operator,
+        module,
+        declaration,
+        generics,
+        ..
+    } = callee
+    else {
+        return false;
+    };
+    let given = |slot| match &value.kind {
+        ExprKind::Call { arguments, .. } => (arguments.iter())
+            .find(|argument| argument.parameter == Some(slot))
+            .map(|argument| &argument.value.ty),
+        _ => None,
+    };
+    let selected = (*operator, (*module, *declaration), generics.as_slice());
+    selection_varies(program, selected, &given, views)
+}
+
+/// [`call_varies`] for what answers a requirement, at any depth.
+fn answers_vary(
+    program: &Program,
+    answers: &[Answer],
+    views: [Option<TestCandidateScope>; 2],
+) -> bool {
+    answers.iter().any(|answer| {
+        let Answer::Candidate {
+            operator,
+            module,
+            declaration,
+            generics,
+            requirements,
+            ..
+        } = answer
+        else {
+            return false;
+        };
+        let given = |slot: usize| match &program.modules[*module].details[*declaration] {
+            Detail::Callable(signature) => signature.parameters.get(slot).map(|taken| &taken.ty),
+            _ => None,
+        };
+        let selected = (*operator, (*module, *declaration), generics.as_slice());
+        selection_varies(program, selected, &given, views)
+            || answers_vary(program, requirements, views)
+    })
+}
+
+/// Whether the second of `views` lacks the candidate that the first selected
+/// for operands of the types `given`, or has one more that may take them.
+fn selection_varies<'t>(
+    program: &Program,
+    (operator, candidate, generics): ((usize, usize), (usize, usize), &[Argument]),
+    given: &dyn Fn(usize) -> Option<&'t Type>,
+    [read, view]: [Option<TestCandidateScope>; 2],
+) -> bool {
+    // OPS-2: the structural `==` selects again for each part.
+    if structural_equality(program) == Some(candidate) {
+        let same = matches!(generics, [Argument::Type(ty)]
+            if !ty.any_part(&undecided, &|_| false)
+                && core_equality(program, ty, view, BinaryOperator::Equal));
+        if !same {
+            return true;
+        }
+    }
+    let sees = |view, (module, declaration): (usize, usize)| {
+        let declared = &program.modules[module].declarations[declaration];
+        TestCandidateScope::sees(program, view, module, declared)
+    };
+    let operator = OperatorRef {
+        module: operator.0,
+        declaration: operator.1,
+    };
+    !sees(view, candidate)
+        || operator_candidates(program, operator, false).any(|(module, declaration, _)| {
+            let other = (module, declaration);
+            other != candidate
+                && sees(view, other)
+                && !sees(read, other)
+                && matches!(&program.modules[module].details[declaration], Detail::Callable(signature)
+                    if (signature.parameters.iter().enumerate()).all(|(slot, taken)| {
+                        given(slot).is_none_or(|ty| may_take(program, &taken.ty, ty))
+                    }))
+        })
+}
+
+/// Whether a parameter of the type `taken` may take a value of `given`. One
+/// that takes it by a conversion is less specific than what was selected.
+fn may_take(program: &Program, taken: &Type, given: &Type) -> bool {
+    use crate::constant::non_null;
+    let (taken, given) = (non_null(taken), non_null(given));
+    if undecided(taken) || undecided(given) {
+        return true;
+    }
+    match (taken, given) {
+        (Type::Scalar(taken), Type::Scalar(given)) => taken == given,
+        (
+            Type::Named {
+                module,
+                declaration,
+                ..
+            },
+            Type::Named {
+                module: of,
+                declaration: given,
+                ..
+            },
+        ) => {
+            (module, declaration) == (of, given)
+                || super::requirements::abstract_struct(program, taken) == Some(true)
+        }
+        _ => std::mem::discriminant(taken) == std::mem::discriminant(given),
+    }
+}
+
+/// Whether `ty` is known only where an instance gives it, or not at all.
+fn undecided(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+    )
 }
 
 /// The equality of each part of a value.

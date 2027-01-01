@@ -113,6 +113,7 @@ hgl-rust: partial
 analyser: done
 
 - Fixed-size calls preserve ordinary arguments for the callback's `const` parameters and reject connections there. Known values reach the child instance when specialization needs them (MAP-2, FN-1, FN-3, #4712). Tests: `position_selection`.
+- A map over a dictionary, a set or a growing list rejects a connection given to a `const` parameter (`connection.as_constant`). It also rejects a collection split for one, even a fixed collection, as a child has its entry only when it starts (#5323). Test: `phases::keyed_maps_give_a_constant_parameter_no_connection`.
 
 hgraph: partial
 

@@ -205,7 +205,7 @@ fn a_comparison_written_with_the_full_comparison_has_a_value() {
         "lhs.amount <=> rhs.amount",
         "compare_(lhs.amount, rhs.amount)",
         "compare_(rhs: rhs.amount, lhs: lhs.amount)",
-        "compare_(rhs: [rhs.amount], lhs: [lhs.amount])",
+        "compare_(rhs: one(rhs.amount), lhs: one(lhs.amount))",
         "compare_(rhs: (rhs.amount, 0), lhs: (lhs.amount, 0))",
     ] {
         compare(
@@ -215,6 +215,7 @@ struct M {{
     amount: f64
     note: str
 }}
+const fn one(amount: f64) -> list<f64> => [amount]
 impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
 const M1: M = M(amount: 1.0, note: "a")
 const M2: M = M(amount: 1.0, note: "b")
@@ -316,6 +317,47 @@ test scoped {
 "#
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-5, TST-1: a candidate that a test declares counts in every test of its
+/// module, inside the bodies they call too. A `compare_` body that it may
+/// change has no value there, and keeps the one it has outside the tests.
+#[test]
+fn a_body_that_a_test_candidate_may_change_has_no_value_in_a_test() {
+    for body in [
+        "lhs.amount <=> rhs.amount",
+        "by_amount(lhs.amount, rhs.amount)",
+        "if lhs.amount == rhs.amount { .equivalent } else { .less }",
+        "if lhs.amount < rhs.amount { .less } else { .equivalent }",
+    ] {
+        for (scalar, expected) in [
+            ("i64", &["type/generic.argument_constant"][..]),
+            ("str", &NONE[..]),
+        ] {
+            let text = format!(
+                r#"{SHARED}
+struct M {{
+    amount: i64
+    note: str
+}}
+const fn by_amount(a: i64, b: i64) -> CmpResult => a <=> b
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult => {body}
+const M1: M = M(amount: 1, note: "a")
+const M2: M = M(amount: 1, note: "b")
+const fn told<const same: bool>() -> bool => same
+const fn outside() -> Flag<true> => flag<(M1 == M2)>()
+test declares {{
+    impl const fn compare_(lhs: {scalar}, rhs: {scalar}) -> CmpResult => .less
+    assert true
+}}
+test another {{
+    assert told<(M1 == M2)>()
+}}
+"#
+            );
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
 }
 
 /// GEN-8c: a comparison inside a list has its value there.
