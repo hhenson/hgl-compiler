@@ -336,6 +336,8 @@ impl Map {
             let at = key.at.downcast_ref().expect("the key is of this type");
             *at
         });
+        let mut leaves = Vec::new();
+        V::parts(result, &mut |offset, _| leaves.push(offset));
         let template = Template {
             desc,
             join,
@@ -348,6 +350,7 @@ impl Map {
             ports: ports.into(),
             sources: sources.into(),
             result: tell(result),
+            leaves: leaves.into(),
             key,
         };
         (template, result)

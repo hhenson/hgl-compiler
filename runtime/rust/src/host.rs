@@ -400,6 +400,8 @@ pub(crate) struct Template<K> {
     pub(crate) sources: Box<[Source]>,
     /// What is new at a member's result.
     pub(crate) result: Tell,
+    /// The offsets of that result's leaves, if it has parts (TYPE-5).
+    pub(crate) leaves: Box<[u32]>,
     /// Where a member's key lies, if a node reads it.
     pub(crate) key: Option<Off<Node<K, ()>>>,
 }
@@ -1029,6 +1031,11 @@ impl<K: Key> Template<K> {
         let (news, valid) = (self.result)(&frame.read(), turn.now, cx.report());
         if news != News::None && turn.keys.held(slot) {
             turn.keys.note(slot, news, valid);
+            // CTRL-13. A stamp of this cycle does not say which walk gave it.
+            if let Some(report) = cx.report() {
+                let edited = self.leaves.iter().map(|leaf| report.part(*leaf));
+                turn.keys.note_parts(slot, edited);
+            }
             own.changed = true;
         }
         let key = turn.keys.key(slot);
