@@ -6,3 +6,41 @@ export operator neg_<T, const N: i64 = 3>{adjustment: i64 = N}(value: T) -> T
 impl const fn neg_{adjustment: i64}(value: i64) -> i64 => adjustment
 export operator eq_(lhs: i64, rhs: i64) -> bool
 native impl const fn eq_(lhs: i64, rhs: i64, abs: f64 = 0.0, rel: f64 = 0.0) -> bool
+
+# TYPE-7, TST-1: this core exports no enum. One of its own, of its test scope
+# or of a test is no enum of the runtime library, which has each of these names.
+enum Stream { upstream, downstream }
+const fn down(stream: Stream) -> i64 {
+    switch stream {
+        case .downstream: return 1
+        default: return 0
+    }
+}
+test a_private_enum_of_core {
+    assert down(.downstream) == 1
+    assert down(.upstream) == 0
+}
+test {
+    enum Rounding { upward, downward }
+    const fn upward_of(rounding: Rounding) -> i64 {
+        switch rounding {
+            case .upward: return 1
+            default: return 0
+        }
+    }
+    test an_enum_of_the_test_scope_of_core {
+        assert upward_of(.upward) == 1
+        assert upward_of(.downward) == 0
+    }
+}
+test an_enum_of_a_test_of_core {
+    enum Action { go, stop }
+    const fn goes(action: Action) -> i64 {
+        switch action {
+            case .go: return 1
+            default: return 0
+        }
+    }
+    assert goes(.go) == 1
+    assert goes(.stop) == 0
+}
