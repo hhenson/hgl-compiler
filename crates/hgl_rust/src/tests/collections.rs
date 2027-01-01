@@ -838,16 +838,18 @@ test lengths {
     holds(&text, &["(&xs).len()", "ys.len()", "zs.len()"]);
 }
 
-/// TST-7, ERR-19: checking an early edit still validates its members.
+/// TST-7, ERR-19, EXPR-2: a member of an early edit is worked out before its time is checked.
 #[test]
 fn early_input_cannot_hide_a_computed_set_member() {
-    let (_, said) = module(
+    let (text, said) = module(
         "module m
 fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
 test t { eval kept([@1970-01-01T00:00Z: {1 // 0,}]) }
 ",
     );
-    assert_eq!(said, ["3: a cell of a trace that is no literal"]);
+    assert_eq!(said, [""; 0]);
+    let member = text.find("let cell0: i64").unwrap();
+    assert!(member < text.find("trace.before_start").unwrap(), "{text}");
 }
 
 /// EXPR-3, COLL-1 to COLL-4, IDX-4. State and cache use the same index as

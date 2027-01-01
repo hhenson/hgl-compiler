@@ -60,15 +60,15 @@ impl Window {
         })
     }
 
-    /// TST-16. Replay arrivals at their trace times.
+    /// TST-16. Replay arrivals at their trace times. `cells` is the list of them.
     pub(crate) fn replay(&self, cells: &str) -> String {
         let ty = &self.element;
         if self.timed() {
             let held = self.held("arrivals");
-            format!("{{ let arrivals = wiring.replay::<{ty}>(vec![{cells}]); {held} }}")
+            format!("{{ let arrivals = wiring.replay::<{ty}>({cells}); {held} }}")
         } else {
             format!(
-                "wiring.replay_count::<{ty}, {}, {}>(vec![{cells}])",
+                "wiring.replay_count::<{ty}, {}, {}>({cells})",
                 self.maximum, self.minimum
             )
         }
