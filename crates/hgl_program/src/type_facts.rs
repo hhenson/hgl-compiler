@@ -10,13 +10,15 @@
 //! else, `constant_spelling` and the `ConstantValue` and `Type` methods
 //! among it, is reached here.
 
+use std::cell::RefCell;
+
 use hgl_diagnostics::Location;
 
 use crate::Program;
 use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
-    Argument, Constant, ConstantValue, EntryOrigin, EnumOf, NamedKind, Scalar, ScalarProperty,
-    Type, TypeAlias,
+    Argument, Constant, ConstantValue, Detail, EntryOrigin, EnumOf, NamedKind, Scalar,
+    ScalarProperty, StructType, Type, TypeAlias,
 };
 
 // ---- Temporal values ----
@@ -67,6 +69,150 @@ pub fn plain_value_type(ty: &Type) -> bool {
             ..
         } => arguments.is_empty(),
         _ => false,
+    }
+}
+
+// ---- The value a connection holds ----
+
+/// A struct's declaration: its module and its place there.
+pub type StructId = (usize, usize);
+
+/// The declaration of the struct `ty` is.
+pub fn declared_struct<'p>(program: &'p Program, ty: &Type) -> Option<(StructId, &'p StructType)> {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let id = (*module, *declaration);
+    Some((id, structure(program, id)?))
+}
+
+/// The struct declared at `id`.
+pub fn structure(program: &Program, (module, declaration): StructId) -> Option<&StructType> {
+    match program.modules.get(module)?.details.get(declaration)? {
+        Detail::Struct(read) => Some(read),
+        _ => None,
+    }
+}
+
+/// Whether a part of a type names the generic parameter declared at `at`.
+pub fn names_at(at: Location) -> impl Fn(&Type) -> bool {
+    move |part| match part {
+        Type::Parameter { at: named, .. } | Type::PackMember { pack: named, .. } => *named == at,
+        _ => false,
+    }
+}
+
+/// True where a field of a struct has the struct's parameter inside a
+/// `delta`: its own, or that of a generic struct the field is given the
+/// parameter for. `asked` names the struct and the parameter's position.
+///
+/// A struct may hold itself (TYPE-6), so each parameter is looked at once.
+fn in_a_delta(program: &Program, asked: (StructId, usize)) -> bool {
+    // The test of a type's parts takes a shared closure, which adds to the
+    // list through this cell.
+    let seen = RefCell::new(vec![asked]);
+    let mut next = 0;
+    loop {
+        let Some((id, parameter)) = seen.borrow().get(next).copied() else {
+            return false;
+        };
+        next += 1;
+        let Some(read) = structure(program, id) else {
+            continue;
+        };
+        let named = names_at(read.generics[parameter].at);
+        let names = |ty: &Type| ty.any_part(&named, &|_| false);
+        let inside = |part: &Type| {
+            if let Type::Delta(of) = part {
+                return names(of);
+            }
+            if let Some((id, read)) = declared_struct(program, part)
+                && let Type::Named {
+                    arguments, widths, ..
+                } = part
+            {
+                for (index, argument) in arguments.iter().enumerate() {
+                    if let Argument::Type(given) = argument
+                        && names(given)
+                        && let Some(taken) = read.slot_in(index, arguments.len(), widths.as_deref())
+                        && !seen.borrow().contains(&(id, taken))
+                    {
+                        seen.borrow_mut().push((id, taken));
+                    }
+                }
+            }
+            false
+        };
+        if read
+            .members
+            .iter()
+            .any(|member| member.ty.any_part(&inside, &|_| false))
+        {
+            return true;
+        }
+    }
+}
+
+/// TYPE-9: `ty` as the ordinary value held: each `atomic<V>` in it is its V,
+/// in a collection and in a struct's type argument too. A key and a set's
+/// member are ordinary already (TYPE-12), and a `delta` is the type it is
+/// written as. With `deltas`, a struct keeps the argument that its fields have
+/// inside a `delta`. `window` gives what a window is taken as (TYPE-11).
+pub fn held_value(
+    program: &Program,
+    ty: &Type,
+    deltas: bool,
+    window: &dyn Fn(&Type) -> Type,
+) -> Type {
+    let value = |part: &Type| held_value(program, part, deltas, window);
+    match ty {
+        Type::Atomic(payload) => payload.as_ref().clone(),
+        Type::RollingWindow { .. } => window(ty),
+        Type::Nullable(inner) => match value(inner) {
+            held @ (Type::Unknown | Type::Nullable(_)) => held,
+            held => Type::Nullable(Box::new(held)),
+        },
+        Type::Tuple(elements) => Type::Tuple(elements.iter().map(value).collect()),
+        Type::List { element, size } => Type::List {
+            element: Box::new(value(element)),
+            size: size.clone(),
+        },
+        Type::Dict { key, value: of } => Type::Dict {
+            key: key.clone(),
+            value: Box::new(value(of)),
+        },
+        Type::Named { .. } => {
+            let mut ty = ty.clone();
+            let Some((id, read)) = declared_struct(program, &ty) else {
+                return ty;
+            };
+            if let Type::Named {
+                arguments, widths, ..
+            } = &mut ty
+            {
+                let count = arguments.len();
+                for (index, argument) in arguments.iter_mut().enumerate() {
+                    let Argument::Type(given) = argument else {
+                        continue;
+                    };
+                    let held = value(given);
+                    if held != *given
+                        && let Some(parameter) = read.slot_in(index, count, widths.as_deref())
+                        && (!deltas || !in_a_delta(program, (id, parameter)))
+                    {
+                        *argument = Argument::Type(held);
+                    }
+                }
+            }
+            ty
+        }
+        other => other.clone(),
     }
 }
 

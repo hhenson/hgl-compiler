@@ -393,10 +393,10 @@ impl<'a> Places<'a> {
             begin += line.len() as u64;
             line.clear();
         }
-        places.unfinished = own
-            .open
-            .filter(|(name, _)| !places.names.contains_key(name.as_str()))
-            .map(|(_, at)| at);
+        places.unfinished = own.open.and_then(|(name, at)| {
+            let ended = places.names.contains_key(name.as_str());
+            if ended { own.after } else { Some(at) }
+        });
         Ok(places)
     }
 
@@ -430,6 +430,9 @@ struct OwnTests<'a> {
     /// Whether the open test can have ended with a result that looked like one
     /// of a test inside it: the harness there died after a name.
     doubtful: bool,
+    /// The place of the first name after such a result. Where no other result
+    /// of the open test follows, that is the test that did not end.
+    after: Option<u64>,
 }
 
 impl OwnTests<'_> {
@@ -446,6 +449,9 @@ impl OwnTests<'_> {
         });
         if goes_on {
             self.inner = !is_result(rest);
+            if self.doubtful {
+                self.after = self.after.or(Some(at));
+            }
         } else {
             self.end();
             self.open = Some((name.into_owned(), at));
@@ -472,6 +478,7 @@ impl OwnTests<'_> {
         }
         self.inner = false;
         self.doubtful = false;
+        self.after = None;
     }
 }
 
@@ -736,7 +743,10 @@ ok same <6.000s>
         let split = format!("{inner}test other ... child output\nok <0.001s>\n");
         let untimed = format!("test other ... ok\n{inner}");
         let inside = [&died, &ended, &part, &split, &untimed];
-        for before in ["", "child output\n"]
+        // A harness that died after the name of a test, so the result of `a`
+        // stands behind that name.
+        let named_last = "running 1 test\ntest inner ... ";
+        for before in ["", "child output\n", named_last]
             .into_iter()
             .chain(inside.map(String::as_str))
         {
