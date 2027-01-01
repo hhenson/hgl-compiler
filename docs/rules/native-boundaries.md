@@ -108,6 +108,7 @@ lowering: partial
 
 - Lists each native function of core by its name, form and types (`hgl_lower::operations`). A value call of one resolves to its row (`code::Target`). Tests hold the list to the pinned core. Rows for providers that land first are marked `ahead`, as for `log_message` (#2359) and `_set_insert` (#4950).
 - Matches the listed type parameters of generic `get`, `put`, `len`, `has`, `remove`, `keys`, `reduce` and `eq_` candidates by position (GEN-8). The provider lookup test checks that renamed declarations keep their rows and runtime names.
+- Matches the generic parameters that no type of the declaration names, such as a policy, by their types. A declaration with one that the row lacks has no row, and the target reports its provider as missing (#5831). Tests: `unlisted_natives::a_generic_argument_that_the_library_does_not_take_is_reported`, `operations::tests::a_generic_parameter_that_the_row_lacks_is_another_operation`.
 - Left: a call of connections to a native with no wiring is reported (`WIRE_NATIVE`), whatever provides it, and a form of core's `map` or `reduce` with none (`COLLECTION_CALL`, #370).
 
 hgraph: partial

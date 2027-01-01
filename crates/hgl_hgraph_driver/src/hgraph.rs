@@ -61,29 +61,17 @@ fn library_source(trees: &SourceTrees, at: Location) -> bool {
 pub struct Hgraph;
 
 impl TargetDriver for Hgraph {
-    fn callable_limits(&self) -> hgl_analyser::CallableLimits {
-        hgl_hgraph::CALLABLE_LIMITS
-    }
-
-    fn returning_passes(&self) -> usize {
-        hgl_hgraph::RETURNING_PASSES
-    }
-
     fn emit(
         &self,
         program: &Program,
         sources: &SourceMap,
         trees: &SourceTrees,
+        limits: &hgl_lower::Limits,
         mut diagnostics: Diagnostics,
         out: &Path,
     ) -> ExitCode {
         let file_name = |at: Location| sources.file(at.file).name().to_string();
-        let lowered = hgl_lower::lower(
-            program,
-            self.callable_limits(),
-            self.returning_passes(),
-            &mut diagnostics,
-        );
+        let lowered = hgl_lower::Lowered::of(program, limits, &mut diagnostics);
         let kept = ProviderFiles {
             root: &|at: Location| providers::root(trees, at),
             header: &providers::committed,
@@ -544,8 +532,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     // ERR-10, MESH-10: lowering has warnings too, also of a selection that
     // no target runs.
     let warn = |analysed: &Diagnostics| {
-        let (limits, passes) = (hgl_hgraph::CALLABLE_LIMITS, hgl_hgraph::RETURNING_PASSES);
-        Warnings::checked(&sources, &program, analysed, limits, passes).show_with(&owner_warnings)
+        Warnings::checked_under(&sources, &program, analysed, &arguments.limits.lowering)
+            .show_with(&owner_warnings)
     };
     if (arguments.keep.is_none() || selection.rejections_only)
         && let Some(shown) = hgl_driver::report::checked_selection(
@@ -592,12 +580,8 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         header: &providers::committed,
     };
     let (output, warnings) = {
-        let lowered = hgl_lower::lower(
-            &program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered =
+            hgl_lower::Lowered::of(&program, &arguments.limits.lowering, &mut diagnostics);
         let warnings = Warnings::lowered(&sources, &diagnostics);
         let entries = named
             .as_ref()
@@ -668,6 +652,56 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CTRL-5: a build with tests and `emit` lower under the limits that the
+    /// command gives. The loop's two passes fit the default limit, and not a
+    /// limit of one.
+    #[test]
+    fn the_commands_limits_reach_lowering() {
+        let source = "module m\n\
+            fn first(open: bool) -> i64 {\n    \
+                for item in 0..<2 { if open { return item } }\n    \
+                return -1\n\
+            }\n\
+            test picks { assert eval first([true]) == [0] }\n";
+        let inputs = ProgramSources {
+            files: vec![("m.hgl".into(), source.as_bytes().to_vec())],
+            trees: SourceTrees::default(),
+        };
+        let default = hgl_lower::Limits::default();
+        let limited = hgl_lower::Limits {
+            returning_passes: 1,
+            ..default
+        };
+        let text = hgl_lower::reasons::PASS_EXPANSION_LIMIT.text;
+        let blocked = |lowering| {
+            let mut arguments = commands::tests::test_args(None, false);
+            arguments.limits = LimitArgs {
+                nesting_limit: 100,
+                tree_depth_limit: 500,
+                lowering,
+            };
+            let request = commands::BuildRequest::tests(&arguments);
+            let Ok((written, ..)) = request.prepare(&inputs, None) else {
+                panic!("the program is accepted");
+            };
+            written.output.tests[0].blocked.clone()
+        };
+        assert_eq!(blocked(default), None);
+        let refusal = blocked(limited).unwrap();
+        assert!(refusal.message.contains(text), "{refusal:?}");
+
+        let (parsed, _, program) = plan::tests::accepted(&inputs, true);
+        let directory = tempfile::tempdir().unwrap();
+        let writes = |name: &str, limits: &hgl_lower::Limits| {
+            let out = directory.path().join(name);
+            let (sources, trees) = (&parsed.sources, &inputs.trees);
+            let _ = Hgraph.emit(&program, sources, trees, limits, Diagnostics::new(), &out);
+            out.exists()
+        };
+        assert!(writes("default", &default));
+        assert!(!writes("limited", &limited));
+    }
 
     #[test]
     fn the_option_comes_before_the_variable_and_then_neither() {

@@ -4,6 +4,7 @@
 
 use super::packs::CandidateCall;
 use super::*;
+use crate::values::fit::uninferred;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::LawAnswer;
@@ -131,7 +132,7 @@ impl<'a> Typer<'a> {
             .map(|(generic, value)| {
                 value.unwrap_or_else(|| match generic.kind {
                     GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
+                    _ => uninferred(generic),
                 })
             })
             .collect();

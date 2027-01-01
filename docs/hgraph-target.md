@@ -29,9 +29,9 @@ system GCC 15 on Ubuntu 26.04, with CMake and Ninja on `PATH`.
 
 ```text
 analysed program
-    |  hgl_lower::lower   (shared facts: copies, instances, categories, child graphs;
-    |                      the driver passes this target's `CALLABLE_LIMITS`
-    |                      and `RETURNING_PASSES`)
+    |  hgl_lower::Lowered::of
+    |                     (shared facts: copies, instances, categories, child graphs;
+    |                      the driver passes the command's `hgl_lower::Limits`)
 Lowered (the program, its instances and readers, and each graph's body)
     |  hgl_hgraph     (takes the `Lowered`; C++ units grouped by HGL source file)
 C++ sources
@@ -46,7 +46,7 @@ one executable for each test module or application
 | `hgl_hgraph_plan` | `crates/hgl_hgraph_plan` | The analyses that this target alone needs: which connections may flow to a reference input (`references`), and whether a node can write its result more than once in an evaluation (`writes`). It re-exports them from `hgl_lower` |
 | `hgl_hgraph` | `crates/hgl_hgraph` | C++ for types, value functions, nodes, graphs, tests and applications, and, for now, decisions that follow from the language's rules alone (below) |
 | `libhglrt` | `runtime/hgraph` | Core's native declarations; checked reads and failures; sources and wakes; the test and application host (traces, comparison, outcomes) |
-| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Makes the `Lowered` with `hgl_lower::lower` and hands it to the emitter. Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
+| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Makes the `Lowered` with `hgl_lower::Lowered::of` and hands it to the emitter. Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
 
 The emitter still makes about 5,500 lines of decisions that follow from
 the language's rules alone, which a second target would make again

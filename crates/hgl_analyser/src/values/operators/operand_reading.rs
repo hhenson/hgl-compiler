@@ -46,7 +46,7 @@ impl<'a> Typer<'a> {
                 let (actual, settled) = match ready {
                     Some(value) => (value.ty.clone(), value.ty.clone()),
                     None => {
-                        let value = self.expression_use(*node, Some(&Type::Unknown));
+                        let value = self.expression_use(*node, Some(&Type::Hole));
                         let settled = non_literal_type(&value);
                         (value.ty, settled)
                     }
@@ -157,7 +157,7 @@ impl<'a> Typer<'a> {
             node: Some(literal.retain()),
             ..Given::witness(
                 (*key).clone(),
-                Expr::unsettled(ExprKind::Unread, Type::Unknown, literal.at()),
+                Expr::unsettled(ExprKind::Unread, Type::Hole, literal.at()),
             )
         };
         let mut mark = self.mark();
@@ -353,7 +353,7 @@ impl<'a> Typer<'a> {
                 })
             {
                 argument.value.kind = ExprKind::Unread;
-                argument.value.ty = Type::Unknown;
+                argument.value.ty = Type::Hole;
             }
         }
         if let Some(pack) = &request.pack {
@@ -738,7 +738,7 @@ impl<'a> Typer<'a> {
                             .ok()
                     })
                     .flatten()
-                    .filter(|ty| *ty != Type::Unknown)
+                    .filter(|ty| !ty.is_untold())
                 });
                 let explicit = match &key {
                     _ if spread_input.is_some() => spread_input,
@@ -818,7 +818,7 @@ impl<'a> Typer<'a> {
                         node: Some(node),
                         value: Expr {
                             kind: ExprKind::Unread,
-                            ty: Type::Unknown,
+                            ty: Type::Hole,
                             at,
                             category: ValueCategory::Unsettled,
                             widened: false,
@@ -861,7 +861,7 @@ impl<'a> Typer<'a> {
                     // FN-8 and FN-17: an entry of a pack declared for a
                     // function goes to that function's own parameters,
                     // one of which may take a function.
-                    let value = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+                    let value = Expr::unsettled(ExprKind::Unread, Type::Hole, node.at());
                     Given {
                         node: Some(node),
                         ..Given::witness(key, value)
@@ -928,7 +928,7 @@ impl<'a> Typer<'a> {
                 let value = match ready {
                     Some(value) => value.clone(),
                     None if node.ungrouped().lambda() => {
-                        Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at())
+                        Expr::unsettled(ExprKind::Unread, Type::Hole, node.at())
                     }
                     None => return self.give(key.clone(), node.clone()),
                 };
@@ -985,11 +985,18 @@ impl<'a> Typer<'a> {
             }
             return (read(self, template), false);
         }
+        let reported = self.results.diagnostics.len();
         let mark = by_function.then(|| self.mark());
         let mut value = read(self, template);
         if mark.is_some_and(|mark| !self.take_back(mark, false)) {
             value.kind = ExprKind::Unread;
-            value.ty = Type::Unknown;
+            // The report of a spent reading limit is kept (EXPR-5), and then
+            // no candidate reads the callback again.
+            value.ty = if self.results.diagnostics.len() == reported {
+                Type::Hole
+            } else {
+                Type::Unknown
+            };
         }
         (value, by_function)
     }
@@ -1211,7 +1218,7 @@ impl<'a> Typer<'a> {
     /// expected of it, is a call of an operator whose result only its place
     /// says.
     fn awaits_place(&self, node: &SourceUse, value: &Expr) -> bool {
-        matches!(value.ty, Type::Unknown)
+        matches!(value.ty, Type::Unknown | Type::Hole)
             && matches!(value.kind, ExprKind::Call { .. })
             && self.calls_operator(node)
     }
@@ -1274,7 +1281,7 @@ impl<'a> Typer<'a> {
         let mark = self.mark();
         let value = match hint {
             Some((ty, fit)) => self.read_source_with_fit(&node, Some(ty), fit),
-            None => self.read_source(&node, Some(&Type::Unknown)),
+            None => self.read_source(&node, Some(&Type::Hole)),
         };
         // GEN-2, GEN-5: a nested call whose result nothing but its place
         // says, and which reported nothing, is read as the type the
@@ -2010,7 +2017,7 @@ fn may_be_null(value: &Expr) -> bool {
 
 /// GEN-2b, EXPR-5, EXPR-9: `value`'s analysed type with every part that
 /// comes solely from untyped integer literals (directly or inside an
-/// aggregate, block, or conditional) replaced by `Type::Unknown`. All else
+/// aggregate, block, or conditional) replaced by `Type::Hole`. All else
 /// is kept, so it still constrains callbacks normally (#3065): a string key,
 /// a typed variable, or the `T?` of an `if` with no `else` (CTRL-10).
 pub(in crate::values) fn non_literal_type(value: &Expr) -> Type {
@@ -2032,7 +2039,7 @@ fn mask_literals(ty: &Type, values: &[&Expr]) -> Type {
         return Type::Nullable(Box::new(mask_literals(inner, &leaves)));
     }
     if leaves.iter().all(|leaf| is_integer_literal(leaf)) {
-        return Type::Unknown;
+        return Type::Hole;
     }
     // A part is masked only where every leaf is written out in the type's own
     // form. Any other leaf, such as a variable, gives the whole type.

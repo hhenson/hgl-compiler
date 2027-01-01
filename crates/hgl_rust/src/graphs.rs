@@ -774,7 +774,7 @@ impl<'a> Writer<'a> {
             Some(Output::Returned(_)) if ends => format!("{indent}{made}\n"),
             Some(Output::Returned(_)) => format!("{indent}return {made};\n"),
             // The call of a target with no result has no type (TST-8).
-            Some(Output::Value { ty, .. }) if *ty == Type::Unknown => {
+            Some(Output::Value { ty, .. }) if ty.is_untold() => {
                 format!("{indent}{made};\n")
             }
             Some(Output::Value { name, .. }) => {
