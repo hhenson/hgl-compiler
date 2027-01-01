@@ -24,8 +24,8 @@ use hgl_diagnostics::Location;
 use crate::pack_types::{PackTypes, project_signature};
 use crate::program::Program;
 use crate::substitution::{
-    EqualConstants, Specialization, WEIGHT, bind_result, constant_weight, least_constant_weight,
-    note_size_failure, size_failures,
+    EqualConstants, Specialization, WEIGHT, bind_result, constant_weight, note_size_failure,
+    size_failures,
 };
 use crate::types::{Argument, Constant, ConstantValue, Signature, Type};
 
@@ -171,11 +171,9 @@ impl<'a> Bindings<'a> {
 
     /// [`Bindings::place`] of a constant. A window's bound stands for any
     /// place in a type that holds one. Its weight is no part of the type's, so
-    /// it is taken here (GEN-13d): before the constant is made, first as
-    /// written and then with the member that each key of a pack gives. Those
-    /// counts are the least that it can weigh, as a `?` of a `?` is one. The
-    /// one that decides comes after, when the types have their form and each
-    /// `type(e)` is answered.
+    /// it is taken here (GEN-13d): before a type that is given is copied, first
+    /// at least and then in the form that the constant takes, and again after,
+    /// when each `type(e)` is answered.
     fn place_constant(&self, constant: Constant, packs: &PackTypes<'_>) -> Constant {
         let refused = |text| {
             note_size_failure();
@@ -193,11 +191,8 @@ impl<'a> Bindings<'a> {
             maximum: constant,
             minimum: None,
         };
-        if !packs.bindings().is_empty()
-            && let (Type::RollingWindow { maximum, .. }, members) =
-                packs.project_apart(&holding, self.arguments, self.equal)
-            && least_constant_weight(&maximum.value).saturating_add(members) > WEIGHT
-        {
+        let weighs = packs.projected_bound_weight(&holding, self.arguments, self.equal);
+        if weighs.is_some_and(|weighs| weighs > WEIGHT) {
             return refused(text);
         }
         let Type::RollingWindow { maximum, .. } = self.projected(&holding, packs) else {
@@ -424,10 +419,44 @@ mod tests {
                 for (count, fits) in [(room, true), (room + 1, false)] {
                     let listed =
                         ConstantValue::List(vec![held(written.clone()), held(tuple(count))]);
+                    MEMBER_COPIES.set(0);
                     assert_eq!(bindings.apply_constant(&listed).is_ok(), fits);
+                    assert!(fits || MEMBER_COPIES.get() == 0);
                 }
             }
         }
+    }
+
+    /// GEN-13d, TYPE-18: the wrappers inside a type that is given stay, so they
+    /// count before it is copied. A member whose key is not known counts once.
+    #[test]
+    fn what_a_given_type_keeps_counts_before_it_is_copied() {
+        let generics = [pack_parameter()];
+        let nullable = Type::Tuple(vec![Type::Nullable(Box::new(int())); 2_400]);
+        let types = vec![nullable.clone(), int(), int(), int()];
+        let packs = [TypePackArgument::positional(0, types)];
+        let packs = PackTypes::new(&generics, &packs);
+        let given = Argument::Type(nullable);
+        let arguments = [(at(0), &given)];
+        let bindings = Bindings::of(&arguments).with_packs(&packs);
+        let held = |ty: Type| ConstantValue::Type(Box::new(ty));
+        for written in [parameter(0), member(ConstantValue::Int(0))] {
+            for (count, fits) in [(2, true), (3, false), (4, false)] {
+                MEMBER_COPIES.set(0);
+                let listed = ConstantValue::List(vec![held(written.clone()); count]);
+                assert_eq!(bindings.apply_constant(&listed).is_ok(), fits);
+                assert!(fits || MEMBER_COPIES.get() == 0);
+            }
+        }
+        // `tuple<...tuple<Ps[N]>>`, once for each of four types.
+        let pattern = Type::Tuple(vec![member(value(2))]);
+        let spread = Type::Expansion {
+            pack: at(3),
+            pattern: Box::new(pattern.clone()),
+        };
+        let applied = bindings.apply_constant(&held(Type::Tuple(vec![spread])));
+        let four = held(Type::Tuple(vec![pattern; 4]));
+        assert_eq!(applied.map(constant), Ok(constant(four)));
     }
 
     /// `Tag<value>`.

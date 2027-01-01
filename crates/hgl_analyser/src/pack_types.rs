@@ -4,18 +4,19 @@
 use std::cell::{Cell, RefCell};
 
 use hgl_diagnostics::Location;
+use hgl_source::Span;
 
 pub(crate) use crate::declared::type_pack_bounds;
 use crate::declared::{substitute_storage_members, weight};
-use crate::hir::{PackKey, TypePackArgument, resolve_index};
+use crate::hir::{PackKey, ReflectedInputs, TypePackArgument, resolve_index};
 use crate::program::Program;
 use crate::substitution::{
-    EqualConstants, Specialization, TypePart, WEIGHT, expand_argument_pattern, for_each_part,
-    least_weight, place_pack_keys, substituted_constant_weight,
+    EqualConstants, Specialization, TypePart, expand_argument_pattern, for_each_part,
+    place_pack_keys, projected_constant_weight, substituted_constant_weight,
 };
 use crate::types::{
-    Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, PackPositions,
-    Parameter, Signature, Type,
+    Argument as GenericArgument, Constant, ConstantValue, Detail, GenericParameter, NamedKind,
+    PackPositions, Parameter, Signature, Type,
 };
 
 /// GEN-17a: whether the positions in `keys` count the names before them, as
@@ -42,6 +43,105 @@ fn next_position(keys: &[PackKey]) -> usize {
 thread_local! {
     /// How many members of packs a projection has copied.
     pub(crate) static MEMBER_COPIES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Small types that are projected in the place of those that a use gives, to
+/// weigh what the projection makes before a given type is copied (GEN-13d).
+#[derive(Default)]
+struct StandIns {
+    /// The marker in each stand-in, a parameter that is declared nowhere, and
+    /// how much of the type it stands for.
+    weights: Vec<(Location, usize)>,
+}
+
+impl StandIns {
+    /// What stands for `ty`, given for the parameter declared at `at`. It keeps
+    /// what decides the form that a type around it takes: the wrappers outside,
+    /// which can merge with those (TYPE-9, TYPE-14, TYPE-16), and the kind of
+    /// what they hold. It weighs what `ty` does without the key parts that
+    /// `ty` loses outside a key (TYPE-25.7), so inside one it weighs less.
+    fn of(&mut self, ty: &Type, at: Location) -> Type {
+        match ty {
+            Type::Nullable(inner) => Type::Nullable(Box::new(self.of(inner, at))),
+            Type::Atomic(inner) => Type::Atomic(Box::new(self.of(inner, at))),
+            Type::Delta(inner) => Type::Delta(Box::new(self.of(inner, at))),
+            Type::StripNull(inner) => Type::StripNull(Box::new(self.of(inner, at))),
+            Type::Keyed(inner, parts) => Type::Keyed(Box::new(self.of(inner, at)), parts.clone()),
+            Type::RollingWindow {
+                value,
+                maximum,
+                minimum,
+            } => Type::RollingWindow {
+                value: Box::new(self.of(value, at)),
+                maximum: maximum.clone(),
+                minimum: minimum.clone(),
+            },
+            // The place of a pack among others is read from these.
+            Type::Parameter { .. } | Type::Expansion { .. } | Type::PackMember { .. } => ty.clone(),
+            small if weight(small) == 1 => small.clone(),
+            Type::Tuple(_) => Type::Tuple(vec![self.marker(ty, 1, at)]),
+            // Each of these is its own atomic and its own delta.
+            Type::Result { .. }
+            | Type::Named {
+                kind: NamedKind::Enum | NamedKind::Native,
+                ..
+            } => Type::Result {
+                value: Box::new(self.marker(ty, 2, at)),
+                error: Box::new(Type::Error),
+            },
+            _ => Type::Set(Box::new(self.marker(ty, 1, at))),
+        }
+    }
+
+    /// The marker for `ty` in a stand-in whose other parts weigh `beside`.
+    fn marker(&mut self, ty: &Type, beside: usize, at: Location) -> Type {
+        let number = u32::try_from(self.weights.len()).unwrap_or(u32::MAX);
+        // No name has an empty span, so no parameter is declared here.
+        let at = Location::new(at.file, Span::empty(number));
+        let weighs = weight(ty).saturating_sub(key_parts(ty) + beside);
+        self.weights.push((at, weighs));
+        Type::Parameter {
+            name: String::new(),
+            at,
+        }
+    }
+
+    /// `pack` with a stand-in for each of its types. The fixed inputs before a
+    /// reflected pack are in no type that is projected.
+    fn of_pack(&mut self, pack: &TypePackArgument, at: Location) -> TypePackArgument {
+        TypePackArgument {
+            parameter: pack.parameter,
+            types: pack.types.iter().map(|ty| self.of(ty, at)).collect(),
+            infer_from_arguments: pack.infer_from_arguments,
+            bounds_judged: pack.bounds_judged,
+            forwarded_from: pack.forwarded_from,
+            tuple_sources: pack.tuple_sources.clone(),
+            reflected: pack.reflected.as_ref().map(|inputs| ReflectedInputs {
+                fixed: inputs.fixed,
+                prefix: Vec::new(),
+                numbered_by_place: inputs.numbered_by_place,
+                forwarded: inputs.forwarded.clone(),
+            }),
+            keys: pack.keys.clone(),
+            keys_from_arguments: pack.keys_from_arguments,
+            key_source: pack.key_source,
+            pending_keys: pack.pending_keys.clone(),
+        }
+    }
+}
+
+/// TYPE-25.7: how many keys with parts [`Type::without_key_parts`] takes off
+/// in `ty`.
+fn key_parts(ty: &Type) -> usize {
+    match ty {
+        Type::Keyed(inner, _) => 1 + key_parts(inner),
+        Type::Tuple(elements) => elements.iter().map(key_parts).sum(),
+        Type::List { element: inner, .. }
+        | Type::Nullable(inner)
+        | Type::Dict { value: inner, .. } => key_parts(inner),
+        Type::Result { value, error } => key_parts(value) + key_parts(error),
+        _ => 0,
+    }
 }
 
 /// Generic type packs read in the scope of one specialization.
@@ -248,24 +348,61 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         equal: Option<&EqualConstants>,
     ) -> Result<Type, MemberFault> {
-        let (ty, faults) = self.project_in(ty, map, &[], false, equal, None);
+        let (ty, faults) = self.project_in(ty, map, &[], false, equal);
         faults.into_iter().next().map_or(Ok(ty), Err)
     }
 
-    /// GEN-10, GEN-13d, TYPE-18: `ty` as [`PackTypes::project_equal`] gives
-    /// it, but with an unknown type for each member looked up in a pack, and
-    /// how much more those members weigh at least ([`least_weight`]) than the
-    /// unknown types. No member is copied, so a caller can refuse the whole
-    /// first. The count stops once it is past the bound.
-    pub(crate) fn project_apart(
+    /// GEN-10, GEN-13d, TYPE-18: how much the bound of the window `holding`
+    /// weighs as [`PackTypes::project_equal`] gives it. No argument and no type
+    /// of a pack is copied: a stand-in of each is projected, which is small and
+    /// takes the same form. `None` where the projection gives no window.
+    pub(crate) fn projected_bound_weight(
         &self,
-        ty: &Type,
+        holding: &Type,
         map: &[(Location, &GenericArgument)],
         equal: Option<&EqualConstants>,
-    ) -> (Type, usize) {
-        let members = Cell::new(0);
-        let (ty, _) = self.project_in(ty, map, &[], false, equal, Some(&members));
-        (ty, members.get())
+    ) -> Option<usize> {
+        #[cfg(test)]
+        let copies = MEMBER_COPIES.get();
+        let mut stand_ins = StandIns::default();
+        let packs: Vec<_> = (self.packs.iter())
+            .map(|(at, pack)| stand_ins.of_pack(pack, *at))
+            .collect();
+        // The declaration only says which file the markers are in.
+        let sequences: Vec<_> = (self.packs.first().into_iter())
+            .flat_map(|(at, _)| self.sequences.iter().map(move |pack| (*at, pack)))
+            .map(|(at, pack)| stand_ins.of_pack(pack, at))
+            .collect();
+        let arguments: Vec<_> = (map.iter())
+            .map(|(at, argument)| match argument {
+                GenericArgument::Type(ty) => Some(GenericArgument::Type(stand_ins.of(ty, *at))),
+                GenericArgument::Constant(_) | GenericArgument::NoResult => None,
+            })
+            .collect();
+        let map: Vec<_> = (map.iter().zip(&arguments))
+            .map(|((at, argument), stand_in)| (*at, stand_in.as_ref().unwrap_or(*argument)))
+            .collect();
+        let light = PackTypes {
+            packs: (self.packs.iter().zip(&packs))
+                .map(|((at, _), pack)| (*at, pack))
+                .collect(),
+            positional: self.positional.clone(),
+            sequences: &sequences,
+            heaviest: self.heaviest,
+            sequence_weight: self.sequence_weight,
+        };
+        let (projected, _) = light.project_in(holding, &map, &[], false, equal);
+        // A stand-in is no copy of a member.
+        #[cfg(test)]
+        MEMBER_COPIES.set(copies);
+        match projected {
+            Type::RollingWindow { maximum, .. } => Some(projected_constant_weight(
+                &maximum.value,
+                false,
+                &stand_ins.weights,
+            )),
+            _ => None,
+        }
     }
 
     /// GEN-10, GEN-13d: how much `value` weighs with `map` and the packs in
@@ -347,7 +484,7 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         unresolved: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, unresolved, false, None, None)
+        self.project_in(ty, map, unresolved, false, None)
     }
 
     /// GEN-10, GEN-17b, FN-17b: an open pack leaves its members
@@ -359,12 +496,11 @@ impl<'p> PackTypes<'p> {
         map: &[(Location, &GenericArgument)],
         open: &[Location],
     ) -> (Type, Vec<MemberFault>) {
-        self.project_in(ty, map, open, true, None, None)
+        self.project_in(ty, map, open, true, None)
     }
 
     /// [`PackTypes::project_known`]. A pack expands in a struct
-    /// application's arguments as in a tuple's elements (GEN-10d). `apart` is
-    /// the count of [`PackTypes::project_apart`].
+    /// application's arguments as in a tuple's elements (GEN-10d).
     fn project_in(
         &self,
         ty: &Type,
@@ -372,7 +508,6 @@ impl<'p> PackTypes<'p> {
         unresolved: &[Location],
         template: bool,
         equal: Option<&EqualConstants>,
-        apart: Option<&Cell<usize>>,
     ) -> (Type, Vec<MemberFault>) {
         let faults = RefCell::new(Vec::new());
         let member = |at, name: &str, key: &Constant, by_position: bool| {
@@ -405,13 +540,6 @@ impl<'p> PackTypes<'p> {
                         pack.member_at(&key.value, positional)
                     };
                     if let Some(ty) = found {
-                        if let Some(members) = apart {
-                            if members.get() <= WEIGHT {
-                                let more = least_weight(ty).saturating_sub(1);
-                                members.set(members.get().saturating_add(more));
-                            }
-                            return Some(Type::Unknown);
-                        }
                         #[cfg(test)]
                         MEMBER_COPIES.set(MEMBER_COPIES.get() + 1);
                         return Some(ty.clone());

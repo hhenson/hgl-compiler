@@ -907,7 +907,9 @@ fn constant_weight_with(value: &ConstantValue, sizes: bool) -> usize {
     projected_constant_weight(value, sizes, &[])
 }
 
-fn projected_constant_weight(
+/// [`constant_weight_with`], where a parameter in `replacements` weighs what is
+/// beside it there.
+pub(crate) fn projected_constant_weight(
     value: &ConstantValue,
     sizes: bool,
     replacements: &[(Location, usize)],
@@ -940,14 +942,8 @@ pub(crate) fn substituted_constant_weight(
 /// is put into another type. An outer `?`, `atomic`, `delta` or key can come to
 /// nothing there, as in `T?` with `i64?` for T, and so can one in `ty`. A count
 /// before a type is made uses this, so that it refuses no type that fits.
-pub(crate) fn least_weight(ty: &Type) -> usize {
+fn least_weight(ty: &Type) -> usize {
     substituted_weight(ty, &[], &|_| None, None, true)
-}
-
-/// A constant's weight, with each type that it holds as [`least_weight`] has
-/// it.
-pub(crate) fn least_constant_weight(value: &ConstantValue) -> usize {
-    substituted_constant_weight(value, &[], &|_| None)
 }
 
 /// [`substituted_constant_weight`], with `single` as [`substituted_weight`]
@@ -961,10 +957,7 @@ fn constant_weight_in_place(
     let of_type = |ty: &Type| substituted_weight(ty, map, pack, single, true);
     constant_weight_by(value, false, &of_type, &|at| {
         let given = map.iter().find(|(declared, _)| *declared == at);
-        given.map(|(_, argument)| match argument {
-            Argument::Constant(constant) => least_constant_weight(&constant.value),
-            other => argument_weight(other),
-        })
+        given.map(|(_, argument)| argument_weight(argument))
     })
 }
 
@@ -1606,7 +1599,7 @@ fn substituted_weight(
                 });
                 match position {
                     Some(position) => types.get(position).map_or(1, weight),
-                    // It stays as written, or the caller knows its key.
+                    // It stays as written, or the caller finds its key.
                     None if least => 1,
                     None => types.iter().map(weight).max().unwrap_or(1),
                 }
