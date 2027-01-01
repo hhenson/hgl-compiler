@@ -23,7 +23,7 @@ analyser: partial
 
 lowering: partial
 
-- Plans designation observation for a fixed-list input returned or assigned directly to a matching result, including a passive input (TIME-10, #5176).
+- Plans designation observation for a fixed-list input that is passed on, itself or a position of it, to a matching result or a part of it, including a passive input (TIME-10, #5176, #5233).
 - Lowers whole output writes and returns in written handlers to `Publish` (#3296).
 - Plans writes and invalidations of fields and fixed positions alongside
   their typed statements, including computed indices (#4547).
@@ -31,11 +31,11 @@ lowering: partial
 
 hgraph: partial
 
-- A direct fixed-list input, including a fitted pack entry, passes on only its current delta to a result of the same type. The reader samples a new designation with its position losses (TIME-10). A wake with no entry delta writes nothing (#5176).
+- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set or the nullable of one, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too (TIME-10). Tests: `demo.passed_on`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
-- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. A direct input of the result type, `return book` or `out = book`, passes on its delta (#5171). Other forwarding cases remain under #2417.
-- Left: compute one net change for the remaining output shapes (END-5, #2026, A4: an unsized list, a window, a result with one of these in it, and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. An input that holds one passes on its delta (#5171, #5233). A window itself is not passed on yet: the analyser rejects `return prices` (#2417).
+- Left: compute one net change for the remaining output shapes (END-5, #2026, A4: an unsized list, a window, a result with one of these in it, and a `ref` result).
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
 - A scalar, enum, nullable or atomic struct result with multiple writes holds the last value or a clear

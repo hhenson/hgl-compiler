@@ -1019,7 +1019,7 @@ struct impl_
     {
         // when, line 210 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(values_hgl));
+            ::hglrt::pass_on(out_, values_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -1101,7 +1101,7 @@ struct impl_
         if (!((::hglrt::fn_is_active(rows_hgl) && ::hglrt::ticked(rows_hgl)))) return;
         // when, line 280 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(rows_hgl));
+            ::hglrt::pass_on(out_, rows_hgl, ::std::source_location::current());
             return;
         }
     }

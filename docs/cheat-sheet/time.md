@@ -61,7 +61,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 
 | Write | What is missing | Rule |
 | --- | --- | --- |
-| `when { return held }` | Returning a whole struct, tuple, list or dictionary that holds a window is **not yet** supported ([2417][i2417]). Use `return delta_value(held)` to publish what changed | [TIME-7][time] |
+| `return if ready { held } else { {:} }` | Choosing between whole structs, tuples, lists or dictionaries that hold a window is **not yet** supported ([2417][i2417]). Use `if ready { return held }` to publish what changed | [TIME-7][time] |
 
 [crun]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
 [end]: https://github.com/hhenson/hgl_core/blob/main/spec/temporal-endpoints.md

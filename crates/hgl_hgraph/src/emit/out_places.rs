@@ -10,6 +10,7 @@
 //! | A position of a list, `out[i]` | `::hglrt::out_position(view, i)`: counted from the end when negative, and one past the end of a list that grows extends it, as a delta that sets it does (TYPE-16) |
 //! | An entry of a dictionary, `out[key]` | `::hglrt::out_entry(view, key)`, added where the dictionary has not the key |
 //! | The value, a whole one or a delta (TIME-7) | the publication the part's own form writes (`forms`) |
+//! | An input passed on (TIME-7) | the same inside `::hglrt::passed_on` (`passed`), which runs it where the input has a delta |
 //!
 //! In a node that can also invalidate `out` or a part of it, the write fails
 //! where it gives an invalidated place a value (END-4, END-11), and stands
@@ -327,16 +328,29 @@ pub(super) fn assignment(
         return false;
     };
     let ty = child_type(emitter, scope, place);
-    if super::windows::refuses_whole(emitter, value) {
+    let passed = emitter.passed_on(scope, value, &ty);
+    if passed.is_none() && super::windows::refuses_whole(emitter, value) {
         return true;
     }
-    let written = emitter.expression(scope, value);
     // EXPR-3: the value is evaluated before the place is written, so before
     // the place adds an entry or a position.
+    let written = match &passed {
+        Some(_) => String::new(),
+        None => emitter.expression(scope, value),
+    };
+    let outer = INDENT.repeat(depth);
     let given = names::temporary("given", emitter.temporary());
+    // TIME-7: an input passed on that received nothing writes nothing, so all
+    // that follows stands inside.
+    let depth = if let Some(passed) = &passed {
+        text.push_str(&format!("{outer}{}\n", passed.opened(&given)));
+        depth + 1
+    } else {
+        text.push_str(&format!("{outer}const auto& {given} = {written};\n"));
+        depth
+    };
     let target = names::temporary("place", emitter.temporary());
     let indent = INDENT.repeat(depth);
-    text.push_str(&format!("{indent}const auto& {given} = {written};\n"));
     // Empty where the node invalidates nothing, or writes nothing else.
     let marks = !emitter.admitted_designation("").is_empty();
     match reach {
@@ -384,6 +398,9 @@ pub(super) fn assignment(
     for nullable in nullables.iter().rev() {
         let lib = runtime::NAMESPACE;
         text.push_str(&format!("{indent}::{lib}::settle_null({nullable});\n"));
+    }
+    if passed.is_some() {
+        text.push_str(&format!("{outer}}});\n"));
     }
     true
 }

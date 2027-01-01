@@ -97,7 +97,7 @@ fn empty_fold(a: Round) -> f64 {
     let row: list<Shape> = []
     return radius(reduce(keep_total, row, seed))
 }
-# TIME-1: assigning either struct to out reads the whole value.
+# TIME-7: an input assigned to out passes on its change.
 fn available(active: bool, value: Round) -> Round {
     inject out
     when all_valid(value) {

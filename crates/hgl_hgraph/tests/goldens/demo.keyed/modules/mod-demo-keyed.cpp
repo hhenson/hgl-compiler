@@ -264,7 +264,7 @@ struct impl_
     {
         // when, line 65 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(members_hgl));
+            ::hglrt::pass_on(out_, members_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -290,7 +290,7 @@ struct impl_
     {
         // when, line 80 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(values_hgl));
+            ::hglrt::pass_on(out_, values_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -511,7 +511,7 @@ struct impl_
         // when, line 138 (TIME-3)
         if (::hglrt::fn_all_valid(book_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(book_hgl));
+            ::hglrt::pass_on(out_, book_hgl, ::std::source_location::current());
             return;
         }
     }
@@ -563,7 +563,7 @@ struct impl_
     {
         // when, line 156 (TIME-3)
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(groups_hgl));
+            ::hglrt::pass_on(out_, groups_hgl, ::std::source_location::current());
             return;
         }
     }

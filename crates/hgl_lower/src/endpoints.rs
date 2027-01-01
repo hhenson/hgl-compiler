@@ -141,6 +141,46 @@ pub fn read_path(value: &Expr) -> Option<Path<'_>> {
     Some(path)
 }
 
+/// TIME-7: whether an endpoint declared `from` is passed on to a place declared
+/// `place`, as the delta it received. It is where `from` has children or
+/// membership, or is the nullable of such a type (TYPE-9), and the place has that
+/// type or the nullable of it. Every other type publishes whole. The analyser
+/// does not admit a window itself yet (hgl-compiler#2417).
+pub fn passes_to(from: &Type, place: &Type) -> bool {
+    let held = match from {
+        Type::Nullable(held) => held,
+        ty => ty,
+    };
+    matches!(
+        held,
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } | Type::Tuple(_)
+            | Type::List { .. }
+            | Type::Dict { .. }
+            | Type::Set(_)
+    ) && (place == from || matches!(place, Type::Nullable(inner) if **inner == *from))
+}
+
+/// What `value` names, where it is the read of an endpoint: the read without
+/// its check (ERR-14), without the proof that it is not null (ERR-12), and
+/// without the nullable that its place makes of it (TYPE-14). An input passed on
+/// (TIME-7) reads no value, and needs none of these.
+pub fn named(mut value: &Expr) -> &Expr {
+    while let ExprKind::CheckedChild {
+        read: inner,
+        result: false,
+        ..
+    }
+    | ExprKind::PresentChild(inner)
+    | ExprKind::NullableValue(inner) = &value.kind
+    {
+        value = inner;
+    }
+    value
+}
+
 /// What the typed parent selects in a child read (TIME-1, TIME-9).
 #[derive(Debug)]
 pub enum Read<'a> {

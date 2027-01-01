@@ -13,10 +13,10 @@ test values_of_a_dictionary {
 fn last_two(price: i64) -> dict<str, rolling_window<i64, 2, 1>> {
     when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": price}) }
 }
-fn passed_on(held: dict<str, rolling_window<i64, 2, 1>>) -> dict<str, rolling_window<i64, 2, 1>> {
-    when { return held }
+fn chosen(ready: bool, held: dict<str, rolling_window<i64, 2, 1>>) -> dict<str, rolling_window<i64, 2, 1>> {
+    when { return if ready { held } else { {:} } }
 }
-fn relayed(price: i64) -> dict<str, rolling_window<i64, 2, 1>> => passed_on(last_two(price))
+fn relayed(price: i64) -> dict<str, rolling_window<i64, 2, 1>> => chosen(price > 0, last_two(price))
 
 test a_window_given_whole {
     let seen = eval relayed(price: [1, 2])

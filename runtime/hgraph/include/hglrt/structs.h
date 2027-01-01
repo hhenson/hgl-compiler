@@ -1005,23 +1005,34 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
 
 } // namespace detail
 
-/// TIME-7: forward the endpoint's delta from this cycle, if it has one.
-/// For an abstract struct this is the delta of its declared fields (TIME-9a.3).
-template <class O, class E>
-void pass_on(const O& out, const E& endpoint, std::source_location where = std::source_location::current(),
-             const Invalidation* invalidated = nullptr, detail::taking mode = detail::taking::kept) {
+/// TIME-7: an input passed on. Gives `write` the delta that `endpoint` received in
+/// this cycle, and does nothing where it received none. No value is read. For an
+/// abstract struct this is the delta of its declared fields (TIME-9a.3). `mode` is
+/// the reader's standing to the list that the endpoint is, or is a position of.
+template <class E, class F>
+void passed_on(const E& endpoint, detail::taking mode, F&& write) {
     using S = schema_of<E>;
     // TIME-10: a new designation is sampled even if its producer is quiet.
     const bool changed = mode == detail::taking::kept ? detail::has_update(endpoint)
                                                       : detail::has_delta_taking<S>(endpoint, mode);
     if (changed) {
         const auto& delta = detail::delta_taken<S>(endpoint, mode);
+        write(delta);
+    }
+}
+
+/// The same to `out`, the node's result or what an evaluation holds of it, whose
+/// type is that of `endpoint` or the nullable of it.
+template <class O, class E>
+void pass_on(O&& out, const E& endpoint, std::source_location where = std::source_location::current(),
+             const Invalidation* invalidated = nullptr, detail::taking mode = detail::taking::kept) {
+    passed_on(endpoint, mode, [&](const auto& delta) {
         // TIME-7, END-4, END-11: only the parts supplied by this delta are writes.
         if (invalidated) {
             invalidated->admit(out, delta, where);
         }
-        publisher<schema_of<O>>::change(out, delta, where);
-    }
+        hglrt::publish(out, delta, where);
+    });
 }
 
 /// A struct or a tuple read whole as a part of another form, a list's
