@@ -233,7 +233,12 @@ the leaf. Even if the right operand rebinds the root, `Parts::Compound`
 uses the original parents (GEN-21e.3, EXPR-18). Both forms consume
 `SavedParents` innermost first (Core IDX-7). The printer holds each
 intermediate port once for both the read and the replacement.
-A dictionary or growing list write wires `hglrt::replaced_index` (GEN-21g).
+A place in a connection of a `T?` passes through `Position::Payload`.
+The write back, `hglrt::replaced_held`, puts the new T beside a null mark
+from a node, `KeptNull`: valid while the original holds a null and the new T
+has no value (GEN-21g.5).
+A dictionary or growing list write wires `hglrt::replaced_index` (GEN-21g),
+as does one at a live index of a fixed list.
 It remembers the previous selector so a move samples the original child
 at the old position even if that child was silent. The graph keeps the
 possible sources of each part for struct tests and casts (TIME-9a).

@@ -3679,6 +3679,17 @@ impl Expr {
         root
     }
 
+    /// The root of a place that a statement assigns: [`Self::place_root`], also
+    /// through a connection of a `T?`, which an assignment in a graph does not
+    /// read (GEN-21c, condition 7).
+    pub fn assigned_root(&self) -> &Expr {
+        let mut root = self.place_root();
+        while let ExprKind::NullRead { value, .. } = &root.kind {
+            root = value.place_root();
+        }
+        root
+    }
+
     /// Whether looking up this place checks a nullable receiver (GEN-20g).
     pub fn has_nullable_receiver(&self) -> bool {
         let mut part = self;

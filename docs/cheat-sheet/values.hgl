@@ -487,6 +487,12 @@ test optional_quotes_in_a_list {
 
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
+# GEN-21c, GEN-21g
+fn rebid(price: i64, quote: Quote?) -> Quote? {
+    var next = quote
+    next.bid = price
+    return next
+}
 # TYPE-14: a plain quote is taken where an optional one is expected.
 fn bid_as_optional(quote: Quote) -> i64 => optional_bid(quote)
 fn optional_ask(q: Quote?) -> i64 {
@@ -514,6 +520,8 @@ test two_optional_quotes {
 test a_struct_and_an_atomic {
     assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
+    assert eval rebid(quote: [Quote(bid: 1, ask: 2)], price: [9]) == [Quote(bid: 9, ask: 2)]
+    assert eval rebid(quote: [null], price: [_, 9]) == [null, delta<Quote>(bid: 9)]
     assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [_, 1, _]
     assert eval bid_as_optional(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval optional_ask(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 3, _]
@@ -833,6 +841,12 @@ fn replaced(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     next[1] = ask
     return next
 }
+# GEN-21g: the write moves with the index.
+fn replaced_at(pair: list<i64, 2>, at: i64, ask: i64) -> list<i64, 2> {
+    var next = pair
+    next[at] = ask
+    return next
+}
 fn raised(pair: list<i64, 2>, ask: i64) -> list<i64, 2> {
     var next = pair
     next[1] += ask
@@ -856,6 +870,7 @@ test of_connections {
     assert eval side_of(n: [0, 1]) == [Side.buy, Side.sell]
     assert eval side_named(name: ["sell"]) == [Side.sell]
     assert eval replaced(pair: [[1, 2]], ask: [3]) == [[1, 3]]
+    assert eval replaced_at(pair: [[1, 2]], at: [0, 1], ask: [9]) == [[9, 2], [1, 9]]
     assert eval raised(pair: [[1, 2]], ask: [3]) == [[1, 5]]
 }
 
