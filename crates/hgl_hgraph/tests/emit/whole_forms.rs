@@ -1174,34 +1174,37 @@ fn inferred_packs_respect_cardinality_and_repeated_bindings() {
 /// links must still register the parent's leaf.
 #[test]
 fn a_leaf_behind_modules_of_types_is_registered_where_it_is_linked() {
-    let emitted = emit(&[
-        (
-            "shapes.hgl",
-            "module shapes\n\
+    let emitted = super::emit_with(
+        &[
+            (
+                "shapes.hgl",
+                "module shapes\n\
              export abstract struct GenericParent<T> { id: T }\n\
              export struct Absent<T> : GenericParent<T> {}\n\
              export struct GenericBox { shape: GenericParent<i64>? = null }\n",
-        ),
-        (
-            "outer.hgl",
-            "module outer\nuse shapes::{GenericBox}\n\
+            ),
+            (
+                "outer.hgl",
+                "module outer\nuse shapes::{GenericBox}\n\
              export struct Outer { box: GenericBox = GenericBox() }\n",
-        ),
-        (
-            "nodes.hgl",
-            "module nodes\nuse outer::{Outer}\n\
+            ),
+            (
+                "nodes.hgl",
+                "module nodes\nuse outer::{Outer}\n\
              export fn empty_outer(x: i64) -> atomic<Outer> {\n    when { return Outer() }\n}\n\
              test null_parent {\n    assert eval empty_outer(x: [1]) == [Outer()]\n}\n",
-        ),
-        (
-            "live.hgl",
-            "application live\nuse outer::{Outer}\nuse nodes::{empty_outer}\n\
+            ),
+            (
+                "live.hgl",
+                "application live\nuse outer::{Outer}\nuse nodes::{empty_outer}\n\
              fn once(const n: i64) -> i64 { yield 1s: n }\n\
              fn held(box: atomic<Outer>) -> i64 { when { return 1 } }\n\
              fn entry(const n: i64) -> i64 => held(empty_outer(once(n)))\n\
              eval entry(n: 1)\n",
-        ),
-    ]);
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
     assert_eq!(emitted.reported, [] as [&str; 0]);
     let output = &emitted.output;
     // The text of `path` and of each generated header it includes.

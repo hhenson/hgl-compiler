@@ -344,6 +344,8 @@ dispatch diff(x: atomic<S>, a: i64, b: str)
 impl fn diff<W>(x: atomic<C>, a: W, b: W) {} #! operator/impl.parameter GEN-39b
 dispatch apart(x: atomic<S>, a: i64, b: str)
 impl fn apart<V, W>(x: atomic<C>, a: V, b: W) {}
+dispatch loose(x: atomic<S>, a: list<i64?>, b: list<i64?>)
+impl fn loose<U>(x: atomic<C>, a: list<U?>, b: list<U>) {}
 "#,
     )]);
 }

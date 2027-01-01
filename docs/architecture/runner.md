@@ -295,7 +295,7 @@ line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
 driver writes the names and the lines of the source
 (`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
 (`runtime/rust/test_host`) has the same command line and results file, but its
-lines are those of the HGL source, and it writes cells of scalars, of sets and
+lines are those of the HGL source, and it writes cells of scalars, of enums, of sets and
 dictionaries of scalars and of dictionaries of structs, tuples and fixed lists only.
 A test with a result of another type is `not run`.
 

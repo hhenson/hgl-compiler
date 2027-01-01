@@ -8,6 +8,7 @@ use crate::body::terms::{Literal, Operand, Predicate, Term};
 use crate::constant::{self, Constants, Scope};
 use crate::declared::{names_parameter, parents_above, same_type, substitute_within};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
+use crate::substitution::infer_type_occurrences;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, NamedKind, Parameter,
     Scalar, Signature, Type,
@@ -1218,6 +1219,76 @@ fn accepts(expected: &Type, given: &Type) -> bool {
         && (!matches!(expected, Type::Nullable(_)) || matches!(given, Type::Nullable(_)))
 }
 
+/// The types that the other inputs need for a candidate's own type parameters.
+#[derive(Default)]
+struct OwnTypes {
+    /// The parameter, a type it has to be, and whether `T?` of that will do.
+    needed: Vec<(Location, Type, bool)>,
+}
+
+impl OwnTypes {
+    /// GEN-39b.7: one call gives each type parameter of the candidate one
+    /// type. False where `given`, which has to take every `expected`, needs
+    /// another for one than an earlier input does.
+    fn agree(&mut self, generics: &[GenericParameter], given: &Type, expected: &Type) -> bool {
+        let first = self.needed.len();
+        let mut found = vec![None; generics.len()];
+        infer_type_occurrences(given, expected, generics, &mut found, &mut |at, ty| {
+            // TYPE-14: a `U?` takes an `i64?` with U either of the two.
+            let widens = given.any_part(
+                &|part| {
+                    matches!(part, Type::Nullable(inner)
+                        if matches!(**inner, Type::Parameter { at: own, .. } if own == at))
+                },
+                &|_| false,
+            );
+            self.needed.push((at, ty.without_key_parts(), widens));
+        });
+        (first..self.needed.len()).all(|new| {
+            let (at, ty, widens) = &self.needed[new];
+            self.needed[..new]
+                .iter()
+                .filter(|(other, ..)| other == at)
+                .all(|(_, other, also)| one_type((ty, *widens), (other, *also)))
+        })
+    }
+}
+
+/// Whether one type parameter can be both types. Each comes with whether the
+/// nullable of it will do too. What is not known to differ is no fault.
+fn one_type((one, one_widens): (&Type, bool), (two, two_widens): (&Type, bool)) -> bool {
+    let (left, right) = match (one, two) {
+        (Type::Nullable(inner), plain) if !matches!(plain, Type::Nullable(_)) => {
+            if !two_widens && never_null(plain) {
+                return false;
+            }
+            (&**inner, plain)
+        }
+        (plain, Type::Nullable(inner)) if !matches!(plain, Type::Nullable(_)) => {
+            if !one_widens && never_null(plain) {
+                return false;
+            }
+            (plain, &**inner)
+        }
+        _ => (one, two),
+    };
+    same_type(left, right) != Some(false)
+}
+
+/// GEN-39b.6: a type that is not its own nullable for every call. A form that
+/// an argument can still turn into a nullable is not told.
+fn never_null(ty: &Type) -> bool {
+    !matches!(
+        ty,
+        Type::Unknown
+            | Type::PackMember { .. }
+            | Type::StripNull(_)
+            | Type::Atomic(_)
+            | Type::Delta(_)
+            | Type::Expansion { .. }
+    )
+}
+
 /// GEN-6b, GEN-39b.7: use the same generic bindings as the result check.
 fn parameter_types(
     choice: Choice,
@@ -1270,6 +1341,7 @@ fn parameter_types(
         }
     }
     let first = selector(public)?;
+    let mut own = OwnTypes::default();
     for (parameter, slot) in public
         .parameters
         .iter()
@@ -1299,6 +1371,9 @@ fn parameter_types(
         if given.constant && !parameter.constant
             || matches!((&expected, &given.ty), (Type::Function(a), Type::Function(b)) if !a.value && b.value)
             || (!widens && !accepts(&expected, &given.ty))
+            || (!widens
+                && parameter.pack.is_none()
+                && !own.agree(&signature.generics, &given.ty, &expected))
         {
             return Some(choice.parameter_error(
                 given.at,

@@ -580,13 +580,23 @@ impl Walk<'_> {
                     && let Some((slot, _)) = shape.pack
                 {
                     // An ordinary argument is a possible member if its
-                    // segment reaches past the fixed parameters on both sides.
+                    // segment reaches past the fixed parameters on both
+                    // sides, or to a place that a field puts in the pack.
                     let behind = read.generics.len() - slot - 1;
-                    let mut candidate = vec![
-                        goal.clone(),
-                        self.past(&place.front.with(place.pack), slot as u64),
-                        self.past(&place.back.with(place.pack), behind as u64),
-                    ];
+                    let (front, back) = (place.front.with(place.pack), place.back.with(place.pack));
+                    let mut reached = vec![Goal::all(vec![
+                        self.past(&front, slot as u64),
+                        self.past(&back, behind as u64),
+                    ])];
+                    reached.extend(shown.beside.iter().map(|area| {
+                        Goal::all(vec![
+                            self.fits(&place.front, (0, area.front.1)),
+                            self.past(&front, area.front.0),
+                            self.fits(&place.back, (0, area.back.1)),
+                            self.past(&back, area.back.0),
+                        ])
+                    }));
+                    let mut candidate = vec![goal.clone(), Goal::any(reached)];
                     if let Some(pack) = place.pack {
                         candidate.push(self.past(&Sum::default().with(Some(pack)), 0));
                     }

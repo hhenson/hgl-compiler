@@ -174,7 +174,8 @@ hgl-rust: partial
   written, and each part of the result is a connection of its own (#4543).
 - Value code puts together and reads a struct or a tuple of any ordinary values, a
   generic struct too, and a node gives one that a function made (#4683).
-- Left: a field left to its default, a write of a field of a local, and in a connection
+- A field of a struct and a position of a tuple, in a local, can be assigned (#5199).
+- Left: a field left to its default, and in a connection
   a generic or an abstract struct and a struct in a tuple or a list.
 
 ## TYPE-6
@@ -275,6 +276,13 @@ hgraph: done
   `invalid: .fail`, or gives null in a nullable result (OPS-7, proposed).
 - A dynamic constructor whose number or name is no member's fails with
   `enum.no_member`.
+
+hgl-rust: partial
+
+- A member is its place and its name, on a connection and in value code. A node takes, keeps and
+  gives one, a branch gives one, and a test's trace and record have one (#5200).
+- Left: a member as a field of a struct on a connection, as a key, and as a `const` argument of a node or a
+  graph; a construction from a number or a name; and a lifted call over one.
 
 ## TYPE-8
 
@@ -434,6 +442,11 @@ hgraph: partial
 - Writes an atomic of a tuple, and of a nullable composite, `atomic<Quote?>` and
   `atomic<list<i64>?>`, as one endpoint of the whole value or a null, whose
   delta is that optional (TYPE-16) (#2562).
+- Writes a fixed or growing list of a nullable struct or tuple, `list<Quote?>`, each
+  position with its own null mark and the children of its struct or tuple
+  (TYPE-14, TIME-9, #1604). Fixture `demo.nullable_list_rows`. Left: a list of a
+  nullable list, set or dictionary, and a dictionary whose value is a nullable
+  with parts.
 - Writes a list or a dictionary whose member is such an atomic, a `result`, an
   `error` or a nullable of either (TYPE-13), and a list of sets and of
   dictionaries, each member published and read through its own form (#1396,
@@ -874,7 +887,9 @@ hgl-rust: partial
 - Generated scalar handlers use ordinary nullable locals and test their presence.
 - Value code takes, gives, holds and compares a nullable of any ordinary value (#4683).
 - Scalar wires and test traces carry nullable payloads, including a published null (#4692).
-- Left: nullable composite interfaces, `not_null`, temporal widening and collection key checks.
+- A branch gives a nullable scalar or enum. A connection of a `T` given for a `T?` is seen as
+  one, and a null written in a graph is published (TYPE-15, #5200).
+- Left: nullable composite interfaces, `not_null` and collection key checks.
 
 ## TYPE-15
 
@@ -983,7 +998,9 @@ hgl-rust: partial
   the change of an input, and a trace gives and expects one (`collections`, #4599).
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
   their parts (`composite::entries`, #4608).
-  Left: reads of its properties, a change that names what a struct lost, and a change of
+  A node reads `added`, `removed` and `updated` of such a change, and `updated` at a key.
+  Of a dictionary of structs, tuples or fixed lists it reads `removed` (#5199).
+  Left: `updated` of the latter, a change that names what a struct lost, and a change of
   a dictionary of anything else.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting

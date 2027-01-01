@@ -1,4 +1,5 @@
 module demo.parent_nodes
+# eval-run: compiler, 1 test: the metadata of a type that no name in this module reaches must be linked into the test's program (#4131).
 # TYPE-3, TYPE-9, TYPE-14: nothing here names the parent of the null field
 use demo.parent_outer::{Outer}
 fn empty_outer(x: i64) -> atomic<Outer> {

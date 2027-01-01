@@ -3,6 +3,7 @@
 //! value code. A connection has another set of types (`composites`, `collections`).
 //!
 //! ```text
+//! enum Side                 Member
 //! i64?                      Option<i64>
 //! list<T>, list<T, 3>       Vec<T>
 //! set<T>                    Vec<T>, each member once
@@ -20,12 +21,10 @@ use hgl_lower::wire::shape::abstract_type;
 
 use crate::collections::Keyed;
 use crate::composites::PATH;
-use crate::graphs::{STR, scalar_type};
+use crate::graphs::{STR, scalar_type, single_type};
 
 /// The Rust type of a `bytes`.
 pub(super) const BYTES: &str = "::std::vec::Vec<u8>";
-/// That of a member of an enum of the program, by its place.
-pub(super) const MEMBER: &str = "usize";
 
 /// The most types that one is made of. A struct can hold another twice at each of many
 /// depths, and one that holds itself has no end (TYPE-6).
@@ -74,10 +73,11 @@ impl Repr {
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Elements(set_key(member, left)?),
-            Type::Dict { key: of, value } => {
-                Self::Entries(key(of)?, Box::new(Self::read(program, value, left)?))
-            }
+            Type::Set(member) => Self::Elements(key(program, member, left)?),
+            Type::Dict { key: of, value } => Self::Entries(
+                key(program, of, left)?,
+                Box::new(Self::read(program, value, left)?),
+            ),
             Type::Delta(of) => Self::Delta(Keyed::of(of)?),
             Type::Tuple(positions) => Self::Parts(
                 positions
@@ -143,34 +143,48 @@ impl Repr {
     }
 }
 
-/// The form of a member of a set or a key of a dictionary.
-fn key(ty: &Type) -> Option<Box<Repr>> {
-    scalar(ty).map(|ty| Box::new(Repr::Scalar(ty)))
+/// The form of a member of a set or a key of a dictionary. An `f64` is one by itself
+/// alone, and only where nothing hashes it.
+fn key(program: &Program, ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
+    Some(Box::new(match ty {
+        Type::Scalar(Scalar::F64) => Repr::Scalar("f64"),
+        ty => key_part(program, ty, left)?,
+    }))
 }
 
-/// COLL-11. An ordinary list key compares its entries and needs a Rust hash
-/// for set literals. The scalar set path retains its existing restrictions.
-fn set_key(ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
-    match ty {
-        Type::List { element, .. } => {
-            *left = left.checked_sub(1)?;
-            if **element == Type::Scalar(Scalar::F64) {
-                return None;
-            }
-            Some(Box::new(Repr::Elements(set_key(element, left)?)))
+/// COLL-11, TYPE-1. Two keys are one where they have one type and the same parts at every
+/// depth, whatever `==` the program declares. That is Rust's own `==` and hash of these
+/// forms. A type that names the parts of its key has none here (TYPE-25).
+fn key_part(program: &Program, ty: &Type, left: &mut usize) -> Option<Repr> {
+    *left = left.checked_sub(1)?;
+    Some(match ty {
+        Type::Scalar(Scalar::F64) => return None,
+        Type::Atomic(whole) => key_part(program, whole, left)?,
+        Type::Nullable(inner) => Repr::Optional(Box::new(key_part(program, inner, left)?)),
+        Type::List { element, .. } => Repr::Elements(Box::new(key_part(program, element, left)?)),
+        Type::Tuple(positions) => Repr::Parts(
+            positions
+                .iter()
+                .map(|ty| key_part(program, ty, left))
+                .collect::<Option<_>>()?,
+        ),
+        Type::Named {
+            kind: NamedKind::Struct,
+            ..
+        } if !abstract_type(program, ty) => {
+            let fields = fields_of(program, ty)?.into_iter();
+            let parts = fields
+                .map(|(_, field)| key_part(program, &program.equality_field_type(&field), left));
+            Repr::Parts(parts.collect::<Option<_>>()?)
         }
-        _ => key(ty),
-    }
+        ty => Repr::Scalar(scalar(ty)?),
+    })
 }
 
 /// The Rust type of a scalar, a `bytes` or a member of an enum.
 fn scalar(ty: &Type) -> Option<&'static str> {
     match ty {
-        Type::Named {
-            kind: NamedKind::Enum,
-            ..
-        } => Some(scalar_type(ty).unwrap_or(MEMBER)),
         Type::Scalar(Scalar::Bytes) => Some(BYTES),
-        _ => scalar_type(ty),
+        _ => single_type(ty),
     }
 }

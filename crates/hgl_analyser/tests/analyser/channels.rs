@@ -725,6 +725,11 @@ channel bad_recent<const k: i64, ...Ts>(send: RecentPrefix<k, ...tuple<Ts, atomi
 channel good_head<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Pair>>>?)
 channel good_tail<const k: i64>(send: HeadPrefix<k, atomic<Pair>, i64>?)
 channel good_recent<const k: i64>(send: RecentPrefix<k, i64>?)
+struct PassedHead<const k: i64, H, ...Us> { inner: HeadPrefix<k, H, ...Us> }
+struct PlainHead<const k: i64, ...Us> { inner: HeadPrefix<k, i64, ...Us> }
+channel bad_passed<const k: i64, ...Ts>(send: PassedHead<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_passed<const k: i64, ...Ts>(send: PassedHead<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_plain<const k: i64, ...Ts>(send: PlainHead<k, ...tuple<Ts, atomic<Pair>>>?)
 "#,
     );
 }

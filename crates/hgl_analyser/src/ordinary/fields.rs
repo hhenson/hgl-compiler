@@ -41,6 +41,10 @@ pub(super) struct Shown {
     /// The numbers with which a symbolic key selects one member of the pack
     /// outside any `delta` (GEN-17, TYPE-12).
     pub(super) selected: Runs,
+    /// The places beside the pack whose argument such a key can select, where
+    /// a field puts it before or behind the pack that it forwards: the `H` of
+    /// `Pick<k, H, ...Us>`. An ordinary type at one is enough for the key.
+    pub(super) beside: Places,
 }
 
 /// [`Shown`], of a type that may stand in the pattern of an expansion.
@@ -69,6 +73,9 @@ impl Shown {
         }
         for area in other.keyed.iter() {
             new |= self.keyed.add(area);
+        }
+        for area in other.beside.iter() {
+            new |= self.beside.add(area);
         }
         for area in other.places.iter() {
             new |= self.places.add(area);
@@ -110,6 +117,7 @@ impl Part {
                 places: restrict(&self.shown.places),
                 keyed: restrict(&self.shown.keyed),
                 selected: self.shown.selected.within(run),
+                beside: restrict(&self.shown.beside),
             },
             each: self.each.within(run),
             atomic: self.atomic.within(run),
@@ -588,27 +596,56 @@ impl<'p> Fields<'p> {
                 }
             }
             let behind = read.generics.len() - slot - 1;
+            let pack = Area {
+                front: (slot as u64, END),
+                back: (behind as u64, END),
+            };
+            let choices: Vec<Area> = std::iter::once(pack).chain(shown.beside.iter()).collect();
+            let mut beside = Places::default();
             for (given, &(front, back)) in given.iter().zip(&sides) {
-                let reaches = [
-                    (front.with(given.spread), (slot as u64 + 1, END)),
-                    (back.with(given.spread), (behind as u64 + 1, END)),
-                ];
-                let Some(run) = scope.fitting(&reaches) else {
-                    continue;
-                };
-                let mut without_member = Runs::of(run);
-                for required in given.part.each.iter().chain(given.part.atomic.iter()) {
-                    without_member.remove(required);
-                }
-                for run in without_member.iter() {
-                    selected.remove(run);
+                for run in choices.iter().filter_map(|&area| {
+                    scope.fitting(&[
+                        (front, (0, area.front.1)),
+                        (
+                            front.with(given.spread),
+                            (area.front.0.saturating_add(1), END),
+                        ),
+                        (back, (0, area.back.1)),
+                        (
+                            back.with(given.spread),
+                            (area.back.0.saturating_add(1), END),
+                        ),
+                    ])
+                }) {
+                    // An argument that is ordinary whatever the outer ones
+                    // are is the member. One that shows an outer argument is
+                    // it where that one is ordinary, and one that is none
+                    // itself never is.
+                    let mut ordinary = Runs::of(run);
+                    let part = &given.part;
+                    for none in (part.each.iter())
+                        .chain(part.atomic.iter())
+                        .chain(part.shown.found.iter())
+                        .chain(part.shown.places.iter().map(Area::counts))
+                    {
+                        ordinary.remove(none);
+                    }
+                    for run in ordinary.iter() {
+                        selected.remove(run);
+                    }
+                    for area in part.shown.places.iter() {
+                        beside.add(area);
+                    }
                 }
             }
-            // An ordinary nested choice must show an outer pack member
-            // when every eligible argument either shows one or is atomic.
+            // An ordinary nested choice must show an outer argument when
+            // every eligible one either shows one or is no ordinary type.
             let nonempty = (scope.fixed().saturating_add(1), END);
             for run in selected.within(nonempty).iter() {
                 part.shown.selected.add(run);
+            }
+            if part.shown.selected.iter().next().is_some() {
+                part.shown.beside = beside;
             }
         }
         for (given, &(front, back)) in given.iter().zip(&sides) {
