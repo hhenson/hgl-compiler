@@ -156,7 +156,7 @@ pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
 pub use scheduler::Scheduler;
 pub use services::{Feed, Subscription};
 pub use shape::{StructPart, StructType, StructWire, UnknownStruct};
-pub use source::{Source, Yield};
+pub use source::{Late, Source, Yield};
 pub use store::Store;
 pub use table::endpoint::{Dict, Exits, Key};
 pub use table::set::Set;

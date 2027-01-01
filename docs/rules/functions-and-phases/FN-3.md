@@ -72,11 +72,11 @@ hgl-rust: partial
 - Before each graph call, wiring reports `graph.depth_limit` if 512 calls are
   active, as on hgraph, or the stack has grown from the first active call by half
   of `Settings::host_stack_bytes`, 16 MiB by default (RUN-4). `Wiring::new`, which
-  is told no stack, takes 1 MiB for it, as hgraph does where the platform says none.
+  is told no stack, takes 2 MiB for it, that of a thread as Rust makes it.
   Child wiring shares both bounds. A completed call releases its slot.
   The generated test host gives its thread the default. Tested in
-  `a_program_nested_100_deep_runs`, `wiring_bounds_active_graph_calls`,
-  `half_the_host_stack_bounds_graph_calls`, `large_frames_fail_on_a_thread_of_the_default_stack`, `large_graph_frames_stop_before_the_call_limit`
+  `graphs_nested_100_deep_run`, `a_program_nested_100_deep_runs`, `wiring_bounds_active_graph_calls`,
+  `half_the_host_stack_bounds_graph_calls`, `large_frames_may_use_half_of_a_default_stack`, `large_graph_frames_stop_before_the_call_limit`
   and `a_child_shares_the_graph_call_bound`.
 - Graphs borrow fixed-list and tuple inputs and their parts (EXPR-7).
   Forwarding the same row many times, directly or by index, uses one

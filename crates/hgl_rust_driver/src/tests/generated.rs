@@ -1152,8 +1152,7 @@ test uncaught_policy { eval quotient([3], [0]) }
 }
 
 /// FN-3, RUN-4. A range can recurse during construction. Completed calls
-/// in successive passes no longer count toward the bound. A program nested
-/// 100 deep is within it, in an unoptimised build too.
+/// in successive passes no longer count toward the bound.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn wiring_bounds_active_graph_calls() {
@@ -1171,10 +1170,26 @@ fn many(x: i64) -> i64 {
 }
 test depth { eval again([1]) }
 test siblings { assert eval many([7]) == [7] }
-test nested { assert eval n99([7]) == [7] }
-fn n0(x: i64) -> i64 => x
 "#;
-    let mut source = source.to_owned();
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let failure = said(&outcomes[0]);
+    assert!(
+        failure.contains("m.hgl:4: graph.depth_limit, in build"),
+        "{failure}"
+    );
+    assert_eq!(outcomes[1], CaseOutcome::Passed);
+}
+
+/// FN-3, RUN-4. A program nested 100 deep is within the bound, built with no optimisation.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_program_nested_100_deep_runs() {
+    let mut source = String::from(
+        "module m\nfn n0(x: i64) -> i64 => x\ntest nested { assert eval n99([7]) == [7] }\n",
+    );
     for graph in 1..100 {
         let called = graph - 1;
         source.push_str(&format!("fn n{graph}(x: i64) -> i64 => n{called}(x)\n"));
@@ -1183,12 +1198,7 @@ fn n0(x: i64) -> i64 => x
     let file = directory.path().join("m.hgl");
     fs::write(&file, &source).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
-    let failure = said(&outcomes[0]);
-    assert!(
-        failure.contains("m.hgl:4: graph.depth_limit, in build"),
-        "{failure}"
-    );
-    assert_eq!(outcomes[1..], [CaseOutcome::Passed, CaseOutcome::Passed]);
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
 }
 
 /// A lifted value function with a condition of its own, and one that makes text of a part

@@ -754,7 +754,7 @@ impl Default for Wiring {
 
 impl Wiring {
     /// A graph with no node, at the default [`Settings`] but for the stack: nothing
-    /// says how large that of this thread is, so calls of graphs may use 512 KiB (FN-3).
+    /// says how large that of this thread is, so calls of graphs may use 1 MiB (FN-3).
     /// A host that makes its thread with a larger one says so to [`Wiring::with`].
     pub fn new() -> Self {
         Self::with(Settings::for_any_thread())
@@ -1238,28 +1238,33 @@ fn half_the_host_stack_bounds_graph_calls() {
     assert!(root.enter_graph(at).is_none());
 }
 
-/// FN-3, RUN-4. Wiring that is told no stack fails before that of a thread of 2 MiB ends,
-/// Rust's default, where each call takes 256 KiB.
+/// FN-3, RUN-4. Wiring that is told no stack may use 1 MiB, half of that of a thread as
+/// Rust makes it. Where each call takes 256 KiB, one inside three others is wired, and
+/// calls without end fail before the stack ends.
 #[test]
-fn large_frames_fail_on_a_thread_of_the_default_stack() {
-    fn again(wiring: &mut Wiring) {
+fn large_frames_may_use_half_of_a_default_stack() {
+    fn nest(wiring: &mut Wiring, calls: usize) {
         let frame = [0_u8; 256 * 1024];
         std::hint::black_box(&frame);
         let at = crate::Place {
             file: "m.hgl",
             line: 3,
         };
-        if let Some(_graph) = wiring.enter_graph(at) {
-            again(wiring);
+        if calls > 0
+            && let Some(_graph) = wiring.enter_graph(at)
+        {
+            nest(wiring, calls - 1);
         }
     }
-    let thread = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
-    let wired = thread.spawn(|| {
-        let mut wiring = Wiring::new();
-        again(&mut wiring);
-        wiring.failure().map(|failure| failure.code)
-    });
-    assert_eq!(wired.unwrap().join().unwrap(), Some("graph.depth_limit"));
+    for (calls, code) in [(4, None), (usize::MAX, Some("graph.depth_limit"))] {
+        let thread = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+        let wired = thread.spawn(move || {
+            let mut wiring = Wiring::new();
+            nest(&mut wiring, calls);
+            wiring.failure().map(|failure| failure.code)
+        });
+        assert_eq!(wired.unwrap().join().unwrap(), code, "{calls} calls");
+    }
 }
 
 // TST-16. A trace records only an arrival, even when the window also loses a value.

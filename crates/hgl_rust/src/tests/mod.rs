@@ -766,40 +766,6 @@ test ordinary {
     }
 }
 
-/// FN-3, RUN-4. The test host runs 100 graphs nested one in another, in a test that needs
-/// no Cargo. They are what is written for their HGL, but for the format and the `crate::`
-/// before a name.
-#[test]
-fn graphs_nested_100_deep_are_what_the_host_runs() {
-    let mut source = String::from("module m\nfn n0(x: i64) -> i64 => x\n");
-    for graph in 1..100 {
-        let public = if graph == 99 { "export " } else { "" };
-        let called = graph - 1;
-        source.push_str(&format!(
-            "{public}fn n{graph}(x: i64) -> i64 => n{called}(x)\n"
-        ));
-    }
-    let (text, said) = module(&source);
-    assert_eq!(said, [""; 0]);
-    let path = "runtime/test_host/src/tests/nested.rs";
-    let (_, run) = crate::runtime::FILES
-        .iter()
-        .find(|(carried, _)| *carried == path)
-        .unwrap();
-    // The carried file is formatted, and what is written is not.
-    let dense = |text: &str| text.split_whitespace().collect::<String>();
-    let run = dense(run);
-    let text = text.replace("crate::", "");
-    let graphs: Vec<_> = text
-        .split("\n\n")
-        .filter(|part| part.contains("fn n"))
-        .collect();
-    assert_eq!(graphs.len(), 100, "{text}");
-    for graph in graphs {
-        assert!(run.contains(&dense(graph)), "{graph}");
-    }
-}
-
 /// EXPR-2: what the arguments wire is wired in the order written, and each
 /// argument stands at its parameter. A default comes after them.
 #[test]
@@ -1600,6 +1566,39 @@ fn a_failed_default_returns_from_construction() {
     assert!(said.is_empty(), "{said:?}");
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
+}
+
+/// GEN-2, FN-3: a generic sink has an instance for a set and for a struct, as the
+/// cheat sheet's row says. The code is that of the row's tested source.
+#[test]
+fn the_cheat_sheets_generic_sink_keeps_a_set_and_a_struct() {
+    let page = include_str!("../../../../docs/cheat-sheet/nodes.md");
+    let source = include_str!("../../../../docs/cheat-sheet/nodes.hgl").replace("\r\n", "\n");
+    let row = page
+        .lines()
+        .find(|line| line.starts_with("| `fn retain<T>"))
+        .expect("the row of the sink");
+    for call in ["`retain(ids)`", "`retain(quote)`"] {
+        assert!(row.contains(call), "no {call} in\n{row}");
+    }
+
+    // Each declaration, from its first words to the `}` that ends it.
+    let declaration = |start: &str, end: &str| {
+        let (_, rest) = source.split_once(start).expect(start);
+        let (body, _) = rest.split_once(end).expect(start);
+        format!("{start}{body}{end}")
+    };
+    let (text, said) = module(&format!(
+        "module m\n{}{}{}",
+        declaration("struct Level {", "\n}\n"),
+        declaration(
+            "@suppress_warning(\"node.no_activation\")\nfn retain<T>",
+            "}\n"
+        ),
+        declaration("fn kept_inputs(", "\n}\n"),
+    ));
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("struct Node_retain_").count(), 2, "{text}");
 }
 
 /// FN-3, UNIT-11. A refused core instance must explain the omission at its
