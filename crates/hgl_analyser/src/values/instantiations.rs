@@ -463,7 +463,7 @@ fn fit_operator_values(
         fixed,
         mut type_packs,
     } = Closed::written(signature, arguments);
-    type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.contains(&Type::Unknown));
+    type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.iter().any(Type::is_untold));
     let mut held = Vec::new();
     let mut found: Vec<_> = (signature.generics.iter().enumerate())
         .map(|(index, generic)| {

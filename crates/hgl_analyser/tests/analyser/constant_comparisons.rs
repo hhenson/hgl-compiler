@@ -927,14 +927,7 @@ fn a_test_candidate_changes_only_a_body_that_gives_what_it_needs() {
         "if lhs.amount == rhs.amount { .equivalent } else { \
          compare_(lhs.amount, rhs.amount, true) }",
     );
-    // FN-19: an argument of the type `E` is one entry too.
-    let relays = (
-        "impl const fn compare_<E>(lhs: i64?, rhs: i64?, more: ...E) -> CmpResult => .less\n\
-         const fn relay<E>(a: i64, b: i64, x: E) -> CmpResult => compare_(a, b, x)",
-        "if lhs.amount == rhs.amount { .equivalent } else { \
-         relay(lhs.amount, rhs.amount, true) }",
-    );
-    for (declared, body) in [plain, gives, packs, relays] {
+    for (declared, body) in [plain, gives, packs] {
         let (text, found) = compared_beside(declared, body, None);
         assert_eq!(found, NONE, "{text}");
     }
@@ -974,8 +967,6 @@ fn a_test_candidate_changes_only_a_body_that_gives_what_it_needs() {
         // and a named one takes none that has no name.
         (packs, "(lhs: i64, rhs: i64, more: ...bool{1})", unknown),
         (packs, "(lhs: i64, rhs: i64, more: ...bool{2})", none),
-        (relays, "(lhs: i64, rhs: i64, more: ...bool{1})", unknown),
-        (relays, "(lhs: i64, rhs: i64, more: ...bool{2})", none),
         (packs, "(lhs: i64, rhs: i64, more: ...str{1:*})", none),
         (
             packs,

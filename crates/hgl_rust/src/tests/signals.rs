@@ -63,9 +63,9 @@ fn both(a: i64, b: str) -> bool => several(a, b)
 test ticks { assert eval count(tick: [true, _, true]) == [true, _, true] }
 ",
     );
-    // GEN-2, FN-8. Only an instance of a pack has an input for each entry, and the
-    // declaration itself is reported as any function with a pack is.
-    assert_eq!(said, ["6: the node `several`"]);
+    // GEN-2, FN-8. Only an instance of a pack has an input for each entry, and only it is
+    // written.
+    assert_eq!(said, [""; 0]);
     holds(
         &text,
         &[
