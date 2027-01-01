@@ -66,11 +66,18 @@ impl Reason {
 /// visibility given, and for the emitter's tests the list `$list` of them all. So a reason
 /// and its place in the list cannot come apart.
 ///
-/// An entry is `NAME = "text", rule, issue;`. `#[macro_export]` puts the macro at the root
+/// An entry is `NAME = "text", rule, issue;`, or `NAME = "text", rule, None, "why";` where
+/// it says why it has no issue ([`Reason::untracked`](crate::reasons::Reason::untracked)).
+/// `#[macro_export]` puts the macro at the root
 /// of this crate, and `$crate` names this crate wherever the macro is used.
 #[macro_export]
 macro_rules! refusal_catalogue {
-    ($shown:vis $list:ident: $($name:ident = $text:literal, $rule:expr, $issue:expr;)*) => {
+    // The last part of an entry, which the arm below asks for.
+    (@untracked) => { None };
+    (@untracked $why:literal) => { Some($why) };
+    ($shown:vis $list:ident: $(
+        $name:ident = $text:literal, $rule:expr, $issue:expr $(, $why:literal)?;
+    )*) => {
         $(
             #[doc = $text]
             $shown const $name: $crate::reasons::Reason = $crate::reasons::Reason {
@@ -78,7 +85,7 @@ macro_rules! refusal_catalogue {
                 text: $text,
                 rule: $rule,
                 issue: $issue,
-                untracked: None,
+                untracked: $crate::refusal_catalogue!(@untracked $($why)?),
             };
         )*
 

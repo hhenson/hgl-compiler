@@ -1,10 +1,7 @@
-//! The warning a body's written terms decide, `statement.no_effect`, and
-//! what `@suppress_warning` may name (ERR-10). Part of the checks made once
+//! The warnings a body's written form decides, `statement.no_effect` and
+//! `switch.return_value`, and what `@suppress_warning` may name (ERR-10). Part of the checks made once
 //! the whole program is typed ([`crate::analyse`]): an error reported before
 //! then is not followed by a warning about the same source (ERR-9).
-//!
-//! `switch.return_value` is asked apart, in `return_labels`: it needs a second
-//! analysis.
 //!
 //! A warning that needs a name, a type or a selected call is given where
 //! that is found: `name.hides_declaration` and `name.hides_function` in
@@ -12,14 +9,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostics, Location, Severity, catalogue};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity, catalogue};
 use hgl_source::FileId;
 
 use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role as InputRole};
 use crate::body::walk::Edge;
-use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
+use crate::body::{BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, Term, Use};
 use crate::hir;
-use crate::program::{Program, Typed, WarningRead};
+use crate::program::{Module, Program, Typed, WarningRead};
 use crate::resolve::{suppresses_warning, visit_anonymous, warn_hidden_callables, warning_strings};
 use crate::{codes, error, warning};
 
@@ -30,24 +27,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
     warn_hidden_callables(program, store, &errors.sites, diagnostics);
     let void = void_functions(program);
     for module in &program.modules {
-        let functions = module
-            .declarations
-            .iter()
-            .filter_map(|declaration| Some((declaration.file, declaration.owner?)));
-        let tests = module.tests.iter().map(|test| (test.file, test.owner));
-        // A block among the values these are given can drop one of its own.
-        let store_statements = module
-            .store
-            .iter()
-            .map(|statement| (statement.file, statement.owner));
-        let binds = module.binds.iter().map(|bind| (bind.file, bind.owner));
-        let run = module.run.iter().map(|run| (run.file, run.owner));
-        let owners = functions
-            .chain(tests)
-            .chain(store_statements)
-            .chain(binds)
-            .chain(run);
-        for (file, owner) in owners {
+        for (file, owner) in owners(module) {
             let file = module.files[file].file;
             let body = store.owner(owner);
             unknown_strings(body, file, diagnostics);
@@ -56,6 +36,28 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             }
         }
     }
+}
+
+/// What `module` declares, tests and states that can hold a statement, each
+/// with the position of its file.
+fn owners(module: &Module) -> impl Iterator<Item = (usize, OwnerId)> + '_ {
+    let functions = module
+        .declarations
+        .iter()
+        .filter_map(|declaration| Some((declaration.file, declaration.owner?)));
+    let tests = module.tests.iter().map(|test| (test.file, test.owner));
+    // A block among the values these are given can drop one of its own.
+    let store_statements = module
+        .store
+        .iter()
+        .map(|statement| (statement.file, statement.owner));
+    let binds = module.binds.iter().map(|bind| (bind.file, bind.owner));
+    let run = module.run.iter().map(|run| (run.file, run.owner));
+    functions
+        .chain(tests)
+        .chain(store_statements)
+        .chain(binds)
+        .chain(run)
 }
 
 /// ERR-9, GEN-7: a rejection reported at the call also has an error
@@ -195,6 +197,45 @@ fn unknown_strings(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics
             )),
         );
     }
+}
+
+/// CTRL-6: a `return` that takes a name as its value, with a label behind it
+/// on the same line, is warned of wherever it stands. The form of the line
+/// alone decides, so an error elsewhere changes nothing.
+///
+/// For the same reason `pipeline` asks once for a whole program, and not in
+/// each of its readings (UNIT-14): `program` has all its applications and tests.
+pub(crate) fn names_before_labels(program: &Program) -> Vec<Diagnostic> {
+    let code = codes::SWITCH_RETURN_VALUE;
+    let mut found = Vec::new();
+    // GEN-14: both readings of an expression can hold the same `return`.
+    let mut seen = HashSet::new();
+    for module in &program.modules {
+        // GEN-8: a value that `instantiate` gives can hold a function.
+        for (file, owner) in owners(module).chain(module.instantiations.iter().copied()) {
+            let file = module.files[file].file;
+            for returned in &program.body_tree.owner(owner).label_returns {
+                let at = Location::new(file, returned.at);
+                if !seen.insert(at) || program.acknowledges_warning_in(owner, returned.at, code) {
+                    continue;
+                }
+                let (name, label) = (&returned.name, &returned.label);
+                found.push(
+                    warning(
+                        Category::Type,
+                        code,
+                        at,
+                        format!("this returns `{name}`, and `{label}` is the next label"),
+                        "CTRL-6",
+                    )
+                    .with_note(format!(
+                        "write `return ({name}) {label}` to show that `{name}` is the value",
+                    )),
+                );
+            }
+        }
+    }
+    found
 }
 
 /// The anonymous functions that the typing pass read, by where

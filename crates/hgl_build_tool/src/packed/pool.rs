@@ -326,6 +326,7 @@ echo "$5" > ran
             timings: tempfile::tempdir()?,
             store: None,
             survey: None,
+            earlier: None,
         },
     };
     let plan = super::sdk_plan(super::Suite::GateSdk, true, true);
