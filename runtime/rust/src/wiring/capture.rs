@@ -127,9 +127,9 @@ impl<V: BranchResult> Kind for Hosts<V> {
         self.0[node as usize].place.link(into);
     }
 
-    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+    fn parts(&self, node: u32, nth: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
         if let Some(at) = self.0[node as usize].place.at {
-            <V as Stored>::parts(at.link(), show);
+            <V as Stored>::parts(at.link(), Some(nth), show);
         }
     }
 
