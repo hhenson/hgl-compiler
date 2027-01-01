@@ -64,13 +64,18 @@ impl Layout {
                 return Err(format!("the folder {} is there twice", folder.name));
             }
         }
-        for file in layout.files() {
+        let roots = layout.folder.iter().map(|folder| (&folder.root, true));
+        for (file, root) in layout.files().map(|file| (file, false)).chain(roots) {
             // With a `..`, a path could name a file that is written for
-            // another folder before the directories on the way are there.
-            if !file
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
-            {
+            // another folder before the directories on the way are there. An
+            // absolute one would name the same place for every `--root`. The
+            // sources can be those of the whole workspace, `.`.
+            let plain = |part| match part {
+                Component::Normal(_) => true,
+                Component::CurDir => root,
+                _ => false,
+            };
+            if file.as_os_str().is_empty() || !file.components().all(plain) {
                 return Err(format!(
                     "{} is not a plain path from the workspace's root",
                     file.display()
@@ -124,10 +129,7 @@ impl Pack {
             .collect();
         let mut pending = BTreeMap::new();
         for (target, path) in &layout.pending {
-            let cases = pending_cases(&file(path)?).map_err(|error| at(path, error))?;
-            if let Some(name) = cases.keys().find(|name| !known.contains(*name)) {
-                return Err(at(path, format!("{name} has no expected record")));
-            }
+            let cases = pending_of(&file(path)?, &known).map_err(|error| at(path, error))?;
             pending.insert(target.clone(), cases);
         }
         Ok(Self { expected, pending })
@@ -188,6 +190,16 @@ fn pending_cases(text: &str) -> Read<BTreeMap<String, String>> {
     Ok(cases)
 }
 
+/// Reads a pending list of a pack whose expected records have the cases
+/// `known`: each listed case is one of them.
+fn pending_of(text: &str, known: &BTreeSet<String>) -> Read<BTreeMap<String, String>> {
+    let cases = pending_cases(text)?;
+    match cases.keys().find(|name| !known.contains(*name)) {
+        Some(name) => Err(format!("{name} has no expected record")),
+        None => Ok(cases),
+    }
+}
+
 /// What one `hgl test --results-json --record` of a folder gave.
 pub(crate) struct Ran {
     /// The name of the folder.
@@ -236,7 +248,8 @@ pub(crate) enum Fault {
     },
     /// It is expected, and the run has no result or no record of it.
     Missing(String),
-    /// It passed, and the pack has no expected record of it.
+    /// It passed or is listed as pending, and its folder has no expected
+    /// record of it.
     NoRecord(String),
     /// The run's results and its record do not say the same of it.
     Disagree(String),
@@ -337,8 +350,12 @@ pub(crate) fn judge(pack: &Pack, target: &str, ran: &Ran) -> Read<Verdict> {
             }
         }
         let reason = pending.get(&case).filter(|_| executable);
+        // A list names a case without its folder, and excuses the case of the
+        // folder that has its expected record, and no other.
+        let elsewhere = reason.is_some() && !expected.contains_key(case.as_str());
         let fault = match result.outcome {
             Status::Failed => Fault::Failed(case),
+            _ if elsewhere => Fault::NoRecord(case),
             Status::NotRun => match &result.cause {
                 Some(Cause::Unsupported(form)) if reason == Some(form) => {
                     match got.get(case.as_str()) {

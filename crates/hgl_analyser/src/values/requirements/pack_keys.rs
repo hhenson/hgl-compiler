@@ -364,8 +364,8 @@ pub(super) fn outside_tuple_index(
 pub(super) enum OutsideIndex {
     /// The quantifiers around it make a pass, which rejects (EXPR-7).
     Visited(OutsideTuple),
-    /// GEN-13: whether they make one takes more struct applications to tell
-    /// than [`crate::INSTANCES`], or one past the bounds of an instance's
+    /// GEN-13: whether they make one takes more applications of one struct to
+    /// tell than [`crate::INSTANCES`], or one past the bounds of an instance's
     /// arguments.
     PastLimit(OutsideTuple),
 }
@@ -622,9 +622,9 @@ struct FieldSearch<'p> {
     /// Each struct application visited, with the fewest steps that it is known
     /// not to lead through: `usize::MAX` where none is known.
     short: HashMap<(String, Option<StructWidths>), usize>,
-    /// How many of them give generic arguments. Only those can go on without
-    /// end, so a struct without any does not count towards the limit.
-    generic_visits: usize,
+    /// GEN-13d: how many of them each generic struct has. Only distinct
+    /// applications of one declaration count together.
+    generic_visits: HashMap<(usize, usize), usize>,
 }
 
 impl<'p> FieldSearch<'p> {
@@ -632,7 +632,7 @@ impl<'p> FieldSearch<'p> {
         Self {
             program,
             short: HashMap::new(),
-            generic_visits: 0,
+            generic_visits: HashMap::new(),
         }
     }
 
@@ -661,15 +661,17 @@ impl<'p> FieldSearch<'p> {
         else {
             return Ok(false);
         };
-        let written = bounded_instance_key((*module, *declaration), arguments, &[], &[]);
+        let id = (*module, *declaration);
+        let written = bounded_instance_key(id, arguments, &[], &[]);
         let key = (written.ok_or(PastLimit)?, widths.clone());
         match self.short.get(&key) {
             Some(short) if *short <= steps => return Ok(false),
             Some(_) => {}
             None => {
                 if !arguments.is_empty() {
-                    self.generic_visits += 1;
-                    if self.generic_visits > crate::INSTANCES {
+                    let visits = self.generic_visits.entry(id).or_default();
+                    *visits += 1;
+                    if *visits > crate::INSTANCES {
                         return Err(PastLimit);
                     }
                 }

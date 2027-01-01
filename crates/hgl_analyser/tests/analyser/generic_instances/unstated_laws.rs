@@ -571,16 +571,19 @@ fn a_tuple_read_behind_repeated_field_types_is_judged_once() {
 }
 
 /// Checks a call with two and with three arguments of a function whose
-/// `requires` reads a pair behind two quantifiers, over the fields of `Wide`
-/// and over theirs. `Wide` has `fields`.
-fn check_wide(fields: &[String], outside: &str) {
+/// `requires` reads a pair behind three quantifiers: over the fields of `Wide`,
+/// over theirs and over those of theirs. `Wide` has `fields`, and the call with
+/// three arguments reports `outside`.
+fn check_wide(fields: &[String], outside: &[&str]) {
     let fields: String = (fields.iter().enumerate())
         .map(|(at, ty)| format!("    f{at}: {ty}\n"))
         .collect();
-    for (arguments, expected) in [("1, 2", vec![]), ("1, 2, 3", vec![outside])] {
+    let accepted: &[&str] = &[];
+    for (arguments, expected) in [("1, 2", accepted), ("1, 2, 3", outside)] {
         let (codes, report) = reported(&format!(
             "struct Row {{ v: i64 }}\n\
              struct Tag<const n: i64> {{ v: i64 }}\n\
+             struct Mark<const n: i64> {{ v: i64 }}\n\
              struct Deep {{ row: Row }}\n\
              struct Wide {{\n{fields}}}\n\
              const fn f<...Ts>(xs: ...Ts) -> i64 requires each p in arg_keys(Ts) {{ p == p || any T in field_types(Wide) {{ any F in field_types(T) {{ any G in field_types(F) {{ (7, 9)[p] == 7 }} }} }} }} => 1\n\
@@ -599,22 +602,34 @@ fn a_tuple_read_behind_many_field_types_is_judged_in_any_order() {
         .map(|size| format!("list<i64, {size}>"))
         .collect();
     fields.push("Deep".to_string());
-    check_wide(&fields, "type/tuple.index");
+    check_wide(&fields, &["type/tuple.index"]);
     fields.rotate_right(1);
-    check_wide(&fields, "type/tuple.index");
+    check_wide(&fields, &["type/tuple.index"]);
 }
 
-/// GEN-13, EXPR-7: past the limit on struct applications, whether a read is in
-/// a pass is reported as not told, and not taken for none. A call that puts no
-/// index outside its tuple does not ask (#5777).
+/// GEN-13, EXPR-7: past the limit on the instances of one struct, whether a
+/// read is in a pass is reported as not told, and not taken for none. A call
+/// that puts no index outside its tuple does not ask (#5777).
 #[test]
-fn a_tuple_read_behind_too_many_struct_applications_reports_the_limit() {
+fn a_tuple_read_behind_too_many_instances_of_one_struct_reports_the_limit() {
     let tags = |count: usize| (0..count).map(|n| format!("Tag<{n}>"));
     let deep = || std::iter::once("Deep".to_string());
     let at_limit: Vec<_> = tags(hgl_analyser::INSTANCES).chain(deep()).collect();
-    check_wide(&at_limit, "type/tuple.index");
+    check_wide(&at_limit, &["type/tuple.index"]);
     let past_limit: Vec<_> = tags(hgl_analyser::INSTANCES + 1).chain(deep()).collect();
-    check_wide(&past_limit, "type/generic.instance_limit");
+    check_wide(&past_limit, &["type/generic.instance_limit"]);
+}
+
+/// GEN-13d, GEN-10a, EXPR-7: the instances of two structs do not count
+/// together. None of these has a field with fields, so the read is in no pass,
+/// and the search ends with that answer (#5777).
+#[test]
+fn a_tuple_read_behind_instances_of_two_structs_meets_no_limit() {
+    let each = hgl_analyser::INSTANCES / 2 + 1;
+    let fields: Vec<_> = (0..each)
+        .flat_map(|n| [format!("Tag<{n}>"), format!("Mark<{n}>")])
+        .collect();
+    check_wide(&fields, &[]);
 }
 
 /// EXPR-7, GEN-10b, GEN-10d, GEN-17a: the same where the equality binds a

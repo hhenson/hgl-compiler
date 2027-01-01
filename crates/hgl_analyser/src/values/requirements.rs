@@ -1967,8 +1967,8 @@ fn past_field_types(at: Location, found: &OutsideTuple) -> Diagnostic {
         codes::INSTANCE_LIMIT,
         at,
         format!(
-            "finding the struct fields that the quantifiers of this `requires` visit exceeds \
-             the compiler's {}-instance or type-size bound",
+            "finding the struct fields that the quantifiers of this `requires` visit takes more \
+             than {} instances of one struct, or one past the compiler's type-size bound",
             crate::INSTANCES
         ),
         "GEN-13",
