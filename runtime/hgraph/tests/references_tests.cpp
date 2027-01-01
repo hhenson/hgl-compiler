@@ -13,6 +13,7 @@
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
 #include <hglrt/references.h>
+#include <hglrt/timing.h>
 
 #include <doctest/doctest.h>
 #include <hgraph/types/generated.h>
@@ -21,7 +22,9 @@
 
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -241,10 +244,13 @@ struct ReplaceAndFail {
 
     static void eval(hgraph::In<"first", NumberRef> first, hgraph::In<"second", NumberRef> second,
                      hgraph::Out<NumberRef> out) {
-        // TIME-2, TIME-7: the reader cannot run between these writes.
-        out.set(first.value());
-        out.set(second.value());
-        hglrt::fail(hglrt::codes::out_of_range, "after replacement");
+        // TIME-7, ERR-8: the evaluation gives the last one as the failure leaves.
+        hglrt::ReferenceEvaluation<decltype(out)> evaluation{out};
+        evaluation.run([&](auto& held) {
+            held.set(first.value());
+            held.set(second.value());
+            hglrt::fail(hglrt::codes::out_of_range, "after replacement");
+        });
     }
 };
 
@@ -282,6 +288,192 @@ TEST_CASE("a capture keeps the last of two designations written before failure (
                                        hglrt::designated(wiring, hglrt::captured_value(boundary)), second);
     });
     CHECK(CheckReplacement::observed);
+}
+
+/// The writes of one evaluation of a `ref` result: 1 the first input, 2 the first
+/// and then the second, 3 the second and then the first, 4 the first and then a
+/// clear, 5 a clear and then the first, which fails.
+struct HeldDesignations {
+    static constexpr auto name = "test::held_designations";
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command,
+                     hgraph::In<"first", NumberRef, hgraph::InputActivity::Passive> first,
+                     hgraph::In<"second", NumberRef, hgraph::InputActivity::Passive> second,
+                     hgraph::Out<NumberRef> out) {
+        const i64 step = command.value();
+        const bool held_before = out.valid();
+        const auto written_before = hglrt::fn_last_modified(out);
+        hglrt::ReferenceEvaluation<decltype(out)> evaluation{out};
+        const auto handlers = [&](auto& held) {
+            CHECK(hglrt::fn_valid(held) == held_before);
+            if (step == 5) {
+                hglrt::fn_invalidate(held);
+                CHECK_FALSE(hglrt::fn_valid(held));
+                held.set(first.value());
+            }
+            held.set(step == 3 ? second.value() : first.value());
+            CHECK(hglrt::fn_valid(held));
+            // TIME-7: nothing reaches hgraph before the handlers have ended.
+            CHECK_FALSE(out.modified());
+            if (step == 2 || step == 3) {
+                held.set(step == 2 ? second.value() : first.value());
+            }
+            if (step == 4) {
+                hglrt::fn_invalidate(held);
+                CHECK_FALSE(hglrt::fn_valid(held));
+            }
+            CHECK(held.last_modified() == written_before);
+        };
+        if (step == 5) {
+            CHECK_THROWS_AS(evaluation.run(handlers), hglrt::Failure);
+        } else {
+            evaluation.run(handlers);
+        }
+        CHECK(out.valid() == (step < 4));
+    }
+};
+
+/// Each wake of a `ref` follower: whether a designation or its loss made it.
+std::vector<std::pair<datetime, bool>> followed;
+
+struct FollowDesignation {
+    static constexpr auto name = "test::follow_designation";
+
+    static void eval(hgraph::In<"target", NumberRef, hgraph::InputValidity::Unchecked> target, hgraph::DateTime now) {
+        followed.emplace_back(now, hglrt::fn_modified(target));
+    }
+};
+
+TEST_CASE("an evaluation publishes the last of its designations once, and a repeat not at all "
+          "(TIME-7, TIME-10, END-4, END-5)") {
+    followed.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto first = replayed(wiring, Dense<i64>{10});
+        const auto second = replayed(wiring, Dense<i64>{20});
+        const auto command = replayed(wiring, Dense<i64>{1, 3, 2, 2, 4, 4, 1, 5});
+        const auto result = hgraph::wire<HeldDesignations>(wiring, command, first, second);
+        hgraph::wire<FollowDesignation>(wiring, result);
+    });
+    CHECK(followed == std::vector<std::pair<datetime, bool>>{{start, true},
+                                                            {start + 2us, true},
+                                                            {start + 4us, false},
+                                                            {start + 6us, true},
+                                                            {start + 7us, false}});
+}
+
+/// A result that counts what reaches hgraph, and holds the last designation.
+struct CountedReference {
+    using schema = NumberRef;
+
+    struct Held {
+        const hgraph::TimeSeriesReference& reference;
+
+        template <class T>
+        const T& checked_as() const {
+            return reference;
+        }
+    };
+
+    mutable int writes{};
+    mutable int clears{};
+    mutable std::optional<hgraph::TimeSeriesReference> held{};
+
+    bool valid() const { return held.has_value(); }
+    Held value() const { return {*held}; }
+    void set(const hgraph::TimeSeriesReference& reference) const {
+        ++writes;
+        held = reference;
+    }
+    int evaluation_time() const { return 0; }
+    const CountedReference& begin_mutation(int) const { return *this; }
+    void invalidate() const {
+        ++clears;
+        held.reset();
+    }
+};
+
+struct CountDesignations {
+    static constexpr auto name = "test::count_designations";
+    inline static bool observed = false;
+
+    static void eval(hgraph::In<"first", NumberRef> first, hgraph::In<"second", NumberRef> second) {
+        using Reference = hgraph::TimeSeriesReference;
+        struct Failed {};
+        const Reference a = first.value();
+        const Reference b = second.value();
+        const Reference none = Reference::empty();
+        const CountedReference output;
+        const auto write = [&output](const std::vector<Reference>& references, bool fails = false) {
+            hglrt::ReferenceEvaluation<CountedReference>{output}.run([&](auto& held) {
+                const int before = output.writes;
+                for (const auto& reference : references) {
+                    held.set(reference);
+                }
+                CHECK(output.writes == before);
+                if (fails) {
+                    throw Failed{};
+                }
+            });
+        };
+        const auto clear = [&output, &b] {
+            hglrt::ReferenceEvaluation<CountedReference>{output}.run([&](auto& held) {
+                held.set(b);
+                hglrt::fn_invalidate(held);
+            });
+        };
+        clear();
+        CHECK(output.writes == 0);
+        CHECK(output.clears == 0);
+        write({b, a});
+        CHECK(output.writes == 1);
+        write({b, a});
+        write({a, a});
+        CHECK_THROWS_AS(write({b, a}, true), Failed);
+        CHECK(output.writes == 1);
+        CHECK_THROWS_AS(write({a, b}, true), Failed);
+        CHECK(output.writes == 2);
+        CHECK(*output.held == b);
+        // TIME-10: the empty designation is present, and its repeat is no write.
+        write({a, none});
+        CHECK(output.writes == 3);
+        CHECK(output.valid());
+        write({a, none});
+        CHECK(output.writes == 3);
+        clear();
+        clear();
+        CHECK(output.writes == 3);
+        CHECK(output.clears == 1);
+        observed = true;
+    }
+};
+
+TEST_CASE("an evaluation gives hgraph one write where the designation changed, and none where it "
+          "did not (TIME-7, TIME-10, END-5, ERR-8)") {
+    CountDesignations::observed = false;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        // Two endpoints of one value: the endpoint is what counts. Equal
+        // traces would be one node (FN-3), so the second ticks again.
+        const auto first = replayed(wiring, Dense<i64>{10});
+        const auto second = replayed(wiring, Dense<i64>{10, std::nullopt, 30});
+        hgraph::wire<CountDesignations>(wiring, first, second);
+    });
+    CHECK(CountDesignations::observed);
+}
+
+TEST_CASE("a refresh runs where a failure leaves, which stays the one reported (ERR-8, ERR-17)") {
+    int refreshed = 0;
+    const auto failing = [&refreshed](bool refresh_fails) {
+        const auto refresh = hglrt::after_eval([&refreshed, refresh_fails] {
+            ++refreshed;
+            if (refresh_fails) {
+                throw std::logic_error{"the refresh"};
+            }
+        });
+        throw std::runtime_error{"the handler"};
+    };
+    CHECK_THROWS_AS(failing(false), std::runtime_error);
+    CHECK_THROWS_AS(failing(true), std::runtime_error);
+    CHECK(refreshed == 2);
 }
 
 TEST_CASE("an ordinary reader of a `ref` result observes the endpoint it designates (FN-16, TIME-10)") {
@@ -386,6 +578,89 @@ struct WriteBook {
         }
     }
 };
+
+/// `if on_second { return second } return first`, which samples.
+struct PickReference {
+    static constexpr auto name = "test::pick_reference";
+
+    static void eval(hgraph::In<"on_second", hgraph::TS<i64>> on_second,
+                     hgraph::In<"first", NumberRef, hgraph::InputActivity::Passive> first,
+                     hgraph::In<"second", NumberRef, hgraph::InputActivity::Passive> second,
+                     hgraph::Out<NumberRef> out) {
+        out.set(on_second.value() == 1 ? second.value() : first.value());
+    }
+};
+
+/// The input followed after each evaluation that a command woke.
+std::vector<i64> kept_bindings;
+
+/// 1 follows `live` and 2 samples it. 3 and 4 write `other` first, then do as
+/// 1 and 2 do, and fail. The node itself catches the failure and lives on, so
+/// that no fresh part writes the binding again.
+struct KeptBinding {
+    static constexpr auto name = "test::kept_binding";
+
+    static void start(hgraph::State<i64> state) { state.set(i64{-1}); }
+
+    static void eval(hgraph::In<"command", hgraph::TS<i64>> command, hgraph::In<"live", NumberRef> live,
+                     hgraph::In<"other", NumberRef, hgraph::InputActivity::Passive> other,
+                     hgraph::State<i64> state, hgraph::Out<NumberRef> out) {
+        const bool woken = hglrt::ticked(command);
+        const i64 step = woken ? command.value() : 0;
+        bool failed = false;
+        try {
+            hglrt::FollowedInput designates{state.modify()};
+            const auto refresh = hglrt::after_eval([&] {
+                if (!designates.written() && designates == 0 && hglrt::ticked(live)) {
+                    hglrt::publish_designation(out, hglrt::designation(live));
+                }
+            });
+            hglrt::ReferenceEvaluation<decltype(out)> evaluation{out};
+            evaluation.run([&](auto& held) {
+                if (step == 0) {
+                    return;
+                }
+                if (step > 2) {
+                    designates = -1;
+                    held.set(other.value());
+                }
+                designates = step % 2 == 1 ? 0 : -1;
+                held.set(live.value());
+                if (step > 2) {
+                    hglrt::fail(hglrt::codes::out_of_range, "after the repeat");
+                }
+            });
+        } catch (const hglrt::Failure&) {
+            failed = true;
+        }
+        CHECK(failed == (step > 2));
+        if (woken) {
+            kept_bindings.push_back(state.modify());
+        }
+    }
+};
+
+TEST_CASE("a failure after a repeat keeps the binding written last (ERR-8, FN-16, TIME-7)") {
+    // Both name the first input until the selector moves to the second at 2.
+    const auto run = [](i64 before, i64 failing) {
+        kept_bindings.clear();
+        return hglrt::testing::evaluate<i64>([&](hgraph::Wiring& wiring, datetime) {
+            const auto first = replayed(wiring, Dense<i64>{7, std::nullopt, std::nullopt, 8, std::nullopt, 9});
+            const auto second = replayed(wiring, Dense<i64>{4, std::nullopt, std::nullopt, std::nullopt, 5});
+            const auto live = hgraph::wire<PickReference>(
+                wiring, replayed(wiring, Dense<i64>{0, std::nullopt, 1}), first, second);
+            const auto kept = hgraph::wire<KeptBinding>(wiring, replayed(wiring, Dense<i64>{before, failing}),
+                                                        live.as<Number>(), second);
+            hgraph::wire<hglrt_test::Record>(wiring, kept.as<Number>(), hglrt::str{hglrt::testing::run_output});
+        });
+    };
+    const auto sampled = run(1, 4);
+    CHECK(kept_bindings == std::vector<i64>{0, -1});
+    CHECK(hglrt::testing::same(sampled, Dense<i64>{7, std::nullopt, std::nullopt, 8, std::nullopt, 9}));
+    const auto followed_last = run(2, 3);
+    CHECK(kept_bindings == std::vector<i64>{-1, 0});
+    CHECK(hglrt::testing::same(followed_last, Dense<i64>{7, std::nullopt, 4, std::nullopt, 5}));
+}
 
 /// `fn key_of(command: i64) -> str`: 1 `"A"`, 2 `"B"`, 3 `"C"`.
 struct KeyOf {
@@ -863,6 +1138,123 @@ TEST_CASE("a child of a growing list selected by an index from the current end i
     // 5; []: the reader is not valid; [7]: 7.
     CHECK(hglrt::testing::same(
         recorded, Dense<i64>{2, 1, std::nullopt, 5, std::nullopt, 7}));
+}
+
+/// One evaluation after another of a node that follows a whole input, a key or a
+/// position, as the compiler writes them: the refresh, then the handlers.
+struct CountRefreshes {
+    static constexpr auto name = "test::count_refreshes";
+    inline static bool observed = false;
+
+    static void eval(hgraph::In<"probe", hgraph::TS<i64>> probe, hgraph::In<"first", NumberRef> first,
+                     hgraph::In<"second", NumberRef> second,
+                     hgraph::In<"book", BookSchema, hgraph::InputActivity::Structural> book,
+                     hgraph::In<"list", hgraph::TSL<hgraph::TS<i64>>> list) {
+        static_cast<void>(probe);
+        i64 state = -1;
+        hglrt::KeyDesignation key;
+        i64 index = 0;
+        hgraph::TimeSeriesReference whole = first.value();
+        const CountedReference output;
+        const auto evaluate = [&](const auto& handlers) {
+            hglrt::FollowedInput designates{state};
+            const auto refresh = hglrt::after_eval([&] {
+                if (designates.written()) {
+                    return;
+                }
+                if (designates == 0) {
+                    hglrt::publish_designation(output, whole);
+                }
+                if (designates == 1) {
+                    hglrt::refresh_key_designation(book, key, output);
+                }
+                if (designates == 2) {
+                    hglrt::refresh_element_designation(list, index, output);
+                }
+            });
+            hglrt::ReferenceEvaluation<CountedReference>{output}.run(
+                [&](auto& held) { handlers(held, designates); });
+        };
+        const auto follow = [&](auto& held, auto& designates) {
+            designates = 0;
+            held.set(whole);
+        };
+        const auto at = [&](const char* wanted) {
+            return [&, wanted](auto& held, auto& designates) {
+                hglrt::designate_key(book, hglrt::str{wanted}, key, held);
+                designates = 1;
+            };
+        };
+        const auto position = [&](i64 wanted) {
+            return [&, wanted](auto& held, auto& designates) {
+                hglrt::designate_element(list, wanted, index, held);
+                designates = 2;
+            };
+        };
+        const auto none = [](auto&, auto&) {};
+        const auto clear = [](auto& held, auto& designates) {
+            designates = -1;
+            hglrt::fn_invalidate(held);
+        };
+
+        // B and then A while the result holds A is no write, refresh included.
+        evaluate(at("A"));
+        CHECK(output.writes == 1);
+        evaluate([&](auto& held, auto& designates) {
+            at("B")(held, designates);
+            at("A")(held, designates);
+        });
+        evaluate(none);
+        CHECK(output.writes == 1);
+
+        evaluate(position(0));
+        CHECK(output.writes == 2);
+        evaluate([&](auto& held, auto& designates) {
+            position(-1)(held, designates);
+            position(0)(held, designates);
+        });
+        evaluate(none);
+        CHECK(output.writes == 2);
+
+        evaluate(follow);
+        CHECK(output.writes == 3);
+        evaluate([&](auto& held, auto& designates) {
+            at("B")(held, designates);
+            follow(held, designates);
+        });
+        evaluate(none);
+        CHECK(output.writes == 3);
+
+        // FN-16: the input moves. The refresh alone writes, once.
+        whole = second.value();
+        evaluate(none);
+        evaluate(none);
+        CHECK(output.writes == 4);
+        CHECK(*output.held == second.value());
+
+        // A clear decides over an input that moves with it.
+        whole = first.value();
+        evaluate(clear);
+        evaluate(none);
+        CHECK(output.writes == 4);
+        CHECK(output.clears == 1);
+        CHECK_FALSE(output.valid());
+        observed = true;
+    }
+};
+
+TEST_CASE("a refresh gives hgraph no write after a handler's own, nor for a repeat "
+          "(FN-16, TIME-7, TIME-10)") {
+    CountRefreshes::observed = false;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto probe = replayed(wiring, Dense<i64>{std::nullopt, std::nullopt, 1});
+        const auto first = replayed(wiring, Dense<i64>{10});
+        const auto second = replayed(wiring, Dense<i64>{20});
+        const auto book = hgraph::wire<WriteBook>(wiring, replayed(wiring, Dense<i64>{1, 2}));
+        const auto list = hgraph::wire<WriteLast>(wiring, replayed(wiring, Dense<i64>{1}));
+        hgraph::wire<CountRefreshes>(wiring, probe, first, second, book, list);
+    });
+    CHECK(CountRefreshes::observed);
 }
 
 struct WriteLiveIndex {
