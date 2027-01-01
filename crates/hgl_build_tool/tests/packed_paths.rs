@@ -3,10 +3,14 @@
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use hgl_test_paths::path;
+
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
+#[path = "support/pack.rs"]
+mod pack;
 
 /// #2548: all three paths must follow the extraction, even with the builder's
 /// executable still present. A marker distinguishes the child from its parent.
@@ -23,17 +27,9 @@ fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
 
     let scratch = tempfile::tempdir()?;
     let root = scratch.path().canonicalize()?;
-    let tree = root.join("tree");
-    let debug = tree.join("target/debug");
-    fs::create_dir_all(tree.join("crates/hgl_build_tool"))?;
-    fs::create_dir_all(debug.join("tests"))?;
-    fs::write(debug.join("hgl_build_tool"), "packed")?;
     // Keep the archive small. The runner executes the original harness.
-    symlink(env::current_exe()?, debug.join("tests/probe"))?;
-    fs::write(
-        debug.join("programs.json"),
-        r#"{"kind":"full","programs":[{"crate_dir":"crates/hgl_build_tool","kind":"test","label":"probe","path":"target/debug/tests/probe"}]}"#,
-    )?;
+    pack::unpack(&root, "crates/hgl_build_tool", &["probe"]);
+    fs::write(root.join("tree/target/debug/hgl_build_tool"), "packed")?;
     let destination = root.join("a longer checkout");
     fs::create_dir(&destination)?;
     assert!(
@@ -50,8 +46,7 @@ fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
             .status()?
             .success()
     );
-    let launcher = destination.join("hgl-tests");
-    fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher)?;
+    let launcher = pack::launcher(&destination);
     let output = Command::new(launcher)
         .env("HGL_PATH_PROBE", "1")
         .args(["packed", "crate", "hgl_build_tool"])
@@ -81,8 +76,7 @@ fn train_refuses_a_pull_request_pack() -> std::io::Result<()> {
         debug.join("programs.json"),
         r#"{"kind":"pull-request","programs":[]}"#,
     )?;
-    let launcher = root.join("hgl-tests");
-    fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher)?;
+    let launcher = pack::launcher(root);
     for args in [
         &["packed", "all", "--lists-passed"][..],
         &[
