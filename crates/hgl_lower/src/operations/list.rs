@@ -229,6 +229,15 @@ pub const OPERATIONS: &[Operation] = &[
     // COLL-8, COLL-11 (#4950).
     Operation::new(Function, "_set_insert", &["set<T>", "T"], None).of(&["T"]).with_var(&[0]).ahead(),
 
+    // TYPE-2, LEX-12 (hgl_core#1046).
+    Operation::new(Function, "time_after_midnight", &["duration"], Some("time")).ahead(),
+    Operation::new(Function, "zoned_at", &["datetime", "timezone"], Some("zoned_datetime")).ahead(),
+    Operation::new(Function, "zoned_from_local", &["civil_datetime", "timezone"], Some("zoned_datetime")).ahead(),
+    Operation::new(Function, "zoned_instant", &["zoned_datetime"], Some("datetime")).ahead(),
+    Operation::new(Function, "zoned_zone", &["zoned_datetime"], Some("timezone")).ahead(),
+    Operation::new(Function, "timezone_name", &["timezone"], Some("str")).ahead(),
+    Operation::new(Function, "timezone_named", &["str"], Some("result<timezone, error>")).ahead(),
+
     // CAP-2 (#2359).
     Operation::new(Function, "log_message", &["Logger", "LogLevel", "str"], None).ahead(),
 ];
