@@ -6,7 +6,7 @@
 //! is always shared: a node may hold its clock while it writes a log record, and what
 //! changes lies in cells. The engine keeps nothing of the kind in a global.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::time::{Instant, SystemTime};
 
 use hgl_value_rules::temporal::utc_micros;
@@ -110,11 +110,11 @@ pub struct Given {
     pub(crate) log: Option<Box<Log>>,
     pub(crate) store: Store,
     /// The root currently walking lends its books to every nested graph.
-    pub(crate) services: std::cell::RefCell<crate::services::Books>,
-    /// How many nodes failed in their `stop`.
-    failed_stops: Cell<u32>,
-    /// The second of these failures.
-    later_stop: Cell<Option<Box<Failure>>>,
+    pub(crate) services: RefCell<crate::services::Books>,
+    /// The failure of each `stop` that failed, in their order.
+    stops: RefCell<Vec<Failure>>,
+    /// Which of these the run reports, where it reports one of them first.
+    leading: Cell<usize>,
 }
 
 /// The place for the records of a run.
@@ -133,42 +133,45 @@ impl Given {
             log: None,
             store: Store::default(),
             services: Default::default(),
-            failed_stops: Cell::new(0),
-            later_stop: Cell::new(None),
+            stops: RefCell::default(),
+            leading: Cell::new(0),
         }
     }
 
     /// How many nodes of the run failed in their `stop` so far.
-    pub(crate) fn failed_stops(&self) -> u32 {
-        self.failed_stops.get()
+    pub(crate) fn failed_stops(&self) -> usize {
+        self.stops.borrow().len()
     }
 
     /// ERR-17.6. Notes that the `stop` of a node failed. The graphs around it let only
     /// the first such failure out.
     pub(crate) fn stop_failed(&self, failure: &Failure) {
-        let before = self.failed_stops.get();
-        self.failed_stops.set(before.saturating_add(1));
-        if before == 1 {
-            self.later_stop.set(Some(Box::new(failure.clone())));
-        }
+        self.stops.borrow_mut().push(failure.clone());
     }
 
-    /// ERR-4. Puts `step` before the path of that later failure, if it was noted in the
-    /// graph that `step` names: since `before` of them had failed. A host calls it after
-    /// each call into a graph of its own, as it adds the step to what the call gave.
-    pub(crate) fn later_stop_in(&self, before: u32, step: impl FnOnce() -> Step) {
-        if before < 2 && self.failed_stops.get() >= 2 {
+    /// ERR-4. Puts `step` before the paths of those that were noted in the graph that
+    /// `step` names: since `before` of them had failed. A host calls it after each call
+    /// into a graph of its own, as it adds the step to what the call gave.
+    pub(crate) fn stops_inside(&self, before: usize, step: impl FnOnce() -> Step) {
+        if self.failed_stops() > before {
             let step = step();
-            if let Some(mut later) = self.later_stop.take() {
-                later.path.steps.insert(0, step);
-                self.later_stop.set(Some(later));
+            for failure in &mut self.stops.borrow_mut()[before..] {
+                failure.path.steps.insert(0, step.clone());
             }
         }
     }
 
-    /// Takes the failure of the second `stop` that failed.
+    /// CRUN-6. Notes that a panic in a `stop` leaves a host before a failure that the host
+    /// kept. It came out of a call before which `before` had failed, so it is the first
+    /// since then, unless a host further in noted a later one.
+    pub(crate) fn stop_leads(&self, before: usize) {
+        self.leading.set(self.leading.get().max(before));
+    }
+
+    /// The first failure of a `stop` after the one that the run reports.
     pub(crate) fn later_stop(&self) -> Option<Box<Failure>> {
-        self.later_stop.take()
+        let stops = self.stops.borrow();
+        stops.get(self.leading.get() + 1).cloned().map(Box::new)
     }
 
     /// The same for a run in real time, whose cycles come by a

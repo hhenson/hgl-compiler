@@ -340,7 +340,7 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
             steps.hints.retire(number);
             let of = &steps.seats[seat as usize];
-            turn.given.later_stop_in(failed_stops, || self.step(of));
+            turn.given.stops_inside(failed_stops, || self.step(of));
             steps.unstopped = failed.stop.map(|failure| self.inside(*failure, of));
             return Err(self.inside(failed.first, of));
         }
@@ -373,7 +373,7 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         steps.slab.clear(seat);
         steps.free.push(seat);
         let of = &steps.seats[seat as usize];
-        turn.given.later_stop_in(failed_stops, || self.step(of));
+        turn.given.stops_inside(failed_stops, || self.step(of));
         ended.map_err(|failure| self.inside(failure, of))
     }
 
@@ -402,7 +402,7 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         let failed_stops = turn.given.failed_stops();
         let walked = graph::walk(plan, &mut frame, &mut cx);
         let of = &steps.seats[seat as usize];
-        turn.given.later_stop_in(failed_stops, || self.step(of));
+        turn.given.stops_inside(failed_stops, || self.step(of));
         if walked.map_err(|failure| self.inside(*failure, of))? == Walked::Waits {
             return Ok(None);
         }

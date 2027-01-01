@@ -923,7 +923,7 @@ impl<K: Key> Joined<K> {
             Err(Failures { first, stop }) => {
                 let key = &self.keys.key(s).1;
                 let given = around.given;
-                given.later_stop_in(failed_stops, || member_step(key));
+                given.stops_inside(failed_stops, || member_step(key));
                 let failure = member_error(first, key);
                 // ERR-17. The start failure takes precedence over cleanup.
                 if let Some(stop) = stop {
@@ -1373,7 +1373,7 @@ impl<K: Key> Joined<K> {
         }
         let key = &self.keys.key(s).1;
         let given = around.given;
-        given.later_stop_in(failed_stops, || member_step(key));
+        given.stops_inside(failed_stops, || member_step(key));
         let walked = walked.map_err(|f| member_error(*f, key))?;
         self.apply(around, s, asks)?;
         if walked == Walked::Waits {
@@ -1528,7 +1528,7 @@ impl<K: Key> Joined<K> {
         );
         let key = &self.keys.key(s).1;
         let given = around.given;
-        given.later_stop_in(failed_stops, || member_step(key));
+        given.stops_inside(failed_stops, || member_step(key));
         let ended = ended.map_err(|failure| member_error(failure, key));
         let cleared = self.release_frame(s, m.kind, m.local);
         let dropped = caught(|| drop(m.circle)).map_err(|said| {

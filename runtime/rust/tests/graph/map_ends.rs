@@ -21,17 +21,28 @@ thread_local! {
     static LEFT: Cell<(&str, i64)> = const { Cell::new(("", 0)) };
 }
 
-/// Fails, or panics, once the count for `hook` is used up.
+/// In place of a count: the hook panics each time.
+const PANICS: i64 = i64::MIN;
+/// It fails each time.
+const EACH: i64 = i64::MIN + 1;
+/// It fails once, and then panics each time.
+const THEN_PANICS: i64 = i64::MIN + 2;
+
+/// Fails once, as the count for `hook` is used up, or does what stands in its place.
 fn may_fail(hook: &'static str) -> Result<(), Fault> {
     let (named, left) = LEFT.get();
     if named != hook {
         return Ok(());
     }
-    LEFT.set((named, left.saturating_sub(1)));
+    let next = match left {
+        PANICS | EACH => left,
+        THEN_PANICS => PANICS,
+        _ => left - 1,
+    };
+    LEFT.set((named, next));
     match left {
-        0 => Err(Fault::new("test.weak", Weak::DESC.at)),
-        // Where it is to panic, it does so each time.
-        i64::MIN => panic!("a weak {hook}"),
+        0 | EACH | THEN_PANICS => Err(Fault::new("test.weak", Weak::DESC.at)),
+        PANICS => panic!("a weak {hook}"),
         _ => Ok(()),
     }
 }
@@ -199,8 +210,9 @@ fn two_members_fail() {
     assert!(["1", "2"].contains(&&*failed.path.steps[0].key), "{failed}");
 }
 
-/// Runs a graph as a program does, and gives both failures that it ends with.
-fn failures(wiring: Wiring) -> Failures {
+/// Runs a graph as a program does, with `mode` for each `stop` of a [`Weak`], and gives both
+/// failures that it ends with.
+fn failures(wiring: Wiring, mode: i64) -> Failures {
     let mut run = Run::start(&Arc::new(wiring.plan()), START, FOREVER).expect("it starts");
     let mut cycles = || -> Result<(), Failures> {
         while let Next::Cycle(now) = run.next(Driver::Simulation) {
@@ -208,7 +220,7 @@ fn failures(wiring: Wiring) -> Failures {
         }
         run.finish()
     };
-    LEFT.set(("stop", 0));
+    LEFT.set(("stop", mode));
     let ended = cycles();
     LEFT.set(("", 0));
     said();
@@ -227,37 +239,70 @@ fn stopped(failed: &Failures) -> [Vec<(&'static str, i64)>; 2] {
     paths
 }
 
-/// ERR-17.6. Two members leave in one cycle and the third stops at the end. The `stop` of
-/// each fails: the two that are reported are those of the cycle.
-#[test]
-fn a_stop_that_fails_at_the_end_does_not_replace_one_before_it() {
-    let sets = vec![Set(1, 1), Set(2, 2), Set(3, 3)];
+/// A map whose members are one [`Weak`] each.
+fn of_one(acts: Vec<(i64, Vec<Act>)>) -> Wiring {
     let mut wiring = Wiring::new();
-    let d = dict(
-        &mut wiring,
-        vec![(1, sets), (2, vec![Remove(1), Remove(2)])],
-    );
+    let d = dict(&mut wiring, acts);
     let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
         let key = inner.key();
         inner.node::<Weak>((), (key, v))
     });
     wiring.result(made);
-    let failed = failures(wiring);
+    wiring
+}
+
+/// Three members, of which two leave in one cycle and the third stops at the end.
+fn two_leave() -> Wiring {
+    let sets = vec![Set(1, 1), Set(2, 2), Set(3, 3)];
+    of_one(vec![(1, sets), (2, vec![Remove(1), Remove(2)])])
+}
+
+/// ERR-17.6. The `stop` of each member fails: the two that are reported are those of the
+/// cycle.
+#[test]
+fn a_stop_that_fails_at_the_end_does_not_replace_one_before_it() {
+    let failed = failures(two_leave(), EACH);
     assert_eq!(stopped(&failed), [1, 2].map(|key| vec![("map", key)]));
+}
+
+/// CRUN-6, ERR-17.6. Of the two that leave one fails, and the other panics and is reported
+/// for that. The next failure is then that of the end, and not the panic again.
+#[test]
+fn a_panic_in_a_stop_is_not_its_own_later_failure() {
+    let failed = failures(two_leave(), THEN_PANICS);
+    let stop = failed.stop.expect("the third `stop` panicked");
+    for failure in [&failed.first, &*stop] {
+        assert_eq!((failure.code, failure.phase), (Failure::PANIC, Phase::Stop));
+    }
+    assert_ne!(steps(&failed.first), [("map", 3)]);
+    assert_eq!(steps(&stop), [("map", 3)]);
+}
+
+/// ERR-17.6. Two nodes of one member panic with the same words at one place. Both are
+/// reported, though nothing tells them apart.
+#[test]
+fn two_stops_that_panic_alike_are_both_reported() {
+    let mut wiring = Wiring::new();
+    let d = dict(&mut wiring, vec![(1, vec![Set(1, 1)])]);
+    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
+        let key = inner.key();
+        let first = inner.node::<Weak>((), (key, v));
+        inner.node::<Weak>((), (key, first))
+    });
+    wiring.result(made);
+    let failed = failures(wiring, PANICS);
+    assert_eq!(
+        (failed.first.code, failed.first.phase),
+        (Failure::PANIC, Phase::Stop)
+    );
+    assert_eq!(failed.stop.as_deref(), Some(&failed.first));
 }
 
 /// ERR-4, ERR-17.6. The `stop` of two members fails at the end of the run, and the report
 /// names both keys.
 #[test]
 fn two_stops_at_the_end_name_their_members() {
-    let mut wiring = Wiring::new();
-    let d = dict(&mut wiring, vec![(1, vec![Set(1, 1), Set(2, 2)])]);
-    let made = wiring.map(MAP, Join::Inner, (d,), |inner, (v,)| {
-        let key = inner.key();
-        inner.node::<Weak>((), (key, v))
-    });
-    wiring.result(made);
-    let failed = failures(wiring);
+    let failed = failures(of_one(vec![(1, vec![Set(1, 1), Set(2, 2)])]), EACH);
     assert_eq!(stopped(&failed), [1, 2].map(|key| vec![("map", key)]));
     let report = failed.to_string();
     for key in ["`map`[1]", "`map`[2]"] {
@@ -285,7 +330,7 @@ fn two_stops_in_a_member_of_a_member_name_the_way() {
             })
         });
         wiring.result(made);
-        let failed = failures(wiring);
+        let failed = failures(wiring, EACH);
         let expected = [1, 2].map(|key| vec![("outer", 7), ("inner", key)]);
         assert_eq!(stopped(&failed), expected, "leave: {leave}");
     }
@@ -365,7 +410,7 @@ fn a_panic_in_a_hook_of_a_member() {
         ("stop", Phase::Stop),
     ] {
         let acts = vec![(1, vec![Set(1, 1)]), (2, vec![Remove(1)])];
-        let (failed, _) = weak(hook, i64::MIN, acts);
+        let (failed, _) = weak(hook, PANICS, acts);
         assert_eq!(
             (failed.first.code, failed.first.phase),
             (Failure::PANIC, phase)

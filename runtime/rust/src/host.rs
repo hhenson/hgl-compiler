@@ -233,8 +233,17 @@ impl<K: Key> State<K> {
     }
 
     /// ERR-8, CRUN-6. A lifecycle failure outranks a run fault. A panic leaves at once.
-    fn fail(&mut self, failure: Box<Failure>) -> Result<(), Box<Failure>> {
+    /// `failure` came out of a member before whose call `before` stops had failed.
+    fn fail(
+        &mut self,
+        failure: Box<Failure>,
+        given: &Given,
+        before: usize,
+    ) -> Result<(), Box<Failure>> {
         if failure.code == Failure::PANIC {
+            if failure.phase == Phase::Stop {
+                given.stop_leads(before);
+            }
             return Err(failure);
         }
         let prior = self.failed.as_ref().map(|first| first.phase);
@@ -755,9 +764,10 @@ impl<K: Key> Template<K> {
                 turn.own.changed = true;
                 // Only removals need to keep values until the next turn.
                 turn.own.ended.push(slot);
+                let failed_stops = turn.given.failed_stops();
                 let stopped = self.stop_member(turn, slot);
                 turn.keys.leave(slot);
-                stopped.or_else(|failure| turn.own.fail(failure))?;
+                stopped.or_else(|failure| turn.own.fail(failure, turn.given, failed_stops))?;
             }
         }
         for nth in 0..turn.own.look.len() {
@@ -765,10 +775,11 @@ impl<K: Key> Template<K> {
             let member = &turn.own.members[slot as usize];
             if !member.live() && self.wants(member.sources()) {
                 turn.own.changed = true;
+                let failed_stops = turn.given.failed_stops();
                 match self.start_member(turn, slot) {
                     // From now on it is a key of the result (MAP-10).
                     Ok(slot) => turn.keys.join(slot),
-                    Err(failure) => turn.own.fail(failure)?,
+                    Err(failure) => turn.own.fail(failure, turn.given, failed_stops)?,
                 }
             } else if !member.live() && member.sources() == 0 {
                 // Its member stopped, or it waited here for the other dictionary.
@@ -888,7 +899,7 @@ impl<K: Key> Template<K> {
         cx.walk = turn.walk;
         let failed_stops = turn.given.failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
-            turn.given.later_stop_in(failed_stops, || self.step(key));
+            turn.given.stops_inside(failed_stops, || self.step(key));
             own.hints.retire(number);
             own.ended.push(slot);
             if let Some(stop) = failed.stop {
@@ -945,7 +956,7 @@ impl<K: Key> Template<K> {
             turn.given,
         );
         let key = turn.keys.key(slot);
-        turn.given.later_stop_in(failed_stops, || self.step(key));
+        turn.given.stops_inside(failed_stops, || self.step(key));
         ended.map_err(|failure| self.of_member(failure, key))
     }
 
@@ -1003,7 +1014,7 @@ impl<K: Key> Template<K> {
             own.changed = true;
         }
         let key = turn.keys.key(slot);
-        turn.given.later_stop_in(failed_stops, || self.step(key));
+        turn.given.stops_inside(failed_stops, || self.step(key));
         Some(walked.map_err(|failure| self.of_member(*failure, key)))
     }
 
@@ -1040,7 +1051,11 @@ impl<K: Key> Template<K> {
         // MESH-5. Drain the pass before putting any waiter back. A map
         // with no waiting member allocates nothing.
         let mut waiting = Vec::new();
-        while let Some(walked) = self.walk_next(turn, parent, &mut waiting) {
+        loop {
+            let failed_stops = turn.given.failed_stops();
+            let Some(walked) = self.walk_next(turn, parent, &mut waiting) else {
+                break;
+            };
             match walked {
                 Ok(Walked::Done) => {}
                 Ok(Walked::Waits) => {
@@ -1057,7 +1072,7 @@ impl<K: Key> Template<K> {
                         break;
                     }
                 }
-                Err(failure) => turn.own.fail(failure)?,
+                Err(failure) => turn.own.fail(failure, turn.given, failed_stops)?,
             }
         }
         if !waiting.is_empty() {

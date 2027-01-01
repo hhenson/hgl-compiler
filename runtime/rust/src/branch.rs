@@ -179,7 +179,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             own.started_walk,
             &own.storage.unseen,
         );
-        cx.given().later_stop_in(failed_stops, || self.step(&key));
+        cx.given().stops_inside(failed_stops, || self.step(&key));
         // A failed stop ends the run (ERR-8). Only save buffers for reuse
         // after every stop completed successfully.
         if stopped.is_ok()
@@ -245,7 +245,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
         let failed_stops = cx.given().failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {
-            cx.given().later_stop_in(failed_stops, || self.step(key));
+            cx.given().stops_inside(failed_stops, || self.step(key));
             own.storage.hints.retire(InstanceId(0));
             own.unstopped = failed.stop.map(|failure| self.inside(failure, key));
             return Err(self.inside(Box::new(failed.first), key));
@@ -311,7 +311,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
                 .first_wake(|at, hint| find(plan, region, at, hint))
                 .unwrap_or(NEVER);
         }
-        cx.given().later_stop_in(failed_stops, || self.step(key));
+        cx.given().stops_inside(failed_stops, || self.step(key));
         walked.map_err(|failure| self.inside(failure, key))
     }
 }

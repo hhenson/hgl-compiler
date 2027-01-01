@@ -114,12 +114,8 @@ impl Run {
     /// a `stop`, the next one may have failed before the end, in the same cycle.
     fn failures(&self, first: Failure, ended: Result<(), Failure>) -> Failures {
         let mut failures = Failures::new(first, ended);
-        let first = &failures.first;
-        // A panic leaves a host at once, before a failure that it kept: it can be the
-        // later one itself.
-        if first.phase == Phase::Stop
+        if failures.first.phase == Phase::Stop
             && let Some(later) = self.sched.given().later_stop()
-            && (first.code != Failure::PANIC || *later != *first)
         {
             failures.stop = Some(later);
         }
