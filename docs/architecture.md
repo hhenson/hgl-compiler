@@ -64,7 +64,7 @@ Rules for every stage:
 | `hgl_fetch` | Chooses releases for `hgl add` and `hgl update`. All three library commands use `git` to fetch trees into `libraries/NAME/COMMIT/` and write `hgl.lock` (LIB-10 to LIB-14). Also gives the locked libraries to the build commands and `hgl libraries`, and `hold`, the file lock that `hgl_hgraph_driver` shares. See [Fetching libraries](architecture/cli.md#fetching-libraries) | implemented |
 | `hgl_release_notes` | Decodes the Cargo workspace version and checks release files against the merge base | implemented |
 | `hgl_stamp_and_path` | Reads an SDK's `hgl-sdk.txt` and resolves the links of a path. `hgl_hgraph_driver` and `hgl_build_tool` share it. It has no dependency, so that `crates/hgl_build_tool/check-sdk-stamp` can build it with `rustc` alone | implemented |
-| `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo. Shares tree traversal and timed file copies between the Rust driver's test fixtures and release packaging | implemented |
+| `hgl_test_paths` | Resolves paths for tests and the build tool from the unpacked tree or Cargo. Its macro `fixture!` embeds a fixture by its path from the root of the repository. Shares tree traversal and timed file copies between the Rust driver's test fixtures and release packaging | implemented |
 | `hgl_build_tool` | Checks Core case results against the parser inventory via `hgl_driver` and `hgl_runner`, packages releases and Cargo test programs, and runs workspace checks | implemented |
 | `hgl_format` | Syntax tree to source text in one layout, compared with the source before it is given out. It uses `hgl_source`, `hgl_diagnostics`, `hgl_lexer` and `hgl_parser` only, which its test `dependencies` checks | in part: [SDOC-5](rules/source-documentation.md#sdoc-5) lists what is left. See [Formatting](architecture/cli.md#formatting) |
 | optimiser | Typed bodies to target-independent optimisation plans | The first pass plans in-place string appends (`hgl_lower::optimise`) |
@@ -301,7 +301,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `shlex` | `hgl_hgraph_driver`, tests of `hgl_cli` and `hgl_build_tool` | split CMake link flags, checked document commands, and commands read by the native exclusion check into shell arguments |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |
-| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery and the CLI source guard |
+| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, the tests of `hgl_cli` and `hgl_rust_driver` | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery, the CLI source guard and the list of hgraph's records |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
 | `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
@@ -323,7 +323,7 @@ Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
-A test that reads a changed HGL program and needs no Cargo counts as edited:
+A test that reads a changed or removed HGL program and needs no Cargo counts as edited:
 `READERS` in `test_pack/changed/inputs.rs` lists them (#5637).
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first, in the time left of the step's three minutes (#5287).

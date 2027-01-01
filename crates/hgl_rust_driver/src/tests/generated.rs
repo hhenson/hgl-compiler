@@ -21,6 +21,7 @@ mod captures;
 mod composites;
 mod graph_code;
 mod hooks;
+mod inventory;
 mod keyed;
 mod lines;
 mod maps;
@@ -219,24 +220,28 @@ fn not_passed(record: &str) -> String {
 }
 
 /// Where the record `made` first differs from `expected`: the test, and the two lines. A
-/// test that only one of them has is named itself, and not the one before it.
+/// test that only one of them has is named itself, and not the one beside it.
 fn first_difference(made: &str, expected: &str) -> Option<String> {
-    let (mut made, mut expected) = (made.lines(), expected.lines());
+    let has = |record: &str, header: &str| record.lines().any(|line| line == header);
+    let is_header = |line: &&str| line.starts_with("test ");
+    let (mut ours, mut theirs) = (made.lines(), expected.lines());
     let mut test = "";
     loop {
-        let (ours, theirs) = (made.next(), expected.next());
-        if ours != theirs {
-            let is_header = |line: &&str| line.starts_with("test ");
-            test = match (ours.filter(is_header), theirs.filter(is_header)) {
-                (ours_starts, Some(missing)) if ours.is_none() || ours_starts.is_some() => missing,
-                (Some(extra), None) if theirs.is_none() => extra,
+        let (our, their) = (ours.next(), theirs.next());
+        if our != their {
+            test = match (our.filter(is_header), their.filter(is_header)) {
+                // Where the next test of `expected` is in `made` too, ours is one too many.
+                (Some(extra), Some(next)) if has(made, next) && !has(expected, extra) => extra,
+                (Some(_), Some(missing)) => missing,
+                (None, Some(missing)) if our.is_none() => missing,
+                (Some(extra), None) if their.is_none() => extra,
                 // One of them has more lines of the test that both are in.
                 _ => test,
             };
-            return Some(format!("{test}: {ours:?}, and {theirs:?} was expected"));
+            return Some(format!("{test}: {our:?}, and {their:?} was expected"));
         }
-        let line = ours?;
-        if line.starts_with("test ") {
+        let line = our?;
+        if is_header(&line) {
             test = line;
         }
     }
@@ -264,6 +269,10 @@ fn a_difference_of_two_records_names_its_test_and_lines() {
     assert_eq!(named(record, without), "test m::b");
     let (made, expected) = (format!("{without}{third}"), format!("{record}{third}"));
     assert_eq!(named(&made, &expected), "test m::b");
+    assert_eq!(named(&expected, &made), "test m::b");
+    // One with another name is missed by the name that it should have.
+    let renamed = expected.replace("test m::b", "test m::d");
+    assert_eq!(named(&renamed, &expected), "test m::b");
     // A line more or less in a test is of that test, also where the next one starts.
     let longer = expected.replace("failed 5\n", "failed 5\nended\n");
     assert_eq!(named(&longer, &expected), "test m::b");
@@ -280,15 +289,18 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
     assert_eq!(made, expected);
 }
 
-/// ERR-17. Holds the program `source` of the file `name`, with the test `uncaught` after
-/// it, to `expected`, hgraph's record of both. Of its `count` tests the last one alone
-/// fails, and says `fault`, with the line that failed.
-fn ends_uncaught(
-    (name, source): (&str, &str),
-    uncaught: &str,
-    (count, fault): (usize, &str),
-    expected: &str,
-) {
+/// The same for the program in [`inventory`] that has the record `fixture`.
+fn matches_its_record(fixture: &str) {
+    let fixture = inventory::of(fixture);
+    one_record_on_both_targets(&fixture.source(), &fixture.expected());
+}
+
+/// ERR-17. Holds the program in [`inventory`] that has the record `fixture`, with the test
+/// `uncaught` after it, to that record of both. The program is in a file `name` here. Of its
+/// `count` tests the last one alone fails, and says `fault`, with the line that failed.
+fn ends_uncaught(name: &str, uncaught: &str, (count, fault): (usize, &str), fixture: &str) {
+    let fixture = inventory::of(fixture);
+    let source = fixture.source();
     let directory = scratch();
     let file = directory.path().join(name);
     fs::write(&file, format!("{source}\n{uncaught}\n")).unwrap();
@@ -299,8 +311,7 @@ fn ends_uncaught(
         assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
     }
     assert!(said(last).contains(fault), "{last:?}");
-    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
-    assert_eq!(record, expected);
+    assert_eq!(record, fixture.expected());
 }
 
 /// Each executable case of the program at `root`, with what keeps it from being built, if
@@ -346,86 +357,6 @@ fn unwritten(root: &Path) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
-/// The records in `tests/goldens` whose program is a fixture of `hgl_cli`, with that.
-/// `READERS` of `hgl_build_tool` starts this check for a change of one, so it lists them
-/// too, with the other fixture that the check reads.
-const PROGRAMS_ELSEWHERE: [(&str, &str); 2] = [
-    (
-        "hooks/hooks.txt",
-        "../hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
-    ),
-    (
-        "whole_reads/hgraph.txt",
-        "../hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
-    ),
-];
-
-/// The program of each record of hgraph in `tests/goldens`, at any depth. The records are
-/// what the tests that need Cargo compare with, so they are the list of both. A program is
-/// `NAME.hgl` beside `NAME.txt`, or `NAME/NAME.hgl` or the folder `NAME/hgl` beside
-/// `NAME/hgraph.txt`. A record with no program fails.
-fn recorded_programs() -> Vec<PathBuf> {
-    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
-    let goldens = root.join("tests/goldens");
-    let mut programs = Vec::new();
-    let mut folders = vec![goldens.clone()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                folders.push(path);
-                continue;
-            }
-            if path.extension().is_none_or(|of| of != "txt") {
-                continue;
-            }
-            let name = Path::new(folder.file_name().unwrap()).with_extension("hgl");
-            let beside = [
-                path.with_extension("hgl"),
-                folder.join(name),
-                folder.join("hgl"),
-            ];
-            let elsewhere = PROGRAMS_ELSEWHERE
-                .iter()
-                .find(|(record, _)| goldens.join(record) == path)
-                .map(|(_, program)| root.join(program));
-            let program = beside
-                .into_iter()
-                .chain(elsewhere)
-                .find(|program| program.exists());
-            programs.push(program.unwrap_or_else(|| panic!("no program of {}", path.display())));
-        }
-    }
-    programs.sort();
-    programs
-}
-
-/// The fixtures with a record of hgraph check, and the target writes each of their tests.
-/// The tests that build them need Cargo and run on main alone (#5400). This one runs with
-/// a change that breaks a fixture.
-#[test]
-fn the_record_fixtures_are_written_whole() {
-    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens");
-    let mut files = recorded_programs();
-    // One of each kind, so that a search that finds nothing fails.
-    for known in ["windows.hgl", "recordings/recordings.hgl", "traces/hgl"] {
-        assert!(files.contains(&goldens.join(known)), "{known}: {files:?}");
-    }
-    // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
-    files.push(
-        hgl_test_paths::path!("CARGO_MANIFEST_DIR")
-            .join("../hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl"),
-    );
-    let mut problems = Vec::new();
-    for file in files {
-        match unwritten(&file) {
-            Ok(tests) => problems.extend(tests.into_iter().map(|(_, reason)| reason)),
-            Err(text) => problems.push(text),
-        }
-    }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-}
-
 /// Builds the record fixtures in one workspace, with one crate per
 /// module. Each module's complete record is checked against its own golden.
 #[test]
@@ -436,109 +367,61 @@ fn record_fixtures_match_hgraph() {
         // one in another, back to a branch with state, a selector that repeats its value
         // and an input that has no value yet. The test `branches_on_the_sdk` of `hgl_cli`
         // holds hgraph to the same file.
-        (
-            "branches.hgl",
-            "demo.branches",
-            include_str!("../../tests/goldens/branches.hgl"),
-            include_str!("../../tests/goldens/branches.txt"),
-        ),
+        ("branches.hgl", "demo.branches", "branches.txt"),
         // TYPE-16c, FN-6, FN-11, FN-15, LIST-1, LIST-2, COLL-4, COLL-5, COLL-11, SET-1,
         // EXPR-3, EXPR-18, ERR-6: what a change has, a call lifted over a collection, a local
         // changed in place, and keys that have parts. The test
         // `collection_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        (
-            "changes.hgl",
-            "demo.collection_changes",
-            include_str!("../../tests/goldens/changes.hgl"),
-            include_str!("../../tests/goldens/changes.txt"),
-        ),
+        ("changes.hgl", "demo.collection_changes", "changes.txt"),
         // END-3, ERR-14, TYPE-16c to TYPE-16i, TST-5: what a scalar and a composite published
         // and lost, and a change of each that is written. The test
         // `composite_deltas_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        (
-            "deltas.hgl",
-            "demo.composite_deltas",
-            include_str!("../../tests/goldens/deltas/deltas.hgl"),
-            include_str!("../../tests/goldens/deltas/deltas.txt"),
-        ),
+        ("deltas.hgl", "demo.composite_deltas", "deltas/deltas.txt"),
         // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
         // each and gives, and what a graph reads of that. The test
         // `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        (
-            "composites.hgl",
-            "demo.fixed_parts",
-            include_str!("../../tests/goldens/composites.hgl"),
-            include_str!("../../tests/goldens/composites.txt"),
-        ),
+        ("composites.hgl", "demo.fixed_parts", "composites.txt"),
         // TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
         // write of an entry that has parts, whole and by a part. The test
         // `entry_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        (
-            "entries.hgl",
-            "demo.entry_parts",
-            include_str!("../../tests/goldens/entries.hgl"),
-            include_str!("../../tests/goldens/entries.txt"),
-        ),
+        ("entries.hgl", "demo.entry_parts", "entries.txt"),
         // FMT-2, FMT-4 to FMT-9, FN-6, EXPR-2, OPS-4, OPS-6, OUT-1, DBG-1: in a value
         // function that a graph lifts, lifted itself, in a written node and beside a
         // `null`, of values of parts, and what a process writes. The test
         // `formatted_text_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        (
-            "format.hgl",
-            "desk.text",
-            include_str!("../../tests/goldens/format.hgl"),
-            include_str!("../../tests/goldens/format.txt"),
-        ),
+        ("format.hgl", "desk.text", "format.txt"),
         // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
         // of each and publishes, and a graph that follows one entry. The test
         // `keyed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        (
-            "keyed.hgl",
-            "demo.keyed_parts",
-            include_str!("../../tests/goldens/keyed.hgl"),
-            include_str!("../../tests/goldens/keyed.txt"),
-        ),
+        ("keyed.hgl", "demo.keyed_parts", "keyed.txt"),
         // FN-1, TYPE-5, TYPE-10, TYPE-14, EXPR-7, EXPR-8, OPS-2, OPS-12, UNIT-13, ERR-6: what a
         // value function takes and gives, how two values are compared, and a constant that is
         // computed. The test `ordinary_values_on_the_sdk` of `hgl_cli` holds hgraph to the same
         // file.
-        (
-            "ordinary.hgl",
-            "demo.ordinary_values",
-            include_str!("../../tests/goldens/ordinary.hgl"),
-            include_str!("../../tests/goldens/ordinary.txt"),
-        ),
+        ("ordinary.hgl", "demo.ordinary_values", "ordinary.txt"),
         // FN-15, LIST-1, LIST-2, COLL-4, TYPE-16c, END-3: a call that changes a place inside
         // a local, and what the change of an entry with parts has. The test
         // `places_and_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
-        (
-            "places.hgl",
-            "demo.places_and_changes",
-            include_str!("../../tests/goldens/places.hgl"),
-            include_str!("../../tests/goldens/places.txt"),
-        ),
+        ("places.hgl", "demo.places_and_changes", "places.txt"),
         // TST-4, TYPE-2, LEX-11, LEX-12: a date, a time and a datetime is its literal in a
         // set, a dictionary, a list, a tuple, a struct and an `atomic`. The test
         // `temporal_records_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
         (
             "temporal_records.hgl",
             "demo.temporal_records",
-            include_str!("../../tests/goldens/temporal_records/temporal_records.hgl"),
-            include_str!("../../tests/goldens/temporal_records/hgraph.txt"),
+            "temporal_records/hgraph.txt",
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.
         // The test `rolling_windows_on_the_sdk` of `hgl_cli` holds hgraph to the same
         // file.
-        (
-            "windows.hgl",
-            "desk.windows",
-            include_str!("../../tests/goldens/windows.hgl"),
-            include_str!("../../tests/goldens/windows.txt"),
-        ),
+        ("windows.hgl", "desk.windows", "windows.txt"),
     ];
     let directory = scratch();
-    let files = fixtures.map(|(file, _, source, _)| (file, source));
+    let sources = fixtures.map(|(file, _, record)| (file, inventory::of(record).source()));
+    let files = sources
+        .each_ref()
+        .map(|(file, source)| (*file, source.as_str()));
     let (status, made) = ran(directory.path(), &files);
     let body = made.strip_prefix("target hgl-rust\n").unwrap();
     // Records start each case with its fully qualified name. Keep the full
@@ -555,8 +438,9 @@ fn record_fixtures_match_hgraph() {
     }
     // Each fixture that differs is named, and not the first alone.
     let mut different = Vec::new();
-    for (file, module, _, expected) in fixtures {
-        let expected = expected.strip_prefix("target hgraph\n").unwrap();
+    for (file, module, record) in fixtures {
+        let expected = inventory::of(record).expected();
+        let expected = expected.strip_prefix("target hgl-rust\n").unwrap();
         let made = modules.remove(module).unwrap_or_default();
         if made != expected {
             let what = first_difference(&made, expected);
@@ -576,12 +460,10 @@ fn record_fixtures_match_hgraph() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_record_of_the_traces_is_hgraphs() {
-    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/traces");
-    let read = |path: &str| fs::read_to_string(goldens.join(path)).unwrap();
-    let directory = scratch();
-    let made = record(directory.path(), &[("traces.hgl", &read("hgl/traces.hgl"))]);
-    let expected = read("hgraph.txt").replacen("target hgraph\n", "target hgl-rust\n", 1);
-    assert_eq!(made, expected);
+    let fixture = inventory::of("traces/hgraph.txt");
+    let source = fixture.file("traces.hgl");
+    let made = record(scratch().path(), &[("traces.hgl", &source)]);
+    assert_eq!(made, fixture.expected());
 }
 
 /// A test that is not written keeps no other from running. The status says that one
@@ -816,9 +698,7 @@ test wrong_code {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn recordings_match_the_sdk() {
-    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/recordings");
-    let read = |name: &str| fs::read_to_string(goldens.join(name)).unwrap();
-    one_record_on_both_targets(&read("recordings.hgl"), &read("hgraph.txt"));
+    matches_its_record("recordings/hgraph.txt");
 }
 
 /// TST-3, TST-5, TST-7, RUN-6, ERR-17: a whole value that a test works out is given to each
@@ -916,8 +796,8 @@ test order {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn assertions_match_the_sdk() {
-    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens/assertions");
-    let file = root.join("assertions.hgl");
+    let fixture = inventory::of("assertions/hgraph.txt");
+    let file = fixture.program();
     let directory = scratch();
     let (outcomes, record) = recorded(&file, directory.path());
     assert!(matches!(outcomes[1], CaseOutcome::Difference(_)));
@@ -928,10 +808,7 @@ fn assertions_match_the_sdk() {
             file.display()
         )
     );
-    let expected = fs::read_to_string(root.join("hgraph.txt"))
-        .unwrap()
-        .replacen("target hgraph", "target hgl-rust", 1);
-    assert_eq!(record, expected);
+    assert_eq!(record, fixture.expected());
 }
 
 /// TST-4, TST-7, CEVAL-2: expected keys can precede the start, while replay
@@ -1058,10 +935,10 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn scalar_value_functions_and_assertions() {
     ends_uncaught(
-        ("desk.hgl", include_str!("../../tests/goldens/desk.hgl")),
+        "desk.hgl",
         "test uncaught { eval count([0]) }",
         (5, "desk.hgl:27: numeric.division_by_zero"),
-        include_str!("../../tests/goldens/desk.txt"),
+        "desk.txt",
     );
 }
 
@@ -1072,10 +949,7 @@ fn scalar_value_functions_and_assertions() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn statements_of_a_test_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../tests/goldens/statements.hgl"),
-        include_str!("../../tests/goldens/statements.txt"),
-    );
+    matches_its_record("statements.txt");
 }
 
 /// TST-3, ERR-17: a failure in an ordinary statement ends its test, and is reported
@@ -1259,6 +1133,24 @@ test siblings { assert eval many([7]) == [7] }
     assert_eq!(outcomes[1], CaseOutcome::Passed);
 }
 
+/// FN-3, RUN-4. A program nested 100 deep is within the bound, built with no optimisation.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_program_nested_100_deep_runs() {
+    let mut source = String::from(
+        "module m\nfn n0(x: i64) -> i64 => x\ntest nested { assert eval n99([7]) == [7] }\n",
+    );
+    for graph in 1..100 {
+        let called = graph - 1;
+        source.push_str(&format!("fn n{graph}(x: i64) -> i64 => n{called}(x)\n"));
+    }
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, &source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
 /// A lifted value function with a condition of its own, and one that makes text of a part
 /// that has one.
 const LIFTED_EXPECT: &str = r#"module m
@@ -1388,7 +1280,7 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let mut output = Checked::from_source(directory.path(), source).output;
     if grow_stack {
         // Leave 256 KiB live at each level. Without the growth check,
-        // the probe's 8 MiB stack runs out before the 64-call limit.
+        // the probe's stack runs out before the limit of 512 calls.
         let text = &mut emitted(&mut output, "crates/wide/src/lib.rs").text;
         let start = text.find("pub fn again(").unwrap();
         let body = start + text[start..].find('{').unwrap() + 1;
@@ -1405,8 +1297,10 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let probe = format!(
         r#"
 fn main() {{
-    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {{
-        let mut wiring = hgl_engine::Wiring::new();
+    let settings = hgl_engine::Settings::default();
+    let stack = settings.host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(move || {{
+        let mut wiring = hgl_engine::Wiring::with(settings);
         let x = wiring.replay(vec![(0, 1_i64)]);
         let row = [x; 1024];
         wide::again(&mut wiring, x{rows});
@@ -1451,7 +1345,7 @@ test depth { eval copied([1], [false], [7]) }
         r#"
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 65);
+        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 513);
     "#,
     );
     run_probe(
@@ -1459,14 +1353,18 @@ test depth { eval copied([1], [false], [7]) }
         &mut output,
         r#"
 fn main() {
-    let mut wiring = hgl_engine::Wiring::new();
-    let n = wiring.replay(vec![(0, 1_i64)]);
-    let ended = wiring.replay(vec![(0, false)]);
-    let x = wiring.replay(vec![(0, 7_i64)]);
-    m::copied(&mut wiring, n, ended, x);
-    let failure = wiring.failure().unwrap();
-    assert_eq!(failure.code, "graph.depth_limit");
-    assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    let settings = hgl_engine::Settings::default();
+    let stack = settings.host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(move || {
+        let mut wiring = hgl_engine::Wiring::with(settings);
+        let n = wiring.replay(vec![(0, 1_i64)]);
+        let ended = wiring.replay(vec![(0, false)]);
+        let x = wiring.replay(vec![(0, 7_i64)]);
+        m::copied(&mut wiring, n, ended, x);
+        let failure = wiring.failure().unwrap();
+        assert_eq!(failure.code, "graph.depth_limit");
+        assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    }).unwrap().join().unwrap();
 }
 "#,
     );

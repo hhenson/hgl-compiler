@@ -84,15 +84,15 @@ fn an_instance_calls_a_crate_that_its_module_does_not_import() {
     let files = [
         (
             "lower.hgl",
-            include_str!("../../../tests/goldens/callbacks/lower.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/lower.hgl"),
         ),
         (
             "grades.hgl",
-            include_str!("../../../tests/goldens/callbacks/grades.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/grades.hgl"),
         ),
         (
             "client.hgl",
-            include_str!("../../../tests/goldens/callbacks/client.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/client.hgl"),
         ),
     ];
     assert_eq!(

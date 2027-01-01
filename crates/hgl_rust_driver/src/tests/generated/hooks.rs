@@ -11,16 +11,13 @@ use super::*;
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn hooks_have_one_record_on_both_targets() {
     ends_uncaught(
-        (
-            "hooks.hgl",
-            include_str!("../../../../hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl"),
-        ),
+        "hooks.hgl",
         "test uncaught { eval bounded_by(x: [7], limit: [5], n: 1) }",
         (
             9,
             "hooks.hgl:73: hooks.high, in run of `bounded`: expect x < limit, at hooks.hgl:69",
         ),
-        include_str!("../../../tests/goldens/hooks/hooks.txt"),
+        "hooks/hooks.txt",
     );
 }
 

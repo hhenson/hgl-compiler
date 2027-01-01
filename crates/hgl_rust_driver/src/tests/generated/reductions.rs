@@ -11,10 +11,7 @@ const MODULE: &str = "crates/m/src/lib.rs";
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn fixed_reductions_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/reductions.hgl"),
-        include_str!("../../../tests/goldens/reductions.txt"),
-    );
+    matches_its_record("reductions.txt");
 }
 
 /// RED-1 to RED-4, RED-6, RED-7, MAP-10, FN-14: over the values of a dictionary, with a
@@ -190,6 +187,6 @@ test wired {
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/reductions_probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/reductions_probe.rs"),
     );
 }

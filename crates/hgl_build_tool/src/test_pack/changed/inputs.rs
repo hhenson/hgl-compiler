@@ -27,7 +27,7 @@ const DRIVER: &str = "hgl_rust_driver-lib-hgl_rust_driver";
 pub(crate) const READERS: &[Reader] = &[
     Reader {
         program: DRIVER,
-        test: "tests::generated::the_record_fixtures_are_written_whole",
+        test: "tests::generated::inventory::the_record_fixtures_are_written_whole",
         inputs: &[
             "crates/hgl_rust_driver/tests/goldens/",
             "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",

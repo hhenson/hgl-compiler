@@ -63,7 +63,6 @@ A run starts programs in this order, in the lanes of today:
 
 1. Those whose key has no pass, longest first. Only they can show a new failure.
 2. In a run that reads no records, the rest, longest first.
-3. Alone at the end, `analyser_declarations`, for its deadline checks (#3220).
 
 The times are the tester's own, from each program's last pass on that platform. With no records at all every program is in the first group. Without times too, the order is the pack's.
 

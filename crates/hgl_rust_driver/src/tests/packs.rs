@@ -212,29 +212,31 @@ fn reasons_group_names_and_types() {
     );
 }
 
-/// The mismatch that a listed case fails with: a node passed on the delta of an input
-/// where the case expects the whole value (TIME-7).
+/// The mismatch that a listed case fails with, to the letter.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mismatch {
     /// How long after the start, as the report writes it.
     at: String,
-    /// The whole value that the trace written out has there.
+    /// What the eval has there.
+    actual: String,
+    /// What the trace written out has there.
     expected: String,
 }
 
 impl Mismatch {
-    /// Whether `detail` reports this mismatch. Of an input that published nothing in that
-    /// cycle there is no delta, and the eval then has nothing. Any other value, time or
-    /// expectation is another fault.
+    /// Whether `detail` reports this mismatch. Any other value, time or expectation is
+    /// another fault.
     fn is_reported_by(&self, detail: &str) -> bool {
-        let Self { at, expected } = self;
-        let start = format!(": the traces differ at {at} from the start: the eval has ");
-        let end = format!(", and the trace written out has {expected}");
-        let seen = detail
-            .split_once(&start)
-            .and_then(|(_, rest)| rest.strip_suffix(&end));
-        seen.is_some_and(|seen| seen == "nothing" || seen.starts_with("delta<"))
+        let Self {
+            at,
+            actual,
+            expected,
+        } = self;
+        detail.ends_with(&format!(
+            ": the traces differ at {at} from the start: the eval has {actual}, and the trace \
+             written out has {expected}"
+        ))
     }
 }
 
@@ -279,7 +281,7 @@ fn a_listed_difference_excuses_its_own_mismatch_alone() {
         r#"
 passing = ["m::kept"]
 [differences."core#1"]
-"m::whole" = { at = "1us", expected = '{"a": 1}' }
+"m::whole" = { at = "1us", actual = "nothing", expected = '{"a": 1}' }
 "#,
     );
     let problems = |outcome: CaseOutcome| {
@@ -296,13 +298,14 @@ passing = ["m::kept"]
         ))
     };
     let whole = r#"{"a": 1}"#;
-    for seen in ["nothing", "delta<dict<str, i64>>()"] {
-        assert!(problems(differs("1us", seen, whole)).is_empty(), "{seen}");
-    }
+    assert!(problems(differs("1us", "nothing", whole)).is_empty());
     for other in [
         // The first publication is missing, or the last.
         differs("0s", "nothing", whole),
         differs("2us", "nothing", whole),
+        // A change, also of another key.
+        differs("1us", "delta<dict<str, i64>>()", whole),
+        differs("1us", r#"delta<dict<str, i64>>(updated: {"b": 1})"#, whole),
         differs("1us", r#"{"a": 2}"#, whole),
         differs("1us", "nothing", r#"{"a": 2}"#),
         CaseOutcome::Failed("it broke".into()),
