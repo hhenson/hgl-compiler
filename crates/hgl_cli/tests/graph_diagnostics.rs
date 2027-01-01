@@ -190,14 +190,14 @@ fn partial(xs: list<i64, 2>, flag: bool, const route: i64) -> list<i64, 2> =>
     );
 }
 
-/// TYPE-14: both struct views are refused. MAP-6: joining two growing
-/// lists produces no diagnostic between the refused views.
-/// CTRL-5: a refused selection keeps its place between sibling views.
-/// CTRL-5, TYPE-14: it also precedes a view of its own result.
+/// TYPE-14, MAP-6: a struct given as its nullable and a join of two growing lists
+/// are written, and give no diagnostic.
+/// CTRL-5: a refused selection is reported once, with no error for its siblings or
+/// for a view of its own result.
 /// NATIVE-7: an unavailable candidate is diagnosed before its arguments.
 /// GEN-21e.3: skipping the left operand does not itself refuse writeback.
 #[test]
-fn graph_calls_report_each_refused_view_and_the_unwired_native() {
+fn graph_calls_report_each_refused_selection_and_the_unwired_native() {
     let directory = scratch("calls");
     let source = write(
         &directory,
@@ -239,27 +239,14 @@ fn widened_ordinary(p: Quote, flag: bool, n: i64, q: Quote) -> i64 {
     let output = hgl(&["emit", &source, "--out", &argument(&directory.join("out"))]);
     let errors = text(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{errors}");
-    let view = "a connection of `Quote` where `Quote?` is expected";
     let mut messages = errors.split("error[build/target.unsupported]").skip(1);
     for (reason, place) in [
-        (view, "m.hgl:4:48"),
-        (view, "m.hgl:4:51"),
-        // CTRL-5: a returning argument stands as a statement, so only the
-        // views of the continuing branch are refused.
-        (view, "m.hgl:9:19"),
-        (view, "m.hgl:9:55"),
-        (view, "m.hgl:12:47"),
-        (view, "m.hgl:12:55"),
         ("this call of connections", "m.hgl:17:12"),
         ("this call of connections", "m.hgl:23:5"),
-        // CTRL-5: a returning argument after a call stays refused, between
-        // its sibling views; so does one whose continuing value is ordinary,
-        // before the view after it.
-        (view, "m.hgl:28:19"),
+        // CTRL-5: a returning argument after a call stays refused; so does one
+        // whose continuing value is ordinary.
         ("a `return` in an `if` over a connection", "m.hgl:28:28"),
-        (view, "m.hgl:28:61"),
         ("a `return` in an `if` over a connection", "m.hgl:31:19"),
-        (view, "m.hgl:31:70"),
     ] {
         let message = messages.next().expect(&errors);
         assert!(
@@ -362,13 +349,10 @@ fn capture_wires_ordinary_inputs_before_checking_the_child_port() {
     );
 }
 
-/// TYPE-14: an unsupported struct view takes precedence over its operand.
+/// TYPE-14: a struct's nullable adds no error of its own to a refused operand.
 #[test]
-fn a_refused_capture_does_not_hide_struct_widening() {
-    check_input(
-        "17:31",
-        &["a connection of `Quote` where `Quote?` is expected"],
-    );
+fn a_refused_capture_is_reported_under_its_nullable_view() {
+    check_input("17:31", &["a `capture` of a call of this"]);
 }
 
 /// ERR-12: a refused operand does not suppress a separate reader's schema.

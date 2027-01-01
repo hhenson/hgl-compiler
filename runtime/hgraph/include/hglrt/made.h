@@ -176,6 +176,16 @@ hgraph::Port<S> made(hgraph::Wiring& wiring, const P&... parts) {
     return detail::structural<S>(wiring, std::move(children));
 }
 
+/// The connection `held` of a struct, a tuple or a collection where its nullable
+/// is expected (TYPE-14): the same connection beside a null mark that is never
+/// valid, so each part keeps its own validity and delta (TYPE-9, TIME-9). The mark
+/// has a source, as a branch can give the nullable on (CTRL-2), and hgraph has
+/// nothing to bind there for a position with none.
+template <class S>
+hgraph::Port<null_or<S>> as_nullable(hgraph::Wiring& wiring, const hgraph::Port<S>& held) {
+    return made<null_or<S>>(wiring, never<hgraph::TS<hgraph::Bool>>(wiring), held);
+}
+
 /// The field of the schema `S` that a constructor leaves out, whose default is
 /// `value` (TYPE-5): `constant` of it, or, where it is null, "a child that is
 /// never valid". `T` is the nullable the default is held as.
