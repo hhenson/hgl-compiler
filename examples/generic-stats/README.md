@@ -21,6 +21,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<=>` (`compare_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
+- A source identity comparison supplies a Boolean generic argument from
+  a named constant and an inline constructor ([GEN-8][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).

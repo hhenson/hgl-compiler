@@ -1468,7 +1468,10 @@ struct OrderedPart<T> { value: T }
 impl const fn compare_<T>{ordered: requires lt_(T, T) -> bool}(a: OrderedPart<T>, b: OrderedPart<T>) -> CmpResult
     requires compare_(T, T) -> CmpResult => a.value <=> b.value
 
+const fn account_match<const Matches: bool>() -> bool => Matches
+
 test comparison_order {
+    assert account_match<(Account(id: 7) == Account(id: 7))>()
     assert Account(id: 7) == Account(id: 7)
     assert Account(id: 7) != Account(id: 9)
     assert (Account(id: 7) <=> Account(id: 9)) == .unordered

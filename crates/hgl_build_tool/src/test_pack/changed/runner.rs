@@ -219,12 +219,12 @@ where
     });
     let fail = |error| schedule.lock().unwrap().fail(error);
     let (sender, receiver) = channel();
-    let finish = |running: R, out: &mut File| {
+    let wait = |running: R| {
         let (waited, record) = running();
         if let Err(error) = waited {
             fail(error);
         }
-        record(out)
+        record
     };
     let work = |sender: &Sender<(usize, Ended)>| {
         loop {
@@ -236,8 +236,10 @@ where
             let (record, result) = match running {
                 None => (None, Ok(vec![None; indices.len()])),
                 Some(running) => {
+                    // Reap the child even if opening the transcript fails.
+                    let record = wait(running);
                     keep(scratch, |out| {
-                        let BatchResult { mut codes, retry } = finish(running, out)?;
+                        let BatchResult { mut codes, retry } = record(out)?;
                         if codes.len() != indices.len() {
                             return Err("changed-test batch has the wrong number of results".into());
                         }
@@ -252,7 +254,7 @@ where
                                 };
                                 match running {
                                     Ok(Some(running)) => {
-                                        let single = finish(running, out)?;
+                                        let single = wait(running)(out)?;
                                         let [retried] = single.codes.as_slice() else {
                                             return Err("changed-test retry has the wrong number of results".into());
                                         };
@@ -504,6 +506,24 @@ mod tests {
                 vec!["kept"]
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_launched_case_is_waited_for_when_its_record_cannot_be_opened() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        let absent = scratch.path().join("absent");
+        let plan = [planned(0, "first", true)];
+        let waited = AtomicUsize::new(0);
+        let result = run_cases(&plan, &pack, 1, &absent, io::sink(), |_, _, _| {
+            Ok(Some(|| {
+                waited.fetch_add(1, Ordering::SeqCst);
+                (Ok(()), |_: &mut File| Ok(Some(0)))
+            }))
+        });
+        assert!(result.is_err());
+        assert_eq!(waited.load(Ordering::SeqCst), 1);
         Ok(())
     }
 

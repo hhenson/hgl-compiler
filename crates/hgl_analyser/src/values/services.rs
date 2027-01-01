@@ -784,7 +784,7 @@ impl<'a> Typer<'a> {
         };
         let read = |generics: &[Argument]| {
             self.instance_default_value(
-                crate::values::part_equalities::core_equality,
+                crate::values::part_equalities::compare_constants,
                 default,
                 &timeout.ty,
                 (&signature.generics, generics),

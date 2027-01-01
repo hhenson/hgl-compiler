@@ -54,8 +54,8 @@ fn run_file(root: &Path, integration: bool, file: &Path) {
 }
 
 /// TST-14, TST-17: list once, then run the union of the unambiguous names.
-/// Report excluded files before the native run so the pack can launch
-/// their own harnesses and account for their exit statuses individually.
+/// Report isolated files before running the eligible prefix. The pack
+/// dispatches the remaining work starting with the first isolated file.
 fn run_selected(
     root: &Path,
     integration: bool,
@@ -66,25 +66,21 @@ fn run_selected(
         |_| vec![None; paths.len()],
         |rows| batch_names(paths, &rows),
     );
-    let mut separate = Vec::new();
-    let mut selected = Vec::new();
-    let mut union = Vec::new();
-    for (index, names) in names.into_iter().enumerate() {
-        if let Some(names) = names {
-            selected.push(paths[index]);
-            union.extend(names);
-        } else {
-            separate.push(index);
-        }
-    }
+    let separate: Vec<_> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(index, names)| names.is_none().then_some(index))
+        .collect();
+    let prefix = separate.first().copied().unwrap_or(paths.len());
     // Publish atomically so a deadline cannot expose a truncated report.
     let mut report = tempfile::NamedTempFile::new_in(isolated.parent().unwrap()).unwrap();
     serde_json::to_writer(report.as_file_mut(), &separate).unwrap();
     report.persist_noclobber(isolated).unwrap();
-    if selected.is_empty() {
+    if prefix == 0 {
         Vec::new()
     } else {
-        run_cases(root, integration, &selected, &union)
+        let union: Vec<_> = names.into_iter().take(prefix).flatten().flatten().collect();
+        run_cases(root, integration, &paths[..prefix], &union)
     }
 }
 

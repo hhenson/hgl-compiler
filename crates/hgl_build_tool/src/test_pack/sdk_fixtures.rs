@@ -412,8 +412,28 @@ fn run_in_time<W: Write>(
         {
             return Err("invalid isolated fixture positions".into());
         }
-        for index in isolated.into_iter().rev() {
-            queued.push_front((vec![paths.remove(index)], vec![cases.remove(index)]));
+        if let Some(&first) = isolated.first() {
+            // Only the eligible prefix ran. Queue the suffix in its original
+            // order, with each ambiguous file in its own harness.
+            let suffix = paths
+                .split_off(first)
+                .into_iter()
+                .zip(cases.split_off(first));
+            let mut groups = Vec::<(Vec<PathBuf>, Vec<Case>)>::new();
+            let mut eligible = false;
+            for (offset, (path, case)) in suffix.enumerate() {
+                let batchable = !isolated.contains(&(first + offset));
+                if !eligible || !batchable {
+                    groups.push((Vec::new(), Vec::new()));
+                }
+                let (paths, cases) = groups.last_mut().unwrap();
+                paths.push(path);
+                cases.push(case);
+                eligible = batchable;
+            }
+            for group in groups.into_iter().rev() {
+                queued.push_front(group);
+            }
         }
         let Some(code) = code else {
             outcome.late.extend(paths);
@@ -623,7 +643,7 @@ esac
                     .map(|case| case.file.as_ref().unwrap().clone())
                     .collect();
                 let (code, isolated) = match files.len() {
-                    3 => (Some(0), BTreeSet::from([1, 2])),
+                    3 => (Some(0), BTreeSet::from([1])),
                     _ if files[0] == Path::new("bad.hgl") => (Some(101), BTreeSet::new()),
                     _ => (None, BTreeSet::new()),
                 };
