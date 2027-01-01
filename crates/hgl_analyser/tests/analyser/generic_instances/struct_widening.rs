@@ -567,16 +567,17 @@ fn widened(const flag: bool) -> i64 => wide(1, flag)"#
         }
         found
     };
+    // `Other` fits a `Base<f64>` in each row, so that only `Box` can reject there.
     for (chosen, value, expected) in [
         ("as_base()", "1.5", &["Box<f64>", "Other<f64>"][..]),
         ("as_base()", "1", &["type/type.mismatch"][..]),
         ("as_box()", "1.5", &["type/type.mismatch"][..]),
     ] {
-        let branches = |value: &str| {
-            format!("if flag {{ Box(value: {value}) }} else {{ Other(value: {value}) }}")
+        let branches = |other: &str| {
+            format!("if flag {{ Box(value: {value}) }} else {{ Other(value: {other}) }}")
         };
-        let direct = branches(value);
-        let block = format!("{{ let n = {value}\n {} }}", branches("n"));
+        let direct = branches("1.5");
+        let block = format!("{{ let n = 1.5\n {} }}", branches("n"));
         for field in [direct, block] {
             assert_eq!(found(chosen, &field), expected, "{chosen}: {field}");
         }

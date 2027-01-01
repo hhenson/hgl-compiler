@@ -271,7 +271,7 @@ fn marked_hedge_size<T>(const input: T) -> i64 {
                 book: "metals",
                 quantity: {
                     let sold = lots + lots
-                    -sold
+                    (-sold)
                 },
                 mark: 100,
             )
