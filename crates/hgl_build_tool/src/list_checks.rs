@@ -128,6 +128,8 @@ const STATIC: &[Check] = &[
             "analyser_layers::tests::the_checked_in_table_reads",
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
+            "judge::tests::todays_baseline_record_and_rust_list_are_a_pack",
+            "judge::tests::todays_hgraph_list_excuses_no_case_that_fails",
             "list_checks::long_steps_need_the_list_checks",
             "list_checks::pull_request_steps_use_their_own_pack",
             "list_checks::no_sdk_case_is_in_both_lists",
@@ -247,7 +249,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "emit::names::tests::an_operation_is_named_by_what_it_takes",
             "emit::reasons::tests::catalogues_match_their_refusal_sites",
-            "runtime::tests::the_common_header_declares_each_of_cores_enums_that_the_library_has",
+            "runtime::tests::the_listed_enums_are_those_of_core_that_the_common_header_declares",
             "runtime::tests::the_library_declares_each_operation_the_target_says_it_does",
         ],
     },
@@ -316,6 +318,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "tests::the_manifests_name_every_package_and_its_place",
             "tests::packs::the_passing_cases_list_has_unique_names",
+            "tests::generated::inventory::the_listed_fixtures_are_those_there",
         ],
     },
     Check {

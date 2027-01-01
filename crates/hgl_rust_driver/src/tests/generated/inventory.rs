@@ -14,16 +14,34 @@ pub(super) struct Fixture {
     record: &'static str,
     /// The program, from the folder of this crate: a file, or a folder of files.
     program: &'static str,
+    /// Each file of a folder, and none where the program is a file.
+    files: &'static [&'static str],
 }
 
 const fn fixture(record: &'static str, program: &'static str) -> Fixture {
-    Fixture { record, program }
+    folder(record, program, &[])
+}
+
+const fn folder(
+    record: &'static str,
+    program: &'static str,
+    files: &'static [&'static str],
+) -> Fixture {
+    Fixture {
+        record,
+        program,
+        files,
+    }
 }
 
 /// Each of them. `READERS` of `hgl_build_tool` starts the check without Cargo for a change
 /// of one, so it lists the programs that are not in `tests/goldens` too.
 const FIXTURES: &[Fixture] = &[
-    fixture("arithmetic/hgraph.txt", "tests/goldens/arithmetic/hgl"),
+    folder(
+        "arithmetic/hgraph.txt",
+        "tests/goldens/arithmetic/hgl",
+        &["arithmetic.hgl", "reals.hgl"],
+    ),
     fixture(
         "assertions/hgraph.txt",
         "tests/goldens/assertions/assertions.hgl",
@@ -58,7 +76,11 @@ const FIXTURES: &[Fixture] = &[
     ),
     fixture("reductions.txt", "tests/goldens/reductions.hgl"),
     fixture("results.txt", "tests/goldens/results.hgl"),
-    fixture("scalar/hgraph.txt", "tests/goldens/scalar/hgl"),
+    folder(
+        "scalar/hgraph.txt",
+        "tests/goldens/scalar/hgl",
+        &["common.hgl", "scalar.hgl"],
+    ),
     fixture("sinks/hgraph.txt", "tests/goldens/sinks/sinks.hgl"),
     fixture("source_failures.txt", "tests/goldens/source_failures.hgl"),
     fixture("sources.txt", "tests/goldens/sources.hgl"),
@@ -67,7 +89,11 @@ const FIXTURES: &[Fixture] = &[
         "temporal_records/hgraph.txt",
         "tests/goldens/temporal_records/temporal_records.hgl",
     ),
-    fixture("traces/hgraph.txt", "tests/goldens/traces/hgl"),
+    folder(
+        "traces/hgraph.txt",
+        "tests/goldens/traces/hgl",
+        &["traces.hgl"],
+    ),
     fixture(
         "whole_reads/hgraph.txt",
         "../hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
@@ -102,9 +128,13 @@ impl Fixture {
         read(&self.program())
     }
 
-    /// The text of one file of a program that is a folder.
-    pub(super) fn file(&self, name: &str) -> String {
-        read(&self.program().join(name))
+    /// Each file of a program that is a folder, with its text.
+    pub(super) fn files(&self) -> Vec<(&'static str, String)> {
+        let folder = self.program();
+        let files = self.files.iter();
+        files
+            .map(|&name| (name, read(&folder.join(name))))
+            .collect()
     }
 
     /// What hgraph recorded, as the record of this target has it.
@@ -114,43 +144,76 @@ impl Fixture {
     }
 }
 
-/// Each listed program checks, and the target writes each of its tests. The tests that
-/// build them need Cargo and run on main alone (#5400). This one runs with a change that
-/// breaks a program, moves it or takes it away.
-#[test]
-fn the_record_fixtures_are_written_whole() {
-    let goldens = goldens();
-    // `WalkDir` follows no link, and gives an error for what it cannot read.
-    let records: BTreeSet<_> = WalkDir::new(&goldens)
+/// The files below `folder` with this extension. `WalkDir` follows no link, and gives an
+/// error for what it cannot read.
+fn files_in(folder: &Path, extension: &str) -> BTreeSet<PathBuf> {
+    WalkDir::new(folder)
         .into_iter()
         .map(|entry| entry.unwrap().into_path())
-        .filter(|path| path.extension().is_some_and(|of| of == "txt"))
-        .collect();
-    let listed = FIXTURES.iter().map(|fixture| goldens.join(fixture.record));
-    let listed: BTreeSet<_> = listed.collect();
-    assert_eq!(
-        listed.len(),
-        FIXTURES.len(),
-        "FIXTURES names a record twice"
-    );
-    let mut problems = Vec::new();
-    for path in records.symmetric_difference(&listed) {
+        .filter(|path| path.extension().is_some_and(|of| of == extension))
+        .collect()
+}
+
+/// Where `listed` and the files that are there differ.
+fn compare(listed: &BTreeSet<PathBuf>, there: &BTreeSet<PathBuf>, problems: &mut Vec<String>) {
+    for path in there.symmetric_difference(listed) {
         let what = if listed.contains(path) {
-            "FIXTURES lists this record, which is not there"
+            "FIXTURES lists this file, which is not there"
         } else {
-            "FIXTURES does not list this record"
+            "FIXTURES does not list this file"
         };
         problems.push(format!("{}: {what}", path.display()));
     }
+}
+
+/// Where [`FIXTURES`] does not fit the files.
+fn listing_problems() -> Vec<String> {
+    let mut problems = Vec::new();
+    let goldens = goldens();
+    let listed = FIXTURES.iter().map(|fixture| goldens.join(fixture.record));
+    let listed: BTreeSet<_> = listed.collect();
+    if listed.len() != FIXTURES.len() {
+        problems.push("FIXTURES names a record twice".to_owned());
+    }
+    compare(&listed, &files_in(&goldens, "txt"), &mut problems);
+    for fixture in FIXTURES {
+        let program = fixture.program();
+        if fixture.files.is_empty() {
+            if !program.is_file() {
+                problems.push(format!("{}: no such program", program.display()));
+            }
+        } else if program.is_dir() {
+            let listed = fixture.files.iter().map(|name| program.join(name));
+            compare(&listed.collect(), &files_in(&program, "hgl"), &mut problems);
+        } else {
+            problems.push(format!("{}: no such folder", program.display()));
+        }
+    }
+    problems
+}
+
+/// A check of a hand-kept list, which `list_checks.rs` of `hgl_build_tool` names: each
+/// record is listed, and each record, program and file of a program that is listed is there.
+#[test]
+fn the_listed_fixtures_are_those_there() {
+    let problems = listing_problems();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Each listed program checks, and the target writes each of its tests. The tests that
+/// build them need Cargo and run on main alone (#5400). This one runs with a change that
+/// breaks a program, moves it or takes it or a file of it away.
+#[test]
+fn the_record_fixtures_are_written_whole() {
+    let mut problems = listing_problems();
     // hgraph runs the program of `windows::a_window_passes_on_what_arrived` too, but no
     // record of it is kept.
     let windows = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("../hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl");
+    if !windows.is_file() {
+        problems.push(format!("{}: no such program", windows.display()));
+    }
     for program in FIXTURES.iter().map(Fixture::program).chain([windows]) {
-        if !program.exists() {
-            problems.push(format!("{}: no such program", program.display()));
-            continue;
-        }
         match unwritten(&program) {
             Ok(tests) => problems.extend(tests.into_iter().map(|(_, reason)| reason)),
             Err(text) => problems.push(text),

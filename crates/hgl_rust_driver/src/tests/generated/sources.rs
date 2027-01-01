@@ -20,12 +20,10 @@ fn sources_have_one_record_on_both_targets() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_scalar_example_runs_whole() {
     let fixture = inventory::of("scalar/hgraph.txt");
-    let (common, scalar) = (fixture.file("common.hgl"), fixture.file("scalar.hgl"));
+    let files = fixture.files();
+    let files: Vec<_> = files.iter().map(|(name, text)| (*name, &**text)).collect();
     let directory = scratch();
-    let made = record(
-        directory.path(),
-        &[("common.hgl", &common), ("scalar.hgl", &scalar)],
-    );
+    let made = record(directory.path(), &files);
     assert_eq!(made, fixture.expected());
 }
 

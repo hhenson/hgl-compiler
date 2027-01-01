@@ -222,7 +222,11 @@ fn not_passed(record: &str) -> String {
 /// Where the record `made` first differs from `expected`: the test, and the two lines. A
 /// test that only one of them has is named itself, and not the one beside it.
 fn first_difference(made: &str, expected: &str) -> Option<String> {
-    let has = |record: &str, header: &str| record.lines().any(|line| line == header);
+    // How often a header is still to come. A record can have a name twice.
+    let left = |rest: &std::str::Lines<'_>, header: &str| {
+        let headers = rest.clone().filter(|line| *line == header);
+        headers.count()
+    };
     let is_header = |line: &&str| line.starts_with("test ");
     let (mut ours, mut theirs) = (made.lines(), expected.lines());
     let mut test = "";
@@ -230,8 +234,14 @@ fn first_difference(made: &str, expected: &str) -> Option<String> {
         let (our, their) = (ours.next(), theirs.next());
         if our != their {
             test = match (our.filter(is_header), their.filter(is_header)) {
-                // Where the next test of `expected` is in `made` too, ours is one too many.
-                (Some(extra), Some(next)) if has(made, next) && !has(expected, extra) => extra,
+                // Ours is one too many where `expected` has no more of it than `made` has
+                // after it, and the test that was expected is still to come.
+                (Some(extra), Some(next))
+                    if left(&ours, extra) >= left(&theirs, extra)
+                        && left(&ours, next) > left(&theirs, next) =>
+                {
+                    extra
+                }
                 (Some(_), Some(missing)) => missing,
                 (None, Some(missing)) if our.is_none() => missing,
                 (Some(extra), None) if their.is_none() => extra,
@@ -270,6 +280,11 @@ fn a_difference_of_two_records_names_its_test_and_lines() {
     let (made, expected) = (format!("{without}{third}"), format!("{record}{third}"));
     assert_eq!(named(&made, &expected), "test m::b");
     assert_eq!(named(&expected, &made), "test m::b");
+    // One of two with the same name.
+    let (first, rest) = without.split_once("test m::a").unwrap();
+    let twice = format!("{first}test m::a{rest}test m::a{rest}test m::b\neval 5\nfailed 5\n");
+    assert_eq!(named(&twice, record), "test m::a");
+    assert_eq!(named(record, &twice), "test m::a");
     // One with another name is missed by the name that it should have.
     let renamed = expected.replace("test m::b", "test m::d");
     assert_eq!(named(&renamed, &expected), "test m::b");
@@ -461,8 +476,9 @@ fn record_fixtures_match_hgraph() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_record_of_the_traces_is_hgraphs() {
     let fixture = inventory::of("traces/hgraph.txt");
-    let source = fixture.file("traces.hgl");
-    let made = record(scratch().path(), &[("traces.hgl", &source)]);
+    let files = fixture.files();
+    let files: Vec<_> = files.iter().map(|(name, text)| (*name, &**text)).collect();
+    let made = record(scratch().path(), &files);
     assert_eq!(made, fixture.expected());
 }
 

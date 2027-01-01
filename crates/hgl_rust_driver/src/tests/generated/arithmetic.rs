@@ -44,8 +44,8 @@ fn transpiled_program() -> Output {
 fn the_record_of_the_arithmetic_is_hgraphs() {
     let directory = scratch();
     let fixture = inventory::of("arithmetic/hgraph.txt");
-    let files = ["arithmetic.hgl", "reals.hgl"].map(|name| (name, fixture.file(name)));
-    let files = files.each_ref().map(|(name, text)| (*name, text.as_str()));
+    let files = fixture.files();
+    let files: Vec<_> = files.iter().map(|(name, text)| (*name, &**text)).collect();
     let (status, record) = ran(directory.path(), &files);
     // Five of the tests are of failures.
     assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::FAILURE));
