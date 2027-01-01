@@ -37,7 +37,7 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, nested};
+use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, nested};
 use crate::composites::{
     self, Held, PATH, Shape, atomic_type, leaf_type, nullable_scalar, together,
 };
@@ -431,8 +431,10 @@ impl Writer<'_> {
     }
 
     /// TYPE-9: a part of the value that the connection `of` publishes, an `atomic` of
-    /// `whole`, by a node that gives it at each publication of that. One that has parts
-    /// itself is an `atomic` again. Two reads of one part are one node (FN-3).
+    /// `whole`, by a node that gives it at each publication of that. Two reads of one part
+    /// are one node (FN-3). A field that has parts itself is an `atomic` again. An element of
+    /// a list has the type that the list names (EXPR-7): one with parts is a connection for
+    /// each of them, and the whole that is written publishes each (TIME-7).
     fn atomic_part(
         &mut self,
         whole: &Type,
@@ -443,20 +445,21 @@ impl Writer<'_> {
         const PART: &str = "a part of an `atomic`";
         let program = self.lowered.program;
         let (from, held) = atomic_type(program, whole).ok_or(PART)?;
-        // The way to the part in the value `whole`, that as Rust, and its type.
-        let (way, lies, ty) = match (by, whole) {
+        // The way to the part in the value `whole`, that as Rust, its type there, and that of
+        // its connection.
+        let (way, lies, ty, given) = match (by, whole) {
             (
                 Selector::Member {
                     save_parent: false,
                     index,
-                    ..
+                    ty: given,
                 },
                 _,
             ) => {
                 let ty = self.part_type(whole, *index).ok_or(PART)?;
                 let way = composites::member(*index);
                 let lies = format!("whole{way}.clone()");
-                (way, lies, ty)
+                (way, lies, ty, given)
             }
             (
                 Selector::At {
@@ -485,7 +488,7 @@ impl Writer<'_> {
                     );
                     (format!("[{index}]"), lies)
                 };
-                (way, lies, (**element).clone())
+                (way, lies, (**element).clone(), &**element)
             }
             _ => return Err(PART),
         };
@@ -495,6 +498,13 @@ impl Writer<'_> {
         let (to, form) = atomic_type(program, &ty)
             .or_else(|| Some((leaf_type(&ty)?, held)))
             .ok_or("this part of an `atomic`")?;
+        // One connection, or one for each part.
+        let apart = match (given.omission_removed(), &shape) {
+            (Type::Atomic(_), _) => None,
+            (given, _) if leaf_type(given).is_some() => None,
+            (_, Some(shape)) => Some(format!("{PATH}::InPlace<{}>", shape.places())),
+            _ => return Err("this part of an `atomic`"),
+        };
         let value = if form == held || shape.is_none() {
             lies
         } else {
@@ -505,7 +515,15 @@ impl Writer<'_> {
             Ok(operand) if let Some(name) = self.borrowed_name(operand) => name,
             _ => self.taken(of, at),
         };
-        Ok(self.projection(
+        let parts = apart.is_some();
+        let (to, value, key) = match apart {
+            Some(places) => {
+                let value = format!("{PATH}::InPlace::of({value})");
+                (places, value, format!("parts{way}"))
+            }
+            None => (to, value, format!("part{way}")),
+        };
+        let part = self.projection(
             &of,
             &Projection {
                 name: "Part",
@@ -513,9 +531,16 @@ impl Writer<'_> {
                 to: &to,
                 value: &value,
                 lost: "out.invalidate()",
-                key: &format!("part{way}"),
+                key: &key,
             },
             at,
+        );
+        if !parts {
+            return Ok(part);
+        }
+        let whole = self.joined("parts", &ty, at);
+        Ok(format!(
+            "{{ let part = {part}; let parts = wiring.parts(part); {whole} }}"
         ))
     }
 
@@ -1048,6 +1073,14 @@ impl Writer<'_> {
         Some(format!("{PATH}::AtomicRecord<{value}, {name}>"))
     }
 
+    /// COLL-7. Declines, at `at`, a set or a dictionary `of` that is written out, where the
+    /// engine cannot find two equal members or keys of it.
+    fn found_by_hash(&mut self, of: &Type, at: Location) {
+        if !hashed(of) {
+            self.decline(at, format!("a `{of}` written out in a trace"));
+        }
+    }
+
     /// The Rust of `value` in the form `held`.
     fn written_out(&mut self, value: &Written, held: Held) -> String {
         match value {
@@ -1067,12 +1100,14 @@ impl Writer<'_> {
                 }
             }
             // COLL-7. Each member and each key once.
-            Written::Set(members) => {
+            Written::Set { of, at, members } => {
+                self.found_by_hash(of, *at);
                 let members = members.iter().map(|part| self.written_out(part, held));
                 let members = members.collect::<Vec<_>>().join(", ");
                 format!("{COLLECTIONS}::set(::std::vec![{members}])")
             }
-            Written::Dict(entries) => {
+            Written::Dict { of, at, entries } => {
+                self.found_by_hash(of, *at);
                 let entries = entries.iter().map(|(key, value)| {
                     let key = self.written_out(key, held);
                     format!("({key}, {})", self.written_out(value, held))

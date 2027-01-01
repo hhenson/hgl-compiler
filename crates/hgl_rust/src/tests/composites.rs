@@ -258,6 +258,78 @@ test t { assert eval same([Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, siz
     );
 }
 
+/// EXPR-7, TYPE-9: an element of an `atomic` list has the type that the list names, so one
+/// with parts is a connection for each of them, in either form of the whole.
+#[test]
+fn an_element_of_an_atomic_list_has_its_own_parts() {
+    let (text, said) = module(
+        "module m
+struct Level { price: i64 }
+struct Grid { cells: list<list<i64, 2>, 2> }
+fn first(xs: atomic<list<Level>>) -> Level => xs[0]
+fn price(xs: atomic<list<Level, 2>>) -> i64 => xs[1].price
+fn cell(grid: atomic<Grid>) -> i64 => grid.cells[1][0]
+fn pair(xs: atomic<list<list<i64, 2>>>) -> list<i64, 2> => xs[0]
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "type Out = ::hgl_engine::composite::InPlace<\
+             ::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<i64>, ()>>;",
+            "let parts = wiring.parts(part); ::hgl_engine::StructWire::new(",
+            "[(\"price\", parts.first.into()), ])",
+            "out.write(::hgl_engine::composite::InPlace::of(whole.0[1].clone()))",
+            "let parts = wiring.parts(part); parts }",
+            "::hgl_engine::composite::InPlace::of(::hgl_engine::composite::engine::<\
+             ::hgl_engine::composite::Row<i64, 2>, ::std::vec::Vec<i64>>({ let nth = ",
+        ],
+    );
+}
+
+/// COLL-7: a set by an `f64` that is written out in a trace is named as what it is.
+#[test]
+fn a_set_by_an_f64_in_a_trace_is_named() {
+    let (_, said) = module(
+        "module m
+struct Marks { at: set<f64> }
+fn same(m: atomic<Marks>) -> atomic<Marks> => m
+test t { eval same([Marks(at: {1.5,})]) }
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "2: the field `at: set<f64>` of the struct `Marks`",
+            "4: a `set<f64>` written out in a trace",
+        ]
+    );
+}
+
+/// TIME-7, EXPR-2: the indices on the way to a nullable part of an output and its parent
+/// each have a name of their own, however long the way is.
+#[test]
+fn a_long_way_to_a_nullable_part_keeps_its_indices() {
+    let ty = (0..40).fold("i64?".to_owned(), |ty, _| format!("list<{ty}, 1>"));
+    let way = "[0]".repeat(40);
+    let (text, said) = module(&format!(
+        "module m
+fn deep(x: i64) -> {ty} {{
+    inject out
+    when {{
+        out{way} = x
+        if valid(out{way}) {{ out{way} = out{way} }}
+    }}
+}}
+"
+    ));
+    assert_eq!(said, [""; 0]);
+    assert!(text.contains("let temp100 = "), "{text}");
+    assert!(text.contains("temp100[temp44])"), "{text}");
+    assert!(!text.contains("temp100[temp100]"), "{text}");
+}
+
 /// EXPR-2, TYPE-16g: the change of a nullable field that is a null only once it is evaluated
 /// is not written, and the key of an entry is evaluated once for a nullable part of it.
 #[test]
@@ -281,12 +353,12 @@ fn quiet(x: i64) -> Noted { when { return delta<Noted>(bid: x, note: null) } }
 ",
     );
     assert_eq!(said, [""; 0]);
-    let (_, read) = text.split_once("let temp40 = book.parts(").unwrap();
+    let (_, read) = text.split_once("let temp100 = book.parts(").unwrap();
     let (key, read) = read
-        .split_once("::optional(&temp40, temp40.rest.first)")
+        .split_once("::optional(&temp100, temp100.rest.first)")
         .unwrap();
     assert!(
-        !key.contains("temp40.") && !read.contains("book.parts("),
+        !key.contains("temp100.") && !read.contains("book.parts("),
         "{text}"
     );
     assert_eq!(text.matches("book.parts(").count(), 1, "{text}");
@@ -341,7 +413,7 @@ fn lifted(book: Book) -> i64 => total(book)
     holds(
         &text,
         &[
-            "{ let temp40 = book; ::hgl_engine::composite::optional(&temp40, temp40.first) }",
+            "{ let temp100 = book; ::hgl_engine::composite::optional(&temp100, temp100.first) }",
             "let mut held: ::hgl_engine::composite::Both<::std::option::Option<\
              ::hgl_engine::types::Str>, ::hgl_engine::composite::Both<::std::vec::Vec<i64>, \
              ()>> = ::hgl_engine::composite::ordinary::<",

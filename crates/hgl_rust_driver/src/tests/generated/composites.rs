@@ -122,6 +122,9 @@ struct Mixed {
 fn first(m: atomic<Mixed>) -> i64 => m.fixed[0]
 fn last(m: atomic<Mixed>) -> i64 => m.growing[-1]
 fn same(m: atomic<Mixed>) -> atomic<Mixed> => m
+fn element(xs: atomic<list<Level>>) -> Level => xs[0]
+fn priced(xs: atomic<list<Level>>) -> i64 => xs[-1].price
+fn same_marks(xs: atomic<list<i64>>) -> atomic<list<i64>> => xs
 
 test branches {
     assert eval chosen(on: [true, false], a: [Book(side: Side.buy, levels: [1, 2]), _], b: [Book(side: Side.buy, levels: [3, 4]), _]) == [2, 4]
@@ -143,6 +146,11 @@ test collections_in_an_atomic {
         eval last([Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, sizes: {:})])
     }
 }
+test elements_of_an_atomic_list {
+    assert eval element([[Level(price: 1), Level(price: 2)], [Level(price: 1)]]) == [Level(price: 1), Level(price: 1)]
+    assert eval priced([[Level(price: 1), Level(price: 2)], [Level(price: 5)]]) == [2, 5]
+    assert eval same_marks([[1, 2], [1, 2], []]) == [[1, 2], [1, 2], []]
+}
 test lists_of_structs {
     assert eval rungs([Level(price: 1)], [Level(price: 2)]) == [2]
     assert eval wide([Ladder(rungs: [Level(price: 3), Level(price: 4)]), Ladder(rungs: [Level(price: 3), Level(price: 4)])]) == [4, 4]
@@ -152,7 +160,7 @@ test lists_of_structs {
     let file = directory.path().join("m.hgl");
     fs::write(&file, source).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
-    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 7]);
+    assert_eq!(outcomes, [const { CaseOutcome::Passed }; 8]);
 }
 
 /// END-3, END-4, TIME-3: losing a field publishes a removal while a

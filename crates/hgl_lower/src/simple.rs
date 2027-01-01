@@ -241,14 +241,28 @@ pub enum Written {
     Members(Vec<Written>),
     /// The elements of a list, of a fixed length or not.
     Elements(Vec<Written>),
-    /// The members of a set, as written: one can be there twice (COLL-7).
-    Set(Vec<Written>),
-    /// The entries of a dictionary, each a key with its value, as written.
-    Dict(Vec<(Written, Written)>),
+    /// A set.
+    Set {
+        /// Its type.
+        of: Type,
+        /// Where it is written.
+        at: hgl_diagnostics::Location,
+        /// Its members, as written: one can be there twice (COLL-7).
+        members: Vec<Written>,
+    },
+    /// A dictionary.
+    Dict {
+        /// Its type.
+        of: Type,
+        /// Where it is written.
+        at: hgl_diagnostics::Location,
+        /// Each key with its value, as written: a key can be there twice (COLL-7).
+        entries: Vec<(Written, Written)>,
+    },
 }
 
 /// `value`, a value of the type `of`, part by part. `None` where a part of it is not
-/// written out, and for a set or a dictionary by an `f64`, which has no hash to find it by.
+/// written out.
 pub fn written(program: &Program, of: &Type, value: &Expr) -> Option<Written> {
     if let Type::Nullable(payload) = of {
         return Some(match nullable_payload(value) {
@@ -269,16 +283,24 @@ pub fn written(program: &Program, of: &Type, value: &Expr) -> Option<Written> {
             let entries = entries.iter().map(|entry| written(program, element, entry));
             Some(Written::Elements(entries.collect::<Option<_>>()?))
         }
-        (ExprKind::Sequence(members), Type::Set(member)) if **member != float() => {
+        (ExprKind::Sequence(members), Type::Set(member)) => {
             let members = members.iter().map(|value| written(program, member, value));
-            Some(Written::Set(members.collect::<Option<_>>()?))
+            Some(Written::Set {
+                of: of.clone(),
+                at: value.at,
+                members: members.collect::<Option<_>>()?,
+            })
         }
-        (ExprKind::Pairs(entries), Type::Dict { key, value: held }) if **key != float() => {
+        (ExprKind::Pairs(entries), Type::Dict { key, value: held }) => {
             let entries = entries.iter().map(|(at, value)| {
                 let at = written(program, key, at)?;
                 Some((at, written(program, held, value)?))
             });
-            Some(Written::Dict(entries.collect::<Option<_>>()?))
+            Some(Written::Dict {
+                of: of.clone(),
+                at: value.at,
+                entries: entries.collect::<Option<_>>()?,
+            })
         }
         (ExprKind::Construct { arguments, .. }, _) => {
             let given = constructed(program, value, arguments)?;
@@ -299,11 +321,6 @@ pub fn written(program: &Program, of: &Type, value: &Expr) -> Option<Written> {
             literal.then(|| Written::Scalar(Box::new(value.clone())))
         }
     }
-}
-
-/// The type `f64`.
-fn float() -> Type {
-    Type::Scalar(hgl_analyser::Scalar::F64)
 }
 
 /// What a cell of the trace of a set or a dictionary publishes, where that is

@@ -34,8 +34,9 @@ pub(super) struct Port {
     pub(super) endpoints: Vec<String>,
 }
 
-/// What holds the parent of a nullable part while that is read.
-const PARENT: &str = "temp40";
+/// What holds the parent of a nullable part while that is read. Its number is above those of
+/// the indices on the way, one for each step of a path that is no deeper than a shape.
+const PARENT: &str = "temp100";
 
 /// How a node has the composite that a part is read of.
 #[derive(Clone, Copy, PartialEq, Eq)]
