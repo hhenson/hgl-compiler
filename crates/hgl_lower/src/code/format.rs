@@ -4,10 +4,9 @@
 //! The analyser has read and checked the pattern (FMT-3), so a program reads
 //! none as it runs. Both writers read [`Value::format`].
 
-use super::{Pending, Value, Values, locals};
+use super::{Value, Values, isolated};
 use crate::Lowered;
 use crate::calls::{LeftOut, left_out, runtime_arguments};
-use crate::copies::Copies;
 use crate::nodes::Local;
 use crate::wire::Lifted;
 use hgl_analyser::Type;
@@ -293,20 +292,7 @@ impl Lifted {
         if !matches!(call.kind, ExprKind::Call { text: Some(_), .. }) {
             return None;
         }
-        let copies = Copies::of(lowered.program, &self.body);
-        let pending = Pending::default();
-        let values = Values::settled(
-            lowered.program,
-            &self.body,
-            &lowered.instances,
-            &lowered.operations,
-            &copies,
-            &pending,
-        );
-        let value = values.value(call);
-        value
-            .format()
-            .is_some()
-            .then(|| (locals(&self.body), value))
+        let (locals, value) = isolated(lowered, &self.body, call);
+        value.format().is_some().then_some((locals, value))
     }
 }

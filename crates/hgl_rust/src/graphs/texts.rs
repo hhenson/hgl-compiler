@@ -13,14 +13,14 @@
 
 use hgl_analyser::{NamedKind, Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::simple::enum_member;
-use hgl_lower::statement::Ordinary;
+use hgl_lower::simple::{enum_member, scalar_literal};
 use hgl_lower::wire::{Admits, Lifted, Operand};
 
 use super::{MEMBER, STR, Writer, given_apart, scalar_type};
 use crate::collections::Keyed;
 use crate::composites::{PATH, Shape};
-use crate::{natives, nodes};
+use crate::natives;
+use crate::nodes::{self, Cycle};
 
 /// How a piece takes an input that is no scalar.
 pub(super) struct Whole {
@@ -150,13 +150,26 @@ impl Writer<'_> {
     }
 
     /// FN-3, FMT-3. A text that is worked out as the graph is built: the pattern of a
-    /// `debug_print` with its line end, say. `None` for any other operand.
-    pub(super) fn built_text(&mut self, operand: &Operand, value: &Ordinary) -> Option<String> {
-        if value.value.ty != Type::Scalar(Scalar::Str) || operand.simple().is_some() {
+    /// `debug_print` with its line end, say. `None` for any other operand. It can fail and
+    /// it can write a line, so the caller binds it in the order written (EXPR-2).
+    pub(super) fn built_text(&mut self, operand: &Operand) -> Option<String> {
+        let Operand::Value { value, .. } = operand else {
+            return None;
+        };
+        if value.value.ty != Type::Scalar(Scalar::Str)
+            || operand.simple().is_some()
+            || scalar_literal(&value.value).is_some()
+        {
             return None;
         }
         let (locals, value) = value.lowered(self.lowered, &self.bindings)?;
-        let made = nodes::expression(self.lowered, self.names, self.module, &locals, &value);
+        let made = nodes::expression(
+            self.lowered,
+            self.names,
+            self.module,
+            (&locals, &value),
+            Cycle::None,
+        );
         let made = self.piece.expression(made);
         // ERR-17. Stop this graph where working it out fails.
         Some(format!(

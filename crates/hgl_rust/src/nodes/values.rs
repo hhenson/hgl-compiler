@@ -55,7 +55,7 @@ impl Writer<'_> {
     /// that. The engine's form of a composite, or of a dictionary of some, stands in a node
     /// alone, where lowering plans what is read of it. A dictionary has no other form to
     /// expect.
-    fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
+    pub(super) fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
         if let Some(repr) = self.repr(ty) {
             let text = repr.text();
             return Some((Some(repr), text));
@@ -171,7 +171,7 @@ impl Writer<'_> {
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
-                    let _ = writeln!(text, "{tab}return Ok(());");
+                    let _ = writeln!(text, "{tab}return {};", self.leaves);
                 }
                 StatementKind::Give(value) => {
                     let result = self.result.and_then(|ty| self.repr(ty));
@@ -547,7 +547,7 @@ impl Writer<'_> {
                     if checked { read } else { format!("{read}?") }
                 }
                 // ERR-2, ERR-4. The payload of a result that is made here.
-                ResultOp::Success(_) | ResultOp::Failure(_) => {
+                ResultOp::Success(_) | ResultOp::Failure { .. } => {
                     let Some(&Repr::Checked(ty)) = intrinsic else {
                         return self.missing(at, "a result of this type");
                     };
@@ -556,10 +556,10 @@ impl Writer<'_> {
                             let held = self.fitted(of, Some(&Repr::Scalar(ty)), depth);
                             format!("Ok::<{ty}, ::hgl_engine::Fault>({held})")
                         }
-                        ResultOp::Failure(code) => {
+                        ResultOp::Failure { code, message } => {
                             let at = place(self.lowered, self.module, at);
                             format!(
-                                "Err::<{ty}, ::hgl_engine::Fault>(::hgl_engine::Fault::new({code:?}, {at}))"
+                                "Err::<{ty}, ::hgl_engine::Fault>(::hgl_engine::Fault::new({code:?}, {at}).with_message(&{message:?}))"
                             )
                         }
                         _ => unreachable!("the two that are matched"),

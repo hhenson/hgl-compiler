@@ -67,9 +67,13 @@ pub enum ResultOp {
     Departure(LocalId),
     /// ERR-2. `ok(value)`.
     Success(Box<Value>),
-    /// ERR-2, ERR-4. `err(error(..))` of a message and a code that are literals. It has
-    /// the code.
-    Failure(String),
+    /// ERR-2, ERR-4. `err(error(..))` of a message and a code that are literals.
+    Failure {
+        /// Its code.
+        code: String,
+        /// Its message.
+        message: String,
+    },
 }
 
 impl Value {
@@ -412,7 +416,7 @@ impl Values<'_> {
                 return if *success {
                     Some(ResultOp::Success(Box::new(self.apart(payload))))
                 } else {
-                    literal_error(payload).map(ResultOp::Failure)
+                    literal_error(payload)
                 };
             }
             ExprKind::CheckedDelta(read) => read.as_ref(),
@@ -647,9 +651,9 @@ impl Values<'_> {
     }
 }
 
-/// ERR-4. The code of `error(message: .., code: ..)`, where both are literals: then
-/// evaluating it does nothing else.
-fn literal_error(error: &Expr) -> Option<String> {
+/// ERR-4. A failure with the error `error(message: .., code: ..)`, where both are
+/// literals: then evaluating it does nothing else.
+fn literal_error(error: &Expr) -> Option<ResultOp> {
     let ExprKind::Error {
         message,
         code: Some(code),
@@ -658,7 +662,10 @@ fn literal_error(error: &Expr) -> Option<String> {
         return None;
     };
     match (message.kind.placed_literal()?, code.kind.placed_literal()?) {
-        (Literal::Str(_), Literal::Str(code)) => Some(code.to_string()),
+        (Literal::Str(message), Literal::Str(code)) => Some(ResultOp::Failure {
+            code: code.clone(),
+            message: message.clone(),
+        }),
         _ => None,
     }
 }

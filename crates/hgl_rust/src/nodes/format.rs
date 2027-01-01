@@ -23,6 +23,17 @@ use crate::graphs::scalar_type;
 /// The time of the cycle in the code of a node, in microseconds (FMT-9). No local of
 /// HGL has the name.
 pub(crate) const CYCLE: &str = "cycle_now";
+/// Whether value code can name the time of its cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cycle {
+    /// It stands in no cycle.
+    None,
+    /// It can, as [`CYCLE`], and has not.
+    Given,
+    /// A text asks for it, so the code around has to bind the name.
+    Read,
+}
+
 /// Where the generated code finds the functions of a specifier.
 const FORMAT: &str = "::hgl_value_rules::format";
 /// Where it finds those of a date's, a time's and a duration's.
@@ -82,9 +93,12 @@ impl Writer<'_> {
                 FormatPart::Clock { name, specifier } => {
                     let time = match (name.as_str(), self.cycle) {
                         ("wall_time", _) => wall_time.clone(),
-                        (_, true) => format!(
-                            "::hgl_value_rules::temporal::DateTime::from_micros({CYCLE}).unwrap()"
-                        ),
+                        (_, Cycle::Given | Cycle::Read) => {
+                            self.cycle = Cycle::Read;
+                            format!(
+                                "::hgl_value_rules::temporal::DateTime::from_micros({CYCLE}).unwrap()"
+                            )
+                        }
                         _ => {
                             let what = format!("the place `{{{name}}}` in `format`");
                             return self.missing(at, what);
@@ -224,9 +238,7 @@ impl Writer<'_> {
         at: Location,
     ) -> String {
         match conversion.map(|conversion| &conversion.call.kind) {
-            Some(ValueKind::Call(call)) if scalar_type(ty).is_none() => {
-                self.converted_text(call, ty, value, at)
-            }
+            Some(ValueKind::Call(call)) => self.converted_text(call, ty, value, at),
             _ => self.missing(at, format_args!("the type `{ty}` in `format`")),
         }
     }

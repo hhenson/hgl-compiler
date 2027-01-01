@@ -39,6 +39,7 @@ use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 use crate::composites::{Shape, port_type};
 use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
+use crate::nodes::Cycle;
 use crate::program::place;
 use crate::{TARGET, codes};
 
@@ -800,6 +801,11 @@ impl<'a> Writer<'a> {
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
                     format!("default_arg_{slot}")
                 }
+                // EXPR-2. What is worked out keeps its turn, whatever its parameter is.
+                Ok(from) if let Some(value) = self.built_text(from) => {
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 Ok(from) => self.operand(from, at),
                 Err(unwritten) => {
                     self.refuse(unwritten);
@@ -1021,8 +1027,13 @@ impl<'a> Writer<'a> {
     /// takes the same numeric conversion as an ordinary argument (EXPR-5).
     fn fallback(&mut self, operand: &Operand, at: Location, expected: Option<&str>) -> String {
         if let Some((locals, value)) = operand.lowered_default(self.lowered) {
-            let piece =
-                crate::nodes::expression(self.lowered, self.names, self.module, &locals, &value);
+            let piece = crate::nodes::expression(
+                self.lowered,
+                self.names,
+                self.module,
+                (&locals, &value),
+                Cycle::None,
+            );
             let expression = self.piece.expression(piece);
             if expected == Some("f64") && scalar_type(&value.ty) == Some("i64") {
                 format!("({expression} as f64)")
@@ -1079,7 +1090,6 @@ impl<'a> Writer<'a> {
             }
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value)
                 .and_then(scalar_literal)
-                .or_else(|| self.built_text(operand, value))
                 .unwrap_or_else(|| self.value(operand.simple(), value.value.at)),
             Operand::Default { value, .. } => {
                 if let Some(literal) = operand.simple() {

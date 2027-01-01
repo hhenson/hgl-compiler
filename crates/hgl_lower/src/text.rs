@@ -4,10 +4,13 @@
 //! text from its own values.
 //!
 //! ```text
-//! list<i64?>                       List(Nullable(Scalar))
-//! dict<str, set<f64>>              Dict(Quoted, Set(Scalar))
-//! tuple<Side, Point>               Tuple([Member(["buy", "sell"]), Declared(convert)])
+//! list<i64?>            Each: "[", an entry Nullable(Scalar), ", " between two, "]"
+//! dict<str, f64>        Each: "{", an entry Pair(Quoted, ": ", Scalar), .., "}" or ":}"
+//! tuple<Side, Point>    Parts: "(", the part 0 Member, ", ", the part 1 Declared, ")"
 //! ```
+//!
+//! Every character that stands between the parts is here (FMT-5, EXPR-8, EXPR-9), as
+//! core's own bodies have it, so that a target spells nothing.
 //!
 //! Core writes these conversions in HGL, and a program can declare one of its own for
 //! any type. So nothing is concluded from a type alone: the plan follows the calls of
@@ -29,18 +32,75 @@ pub enum Text {
     /// A member of the enum of this type, by its name. The names are in the order of
     /// the declaration (TYPE-7).
     Member(Type, Vec<String>),
-    /// The text of the payload, or `null`.
-    Nullable(Box<Text>),
-    /// `[1, 2]`
-    List(Box<Text>),
-    /// `{1, 2}`, `{1,}` and `{,}`
-    Set(Box<Text>),
-    /// `{"a": 1}` and `{:}`
-    Dict(Box<Text>, Box<Text>),
-    /// `(1, 2)`, `(1,)` and `()`
-    Tuple(Vec<Text>),
+    /// The text of the payload, or this one where there is none.
+    Nullable(Box<Text>, &'static str),
+    /// The entries of a list, a set or a dictionary, in the order that a loop visits.
+    Each(Box<Each>),
+    /// A tuple: its positions and what stands around them.
+    Parts(Vec<Part>),
     /// What a function gives, one that a program declares say.
     Declared(Box<Declared>),
+}
+
+/// What is written of a collection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Each {
+    /// What stands before the first entry.
+    pub open: &'static str,
+    /// What is written of each.
+    pub entry: Entry,
+    /// What stands between two.
+    pub between: &'static str,
+    /// What stands at the end of none, of one and of more.
+    pub ends: [&'static str; 3],
+}
+
+/// What is written of one entry of a collection.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Entry {
+    /// An element or a member.
+    Member(Text),
+    /// A key, what follows it, and its value.
+    Pair(Text, &'static str, Text),
+}
+
+/// A piece of the text of a tuple.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    /// These characters.
+    Literal(&'static str),
+    /// The position with this number.
+    Position(usize, Text),
+}
+
+/// FMT-5. The text of a nullable with no value.
+const NULL: &str = "null";
+/// What stands between two parts.
+const BETWEEN: &str = ", ";
+
+impl Each {
+    fn new(open: &'static str, entry: Entry, ends: [&'static str; 3]) -> Text {
+        Text::Each(Box::new(Self {
+            open,
+            entry,
+            between: BETWEEN,
+            ends,
+        }))
+    }
+}
+
+/// EXPR-8. A tuple of `positions`. One alone keeps its comma.
+fn tuple(positions: Vec<Text>) -> Text {
+    let end = if positions.len() == 1 { ",)" } else { ")" };
+    let mut parts = vec![Part::Literal("(")];
+    for (nth, position) in positions.into_iter().enumerate() {
+        if nth > 0 {
+            parts.push(Part::Literal(BETWEEN));
+        }
+        parts.push(Part::Position(nth, position));
+    }
+    parts.push(Part::Literal(end));
+    Text::Parts(parts)
 }
 
 /// The function that gives the text of a value.
@@ -98,21 +158,32 @@ impl<'a> Reader<'a> {
         if self.lowered.program.core() == Some(module) {
             let body = self.body(declaration, instance).ok_or_else(unplanned)?;
             match ty {
-                Type::List { element, .. } => return Ok(Text::List(self.boxed(body, element)?)),
-                Type::Set(member) => return Ok(Text::Set(self.boxed(body, member)?)),
+                Type::List { element, .. } => {
+                    let entry = Entry::Member(self.part(body, element)?);
+                    return Ok(Each::new("[", entry, ["]"; 3]));
+                }
+                // EXPR-9. The comma tells `{1,}` and `{,}` from a block, and the colon
+                // `{:}` from a set.
+                Type::Set(member) => {
+                    let entry = Entry::Member(self.part(body, member)?);
+                    return Ok(Each::new("{", entry, [",}", ",}", "}"]));
+                }
                 Type::Dict { key, value } => {
-                    return Ok(Text::Dict(self.boxed(body, key)?, self.boxed(body, value)?));
+                    let (key, value) = (self.part(body, key)?, self.part(body, value)?);
+                    let entry = Entry::Pair(key, ": ", value);
+                    return Ok(Each::new("{", entry, [":}", "}", "}"]));
                 }
                 Type::Tuple(positions) => {
                     let parts = positions.iter().map(|ty| self.part(body, ty));
-                    return Ok(Text::Tuple(parts.collect::<Result<_, _>>()?));
+                    return Ok(tuple(parts.collect::<Result<_, _>>()?));
                 }
                 Type::Nullable(payload) => {
                     let inner = find(body, |expr| {
                         self.core_name(expr) == Some("convert") && given(expr) == Some(&**payload)
                     });
                     let inner = inner.ok_or_else(unplanned)?;
-                    return Ok(Text::Nullable(Box::new(self.conversion(&inner, payload)?)));
+                    let text = self.conversion(&inner, payload)?;
+                    return Ok(Text::Nullable(Box::new(text), NULL));
                 }
                 _ => {}
             }
@@ -153,11 +224,6 @@ impl<'a> Reader<'a> {
         self.shown(&call.ok_or_else(|| Box::new(ty.clone()))?, ty)
     }
 
-    /// The same, as what a plan holds.
-    fn boxed(&self, body: &Body, ty: &Type) -> Result<Box<Text>, Box<Type>> {
-        self.part(body, ty).map(Box::new)
-    }
-
     /// A part of the type `ty` by `call`, one of core's functions for a part or the
     /// `format` that one of them ends in.
     fn shown(&self, call: &Expr, ty: &Type) -> Planned {
@@ -186,7 +252,7 @@ impl<'a> Reader<'a> {
         let next = next.ok_or_else(unplanned)?;
         match ty {
             Type::Nullable(payload) if self.core_name(call) == Some(NULLABLE) => {
-                Ok(Text::Nullable(Box::new(self.shown(&next, payload)?)))
+                Ok(Text::Nullable(Box::new(self.shown(&next, payload)?), NULL))
             }
             _ => self.shown(&next, ty),
         }

@@ -1,6 +1,6 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
-use crate::nodes;
+use crate::nodes::{self, Cycle};
 use crate::windows::Window;
 use hgl_analyser::Type;
 use hgl_lower::code::FormatPart;
@@ -14,6 +14,8 @@ pub(super) struct Ports {
     before: String,
     /// An input has parts, whose views have no name of their own.
     grouped: bool,
+    /// The body names the time of the cycle.
+    timed: bool,
     types: String,
     names: String,
     views: String,
@@ -111,20 +113,29 @@ impl Writer<'_> {
                 locals.get(local).map(|local| &local.ty)
             })
             .collect();
-        let Some(ports) = self.ports(lifted, name, &types) else {
+        let Some(mut ports) = self.ports(lifted, name, &types) else {
             return Some(String::new());
         };
         let mut body = String::from("{ ");
         for (slot, local) in slots.iter().zip(&locals) {
             let _ = write!(body, "let {} = {}; ", local.name, ports.arguments[*slot]);
         }
-        let text = nodes::lifted_expression(self.lowered, self.names, self.module, &locals, &value);
+        let text = nodes::expression(
+            self.lowered,
+            self.names,
+            self.module,
+            (&locals, &value),
+            Cycle::Given,
+        );
         body.push_str(&self.piece.expression(text));
         body.push_str(" }");
         // FN-3. Two calls are one node only where the same port fills each place.
         // The order of the places says so. That of the arguments does not, as a
         // name may stand anywhere among them (FMT-2).
         let plan = value.format()?;
+        // FMT-9. Only a text that asks for it reads the time.
+        let timed = |part: &FormatPart| matches!(part, FormatPart::Clock { name, .. } if name == "engine_time");
+        ports.timed = plan.parts.iter().any(timed);
         let filled: Vec<_> = plan
             .parts
             .iter()
@@ -230,6 +241,11 @@ impl Writer<'_> {
         for (slot, input) in call.evaluation_order() {
             let stream = self.is_stream(lifted, types[slot]);
             let from = match &input.from {
+                // EXPR-2. What is worked out keeps its turn, whatever its slot is.
+                Ok(from) if let Some(value) = self.built_text(from) => {
+                    let _ = write!(ports.before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 Ok(from) if stream => self.stream_operand(from, at),
                 Ok(from) => self.operand(from, at),
                 Err(error) => {
@@ -407,6 +423,7 @@ impl Writer<'_> {
         let Ports {
             before,
             grouped,
+            timed,
             types,
             views,
             names,
@@ -429,8 +446,7 @@ impl Writer<'_> {
         } else {
             format!("({views})")
         };
-        // FMT-9. Only the text of a call that asks for it reads the time.
-        let (context, now) = if body.contains(nodes::CYCLE) {
+        let (context, now) = if timed {
             let now = format!("let {} = context.now();\n                ", nodes::CYCLE);
             ("context", now)
         } else {

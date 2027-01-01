@@ -6,7 +6,7 @@
 //! add it to one text, `temp2`, and copy no part that they only look at:
 //!
 //! ```text
-//! list<i64>     temp2.push('['); for (temp4, temp5) in temp3.iter().enumerate() { .. }
+//! list<i64>     temp2.push_str("["); for (temp4, temp5) in temp3.iter().enumerate() { .. }
 //! Side          temp2.push_str(["buy", "sell"][temp3]);
 //! Point         temp2.push_str(&crate::convert(temp3.clone())?);
 //! ```
@@ -18,8 +18,8 @@ use std::fmt::Write as _;
 
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Value};
-use hgl_lower::text::{self, Declared, Text};
+use hgl_lower::code::{Call, Target, Value};
+use hgl_lower::text::{self, Declared, Each, Entry, Part, Text};
 
 use super::Writer;
 use super::repr::{MEMBER, Repr};
@@ -84,7 +84,9 @@ impl Writer<'_> {
         let plan = match text::of_call(self.lowered, call, ty) {
             Ok(Text::Scalar(_) | Text::Quoted | Text::Declared(_)) => return None,
             Ok(plan) => plan,
-            // A conversion of core's that has no row, and a part that has none.
+            // OPS-6. A native with a row of its own, that of a `bytes` say.
+            Err(_) if matches!(call.target, Ok(Target::Operation(_))) => return None,
+            // A part that has no text.
             Err(part) => return Some(self.no_text(&part, call.site)),
         };
         let Some(repr) = self.repr(ty) else {
@@ -133,54 +135,53 @@ impl Writer<'_> {
                 };
                 format!("temp2.push_str({names:?}[{index}]); ")
             }
-            Text::Nullable(payload) => {
+            Text::Nullable(payload, none) => {
                 let some = self.text(payload, &Spot::of("temp5"), at);
                 format!(
-                    "match {} {{ Some(temp5) => {{ {some}}} \
-                     None => {{ temp2.push_str(\"null\"); }} }} ",
-                    value.borrowed()
+                    "match {} {{ Some(temp5) => {{ {some}}} None => {{ {}}} }} ",
+                    value.borrowed(),
+                    added(none)
                 )
             }
-            Text::List(element) => {
-                let each = self.text(element, &Spot::of("temp5"), at);
-                let each = listed(place, "temp5", &each);
-                format!("temp2.push('['); {each}temp2.push(']'); ")
-            }
-            Text::Set(element) => {
-                let each = self.text(element, &Spot::of("temp5"), at);
-                let each = listed(place, "temp5", &each);
-                // EXPR-9. The comma tells `{1,}` and `{,}` from a block.
-                format!(
-                    "temp2.push('{{'); {each}if {place}.len() < 2 {{ temp2.push(','); }} \
-                     temp2.push('}}'); "
-                )
-            }
-            Text::Dict(key, held) => {
-                let key = self.text(key, &Spot::of("temp5"), at);
-                let held = self.text(held, &Spot::of("temp6"), at);
-                let each = format!("{key}temp2.push_str(\": \"); {held}");
-                let each = listed(place, "(temp5, temp6)", &each);
-                format!(
-                    "temp2.push('{{'); if {place}.is_empty() {{ temp2.push(':'); }} \
-                     {each}temp2.push('}}'); "
-                )
-            }
-            Text::Tuple(parts) => {
-                let mut text = String::from("temp2.push('('); ");
-                for (nth, part) in parts.iter().enumerate() {
-                    if nth > 0 {
-                        text.push_str("temp2.push_str(\", \"); ");
+            Text::Each(each) => self.each_text(each, place, at),
+            Text::Parts(parts) => {
+                let written = parts.iter().map(|part| match part {
+                    Part::Literal(text) => added(text),
+                    Part::Position(nth, text) => {
+                        let held = Spot::own(format!("{place}{}", member(*nth)));
+                        self.text(text, &held, at)
                     }
-                    let held = Spot::own(format!("{place}{}", member(nth)));
-                    text.push_str(&self.text(part, &held, at));
-                }
-                // EXPR-8. A tuple of one keeps its comma.
-                let end = if parts.len() == 1 { ",)" } else { ")" };
-                let _ = write!(text, "temp2.push_str({end:?}); ");
-                text
+                });
+                written.collect()
             }
             Text::Declared(of) => self.declared_text(of, value, at),
         }
+    }
+
+    /// The statements that add the text of the collection at `place`.
+    fn each_text(&mut self, each: &Each, place: &str, at: Location) -> String {
+        let (binds, entry) = match &each.entry {
+            Entry::Member(text) => ("temp5", self.text(text, &Spot::of("temp5"), at)),
+            Entry::Pair(key, between, held) => {
+                let key = self.text(key, &Spot::of("temp5"), at);
+                let held = self.text(held, &Spot::of("temp6"), at);
+                ("(temp5, temp6)", format!("{key}{}{held}", added(between)))
+            }
+        };
+        let [none, one, more] = each.ends;
+        let end = if none == one && one == more {
+            added(more)
+        } else {
+            format!(
+                "temp2.push_str(match {place}.len() {{ 0 => {none:?}, 1 => {one:?}, _ => {more:?} }}); "
+            )
+        };
+        format!(
+            "{}for (temp4, {binds}) in {place}.iter().enumerate() {{ \
+             if temp4 > 0 {{ {}}} {entry}}} {end}",
+            added(each.open),
+            added(each.between)
+        )
     }
 
     /// OPS-4. A call of the function that gives the text of `value`.
@@ -241,10 +242,7 @@ pub(crate) fn stream(out: &str) -> String {
     format!("if {out} {{ {OUTPUT}::Stream::Out }} else {{ {OUTPUT}::Stream::Err }}")
 }
 
-/// `each` for every entry of `place`, which `binds` names, with a comma between two.
-fn listed(place: &str, binds: &str, each: &str) -> String {
-    format!(
-        "for (temp4, {binds}) in {place}.iter().enumerate() {{ \
-         if temp4 > 0 {{ temp2.push_str(\", \"); }} {each}}} "
-    )
+/// The statement that adds `text` as it is.
+fn added(text: &str) -> String {
+    format!("temp2.push_str({text:?}); ")
 }

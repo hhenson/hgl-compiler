@@ -29,8 +29,20 @@ const FIRST_DAY: i32 = days_from_civil(1, 1, 1);
 const LAST_DAY: i32 = days_from_civil(9999, 12, 31);
 
 /// The first and the last microsecond of those years.
-const FIRST_INSTANT: i64 = FIRST_DAY as i64 * DAY;
-const LAST_INSTANT: i64 = (LAST_DAY as i64 + 1) * DAY - 1;
+pub(crate) const FIRST_INSTANT: i64 = FIRST_DAY as i64 * DAY;
+pub(crate) const LAST_INSTANT: i64 = (LAST_DAY as i64 + 1) * DAY - 1;
+
+/// The microseconds from 1970-01-01 in UTC to `time`, down to a whole one, also before
+/// that day (TYPE-2, CAP-8). One too far away for the count has its nearest end.
+pub fn utc_micros(time: std::time::SystemTime) -> i64 {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_micros()).unwrap_or(i64::MAX),
+        Err(before) => {
+            let whole = before.duration().as_nanos().div_ceil(1000);
+            i64::try_from(whole).map_or(i64::MIN, |whole| -whole)
+        }
+    }
+}
 
 /// The days from 1970-01-01 to a day of the Gregorian calendar.
 ///

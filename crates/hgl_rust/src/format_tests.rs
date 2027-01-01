@@ -183,8 +183,9 @@ const fn lots(x: dict<str, Lot>) -> str => convert<str>(x)
         "for (temp4, temp5) in temp3.iter().enumerate() { \
          if temp4 > 0 { temp2.push_str(\", \"); } \
          match temp5 { Some(temp5) => { temp2.push_str([\"buy\", \"sell\"][*temp5]); } \
-         None => { temp2.push_str(\"null\"); } } } temp2.push(']'); ",
-        "if temp3.is_empty() { temp2.push(':'); } for (temp4, (temp5, temp6)) in ",
+         None => { temp2.push_str(\"null\"); } } } temp2.push_str(\"]\"); ",
+        "temp2.push_str(\"{\"); for (temp4, (temp5, temp6)) in temp3.iter().enumerate()",
+        "match temp3.len() { 0 => \":}\", 1 => \"}\", _ => \"}\" }",
         "temp2.push_str(&crate::convert(temp6.clone())?); ",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
@@ -271,8 +272,72 @@ fn printed(value: i64) -> i64 {
     for expected in [
         "const STARTS: bool = true;",
         "let cycle_now = temp2.now();",
+        "with_message(&\"sample is below 1\")",
         "::hgl_value_rules::output::write(&p0, ",
         "wiring.value_call::<Node_",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+}
+
+/// EXPR-2, FN-3: a text that is worked out as the graph is built keeps its turn in the
+/// call, for a graph, a node and a lifted function.
+#[test]
+fn built_texts_keep_the_order_written() {
+    let (text, said) = module(
+        r#"module m
+const fn logged(text: str) -> str {
+    write(text)
+    return text
+}
+fn graph(x: i64, const left: str, const right: str) -> i64 => x
+const fn joined(x: i64, left: str, right: str) -> str => left + right
+fn calls(x: i64) -> i64 => graph(x, right: logged("R"), left: logged("L"))
+fn lifts(x: i64) -> str => joined(x, right: logged("R"), left: logged("L"))
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for function in ["fn calls(", "fn lifts("] {
+        let (_, body) = text.split_once(function).unwrap();
+        let (right, left) = (
+            body.find("let default_arg_2 = ").unwrap(),
+            body.find("let default_arg_1 = ").unwrap(),
+        );
+        assert!(right < left, "{function}\n{text}");
+    }
+}
+
+/// FMT-9: only a text that asks for the time of its cycle reads it. Its name in the
+/// pattern asks for nothing.
+#[test]
+fn a_text_without_the_time_reads_none() {
+    let (output, said) = crate::tests::written(&[(
+        "m.hgl",
+        r#"module m
+fn named(span: duration) -> str => format("cycle_now {}", span)
+fn plain(x: i64) -> str => format("cycle_now {}", x)
+"#,
+    )]);
+    assert_eq!(said, [""; 0]);
+    for file in &output.files {
+        assert!(!file.text.contains("let cycle_now"), "{}", file.text);
+    }
+}
+
+/// OPS-3, OPS-6, OPS-8: core's outcome of a comparison has the name of its member, and a
+/// `bytes` its own row.
+#[test]
+fn other_conversions_to_text_keep_their_forms() {
+    let (text, said) = module(
+        r#"module m
+const fn outcome() -> str => format("{}", CmpResult.greater)
+const fn decoded(data: bytes) -> str => convert<str>(data, invalid: .fail)
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for expected in [
+        r#"["less", "equivalent", "greater", "unordered"][temp3 as usize]"#,
+        "hgl_value_rules::bytes::decode_utf8(&value)",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }

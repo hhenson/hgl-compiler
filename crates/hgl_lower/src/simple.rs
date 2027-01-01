@@ -430,17 +430,6 @@ impl crate::statement::Ordinary {
             locals: locals.to_vec(),
             statements: Vec::new(),
         };
-        let copies = crate::copies::Copies::of(lowered.program, &body);
-        let pending = crate::code::Pending::default();
-        let values = crate::code::Values::settled(
-            lowered.program,
-            &body,
-            &lowered.instances,
-            &lowered.operations,
-            &copies,
-            &pending,
-        );
-        let value = values.value(&self.value);
-        Some((crate::code::locals(&body), value))
+        Some(crate::code::isolated(lowered, &body, &self.value))
     }
 }

@@ -32,7 +32,9 @@ fn stages_each<const N: usize>(source: &str, names: [&str; N]) -> [bool; N] {
         let [node] = nodes else {
             panic!("one lowered fixture node");
         };
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            panic!("a node with handlers")
+        };
         let selected = handlers.iter().map(|handler| {
             let when = handler.typed(body);
             (when.body, when.conditions)
