@@ -36,7 +36,6 @@ use hgl_analyser::InterfaceReads;
 use std::collections::BTreeMap;
 
 use hgl_analyser::hir::{Bind, Body, Callee, Expr, ExprKind};
-use hgl_analyser::type_facts::mentions_any;
 use hgl_analyser::{DeclarationKind, Detail, InterfaceKind, Parameter, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
@@ -824,10 +823,15 @@ impl<'a> Emitter<'a> {
 }
 
 /// True where an option of the type `ty` has a value to evaluate though
-/// nothing uses its binding: the type names no generic parameter. A function
-/// is part of the instance that is given it (FN-17), and is no value.
+/// nothing uses its binding: the type names no generic parameter, as the
+/// analyser asks before it holds the value to that type. A function is part
+/// of the instance that is given it (FN-17), and is no value.
 fn known_alone(ty: &Type) -> bool {
-    !mentions_any(ty) && !matches!(ty.omission_removed(), Type::Function(_))
+    let open = ty.any_part(
+        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+        &|constant| constant.value.key().is_none(),
+    );
+    !open && !matches!(ty.omission_removed(), Type::Function(_))
 }
 
 /// True where the default of option `index` of `adaptor` names one of the
