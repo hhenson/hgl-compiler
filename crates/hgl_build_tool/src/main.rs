@@ -25,6 +25,8 @@ mod packed;
 mod pr_steps;
 mod records;
 mod release;
+// `words` is for `hgl explain` and the tests of `hgl_cli`.
+#[allow(dead_code)]
 #[path = "../../hgl_cli/tests/common/rule_head.rs"]
 mod rule_head;
 mod rule_heads;
