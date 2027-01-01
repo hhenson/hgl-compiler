@@ -314,7 +314,8 @@ const K: M = kept(M(at: @2026-01-01T00:00Z))
 /// call that one. An `eq_` whose further parameter or option may be left out
 /// counts (#5760), and so does one whose generic option has a default or is
 /// resolved from the operands (GEN-2b). Its `requires` gives an omitted option
-/// no value (GEN-6f.3, #5792).
+/// no value (GEN-6f.3, #5792). A `var` parameter is always given, also where its
+/// type is `bool?` (FN-15, UNIT-8), and a pack can ask for an entry (FN-19).
 #[test]
 fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
     for (candidate, counts) in [
@@ -324,6 +325,10 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
         ("eq_(lhs: i64, rhs: i64, forced: bool = true)", true),
         ("eq_{forced: bool = true}(lhs: i64, rhs: i64)", true),
         ("eq_(lhs: i64, rhs: i64, forced: bool?)", true),
+        ("eq_(lhs: i64, rhs: i64, var forced: bool?)", false),
+        ("eq_(lhs: i64, rhs: i64, more: ...i64)", true),
+        ("eq_(lhs: i64, rhs: i64, more: ...i64{1:*})", false),
+        ("eq_<...Ts{1:*}>(lhs: i64, rhs: i64, more: ...Ts)", false),
         ("eq_<const forced: bool>(lhs: i64, rhs: i64)", false),
         ("eq_<const forced: bool = true>(lhs: i64, rhs: i64)", true),
         ("eq_<const n: i64>(lhs: i64, rhs: Tag<n>)", true),
@@ -790,6 +795,8 @@ fn a_test_candidate_that_needs_more_changes_no_body() {
         ("compare_(lhs: i64, rhs: i64, forced: bool)", none),
         ("compare_{forced: bool}(lhs: i64, rhs: i64)", none),
         ("compare_<const forced: bool>(lhs: i64, rhs: i64)", none),
+        ("compare_(lhs: i64, rhs: i64, var forced: bool?)", none),
+        ("compare_(lhs: i64, rhs: i64, more: ...i64{1:*})", none),
         ("compare_(lhs: i64, rhs: i64, forced: bool = true)", unknown),
         ("compare_{forced: bool = true}(lhs: i64, rhs: i64)", unknown),
         (

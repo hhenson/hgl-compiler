@@ -22,12 +22,14 @@ use super::generic_reads;
 use crate::TestCandidateScope;
 use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
-    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Policy, Predicate, Primitive, Role,
-    TypeConstructor,
+    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Passing, Policy, Predicate,
+    Primitive, Role, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
-use crate::constant_terms::{constant_expression, constant_type, default_of, temporal};
+use crate::constant_terms::{
+    cardinality, constant_expression, constant_type, default_of, temporal,
+};
 use crate::program::{
     Binding, DeclarationKind, LocalKind, OperatorRef, Program, Role as FunctionRole,
 };
@@ -284,10 +286,14 @@ pub(crate) fn takes_with(
     // The operator does not declare a further parameter, so it has no default of
     // the operator's (GEN-6g).
     let supplied = |parameter: &Binder| {
-        parameter.policy == Policy::Pack
-            || names(given, parameter)
-            || default_of(candidate, parameter).is_some()
-            || null_of_its_own(candidate, parameter)
+        names(given, parameter)
+            || match parameter.policy {
+                Policy::Pack => may_be_empty(program, (of, candidate), parameter),
+                _ => {
+                    default_of(candidate, parameter).is_some()
+                        || null_of_its_own(candidate, parameter)
+                }
+            }
     };
     let mut further = candidate.declaration.parameters.iter().skip(operands.len());
     (packed || further.all(supplied))
@@ -297,6 +303,22 @@ pub(crate) fn takes_with(
                 || names(given, generic)
                 || default_of(candidate, generic).is_some()
                 || may_resolve(program, (of, candidate), generic)
+        })
+}
+
+/// FN-19, GEN-10: whether the parameter pack `pack` of `candidate` may take no
+/// entry: neither its own cardinality nor that of a type pack it takes its types
+/// from, `...Ts{1:*}`, asks for one.
+fn may_be_empty(program: &Program, (of, body): (OwnerId, &OwnerBody), pack: &Binder) -> bool {
+    let needs = |written| cardinality(body, written).0 > 0;
+    let mut types = (body.declaration.generics.iter())
+        .filter(|generic| generic.policy == Policy::GenericPack && needs(generic.cardinality))
+        .filter_map(|generic| generic.name.as_ref());
+    !needs(pack.cardinality)
+        && !types.any(|name| {
+            pack.annotation.is_some_and(|used| {
+                generic_reads(program, (of, used)).any(|at| at.span == name.span)
+            })
         })
 }
 
@@ -353,9 +375,10 @@ fn may_resolve(program: &Program, (of, body): (OwnerId, &OwnerBody), generic: &B
 }
 
 /// GEN-6g.4, UNIT-8: whether `binder` is written `T?`, which has the `null` of
-/// its own where a call leaves it out.
+/// its own where a call leaves it out. A `var` parameter is always given (FN-15.2).
 fn null_of_its_own(body: &OwnerBody, binder: &Binder) -> bool {
-    binder.annotation.is_some_and(|ty| {
+    let typed = binder.annotation.filter(|_| binder.passing != Passing::Var);
+    typed.is_some_and(|ty| {
         matches!(
             body.term(walk::own(body, ty).term),
             Term::Apply {

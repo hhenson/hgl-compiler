@@ -637,10 +637,14 @@ fn may_take_call(
     };
     // A call names an option only where the candidate it selects, or the
     // operator, declares it. Whether it gives one of these may not be known.
-    let options = (selected.parameters.iter().enumerate())
+    let options: Vec<_> = (selected.parameters.iter().enumerate())
         .filter(|(slot, _)| further(slot) && given(*slot).is_some())
-        .map(|(_, parameter)| parameter);
-    let names: Vec<&str> = (public.parameters.iter().chain(options))
+        .map(|(_, parameter)| parameter)
+        .collect();
+    // FN-8: one given by position, as to a pack, goes to a parameter of any name.
+    let placed = options.iter().any(|option| !option.configuration);
+    let others = (taking.parameters.iter()).filter(|own| placed && !own.configuration);
+    let names: Vec<&str> = (public.parameters.iter().chain(options).chain(others))
         .map(|parameter| parameter.name.as_str())
         .chain(
             (public.generics.iter().chain(&selected.generics)).map(|generic| generic.name.as_str()),
