@@ -2151,12 +2151,14 @@ pub(crate) fn named((owner, used): (OwnerId, Use), scope: &Scope) -> Result<Type
     }
 }
 
+/// A constant by module and declaration, and the view it was worked out in.
+#[cfg(test)]
+type Evaluated = ((usize, usize), Option<crate::TestCandidateScope>);
+
 #[cfg(test)]
 thread_local! {
-    /// The constants worked out on this test thread, by module and
-    /// declaration, each with the view it was worked out in.
-    pub(crate) static EVALUATED: RefCell<Vec<((usize, usize), Option<crate::TestCandidateScope>)>> =
-        const { RefCell::new(Vec::new()) };
+    /// The constants worked out on this test thread, in order.
+    pub(crate) static EVALUATED: RefCell<Vec<Evaluated>> = const { RefCell::new(Vec::new()) };
 }
 
 /// The constant of a module that `at` names.

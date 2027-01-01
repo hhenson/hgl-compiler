@@ -1759,7 +1759,7 @@ impl<'a> Typer<'a> {
         if !own.contains(at) {
             return None;
         }
-        let condition = self.env.declaration.written_condition(self.env.program)?;
+        let condition = self.env.declaration.stated_condition(self.env.program)?;
         self.type_bound(&condition, *at, &own)
     }
 
