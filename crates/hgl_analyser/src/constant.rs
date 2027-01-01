@@ -4466,7 +4466,7 @@ pub(crate) type Compared = ((OwnerId, Use), Option<Typed>);
 
 /// The operand `used` of a comparison read once as a value of `expected`: as
 /// the comparison takes it ([`compared_operands`]), and as [`fit`] does.
-pub(crate) fn typed_operand(
+pub(crate) fn compared_as(
     used: (OwnerId, Use),
     expected: &Type,
     scope: &Scope,

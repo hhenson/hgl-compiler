@@ -306,7 +306,7 @@ impl Reader<'_> {
             let brackets = constant::contains_aggregate(self.body, used, Aggregate::Sequence);
             return (!brackets).then_some(None);
         }
-        let (operand, read) = constant::typed_operand((self.owner, used), ty, &self.scope).ok()?;
+        let (operand, read) = constant::compared_as((self.owner, used), ty, &self.scope).ok()?;
         let taken = relation == Relation::Equality && super::equal_without_fit(ty, read.ty());
         if !taken {
             constant::fit(read, Some(ty), self.scope.program).ok()?;
