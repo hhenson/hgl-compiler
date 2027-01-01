@@ -36,7 +36,7 @@ use hgl_source::SourceMap;
 
 use crate::names::{Names, ProgramNames, crates, locals, type_name};
 use crate::program::{TestPiece, krate, main, pieces};
-use crate::{CALLABLE_LIMITS, Output, RETURNING_PASSES, transpile};
+use crate::{Output, transpile};
 
 /// Gives `look` the lowered program of `files`, each a name and its text.
 pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> T {
@@ -84,12 +84,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
 fn lowering<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> T) -> (T, String) {
     let (program, sources) = analysed(files).unwrap_or_else(|said| panic!("{said}"));
     let mut diagnostics = Diagnostics::new();
-    let lowered = hgl_lower::lower(
-        &program,
-        CALLABLE_LIMITS,
-        RETURNING_PASSES,
-        &mut diagnostics,
-    );
+    let lowered = Lowered::of(&program, &hgl_lower::Limits::default(), &mut diagnostics);
     let said = render::to_string(&sources, &diagnostics);
     (look(&lowered), said)
 }

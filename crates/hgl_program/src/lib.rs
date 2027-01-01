@@ -748,8 +748,8 @@ pub mod codes {
         /// written with (SVC-43).
         pub const ADAPTOR_HIDES_SERVED: &str = "adaptor.hides_served";
 
-        /// A node-only construct or a `return` in an adaptor's body
-        /// (SVC-10).
+        /// A `return` or a `yield` in an adaptor's body (SVC-10). A node-only
+        /// construct there is `node.in_composition`.
         pub const ADAPTOR_BODY: &str = "adaptor.body";
 
         /// The output of a served interface assigned other than once, by
