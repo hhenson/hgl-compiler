@@ -139,8 +139,9 @@ impl Typer<'_> {
     }
 
     /// GEN-17: whether the `conjuncts` state of the members of `source` by their
-    /// keys, `Us[0] == i64 && Us[1] == i64`, what the callee's `part` asks: of
-    /// each that an instance may have, or for an `any` of one that it has.
+    /// keys, `Us[ZERO] == i64 && Us[ONE] == i64`, what the callee's `part`
+    /// asks: of each that an instance may have, or for an `any` of one that it
+    /// has.
     fn states_members(
         &self,
         part: &SourceUse,

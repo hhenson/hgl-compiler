@@ -284,11 +284,12 @@ fn a_call_that_leaves_a_generic_parameter_unresolved_is_rejected() {
 fn a_sibling_supplies_the_open_result_of_a_call_in_each_collection() {
     let empty = "const fn empty<T>() -> list<T> => []\n\
                  const fn count<T>(x: list<T>) -> i64 => 1\n";
+    let mut wrong = Vec::new();
     for (ty, entries) in [
         ("list<list<i64>>", "[empty(), [x]]"),
         ("list<list<i64>>", "[[x], empty()]"),
         ("list<list<i64>>", "[empty(), empty(), [x]]"),
-        ("list<list<i64>>", "[{ let y = x; empty() }, [x]]"),
+        ("list<list<i64>>", "[{ let y = x\n empty() }, [x]]"),
         ("list<list<i64>?>", "[empty(), null, [x]]"),
         ("list<tuple<i64, list<i64>>>", "[(1, empty()), (2, [x])]"),
         ("list<list<list<i64>>>", "[[empty()], [[x]]]"),
@@ -299,8 +300,11 @@ fn a_sibling_supplies_the_open_result_of_a_call_in_each_collection() {
         let checked = module(&format!(
             "{empty}const fn uses(x: i64) -> {ty} {{\n    let d = {entries}\n    return d\n}}\n"
         ));
-        assert_eq!(checked.summary(), NONE, "{entries}: {}", checked.report);
+        if checked.summary() != NONE {
+            wrong.push(format!("{entries}: {}", checked.report));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     let checked = module(&format!(
         "{empty}const fn uses(x: i64) -> i64 => count([empty(), [x]])\n"
     ));

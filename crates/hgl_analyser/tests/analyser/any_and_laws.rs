@@ -1721,9 +1721,10 @@ fn a_statement_of_a_pack_holds_beside_what_the_call_writes() {
     let keyed = "each k in arg_keys(Ts) { Ts[k] == i64 }";
     let own = "each U in types(Us) { U == i64 }";
     let own_keyed = "each k in arg_keys(Us) { Us[k] == i64 }";
-    let members = "Us[0] == i64 && Us[1] == i64";
+    let members = "Us[ZERO] == i64 && Us[ONE] == i64";
     let either = "each T in types(Ts) { T in {i64, str} }";
     let alike = "each A in types(Ts) { each B in types(Ts) { A == B } }";
+    let mut wrong = Vec::new();
     for (asked, bounds, stated, call, holds) in [
         (each, "", own, "7, ...xs", true),
         (each, "", own, "...xs, 7", true),
@@ -1781,19 +1782,19 @@ fn a_statement_of_a_pack_holds_beside_what_the_call_writes() {
         ),
         (any, "{1:*}", own, "\"a\", ...xs", true),
         (any, "", own, "\"a\", ...xs", false),
-        // Each member is stated by its key.
+        // GEN-17b: each member is stated by its key, which is a name.
         (each, "{2}", members, "...xs", true),
         (each, "{2}", members, "7, ...xs", true),
-        (each, "{2}", "Us[0] == i64", "...xs", false),
+        (each, "{2}", "Us[ZERO] == i64", "...xs", false),
         (each, "{3}", members, "...xs", false),
         (
             each,
             "{2}",
-            "Us[0] == i64 && Us[1] == str",
+            "Us[ZERO] == i64 && Us[ONE] == str",
             "7, ...xs",
             false,
         ),
-        (any, "{2}", "Us[1] == i64", "\"a\", ...xs", true),
+        (any, "{2}", "Us[ONE] == i64", "\"a\", ...xs", true),
         // What is stated of the pairs in `Us` says nothing of one with `7`.
         (
             alike,
@@ -1812,12 +1813,16 @@ fn a_statement_of_a_pack_holds_beside_what_the_call_writes() {
         ),
     ] {
         let source = format!(
-            "module m\nconst fn need<...Ts>(xs: ...Ts) -> i64 requires {asked} => 1\n\
+            "module m\nconst ZERO: i64 = 0\nconst ONE: i64 = 1\n\
+             const fn need<...Ts>(xs: ...Ts) -> i64 requires {asked} => 1\n\
              const fn relay<...Us{bounds}>(xs: ...Us) -> i64 requires {stated} => need({call})\n"
         );
         let read = check(&[("m.hgl", &source)]);
-        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+        if read.rejected == holds {
+            wrong.push(format!("{source}: {}", read.report));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // GEN-17a: the names of the entries do not matter to their types.
     for (given, holds) in [("7", true), ("\"a\"", false)] {
         let source = format!(

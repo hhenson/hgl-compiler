@@ -1917,22 +1917,28 @@ fn an_open_result_does_not_make_the_dictionary_nullable() {
 
 /// GEN-8, EXPR-9 (#5295): an entry of a list or a set supplies the open result
 /// of a call beside it as one of a dictionary does, now or in the instance.
+/// In composition the connection among them fixes the length of a list.
 #[test]
 fn a_late_sibling_decides_an_open_result_in_a_list_and_a_set() {
-    for (chosen, entries, expected) in [
-        ("1.5", "[chosen, lost(1)]", "list<f64>"),
-        ("1.5", "[lost(1), chosen]", "list<f64>"),
-        ("1.5", "[lost(1), chosen, null]", "list<f64?>"),
-        ("1", "{lost(1), chosen}", "set<i64>"),
+    for (chosen, entries, now, late) in [
+        ("1.5", "[chosen, lost(1)]", "list<f64>", "list<f64, 2>"),
+        ("1.5", "[lost(1), chosen]", "list<f64>", "list<f64, 2>"),
+        (
+            "1.5",
+            "[lost(1), chosen, null]",
+            "list<f64?>",
+            "list<f64?, 3>",
+        ),
+        ("1", "{lost(1), chosen}", "set<i64>", "set<i64>"),
     ] {
         let statements = format!("let d = {entries}");
         let [direct, graph] = both_readings(&[(chosen, &statements)]);
         for checked in [&direct, &graph] {
             assert_eq!(checked.summary(), NONE, "{entries}\n{}", checked.report);
         }
-        assert_dictionary(body(&direct, "direct_0"), entries, expected);
+        assert_dictionary(body(&direct, "direct_0"), entries, now);
         let instance = instance_called_by(&graph, body(&graph, "run_0"));
-        assert_dictionary(&instance, entries, expected);
+        assert_dictionary(&instance, entries, late);
         assert_settled(&instance, entries);
     }
     for checked in both_readings(&[("1.5", "let d = [lost(1)]")]) {
