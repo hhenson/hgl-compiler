@@ -1389,7 +1389,7 @@ fn a_return_in_a_documentation_example_is_warned_of() {
         let mut files = core.attach(&mut hgl_source::SourceMap::new());
         files.push(common::clean_file("m.hgl", text).expect("the file parses"));
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-        hgl_analyser::analyse(&files, &mut diagnostics);
+        hgl_analyser::analyse_with(&files, &common::KEPT, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         let reports = diagnostics.as_slice().iter();
         reports

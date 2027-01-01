@@ -678,6 +678,19 @@ test a_zero_price_gives_no_count {
 }
 ```
 
+A venue can quote in units that are each half the size of the one before. The
+number of halvings is a `const` parameter, so the graph can work out the factor
+in ordinary code: the loop runs once, as the graph is built, and each price is
+then one multiplication ([FN-3][functions], [CTRL-15][sources]):
+
+```hgl
+export fn scaled(price: f64, const halvings: i64) -> f64 {
+    var factor = 1.0
+    for step in 0..<halvings { factor = factor * 2.0 }
+    return price * factor
+}
+```
+
 ## Run it
 
 From this directory, run the tests on the hgraph target. Save the case

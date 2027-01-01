@@ -233,3 +233,8 @@ test a_struct_key {
     bind venues
     assert eval depth_of(listing: [Listing(venue: "L", symbol: "VOD")]) == [_, 100]
 }
+
+# SVC-41, TYPE-12. ListingFirst writes the first atomic itself, so key 0
+# selects an ordinary member. Each instance checks its own key.
+struct ListingFirst<const k: i64, ...Us> { inner: Pick<k, atomic<Listing>, ...Us> }
+channel picked<const k: i64>(send: ListingFirst<k, atomic<Listing>>?)

@@ -319,7 +319,9 @@ test t {
     );
 }
 
-const KEYED_DICTIONARY_SOURCE: &str = include_str!("fixtures/full/formatting/keyed_format.hgl");
+const KEYED_DICTIONARY_SOURCE: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/full/formatting/keyed_format.hgl"
+);
 
 /// FMT-1, FN-1, EXPR-7 and EXPR-9: a constant dictionary supplies a format
 /// pattern through a module constant, a const parameter and a dictionary-valued
@@ -703,7 +705,7 @@ fn value_debug_print_runs_on_the_sdk() {
         return;
     }
     let root = scratch("value-debug-print");
-    let source = include_str!("../../../../spec/hgl_core/tests/core_conformance/diagnostics.hgl");
+    let source = hgl_test_paths::fixture!("spec/hgl_core/tests/core_conformance/diagnostics.hgl");
     let file = write(&root, "diagnostics.hgl", source);
     let kept = root.join("build");
     let report = hgl_in(
@@ -760,8 +762,8 @@ fn value_debug_print_runs_on_the_sdk() {
     // line holds the wall-clock year, which is run by name below. The bytes
     // are the case's own, whole: a cycle that writes nothing adds none, and a
     // line that is missing, wrong or written twice fails (#1569).
-    let record: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../spec/hgl_core/tests/core_conformance/run_output.json"
+    let record: serde_json::Value = serde_json::from_str(hgl_test_paths::fixture!(
+        "spec/hgl_core/tests/core_conformance/run_output.json"
     ))
     .unwrap();
     let recorded: Vec<(&String, &serde_json::Value)> = record
