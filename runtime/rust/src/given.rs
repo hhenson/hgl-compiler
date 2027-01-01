@@ -115,6 +115,9 @@ pub struct Given {
     stops: RefCell<Vec<Failure>>,
     /// Which of these the run reports, where it reports one of them first.
     leading: Cell<usize>,
+    /// What the run did so far.
+    #[cfg(any(test, feature = "work-counts"))]
+    pub(crate) work: Cell<crate::work::Work>,
 }
 
 /// The place for the records of a run.
@@ -135,6 +138,8 @@ impl Given {
             services: Default::default(),
             stops: RefCell::default(),
             leading: Cell::new(0),
+            #[cfg(any(test, feature = "work-counts"))]
+            work: Cell::default(),
         }
     }
 

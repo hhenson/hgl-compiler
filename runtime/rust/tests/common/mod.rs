@@ -8,8 +8,8 @@
 use std::sync::Arc;
 
 use hgl_engine::{
-    Cx, FOREVER, Failure, Fault, In, Instance, NodeDesc, NodeId, Out, Parts, Piece, Place, Plan,
-    Sched, Stored, Time, Wakes, Wire, Wiring, stored,
+    Cx, FOREVER, Failure, Fault, Given, In, Instance, NodeDesc, NodeId, Out, Parts, Piece, Place,
+    Plan, Sched, Stored, Time, Wakes, Wire, Wiring, stored,
 };
 
 pub mod keyed;
@@ -340,6 +340,11 @@ impl Alone {
 
     pub fn result<T: Stored>(&self) -> Option<In<'_, T>> {
         self.instance.result()
+    }
+
+    /// What its run is given.
+    pub fn given(&self) -> &Given {
+        self.sched.given()
     }
 
     pub fn stop(mut self) -> Result<(), Failure> {

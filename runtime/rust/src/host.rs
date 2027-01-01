@@ -979,11 +979,13 @@ impl<K: Key> Template<K> {
         }
         member.flags |= Member::LIVE;
         own.due.add(slot);
+        turn.given.count(|work| work.started += 1);
         Ok(slot)
     }
 
     /// Stops the member of a slot. Its values stay until the next turn.
     fn stop_member(&self, turn: &mut Turn<'_, K>, slot: u32) -> Result<(), Box<Failure>> {
+        turn.given.count(|work| work.stopped += 1);
         let started = turn.started(slot);
         let own = &mut *turn.own;
         own.due.remove(slot);
@@ -1036,8 +1038,7 @@ impl<K: Key> Template<K> {
         let slot = turn.own.due.next_member()?;
         let started = turn.started(slot);
         let own = &mut *turn.own;
-        #[cfg(test)]
-        crate::trial::count(|counts| counts.members += 1);
+        turn.given.count(|work| work.members_visited += 1);
         let (frame, others) = turn.slab.one(slot);
         let up = Up {
             host: turn.host,

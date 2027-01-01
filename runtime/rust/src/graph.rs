@@ -137,8 +137,7 @@ pub(crate) fn walk(
                 plan.levels.add(frame.due(), seq);
                 return Ok(Walked::Waits);
             }
-            #[cfg(test)]
-            crate::trial::count(|counts| counts.nodes += 1);
+            cx.count(|work| work.evaluated += 1);
             cx.parts = None;
             match plan.records.call(seq, Job::Run(frame.again(), cx)) {
                 Flow::Idle => {}
