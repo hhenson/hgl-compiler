@@ -13,7 +13,8 @@ use crate::values::lifting::{
 };
 use crate::values::operands::{generic_default, has_ordered_block, ungrouped};
 use crate::values::shared_packs::{
-    bind_packs, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
+    bind_packs, entry_types, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part,
+    without_packs,
 };
 use crate::values::typer::Mark;
 
@@ -309,7 +310,7 @@ impl<'a> Typer<'a> {
         let undecided = (undecided.as_slice(), signature.generics.as_slice());
         let deciding = deciding_arguments(pattern, undecided, (arguments, contextual));
         let mut sources = sources.into_iter().peekable();
-        let mut positions = vec![0; signature.parameters.len()];
+        let entries = entry_types(signature, &packs, arguments);
         for (position, argument) in arguments.iter_mut().enumerate() {
             let slot = argument.parameter.expect("the call binds each argument");
             let parameter = &signature.parameters[slot];
@@ -317,18 +318,12 @@ impl<'a> Typer<'a> {
             // order, including entries of a heterogeneous value pack.
             let source = sources.next_if(|(source, _)| source.position == position);
             let ty = if let Some(index) = type_pack(parameter, &signature.generics) {
-                let at = positions[slot];
-                positions[slot] += 1;
                 // GEN-2, GEN-10: fit a shared value against the tuple's
                 // settled element, just as for an ordinary parameter.
                 if source.is_none() && !(pending && tuple_fed[index]) {
                     continue;
                 }
-                let Some(ty) = packs
-                    .iter()
-                    .find(|pack| pack.parameter == index)
-                    .and_then(|pack| pack.types.get(at))
-                else {
+                let Some(ty) = entries[position] else {
                     continue;
                 };
                 ty.clone()
