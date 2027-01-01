@@ -140,6 +140,7 @@ impl Program {
             deferred_uses: _,
             requirement_uses: _,
             query_sources: _,
+            bare_defaults: _,
             cold_pool_reads: _,
             private_operator_uses: _,
             declared_tests: _,

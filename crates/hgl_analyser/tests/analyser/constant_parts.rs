@@ -2324,6 +2324,57 @@ fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
     }
 }
 
+/// OPS-2, OPS-14 (#5543): a struct held in a field of its own type is compared by
+/// its `compare_`, which the fields contradict here. One held through an `any`, a
+/// `T?` or a dictionary's value is not told, and arithmetic over the entry does
+/// not select one by the fields.
+#[test]
+fn an_operation_does_not_compare_a_held_struct_by_its_fields() {
+    let entry = "STEPS[(if at == OTHER { 1 } else { 2 })]";
+    for (ty, [given, other], selected) in [
+        ("Cell", ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"], true),
+        ("any", ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"], false),
+        ("Cell?", ["Cell(n: 1, m: 1)", "Cell(n: 1, m: 2)"], false),
+        (
+            "dict<str, Cell>",
+            ["{\"a\": Cell(n: 1, m: 1)}", "{\"a\": Cell(n: 1, m: 2)}"],
+            false,
+        ),
+    ] {
+        for (argument, value) in [(entry.to_string(), "10"), (format!("({entry} + 1)"), "11")] {
+            let checked = module(&format!(
+                "struct Cell {{\n    n: i64\n    m: i64\n}}\n\
+                 impl const fn compare_(a: Cell, b: Cell) -> CmpResult =>\n    \
+                 if a.n == b.n {{ .equivalent }} else {{ .less }}\n\
+                 struct Holds {{ s: {ty} }}\n\
+                 const GIVEN: Holds = Holds(s: {given})\n\
+                 const OTHER: Holds = Holds(s: {other})\n\
+                 const STEPS: dict<i64, i64> = {{1: 10, 2: 20}}\n\
+                 const fn counted<const n: i64>() -> i64 => n\n\
+                 const fn step<const at: Holds>() -> i64 =>\n    \
+                 counted<{argument}>()\n\
+                 const fn called() -> i64 => step<GIVEN>()\n"
+            ));
+            let values: Vec<_> = specializations(&checked, "counted")
+                .into_iter()
+                .map(|id| {
+                    checked.program.instance(id).key().generics[0]
+                        .text()
+                        .unwrap()
+                })
+                .collect();
+            let expected: &[&str] = if selected { &[value] } else { &[] };
+            assert_eq!(values, expected, "{ty} {argument}\n{}", checked.report);
+            // The call that holds the comparison is made in every case.
+            assert_eq!(
+                specializations(&checked, "step").len(),
+                1,
+                "{ty} {argument}"
+            );
+        }
+    }
+}
+
 /// GEN-8c.3, GEN-13, UNIT-13: an operation on a part of what an instance is
 /// given is the constant its value is, also inside a tuple, a list or an
 /// index. It names the instance that the value written out does.

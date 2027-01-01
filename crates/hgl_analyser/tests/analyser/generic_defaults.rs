@@ -1407,7 +1407,8 @@ fn a_tests_candidate_does_not_change_a_struct_default() {
 
 /// GEN-2d.8, TST-1 (#5543): so has one that compares two struct constants,
 /// which are compared once their fields are read, also where another default
-/// names it. An argument that the test writes sees the test's candidate.
+/// names it, before or after it, and where the two are parameters that it
+/// names. An argument that the test writes sees the test's candidate.
 #[test]
 fn a_tests_compare_does_not_change_a_struct_default() {
     let shared = concat!(
@@ -1417,6 +1418,10 @@ fn a_tests_compare_does_not_change_a_struct_default() {
         "struct G<const b: bool = (A == B)> { v: i64 }\n",
         "struct H<const b: bool = (A == B), const c: bool = !b> { v: i64 }\n",
         "struct W<const b: bool> { v: i64 }\n",
+        "struct R<const c: bool = !b, const b: bool = (A == B)> { v: i64 }\n",
+        "struct X<const x: T = A, const y: T = B, const b: bool = (x == y)> { v: i64 }\n",
+        "struct Y<const x: T = A, const y: T = B, const b: bool = (x == y)> {\n",
+        "    v: i64\n    w: W<b>\n}\n",
     );
     let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
     for (ty, given, findings) in [
@@ -1428,6 +1433,14 @@ fn a_tests_compare_does_not_change_a_struct_default() {
         ("H", "H<true, false>(v: 1)", 1),
         ("H<false, true>", "H(v: 1)", 0),
         ("H<true, false>", "H(v: 1)", 1),
+        ("R", "R<true, false>(v: 1)", 0),
+        ("R", "R<false, true>(v: 1)", 1),
+        ("R<true, false>", "R(v: 1)", 0),
+        ("R<false, true>", "R(v: 1)", 1),
+        ("X", "X(v: 1)", 0),
+        // The field says what `b` is of the constructed one.
+        ("Y", "Y(v: 1, w: W<false>(v: 1))", 0),
+        ("Y", "Y(v: 1, w: W<true>(v: 1))", 1),
         ("W<(A == B)>", "W<true>(v: 1)", 0),
         ("W<(A == B)>", "W<false>(v: 1)", 1),
     ] {

@@ -1141,6 +1141,26 @@ pub(super) fn applied_default(
     )
 }
 
+/// GEN-2d.8, TST-1: the default kept for the generic parameter at `at` of a
+/// struct named bare ([`Program::bare_default`]), with its comparisons worked
+/// out by the candidates that the struct's declaration sees. `None` where none
+/// is kept. One that they do not tell stays deferred until the final pass,
+/// since a later one may resolve the fields, and is then kept as written.
+fn compared_default(program: &Program, at: Location, final_pass: bool) -> Option<ConstantValue> {
+    let (owner, value) = program.bare_default(at)?;
+    let module = program.module_of(owner)?;
+    let test = (module.declarations.iter())
+        .find(|declared| declared.owner == Some(owner))
+        .is_some_and(|declared| declared.test_only);
+    let constants = Constants::default();
+    constants.see(crate::TestCandidateScope::of(program, module, test));
+    let settled = crate::constant::settled_comparison(&value, program, &constants);
+    Some(settled.unwrap_or(match final_pass {
+        true => value,
+        false => ConstantValue::DeferredDefaultQuery(at),
+    }))
+}
+
 fn evaluate_deferred_declared(
     program: &Program,
     (expr_at, instance): (Location, Option<&[(Location, Argument)]>),
@@ -1150,6 +1170,12 @@ fn evaluate_deferred_declared(
     pass: &mut QueryPass,
 ) -> ConstantValue {
     let final_pass = sink.is_some();
+    if instance.is_some()
+        && let Some(value) = compared_default(program, expr_at, final_pass)
+    {
+        pass.resolved |= !has_deferred_type_query(&value);
+        return value;
+    }
     let pending = if instance.is_some() {
         ConstantValue::DeferredDefaultQuery(expr_at)
     } else {
@@ -1214,28 +1240,10 @@ fn evaluate_deferred_declared(
         present: &[],
         constants: &constants,
     };
-    let used = (node.owner, node.used);
-    // GEN-2d.8, TST-1: a default with no query in it waits for a comparison of
-    // two struct constants, which the candidates of its declaration decide.
-    let compares = instance.is_some() && queries.is_empty();
-    let read = match crate::constant::typed(used, expected, &scope) {
-        Err(Fault::NotConstant) if compares => crate::constant::computed(used, expected, &scope),
-        read => read,
-    };
+    let read = crate::constant::typed((node.owner, node.used), expected, &scope);
     let failed = read.as_ref().is_ok_and(Typed::evaluation_failed);
-    let read = read
-        .and_then(|read| crate::constant::fit(read, expected, program))
-        .map(|value| {
-            compares
-                .then(|| crate::constant::settled_comparison(&value, program, &constants))
-                .flatten()
-                .unwrap_or(value)
-        });
+    let read = read.and_then(|read| crate::constant::fit(read, expected, program));
     match read {
-        // The fields that the comparison reads may be resolved by a later pass.
-        Ok(value) if compares && !final_pass && crate::constant::holds_comparison(&value) => {
-            pending
-        }
         Ok(value) if crate::constant::worked_out(&value) && !has_deferred_type_query(&value) => {
             pass.instance_dependent |= depends_on_instance;
             pass.resolved = true;
