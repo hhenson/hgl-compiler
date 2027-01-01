@@ -28,6 +28,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
     Scalar, Signature, Type,
 };
+use crate::written_use::OperandUses;
 use crate::{codes, error};
 
 use super::Env;

@@ -6,6 +6,7 @@
 use super::*;
 use crate::constant::Fault;
 use crate::declared::{forward_match, mentions};
+use crate::types::Scalar;
 
 /// GEN-8: recover the generic entry even inside a larger annotation.
 /// A constructor's recorded type ends at `>`, before its field values.
