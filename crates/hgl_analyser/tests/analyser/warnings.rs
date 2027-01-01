@@ -1323,13 +1323,41 @@ fn a_return_is_warned_of_once_for_all_applications() {
          impl const fn o(x: i64) -> i64 => x * 10\n\
          fn g() -> i64 => 1\n\
          eval g()\n";
-    let checked = common::check(&[("z.hgl", &module), ("p.hgl", application)]);
+    let other = application.replace("application p", "application q");
+    let checked = common::check(&[
+        ("z.hgl", &module),
+        ("p.hgl", application),
+        ("q.hgl", &other),
+    ]);
     assert_eq!(
         checked.summary(),
         ["z.hgl:9:35 warning/switch.return_value CTRL-6"],
         "{}",
         checked.report
     );
+}
+
+/// CTRL-6, GEN-8: a value that `instantiate` gives can hold a function, and its
+/// `return` is warned of too. Whether the value is a constant is not asked here.
+#[test]
+fn a_return_in_an_instantiation_is_warned_of() {
+    let found = |returned: &str| {
+        let text = format!(
+            "module m\n{LABEL_NAMES}const fn sized<const n: i64>() -> i64 => n\n\
+             instantiate sized<((fn(x: i64) -> i64 {{\n    \
+             switch x {{ case 1: return {returned} default: return 0 }}\n}})(1))>\n"
+        );
+        let checked = common::check(&[("m.hgl", &text)]);
+        let summary = checked.summary().into_iter();
+        summary
+            .filter(|line| line.contains("switch.return_value"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        found("case"),
+        ["m.hgl:6:31 warning/switch.return_value CTRL-6"]
+    );
+    assert!(found("(case)").is_empty());
 }
 
 /// CTRL-6: an error elsewhere does not change the form of the line.

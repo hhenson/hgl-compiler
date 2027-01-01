@@ -840,7 +840,7 @@ fn a_returned_name_before_a_label_on_its_line_is_found() {
             "switch x { case 1: return total default: return 0 }",
             &[("total", "default:")][..],
         ),
-        // LEX-5: a continuation joins two lines into one.
+        // LEX-26: the line break of a continuation is none.
         (
             "switch x { case 1: return case \\\n default: return 0 }",
             &[("case", "default:")][..],

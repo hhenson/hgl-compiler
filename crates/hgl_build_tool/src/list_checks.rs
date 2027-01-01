@@ -118,6 +118,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "body::tests::every_node_kind_has_one_tag",
             "body::tests::every_tag_has_a_golden",
+            "limits::tests::the_documented_table_is_this_one",
         ],
     },
     Check {

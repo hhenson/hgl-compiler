@@ -50,6 +50,9 @@ struct Asked<'a> {
     surviving: Option<&'a Surviving>,
     /// For the modules alone, where to put what their tests need.
     needed: Option<&'a RefCell<cycles::Needed>>,
+    /// Whether this is one reading of several of a program (UNIT-14). What the
+    /// form of the source alone decides is then reported beside them, once.
+    apart: bool,
 }
 
 impl From<View> for Asked<'_> {
@@ -59,6 +62,7 @@ impl From<View> for Asked<'_> {
             reports: None,
             surviving: None,
             needed: None,
+            apart: false,
         }
     }
 }
@@ -604,6 +608,12 @@ fn analyse_store(
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
     warnings::check(&program, store, diagnostics);
+    // CTRL-6: asked while the program still has its tests.
+    let by_form = if asked.apart {
+        Vec::new()
+    } else {
+        warnings::names_before_labels(&program)
+    };
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, &headers, diagnostics);
@@ -652,6 +662,7 @@ fn analyse_store(
             asked: Asked {
                 reports: None,
                 needed: None,
+                apart: true,
                 ..asked
             },
             analyse: &|single, asked, local| {
@@ -671,6 +682,7 @@ fn analyse_store(
             }
         }
     }
+    diagnostics.extend(by_form);
     (program, keys)
 }
 
