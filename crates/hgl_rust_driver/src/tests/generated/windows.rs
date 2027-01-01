@@ -43,6 +43,16 @@ test plain { eval nothing([1]) }
     );
 }
 
+/// TIME-7, TYPE-11. Run the same windows passed on as hgraph: an exit and another wake
+/// give no arrival.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_window_passes_on_what_arrived() {
+    let source =
+        include_str!("../../../../hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl");
+    record(scratch().path(), &[("demo.passed_windows.hgl", source)]);
+}
+
 /// END-3, END-9, ERR-14, MAP-2. Compare independent windows, windows owned by
 /// each member and a window sampled by a member joining on an exit.
 #[test]
