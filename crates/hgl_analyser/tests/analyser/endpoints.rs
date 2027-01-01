@@ -242,7 +242,6 @@ fn cold_endpoint_defaults_cannot_supply_an_ordinary_value() {
         "native const fn observe(input: endpoint<i64> = null) -> bool\n",
         "const ordinary: i64 = 1\nnative const fn observe(input: endpoint<i64> = ordinary) -> bool\n",
         "native const fn observe<T>(input: endpoint<T> = 1) -> bool\n",
-        "operator observe<T>(input: T) -> bool\nnative impl const fn observe(input: endpoint<i64> = 1) -> bool\n",
     ] {
         let checked = module(source);
         assert_eq!(checked.findings.len(), 1, "{source}\n{}", checked.report);
@@ -253,6 +252,21 @@ fn cold_endpoint_defaults_cannot_supply_an_ordinary_value() {
         );
         assert_eq!(checked.findings[0].rule, "TIME-9");
     }
+    // GEN-6c.5: a candidate takes no plain endpoint (#5479), and the default
+    // that it writes for one is still judged.
+    let checked = module(concat!(
+        "operator observe<T>(input: T) -> bool\n",
+        "native impl const fn observe(input: endpoint<i64> = 1) -> bool\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:30 operator/impl.parameter GEN-6",
+            "m.hgl:3:53 phase/endpoint.argument TIME-9",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// TIME-9 and UNIT-8: an explicitly supplied endpoint is still borrowed,

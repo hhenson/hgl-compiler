@@ -15,7 +15,6 @@ nightly = []
 hgl_analyser.workspace = true
 hgl_diagnostics.workspace = true
 hgl_inputs.workspace = true
-hgl_lexer.workspace = true
 hgl_lower.workspace = true
 hgl_parser.workspace = true
 hgl_runner.workspace = true
@@ -29,6 +28,8 @@ tempfile.workspace = true
 same-file = "1.0.6"
 
 [dev-dependencies]
+# `tests/shared_core.rs` includes the test helpers of `hgl_analyser`, which lex.
+hgl_lexer.workspace = true
 hgl_test_paths.workspace = true
 walkdir.workspace = true
 

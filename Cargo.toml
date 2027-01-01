@@ -48,6 +48,7 @@ hgl_inputs = { path = "crates/hgl_inputs" }
 hgl_driver = { path = "crates/hgl_driver" }
 hgl_hgraph = { path = "crates/hgl_hgraph" }
 hgl_hgraph_driver = { path = "crates/hgl_hgraph_driver" }
+hgl_hgraph_plan = { path = "crates/hgl_hgraph_plan" }
 hgl_stamp_and_path = { path = "crates/hgl_stamp_and_path" }
 hgl_rust = { path = "crates/hgl_rust" }
 hgl_rust_driver = { path = "crates/hgl_rust_driver" }

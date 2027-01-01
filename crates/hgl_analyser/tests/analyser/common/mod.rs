@@ -14,9 +14,9 @@ use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes
 use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
 use hgl_inputs::source::{Parsed, ProgramSources, parse_sources_as_written};
-use hgl_lexer::{TokenKind, lex, literal};
+use hgl_lexer::{TokenKind, lex};
 use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits};
 use hgl_source::{SourceMap, Span};
 
 /// Parse one input as the driver does, leaving source attachment to the caller.
@@ -27,12 +27,9 @@ pub fn parse_file(
     diagnostics: &mut Diagnostics,
 ) -> ParsedFile {
     let file = sources.add(name, text).expect("a source file");
-    let tokens = lex(sources, file, diagnostics);
-    literal::validate_literals(sources, file, &tokens, diagnostics);
-    let tree = parse(
+    let tree = hgl_parser::parse_file(
         sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         diagnostics,
@@ -157,16 +154,7 @@ fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {
     let mut sources = SourceMap::new();
     let file = sources.add(name, text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
-        &sources,
-        file,
-        &tokens,
-        entry,
-        Limits::default(),
-        &mut diagnostics,
-    );
+    let tree = hgl_parser::parse_file(&sources, file, entry, Limits::default(), &mut diagnostics);
     let parsed_root = tree.syntax();
     let limits = Limits::default();
     let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);
@@ -856,6 +844,27 @@ pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
     found
 }
 
+/// The types that each instance of `function` of module `m` gives its locals,
+/// as `local: type`, and then its dictionary literals.
+pub fn types_in_instances(checked: &Checked, function: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    each_instance_body(checked, function, &mut |_, body| {
+        let locals = body.locals.iter();
+        let mut types: Vec<String> = locals
+            .map(|local| format!("{}: {}", local.name, local.ty))
+            .collect();
+        walk_statement_nodes(&body.statements, &mut |node| {
+            if let Node::Expression(value) = node
+                && matches!(value.kind, ExprKind::Pairs(_))
+            {
+                types.push(value.ty.to_string());
+            }
+        });
+        found.push(types);
+    });
+    found
+}
+
 /// The candidates of [`selected_in_instances`] that `body` selects.
 fn candidates_of(program: &Program, body: &Body, found: &mut Vec<String>) {
     walk_statement_nodes(&body.statements, &mut |node| {
@@ -1126,12 +1135,9 @@ fn parse_documented_comments(text: &str) -> Vec<(Span, usize, usize)> {
     let mut sources = SourceMap::new();
     let file = sources.add("<sample>", text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
+    let tree = hgl_parser::parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,
@@ -1149,12 +1155,9 @@ pub fn owner_spans(text: &str) -> Vec<(std::ops::RangeInclusive<usize>, Span)> {
     let mut sources = SourceMap::new();
     let file = sources.add("<sample>", text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
+    let tree = hgl_parser::parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,

@@ -146,6 +146,12 @@ time = "10m"
 parser = "lines"
 patterns = { error = ['^Diff in (?P<file>.+?):(?P<line>\d+):'] }
 
+# clippy has all features and an output directory apart from the test programs (#5593). With
+# the features of the test build it could take none of its crates: clippy only checks a crate,
+# and Cargo keeps what a check makes apart from what a build makes, under another hash. They
+# would share the build scripts and the procedural macros alone. One group would also make the
+# two steps wait for each other, and the code behind `nightly`, `probe` and `table-reads` would
+# have no lint.
 [[step]]
 name = "clippy"
 compile = "check"
@@ -157,98 +163,6 @@ job_budget_mib = 6144
 memcap_gb = 8
 time = "40m"
 parser = "cargo"
-
-# --- The hgl-rust target's tests that build with Cargo ---
-# The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
-# Each parallel test gets one Cargo job. They share two builds of the runtime crates, one for
-# the driver's explicit host target and one for standalone Cargo (#4768). Tests of a fresh
-# workspace build their own. The emitted workspace test and the pack test run alone. The packs
-# divide the step's jobs among themselves for both Cargo and native tests (#4834).
-# `paths` has what the step compiles or reads (#4899): the driver
-# whole, the sources of each crate it is built from, every manifest of the workspace, and what
-# hgl_rust carries or the driver's tests embed or open. The other crates' tests are not built
-# here, in `tests/` or in `src`. A pattern cannot leave a file out, so a module that is only for
-# unit tests and has a file of its own is in a folder of its own, as `src/tests/mod.rs` is, and
-# the patterns leave out that folder (#4992). `*.rs` is for a folder with such a folder in it and
-# `**` for one without. A new folder of sources needs a pattern: list_checks/step_inputs.rs
-# fails when an input is missing.
-[[step]]
-name = "hgl-rust-cargo"
-compile = "check"
-# Not for a single change or a landing group: this step and the runtime steps run on main
-# after it (owner, 31 December 2026).
-on = ["main", "nightly", "release", "workflow-dispatch"]
-paths = [
-    "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**",
-    "crates/*/Cargo.toml", "runtime/rust/Cargo.toml", "runtime/rust/*/Cargo.toml",
-    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs",
-    "crates/hgl_analyser/src/*.rs", "crates/hgl_analyser/src/constant/*.rs",
-    "crates/hgl_analyser/src/cycles/**", "crates/hgl_analyser/src/known_constants/**",
-    "crates/hgl_analyser/src/ordinary/**", "crates/hgl_analyser/src/read/**",
-    "crates/hgl_analyser/src/signatures/**", "crates/hgl_analyser/src/values/*.rs",
-    "crates/hgl_analyser/src/values/anonymous/**", "crates/hgl_analyser/src/values/calls/*.rs",
-    "crates/hgl_analyser/src/values/candidate_contracts/**",
-    "crates/hgl_analyser/src/values/candidates/*.rs", "crates/hgl_analyser/src/values/dispatch/**",
-    "crates/hgl_analyser/src/values/forwarded_packs/**",
-    "crates/hgl_analyser/src/values/inference/**", "crates/hgl_analyser/src/values/operators/**",
-    "crates/hgl_analyser/src/values/quantifiers/**",
-    "crates/hgl_analyser/src/values/requirements/**", "crates/hgl_analyser/src/written/**",
-    "crates/hgl_driver/src/*.rs", "crates/hgl_driver/src/launch/**",
-    "crates/hgl_lower/src/*.rs", "crates/hgl_lower/src/code/**", "crates/hgl_lower/src/each/**",
-    "crates/hgl_lower/src/nodes/**", "crates/hgl_lower/src/operations/**",
-    "crates/hgl_lower/src/print/**", "crates/hgl_lower/src/references/**",
-    "crates/hgl_lower/src/services/**", "crates/hgl_lower/src/types/**",
-    "crates/hgl_lower/src/wire/**",
-    "crates/hgl_program/src/*.rs", "crates/hgl_program/src/body/*.rs",
-    "crates/hgl_program/src/body/build/**",
-    "crates/hgl_rust/src/*.rs", "crates/hgl_rust/src/graphs/**", "crates/hgl_rust/src/natives/**",
-    "crates/hgl_rust/src/nodes/**",
-    "crates/hgl_diagnostics/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
-    "crates/hgl_inputs/src/**",
-    "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_test_paths/src/**",
-    "crates/hgl_value_rules/src/**",
-    # Runtime sources carried by hgl_rust and fixtures read by the driver tests.
-    "runtime/rust/src/**", "runtime/rust/test_host/src/**", "runtime/rust/alloc_count/src/**",
-    "runtime/rust/tests/common/**",
-    "runtime/rust/tests/baseline/activity.hgl", "runtime/rust/tests/baseline/given.hgl",
-    "runtime/rust/tests/baseline/hgraph.txt", "runtime/rust/tests/baseline/waits.hgl",
-    "runtime/rust/tests/baseline/windows.hgl",
-    "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
-    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
-    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
-    "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",
-    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl",
-    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl",
-    "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
-    "crates/hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
-    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
-    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
-    "docs/cheat-sheet/not_yet_run.hgl", "examples/order-validation/desk_cap.hgl",
-    "examples/positions/README.md",
-    "examples/pricing/opening_scale.hgl", "examples/pricing/pricing.hgl",
-]
-# Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
-# does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.
-env = { CARGO_PROFILE_DEV_STRIP = "none" }
-# The first build in a new Cargo home has nothing to read offline. On macOS the builder has
-# fetched already, and Cargo needs no network to see that.
-run = '''
-set -eu
-jobs=${CARGO_BUILD_JOBS:-1}
-cargo fetch --locked
-set -- --locked --offline -p hgl_rust_driver --lib --message-format=json
-cargo test "$@" --no-run
-CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored
-'''
-cargo_group = "hgl-rust-cargo"
-parallel_safe = true
-memory_per_job_mib = 512
-job_budget_mib = 3072
-# On macOS six compilers held 4.9 GiB together, on Linux 3.1.
-memcap_gb = 6
-time = "40m"
-parser = "cargo"
-needs = ["tool:cargo"]
 
 # --- The base's table for check-analyser-layers ---
 # Only the builder has the base. The step has the `on` and `paths` of that test.
@@ -331,6 +245,96 @@ memcap_gb = 12
 time = "60m"
 parser = "cargo"
 needs = ["tool:cargo", "tool:git", "tool:tar"]
+
+# --- The hgl-rust target's tests that build with Cargo ---
+# The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
+# The program is the one that `test-programs` packs, so the step compiles no crate of the
+# workspace (#5593). A build of `-p hgl_rust_driver` in that step's output directory would
+# compile the driver's crates again, which are the analyser, the lowering and hgl_rust with what
+# they use, and not hgl_hgraph: the whole workspace turns on features, as `test_hooks`, that the
+# driver alone does not, and the two steps strip differently. Cargo keeps a crate once for each
+# such set.
+# Each parallel test gets one Cargo job. They share two builds of the runtime crates, one for
+# the driver's explicit host target and one for standalone Cargo (#4768). Tests of a fresh
+# workspace build their own. The emitted workspace test and the pack test run alone. The packs
+# divide the step's jobs among themselves for both Cargo and native tests (#4834).
+# `paths` has what the program is compiled from or reads (#4899): the driver
+# whole, the sources of each crate it is built from, every manifest of the workspace, and what
+# hgl_rust carries or the driver's tests embed or open. The other crates' tests are not built
+# here, in `tests/` or in `src`. A pattern cannot leave a file out, so a module that is only for
+# unit tests and has a file of its own is in a folder of its own, as `src/tests/mod.rs` is, and
+# the patterns leave out that folder (#4992). `*.rs` is for a folder with such a folder in it and
+# `**` for one without. A new folder of sources needs a pattern: list_checks/step_inputs.rs
+# fails when an input is missing.
+[[step]]
+name = "hgl-rust-cargo"
+compile = "check"
+# Not for a single change or a landing group: this step and the runtime steps run on main
+# after it (owner, 31 December 2026).
+on = ["main", "nightly", "release", "workflow-dispatch"]
+paths = [
+    "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**",
+    "scripts/pack/run-rust-driver-tests",
+    "crates/*/Cargo.toml", "runtime/rust/Cargo.toml", "runtime/rust/*/Cargo.toml",
+    "crates/hgl_rust_driver/**", "crates/hgl_rust/build.rs",
+    "crates/hgl_analyser/src/*.rs", "crates/hgl_analyser/src/constant/*.rs",
+    "crates/hgl_analyser/src/cycles/**", "crates/hgl_analyser/src/known_constants/**",
+    "crates/hgl_analyser/src/ordinary/**", "crates/hgl_analyser/src/read/**",
+    "crates/hgl_analyser/src/signatures/**", "crates/hgl_analyser/src/values/*.rs",
+    "crates/hgl_analyser/src/values/anonymous/**", "crates/hgl_analyser/src/values/calls/*.rs",
+    "crates/hgl_analyser/src/values/candidate_contracts/**",
+    "crates/hgl_analyser/src/values/candidates/*.rs", "crates/hgl_analyser/src/values/dispatch/**",
+    "crates/hgl_analyser/src/values/forwarded_packs/**",
+    "crates/hgl_analyser/src/values/inference/**", "crates/hgl_analyser/src/values/operators/**",
+    "crates/hgl_analyser/src/values/quantifiers/**",
+    "crates/hgl_analyser/src/values/requirements/**", "crates/hgl_analyser/src/written/**",
+    "crates/hgl_driver/src/*.rs", "crates/hgl_driver/src/launch/**",
+    "crates/hgl_lower/src/*.rs", "crates/hgl_lower/src/code/**", "crates/hgl_lower/src/each/**",
+    "crates/hgl_lower/src/nodes/**", "crates/hgl_lower/src/operations/**",
+    "crates/hgl_lower/src/print/**", "crates/hgl_lower/src/references/**",
+    "crates/hgl_lower/src/services/**", "crates/hgl_lower/src/types/**",
+    "crates/hgl_lower/src/wire/**",
+    "crates/hgl_program/src/*.rs", "crates/hgl_program/src/body/*.rs",
+    "crates/hgl_program/src/body/build/**",
+    "crates/hgl_rust/src/*.rs", "crates/hgl_rust/src/graphs/**", "crates/hgl_rust/src/natives/**",
+    "crates/hgl_rust/src/nodes/**",
+    "crates/hgl_diagnostics/src/**", "crates/hgl_lexer/src/**", "crates/hgl_parser/src/**",
+    "crates/hgl_inputs/src/**",
+    "crates/hgl_runner/src/**", "crates/hgl_source/src/**", "crates/hgl_test_paths/src/**",
+    "crates/hgl_value_rules/src/**",
+    # Runtime sources carried by hgl_rust and fixtures read by the driver tests.
+    "runtime/rust/src/**", "runtime/rust/test_host/src/**", "runtime/rust/alloc_count/src/**",
+    "runtime/rust/tests/common/**",
+    "runtime/rust/tests/baseline/activity.hgl", "runtime/rust/tests/baseline/given.hgl",
+    "runtime/rust/tests/baseline/hgraph.txt", "runtime/rust/tests/baseline/waits.hgl",
+    "runtime/rust/tests/baseline/windows.hgl",
+    "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
+    "docs/cheat-sheet/not_yet_run.hgl", "examples/order-validation/desk_cap.hgl",
+    "examples/positions/README.md",
+    "examples/pricing/opening_scale.hgl", "examples/pricing/pricing.hgl",
+]
+# For the Cargo that the tests start. Without debug information it strips each program. On macOS the rust-objcopy of Rust 1.100
+# does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.
+env = { CARGO_PROFILE_DEV_STRIP = "none" }
+run = "sh scripts/pack/run-rust-driver-tests"
+cargo_group = "hgl-rust-cargo"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+# On macOS six compilers held 4.9 GiB together, on Linux 3.1.
+memcap_gb = 6
+time = "40m"
+parser = "cargo"
+needs = ["step:test-programs", "tool:cargo", "tool:tar"]
 
 # --- The SDK and the runtime library ---
 # The SDK for the tests, and what the steps below share. `with-sdk` is for the tester,
@@ -550,10 +554,10 @@ needs = ["step:hgraph-sdk", "sdk:hgraph-sdks", "sdk:hgraph-deps", "source:doctes
 
 # A single change compiles the runtime with the C++ test files that it adds or edits (#5317).
 # Without a base, each builds every test, so the limits are those of the plain steps. A change
-# that edits no such file waits for main. No step of tests.toml runs the archives yet: a Ready
-# builds with main's recipe, so these steps have to be on main before one that unpacks them.
-# For the same reason a branch from before #5317 comes here without build-changed-runtime: what
-# follows the `if` builds every test for it. Remove that once no such branch is open.
+# that edits no such file waits for main. `runtime-changed-test` and `macos-runtime-changed-test`
+# of tests.toml run the archives (#5426). A Ready builds with main's recipe, so a branch from
+# before #5317 comes here without build-changed-runtime: what follows the `if` builds every test
+# for it. Remove that once no such branch is open.
 [[step]]
 name = "runtime-changed"
 compile = "build"

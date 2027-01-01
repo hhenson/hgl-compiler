@@ -657,8 +657,7 @@ pub(crate) fn restore_after(text: &mut String, written: &str) {
 fn analysed(source: &str) -> Program {
     use hgl_analyser::{CORE_FILES, ParsedFile, analyse};
     use hgl_diagnostics::render;
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
+    use hgl_parser::{Entry, Limits, parse_file};
     use hgl_source::SourceMap;
 
     let mut sources = SourceMap::new();
@@ -666,11 +665,9 @@ fn analysed(source: &str) -> Program {
     let mut trees = Vec::new();
     for (name, text) in std::iter::once(("m.hgl", source)).chain(CORE_FILES) {
         let file = sources.add(name, text).expect("add a file");
-        let tokens = lex(&sources, file, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,

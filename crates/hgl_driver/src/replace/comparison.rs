@@ -81,11 +81,9 @@ fn recovered_configuration_values() {
             format!("application demo.app\ninject run_config{{length: {value}}}\neval once()\n");
         let file = sources.add("app.hgl", source).unwrap();
         let mut diagnostics = Diagnostics::new();
-        let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-        let tree = hgl_parser::parse(
+        let tree = hgl_parser::parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::DEFAULT,
             &mut diagnostics,
