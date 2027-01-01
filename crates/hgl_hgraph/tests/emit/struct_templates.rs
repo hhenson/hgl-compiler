@@ -79,8 +79,8 @@ fn a_size_worked_out_from_a_struct_parameter_is_written() {
     );
 }
 
-/// GEN-2, UNIT-13 (#2476): an instance whose value parameter is a constant
-/// held by its name reads that constant, one instance for each name.
+/// GEN-13c, UNIT-13: equal struct values under different names give
+/// one definition of the generic function.
 #[test]
 fn an_instance_of_a_named_constant_is_written() {
     let emitted = emit_with(
@@ -98,15 +98,9 @@ fn an_instance_of_a_named_constant_is_written() {
         &hgl_hgraph::runtime::provides,
     );
     assert_eq!(emitted.reported, Vec::<String>::new());
-    let written: String = emitted
-        .output
-        .files
-        .iter()
-        .map(|file| file.text.as_str())
-        .collect();
-    for name in ["demo_named__settings", "demo_named__same"] {
-        assert!(written.contains(name), "{written}");
-    }
+    let written = emitted.module_cpp("demo-named");
+    let definitions = written.matches("namespace i_::width_hgl\n{").count();
+    assert_eq!(definitions, 1, "{written}");
 }
 
 /// TYPE-14, GEN-8, UNIT-13: a named constant supplies a nullable value

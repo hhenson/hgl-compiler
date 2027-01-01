@@ -2540,6 +2540,15 @@ fn constant_expression(
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
+        // TYPE-3, TYPE-5, UNIT-13: an inherited constructor can be waiting
+        // for its field layout. Keep the declaration as the root of field
+        // reads and let the full signatures check its declared type.
+        Ok(read)
+            if matches!(read.value, ConstantValue::DeferredTypeQuery(_))
+                && read.ty.as_ref().is_some_and(struct_place) =>
+        {
+            Ok(named(ty, None))
+        }
         Ok(read) => match fit_or_inherit(read, ty.as_ref(), program) {
             // UNIT-13: keep a reference at each declaration boundary.
             // Two fields sharing a prior constant must not double its tree.

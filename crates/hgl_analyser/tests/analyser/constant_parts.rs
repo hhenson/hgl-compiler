@@ -1786,6 +1786,7 @@ fn sole_specialization(checked: &Checked, name: &str) -> hgl_program::instance_s
                 .map(|declaration| (module, declaration))
         })
         .expect("function declaration");
+    common::monomorphise(program);
     let instances = program.instances();
     let [id] = instances.of_declaration((module, declaration)) else {
         panic!("expected one instance of {name}");
