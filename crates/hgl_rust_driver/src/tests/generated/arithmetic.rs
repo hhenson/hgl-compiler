@@ -16,7 +16,7 @@ fn read(path: &str) -> String {
 
 /// What the target writes for the program.
 fn transpiled_program() -> Output {
-    let limits = Limits::default();
+    let limits = hgl_parser::Limits::default();
     let roots = [SourcePath::given(
         inventory::of("arithmetic/hgraph.txt").program(),
     )];

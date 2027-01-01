@@ -81,6 +81,7 @@ const FIXTURES: &[Fixture] = &[
         "tests/goldens/scalar/hgl",
         &["common.hgl", "scalar.hgl"],
     ),
+    fixture("signals/signals.txt", "tests/goldens/signals/signals.hgl"),
     fixture("sinks/hgraph.txt", "tests/goldens/sinks/sinks.hgl"),
     fixture("source_failures.txt", "tests/goldens/source_failures.hgl"),
     fixture("sources.txt", "tests/goldens/sources.hgl"),
@@ -149,7 +150,9 @@ impl Fixture {
 fn files_in(folder: &Path, extension: &str) -> BTreeSet<PathBuf> {
     WalkDir::new(folder)
         .into_iter()
-        .map(|entry| entry.unwrap().into_path())
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().is_file())
+        .map(walkdir::DirEntry::into_path)
         .filter(|path| path.extension().is_some_and(|of| of == extension))
         .collect()
 }
