@@ -113,7 +113,8 @@ hgraph: partial
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
   itself (TYPE-6), and an atomic argument where it has a field of `T?` (#2593).
   Value parameters outside the supported constant kinds are not emitted, nor is a
-  second pack of a struct, or one that fields name other than as a tuple's position (GEN-10).
+  second pack of a struct, or one that fields name other than as a tuple's position,
+  a whole argument list or a constant index (GEN-10, GEN-17).
 
 hgl-rust: partial
 
@@ -717,8 +718,9 @@ hgraph: partial
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
-  The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
-  Its C++ list type loses the window bounds and the arrival delta (#1831).
+  The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`)
+  unless the struct has a parameter under `delta` (TYPE-16, #5241). Such an application
+  is an ordinary value, and no temporal one (#1831).
   A join of a `publish` and its feedback follow SVC-52 and SVC-53.
   The target also declines an omission-optional window field of a temporal
   struct. Endpoint restrictions are under END-9.
@@ -987,7 +989,11 @@ hgraph: partial
 - Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
 - Publishing a computed fixed size change raises `value.size_mismatch` after position checks (TYPE-16e, ERR-18).
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3).
-- Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
+- A generic struct with a parameter under `delta` takes a window for it. `hglrt::windowed` keeps
+  the window's identity, its samples for a field `value: T` and its arrival for `delta<T>`
+  (GEN-1a, TYPE-11, #5241). Tests: `struct_templates`, `demo.tuple_fields`.
+- Left: generic structs with a window in any other type argument (TYPE-11, #1831), one whose
+  arrival under `delta` changes by its parts, such as a set, or a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
 

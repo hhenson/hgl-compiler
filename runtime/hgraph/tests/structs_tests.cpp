@@ -550,6 +550,18 @@ static_assert(std::is_same_v<hglrt::applied_t<i64, i64>, i64>);
 static_assert(std::is_same_v<hglrt::held_t<AtomicQuote>, t::Quote>);
 static_assert(std::is_same_v<hglrt::delta_t<AtomicQuote>, t::Quote>);
 static_assert(std::is_same_v<hglrt::schema_value_t<HeldBoxTS>, HeldBox>);
+
+/// The type argument `rolling_window<f64, 3>`, and one with other bounds: the
+/// samples, and the arrival as its delta (TYPE-11, TYPE-16).
+using WindowOfThree = hglrt::windowed<hglrt::list<double>, double, hglrt::type_tag{"rolling_window<f64, 3>"}>;
+using WindowOfFour = hglrt::windowed<hglrt::list<double>, double, hglrt::type_tag{"rolling_window<f64, 4>"}>;
+static_assert(std::is_same_v<hglrt::held_t<WindowOfThree>, hglrt::list<double>>);
+static_assert(std::is_same_v<hglrt::delta_t<WindowOfThree>, double>);
+static_assert(!std::is_same_v<WindowOfThree, WindowOfFour>);
+
+/// `Ts[0]` and `Ts[-1]` (GEN-17).
+static_assert(std::is_same_v<hglrt::member_t<0, i64, WindowOfThree>, i64>);
+static_assert(std::is_same_v<hglrt::member_t<-1, i64, WindowOfThree>, WindowOfThree>);
 static_assert(std::is_same_v<hglrt::endpoint_read<HeldBoxTS>::delta_type, HeldBoxDelta>);
 
 /// `fn make_box(count: i64) -> Box<atomic<Quote>>`: the whole box, then its
