@@ -1576,6 +1576,19 @@ impl InstanceSet {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Takes back what was entered for `key`, the last one entered.
+    pub(crate) fn forget(&mut self, declaration: (usize, usize), key: &InstanceKey) {
+        if let Some(Some(id)) = self.by_key.remove(key) {
+            self.instances.truncate(id.0);
+            if let Some(made) = self.by_declaration.get_mut(&declaration) {
+                made.pop();
+                if made.is_empty() {
+                    self.by_declaration.remove(&declaration);
+                }
+            }
+        }
+    }
+
     /// Whether analysis made `id`. One made later was made by the
     /// monomorphisation pass for a target (`monomorphise`).
     pub fn analysed(&self, id: InstanceId) -> bool {
@@ -1620,10 +1633,11 @@ impl Program {
         key: InstanceKey,
         made: Option<(CheckedInstance, Faults)>,
     ) -> Option<InstanceId> {
-        let mut set = self.instance_set.borrow_mut();
-        if let Some(found) = set.by_key.get(&key) {
-            return *found;
+        if let Some(found) = self.asked_instance(&key) {
+            return found;
         }
+        self.note_instance(declaration, &key);
+        let mut set = self.instance_set.borrow_mut();
         let id = made.map(|(checked, faults)| {
             let id = InstanceId(set.instances.len());
             set.instances.push(Arc::new(Instance {
@@ -1652,7 +1666,11 @@ impl Program {
     /// Marks the end of analysis in the table ([`InstanceSet::analysed`]).
     pub fn close_instances(&self) {
         let mut set = self.instance_set.borrow_mut();
-        set.analysed = Some(set.instances.len());
+        let made = set.instances.len();
+        let before = set.analysed.replace(made);
+        self.note_undo(|| {
+            move |program: &Program| program.instance_set.borrow_mut().analysed = before
+        });
     }
 
     /// The inputs that decide an instance: pack entries count only for a

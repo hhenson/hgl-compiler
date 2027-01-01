@@ -356,6 +356,40 @@ test one_skew_moves_every_instrument {
           {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
 }
 
+# MAP-5, MAP-8: with `.left` the mids alone say which instruments have a price.
+/** A mid moved by the instrument's own skew, or as it is while there is none. */
+fn own_skew(mid: f64, skew_bps: f64) -> f64 {
+    when valid(mid) {
+        if valid(skew_bps) { return shifted(mid, skew_bps) }
+        return mid
+    }
+}
+
+/** The fair price of each instrument, by a skew of its own where the desk has set one. */
+export fn prices_by_own_skew(mids: dict<str, f64>, skews_bps: dict<str, f64>) -> dict<str, f64> =>
+    map{join: .left}(own_skew, mids, skews_bps)
+
+test an_instrument_without_a_skew_keeps_its_mid {
+    assert eval prices_by_own_skew(
+        mids:      [{"VOD": 100.0, "BP": 200.0}, _],
+        skews_bps: [{"VOD": 50.0, "XYZ": 10.0}, delta<dict<str, f64>>(updated: {"BP": 100.0})],
+    ) == [{"VOD": 100.5, "BP": 200.0}, delta<dict<str, f64>>(updated: {"BP": 202.0})]
+}
+
+/** How many whole shares a budget buys at each price. */
+fn whole_shares(cash: i64, price: i64) -> i64 { when { return cash // price } }
+
+/** The same for a feed that can send a price of zero: that price gives no count, and the next one does. */
+export fn affordable_shares(cash: i64, price: i64) -> i64 {
+    let count = capture(whole_shares, cash, price)
+    return count.value
+}
+
+# ERR-7, ERR-8: the division by zero ends the count, and the run goes on.
+test a_zero_price_gives_no_count {
+    assert eval affordable_shares(cash: [1000, _, _], price: [10, 0, 20]) == [100, _, 50]
+}
+
 # TST-5, TYPE-16. Check the first bid alone, then both sides, then only the new ask.
 # TIME-1, TIME-7. Pass on each side as it arrives, even before the other is valid.
 fn relay_quote(q: Quote) -> Quote { when { return q } }
@@ -364,6 +398,26 @@ fn live_quote(bid: f64, ask: f64) -> Quote => relay_quote(Quote(bid: bid, ask: a
 test the_quote_keeps_the_bid_when_the_ask_moves {
     assert eval live_quote([99.0, _, _], [_, 101.0, 102.0]) ==
         [delta<Quote>(bid: 99.0), Quote(bid: 99.0, ask: 101.0), delta<Quote>(ask: 102.0)]
+}
+
+/** One instrument's quotes, from the venue it is listed on and from another. */
+struct VenueQuotes {
+    listed: Quote
+    other: Quote
+}
+
+/** The quote of the listing venue. Nothing is published while only the other venue moves. */
+fn listed_quote(quotes: VenueQuotes) -> Quote {
+    when valid(quotes.listed) { return quotes.listed }
+}
+
+# TIME-7: a field of an input passes on the change that it received.
+test the_listed_quote_is_quiet_while_the_other_venue_moves {
+    assert eval listed_quote([
+        delta<VenueQuotes>(listed: delta<Quote>(bid: 99.0)),
+        delta<VenueQuotes>(other: Quote(bid: 98.0, ask: 102.0)),
+        delta<VenueQuotes>(listed: delta<Quote>(ask: 101.0)),
+    ]) == [delta<Quote>(bid: 99.0), _, delta<Quote>(ask: 101.0)]
 }
 
 /** The number of each quote request, `every` apart, until `count` are sent. */

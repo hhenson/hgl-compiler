@@ -1121,6 +1121,65 @@ fn pending_entries(dict: &Expr) -> bool {
         .any(|(k, v)| needs(k, &key) || needs(v, value))
 }
 
+/// CTRL-10, CTRL-13: whether `value` is an `if`, in a block or not, that takes
+/// its type from two branches of which one has no whole type yet.
+pub(super) fn branch_is_open(value: &Expr) -> bool {
+    match &value.kind {
+        ExprKind::Block {
+            value: Some(tail),
+            returns: false,
+            ..
+        } => branch_is_open(tail),
+        ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference: IfInference::Both,
+            ..
+        } => [then, otherwise]
+            .into_iter()
+            .any(|branch| !whole(&branch.ty) || branch_is_open(branch)),
+        _ => false,
+    }
+}
+
+/// CTRL-10, CTRL-13 (#2152): an `if` that had a type while a branch still
+/// waited, `if c { [1.5] } else { [chosen] }`, took it from the other branch.
+/// Each such `if`, at a location in `open`, has its branches held to one type
+/// now that both have settled. A call that read it again in its place has
+/// judged it there.
+fn judge_late_branches(typer: &mut Typer<'_>, statements: &mut [Stmt], open: &HashSet<Location>) {
+    let from = typer.results.diagnostics.len();
+    walk_statements_mut(statements, &mut |value| {
+        if !open.contains(&value.at) {
+            return;
+        }
+        let ExprKind::If {
+            then,
+            otherwise: Some(otherwise),
+            inference: IfInference::Both,
+            ..
+        } = &mut value.kind
+        else {
+            return;
+        };
+        let told = |report: &Diagnostic| report.primary == otherwise.at;
+        if !whole(&then.ty)
+            || !whole(&otherwise.ty)
+            || typer.results.diagnostics.as_slice()[from..]
+                .iter()
+                .any(told)
+        {
+            return;
+        }
+        let (mut first, mut second) = (then.clone(), otherwise.clone());
+        // Keep the branches as they are where the type that the `if` already
+        // gave its users would change.
+        if typer.one_type(&mut first, &mut second) == value.ty {
+            (*then, *otherwise) = (first, second);
+        }
+    });
+}
+
 /// Settle a concrete graph with source branch and field inference available.
 pub(super) fn record_with(
     program: &Program,
@@ -1133,10 +1192,20 @@ pub(super) fn record_with(
     let Body { locals, statements } = body;
     let mut first = first_values(locals, statements);
     let mut capture_types = HashMap::new();
+    let mut open_branches = HashSet::new();
     let mut settling = true;
     while settling {
         settling = false;
         walk_statement_nodes_mut(statements, &mut |node| {
+            if composition
+                && typer.is_some()
+                && let NodeMut::Expression(value) = &node
+                && matches!(value.kind, ExprKind::If { .. })
+                && whole(&value.ty)
+                && branch_is_open(value)
+            {
+                open_branches.insert(value.at);
+            }
             let (local, value, at, declares) = match node {
                 NodeMut::Statement(Stmt::Declare {
                     local,
@@ -1384,6 +1453,11 @@ pub(super) fn record_with(
         if first.len() != locals.len() {
             first = first_values(locals, statements);
         }
+    }
+    if let Some(typer) = typer
+        && !open_branches.is_empty()
+    {
+        judge_late_branches(typer, statements, &open_branches);
     }
     walk_statements_mut(statements, &mut |value| {
         if composition {

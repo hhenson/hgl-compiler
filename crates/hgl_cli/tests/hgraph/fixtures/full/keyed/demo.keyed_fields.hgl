@@ -167,7 +167,13 @@ fn cleared(step: i64) -> Cleared {
 
 fn cleared_told(l: Cleared) -> str { when modified(l) { return format("{} {}", delta_value(l).rows, delta_value(l).seen) } }
 fn cleared_change(step: i64) -> str => cleared_told(cleared(step))
-fn rows_of(l: Cleared) -> dict<i64, i64> { when valid(l.rows) { return l.rows } }
+# TIME-7: a copy is published whole. `return l.rows` would add the new entries to the old.
+fn rows_of(l: Cleared) -> dict<i64, i64> {
+    when valid(l.rows) {
+        var held = l.rows
+        return held
+    }
+}
 fn cleared_rows(step: i64) -> dict<i64, i64> => rows_of(cleared(step))
 fn windows(step: i64) -> Windowed {
     inject out

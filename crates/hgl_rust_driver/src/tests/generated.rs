@@ -11,6 +11,7 @@ use super::*;
 
 mod arithmetic;
 mod branches;
+mod captures;
 mod composites;
 mod keyed;
 mod lines;

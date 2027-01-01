@@ -183,6 +183,9 @@ lowering: partial
   into the continuing path (#3833, CTRL-10). An anonymous graph, including
   a `map` callback, owns its own returns (FN-14).
 - A wiring-time exit in an operand returns before the call runs.
+- A block that stands as a statement of a hook has a plan beside its typed form, with a
+  return in it and a tail whose value is dropped (#5247). In a value function such a
+  block has none yet.
 - Left: a temporal exit in a nested connection block (`BLOCK_RETURN`)
   and a return from the graph in a composed comprehension (`COMPREHENSION_RETURN`)
   are reported where lowering cannot carry the continuation.
@@ -239,6 +242,8 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A block that stands as a statement of a hook is written as a scope of its own (#5247).
+  Left: one in a value function.
 - What follows an early `return` is wired in each branch that goes on. A failure there comes
   after one in the work of a later branch (ERR-17). Later branches skip the
   failed continuation when they reach it, even inside another selection.
@@ -385,7 +390,9 @@ hgraph: partial
   or a parameter default.
 - A test can compare the recording selected by an `if`, including in a block (TST-4, #4763). Tests: `demo.trace_choices`.
 - A block or an `if` read as a value whose arm returns (CTRL-5) is written as
-  statements before the statement that reads it (#1585).
+  statements before the statement that reads it (#1585). A tail after a
+  statement that returns on every path, a `switch` in a hook too, gives it no
+  value (CTRL-5, CTRL-6, #4159). Tests: `demo.returning_values`.
 - In a graph, a block that gives a connection is its statements, written before
   the statement that reads it, and then its tail (#3720). Tests: `demo.graph_slices`.
 - Left: one that returns is reported in the condition of a `while`, in an operand

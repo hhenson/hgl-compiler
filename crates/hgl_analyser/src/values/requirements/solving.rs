@@ -2,6 +2,7 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
+use crate::services::callable_value_pattern;
 use crate::type_values::TypeStorageLimit;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
@@ -14,6 +15,31 @@ use crate::values::read_state::ReadCall;
 use crate::values::requirement_solver::{
     AdmissionFrame, Answered, CycleMark, REQUIRING, ReplayVerdict, SpecRoot, Step, Tested, Testing,
 };
+
+impl Asking {
+    /// GEN-16b (#5146). A graph may select a temporal candidate, which
+    /// takes the endpoint whole. A value requirement asks only for const fn.
+    fn value_payload<'a>(&self, ty: &'a Type) -> Option<&'a Type> {
+        match ty {
+            Type::Atomic(payload) if !self.temporal => Some(payload),
+            _ => None,
+        }
+    }
+
+    /// GEN-16b, TYPE-12 (#5146). Infer the requested output from the
+    /// arguments a candidate receives. Only a value requirement takes
+    /// an atomic operand as its payload. Options retain their types.
+    pub(super) fn candidate_inputs<'a>(
+        &'a self,
+        public: &Signature,
+        operands: impl IntoIterator<Item = &'a Type>,
+    ) -> Vec<Option<&'a Type>> {
+        let inputs = operands
+            .into_iter()
+            .map(|ty| self.value_payload(ty).unwrap_or(ty));
+        requirement_inputs(public, inputs, &self.options)
+    }
+}
 
 /// How near the end of its stack a thread may be before a requirement's
 /// test is given more ([`Typer::answered`]). A level of the test takes
@@ -1501,9 +1527,11 @@ impl<'a> Typer<'a> {
             };
             found[index] = Some(match &public.generics[index].kind {
                 GenericKind::Type => Argument::Type(argument.ty().clone()),
-                GenericKind::Value(ty) => {
+                GenericKind::Value(_) => {
+                    // GEN-13a: a plain one has the type of its place.
+                    let ty = callable_value_pattern(self.env.program, public, index);
                     let value = self
-                        .given_constant(argument.node.as_ref()?, Some(ty))
+                        .given_constant(argument.node.as_ref()?, ty.as_ref())
                         .unwrap_or(ConstantValue::Unknown);
                     Argument::Constant(Constant {
                         text: crate::values::operands::constant_text(argument.node.as_ref()?),
@@ -1603,8 +1631,7 @@ impl<'a> Typer<'a> {
         };
         let mut found = options_of_operator(public, &asking.options);
         let said = found.iter().any(Option::is_some);
-        let supplied =
-            requirement_inputs(public, operands.iter().map(|(_, ty)| ty), &asking.options);
+        let supplied = asking.candidate_inputs(public, operands.iter().map(|(_, ty)| ty));
         from_place(public, result, &supplied, &mut found);
         let Requested {
             place: requested,
@@ -1836,10 +1863,16 @@ impl<'a> Typer<'a> {
         public: &Signature,
         operands: &[&Type],
         result: Option<&Type>,
+        testing_requirement: bool,
     ) -> Result<ReadCall, TypeStorageLimit> {
         let mut found = options_of_operator(public, &asking.options);
         let said = found.iter().any(Option::is_some);
-        let supplied = requirement_inputs(public, operands.iter().copied(), &asking.options);
+        let supplied = if testing_requirement {
+            asking.candidate_inputs(public, operands.iter().copied())
+        } else {
+            // FMT-5 and OPS-12 also use this lookup for ordinary calls.
+            requirement_inputs(public, operands.iter().copied(), &asking.options)
+        };
         from_place(public, result, &supplied, &mut found);
         let Requested {
             place: requested,
@@ -1898,7 +1931,13 @@ impl<'a> Typer<'a> {
         // arguments.
         let types: Vec<&Type> = operands.iter().map(|(_, ty)| ty).collect();
         let Some((asked, among)) = self
-            .requirement_call((operator, asking), public, &types, result)
+            .requirement_call(
+                (operator, asking),
+                public,
+                &types,
+                result,
+                testing_requirement,
+            )
             .ok()?
         else {
             return Some(Answered::Unmet);
@@ -1916,6 +1955,7 @@ impl<'a> Typer<'a> {
                     public,
                     &types,
                     arrow.as_ref().or(result),
+                    testing_requirement,
                 )
                 .ok()?;
             self.nullable_ties.ask_read_call(Some(read_call));
@@ -2005,14 +2045,21 @@ impl<'a> Typer<'a> {
         }
         let before = self.solver.footprint();
         let ties_before = self.nullable_ties.count();
+        // GEN-7, GEN-16c–d. The repeat key and the caller's statements
+        // refer to the supplied types. Only candidate matching uses the
+        // payload of a direct atomic argument (TYPE-12, #5146).
+        let may_be_open = generic && !self.states_unmet((operator, asking), &operands, result);
+        let mut operands = operands;
+        if testing_requirement {
+            for (_, ty) in &mut operands {
+                if let Some(payload) = asking.value_payload(ty) {
+                    *ty = payload.clone();
+                }
+            }
+        }
         let nullable_operand = operands.iter().any(|(_, ty)| holds_nullable(ty));
-        // GEN-7, GEN-16: the types to judge a "no" by, where one names a
-        // generic parameter of the body being read. The body may state it.
-        let open: Option<Vec<Type>> = (generic
-            && !self.states_unmet((operator, asking), &operands, result))
-        .then(|| operands.iter().map(|(_, ty)| ty.clone()).collect());
-        // Each operand as an argument in its place, of the type
-        // supplied: there is no expression to read.
+        let open: Option<Vec<Type>> =
+            may_be_open.then(|| operands.iter().map(|(_, ty)| ty.clone()).collect());
         let mut given: Vec<Given> = operands
             .into_iter()
             .enumerate()

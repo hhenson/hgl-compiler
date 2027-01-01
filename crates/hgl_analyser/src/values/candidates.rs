@@ -14,6 +14,7 @@ use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
+use crate::services::callable_value_pattern;
 use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
@@ -1869,16 +1870,22 @@ impl<'a> Typer<'a> {
             let Some(index) = argument.key.generic_parameter(public) else {
                 continue;
             };
-            let GenericKind::Value(declared) = &public.generics[index].kind else {
+            let Some(declared) = callable_value_pattern(self.env.program, public, index) else {
                 continue;
             };
             // GEN-5 A6: the public guard reads the value in the type
             // inferred from this candidate's inputs.
-            let expected = super::inference::generic_value_place(declared, &own, &found);
+            let expected = super::inference::generic_value_place(&declared, &own, &found);
             let Some(node) = &argument.node else { continue };
             let value = self
                 .option_constant(argument, whole(&expected).then_some(&expected))
                 .and_then(Result::ok)
+                .or_else(|| {
+                    // GEN-16h: a requirement's option of a plain parameter
+                    // is read in its own type alone.
+                    let plain = public.generics[index].kind == GenericKind::Value(Type::Unknown);
+                    plain.then(|| self.option_constant(argument, None))??.ok()
+                })
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),

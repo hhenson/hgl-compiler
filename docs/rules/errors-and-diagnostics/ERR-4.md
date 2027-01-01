@@ -18,3 +18,11 @@ hgraph: done
   read lifted over the connection, which fails on a read of a null context (FN-6,
   ERR-12). The runtime retains the first failure location on propagation and
   gives graph wiring failures construction provenance.
+
+hgl-rust: partial
+
+- An `error` with its message, code and context, made by the program or caught by a
+  `capture` (`hgl_engine::CapturedError`, #5191).
+- The message of a failed operation is hgraph's for a division by zero, a null read and a
+  missing key, and elsewhere the code.
+- Left: the equality of two errors, and the record of an `error` that an `eval` gives.

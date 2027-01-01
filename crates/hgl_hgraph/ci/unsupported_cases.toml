@@ -17,3 +17,9 @@
 # under the issue that corrects it in core. The case fails by its trace, and one
 # that passes fails the check until it is taken off.
 [differences]
+# TIME-7. Each node returns an input as it is, which passes on the delta alone.
+# The case expects the whole value, for which the node has to return a copy.
+"hgl_core#726" = [
+    "conformance.runtime::a_whole_dictionary_distinguishes_unset_and_partial_entries",
+    "core_conformance::fixed_tree_reduction_tells_an_invalidated_result_from_a_wait",
+]

@@ -112,7 +112,8 @@ export fn pairs(rows: list<tuple<i64, i64>?{size}>) -> i64 {{ when {{ return 1 }
             "::hgraph::TSL<::hglrt::null_or<::hgraph::UnNamedTSB<".to_string(),
             "::hglrt::element_port(rows_hgl, 0".to_string(),
             "::hglrt::held_port(".to_string(),
-            "::hglrt::fn_is_null(::hglrt::child(rows_hgl, 0".to_string(),
+            "::hglrt::fn_is_null<::hglrt::read_as::admitted_value>(::hglrt::child(rows_hgl, 0"
+                .to_string(),
         ] {
             assert!(unit.contains(&written), "{written} in\n{unit}");
         }
@@ -466,7 +467,7 @@ fn a_nullable_tuple_compares_by_its_positions_selected_equality_in_a_graph() {
 /// TYPE-14, TYPE-9, TIME-9a (#2501): a connection of a struct or a tuple given where
 /// its nullable is taken, by a node, a graph, a return or a branch, is the same
 /// connection beside a null mark. One given for the nullable of an abstract
-/// struct is held whole, as a cast is.
+/// struct is wired as a cast is, which keeps the struct given.
 #[test]
 fn a_composite_connection_is_widened_to_its_nullable() {
     let unit = super::module(concat!(

@@ -225,6 +225,20 @@ struct delta_of<applied<V, D>> {
     using type = D;
 };
 
+/// A generic struct's type argument that holds a window (TYPE-3, TYPE-11,
+/// TYPE-16), as the struct and its delta are both given it: `V` is the C++ type
+/// of a value of it, the samples of a `rolling_window<f64, 3>` as a
+/// `list<f64>`, `D` its delta, the `f64` that arrives, and `Identity` the
+/// `type_tag` of the HGL type, which keeps the bounds: two windows of `f64` are
+/// two types. A name for a type alone: no value is one.
+template <class V, class D, auto Identity>
+struct windowed {};
+
+template <class V, class D, auto Identity>
+struct delta_of<windowed<V, D, Identity>> {
+    using type = D;
+};
+
 namespace detail {
 template <class T>
 struct held_of {
@@ -234,10 +248,25 @@ template <class V, class D>
 struct held_of<applied<V, D>> {
     using type = V;
 };
+template <class V, class D, auto Identity>
+struct held_of<windowed<V, D, Identity>> {
+    using type = V;
+};
+
+template <std::int64_t I, class... Ts>
+struct member_of {
+    static constexpr std::int64_t position = I < 0 ? I + static_cast<std::int64_t>(sizeof...(Ts)) : I;
+    using type = std::tuple_element_t<static_cast<std::size_t>(position), std::tuple<Ts...>>;
+};
 } // namespace detail
 
+/// `Ts[I]` (GEN-17): the type argument at position `I` of a struct's type pack,
+/// counted from the end where `I` is negative.
+template <std::int64_t I, class... Ts>
+using member_t = typename detail::member_of<I, Ts...>::type;
+
 /// The C++ type of a value of the type argument `T`: T itself, and the V of an
-/// `applied<V, D>`.
+/// `applied<V, D>` or a `windowed<V, D, Identity>`.
 template <class T>
 using held_t = typename detail::held_of<T>::type;
 
@@ -814,6 +843,12 @@ template <class V, class D>
 struct type_named<applied<V, D>> {
     using type_arguments = std::tuple<V>;
     static std::string name() { return detail::member_name<V, D>(); }
+};
+
+/// The name of a type argument that holds a window, `rolling_window<f64, 3>`.
+template <class V, class D, auto Identity>
+struct type_named<windowed<V, D, Identity>> {
+    static std::string name() { return std::string{Identity.spelling, sizeof(Identity.spelling) - 1}; }
 };
 
 /// The name of the HGL type that the C++ type `T` holds, as HGL writes it

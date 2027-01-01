@@ -805,7 +805,8 @@ native value function's parameter (TYPE-12, `endpoint.position`). An
 argument given to such a parameter is an endpoint and no value (TIME-9):
 `Typer::expression` reads a place that expects an endpoint as
 `ExprKind::EndpointOf`, the input named, with no read of its payload. It
-is a temporal input of the node by its name, or `out`, in a hook;
+is a temporal input of the node by its name, or `out`, in a hook, or a
+child of either (`ExprKind::ChildEndpointOf`);
 anything else is `endpoint.argument`, and so is any argument in a graph
 or a value function, which have no input of their own to give. A
 generic `T` under the endpoint is inferred from what the input holds.

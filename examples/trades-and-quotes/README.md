@@ -22,6 +22,9 @@ kinds that are safe as keys.
   ([MESH-1][meshes], [GEN-40][generics]). Executing a mesh is still pending.
 - A set of an abstract struct, `set<MarketQuote>`, that checks the concrete
   quote put in it ([TYPE-1][types]).
+- A `PricedQuote` connection given where a `MarketQuote?` is expected. Its
+  symbol is read before its price arrives ([TYPE-9][types],
+  [TIME-9a][temporal]).
 - A list of optional quotes, `list<VenueQuote?, 2>`, one for each venue. A
   venue that stops quoting is null, and the others keep their quotes
   ([TYPE-9][types], [TIME-9][temporal]).
@@ -92,6 +95,28 @@ test keys_check_the_concrete_quote {
     assert raises("key.unstable") {
         assert quote_count(PricedQuote(symbol: "GBP", price: 0.0)) == 1
     }
+}
+```
+
+A quote can name its symbol before it has a price. `quoted_symbol` takes an
+optional quote of any kind, so it sees the fields of `MarketQuote` alone.
+The symbol is read as soon as it arrives, and the price that follows gives
+no new symbol ([TYPE-9][types], [TIME-9a][temporal]).
+
+```hgl
+/** The symbol of a quote of any kind, which can be null. */
+fn quoted_symbol(quote: MarketQuote?) -> str {
+    when valid(quote.symbol) { return quote.symbol }
+}
+
+/** The symbol of a priced quote, which does not wait for its price. */
+fn early_symbol(quote: PricedQuote) -> str => quoted_symbol(quote)
+
+# TYPE-9, TIME-9a: a node sees the symbol alone, so the price wakes nothing.
+test a_symbol_arrives_before_its_price {
+    let named = delta<PricedQuote>(symbol: "GBP")
+    let priced = delta<PricedQuote>(price: 1.27)
+    assert eval early_symbol(quote: [named, priced]) == ["GBP", _]
 }
 ```
 

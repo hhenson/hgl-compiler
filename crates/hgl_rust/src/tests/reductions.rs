@@ -150,7 +150,7 @@ fn shared(xs: dict<str, i64>, book: dict<str, i64>) -> i64 =>
         [
             "6: a `reduce` over a connection of `dict<str, Quote>`",
             "7: a `reduce` over a set",
-            "8: the type `list<i64>`",
+            "8: a `reduce` over a list that grows",
             "11: a `reduce` whose function reads a `dict<str, i64>` around it",
         ]
     );

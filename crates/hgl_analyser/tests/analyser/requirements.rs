@@ -129,6 +129,7 @@ impl const fn compare_{ordered: requires lt_(Ring<str>, Ring<str>) -> bool}(lhs:
 const fn below(a: Wrapped, b: Wrapped) -> bool => a < b
 ";
     for prefix in ["", "!"] {
+        // GEN-45: `Wrapped` states an order condition and no `requires` (#5218).
         let text = source.replace(
             "ordered: requires lt_",
             &format!("ordered: requires {prefix}lt_"),

@@ -145,8 +145,9 @@ The generated program still has to match hgraph.
 
 The first part of 3c (#4543) writes structs, tuples and lists of a fixed length: a node reads their parts
 and gives one whole, a graph reads the parts of that, and an `atomic` struct is one value. Lowering gives
-`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var` and loop beside its typed
-statement. A node now writes and invalidates one part, reads back its result and passes on an input.
+`Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var`, loop
+and expression statement beside its typed statement (#5247). A node now writes and invalidates one part, reads back its
+result and passes on an input.
 Each part has its own readers (#4547). Left are general composite deltas, field defaults, write facts,
 the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
@@ -187,14 +188,21 @@ of one. Reported with their place: a nullable composite or a growing list on a c
 among several results (#5215), and a window or a reference as a result or taken.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
-Of 4b, generated code has `map` over one or two dictionaries of scalars, with a scalar result (#4736): a callback
-named or written in place, scalar connections that all members share, settings, the key, and an inner or an outer
-join. A `map` can stand in a branch or in a member of another, over a dictionary made there. A cycle evaluates only
-the members with something new. A probe puts a generated `map` in a `capture`, which is written by hand until 4d:
-a failure in one member ends them all, and the next input starts them fresh. The pricing example uses `map` on both
-targets. Reported with their place: a `map` over a set or a list, a struct or a collection as
-a value, a result or a shared connection, `keys`, the join `.left`, more than two dictionaries, and a function with
-no result. The many-member workload is left too.
+Of 4b, generated code has `map` over dictionaries, sets and lists of scalars that grow (#4736, #5192), up to four with
+`keys` among them: a callback named or written in place, settings, the key, and each join. Over a fixed list it is
+wiring, a pass for each position. An entry, a result and a connection that all members share can be a scalar, a struct,
+a tuple, a fixed list, or a set or a dictionary of scalars, and a function can give nothing. A `map` can stand in a
+branch or in a member of another, over a dictionary made there. A cycle evaluates only the members with something new.
+The pricing example uses `map` on both targets. Reported with their place: a list that grows of anything but scalars or
+in a node, more than four splits, a join that only wiring knows, and a trace of a dictionary of collections. 4b is not
+complete: the many-member workload, its checksum and its times are left (#5211).
+
+Of 4d, generated code has `capture` of a graph, a node, a lifted call and a `map` (#5191): with a scalar, an `error`, a
+`result`, a struct, a tuple, a fixed list, a set or a dictionary of scalars, or no result, with `restart`, in a branch, in
+a member and in another. `.value` and `.error` can go to a node, to a branch and out of the graph, and a node and a value
+function make, test, take apart and raise an `error` and a `result` of a scalar. Reported with their place: a window taken
+or given, a dictionary of structs or an `atomic` as the result, an input given to a `ref` parameter, a `capture` read in a
+function written in place, and the equality of two errors or results.
 
 Of 4c, generated code has `reduce` over the values of a dictionary of scalars, also one that a `map` made, and the
 tree and ordered forms over a list of a fixed size (#5193). The function is a value function, a node or a graph, with

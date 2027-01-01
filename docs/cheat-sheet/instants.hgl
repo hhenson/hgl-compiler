@@ -161,6 +161,9 @@ fn recent_by_key(price: f64) -> dict<str, rolling_window<f64, 2, 1>> {
 fn passed_on(held: dict<str, rolling_window<f64, 2, 1>>) -> dict<str, rolling_window<f64, 2, 1>> {
     when { return held }
 }
+fn last_pair(price: f64) -> rolling_window<f64, 2, 1> { when { return price } }
+fn window_passed_on(held: rolling_window<f64, 2, 1>) -> rolling_window<f64, 2, 1> { when { return held } }
+fn sum_window_passed_on(price: f64) -> f64 => sum_a({"a": window_passed_on(last_pair(price))})
 fn sum_passed_on(price: f64) -> f64 => sum_a(passed_on(recent_by_key(price)))
 
 # GEN-5c, FN-12: the operator gives a window, and total takes its list.
@@ -184,6 +187,7 @@ test windows_in_a_struct {
 test windows {
     assert eval sum_prices(price: [1.0, 2.0, 4.0]) == [_, 3.0, 6.0]
     assert eval sum_passed_on(price: [1.0, 2.0, 4.0]) == [1.0, 3.0, 6.0]
+    assert eval sum_window_passed_on(price: [1.0, 2.0, 4.0]) == [1.0, 3.0, 6.0]
     assert eval sum_by_operator(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_book(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
     assert eval sum_recent(price: [1.0, 2.0, 3.0, 4.0]) == [_, _, 6.0, 9.0]
@@ -297,6 +301,46 @@ test one_field_of_an_entry {
     assert eval last_sides(name: ["a", "a"], bid: [1.0, 2.0], ask: [3.0, _]) == [
         {"a": Sides(bid: 1.0, ask: 3.0)},
         delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: 2.0)}),
+    ]
+}
+
+/** The ask starts one above the first bid, and then stays. */
+fn with_ask(bid: f64) -> Sides {
+    inject out
+    when {
+        out.bid = bid
+        if !valid(out.ask) { out.ask = bid + 1.0 }
+    }
+}
+
+/** The ask is the first bid: the field's own write does not move its time. */
+fn first_as_ask(bid: f64) -> Sides {
+    inject out
+    when {
+        out.bid = bid
+        if last_modified(out.bid) == null { out.ask = bid }
+    }
+}
+
+test a_field_of_the_result_is_asked {
+    assert eval with_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 2.0), delta<Sides>(bid: 2.0)]
+    assert eval first_as_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 1.0), delta<Sides>(bid: 2.0)]
+}
+
+/** Each name's last price, and the newest name's first: an entry's own write does not move its time. */
+fn with_opening(name: str, price: f64) -> dict<str, f64> {
+    inject out
+    when {
+        out[name] = price
+        if last_modified(out[name]) == null { out["opening"] = price }
+    }
+}
+
+test an_entry_of_the_result_is_asked {
+    assert eval with_opening(name: ["a", "a", "b"], price: [1.0, 2.0, 3.0]) == [
+        {"a": 1.0, "opening": 1.0},
+        delta<dict<str, f64>>(updated: {"a": 2.0}),
+        delta<dict<str, f64>>(updated: {"b": 3.0, "opening": 3.0}),
     ]
 }
 
