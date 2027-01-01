@@ -1651,8 +1651,7 @@ impl<'a> Typer<'a> {
         // The declarations still named by an unresolved place.
         let own: Vec<Location> = places.generics.iter().map(|generic| generic.at).collect();
         if let Some((parameter, types)) = places.written_pack {
-            found[parameter] = Some(Argument::Type(Type::Tuple(types.to_vec())));
-            sources.record(&found, Source::Written);
+            place_written_pack((parameter, types), &mut found, &mut sources);
         }
         let mut given = self.assign_given((name, list), places, &found, takes);
         let mut learned = Learned::new(found, sources);
@@ -3650,7 +3649,8 @@ pub(super) struct Inferred {
     pub(super) found: Vec<Option<Argument>>,
     /// Which bindings came from arguments and can still change in a graph instance (GEN-2b).
     pub(super) by_argument: Vec<bool>,
-    /// What gave each entry of `found` (GEN-2b).
+    /// What gave each entry of `found` (GEN-2b), as the inference left it.
+    /// What the caller then opens again or settles in `found` is not in it.
     pub(super) sources: Sources,
     /// True when an argument other than `null` and `.member`, which
     /// have no type of their own, has no whole type or can still widen
@@ -3736,8 +3736,9 @@ pub(super) enum Source {
     Omitted,
 }
 
-/// The [`Source`] of each generic parameter's binding, in declared order.
-/// `None` is of a parameter that nothing has decided.
+/// The [`Source`] of each generic parameter's binding, in declared order, as
+/// of the last [`Sources::record`]. `None` is of a parameter that nothing had
+/// decided then.
 pub(super) struct Sources(Vec<Option<Source>>);
 
 impl Sources {
@@ -3758,6 +3759,17 @@ impl Sources {
     pub(super) fn is(&self, index: usize, source: Source) -> bool {
         self.0[index] == Some(source)
     }
+}
+
+/// Binds the pack that the call writes, the parameter at `index`. It goes
+/// before what the place of the call already said of it (GEN-2b.1).
+fn place_written_pack(
+    (index, types): (usize, &[Type]),
+    found: &mut [Option<Argument>],
+    sources: &mut Sources,
+) {
+    found[index] = Some(Argument::Type(Type::Tuple(types.to_vec())));
+    sources.0[index] = Some(Source::Written);
 }
 
 /// What the arguments read so far say of a call's generic parameters.
@@ -4954,4 +4966,26 @@ fn concrete_pack_placement() {
     assert!(reports.is_empty(), "{:?}", reports.as_slice());
 
     assert!((256..=512).contains(&inspections), "{inspections}");
+}
+
+/// GEN-2b.1: `echo<i64>(x)` in a place of type `tuple<i64>` has its pack from
+/// what it writes and not from its place, which keeps what else it said.
+#[test]
+fn a_written_pack_goes_before_the_place() {
+    let tuple = || Some(Argument::Type(Type::Tuple(vec![Type::Scalar(Scalar::I64)])));
+    let mut found = vec![tuple(), tuple()];
+    let mut sources = Sources::new(2);
+    sources.record(&found, Source::Place);
+    let written = [Type::Scalar(Scalar::Bool)];
+    place_written_pack((0, &written), &mut found, &mut sources);
+    sources.record(&found, Source::Argument);
+    let pack = Some(Argument::Type(Type::Tuple(written.to_vec())));
+    assert_eq!(found, [pack, tuple()]);
+    assert!(sources.is(0, Source::Written));
+    assert!(sources.is(1, Source::Place));
+
+    // An entry that is open again has no source.
+    found[1] = None;
+    sources.record(&found, Source::Argument);
+    assert!(!sources.is(1, Source::Place) && !sources.is(1, Source::Argument));
 }

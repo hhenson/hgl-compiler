@@ -521,6 +521,7 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
     let super::Parsed {
         sources,
         files,
+        kept,
         diagnostics,
         trees,
         ..
@@ -528,8 +529,14 @@ fn test(arguments: &TestArgs, selection: &Selection, paths: Option<&[SourcePath]
         Ok(parsed) => parsed,
         Err(status) => return status,
     };
-    let mut prepared =
-        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
+    let mut prepared = hgl_runner::prepare_all(
+        &sources,
+        &files,
+        &kept,
+        &diagnostics,
+        selection,
+        &arguments.denied,
+    );
     let Some(program) = prepared.program.take() else {
         return super::print_report(&sources, &prepared.report, None);
     };

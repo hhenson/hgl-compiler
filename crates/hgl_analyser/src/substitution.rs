@@ -3651,9 +3651,13 @@ mod tests {
         };
         let pattern = sized(n.clone());
         let mut found = vec![None];
-        infer_allowed(&pattern, &sized(n), &generics, may, &mut found);
+        infer_allowed(&pattern, &sized(n.clone()), &generics, may, &mut found);
         assert_eq!(found, [None]);
-        infer_allowed(&pattern, &sized(m.clone()), &generics, may, &mut found);
+
+        // The echo does not use up the match: what follows it still binds.
+        let pattern = Type::Tuple(vec![pattern.clone(), pattern]);
+        let actual = Type::Tuple(vec![sized(n), sized(m.clone())]);
+        infer_allowed(&pattern, &actual, &generics, may, &mut found);
         assert_eq!(found, [Some(Argument::Constant(constant(m)))]);
     }
 
