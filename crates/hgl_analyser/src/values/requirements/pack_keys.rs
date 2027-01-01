@@ -269,15 +269,20 @@ pub(in crate::values) fn declared_at(program: &Program, name: &SourceUse) -> Opt
     }
 }
 
-/// Whether `operand` reads one of the keys that quantifiers bind at `keys`,
+/// Whether `ty` holds one of the keys that quantifiers bind at `keys`, `Tag<k>`,
 /// other than to name a member with it, `Ps[k]`.
+pub(super) fn holds_key(ty: &Type, keys: &[Location]) -> bool {
+    ty.any_part_within(
+        &|part| matches!(part, Type::Parameter { at, .. } if keys.contains(at)),
+        &|constant| constant.value.names_one_of(keys),
+        &|part| !matches!(part, Type::PackMember { .. }),
+    )
+}
+
+/// The same of what `operand` reads.
 fn reads_key(program: &Program, operand: &SourceUse, keys: &[Location]) -> bool {
     if let Some(written) = program.written_of(operand.owner, operand.used) {
-        return written.ty.any_part_within(
-            &|part| matches!(part, Type::Parameter { at, .. } if keys.contains(at)),
-            &|constant| constant.value.names_one_of(keys),
-            &|part| !matches!(part, Type::PackMember { .. }),
-        );
+        return holds_key(&written.ty, keys);
     }
     walk::references(operand.body(), operand.used).any(|name| {
         matches!(program.binding_of(operand.owner, name),
@@ -443,7 +448,7 @@ impl Domain {
 #[derive(Default)]
 struct Quantifiers {
     /// Each with where its name is declared, an outer one first.
-    written: Vec<(SourceUse, Location)>,
+    nodes: Vec<(SourceUse, Location)>,
     /// What each name stands for, by where it is declared.
     domains: HashMap<Location, Domain>,
 }
@@ -470,7 +475,7 @@ impl Quantifiers {
             let at = Location::new(node.at().file, span);
             let domain = found.domain_of(program, &node, given);
             found.domains.insert(at, domain);
-            found.written.push((node, at));
+            found.nodes.push((node, at));
         }
         found
     }
@@ -569,7 +574,7 @@ impl Passes {
     fn of(program: &Program, quantifiers: &Quantifiers, around: &HashSet<OriginId>) -> Self {
         let mut passes = Self::default();
         let mut search = FieldSearch::of(program);
-        for (node, name) in &quantifiers.written {
+        for (node, name) in &quantifiers.nodes {
             if !around.contains(&node.used.at) || passes.unvisited.contains(&node.used.at) {
                 continue;
             }
@@ -619,7 +624,7 @@ struct FieldSearch<'p> {
     short: HashMap<(String, Option<StructWidths>), usize>,
     /// How many of them give generic arguments. Only those can go on without
     /// end, so a struct without any does not count towards the limit.
-    applications: usize,
+    generic_visits: usize,
 }
 
 impl<'p> FieldSearch<'p> {
@@ -627,7 +632,7 @@ impl<'p> FieldSearch<'p> {
         Self {
             program,
             short: HashMap::new(),
-            applications: 0,
+            generic_visits: 0,
         }
     }
 
@@ -663,8 +668,8 @@ impl<'p> FieldSearch<'p> {
             Some(_) => {}
             None => {
                 if !arguments.is_empty() {
-                    self.applications += 1;
-                    if self.applications > crate::INSTANCES {
+                    self.generic_visits += 1;
+                    if self.generic_visits > crate::INSTANCES {
                         return Err(PastLimit);
                     }
                 }
@@ -1059,7 +1064,7 @@ impl Typer<'_> {
             named: takes_names(signature, pack),
             keys: Vec::new(),
         };
-        let Some(own) = self.env.declaration.written_condition(program) else {
+        let Some(own) = self.env.declaration.stated_condition(program) else {
             return stated;
         };
         let mut conjuncts = Vec::new();

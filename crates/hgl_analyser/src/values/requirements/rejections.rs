@@ -23,7 +23,18 @@ impl Typer<'_> {
         generics: &[Argument],
         type_packs: &[hir::TypePackArgument],
     ) {
-        self.record_rejection(at, callee, (generics, type_packs), None);
+        self.record_rejection(at, callee, (generics, type_packs), None, false);
+    }
+
+    /// [`Typer::record_rejected`], for an error that is reported in the
+    /// `requires` of `callee`, where it is written, and not at `at` (ERR-9).
+    pub(super) fn record_rejected_in_callee(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        given: (&[Argument], &[hir::TypePackArgument]),
+    ) {
+        self.record_rejection(at, callee, given, None, true);
     }
 
     /// [`Typer::record_rejected`], of the one reading of the site that
@@ -36,7 +47,8 @@ impl Typer<'_> {
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         arguments: &[Type],
     ) {
-        self.record_rejection(at, callee, (generics, type_packs), Some(arguments.to_vec()));
+        let arguments = Some(arguments.to_vec());
+        self.record_rejection(at, callee, (generics, type_packs), arguments, false);
     }
 
     /// GEN-8: a reflected operator call can leave part of its result
@@ -114,10 +126,11 @@ impl Typer<'_> {
     }
 
     /// True where `report` is the `tuple.index` of an application that is
-    /// reported already, or the limit that leaves it untold (GEN-13). A construction that writes its generic arguments is
-    /// judged as a type and as a construction, which start at one place. The
-    /// index, its value and the tuple's bounds, which the message gives, tell
-    /// it from another application there.
+    /// reported already, or the limit that leaves it untold (GEN-13). A
+    /// construction that writes its generic arguments is judged as a type and
+    /// as a construction, which start at one place. The index, its value and
+    /// the tuple's bounds, which the message gives, tell it from another
+    /// application there.
     fn tuple_index_repeats(&self, report: &Diagnostic) -> bool {
         matches!(
             report.code,
@@ -137,6 +150,7 @@ impl Typer<'_> {
         callee: (usize, usize),
         (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
         arguments: Option<Vec<Type>>,
+        reported_in_callee: bool,
     ) {
         let rejected = crate::program::RejectedInstance {
             at,
@@ -144,6 +158,7 @@ impl Typer<'_> {
             generics: generics.to_vec(),
             type_packs: pack_types(type_packs),
             arguments,
+            reported_in_callee,
         };
         self.env.program.reject_instance(rejected);
     }
@@ -169,7 +184,7 @@ pub(in crate::values) fn rejected_reading(
                 && report.primary.span.end <= at.span.end
         })
     };
-    (unmet_reported(diagnostics, at) || errors_within())
+    (unmet_reported(diagnostics, at) || errors_within() || rejected_in_callee(program, callee, at))
         && recorded_rejection(
             program,
             (callee, at),
@@ -211,6 +226,17 @@ pub(in crate::values) fn rejected_call(program: &Program, value: &hir::Expr) -> 
         (callee.generics(), callee.type_packs()),
         Some(&given),
     )
+}
+
+/// True where an application of `callee` at `at` is rejected by an error
+/// reported in the `requires` of `callee`, so that none is at `at` (ERR-9).
+pub(super) fn rejected_in_callee(program: &Program, callee: (usize, usize), at: Location) -> bool {
+    program.rejected_instances.borrow().iter().any(|rejected| {
+        rejected.reported_in_callee
+            && rejected.callee == callee
+            && rejected.at.file == at.file
+            && rejected.at.span.start == at.span.start
+    })
 }
 
 /// True where the typer recorded the rejection of this call
