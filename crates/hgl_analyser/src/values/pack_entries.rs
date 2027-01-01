@@ -588,7 +588,7 @@ impl<'a> Typer<'a> {
                 return false;
             };
             let (selected, runtime_read) =
-                self.probe_pack_entry(&entry, (name, binding), (key, &argument));
+                self.probe_pack_entry(&entry, (&name, binding), (key, &argument));
             match selected {
                 Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(..) | Fault::NoEnum)) => true,
                 // TYPE-18: replay a query to publish its diagnostics. Other
@@ -939,10 +939,9 @@ impl<'a> Typer<'a> {
         forwarded
     }
 
-    /// The names that the spreads of `list` give, from their keys alone: no
-    /// entry is read, and nothing is reported. A pass of a comprehension can
-    /// leave its key out (CTRL-16), and the key counts all the same. `None`
-    /// where the names are not known.
+    /// The names that the spreads of `list` give. No entry is read, and nothing
+    /// is reported. A key that a comprehension omits is not among them
+    /// (CTRL-16). `None` where the names are not known.
     pub(super) fn forwarded_names(&self, list: &SourceUse) -> Option<Vec<String>> {
         let mut names = Vec::new();
         let mut note = |key: &PackKey| {
@@ -997,7 +996,7 @@ impl<'a> Typer<'a> {
         let mut keys = Vec::new();
         for key in &pack.keys {
             let argument = pack_key_argument(key)?;
-            let (selected, _) = self.probe_pack_entry(&entry, (name, binding), (key, &argument));
+            let (selected, _) = self.probe_pack_entry(&entry, (&name, binding), (key, &argument));
             if selected.ok()?.is_some() {
                 keys.push(key);
             }

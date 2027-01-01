@@ -3906,6 +3906,8 @@ struct Placing<'r, 's> {
     /// GEN-8b: whether each pack splices types from the caller.
     written_forwards: bool,
     bound_forwards: Vec<bool>,
+    /// FN-8b: for each pack, the entry of each argument given to it by name.
+    bound_entries: Vec<Vec<Option<usize>>>,
     pack_types: PackTypes<'r>,
     /// What each parameter that is no pack stands for.
     map: Vec<(Location, &'r Argument)>,
