@@ -17,7 +17,7 @@ use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
 use crate::plan::Plan;
 use crate::publications::{Publications, Report};
 use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
-use crate::sched::InstanceId;
+use crate::sched::{InstanceId, RunState, Shared};
 use crate::store::Store;
 use crate::stored::registered;
 use crate::views::News;
@@ -143,9 +143,9 @@ pub struct Cx<'r> {
     /// The member that the graph is of its host, and the wants of all of these.
     /// `None` for a graph that is in no other.
     host: Option<(u32, &'r mut Wants)>,
-    /// The graph's plan, and what the run is given. `None` only where a test of the
+    /// The graph's plan, and what all bodies of the run reach. `None` only where a test of the
     /// engine calls a record that is in no graph.
-    of: Option<(&'r Plan, &'r Given)>,
+    of: Option<(&'r Plan, &'r Shared)>,
     /// The nodes of this instance that a test woke itself, and that did not run since.
     #[cfg(test)]
     pub(crate) by_hand: Vec<u32>,
@@ -208,9 +208,9 @@ impl<'r> Cx<'r> {
         }
     }
 
-    /// The same for a node of a graph with that plan, in a run that is given `given`.
-    pub(crate) fn of(self, plan: &'r Plan, given: &'r Given) -> Self {
-        let of = Some((plan, given));
+    /// The same for a node of a graph with that plan, in the run of `shared`.
+    pub(crate) fn of(self, plan: &'r Plan, shared: &'r Shared) -> Self {
+        let of = Some((plan, shared));
         Cx { of, ..self }
     }
 
@@ -292,10 +292,20 @@ impl<'r> Cx<'r> {
 
     /// What the run is given. It outlives the body.
     pub(crate) fn given(&self) -> &'r Given {
+        &self.shared().given
+    }
+
+    /// What the run notes as it goes. It outlives the body too.
+    pub(crate) fn state(&self) -> &'r RunState {
+        &self.shared().state
+    }
+
+    /// Both of these, for a graph inside the node.
+    pub(crate) fn shared(&self) -> &'r Shared {
         self.graph().1
     }
 
-    fn graph(&self) -> (&'r Plan, &'r Given) {
+    fn graph(&self) -> (&'r Plan, &'r Shared) {
         self.of.expect("a body runs in a graph")
     }
 
@@ -311,8 +321,8 @@ impl<'r> Cx<'r> {
 
     /// `logger`
     pub fn logger(&self) -> Logger<'r> {
-        let (plan, given) = self.graph();
-        Logger::new(given, plan, self.node, self.now)
+        let (plan, shared) = self.graph();
+        Logger::new(&shared.given, plan, self.node, self.now)
     }
 
     /// `global_state`: the store of the run.

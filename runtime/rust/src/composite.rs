@@ -24,10 +24,10 @@
 use std::any::Any;
 use std::marker::PhantomData;
 
-use crate::memory::{Link, Spot, Stamped, Stored};
+use crate::memory::{Link, Side, Spot, Stamped, Stored};
 use crate::piece::Reader;
 use crate::stored::registered;
-use crate::views::{In, Out, Stamp, Time, Write};
+use crate::views::{In, NEVER, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
@@ -101,6 +101,10 @@ registered! {
         P::leaves(whole.inside().parts(), nth, show);
     }
 
+    fn into_part(mut self, whole: Link<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        self.0.take_leaf(whole.inside().parts(), part)
+    }
+
     // END-4, END-11. The parts go with the whole.
     fn invalidate_children(out: &mut Out<'_, Self>) {
         if out.valid() {
@@ -129,16 +133,28 @@ impl<P: Placed> crate::mesh::Moving for InPlace<P> {}
 pub trait SnapshotParts: Placed {
     /// Copy the current leaves without publishing them.
     fn snapshot_parts(&self) -> Self;
+    /// Copy the value of the leaf at the offset `part` alone, where it has one. `at` is
+    /// where these parts lie.
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>>;
 }
 
 impl<T: Stored + Default + crate::mesh::SnapshotField> SnapshotParts for Stamped<T> {
     fn snapshot_parts(&self) -> Self {
         Stamped::with(*self.history(), self.inside().snapshot_field())
     }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let held = at.link().offset() == part && self.stamp() > NEVER;
+        held.then(|| Box::new(self.inside().snapshot_field()) as _)
+    }
 }
 
 impl SnapshotParts for () {
     fn snapshot_parts(&self) {}
+
+    fn snapshot_part(&self, _: Spot<Self>, _: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        None
+    }
 }
 
 impl<A: SnapshotParts, B: SnapshotParts> SnapshotParts for Both<A, B> {
@@ -148,17 +164,31 @@ impl<A: SnapshotParts, B: SnapshotParts> SnapshotParts for Both<A, B> {
             rest: self.rest.snapshot_parts(),
         }
     }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        match at.side(part) {
+            Side::First(at) => self.first.snapshot_part(at, part),
+            Side::Rest(at) => self.rest.snapshot_part(at, part),
+        }
+    }
 }
 
 impl<P: SnapshotParts, const N: usize> SnapshotParts for Row<P, N> {
     fn snapshot_parts(&self) -> Self {
         Row(self.0.each_ref().map(SnapshotParts::snapshot_parts))
     }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let (nth, at) = at.element(part)?;
+        self.0[nth].snapshot_part(at, part)
+    }
 }
 
 impl<P: SnapshotParts> Out<'_, InPlace<P>> {
-    /// CTRL-13. Only an edit of a retained result needs the copy.
+    /// CTRL-13. Only an edit of a retained result needs the copy. Where that is one
+    /// leaf, the others are not copied.
     pub(crate) fn editing_parts(&mut self) -> &mut P {
+        self.save_part(|old, whole, part| old.0.snapshot_part(whole.inside().parts(), part));
         &mut self.inside_saving(|old| InPlace(old.0.snapshot_parts())).0
     }
 }
@@ -365,6 +395,10 @@ pub trait Placed: Stored + Sized {
     /// before the evaluation, and nothing has happened to them (END-5).
     #[doc(hidden)]
     fn lose(&mut self, now: Time, lost: bool);
+    /// CTRL-13. Moves the value out of the leaf at the offset `part`, where it has one.
+    /// `at` is where these parts lie.
+    #[doc(hidden)]
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>>;
     /// Shows one leaf by index or all in order, with offset and link.
     #[doc(hidden)]
     fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any));
@@ -415,6 +449,11 @@ impl<T: Stored + Default> Placed for Stamped<T> {
         };
     }
 
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let held = at.link().offset() == part && self.stamp() > NEVER;
+        held.then(|| Box::new(std::mem::take(self.inside_mut())) as _)
+    }
+
     fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
         debug_assert!(nth.is_none_or(|i| i == 0));
         let link = at.link();
@@ -459,6 +498,10 @@ impl Placed for () {
     fn remember(_: Option<&Self>, _: &mut Edits) {}
 
     fn lose(&mut self, _: Time, _: bool) {}
+
+    fn take_leaf(&mut self, _: Spot<Self>, _: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        None
+    }
 
     fn leaves(_: Spot<Self>, _: Option<u32>, _: &mut dyn FnMut(u32, &dyn Any)) {}
 
@@ -509,6 +552,13 @@ impl<A: Placed, B: Placed> Placed for Both<A, B> {
     fn lose(&mut self, now: Time, lost: bool) {
         self.first.lose(now, lost);
         self.rest.lose(now, lost);
+    }
+
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        match at.side(part) {
+            Side::First(at) => self.first.take_leaf(at, part),
+            Side::Rest(at) => self.rest.take_leaf(at, part),
+        }
     }
 
     fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
@@ -582,6 +632,11 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
         for part in &mut self.0 {
             part.lose(now, lost);
         }
+    }
+
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let (nth, at) = at.element(part)?;
+        self.0[nth].take_leaf(at, part)
     }
 
     fn leaves(at: Spot<Self>, nth: Option<u32>, show: &mut dyn FnMut(u32, &dyn Any)) {
@@ -1244,7 +1299,7 @@ fn indexed_row_leaves() {
     use crate::memory::{Layout, Node};
     type Pair = Both<Leaf<i64>, Leaf<i64>>;
     type List = Row<Pair, 128>;
-    let mut layout = Layout::new();
+    let mut layout = Layout::new(crate::Settings::default());
     let at = layout.place::<Node<InPlace<List>, ()>>().link();
     let list = List::of(Row(std::array::from_fn(|i| Both {
         first: 2 * i as i64,
