@@ -1035,6 +1035,25 @@ test any_type_that_is_a_shape {
     assert eval main_shape_area(shapes: [{"main": dot}, {"main": circle}]) == [0.75, 12.5]
 }
 
+# GEN-1c, GEN-7, CTRL-10. The type of `later` settles in each instance. It widens
+# the trio to a parent of both branches, as the written result type checks.
+operator picks_shape<T>(input: T) -> bool
+impl const fn picks_shape<T>(input: T) -> bool => false
+impl fn picks_shape(input: i64) -> bool { when { return input > 0 } }
+struct ShapeTrio<T> {
+    first: T
+    second: T
+    third: T
+}
+const fn any_shape() -> Shape => Square(area: 9.0, side: 3.0)
+fn shape_trio<T>(const input: T, const squared: bool) -> ShapeTrio<Shape> {
+    let disc = Round(area: 3.0, radius: 1.0)
+    let later = if picks_shape(input) { any_shape() }
+    let trio = ShapeTrio(first: disc, second: if squared { Square(area: 4.0, side: 2.0) } else { disc }, third: later)
+    return trio
+}
+fn mixed_trio() -> ShapeTrio<Shape> => shape_trio(1, true)
+
 const fn radius_of<T>(shape: T) -> f64 => if T is Round { shape.radius } else { 0.0 }
 const fn is_round<T>(shape: T, round: bool = T is Round) -> bool => round
 
