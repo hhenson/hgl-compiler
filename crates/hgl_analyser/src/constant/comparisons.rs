@@ -10,8 +10,8 @@
 
 use super::{
     CompareConstants, ConstantSubstitution, Constants, Scope, Typed, computed, enum_type,
-    fails_when_given, given::repeated_when_given, given_type, has_deferred_type_query,
-    needs_evaluation, operator_calls, ordinary_type, parts, typed_operand,
+    fails_when_given, given_type, has_deferred_type_query, needs_evaluation, operator_calls,
+    ordinary_type, parts, typed_operand,
 };
 use crate::hir::BinaryOperator;
 use crate::program::Program;
@@ -148,19 +148,6 @@ fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
     }
 }
 
-/// Whether `value` is an operation or the read of a part, and no composite that
-/// holds one.
-fn is_operation(value: &ConstantValue) -> bool {
-    matches!(
-        value,
-        ConstantValue::Unary(..)
-            | ConstantValue::Binary(..)
-            | ConstantValue::Choice(..)
-            | ConstantValue::Entry(..)
-            | ConstantValue::Field(..)
-    )
-}
-
 /// Whether the reader tells each comparison in `value` of a constructed or
 /// named constant ([`parts::compares_every_part`]). OPS-2: its operands are of
 /// one type, so the one whose type is known tells it. One that is an operation,
@@ -200,11 +187,7 @@ pub(crate) fn settled_comparison(
     (!holds_comparison(&read)).then_some(read)
 }
 
-/// OPS-12: settle a scoped read and retain errors for its required place. A
-/// composite that repeats a key or a member once its comparisons of struct
-/// constants are worked out is kept as it was read: the check of its place tells
-/// which, and a failure alone does not (EXPR-9, ERR-9). One with a comparison of
-/// two scalars fails as an operation does.
+/// OPS-12: settle a scoped read and retain errors for its required place.
 pub(crate) fn compared_read(
     mut read: Typed,
     program: &Program,
@@ -220,13 +203,6 @@ pub(crate) fn compared_read(
         .collect();
     let value = parts::read_out(&read.value, program, constants, Some(select));
     if fails_when_given(&value, &|_| None) {
-        if !is_operation(&read.value)
-            && !awaits_selection(&read.value)
-            && repeated_when_given(&read.value, &|_| None, (program, constants), Some(select))
-                .is_some()
-        {
-            return read;
-        }
         read.failed = true;
         read.value = ConstantValue::Unevaluated;
     } else {

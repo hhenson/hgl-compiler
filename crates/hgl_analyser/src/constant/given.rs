@@ -96,7 +96,7 @@ pub(crate) fn default_failure(
 
 /// The member or key that a set or a dictionary in `value` repeats, with
 /// what `given` gives each generic value parameter in it (EXPR-9, GEN-7l).
-pub(super) fn repeated_when_given(
+fn repeated_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),

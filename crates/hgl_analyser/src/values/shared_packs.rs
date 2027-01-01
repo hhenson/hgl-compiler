@@ -33,7 +33,10 @@ use super::inference::{
     has_tuple_equation, infer_complete, revisit_tuple_inputs, tuple_pack_bindings,
 };
 use super::lifting::{contextual_tail_use, contextual_type_is_pending, fill_type, walk_settling};
-use super::operands::{constant_text, has_ordered_block, takes_its_type, ungrouped};
+use super::operands::{
+    branch_has_tail, branch_needs_context, constant_text, has_ordered_block, takes_its_type,
+    ungrouped,
+};
 use super::slots::{Assigned, Slot, Takes};
 use super::unification::{expanded_pack, infer, tuple_pack_cardinality, type_pack};
 use super::{SourceUse, Typer, Written};
@@ -992,27 +995,39 @@ impl Typer<'_> {
                     && let Some(source) = sources.iter().find(|s| s.shape.open)
                     && let Some(callback) = source.at
                 {
-                    let values = shared
+                    let mut values: Vec<_> = shared
                         .assigned
                         .iter()
                         .zip(shared.values)
                         .filter(|(entry, _)| entry.slot == Some(slot))
-                        .map(|(entry, value)| {
-                            if let Some(value) = value {
-                                return self
-                                    .deferred_entry_type(&entry.value, value)
-                                    .map_or(Cow::Borrowed(&value.ty), Cow::Owned);
-                            }
-                            // Pack arguments can still be waiting for their place.
-                            if takes_its_type(&entry.value) || !self.may_reread() {
-                                return Cow::Owned(Type::Unknown);
-                            }
-                            let mark = self.mark();
-                            let value = self.read_source(&entry.value, None);
-                            let entry = self.deferred_entry_type(&entry.value, &value);
-                            self.take_back(mark, false);
-                            Cow::Owned(entry.unwrap_or(value.ty))
-                        });
+                        .collect();
+                    // FN-8b: each value stands at the input it names.
+                    if let Some(reflected) = callbacks
+                        .iter()
+                        .find(|reflects| reflects.at == callback)
+                        .and_then(|reflects| reflects.reflected.as_deref())
+                    {
+                        let names = values.iter().map(|(entry, _)| entry.name_text());
+                        let entries = entries_by_name(&reflected.keys, names);
+                        values = in_entry_order(entries, values);
+                    }
+                    let given: Vec<_> = values.iter().map(|(entry, _)| entry.value.at()).collect();
+                    let values = values.into_iter().map(|(entry, value)| {
+                        if let Some(value) = value {
+                            return self
+                                .deferred_entry_type(&entry.value, value)
+                                .map_or(Cow::Borrowed(&value.ty), Cow::Owned);
+                        }
+                        // Pack arguments can still be waiting for their place.
+                        if takes_its_type(&entry.value) || !self.may_reread() {
+                            return Cow::Owned(Type::Unknown);
+                        }
+                        let mark = self.mark();
+                        let value = self.read_source(&entry.value, None);
+                        let entry = self.deferred_entry_type(&entry.value, &value);
+                        self.take_back(mark, false);
+                        Cow::Owned(entry.unwrap_or(value.ty))
+                    });
                     let Some(index) = source.shape.tail_mismatch(values) else {
                         continue;
                     };
@@ -2521,13 +2536,24 @@ pub(super) fn key_name(key: &PackKey) -> Option<&str> {
 /// A name that no key has takes the next free entry whose key is not a name:
 /// one that is not known yet, or one past the last, which the pack has not.
 /// So `names` are those of all the arguments the pack takes.
+///
+/// Where the keys have none of the names, the callback gave the pack names of
+/// its own and the call wrote others for an ordinary named pack. The arguments
+/// then stand in the order written. The pinned specification does not say how
+/// two such sets of names bind (FN-8, GEN-17). By a ruling on #5669 this stays
+/// as it was accepted until the rule of hgl_spec#748 is pinned, which admits
+/// the callback's own names alone. A pack declared `for` the callback has
+/// rejected such names before (`argument.unknown`, FN-8b).
 pub(super) fn entries_by_name<'n>(
     keys: &[PackKey],
     names: impl Iterator<Item = Option<&'n str>>,
 ) -> Vec<usize> {
     let named = first_entries(keys.iter().map(key_name));
-    let own: Vec<Option<usize>> = names
-        .enumerate()
+    let names: Vec<_> = names.collect();
+    if (names.iter()).all(|name| name.is_some_and(|name| !named.contains_key(name))) {
+        return (0..names.len()).collect();
+    }
+    let own: Vec<Option<usize>> = (names.into_iter().enumerate())
         .map(|(position, name)| match name {
             Some(name) => named.get(name).copied(),
             None => Some(position),
@@ -2540,6 +2566,30 @@ pub(super) fn entries_by_name<'n>(
     own.into_iter()
         .filter_map(|entry| entry.or_else(|| free.next()))
         .collect()
+}
+
+/// FN-8b: each argument that the pack parameter at `slot` takes, with its entry
+/// in the pack of these `keys`, as [`entries_by_name`] finds it. `slots` has the
+/// pack parameter of each argument of the call, and `name` its name.
+pub(super) fn entries_at_slot<'n>(
+    keys: &[PackKey],
+    slot: usize,
+    slots: impl Iterator<Item = Option<usize>>,
+    name: impl Fn(usize) -> Option<&'n str>,
+) -> impl Iterator<Item = (usize, usize)> {
+    let taken: Vec<usize> = (slots.enumerate())
+        .filter(|(_, taken_by)| *taken_by == Some(slot))
+        .map(|(argument, _)| argument)
+        .collect();
+    let entries = entries_by_name(keys, taken.iter().map(|&argument| name(argument)));
+    taken.into_iter().zip(entries)
+}
+
+/// FN-8b: `values`, given in the order written, in the order of their `entries`.
+pub(super) fn in_entry_order<T>(entries: Vec<usize>, values: Vec<T>) -> Vec<T> {
+    let mut ordered: Vec<_> = entries.into_iter().zip(values).collect();
+    ordered.sort_by_key(|(entry, _)| *entry);
+    ordered.into_iter().map(|(_, value)| value).collect()
 }
 
 /// The entry of each key, the first where two are the same. It is made once for
@@ -3398,6 +3448,66 @@ fn written_evidence(
         (Type::Parameter { .. }, _) if lacks_type(&node) => Some(Evidence::Partial),
         _ => Some(Evidence::Whole),
     }
+}
+
+/// EXPR-9, TYPE-14: true where `value`, the reading of the list `node` with no
+/// place known, holds a tuple with a `null` whose sibling tuples are typed and
+/// give its position a type with no null. Nothing that the graph settles in the
+/// list gives that `null` a place, so the list decides no pack of `pattern`
+/// (GEN-2b, item 4). Only a tuple that is a pack alone is judged: a type
+/// written beside the pack can be the place.
+pub(super) fn null_beside_typed_sibling(
+    (node, value): (&SourceUse, &Expr),
+    pattern: &Type,
+    generics: &[GenericParameter],
+) -> bool {
+    let node = node.ungrouped();
+    let Some(Type::List { element, .. }) = not_null(Some(pattern)) else {
+        return false;
+    };
+    let (Type::Tuple(types), ExprKind::Sequence(read)) = (&**element, &value.kind) else {
+        return false;
+    };
+    let written = written_entries(&node);
+    if written.len() != read.len()
+        || !(types.iter()).all(|ty| expanded_pack(ty, generics).is_some())
+    {
+        return false;
+    }
+    let (open, typed): (Vec<_>, Vec<_>) =
+        (written.iter().zip(read)).partition(|(entry, _)| branch_needs_context(entry));
+    let typed: Vec<&Type> = typed.into_iter().map(|(_, entry)| &entry.ty).collect();
+    !typed.is_empty()
+        && typed.iter().all(|ty| whole(ty))
+        && open.iter().any(|(entry, _)| {
+            !branch_has_tail(entry, |tail| tail.view().null()) && null_without_place(entry, &typed)
+        })
+}
+
+/// EXPR-9, TYPE-14: true where `part` ends in a `null`, at any depth of a
+/// tuple, and each of `types`, those its siblings have there, admits none. A
+/// generic parameter of the caller's can stand for a type that does.
+fn null_without_place(part: &SourceUse, types: &[&Type]) -> bool {
+    branch_needs_context(part)
+        && branch_has_tail(part, |tail| {
+            if tail.view().null() {
+                return (types.iter())
+                    .all(|ty| !matches!(ty, Type::Nullable(_) | Type::Parameter { .. }));
+            }
+            if tail.view().aggregate() != Some(Aggregate::Product) {
+                return false;
+            }
+            let parts = written_entries(tail);
+            parts.iter().enumerate().any(|(position, part)| {
+                let siblings: Option<Vec<&Type>> = (types.iter())
+                    .map(|ty| match ty {
+                        Type::Tuple(types) if types.len() == parts.len() => types.get(position),
+                        _ => None,
+                    })
+                    .collect();
+                siblings.is_some_and(|types| null_without_place(part, &types))
+            })
+        })
 }
 
 /// ERR-2: the payload of a written `ok` or `err` given to a place of type
@@ -5183,6 +5293,16 @@ mod tests {
             fixed_inputs(&[pack], 0, &names),
             [Some(&integer), Some(&float)]
         );
+    }
+
+    /// FN-8, GEN-17 (#5549): names that are all the call's own keep the order
+    /// written, until the specification says how they bind (#5669).
+    #[test]
+    fn names_that_no_key_has_keep_the_order_written() {
+        let keys = [name("a"), name("b")];
+        let entries = |names: [Option<&str>; 2]| entries_by_name(&keys, names.into_iter());
+        assert_eq!(entries([Some("size"), Some("side")]), [0, 1]);
+        assert_eq!(entries([Some("b"), Some("a")]), [1, 0]);
     }
 
     /// FN-8 (#5320): positions may count the unnamed entries alone. Arguments

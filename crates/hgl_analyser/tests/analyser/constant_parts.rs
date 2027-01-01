@@ -2049,6 +2049,14 @@ impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equival
         .replace("wide<chosen(X)>", "wide<{chosen(X): 1, -1: 2}>");
     assert_eq!(found(&keys), ["30 type/dict.duplicate_key"]);
     assert_eq!(found(&keys.replace("x == x", "x != x")), [""; 0]);
+    // ERR-9: so it can where no instance is made, and is told once there too.
+    let written = "const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+                   const fn direct() -> i64 => flags<{(settings == settings): 1, true: 2}>()\n";
+    let codes: Vec<_> = (found(written).iter())
+        .map(|finding| finding.split(' ').nth(1).unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(codes, ["type/dict.duplicate_key"]);
+    assert_eq!(found(&written.replace("==", "!=")), [""; 0]);
     let boxes = "impl const fn compare_(lhs: Box<str>, rhs: Box<str>) -> CmpResult => .equivalent";
     // GEN-2, GEN-6: a mismatched constructor supplies no applicable candidate.
     let lists = "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .unordered";

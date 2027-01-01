@@ -42,12 +42,14 @@ use super::operands::{
 };
 use super::requirements::Omitted;
 use super::shared_packs::{
-    adopt_decided_packs, may_supply, open_callback_places, open_pack, partial_packs,
-    payload_of_pack, reopen, waiting_for_part, without_later_parts, without_partial_packs,
+    adopt_decided_packs, may_supply, null_beside_typed_sibling, open_callback_places, open_pack,
+    partial_packs, payload_of_pack, reopen, waiting_for_part, without_later_parts,
+    without_partial_packs,
 };
 use super::slots::{Assigned, Slot, Takes, takes_any_size};
+use super::typer::LiteralCalls;
 use super::{Fact, Typer, Written};
-use crate::constant::{Fault, NoDefault, Repeated};
+use crate::constant::{Fault, NoDefault, Refused, Repeated, Unvalued};
 pub(super) use crate::declared::mentions;
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{self, BinaryOperator, Expr, ExprKind, UnaryOperator, ValueCategory};
@@ -1113,7 +1115,7 @@ impl<'a> Typer<'a> {
                 } else {
                     &readings.type_errors
                 };
-                self.results.diagnostics.extend(reports.iter().cloned());
+                self.results.report_all(reports);
                 if value_slot {
                     *argument = Argument::Constant(Constant {
                         text: generic.name.clone(),
@@ -1175,7 +1177,7 @@ impl<'a> Typer<'a> {
                 .program
                 .contextual_type_reports_of(node.owner, node.used)
             {
-                self.results.diagnostics.extend(reports.iter().cloned());
+                self.results.report_all(reports);
             }
             let expected = match &generic.kind {
                 GenericKind::Value(ty) => Some(substitute_within(ty, &map)),
@@ -1338,6 +1340,7 @@ impl<'a> Typer<'a> {
                             value,
                         }));
                     } else {
+                        let mut told = false;
                         if let Argument::Constant(constant) = argument
                             && let Some(node) = sources[position]
                         {
@@ -1347,6 +1350,7 @@ impl<'a> Typer<'a> {
                             if self.computed_argument_fits(node, constant, slot) {
                                 self.report_unvalued_argument(node, constant, slot, *at);
                             } else {
+                                told = true;
                                 faulty = true;
                             }
                         }
@@ -1365,10 +1369,9 @@ impl<'a> Typer<'a> {
                                 );
                                 if read.evaluation_failed() {
                                     faulty = true;
-                                    let place = format!("`{}`", generic.name);
-                                    self.results
-                                        .diagnostics
-                                        .emit(crate::constant::Refused::Fails.report(*at, &place));
+                                    if !told {
+                                        self.report_failed_argument(constant, &generic.name, *at);
+                                    }
                                 }
                                 // GEN-8c, OPS-12: core's answer would be a guess.
                                 // Every `compare_` that can be evaluated here is
@@ -1380,7 +1383,7 @@ impl<'a> Typer<'a> {
                                 );
                                 if unsettled {
                                     faulty = true;
-                                    let why = crate::constant::Refused::NoConstant(
+                                    let why = Refused::NoConstant(
                                         "this compiler does not work out its value",
                                     );
                                     let place = format!("`{}`", generic.name);
@@ -1416,6 +1419,35 @@ impl<'a> Typer<'a> {
         }
         self.give_struct_fields(generics, &mut found);
         (!rejected).then_some((found, faulty))
+    }
+
+    /// GEN-8, ERR-9: reports that evaluating `constant`, which a call gives its
+    /// generic value parameter `name` at `at`, fails. One that repeats a member
+    /// or a key is reported as that (EXPR-9), and once: in an instance, the call
+    /// that makes it says so (`argument_fails`).
+    fn report_failed_argument(&mut self, constant: &Constant, name: &str, at: Location) {
+        let unvalued = crate::constant::unvalued_when_given(
+            &constant.value,
+            &|_| None,
+            (self.env.program, &self.constants),
+            Some(super::part_equalities::compare_constants),
+        );
+        let place = format!("`{name}`");
+        let report = match unvalued {
+            Some(repeats @ Unvalued::Repeats(_)) => {
+                if !self.env.instance().is_empty() {
+                    return;
+                }
+                let (code, why) = repeats.for_a_call();
+                let message = format!(
+                    "{place} is a generic value parameter, and what it is given, `{}`, {why}",
+                    constant.text
+                );
+                repeats.placed_in(error(Category::Type, code, at, message, "GEN-8"))
+            }
+            _ => Refused::Fails.report(at, &place),
+        };
+        self.results.diagnostics.emit(report);
     }
 
     /// UNIT-13, GEN-13: gives each struct constant that `found` holds by its
@@ -1469,10 +1501,19 @@ impl<'a> Typer<'a> {
         }
         let node = node.retain();
         let read = self.computed_constant(&node, None);
-        if let Some(why) = self.not_constant(&read, node.view(), None) {
-            let name = format!("`{}`", signature.generics[slot].name);
-            self.results.diagnostics.emit(why.report(at, &name));
+        let Some(why) = self.not_constant(&read, node.view(), None) else {
+            return;
+        };
+        let name = &signature.generics[slot].name;
+        if matches!(why, Refused::Fails) {
+            // What failed is told from the operations, before they are reduced.
+            let value = (self.uncompared_value(node.view()))
+                .map_or(ConstantValue::Unevaluated, |read| read.value);
+            let text = constant.text.clone();
+            return self.report_failed_argument(&Constant { text, value }, name, at);
         }
+        let report = why.report(at, &format!("`{name}`"));
+        self.results.diagnostics.emit(report);
     }
 
     /// GEN-17, CTRL-16: whether `value` names the key of a pack pass being
@@ -2245,9 +2286,15 @@ impl<'a> Typer<'a> {
         {
             return;
         }
-        learned
-            .pending
-            .extend(self.pending_packs((node, value), pattern, generics));
+        // GEN-2b, item 4 (#5380): another argument may still decide the pack,
+        // and where none does the null lacks its context here.
+        let undecided = takes == Takes::Parameters
+            && null_beside_typed_sibling((node, value), pattern, generics);
+        if !undecided {
+            learned
+                .pending
+                .extend(self.pending_packs((node, value), pattern, generics));
+        }
         // GEN-2d.2: an instance-dependent value call can still supply a
         // generic value through its result type. Its fallback must not
         // constrain the result of the argument that can supply it.
@@ -2296,7 +2343,7 @@ impl<'a> Typer<'a> {
             }
             let generic = &generics[index];
             if learned.found[index].is_none() {
-                if unsettled && may_supply(node, pattern, generics, generic) {
+                if unsettled && !undecided && may_supply(node, pattern, generics, generic) {
                     learned.late.insert(generic.at);
                 }
                 if input_waits
@@ -3156,7 +3203,7 @@ impl Typer<'_> {
     ) -> Vec<bool> {
         let program = self.env.program;
         let known = (self.literal_calls.take()).filter(|calls| calls.cover(node));
-        let calls = known.unwrap_or_else(|| LiteralCalls::of(program, node));
+        let calls = known.unwrap_or_else(|| calls_in_literal(program, node));
         let held = entries.map(|entry| calls.any_in(entry.at())).collect();
         self.literal_calls = Some(calls);
         held
@@ -3267,45 +3314,12 @@ fn supplies_pack(slots: &[Slot], assigned: &[Assigned], index: usize) -> bool {
     })
 }
 
-/// Where the generic calls in one list or set literal are written.
-pub(super) struct LiteralCalls {
-    /// The body that holds the literal.
-    owner: crate::body::OwnerId,
-    /// The literal.
-    at: Location,
-    /// Where each call starts in the file, in order.
-    starts: Vec<u32>,
-}
-
-impl LiteralCalls {
-    /// The calls in the literal `node`.
-    fn of(program: &Program, node: &SourceUse) -> Self {
-        let mut starts: Vec<_> = (node.operations())
-            .filter(|part| generic_call(program, part))
-            .map(|part| part.at().span.start)
-            .collect();
-        starts.sort_unstable();
-        Self {
-            owner: node.owner,
-            at: node.at(),
-            starts,
-        }
-    }
-
-    /// Whether `node` is the literal or is written in it.
-    fn cover(&self, node: &SourceUse) -> bool {
-        let (outer, inner) = (self.at, node.at());
-        self.owner == node.owner
-            && outer.file == inner.file
-            && outer.span.start <= inner.span.start
-            && inner.span.end <= outer.span.end
-    }
-
-    /// Whether one of the calls is written in the entry at `at`.
-    fn any_in(&self, at: Location) -> bool {
-        let first = self.starts.partition_point(|start| *start < at.span.start);
-        (self.starts.get(first)).is_some_and(|start| *start < at.span.end)
-    }
+/// The generic calls in the list or set literal `node`.
+fn calls_in_literal(program: &Program, node: &SourceUse) -> LiteralCalls {
+    let calls = (node.operations())
+        .filter(|part| generic_call(program, part))
+        .map(|part| part.at().span.start);
+    LiteralCalls::new(node, calls.collect())
 }
 
 /// GEN-2, GEN-8: a generic value call or construction, which can take its
@@ -3932,6 +3946,8 @@ struct Placing<'r, 's> {
     /// GEN-8b: whether each pack splices types from the caller.
     written_forwards: bool,
     bound_forwards: Vec<bool>,
+    /// FN-8b: for each pack, the entry of each argument given to it by name.
+    bound_entries: Vec<Vec<Option<usize>>>,
     pack_types: PackTypes<'r>,
     /// What each parameter that is no pack stands for.
     map: Vec<(Location, &'r Argument)>,

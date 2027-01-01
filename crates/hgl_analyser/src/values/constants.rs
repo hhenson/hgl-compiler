@@ -335,6 +335,14 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// [`Self::computed_value`] of `node` with its comparisons of constants as
+    /// they are written, so that what fails in it can still be told (ERR-9).
+    pub(super) fn uncompared_value(&self, node: Written<'_>) -> Result<Typed, Fault> {
+        self.value_scope(node, |used, scope| {
+            crate::constant::computed(used, None, scope)
+        })
+    }
+
     /// GEN-2d, CTRL-10: evaluate a conditional default or its guard with
     /// the supplied arguments in place, before selecting a branch.
     pub(super) fn computed_default_part(
@@ -950,12 +958,14 @@ impl<'a> Typer<'a> {
                     Argument::Type(_) | Argument::NoResult => None,
                 })
         });
-        crate::constant::scalars_compared(
-            placed,
-            self.env.program,
-            &self.constants,
-            super::part_equalities::compare_constants,
-        )
+        let program = self.env.program;
+        // The pipeline installs the selector, which a higher layer defines.
+        match program.comparisons.compare {
+            Some(select) => {
+                crate::constant::scalars_compared(placed, program, &self.constants, select)
+            }
+            None => placed,
+        }
     }
 
     /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
