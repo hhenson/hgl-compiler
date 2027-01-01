@@ -1,0 +1,18 @@
+[package]
+name = "hgl_hgraph_plan"
+description = "The analyses that the hgraph target alone needs of an analysed program."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+# Let emitter tests count follower walks across the crate boundary.
+test_hooks = ["hgl_lower/test_hooks"]
+
+[dependencies]
+hgl_lower.workspace = true
+
+[lints]
+workspace = true

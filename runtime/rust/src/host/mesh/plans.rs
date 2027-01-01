@@ -18,7 +18,7 @@ use crate::flow::Job;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::keep::{Kept, Snapshot, Value};
-use crate::memory::{Frame, FrameMut, Layout, Link, Lower, Node, Off, Others, Slab};
+use crate::memory::{Frame, Layout, Link, Lower, Node, Off, Others, Slab};
 use crate::outer::{Divided, MOST_SPLITS, Parent, Source, Splits, Tell, Up, tell};
 use crate::publications::{Publications, Report};
 use crate::reserve::{Limit, reserve};
