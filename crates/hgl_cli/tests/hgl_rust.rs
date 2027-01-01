@@ -6,12 +6,10 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc::channel;
-use std::time::Duration;
 
+use common::heard::Heard;
 use common::{argument, fixture, hgl_in, scratch, text, write};
 
 const PROGRAM: &str = concat!(
@@ -315,35 +313,16 @@ fn a_wait_for_the_workspace_is_said() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut stderr = BufReader::new(hgl.stderr.take().unwrap());
-        let (send, lines) = channel();
-        let reader = std::thread::spawn(move || {
-            let mut line = Vec::new();
-            while stderr
-                .read_until(b'\n', &mut line)
-                .is_ok_and(|read| read > 0)
-            {
-                let _ = send.send(text(&std::mem::take(&mut line)));
-            }
-        });
-        // A limit for a hang. The workspace is let go before any check.
-        let mut said = Vec::new();
-        while let Ok(line) = lines.recv_timeout(Duration::from_secs(30)) {
-            let found = line.contains("waiting for another command");
-            said.push(line);
-            if found {
-                break;
-            }
-        }
+        // The workspace is let go before any check.
+        let mut heard = Heard::of(&mut hgl);
+        let waited = heard.until("waiting for another command");
         drop(held);
-        hgl.wait().unwrap();
-        reader.join().unwrap();
+        let said = text(&heard.ended(hgl).stderr);
         let notice = format!(
             "{clear}hgl: waiting for another command that uses {}\n",
             keep.display()
         );
-        let last = said.last().map_or("", String::as_str);
-        assert!(last.ends_with(&notice), "{form}: {said:?}");
+        assert!(waited && said.contains(&notice), "{form}: {said:?}");
     }
 }
 

@@ -863,10 +863,20 @@ fn violations_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
 /// it replaces, is then dropped. Anywhere else the call reads the table.
 fn discards_insert(stream: &[Token], index: usize) -> bool {
     let text = |index: usize| stream.get(index).map_or("", |token| token.text.as_str());
-    // The receiver: names joined by `.`, back to the start of the statement.
+    // The receiver, back to the start of the statement: names joined by `.`, each
+    // called or indexed or not, which can begin with a group, `(p).bindings`.
     let mut start = index;
     while start >= 2 && text(start - 1) == "." {
         start -= 2;
+        while start > 0 && matches!(text(start), ")" | "]") {
+            start = opening(stream, start);
+            // What is called or indexed. No keyword is: `return (p)` has a group.
+            let before = start.checked_sub(1).map_or("", text);
+            if !matches!(before, ")" | "]") && syn::parse_str::<syn::Ident>(before).is_err() {
+                break;
+            }
+            start -= 1;
+        }
     }
     if start > 0 && !matches!(text(start - 1), ";" | "{" | "}") {
         return false;
@@ -884,6 +894,22 @@ fn discards_insert(stream: &[Token], index: usize) -> bool {
         }
     }
     false
+}
+
+/// The place in `stream` of the delimiter that the one at `close` ends.
+fn opening(stream: &[Token], close: usize) -> usize {
+    let mut depth = 0_usize;
+    for at in (0..=close).rev() {
+        match stream[at].text.as_str() {
+            ")" | "]" | "}" => depth += 1,
+            "(" | "[" | "{" => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return at;
+        }
+    }
+    unreachable!("a lexed stream has its delimiters in pairs")
 }
 
 /// The exact-span lookups of #1645 in `stream`: any use of a retired name,
@@ -1879,12 +1905,23 @@ mod tests {
                 "drop(p.TABLE.insert((0, 0), Vec::new()));",
                 "p.TABLE.insert((0, 0), Vec::new()).unwrap();",
                 "{ p.TABLE.insert((0, 0), Vec::new()) }",
+                "let old = (p).TABLE.insert((0, 0), Vec::new());",
+                "return (p).TABLE.insert((0, 0), Vec::new());",
+                "drop((p).TABLE.insert((0, 0), Vec::new()));",
             ] {
                 let text = read.replace("TABLE", table);
                 assert_eq!(reported_in(apart, &text), [(1, *table)], "{text}");
             }
-            let write = format!("let k = (0, 0); p.{table}.insert(k, made(k));");
-            assert!(reported_in(apart, &write).is_empty(), "{write}");
+            for write in [
+                "let k = (0, 0); p.TABLE.insert(k, made(k));",
+                "(p).TABLE.insert((0, 0), Vec::new());",
+                "let k = (0, 0); (*p).TABLE.insert(k, made(k));",
+                "if on { stop(); } ((p).inner).TABLE.insert((0, 0), Vec::new());",
+                "p.part(0)[at].TABLE.insert((0, 0), Vec::new());",
+            ] {
+                let write = write.replace("TABLE", table);
+                assert!(reported_in(apart, &write).is_empty(), "{write}");
+            }
         }
     }
 

@@ -103,6 +103,25 @@ fn nonempty_file(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
+/// The notices of what `hgl` itself carries: its own, the pins' and those of
+/// the sources built into it. `scripts/package-release.sh` copies them.
+const PROGRAM_NOTICES: [&str; 7] = [
+    "hgl-compiler.txt",
+    "hgl-core.txt",
+    "hgl-spec.txt",
+    "abseil.txt",
+    "katex.txt",
+    "mermaid.txt",
+    "mermaid-third-party.txt",
+];
+
+/// Requires the program and each of its notices.
+fn require_program(root: &Path, hgl: &Path, licenses: &Path) -> Result<()> {
+    let mut required = vec![hgl.to_path_buf()];
+    required.extend(PROGRAM_NOTICES.map(|file| licenses.join(file)));
+    require_files(root, &required)
+}
+
 fn require_headers(root: &Path, directory: &Path) -> Result<()> {
     let has_header = walkdir::WalkDir::new(directory)
         .follow_links(true)
@@ -175,20 +194,8 @@ pub(crate) fn verify(bundle: &Path, forbidden: &[PathBuf], target: Target) -> Re
     let sdk = bundle.join(SDK);
     let deps = bundle.join(DEPS);
     let licenses = bundle.join("licenses");
-    let mut required = vec![hgl.clone()];
     require_sdk(&bundle, &sdk, &deps)?;
-    required.extend(
-        [
-            "hgl-compiler.txt",
-            "abseil.txt",
-            "katex.txt",
-            "mermaid.txt",
-            "mermaid-third-party.txt",
-        ]
-        .into_iter()
-        .map(|file| licenses.join(file)),
-    );
-    require_files(&bundle, &required)?;
+    require_program(&bundle, &hgl, &licenses)?;
     pinned_stamp(&sdk, "Release")?;
     notices(&licenses, "")?;
 
@@ -459,6 +466,29 @@ fn release_library_sets_are_required_independently() -> Result<()> {
             .to_string()
             .contains("Release input")
     );
+    Ok(())
+}
+
+/// The release carries the text of both pins, so their licences are as
+/// necessary as its own.
+#[test]
+fn the_program_needs_each_of_its_notices() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let (hgl, licenses) = (root.join("bin/hgl"), root.join("licenses"));
+    fs::create_dir_all(root.join("bin"))?;
+    fs::create_dir_all(&licenses)?;
+    fs::write(&hgl, "fixture")?;
+    for file in PROGRAM_NOTICES {
+        fs::write(licenses.join(file), "fixture")?;
+    }
+    require_program(root, &hgl, &licenses)?;
+    for file in ["hgl-compiler.txt", "hgl-core.txt", "hgl-spec.txt"] {
+        fs::write(licenses.join(file), "")?;
+        let error = require_program(root, &hgl, &licenses).unwrap_err();
+        assert!(error.to_string().contains(file), "{error}");
+        fs::write(licenses.join(file), "fixture")?;
+    }
     Ok(())
 }
 
