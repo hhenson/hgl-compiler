@@ -74,9 +74,10 @@ pub(super) fn tell_application(
         return;
     };
     path.retain(|call| !names(&diagnostics.as_slice()[index], call));
-    if !path.is_empty() {
-        let told = diagnostics.remove(index);
-        diagnostics.emit(with_making_calls(told, &[path]));
+    if path.is_empty() {
+        diagnostics.note(index);
+    } else {
+        diagnostics.amend(index, |told| with_making_calls(told, &[path]));
     }
 }
 

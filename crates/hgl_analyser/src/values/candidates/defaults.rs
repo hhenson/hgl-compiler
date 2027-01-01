@@ -1159,6 +1159,20 @@ impl Typer<'_> {
                 _ => None,
             }
         };
+        // GEN-7, OPS-2: the types in a comparison it holds name the operator's
+        // parameters too, and the candidate's stand for them.
+        let types: Vec<_> = (theirs.iter().enumerate())
+            .filter_map(|(index, &at)| {
+                let stands = match own_index(at) {
+                    Some(own) => symbolic_argument(&signature.generics[own]),
+                    None => asked.get(index)?.clone(),
+                };
+                Some((at, stands))
+            })
+            .collect();
+        let types: Vec<_> = types.iter().map(|(at, stands)| (*at, stands)).collect();
+        read.constant.value =
+            crate::substitution::operand_types_placed(read.constant.value, &types);
         let known = (self.env.program, &self.constants);
         read.failure = (read.failure).or_else(|| {
             crate::constant::default_failure(
