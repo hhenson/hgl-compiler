@@ -138,7 +138,7 @@ impl Writer<'_> {
         format!("{each}.collect::<{}>()", repr.text())
     }
 
-    /// TYPE-16c. A property of `of`, the change of a set or a dictionary.
+    /// TYPE-16c. A property of `of`, a change.
     pub(super) fn property(
         &mut self,
         of: &Value,
@@ -159,6 +159,10 @@ impl Writer<'_> {
         let repr = self.repr(&of.ty);
         if let Some(Repr::Moved(shape)) = &repr {
             return self.moved_property(of, (shape, property), at, depth);
+        }
+        // TYPE-16g. The change of a nullable is the `T?` that it publishes, its `value`.
+        if matches!(repr, Some(Repr::Optional(_))) {
+            return format!("{}.clone()", self.held_value(of, depth));
         }
         // The change of an entry can have no form of its own. The keys that left are
         // those of any dictionary.

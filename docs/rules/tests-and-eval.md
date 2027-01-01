@@ -168,9 +168,9 @@ hgl-rust: partial
 - A cell of a growing list of scalars, whole or a change with what it removes and its size
   (#5192), and one of a nullable struct, set, dictionary or growing list of scalars, a null among
   them (#5215), is published and expected.
-- Left: a change (`delta<T>`) that is not written out, removal literals of a struct, a tuple or a
-  fixed list, nullable parts, the nullable of a tuple or a fixed list, and a cell of a nullable
-  composite that is worked out as a nullable.
+- A change takes parts of a struct, a tuple or a fixed list away by their written names or positions, in the same cycle as what it gives (TYPE-16i, #5307). An expectation with a loss inside a part that has parts itself is declined.
+- Left: a change (`delta<T>`) that is not written out, nullable parts, the nullable of a tuple or a
+  fixed list, and a cell of a nullable composite that is worked out as a nullable.
 
 ## TST-6
 

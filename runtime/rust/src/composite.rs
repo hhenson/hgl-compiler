@@ -787,6 +787,18 @@ pub fn place_of(length: usize, index: i64) -> Option<usize> {
     usize::try_from(at).ok().filter(|at| *at < length)
 }
 
+/// TYPE-16f. The place of `position` in the change of a tuple or a list of this length, or
+/// `None` where it has none there. It counts from the start alone.
+pub fn slot(length: usize, position: i64) -> Option<usize> {
+    usize::try_from(position).ok().filter(|at| *at < length)
+}
+
+/// END-3. What an input of these parts published in this cycle, or `None` where it
+/// published nothing: no part changed, or none has a value any more.
+pub fn delta<P: EntryParts>(input: &P::Views<'_>) -> Option<P::Change> {
+    modified(input).then(|| P::moved(input))
+}
+
 registered! {
     [T: Stored] Moved<T> { Self::Kept, Self::Given(value), Self::Lost }
 }

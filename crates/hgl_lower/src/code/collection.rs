@@ -1,5 +1,6 @@
 //! Sets and dictionaries: one written out in any value code (EXPR-9), and in a node's
-//! hooks a change of one (TYPE-16), what an input published (END-3), a write of one
+//! hooks a change of one (TYPE-16), what an input of any type published (END-3), a change
+//! of a nullable, of a fixed list, or of a struct or a tuple that takes a part away, a write of one
 //! part of `out` (TIME-7) and an `invalidate` of `out`, of any type, or of a part of it
 //! (END-11).
 //!
@@ -10,8 +11,10 @@
 use super::{Change, Effect, Part, Place, StatementKind, Step, Value, Values};
 use crate::endpoints::{self, Root, key_before_parent, read_path};
 use crate::nodes::is_out;
+use crate::simple::removed_slot;
+use crate::types::fixed_list_size;
 use hgl_analyser::Type;
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, LocalId};
+use hgl_analyser::hir::{Argument, EndpointOperation, Expr, ExprKind, LocalId, Value as Literal};
 
 /// What a typed value of a set, a dictionary or a change of one or of a list that grows is,
 /// and an `invalidate` of an `out` that is one of these or a scalar. A list written out is
@@ -26,8 +29,17 @@ pub enum Collection {
     /// A change put together from its properties, in the order written. One that is
     /// left out is empty (TYPE-16d).
     Delta(Vec<(Changes, Value)>),
-    /// `delta_value` of this input, which fails where it published nothing
-    /// (ERR-14).
+    /// The change of a fixed list, or that of a struct or a tuple which takes a part away:
+    /// what it does, in the order written (EXPR-2). Any other change of a struct or a tuple
+    /// is a [`Make`](super::Make).
+    Moves(Vec<Move>),
+    /// TYPE-16g. The change of a nullable: the value that it publishes, or `None` for the
+    /// null.
+    Published(Option<Box<Value>>),
+    /// `delta_value` of this input, of any type but a window, whose change is an
+    /// [`Arrival`](super::ResultOp::Arrival), and a signal, which has none. Where the input
+    /// published nothing it fails (ERR-14), or is a failure as data where the type of the
+    /// value is a `result` and that of the input is not.
     Received(LocalId),
     /// It gives nothing, and takes the value of `out` away, or of the entry of `out`
     /// that has this key or is at this position (END-4, END-11).
@@ -37,12 +49,24 @@ pub enum Collection {
 /// A property of a change (TYPE-16c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Changes {
-    /// `added` of a set, or `updated` of a dictionary, a list or a tuple.
+    /// `added` of a set, `updated` of a dictionary, a list or a tuple, or `value` of a
+    /// nullable.
     Given,
     /// `removed`.
     Removed,
     /// `size_modified` of a list (TYPE-16e).
     Size,
+}
+
+/// What the change of a struct, a tuple or a fixed list does (TYPE-16d).
+#[derive(Debug, Clone)]
+pub enum Move {
+    /// The field or the position at this place gets this change. Null is no update.
+    Part(usize, Value),
+    /// The element at a position, which can be computed, gets this change (TYPE-16f).
+    Element(Box<Value>, Value),
+    /// What a set names loses its value: fields by their names, or positions (TYPE-16i).
+    Lost(Value),
 }
 
 /// Whether `ty` is a set, a dictionary or a list that grows itself, and not an `atomic`
@@ -69,7 +93,7 @@ impl Values<'_> {
                 Collection::Dict(entries.collect())
             }
             (ExprKind::Delta { arguments }, Type::Delta(of)) if keyed(of) => {
-                let property = |argument: &hgl_analyser::hir::Argument| {
+                let property = |argument: &Argument| {
                     let property = match argument.parameter? {
                         0 => Changes::Given,
                         1 => Changes::Removed,
@@ -80,18 +104,18 @@ impl Values<'_> {
                 };
                 Collection::Delta(arguments.iter().map(property).collect::<Option<_>>()?)
             }
-            (
-                ExprKind::Endpoint {
-                    operation: EndpointOperation::DeltaValue,
-                    inputs: Some(inputs),
-                },
-                Type::Delta(_),
-            ) => match inputs.as_slice() {
-                [input] if self.reads.input(*input) && keyed(&self.locals[*input].ty) => {
-                    Collection::Received(*input)
+            (ExprKind::Delta { arguments }, Type::Delta(of)) => match &**of {
+                Type::Nullable(_) | Type::Atomic(_) => {
+                    // TYPE-16c: `value` is its one property.
+                    let value = arguments.first().map(|given| self.apart(&given.value));
+                    Collection::Published(value.map(Box::new))
                 }
-                _ => return None,
+                of => Collection::Moves(self.moves(of, arguments)?),
             },
+            (ExprKind::CheckedDelta(read), _) => Collection::Received(self.received(read)?),
+            (ExprKind::Endpoint { .. }, _) if let Some(input) = self.received(whole) => {
+                Collection::Received(input)
+            }
             (
                 ExprKind::Endpoint {
                     operation: EndpointOperation::Invalidate,
@@ -117,6 +141,70 @@ impl Values<'_> {
             }
             _ => return None,
         })
+    }
+
+    /// END-3. The input whose `delta_value` `read` is, where its type has a change that is no
+    /// arrival in a window.
+    fn received(&self, read: &Expr) -> Option<LocalId> {
+        let ExprKind::Endpoint {
+            operation: EndpointOperation::DeltaValue,
+            inputs: Some(inputs),
+        } = &read.kind
+        else {
+            return None;
+        };
+        let [input] = inputs.as_slice() else {
+            return None;
+        };
+        let published = self.locals[*input].ty.omission_removed();
+        let other = matches!(published, Type::RollingWindow { .. } | Type::Signal);
+        (self.reads.input(*input) && !other).then_some(*input)
+    }
+
+    /// TYPE-16d. What the change of `of` that `arguments` write does. `None` for the change
+    /// of a list that grows, for one whose updates are not written out, and for that of a
+    /// struct or a tuple which takes nothing away ([`make`](Self::make) has its plan).
+    fn moves(&self, of: &Type, arguments: &[Argument]) -> Option<Vec<Move>> {
+        let list =
+            matches!(of, Type::List { size, .. } if fixed_list_size(size.as_ref()).is_some());
+        let members = matches!(
+            of,
+            Type::Tuple(_)
+                | Type::Named {
+                    kind: hgl_analyser::NamedKind::Struct,
+                    ..
+                }
+        );
+        let slot = removed_slot(self.program, of).filter(|_| list || members)?;
+        let removes = |argument: &Argument| argument.parameter == Some(slot);
+        if members && !arguments.iter().any(removes) {
+            return None;
+        }
+        let mut moves = Vec::new();
+        for argument in arguments {
+            let value = &argument.value;
+            match (argument.parameter?, of, &value.kind) {
+                (place, _, _) if place == slot => moves.push(Move::Lost(self.apart(value))),
+                (0, Type::List { .. }, ExprKind::Pairs(entries)) => {
+                    let entries = entries.iter();
+                    moves.extend(entries.map(|(place, change)| {
+                        Move::Element(Box::new(self.apart(place)), self.apart(change))
+                    }));
+                }
+                // TYPE-16e. A null leaves the size as it is.
+                (2, Type::List { .. }, kind)
+                    if matches!(kind.placed_literal(), Some(Literal::Null)) => {}
+                (0, Type::Tuple(_), ExprKind::Tuple(entries)) => {
+                    let entries = entries.iter().enumerate();
+                    moves.extend(
+                        entries.map(|(place, change)| Move::Part(place, self.apart(change))),
+                    );
+                }
+                (_, Type::List { .. } | Type::Tuple(_), _) => return None,
+                (place, _, _) => moves.push(Move::Part(place, self.apart(value))),
+            }
+        }
+        Some(moves)
     }
 
     /// TIME-7, END-11. A fixed composite output, including the whole.

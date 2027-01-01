@@ -105,7 +105,7 @@ pub trait Cell {
 
 /// A value that publishes whole is its own cell.
 macro_rules! own_cell {
-    ($($ty:ty),*) => {$(
+    ($ty:ty) => {
         impl Cell for $ty {
             type Of = Self;
 
@@ -117,14 +117,8 @@ macro_rules! own_cell {
                 Recorded::text(self)
             }
         }
-    )*};
+    };
 }
-own_cell!(
-    (),
-    hgl_value_rules::compare::CmpResult,
-    Member,
-    Option<Member>
-);
 
 use hgl_engine::Key;
 use hgl_engine::collections::{
@@ -132,64 +126,85 @@ use hgl_engine::collections::{
     NullRecord, RecordOf, SetEdit, SetRecord,
 };
 use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsOrNull, PartsRecord, Told};
-use hgl_engine::types::{Member, Str};
-use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
-use hgl_value_rules::text::{date_literal, datetime_literal, time_literal};
 
-macro_rules! recorded {
-    ($($ty:ty),*) => {$(
-        own_cell!($ty);
-        impl Recorded for $ty {
-            type Cell = Self;
+/// The scalars that a test records: each `record` and `null` of the engine's `roles!`.
+mod scalars {
+    use hgl_engine::types::{Member, Str, Value};
+    use hgl_value_rules::compare::CmpResult;
+    use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
+    use hgl_value_rules::text::{date_literal, datetime_literal, time_literal};
 
-            fn text(&self) -> String {
-                let mut out = String::new();
-                hgl_engine::types::Value::write_text(self, &mut out, true);
-                out
+    use super::{Cell, Recorded};
+
+    fn written(write: impl FnOnce(&mut String)) -> String {
+        let mut out = String::new();
+        write(&mut out);
+        out
+    }
+
+    /// The [`Recorded::text`] of a value of the type.
+    macro_rules! text {
+        ((), $value:expr) => {
+            "()".to_owned()
+        };
+        // OPS-3, TST-4. The record uses the qualified member spelling.
+        (CmpResult, $value:expr) => {
+            match $value {
+                CmpResult::Less => "CmpResult.less",
+                CmpResult::Equivalent => "CmpResult.equivalent",
+                CmpResult::Greater => "CmpResult.greater",
+                CmpResult::Unordered => "CmpResult.unordered",
             }
-        }
-    )*};
+            .to_owned()
+        };
+        // TYPE-7, TST-4. A member is written with its enum's name.
+        (Member, $value:expr) => {
+            Member::text(*$value).to_owned()
+        };
+        // TST-4. A record and a failure show the literal, `@2026-11-22T09:30Z`, as
+        // hgraph's do. The engine's own text of these three is that of `convert<str>`
+        // (FMT-5), which has no `@`.
+        (Date, $value:expr) => {
+            written(|out| date_literal(out, *$value))
+        };
+        (Time, $value:expr) => {
+            written(|out| time_literal(out, *$value))
+        };
+        (DateTime, $value:expr) => {
+            written(|out| datetime_literal(out, *$value))
+        };
+        ($other:tt, $value:expr) => {
+            written(|out| Value::write_text($value, out, true))
+        };
+    }
+
+    macro_rules! role {
+        ($ty:tt record) => {
+            own_cell!($ty);
+            impl Recorded for $ty {
+                type Cell = Self;
+
+                fn text(&self) -> String {
+                    text!($ty, self)
+                }
+            }
+        };
+        // TYPE-14, TST-5. The publication stamp distinguishes None from silence.
+        ($ty:tt null) => {
+            own_cell!(Option<$ty>);
+            impl Recorded for Option<$ty> {
+                type Cell = Self;
+
+                fn text(&self) -> String {
+                    self.as_ref()
+                        .map_or_else(|| "null".to_owned(), Recorded::text)
+                }
+            }
+        };
+        ($ty:tt $other:ident) => {};
+    }
+    hgl_engine::roles!(role);
 }
-recorded!(i64, bool, f64, Str, CivilDateTime, Duration);
-
-// TYPE-14, TST-5. The publication stamp distinguishes None from silence.
-recorded!(
-    Option<i64>,
-    Option<bool>,
-    Option<f64>,
-    Option<Str>,
-    Option<CivilDateTime>,
-    Option<Duration>
-);
-
-// TST-4. A record and a failure show the literal, `@2026-11-22T09:30Z`, as hgraph's
-// do. The engine's own text of these three is that of `convert<str>` (FMT-5), which has no `@`.
-macro_rules! recorded_literal {
-    ($($ty:ty: $write:ident),*) => {$(
-        own_cell!($ty, Option<$ty>);
-        impl Recorded for $ty {
-            type Cell = Self;
-
-            fn text(&self) -> String {
-                let mut out = String::new();
-                $write(&mut out, *self);
-                out
-            }
-        }
-        impl Recorded for Option<$ty> {
-            type Cell = Self;
-
-            fn text(&self) -> String {
-                self.as_ref().map_or_else(|| "null".to_owned(), Recorded::text)
-            }
-        }
-    )*};
-}
-recorded_literal!(
-    Date: date_literal,
-    ClockTime: time_literal,
-    DateTime: datetime_literal
-);
 
 /// TST-5. The record of a result with parts is its own cell.
 macro_rules! recorded_parts {
@@ -287,38 +302,6 @@ impl<V: Stored + Told + Default, D: Described> Cell for AtomicRecord<V, D> {
     }
 }
 
-// TYPE-7, TST-4. A member is written with its enum's name.
-impl Recorded for Member {
-    type Cell = Self;
-
-    fn text(&self) -> String {
-        Member::text(*self).to_owned()
-    }
-}
-
-impl Recorded for Option<Member> {
-    type Cell = Self;
-
-    fn text(&self) -> String {
-        self.map_or("null", Member::text).to_owned()
-    }
-}
-
-// OPS-3, TST-4. The record uses the qualified member spelling.
-impl Recorded for hgl_value_rules::compare::CmpResult {
-    type Cell = Self;
-
-    fn text(&self) -> String {
-        match self {
-            Self::Less => "CmpResult.less",
-            Self::Equivalent => "CmpResult.equivalent",
-            Self::Greater => "CmpResult.greater",
-            Self::Unordered => "CmpResult.unordered",
-        }
-        .to_owned()
-    }
-}
-
 /// TST-5. The result is a collection, its record the change with what it holds, and a
 /// cell the same edit that a trace gives. How the two are compared is the engine's. The
 /// last argument is the method of the wiring that records it.
@@ -369,14 +352,6 @@ recorded_collection!(
     [K: Key, P: EntryParts, D: Described]
     EntriesRecord<K, P, D>, EntriesCell<K, P, D>, record_entries::<K, P, D>
 );
-
-impl Recorded for () {
-    type Cell = Self;
-
-    fn text(&self) -> String {
-        "()".to_owned()
-    }
-}
 
 /// A test of the program.
 pub struct Test {

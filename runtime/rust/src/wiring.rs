@@ -42,6 +42,8 @@ mod mesh;
 mod parts;
 mod reduce;
 mod refs;
+#[cfg(test)]
+mod role_tests;
 
 pub use branch::{Cases, Selector};
 pub use capture::Captured;

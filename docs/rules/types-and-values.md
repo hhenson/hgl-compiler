@@ -1081,8 +1081,15 @@ hgl-rust: partial
   A trace gives and expects a change of a list of scalars that grows, with its
   `size_modified` (`table::endpoint::positions`, #5192).
   A node reads and publishes one, `size_modified` too (#5215).
-  Left: `updated` of a dictionary whose entries have a part that has parts itself, a change
-  that names what a struct lost, and a change of a dictionary of anything else.
+  A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
+  with computed positions and names. One that the type does not have fails the write
+  (TYPE-16f, TYPE-16i). A trace takes parts away too, and its record names them
+  (`replay_moves`, #5307). Tests: `deltas.hgl`, which hgraph is held to as well.
+  Left: `updated` of a dictionary whose entries have a part that has parts itself, and a
+  change of a dictionary of anything else. A change of a composite is held in a local, and
+  its properties are read, only where each part is a scalar. A computed position is refused
+  in a change that is not written where it stands, and in one that lies in another change.
+  A loss inside a part that has parts itself is not expected by a trace.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. A node passes a
   window input on by its arrival, a null too (TIME-7, #5252). An arrival in a window that

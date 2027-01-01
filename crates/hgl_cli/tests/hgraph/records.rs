@@ -595,6 +595,18 @@ fn collection_changes_on_the_sdk() {
     }
 }
 
+/// END-3, ERR-14, TYPE-16, TST-5. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn composite_deltas_on_the_sdk() {
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/deltas");
+        let [source, record] = ["deltas.hgl", "deltas.txt"].map(|name| root.join(name));
+        same_record_on_the_sdk("deltas", (&source, &record), "", 0);
+    }
+}
+
 /// FN-15, LIST-1, COLL-4, TYPE-16c. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]

@@ -5,7 +5,7 @@
 use super::module;
 
 /// The `parts` stand in `text`, each after the one before it.
-fn in_order(text: &str, parts: &[&str]) {
+pub(super) fn in_order(text: &str, parts: &[&str]) {
     let mut rest = text;
     for part in parts {
         let Some(at) = rest.find(part) else {

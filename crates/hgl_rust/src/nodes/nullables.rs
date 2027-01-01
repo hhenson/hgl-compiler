@@ -214,7 +214,7 @@ impl Writer<'_> {
                 None => return String::new(),
             }
         } else if matches!(held.ty, Type::Delta(_)) {
-            let change = self.entry_change(shape, held, depth);
+            let change = self.entry_change(shape, held, true, depth);
             format!("{PATH}::present::<{places}>({change})")
         } else {
             let output = self.node.and_then(|node| node.output.as_ref());
