@@ -84,15 +84,15 @@ fn an_instance_calls_a_crate_that_its_module_does_not_import() {
     let files = [
         (
             "lower.hgl",
-            include_str!("../../../tests/goldens/callbacks/lower.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/lower.hgl"),
         ),
         (
             "grades.hgl",
-            include_str!("../../../tests/goldens/callbacks/grades.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/grades.hgl"),
         ),
         (
             "client.hgl",
-            include_str!("../../../tests/goldens/callbacks/client.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/client.hgl"),
         ),
     ];
     assert_eq!(
@@ -263,6 +263,7 @@ test times {
     assert raises("numeric.out_of_range") { day_time(24h) }
     assert raises("numeric.out_of_range") { day_time(-1us) }
 }
+test clocks { assert eval day_times([0us, 9h + 30m]) == [@00:00, @09:30] }
 "#;
     let expected = r#"target hgl-rust
 test m::enums
@@ -304,12 +305,19 @@ ended
 passed
 test m::times
 passed
+test m::clocks
+eval 73
+cell 0 00:00:00
+cell 1 09:30:00
+ended
+passed
 "#;
     // TYPE-2 (#5738): a native that the pinned core does not declare yet.
     let times = "module core part times
 native const fn time_after_midnight(since: duration) -> time
 
 export const fn day_time(since: duration) -> time => time_after_midnight(since)
+export fn day_times(since: duration) -> time => time_after_midnight(since)
 ";
     let directory = scratch();
     let files = [("m.hgl", source), ("times.hgl", times)];
