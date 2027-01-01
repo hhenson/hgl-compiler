@@ -90,7 +90,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- The hand-wired book counts valid i64 arguments, sharing a stream per key. Other key types and generation remain.
+- The hand-wired book counts valid arguments of any key type, sharing a stream per key. Generation remains.
 
 ## SVC-6
 
@@ -485,7 +485,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- Hand-wired clients use the engine dictionary resolver for i64 keys and copyable entries. Window samples and generation remain.
+- Hand-wired clients use the engine dictionary resolver for keys of any key type and copyable entries. Window samples and generation remain.
 
 ## SVC-38
 

@@ -2,6 +2,8 @@
 //! OPS-2, OPS-3 and OPS-12 use the shared generic comparison declaration in the
 //! numbers inventory. Rust ordering and equality implement the temporal value rules.
 
+use hgl_analyser::{Scalar, ScalarProperty, Type};
+
 use super::{Native, Policy::Zero};
 
 /// The declarations with Rust bodies. Result payloads still need emitter support.
@@ -52,6 +54,43 @@ pub(super) const AHEAD: &[Native] = &[
     Native::new("time_after_midnight", &["duration"], "time", "hgl_value_rules::temporal::Duration::after_midnight(since)").over(&["since"]).raises(),
 ];
 
+/// IDX-8, TYPE-2, TYPE-24. The Rust of the property `member` of `value`, which is the Rust
+/// of a place that holds a `ty`. A `datetime` is read in UTC. `None` for a type with a
+/// zone, which has no Rust here.
+pub(crate) fn property(ty: &Type, member: usize, value: &str) -> Option<String> {
+    let property = ty.scalar_properties().get(member)?;
+    let Type::Scalar(scalar) = ty else {
+        return None;
+    };
+    let both = matches!(scalar, Scalar::Datetime | Scalar::CivilDatetime);
+    let date = match scalar {
+        Scalar::Date => Some(value.to_owned()),
+        _ => both.then(|| format!("{value}.date()")),
+    };
+    let time = match scalar {
+        Scalar::Time => Some(value.to_owned()),
+        _ => both.then(|| format!("{value}.time()")),
+    };
+    let part = |place: usize| Some(format!("i64::from({}.parts().{place})", date.as_ref()?));
+    // A time of day is not below zero. So these are whole divisions, and as calls they need
+    // no parentheses.
+    let clock = |unit: &str, of: &str| {
+        let micros = format!("{}.micros()", time.as_ref()?);
+        Some(format!("{micros}.div_euclid({unit}).rem_euclid({of})"))
+    };
+    match property {
+        // TYPE-24. The engine has the octets of a `bytes` in one block.
+        ScalarProperty::IsContiguous => Some("true".to_owned()),
+        ScalarProperty::Year => part(0),
+        ScalarProperty::Month => part(1),
+        ScalarProperty::Day => part(2),
+        ScalarProperty::Hour => clock("3_600_000_000", "24"),
+        ScalarProperty::Minute => clock("60_000_000", "60"),
+        ScalarProperty::Second => clock("1_000_000", "60"),
+        ScalarProperty::Microsecond => clock("1", "1_000_000"),
+    }
+}
+
 /// Every declaration owned by this family has a body.
 #[cfg(test)]
 pub(super) const DEFERRED: &[super::Deferred] = &[];
@@ -59,7 +98,17 @@ pub(super) const DEFERRED: &[super::Deferred] = &[];
 /// Policy coverage for the transpiler's temporal native bodies.
 #[cfg(test)]
 mod tests {
-    use super::{WRITTEN, Zero};
+    use hgl_analyser::{Scalar, Type};
+
+    use super::{WRITTEN, Zero, property};
+
+    /// IDX-9, TYPE-24. The engine has the octets in one block. No connection of a `bytes`
+    /// reaches this yet, and its type is refused where it is declared.
+    #[test]
+    fn a_bytes_is_contiguous() {
+        let read = property(&Type::Scalar(Scalar::Bytes), 0, "whole");
+        assert_eq!(read.as_deref(), Some("true"));
+    }
 
     /// NUM-3, NUM-9, NUM-10, NUM-12: each ratio policy has its own body.
     /// Only `.fail` routes a zero divisor as an execution failure.
