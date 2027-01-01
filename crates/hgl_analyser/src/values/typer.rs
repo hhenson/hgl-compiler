@@ -70,6 +70,13 @@ impl OrderTests {
         !self.active.is_empty()
     }
 
+    /// GEN-47: whether this requirement has reached its order test.
+    pub(super) fn testing_order(&self, depth: usize) -> bool {
+        self.active
+            .iter()
+            .any(|test| test.requirement_mark == depth)
+    }
+
     /// Keep a definite requirement verdict before any enclosing negation.
     pub(in crate::values) fn record_requirement(
         &mut self,

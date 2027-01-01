@@ -306,7 +306,10 @@ impl<'a> Typer<'a> {
         // the call or the requirement this candidate is tested for: the
         // repeat names this candidate as the one left out there.
         let id = (module, declaration);
-        if let Some(counted) = self.solver.repeated_candidate(options.frame, id) {
+        if let Some(counted) = self.solver.repeated_candidate(options.frame, id, |depth| {
+            matches!(operator.name.as_str(), "lt_" | "le_" | "gt_" | "ge_")
+                && self.order_tests.testing_order(depth)
+        }) {
             return if counted { Admits::Yes } else { Admits::No };
         }
         self.solver.testing_candidate(options.frame, id);

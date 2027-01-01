@@ -13,7 +13,9 @@
 
 mod list;
 
-use hgl_analyser::{DeclarationKind, Detail, Parameter, Program, Role, Signature};
+use hgl_analyser::{
+    DeclarationKind, Detail, Parameter, Program, Role, Signature, is_private_collection_length,
+};
 use std::collections::HashMap;
 
 pub use list::OPERATIONS;
@@ -156,6 +158,15 @@ impl Operations {
                 .enumerate()
                 .position(|(index, row)| !taken[index] && row.declares(&declared));
             if let Some(row) = row {
+                // COLL-1, CORE-11: registration also checks the full typed
+                // contract, including parameter modes and unused binders.
+                if matches!(
+                    declared.name.as_str(),
+                    "_list_len" | "_set_len" | "_dict_len"
+                ) && !is_private_collection_length(program, module, declaration)
+                {
+                    continue;
+                }
                 taken[row] = true;
                 let id = OperationId(row);
                 operations.declared.insert((module, declaration), id);

@@ -33,6 +33,17 @@ fn node(result: &str, body: &str) -> String {
     )
 }
 
+/// TIME-7. Read the bid before the ask has ever been written.
+#[test]
+fn a_read_between_field_writes_uses_the_output_child() {
+    let cpp = unit(&node("Quote", "out.bid = 1.0\nout.ask = out.bid + 1.0"));
+    assert!(
+        cpp.contains("::hglrt::checked_whole(::hglrt::child<0>(out_))"),
+        "{cpp}"
+    );
+    assert!(!cpp.contains("checked_whole(out_)"), "{cpp}");
+}
+
 /// TIME-7, END-11: a write is held against what was invalidated by its own
 /// path, a fixed-list position known here among it: one written out, by a
 /// constant's name, or from the end (EXPR-7).
