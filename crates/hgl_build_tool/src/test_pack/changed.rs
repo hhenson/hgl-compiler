@@ -29,6 +29,12 @@ const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
 const PLAN: &str = "target/debug/changed-test-cases.json";
+/// Where the workspace's Rust tests stand: the compiler's crates and the engine.
+const TEST_ROOTS: [&str; 2] = ["crates", "runtime/rust"];
+
+fn below_test_root(path: &Path) -> bool {
+    TEST_ROOTS.iter().any(|root| path.starts_with(root))
+}
 
 #[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
 enum Plan {
@@ -154,7 +160,7 @@ fn changed_files(
     let paths = paths
         .split(|&byte| byte == 0)
         .map(|entry| Path::new(OsStr::from_bytes(entry)))
-        .filter(|path| path.starts_with("crates") && path.extension() == Some(OsStr::new("rs")));
+        .filter(|path| below_test_root(path) && path.extension() == Some(OsStr::new("rs")));
     for path in paths {
         let source_path = source.join(path);
         let Ok(file) = source_path.canonicalize() else {
@@ -455,10 +461,7 @@ pub(super) fn pack_cases(
 /// a compiler crate or of the Rust engine. Some of the engine's benchmarks
 /// have a `main` of their own, which knows no `--list`.
 fn lists_cases(program: &Program) -> bool {
-    !matches!(program.kind.as_str(), "doc" | "bench")
-        && ["crates", "runtime/rust"]
-            .iter()
-            .any(|dir| program.crate_dir.starts_with(dir))
+    !matches!(program.kind.as_str(), "doc" | "bench") && below_test_root(&program.crate_dir)
 }
 
 fn pack_cases_for_diff(
@@ -866,6 +869,34 @@ mod tests {
             };
             assert_eq!(lists_cases(&program), listed, "{kind} of {dir}");
         }
+    }
+
+    /// #5371: the edited function of an engine test file is selected by its line.
+    #[test]
+    fn an_edited_engine_test_is_selected() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path().canonicalize()?;
+        let krate = root.join("runtime/rust");
+        fs::create_dir_all(krate.join("tests"))?;
+        fs::create_dir_all(root.join("runtime/hgraph"))?;
+        let test = "runtime/rust/tests/counts.rs";
+        fs::write(root.join(test), "fn kept() {\n}\nfn edited() {\n}\n")?;
+        fs::write(root.join("runtime/hgraph/other.rs"), "")?;
+        let paths = format!("{test}\0runtime/hgraph/other.rs\0");
+        let files = changed_files(paths.as_bytes(), &root, |path| {
+            assert_eq!(path, Path::new(test));
+            Ok(b"@@ -4 +4 @@\n".to_vec())
+        })?;
+        for (start_line, edited) in [(1, false), (3, true)] {
+            let case = Case {
+                name: String::new(),
+                ignore: false,
+                source_path: test.into(),
+                start_line,
+            };
+            assert_eq!(case.in_changed_file(&files, &root, &krate)?, Some(edited));
+        }
+        Ok(())
     }
 
     #[test]

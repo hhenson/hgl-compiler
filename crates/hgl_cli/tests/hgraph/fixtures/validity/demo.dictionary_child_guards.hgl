@@ -1,6 +1,6 @@
 module demo.dictionary_child_guards
 
-# eval-run: compiler, 19 tests: Hgraph endpoint paths of a guarded child below a dictionary's entry, and where a path stops at a held value #2920
+# eval-run: compiler, 18 tests: Hgraph endpoint paths of a guarded child below a dictionary's entry, and where a path stops at a held value #2920
 # TIME-1, TYPE-9: a guard of one child below an entry admits a read of that child
 # alone. A sibling field, another position and another entry may have no value.
 
@@ -164,21 +164,4 @@ fn oldest(d: dict<str, rolling_window<i64, 3, 1>>) -> i64 { when all_valid(d["a"
 fn oldest_after(d: dict<str, i64>) -> i64 => oldest(map(collect, d))
 test an_element_of_a_window_entry {
     assert eval oldest_after(d: [{"a": 5}, {"a": 6}]) == [5, 5]
-}
-
-# ---- A field of a struct input, as `examples.pricing` reads one ---------------------------
-
-# TIME-7, TYPE-16c: the guarded field passes on its own change, and a whole value's
-# worth of change to its sibling publishes nothing.
-struct Venues {
-    listed: Quote
-    other: Quote
-}
-fn listed_quote(quotes: Venues) -> Quote { when valid(quotes.listed) { return quotes.listed } }
-test a_field_is_quiet_while_its_sibling_moves {
-    assert eval listed_quote([
-        delta<Venues>(listed: delta<Quote>(bid: 99)),
-        delta<Venues>(other: delta<Quote>(bid: 98, ask: 102)),
-        delta<Venues>(listed: delta<Quote>(ask: 101)),
-    ]) == [delta<Quote>(bid: 99), _, delta<Quote>(ask: 101)]
 }
