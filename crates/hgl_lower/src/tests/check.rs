@@ -729,6 +729,9 @@ fn a_broken_node_fails_at_the_changed_fact() {
     breaks("check names a non-input", |node| {
         node.checks[0].reads.push(node.settings[0])
     });
+    breaks("non-boolean check", |node| {
+        node.checks[0].holds.ty = hgl_analyser::Type::Error
+    });
     breaks("missing timer injection", |node| {
         node.timer = Some((crate::nodes::Timer::Alarm, 0));
     });
@@ -927,6 +930,39 @@ fn hook_call_holds_what_a_later_argument_changes() {
     let call = call_of(hook_value(&mut node, 1));
     assert_eq!(call.arguments[1].pass, Pass::Copy);
     assert_eq!(call.hold(false), Hold::InTurn);
+}
+
+/// FN-15, GEN-2. A copy that a generic native takes has the type of the call, and not the
+/// parameter `V` of its declaration.
+#[test]
+fn a_copy_for_a_generic_native_has_the_type_of_the_call() {
+    use crate::code::{Pass, StatementKind, ValueKind};
+    let node = checked_node(
+        "module m
+fn grown(x: i64) -> i64 {
+    when {
+        var items = [x]
+        append(items, len(items))
+        return len(items)
+    }
+}
+",
+        "grown",
+    );
+    let crate::nodes::Work::Handlers(handlers) = &node.work else {
+        panic!("a node with handlers")
+    };
+    let statement = &handlers[0].body.code.statements[1];
+    let plan = statement.plan.as_deref().unwrap_or(&statement.kind);
+    let StatementKind::Do { value, .. } = plan else {
+        panic!("{plan:?}")
+    };
+    let ValueKind::Call(call) = &value.kind else {
+        panic!("{value:?}")
+    };
+    assert_eq!(call.arguments[1].pass, Pass::Copy);
+    let whole = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::I64);
+    assert_eq!(call.arguments[1].held, whole);
 }
 
 /// EXPR-13, UNIT-8, FN-15. Arguments keep the order written, then the
